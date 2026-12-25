@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 
-from adapters import worktree
+from adapters import corpus_loader, worktree
 from eval_core.models import Config, ReviewOutput
 
 from cross_lab import clone, contain, identity, logins, prompt, runners, toolbox, usage
@@ -59,7 +59,8 @@ def _masked(mask, value):
 
 def _tokens(arm, found):
     """``{tokens, cost_usd, cost_upper}``; the cost is None when it is not known."""
-    known = found.complete and found.requests
+    # Another model has other prices.
+    known = found.complete and found.requests and found.models == {arm["model"]}
     dollars, upper = usage.cost(arm["model"], found.requests) if known else (None, True)
     return {"tokens": usage.total(found.requests), "requests": len(found.requests),
             "cost_usd": dollars, "cost_upper": upper}  # fmt: skip
@@ -159,6 +160,7 @@ class CrossLabReviewer:
         self._stopped = set()  # arms that start nothing more
         self._ended = threading.Event()  # and running reviews end too
         self._prompts = {}
+        self._harness, self._version = identity.harness_sha(), None
         self.approved = None  # ({case id: its tag}, jobs) of the estimate that got the yes
 
     def ended(self):
@@ -175,8 +177,10 @@ class CrossLabReviewer:
                 for a in self._arms.values() if not only or a["id"] in only]  # fmt: skip
 
     def cli_version(self):
-        modes = sorted({a["mode"] for a in self._arms.values()})
-        return "; ".join(f"{m}: {toolbox.checked(m)['version']}" for m in modes)
+        if not self._version:  # this reads each program in full; `session` checks its own again
+            modes = sorted({a["mode"] for a in self._arms.values()})
+            self._version = "; ".join(f"{m}: {toolbox.checked(m)['version']}" for m in modes)
+        return self._version
 
     def experiment_tag(self, config):
         arm = self._arms[config.id]
@@ -201,6 +205,8 @@ class CrossLabReviewer:
             raise contain.Refused(f"{case.id} on {arm} is not in the approved estimate")
         if self.case_tag(case) != tags[case.id]:
             raise contain.Refused(f"{case.id} changed after the approval")
+        if identity.harness_sha() != self._harness:
+            raise contain.Refused("a file of the harness changed during the run")
 
     def prompt_sha_for(self, case):
         if case.id not in self._prompts:
@@ -238,6 +244,9 @@ class CrossLabReviewer:
 def prepare(case, target):
     """Fill ``target`` with the case's repository; returns the prompt. Refuses on a leak."""
     made = clone.build(case, target)
+    wrong = corpus_loader._validate_touched_files(case, corpus_loader._post_diff_paths(made.names))
+    if wrong:
+        raise contain.Refused(f"{case.id}: {wrong}")
     text = prompt.build(made)
     found = clone.leaks(case, made, text)
     if found:

@@ -261,6 +261,8 @@ print(json.dumps({"decision": "allow"} if ok else {"decision": "deny", "reason":
 """ % (AGY_TOOLS,)
 
 
+BY_HOOK = "denied by pre-tool hook"
+OUTSIDE = re.compile(r"web|url|browser|mcp|subagent", re.I)
 AGY_ENDED = re.compile(r"Command exited with code (-?\d+)\.\s*(?:Command output:\n)?")
 
 
@@ -326,9 +328,9 @@ class Agy:
             if (step.get("subagent_info") or {}).get("subagents"):
                 return "the model used a subagent"
             name, info = str(step.get("tool_name") or ""), step.get("tool_info") or {}
-            if step.get("state") == "DONE" and not info.get("error"):
-                if re.search(r"web|url|browser|mcp|subagent", name, re.I):
-                    return f"the model used {name}"
+            refused = BY_HOOK in json.dumps(info.get("error") or "")
+            if step.get("state") in ("DONE", "ERROR") and OUTSIDE.search(name) and not refused:
+                return f"the model used {name}"  # an error of the call itself: it was sent
         return None
 
     @staticmethod
@@ -338,7 +340,7 @@ class Agy:
 
     @staticmethod
     def read(stdout, sessions, last):
-        found, final = Found(), None
+        found, final, begun = Found(), None, set()
         for one in records(stdout):
             start, step = one.get("init") or {}, one.get("step_update") or {}
             if one.get("event") == "init":
@@ -347,6 +349,11 @@ class Agy:
                 model, _, effort = str(start.get("model")).rpartition("-")
                 found.models.add(model)
                 found.efforts.add(effort)
+            if OUTSIDE.search(str(step.get("tool_name") or "")):
+                if step.get("state") in ("DONE", "ERROR"):
+                    begun.discard(step.get("step_index"))  # `watch` has judged it
+                else:
+                    begun.add(step.get("step_index"))
             if step.get("step_type") == "tool" and step.get("state") in ("DONE", "ERROR"):
                 info = step.get("tool_info") or {}
                 data, error = info.get("parameters") or {}, info.get("error")
@@ -368,6 +375,8 @@ class Agy:
                 found.complete, found.text = True, str(final.get("response") or "").strip()
             else:
                 found.errors.append(str(final.get("error") or final.get("status"))[:300])
+        if begun:
+            found.errors.append("a call to the web without a known end")
         found.limit = any(LIMIT.search(e) for e in found.errors)
         return found
 

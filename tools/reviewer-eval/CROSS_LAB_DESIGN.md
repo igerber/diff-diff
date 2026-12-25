@@ -331,7 +331,8 @@ Otherwise it works only on public ones.
 ## 10. Work plan
 
 1. **Harness PR:** runners for Claude Code and `agy`, the local-prompt variant, isolated clones, the
-   preflight check and token recording. Tested on the 11 public cases. Cases outside git can be loaded
+   preflight check and token recording. Every public case is built and checked without a model, and one
+   merged pull request is reviewed by each arm. The 11 public cases run after the merge. Cases outside git can be loaded
    and checked; reviewing them stays refused until a later PR.
 2. **Cases:** the brief, then 9 pilot cases, written and checked outside git.
 3. **Grading code:** section 5 as code, with the lowest acceptable severity for a catch, false blockers

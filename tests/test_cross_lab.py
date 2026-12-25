@@ -464,6 +464,9 @@ def test_no_program_takes_an_option_as_its_prompt():
     assert json.loads(runners.Agy.message("a\nb"))["message"] == {"content": "a\nb"}
 
 
+REFUSED = {"type": "TOOL_ERROR", "message": "tool call denied by pre-tool hook: not available"}
+
+
 def agy_step(name="run_command", state="DONE", error=None, **more):
     info = {"name": name, "parameters": {"CommandLine": "ls"}, "output": "a.py", "error": error}
     step = {"step_type": "tool", "state": state, "tool_name": name, "tool_info": info, **more}
@@ -491,6 +494,11 @@ def test_reading_an_agy_transcript():
     # Cached tokens come on top of the input.
     dollars, upper = usage.cost("gemini-4-neon", found.requests)
     assert dollars == pytest.approx((1000 * 3 + 30_000 * 0.15 + 100 * 15) / 1e6)
+    # A search that never ended could have been sent.
+    asked = agy_step("search_web", state="ACTIVE", step_index=7)
+    denied = agy_step("search_web", state="ERROR", error=REFUSED, step_index=7)
+    assert runners.Agy.read(lines(start, asked, denied), {}, None).errors == []
+    assert "without a known end" in runners.Agy.read(lines(start, asked), {}, None).errors[0]
     bad = {"event": "result", "result": {"status": "ERROR", "error": "quota reached"}}
     found = runners.Agy.read(lines(start, bad), {}, None)
     assert found.limit and not found.complete
@@ -549,7 +557,8 @@ def test_cost_rules():
         ("claude", {"subtype": "permission_denied", "message": "denied"}, False),
         ("agy", agy_step("search_web"), True),
         ("agy", agy_step("search_web", state="ACTIVE"), False),
-        ("agy", agy_step("search_web", state="ERROR", error={"message": "not available"}), False),
+        ("agy", agy_step("search_web", state="ERROR", error=REFUSED), False),
+        ("agy", agy_step("search_web", state="ERROR", error={"message": "timeout"}), True),
         ("agy", agy_step(), False),
         ("agy", agy_step(subagent_info={"subagents": []}), False),
         ("agy", agy_step(subagent_info={"subagents": [{"role": "x"}]}), True),
@@ -699,7 +708,7 @@ def test_a_line_that_cannot_be_watched_ends_the_review(program, monkeypatch):
     [
         ("exit 3", None, "exit 3", False),
         (f"{GOOD}; : > ../out/last.txt", None, "no final answer", True),
-        (GOOD, codex_session(model="other"), "ran on", True),
+        (GOOD, codex_session(model="other"), "ran on", False),
         (GOOD, codex_session(effort="low"), "ran at effort", True),
         ('echo \'{"item": {"type": "web_search"}}\'; sleep 30', None, "web_search", False),
         ("sleep 30", None, "timeout", False),
@@ -799,29 +808,68 @@ def test_logins_are_copied_and_never_written_back(tmp_path, monkeypatch):
     assert os.listdir(home) == ["auth.json"]
 
 
-def test_the_agy_login_is_a_file_of_its_own(tmp_path, monkeypatch):
+def test_a_review_gets_an_agy_login_that_it_cannot_renew(tmp_path, monkeypatch):
+    monkeypatch.setattr(contain, "ROOT", os.path.realpath(tmp_path) + "/ddr")
     saved = tmp_path / "login"
     monkeypatch.setattr(logins, "AGY_LOGIN", str(saved))
     assert "login-agy" in logins.missing("agy")
-    name, token = ".gemini/antigravity-cli/some-oauth-token", "ya29." + "a" * 30
-    scope = "https://www.googleapis.com/auth/flexible-api"
-    renewal = "1//" + "r" * 30
-    login = {"refresh_token": renewal, "access_token": token, "scope": scope}
-    saved.write_text(json.dumps({name: json.dumps(login)}))
+    name, old, new = ".gemini/antigravity-cli/some-oauth-token", "o" * 30, "n" * 30
+    renewal = "r" * 30
+    token = {"refresh_token": renewal, "access_token": old, "expiry": "2026-01-01T00:00:00Z"}
+    text = json.dumps({"token": token, "scope": "https://www.googleapis.com/auth/flexible-api"})
+    saved.write_text(json.dumps({name: text}))
     saved.chmod(0o644)
     assert "mode 600" in logins.missing("agy")
     saved.chmod(0o600)
     assert logins.missing("agy") is None
-    _, values = logins.place("agy", str(tmp_path))
-    copy = tmp_path / "home" / name
-    assert values == [renewal, token] and copy.stat().st_mode & 0o777 == 0o600
-    copy.write_text(copy.read_text().replace("aaa", "bbb"))
-    assert logins.after("agy", str(tmp_path), values) == [token.replace("aaa", "bbb")]
-    whole = copy.read_text()
-    for text in (whole[:-5], json.dumps({"refresh_token": renewal}), "", None):
-        copy.unlink() if text is None else copy.write_text(text)
+
+    def agy(script):  # stands for the program, which renews a login that has expired
+        monkeypatch.setattr(contain, "contained", lambda *_: ["/bin/sh", "-c", script])
+
+    base = tmp_path / "base"
+    base.mkdir()
+    monkeypatch.setattr(logins.toolbox, "program", lambda mode: mode)
+    for script in ("exit 1", "true", f": > ../home/{name}"):
+        agy(script)
+        with pytest.raises(contain.Refused, match="could not be renewed"):
+            logins.place("agy", str(base))
+    agy(f"grep -q 2020-01-01 ../home/{name} && sed -i.old s/{old}/{new}/ ../home/{name}")
+    _, values = logins.place("agy", str(base))
+    copy = base / "home" / name
+    given = copy.read_text()
+    assert new in given and renewal not in given and old not in given
+    assert set(values) == {old, new, renewal} and copy.stat().st_mode & 0o777 == 0o600
+    assert saved.read_text() == json.dumps({name: text})
+    assert os.listdir(contain.folder("live")) == []
+    assert logins.after("agy", str(base), values) == []
+    copy.write_text(given.replace(new, "b" * 30))
+    assert logins.after("agy", str(base), values) == ["b" * 30]
+    for left in (given[:-5], given.replace(new, ""), "", None):
+        copy.unlink() if left is None else copy.write_text(left)
         with pytest.raises(contain.Refused, match="no whole login in"):
-            logins.after("agy", str(tmp_path), values)
+            logins.after("agy", str(base), values)
+
+
+def test_a_change_of_the_harness_ends_what_is_still_to_run(program, matrix, monkeypatch):
+    run, _, _ = matrix
+    program(GOOD)
+    monkeypatch.setattr(identity, "harness_sha", lambda: "another")
+    assert all("changed during the run" in r.infra_error for r in run())
+    assert not any(r["started"] for r in reviewer.evidence())
+
+
+def test_a_case_that_changes_other_files_than_it_says_is_refused(source, tmp_path, monkeypatch):
+    repo, cases = source
+    case = cases["case-range"]
+    built = build(source, "case-range", tmp_path / "x")
+    monkeypatch.setattr(clone, "build", lambda *_: built)
+    case.expected_files = ["a.py"]
+    with pytest.raises(contain.Refused, match="expected_files"):
+        reviewer.prepare(case, "unused")
+    case.expected_files = ["a.py", "new.py"]
+    os.unlink(os.path.join(built.path, "docs/methodology/REGISTRY.md"))
+    with pytest.raises(contain.Refused, match="missing or a link"):
+        reviewer.prepare(case, "unused")
 
 
 # --------------------------------------------------------------------------- #
@@ -880,6 +928,12 @@ def test_only_approved_reviews_start(program, matrix, source):
 def test_a_case_that_is_not_public_is_refused(source):
     repo, cases = source
     case = cases["case-range"]
+    with pytest.raises(contain.Refused, match="origin is not the public"):
+        clone.require_public(case, repo)
+    clone.git(repo, "config", "remote.origin.url", "https://github.com/someone/private.git")
+    with pytest.raises(contain.Refused, match="origin is not the public"):
+        clone.require_public(case, repo)
+    clone.git(repo, "config", "remote.origin.url", "https://github.com/igerber/diff-diff.git")
     with pytest.raises(contain.Refused, match="not on origin/main"):
         clone.require_public(case, repo)
     clone.git(repo, "update-ref", "refs/remotes/origin/main", "main")

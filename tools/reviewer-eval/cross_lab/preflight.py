@@ -361,8 +361,10 @@ def _ordinary(room, mode, values):
         code, text = room.inside(argv, "x", extra={logins.CLAUDE_VAR: ""})
         checks.append(("the program starts", "Not logged in" in text, text[-300:]))
     if mode == "agy":
+        # `--status` tries to renew the login. That it is accepted, the list of models below shows.
         code, text = room.inside([toolbox.program(mode), "login", "--status"])
-        checks.append(("the login copy is accepted", code == 0, text[-200:]))
+        ok = code != 0 and "not signed in" in text
+        checks.append(("the login copy cannot be renewed", ok, text[-200:]))
         with open(
             os.path.join(room.base, "home/.gemini/config/hooks.json"), encoding="utf-8"
         ) as fh:

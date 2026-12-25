@@ -19,6 +19,7 @@ CLAUDE_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CODEX_FILE = "home/.codex/auth.json"
 NOT_GIVEN = "not-given-to-reviews"
 # agy keeps its login in the keychain, or in a file where that is closed, as in our sandbox.
+AGY_MARK = "home/.gemini/antigravity-unified-session"  # without this empty file it does not look
 AGY_LOGIN = os.path.expanduser("~/.agy-eval-login")
 
 
@@ -110,6 +111,52 @@ def _agy_login():
         return json.load(fh)
 
 
+def _agy_values(text):
+    """Every long word of the file, whatever its format: Google's tokens have no spaces."""
+    found = re.findall(r"[\w./+=-]{24,}", text)
+    return [v for v in found if "googleapis.com" not in v]  # what the login may be used for
+
+
+def _change_agy(text, name, value):
+    data = json.loads(text)
+    if not (data.get("token") or {}).get(name):
+        raise contain.Refused(f"the login for agy has no {name}; run `run_cross_lab.py login-agy`")
+    data["token"][name] = value
+    return json.dumps(data)
+
+
+def _agy_for_an_hour():
+    """``({file name: text}, secret values)``: a login that a review cannot renew.
+
+    ``agy`` renews it here, in a folder of its own, where no reviewer runs. Google's token then
+    lasts for an hour, which is also the time limit of a review.
+    """
+    program, saved = toolbox.program("agy"), _agy_login()
+    given, values = {}, []
+    with contain.review_folder() as base, contain.Proxy(identity.hosts("agy")) as proxy:
+        for name, text in saved.items():
+            old = _change_agy(text, "expiry", "2020-01-01T00:00:00Z")
+            _write_new(os.path.join(base, "home", name), old)
+        _write_new(os.path.join(base, AGY_MARK), "")
+        done = subprocess.run(
+            contain.contained([program, "models"], base, toolbox.tools(), proxy.port,
+                              identity.allowed("agy")),
+            env=contain.environment(base, toolbox.tools(), proxy.port, AGY_ENV),
+            cwd=os.path.join(base, "repo"), stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
+        )  # fmt: skip
+        for name, text in saved.items():
+            new = contain.collect(base, f"home/{name}") or ""
+            if done.returncode or not _is_json(new) or _token(new) in (None, _token(text)):
+                raise contain.Refused("the login for agy could not be renewed; run `login-agy`")
+            values += [*_agy_values(text), *_agy_values(new)]
+            given[name] = _change_agy(new, "refresh_token", NOT_GIVEN)
+    return given, sorted(set(values))
+
+
+def _token(text):
+    return (json.loads(text).get("token") or {}).get("access_token")
+
+
 def _write_new(path, text):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as fh:
@@ -156,12 +203,6 @@ def check_time(mode, seconds):
         raise contain.Refused("the Codex login ends too soon; use Codex once, which renews it")
 
 
-def _agy_values(text):
-    """Every long word of the file, whatever its format: Google's tokens have no spaces."""
-    found = re.findall(r"[\w./+=-]{24,}", text)
-    return [v for v in found if "googleapis.com" not in v]  # what the login may be used for
-
-
 def place(mode, base):
     """Copy the login into the review. Returns ``(extra environment, secret values)``."""
     if mode == "codex":
@@ -170,12 +211,10 @@ def place(mode, base):
         _write_new(path, _without_renewal(text))
         return {"CODEX_HOME": os.path.dirname(path)}, codex_values(text)
     if mode == "agy":
-        values = []
-        for name, text in _agy_login().items():
+        given, values = _agy_for_an_hour()
+        for name, text in given.items():
             _write_new(os.path.join(base, "home", name), text)
-            values += _agy_values(text)
-        # Without this empty file agy does not look at the login.
-        _write_new(os.path.join(base, "home/.gemini/antigravity-unified-session"), "")
+        _write_new(os.path.join(base, AGY_MARK), "")
         return AGY_ENV, values
     token = _claude_token()
     return {CLAUDE_VAR: token}, [token]
@@ -203,9 +242,12 @@ def _again(base, name, read, count):
 def after(mode, base, values):
     """Values that were renewed during the review; nothing of them is kept."""
     if mode == "agy":
-        given = {f"home/{name}": len(_agy_values(text)) for name, text in _agy_login().items()}
-        return [v for name, count in given.items() if count
-                for v in _again(base, name, _agy_values, count) if v not in values]  # fmt: skip
+
+        def read(text):
+            return _agy_values(text) if _token(text) else []
+
+        return [v for name in _agy_login() for v in _again(base, f"home/{name}", read, 1)
+                if v not in values]  # fmt: skip
     if mode != "codex":
         return []
     found = _again(base, CODEX_FILE, codex_values, len(values))

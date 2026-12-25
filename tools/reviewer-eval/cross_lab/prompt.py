@@ -37,7 +37,10 @@ def criteria():
 def build(clone):
     """The same text for every arm: a first review, without a list of backlog issues."""
     script = production()
-    registry = script.read_registry(os.path.join(clone.path, REGISTRY), clone.path)
+    try:
+        registry = script.read_registry(os.path.join(clone.path, REGISTRY), clone.path)
+    except SystemExit:  # it is written for a command line; here only this case is refused
+        raise contain.Refused(f"{REGISTRY} of this case is missing or a link") from None
     return script.compile_prompt(
         criteria_text=criteria(),
         registry_content=script.select_registry(registry, clone.names),

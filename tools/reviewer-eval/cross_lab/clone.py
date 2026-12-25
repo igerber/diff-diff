@@ -200,12 +200,19 @@ def build(case, target, source=identity.REPO, extra=None):
 
 
 CHECKS = os.path.join(identity.HERE, "checks")
+PUBLIC = re.compile(r"(https://github\.com/|git@github\.com:)igerber/diff-diff(\.git)?/?")
 
 
 def require_public(case, source=identity.REPO):
     """Refuse a case with a commit that is not on GitHub's main, or with uncommitted files.
 
     The corpus itself has to be as on that main. The harness's own two check cases need not be."""
+    try:
+        origin = git(source, "config", "--get", "remote.origin.url").strip()
+    except contain.Refused:
+        origin = "nowhere"
+    if not PUBLIC.fullmatch(origin):  # else its main says nothing about what is public
+        raise contain.Refused("origin is not the public repository")
     for name in ("base_sha", "head_sha"):
         revision = case.fixture.get(name)
         if revision:
