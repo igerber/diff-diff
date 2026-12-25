@@ -19,6 +19,7 @@ import pandas as pd
 
 from diff_diff._working_names import _require_columns, _unused_name, _unused_names
 from diff_diff.estimators import DifferenceInDifferences
+from diff_diff.fit_ledger import _user_helper
 from diff_diff.results import _get_significance_stars
 from diff_diff.results_base import Diagnostic, _coverage_pct
 from diff_diff.utils import safe_inference, validate_binary
@@ -343,85 +344,96 @@ def run_placebo_test(
     We Trust Differences-in-Differences Estimates? The Quarterly Journal
     of Economics, 119(1), 249-275.
     """
-    test_type = test_type.lower()
-    valid_types = ["fake_timing", "fake_group", "permutation", "leave_one_out"]
+    with _user_helper(
+        "run_placebo_test", locals(), class_name="DifferenceInDifferences", varkw="estimator_kwargs"
+    ) as record:
+        test_type = test_type.lower()
+        valid_types = ["fake_timing", "fake_group", "permutation", "leave_one_out"]
 
-    if test_type not in valid_types:
-        raise ValueError(f"test_type must be one of {valid_types}, got '{test_type}'")
+        if test_type not in valid_types:
+            raise ValueError(f"test_type must be one of {valid_types}, got '{test_type}'")
 
-    if test_type == "fake_timing":
-        _resolve_placebo_post(data, time, post_periods)  # validation only
-        return placebo_timing_test(
-            data=data,
-            outcome=outcome,
-            treatment=treatment,
-            time=time,
-            fake_treatment_period=fake_treatment_period,
-            post_periods=post_periods,
-            alpha=alpha,
-            **estimator_kwargs,
-        )
+        if test_type == "fake_timing":
+            _resolve_placebo_post(data, time, post_periods)  # validation only
+            return record.returned(
+                placebo_timing_test(
+                    data=data,
+                    outcome=outcome,
+                    treatment=treatment,
+                    time=time,
+                    fake_treatment_period=fake_treatment_period,
+                    post_periods=post_periods,
+                    alpha=alpha,
+                    **estimator_kwargs,
+                )
+            )
 
-    elif test_type == "fake_group":
-        if unit is None:
-            raise ValueError("unit is required for fake_group test")
-        if fake_treatment_group is None or len(fake_treatment_group) == 0:
-            raise ValueError("fake_treatment_group is required for fake_group test")
-        _resolve_placebo_post(data, time, post_periods)  # validation only
-        return placebo_group_test(
-            data=data,
-            outcome=outcome,
-            time=time,
-            unit=unit,
-            fake_treated_units=fake_treatment_group,
-            post_periods=post_periods,
-            alpha=alpha,
-            treatment=treatment,
-            **estimator_kwargs,
-        )
+        elif test_type == "fake_group":
+            if unit is None:
+                raise ValueError("unit is required for fake_group test")
+            if fake_treatment_group is None or len(fake_treatment_group) == 0:
+                raise ValueError("fake_treatment_group is required for fake_group test")
+            _resolve_placebo_post(data, time, post_periods)  # validation only
+            return record.returned(
+                placebo_group_test(
+                    data=data,
+                    outcome=outcome,
+                    time=time,
+                    unit=unit,
+                    fake_treated_units=fake_treatment_group,
+                    post_periods=post_periods,
+                    alpha=alpha,
+                    treatment=treatment,
+                    **estimator_kwargs,
+                )
+            )
 
-    elif test_type == "permutation":
-        if unit is None:
-            raise ValueError("unit is required for permutation test")
-        _require_placebo_columns(
-            data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
-        )
-        post_dummy = _resolve_placebo_post(data, time, post_periods)
-        data = data.copy()
-        data[_PLACEBO_POST_COL] = post_dummy
-        return permutation_test(
-            data=data,
-            outcome=outcome,
-            treatment=treatment,
-            post=_PLACEBO_POST_COL,
-            unit=unit,
-            n_permutations=n_permutations,
-            alpha=alpha,
-            seed=seed,
-            **estimator_kwargs,
-        )
+        elif test_type == "permutation":
+            if unit is None:
+                raise ValueError("unit is required for permutation test")
+            _require_placebo_columns(
+                data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
+            )
+            post_dummy = _resolve_placebo_post(data, time, post_periods)
+            data = data.copy()
+            data[_PLACEBO_POST_COL] = post_dummy
+            return record.returned(
+                permutation_test(
+                    data=data,
+                    outcome=outcome,
+                    treatment=treatment,
+                    post=_PLACEBO_POST_COL,
+                    unit=unit,
+                    n_permutations=n_permutations,
+                    alpha=alpha,
+                    seed=seed,
+                    **estimator_kwargs,
+                )
+            )
 
-    elif test_type == "leave_one_out":
-        if unit is None:
-            raise ValueError("unit is required for leave_one_out test")
-        _require_placebo_columns(
-            data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
-        )
-        post_dummy = _resolve_placebo_post(data, time, post_periods)
-        data = data.copy()
-        data[_PLACEBO_POST_COL] = post_dummy
-        return leave_one_out_test(
-            data=data,
-            outcome=outcome,
-            treatment=treatment,
-            post=_PLACEBO_POST_COL,
-            unit=unit,
-            alpha=alpha,
-            **estimator_kwargs,
-        )
+        elif test_type == "leave_one_out":
+            if unit is None:
+                raise ValueError("unit is required for leave_one_out test")
+            _require_placebo_columns(
+                data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
+            )
+            post_dummy = _resolve_placebo_post(data, time, post_periods)
+            data = data.copy()
+            data[_PLACEBO_POST_COL] = post_dummy
+            return record.returned(
+                leave_one_out_test(
+                    data=data,
+                    outcome=outcome,
+                    treatment=treatment,
+                    post=_PLACEBO_POST_COL,
+                    unit=unit,
+                    alpha=alpha,
+                    **estimator_kwargs,
+                )
+            )
 
-    # This should never be reached due to validation above
-    raise ValueError(f"Unknown test type: {test_type}")
+        # This should never be reached due to validation above
+        raise ValueError(f"Unknown test type: {test_type}")
 
 
 def placebo_timing_test(
@@ -465,57 +477,67 @@ def placebo_timing_test(
     PlaceboTestResults
         Results of the fake timing placebo test.
     """
-    _require_placebo_columns(
-        data, estimator_kwargs, outcome=outcome, treatment=treatment, time=time
-    )
-    all_periods = sorted(data[time].unique())
+    with _user_helper(
+        "placebo_timing_test",
+        locals(),
+        class_name="DifferenceInDifferences",
+        varkw="estimator_kwargs",
+    ) as record:
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, time=time
+        )
+        all_periods = sorted(data[time].unique())
 
-    # Infer post periods if not provided
-    if post_periods is None:
-        # Use second half of periods as post
-        mid = len(all_periods) // 2
-        post_periods = all_periods[mid:]
+        # Infer post periods if not provided
+        if post_periods is None:
+            # Use second half of periods as post
+            mid = len(all_periods) // 2
+            post_periods = all_periods[mid:]
 
-    # Validate fake_treatment_period is pre-treatment
-    if fake_treatment_period in post_periods:
-        raise ValueError(
-            f"fake_treatment_period ({fake_treatment_period}) must be a "
-            f"pre-treatment period, not in post_periods ({post_periods})"
+        # Validate fake_treatment_period is pre-treatment
+        if fake_treatment_period in post_periods:
+            raise ValueError(
+                f"fake_treatment_period ({fake_treatment_period}) must be a "
+                f"pre-treatment period, not in post_periods ({post_periods})"
+            )
+
+        # Use only pre-treatment data
+        pre_periods = [p for p in all_periods if p not in post_periods]
+        pre_data = data[data[time].isin(pre_periods)].copy()
+
+        # Create fake post indicator
+        fake_post = _unused_name("_fake_post", pre_data)
+        pre_data[fake_post] = (pre_data[time] >= fake_treatment_period).astype(int)
+
+        # Fit DiD on pre-treatment data with fake post
+        did = DifferenceInDifferences(**estimator_kwargs)
+        results = did.fit(pre_data, outcome=outcome, treatment=treatment, post=fake_post)
+
+        # Also fit on full data for comparison
+        data_with_post = data.copy()
+        post_col = _unused_name("_post", data_with_post)
+        data_with_post[post_col] = data_with_post[time].isin(post_periods).astype(int)
+        did_full = DifferenceInDifferences(**estimator_kwargs)
+        results_full = did_full.fit(
+            data_with_post, outcome=outcome, treatment=treatment, post=post_col
         )
 
-    # Use only pre-treatment data
-    pre_periods = [p for p in all_periods if p not in post_periods]
-    pre_data = data[data[time].isin(pre_periods)].copy()
-
-    # Create fake post indicator
-    fake_post = _unused_name("_fake_post", pre_data)
-    pre_data[fake_post] = (pre_data[time] >= fake_treatment_period).astype(int)
-
-    # Fit DiD on pre-treatment data with fake post
-    did = DifferenceInDifferences(**estimator_kwargs)
-    results = did.fit(pre_data, outcome=outcome, treatment=treatment, post=fake_post)
-
-    # Also fit on full data for comparison
-    data_with_post = data.copy()
-    post_col = _unused_name("_post", data_with_post)
-    data_with_post[post_col] = data_with_post[time].isin(post_periods).astype(int)
-    did_full = DifferenceInDifferences(**estimator_kwargs)
-    results_full = did_full.fit(data_with_post, outcome=outcome, treatment=treatment, post=post_col)
-
-    return PlaceboTestResults(
-        test_type="fake_timing",
-        placebo_effect=results.att,
-        se=results.se,
-        t_stat=results.t_stat,
-        p_value=results.p_value,
-        conf_int=results.conf_int,
-        n_obs=results.n_obs,
-        is_significant=bool(results.p_value < alpha),
-        alpha=alpha,
-        original_effect=results_full.att,
-        original_se=results_full.se,
-        fake_period=fake_treatment_period,
-    )
+        return record.returned(
+            PlaceboTestResults(
+                test_type="fake_timing",
+                placebo_effect=results.att,
+                se=results.se,
+                t_stat=results.t_stat,
+                p_value=results.p_value,
+                conf_int=results.conf_int,
+                n_obs=results.n_obs,
+                is_significant=bool(results.p_value < alpha),
+                alpha=alpha,
+                original_effect=results_full.att,
+                original_se=results_full.se,
+                fake_period=fake_treatment_period,
+            )
+        )
 
 
 def placebo_group_test(
@@ -570,86 +592,96 @@ def placebo_group_test(
     PlaceboTestResults
         Results of the fake group placebo test.
     """
-    if fake_treated_units is None or len(fake_treated_units) == 0:
-        raise ValueError("fake_treated_units must be a non-empty list")
-    _require_placebo_columns(
-        data, estimator_kwargs, outcome=outcome, time=time, unit=unit, treatment=treatment
-    )
-
-    fake_data = data.copy()
-
-    # Optionally restrict to never-treated units so the placebo is not contaminated
-    # by the real treatment effect (the BDM 2004 placebo-law design on controls).
-    if treatment is not None:
-        # Fail closed: a missing column or non-0/1 values would otherwise silently
-        # skip the ever-treated filter (groupby().max() drops NaN), running the
-        # placebo on contaminated data.
-        if treatment not in fake_data.columns:
-            raise ValueError(f"treatment column '{treatment}' not found in data")
-        if fake_data[treatment].isna().any():
-            raise ValueError(f"treatment column '{treatment}' contains missing values")
-        validate_binary(fake_data[treatment].to_numpy(), "treatment")
-        ever_treated = fake_data.groupby(unit)[treatment].max()
-        ever_treated_units = set(ever_treated[ever_treated == 1].index)
-        misused = [u for u in fake_treated_units if u in ever_treated_units]
-        if misused:
-            import warnings
-
-            warnings.warn(
-                f"{len(misused)} of fake_treated_units are themselves ever real-treated "
-                f"and will be dropped with the other real-treated units: {misused}. "
-                f"Pass only never-treated units as fake_treated_units for a valid placebo.",
-                UserWarning,
-                stacklevel=2,
-            )
-        fake_data = fake_data[~fake_data[unit].isin(ever_treated_units)].copy()
-
-    all_periods = sorted(fake_data[time].unique())
-
-    # Infer post periods if not provided
-    if post_periods is None:
-        mid = len(all_periods) // 2
-        post_periods = all_periods[mid:]
-
-    # Create fake treatment indicator
-    fake_treated, post_col = _unused_names(["_fake_treated", "_post"], fake_data)
-    fake_data[fake_treated] = fake_data[unit].isin(fake_treated_units).astype(int)
-    fake_data[post_col] = fake_data[time].isin(post_periods).astype(int)
-
-    # Guard degenerate designs (e.g., all fake_treated_units were dropped as
-    # real-treated, or no controls remain) before they surface as a cryptic
-    # LinAlgError inside the estimator.
-    if fake_data[fake_treated].sum() == 0:
-        raise ValueError(
-            "No fake-treated observations remain (all fake_treated_units were "
-            "dropped as real-treated, or are absent from the data). Pass "
-            "never-treated units as fake_treated_units."
+    with _user_helper(
+        "placebo_group_test",
+        locals(),
+        class_name="DifferenceInDifferences",
+        varkw="estimator_kwargs",
+    ) as record:
+        if fake_treated_units is None or len(fake_treated_units) == 0:
+            raise ValueError("fake_treated_units must be a non-empty list")
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, time=time, unit=unit, treatment=treatment
         )
-    if (fake_data[fake_treated] == 0).sum() == 0:
-        raise ValueError("No control (non-fake-treated) units remain for the placebo comparison.")
 
-    # Fit DiD
-    did = DifferenceInDifferences(**estimator_kwargs)
-    results = did.fit(fake_data, outcome=outcome, treatment=fake_treated, post=post_col)
+        fake_data = data.copy()
 
-    # Record the fake-treated units actually used (after any never-treated
-    # filtering), not just the originally requested list, to avoid metadata drift.
-    # Preserve the caller's order (sorting could raise TypeError on mixed-type IDs).
-    retained = set(fake_data.loc[fake_data[fake_treated] == 1, unit].unique())
-    used_fake_treated = [u for u in fake_treated_units if u in retained]
+        # Optionally restrict to never-treated units so the placebo is not contaminated
+        # by the real treatment effect (the BDM 2004 placebo-law design on controls).
+        if treatment is not None:
+            # Fail closed: a missing column or non-0/1 values would otherwise silently
+            # skip the ever-treated filter (groupby().max() drops NaN), running the
+            # placebo on contaminated data.
+            if treatment not in fake_data.columns:
+                raise ValueError(f"treatment column '{treatment}' not found in data")
+            if fake_data[treatment].isna().any():
+                raise ValueError(f"treatment column '{treatment}' contains missing values")
+            validate_binary(fake_data[treatment].to_numpy(), "treatment")
+            ever_treated = fake_data.groupby(unit)[treatment].max()
+            ever_treated_units = set(ever_treated[ever_treated == 1].index)
+            misused = [u for u in fake_treated_units if u in ever_treated_units]
+            if misused:
+                import warnings
 
-    return PlaceboTestResults(
-        test_type="fake_group",
-        placebo_effect=results.att,
-        se=results.se,
-        t_stat=results.t_stat,
-        p_value=results.p_value,
-        conf_int=results.conf_int,
-        n_obs=results.n_obs,
-        is_significant=bool(results.p_value < alpha),
-        alpha=alpha,
-        fake_group=used_fake_treated,
-    )
+                warnings.warn(
+                    f"{len(misused)} of fake_treated_units are themselves ever real-treated "
+                    f"and will be dropped with the other real-treated units: {misused}. "
+                    f"Pass only never-treated units as fake_treated_units for a valid placebo.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            fake_data = fake_data[~fake_data[unit].isin(ever_treated_units)].copy()
+
+        all_periods = sorted(fake_data[time].unique())
+
+        # Infer post periods if not provided
+        if post_periods is None:
+            mid = len(all_periods) // 2
+            post_periods = all_periods[mid:]
+
+        # Create fake treatment indicator
+        fake_treated, post_col = _unused_names(["_fake_treated", "_post"], fake_data)
+        fake_data[fake_treated] = fake_data[unit].isin(fake_treated_units).astype(int)
+        fake_data[post_col] = fake_data[time].isin(post_periods).astype(int)
+
+        # Guard degenerate designs (e.g., all fake_treated_units were dropped as
+        # real-treated, or no controls remain) before they surface as a cryptic
+        # LinAlgError inside the estimator.
+        if fake_data[fake_treated].sum() == 0:
+            raise ValueError(
+                "No fake-treated observations remain (all fake_treated_units were "
+                "dropped as real-treated, or are absent from the data). Pass "
+                "never-treated units as fake_treated_units."
+            )
+        if (fake_data[fake_treated] == 0).sum() == 0:
+            raise ValueError(
+                "No control (non-fake-treated) units remain for the placebo comparison."
+            )
+
+        # Fit DiD
+        did = DifferenceInDifferences(**estimator_kwargs)
+        results = did.fit(fake_data, outcome=outcome, treatment=fake_treated, post=post_col)
+
+        # Record the fake-treated units actually used (after any never-treated
+        # filtering), not just the originally requested list, to avoid metadata drift.
+        # Preserve the caller's order (sorting could raise TypeError on mixed-type IDs).
+        retained = set(fake_data.loc[fake_data[fake_treated] == 1, unit].unique())
+        used_fake_treated = [u for u in fake_treated_units if u in retained]
+
+        return record.returned(
+            PlaceboTestResults(
+                test_type="fake_group",
+                placebo_effect=results.att,
+                se=results.se,
+                t_stat=results.t_stat,
+                p_value=results.p_value,
+                conf_int=results.conf_int,
+                n_obs=results.n_obs,
+                is_significant=bool(results.p_value < alpha),
+                alpha=alpha,
+                fake_group=used_fake_treated,
+            )
+        )
 
 
 def permutation_test(
@@ -714,99 +746,106 @@ def permutation_test(
     full enumeration of all assignments (the R-parity reference). "Exact" is
     reserved for that full enumeration; the sampled value approximates it.
     """
-    rng = np.random.default_rng(seed)
-    _require_placebo_columns(
-        data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
-    )
-
-    # First, fit original model
-    did = DifferenceInDifferences(**estimator_kwargs)
-    time = post  # body-local name; the public parameter is post
-    original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
-    original_att = original_results.att
-
-    # Get unit-level treatment assignment
-    unit_treatment = data.groupby(unit)[treatment].first().reset_index()
-    units = unit_treatment[unit].values
-    n_treated = int(unit_treatment[treatment].sum())
-
-    # Permutation loop
-    permuted_effects = np.zeros(n_permutations)
-    perm_col = _unused_name("_perm_treatment", data)
-
-    for i in range(n_permutations):
-        # Randomly assign treatment to units
-        perm_treated_units = rng.choice(units, size=n_treated, replace=False)
-
-        # Create permuted data
-        perm_data = data.copy()
-        perm_data[perm_col] = perm_data[unit].isin(perm_treated_units).astype(int)
-
-        # Fit DiD
-        try:
-            perm_did = DifferenceInDifferences(**estimator_kwargs)
-            perm_results = perm_did.fit(perm_data, outcome=outcome, treatment=perm_col, post=time)
-            permuted_effects[i] = perm_results.att
-        except (ValueError, KeyError, np.linalg.LinAlgError):
-            # Handle edge cases where fitting fails
-            permuted_effects[i] = np.nan
-
-    # Remove any NaN values and track failure rate
-    valid_effects = permuted_effects[~np.isnan(permuted_effects)]
-    n_failed = n_permutations - len(valid_effects)
-
-    if len(valid_effects) == 0:
-        raise RuntimeError(
-            f"All {n_permutations} permutations failed. This typically occurs when:\n"
-            f"  - Treatment/control groups are too small for valid permutation\n"
-            f"  - Data contains collinearity or singular matrices after permutation\n"
-            f"  - There are too few observations per time period\n"
-            f"Consider checking data quality with validate_did_data() from diff_diff.prep."
+    with _user_helper(
+        "permutation_test", locals(), class_name="DifferenceInDifferences", varkw="estimator_kwargs"
+    ) as record:
+        rng = np.random.default_rng(seed)
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
         )
 
-    # Warn if significant number of permutations failed
-    if n_failed > 0:
-        failure_rate = n_failed / n_permutations
-        if failure_rate > 0.1:
-            import warnings
+        # First, fit original model
+        did = DifferenceInDifferences(**estimator_kwargs)
+        time = post  # body-local name; the public parameter is post
+        original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
+        original_att = original_results.att
 
-            warnings.warn(
-                f"{n_failed}/{n_permutations} permutations failed ({failure_rate:.1%}). "
-                f"Results based on {len(valid_effects)} successful permutations.",
-                UserWarning,
-                stacklevel=2,
+        # Get unit-level treatment assignment
+        unit_treatment = data.groupby(unit)[treatment].first().reset_index()
+        units = unit_treatment[unit].values
+        n_treated = int(unit_treatment[treatment].sum())
+
+        # Permutation loop
+        permuted_effects = np.zeros(n_permutations)
+        perm_col = _unused_name("_perm_treatment", data)
+
+        for i in range(n_permutations):
+            # Randomly assign treatment to units
+            perm_treated_units = rng.choice(units, size=n_treated, replace=False)
+
+            # Create permuted data
+            perm_data = data.copy()
+            perm_data[perm_col] = perm_data[unit].isin(perm_treated_units).astype(int)
+
+            # Fit DiD
+            try:
+                perm_did = DifferenceInDifferences(**estimator_kwargs)
+                perm_results = perm_did.fit(
+                    perm_data, outcome=outcome, treatment=perm_col, post=time
+                )
+                permuted_effects[i] = perm_results.att
+            except (ValueError, KeyError, np.linalg.LinAlgError):
+                # Handle edge cases where fitting fails
+                permuted_effects[i] = np.nan
+
+        # Remove any NaN values and track failure rate
+        valid_effects = permuted_effects[~np.isnan(permuted_effects)]
+        n_failed = n_permutations - len(valid_effects)
+
+        if len(valid_effects) == 0:
+            raise RuntimeError(
+                f"All {n_permutations} permutations failed. This typically occurs when:\n"
+                f"  - Treatment/control groups are too small for valid permutation\n"
+                f"  - Data contains collinearity or singular matrices after permutation\n"
+                f"  - There are too few observations per time period\n"
+                f"Consider checking data quality with validate_did_data() from diff_diff.prep."
             )
 
-    # Randomization-inference p-value (Phipson & Smyth 2010): include the observed
-    # statistic in both numerator and denominator. The 1/(B+1) floor is intrinsic
-    # (count == 0 -> 1/(B+1)), so no separate clamp is needed. With sampled
-    # permutations this converges to the exact full-enumeration value count/total.
-    count = int(np.sum(np.abs(valid_effects) >= np.abs(original_att)))
-    p_value = (1 + count) / (len(valid_effects) + 1)
+        # Warn if significant number of permutations failed
+        if n_failed > 0:
+            failure_rate = n_failed / n_permutations
+            if failure_rate > 0.1:
+                import warnings
 
-    # Compute SE and CI from permutation distribution
-    se = np.std(valid_effects, ddof=1)
-    ci_lower = np.percentile(valid_effects, alpha / 2 * 100)
-    ci_upper = np.percentile(valid_effects, (1 - alpha / 2) * 100)
+                warnings.warn(
+                    f"{n_failed}/{n_permutations} permutations failed ({failure_rate:.1%}). "
+                    f"Results based on {len(valid_effects)} successful permutations.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
-    # NOTE: Not using safe_inference — p_value is permutation-based, CI is percentile-based.
-    t_stat = original_att / se if np.isfinite(se) and se > 0 else np.nan
+        # Randomization-inference p-value (Phipson & Smyth 2010): include the observed
+        # statistic in both numerator and denominator. The 1/(B+1) floor is intrinsic
+        # (count == 0 -> 1/(B+1)), so no separate clamp is needed. With sampled
+        # permutations this converges to the exact full-enumeration value count/total.
+        count = int(np.sum(np.abs(valid_effects) >= np.abs(original_att)))
+        p_value = (1 + count) / (len(valid_effects) + 1)
 
-    return PlaceboTestResults(
-        test_type="permutation",
-        placebo_effect=np.mean(valid_effects),  # Mean of null distribution
-        se=se,
-        t_stat=t_stat,
-        p_value=p_value,
-        conf_int=(ci_lower, ci_upper),
-        n_obs=len(data),
-        is_significant=bool(p_value < alpha),
-        alpha=alpha,
-        original_effect=original_att,
-        original_se=original_results.se,
-        permutation_distribution=valid_effects,
-        n_permutations=len(valid_effects),
-    )
+        # Compute SE and CI from permutation distribution
+        se = np.std(valid_effects, ddof=1)
+        ci_lower = np.percentile(valid_effects, alpha / 2 * 100)
+        ci_upper = np.percentile(valid_effects, (1 - alpha / 2) * 100)
+
+        # NOTE: Not using safe_inference — p_value is permutation-based, CI is percentile-based.
+        t_stat = original_att / se if np.isfinite(se) and se > 0 else np.nan
+
+        return record.returned(
+            PlaceboTestResults(
+                test_type="permutation",
+                placebo_effect=np.mean(valid_effects),  # Mean of null distribution
+                se=se,
+                t_stat=t_stat,
+                p_value=p_value,
+                conf_int=(ci_lower, ci_upper),
+                n_obs=len(data),
+                is_significant=bool(p_value < alpha),
+                alpha=alpha,
+                original_effect=original_att,
+                original_se=original_results.se,
+                permutation_distribution=valid_effects,
+                n_permutations=len(valid_effects),
+            )
+        )
 
 
 def leave_one_out_test(
@@ -846,84 +885,92 @@ def leave_one_out_test(
     PlaceboTestResults
         Results with leave_one_out_effects dict mapping unit -> ATT estimate.
     """
-    _require_placebo_columns(
-        data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
-    )
-
-    # Fit original model
-    did = DifferenceInDifferences(**estimator_kwargs)
-    time = post  # body-local name; the public parameter is post
-    original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
-    original_att = original_results.att
-
-    # Get treated units
-    treated_units = data[data[treatment] == 1][unit].unique()
-
-    # Leave-one-out loop
-    loo_effects = {}
-
-    for u in treated_units:
-        # Drop this unit
-        loo_data = data[data[unit] != u].copy()
-
-        # Check we still have treated units
-        if loo_data[treatment].sum() == 0:
-            continue
-
-        try:
-            loo_did = DifferenceInDifferences(**estimator_kwargs)
-            loo_results = loo_did.fit(loo_data, outcome=outcome, treatment=treatment, post=time)
-            loo_effects[u] = loo_results.att
-        except (ValueError, KeyError, np.linalg.LinAlgError):
-            # Skip units that cause fitting issues
-            loo_effects[u] = np.nan
-
-    # Remove NaN values for statistics and track failures
-    valid_effects = [v for v in loo_effects.values() if not np.isnan(v)]
-    n_total = len(loo_effects)
-    n_failed = n_total - len(valid_effects)
-
-    if len(valid_effects) == 0:
-        raise RuntimeError(
-            f"All {n_total} leave-one-out estimates failed. This typically occurs when:\n"
-            f"  - Removing any single treated unit causes model fitting to fail\n"
-            f"  - Very few treated units (need at least 2 for LOO)\n"
-            f"  - Data has collinearity issues that manifest when units are removed\n"
-            f"Consider checking data quality and ensuring sufficient treated units."
+    with _user_helper(
+        "leave_one_out_test",
+        locals(),
+        class_name="DifferenceInDifferences",
+        varkw="estimator_kwargs",
+    ) as record:
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, post=post, unit=unit
         )
 
-    # Warn if significant number of LOO iterations failed
-    if n_failed > 0:
-        import warnings
+        # Fit original model
+        did = DifferenceInDifferences(**estimator_kwargs)
+        time = post  # body-local name; the public parameter is post
+        original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
+        original_att = original_results.att
 
-        failed_units = [u for u, v in loo_effects.items() if np.isnan(v)]
-        warnings.warn(
-            f"{n_failed}/{n_total} leave-one-out estimates failed for units: {failed_units}. "
-            f"Results based on {len(valid_effects)} successful iterations.",
-            UserWarning,
-            stacklevel=2,
+        # Get treated units
+        treated_units = data[data[treatment] == 1][unit].unique()
+
+        # Leave-one-out loop
+        loo_effects = {}
+
+        for u in treated_units:
+            # Drop this unit
+            loo_data = data[data[unit] != u].copy()
+
+            # Check we still have treated units
+            if loo_data[treatment].sum() == 0:
+                continue
+
+            try:
+                loo_did = DifferenceInDifferences(**estimator_kwargs)
+                loo_results = loo_did.fit(loo_data, outcome=outcome, treatment=treatment, post=time)
+                loo_effects[u] = loo_results.att
+            except (ValueError, KeyError, np.linalg.LinAlgError):
+                # Skip units that cause fitting issues
+                loo_effects[u] = np.nan
+
+        # Remove NaN values for statistics and track failures
+        valid_effects = [v for v in loo_effects.values() if not np.isnan(v)]
+        n_total = len(loo_effects)
+        n_failed = n_total - len(valid_effects)
+
+        if len(valid_effects) == 0:
+            raise RuntimeError(
+                f"All {n_total} leave-one-out estimates failed. This typically occurs when:\n"
+                f"  - Removing any single treated unit causes model fitting to fail\n"
+                f"  - Very few treated units (need at least 2 for LOO)\n"
+                f"  - Data has collinearity issues that manifest when units are removed\n"
+                f"Consider checking data quality and ensuring sufficient treated units."
+            )
+
+        # Warn if significant number of LOO iterations failed
+        if n_failed > 0:
+            import warnings
+
+            failed_units = [u for u, v in loo_effects.items() if np.isnan(v)]
+            warnings.warn(
+                f"{n_failed}/{n_total} leave-one-out estimates failed for units: {failed_units}. "
+                f"Results based on {len(valid_effects)} successful iterations.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        # Statistics of LOO distribution
+        mean_effect = np.mean(valid_effects)
+        se = np.std(valid_effects, ddof=1) if len(valid_effects) > 1 else np.nan
+        df = len(valid_effects) - 1 if len(valid_effects) > 1 else 1
+        t_stat, p_value, conf_int = safe_inference(mean_effect, se, alpha=alpha, df=df)
+
+        return record.returned(
+            PlaceboTestResults(
+                test_type="leave_one_out",
+                placebo_effect=mean_effect,
+                se=se,
+                t_stat=t_stat,
+                p_value=p_value,
+                conf_int=conf_int,
+                n_obs=len(data),
+                is_significant=bool(p_value < alpha),
+                alpha=alpha,
+                original_effect=original_att,
+                original_se=original_results.se,
+                leave_one_out_effects=loo_effects,
+            )
         )
-
-    # Statistics of LOO distribution
-    mean_effect = np.mean(valid_effects)
-    se = np.std(valid_effects, ddof=1) if len(valid_effects) > 1 else np.nan
-    df = len(valid_effects) - 1 if len(valid_effects) > 1 else 1
-    t_stat, p_value, conf_int = safe_inference(mean_effect, se, alpha=alpha, df=df)
-
-    return PlaceboTestResults(
-        test_type="leave_one_out",
-        placebo_effect=mean_effect,
-        se=se,
-        t_stat=t_stat,
-        p_value=p_value,
-        conf_int=conf_int,
-        n_obs=len(data),
-        is_significant=bool(p_value < alpha),
-        alpha=alpha,
-        original_effect=original_att,
-        original_se=original_results.se,
-        leave_one_out_effects=loo_effects,
-    )
 
 
 def run_all_placebo_tests(
@@ -984,76 +1031,82 @@ def run_all_placebo_tests(
         Dictionary mapping test names to PlaceboTestResults.
         Keys: "fake_timing_{period}", "permutation", "leave_one_out"
     """
-    post_dummy = _resolve_placebo_post(data, time, post_periods)
-    _require_placebo_columns(
-        data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
-    )
-    dummy_data = data.copy()
-    dummy_data[_PLACEBO_POST_COL] = post_dummy
+    with _user_helper(
+        "run_all_placebo_tests",
+        locals(),
+        class_name="DifferenceInDifferences",
+        varkw="estimator_kwargs",
+    ) as record:
+        post_dummy = _resolve_placebo_post(data, time, post_periods)
+        _require_placebo_columns(
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, unit=unit
+        )
+        dummy_data = data.copy()
+        dummy_data[_PLACEBO_POST_COL] = post_dummy
 
-    results = {}
+        results = {}
 
-    # Fake timing tests for each pre-period (except first)
-    for period in pre_periods[1:]:  # Skip first period
+        # Fake timing tests for each pre-period (except first)
+        for period in pre_periods[1:]:  # Skip first period
+            try:
+                test_result = placebo_timing_test(
+                    data=data,
+                    outcome=outcome,
+                    treatment=treatment,
+                    time=time,
+                    fake_treatment_period=period,
+                    post_periods=post_periods,
+                    alpha=alpha,
+                    **estimator_kwargs,
+                )
+                results[f"fake_timing_{period}"] = test_result
+            except Exception as e:
+                # Store structured error info for debugging
+                results[f"fake_timing_{period}"] = {
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                    "test_type": "fake_timing",
+                    "period": period,
+                }
+
+        # Permutation test
         try:
-            test_result = placebo_timing_test(
-                data=data,
+            perm_result = permutation_test(
+                data=dummy_data,
                 outcome=outcome,
                 treatment=treatment,
-                time=time,
-                fake_treatment_period=period,
-                post_periods=post_periods,
+                post=_PLACEBO_POST_COL,
+                unit=unit,
+                n_permutations=n_permutations,
+                alpha=alpha,
+                seed=seed,
+                **estimator_kwargs,
+            )
+            results["permutation"] = perm_result
+        except Exception as e:
+            results["permutation"] = {
+                "error": str(e),
+                "error_type": type(e).__name__,
+                "test_type": "permutation",
+            }
+
+        # Leave-one-out test
+        try:
+            loo_result = leave_one_out_test(
+                data=dummy_data,
+                outcome=outcome,
+                treatment=treatment,
+                post=_PLACEBO_POST_COL,
+                unit=unit,
                 alpha=alpha,
                 **estimator_kwargs,
             )
-            results[f"fake_timing_{period}"] = test_result
+            results["leave_one_out"] = loo_result
         except Exception as e:
-            # Store structured error info for debugging
-            results[f"fake_timing_{period}"] = {
+            results["leave_one_out"] = {
                 "error": str(e),
                 "error_type": type(e).__name__,
-                "test_type": "fake_timing",
-                "period": period,
+                "test_type": "leave_one_out",
             }
 
-    # Permutation test
-    try:
-        perm_result = permutation_test(
-            data=dummy_data,
-            outcome=outcome,
-            treatment=treatment,
-            post=_PLACEBO_POST_COL,
-            unit=unit,
-            n_permutations=n_permutations,
-            alpha=alpha,
-            seed=seed,
-            **estimator_kwargs,
-        )
-        results["permutation"] = perm_result
-    except Exception as e:
-        results["permutation"] = {
-            "error": str(e),
-            "error_type": type(e).__name__,
-            "test_type": "permutation",
-        }
-
-    # Leave-one-out test
-    try:
-        loo_result = leave_one_out_test(
-            data=dummy_data,
-            outcome=outcome,
-            treatment=treatment,
-            post=_PLACEBO_POST_COL,
-            unit=unit,
-            alpha=alpha,
-            **estimator_kwargs,
-        )
-        results["leave_one_out"] = loo_result
-    except Exception as e:
-        results["leave_one_out"] = {
-            "error": str(e),
-            "error_type": type(e).__name__,
-            "test_type": "leave_one_out",
-        }
-
-    return results
+        return record.returned(results)

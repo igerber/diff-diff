@@ -30,6 +30,7 @@ from scipy import optimize
 from diff_diff._base import BaseEstimator
 from diff_diff._treated_support import SUPPORT_ATTR, UNITS_PER_PRE_PERIOD, too_few_for
 from diff_diff.aggregation import resolve_inference_df
+from diff_diff.fit_ledger import _user_helper
 from diff_diff.results_base import Diagnostic, _coverage_pct, _validate_vcov_subblock
 from diff_diff.utils import _get_critical_value
 
@@ -3502,40 +3503,43 @@ class HonestDiD(BaseEstimator):
         SensitivityResults
             Results containing bounds and CIs for each M value.
         """
-        if M_grid is None:
-            M_grid = _default_M_grid(self.method)
+        with _user_helper("HonestDiD.sensitivity_analysis", locals()) as record:
+            if M_grid is None:
+                M_grid = _default_M_grid(self.method)
 
-        M_values = np.array(M_grid)
-        if np.any(M_values < 0):
-            raise ValueError(f"M must be non-negative; M_grid has a negative value: {M_grid}")
-        bounds_list = []
-        ci_list = []
+            M_values = np.array(M_grid)
+            if np.any(M_values < 0):
+                raise ValueError(f"M must be non-negative; M_grid has a negative value: {M_grid}")
+            bounds_list = []
+            ci_list = []
 
-        for M in M_values:
-            result = self.fit(results, M=M)
-            bounds_list.append((result.lb, result.ub))
-            ci_list.append((result.ci_lb, result.ci_ub))
+            for M in M_values:
+                result = self.fit(results, M=M)
+                bounds_list.append((result.lb, result.ub))
+                ci_list.append((result.ci_lb, result.ci_ub))
 
-        # Find breakdown value
-        breakdown_M = self._find_breakdown(results, M_values, ci_list)
+            # Find breakdown value
+            breakdown_M = self._find_breakdown(results, M_values, ci_list)
 
-        # Get original estimate info
-        with warnings.catch_warnings():
-            # Read for the estimate only; a grid that holds M=0 has warned above.
-            warnings.filterwarnings("ignore", message=_SMALL_SMOOTHNESS, category=UserWarning)
-            with self._quiet_combined_fallback():
-                first_result = self.fit(results, M=0)
+            # Get original estimate info
+            with warnings.catch_warnings():
+                # Read for the estimate only; a grid that holds M=0 has warned above.
+                warnings.filterwarnings("ignore", message=_SMALL_SMOOTHNESS, category=UserWarning)
+                with self._quiet_combined_fallback():
+                    first_result = self.fit(results, M=0)
 
-        return SensitivityResults(
-            M_values=M_values,
-            bounds=bounds_list,
-            robust_cis=ci_list,
-            breakdown_M=breakdown_M,
-            method=self.method,
-            original_estimate=first_result.original_estimate,
-            original_se=first_result.original_se,
-            alpha=self.alpha,
-        )
+            return record.returned(
+                SensitivityResults(
+                    M_values=M_values,
+                    bounds=bounds_list,
+                    robust_cis=ci_list,
+                    breakdown_M=breakdown_M,
+                    method=self.method,
+                    original_estimate=first_result.original_estimate,
+                    original_se=first_result.original_se,
+                    alpha=self.alpha,
+                )
+            )
 
     def power_by_M(
         self,
@@ -3655,156 +3659,163 @@ class HonestDiD(BaseEstimator):
         default grid for ``method="smoothness"`` has six values above 0; pass
         a short ``M_grid`` in the units of your outcome.
         """
-        from diff_diff.design import (
-            _DATA_DEPENDENT_ERRORS,
-            _PLACEBO_ESTIMAND,
-            _PLACEBO_WINDOW,
-            _declared_alpha_problem,
-            _placebo_draw_record,
-            _reemit,
-            _resolve_event_study,
-            _size_withheld_message,
-        )
-        from diff_diff.results_base import EventStudyResults
+        with _user_helper("HonestDiD.power_by_M", locals()) as record:
+            from diff_diff.design import (
+                _DATA_DEPENDENT_ERRORS,
+                _PLACEBO_ESTIMAND,
+                _PLACEBO_WINDOW,
+                _declared_alpha_problem,
+                _placebo_draw_record,
+                _reemit,
+                _resolve_event_study,
+                _size_withheld_message,
+            )
+            from diff_diff.results_base import EventStudyResults
 
-        surface, _diagnosis, _label = _resolve_event_study(results)
-        if not (isinstance(surface, EventStudyResults) and surface.estimand == _PLACEBO_ESTIMAND):
-            raise TypeError(
-                "power_by_M plans a sensitivity analysis from a design diagnosis "
-                "(diagnose_design(..., event_study=True)) or one of its placebo "
-                f"event studies; got {type(results).__name__}. For a fitted model "
-                "use sensitivity_analysis."
-            )
-        withheld_message = _size_withheld_message(surface, "sensitivity")
-        if withheld_message is not None:
-            raise ValueError(withheld_message)
-        window = getattr(surface, _PLACEBO_WINDOW, None)
-        if window is not None:
-            alpha_problem = _declared_alpha_problem(self.alpha)
-            if alpha_problem is not None:
-                raise ValueError(
-                    f"alpha must be below 1/3 to plan on the placebo dates of "
-                    f"declared treated units, got HonestDiD(alpha={self.alpha:g}): "
-                    f"{alpha_problem}."
-                )
-        if self.method == "combined":
-            raise ValueError(
-                "power_by_M does not plan method='combined': it intersects the "
-                "smoothness and relative-magnitudes bounds, a library construction "
-                "that Rambachan & Roth (2023) do not study, so its interval has no "
-                "coverage guarantee. Plan method='smoothness' or "
-                "method='relative_magnitude'."
-            )
-        if M_grid is None:
-            M_grid = _default_M_grid(self.method)
-        try:
-            M_values = np.asarray(list(M_grid), dtype=float).ravel()
-        except (TypeError, ValueError):
-            raise ValueError(f"M_grid must be a list of numbers, got {M_grid!r}") from None
-        if M_values.size == 0 or not np.all(np.isfinite(M_values)) or np.any(M_values < 0):
-            raise ValueError(
-                f"M_grid must be a non-empty list of finite, non-negative values, got {M_grid!r}"
-            )
-        if isinstance(power, bool) or not isinstance(power, (int, float, np.floating)):
-            raise ValueError(f"power must be a number between 0 and 1, got {power!r}")
-        if not 0.0 < float(power) < 1.0:
-            raise ValueError(f"power must be between 0 and 1, got {power!r}")
-        if effect_size is not None:
-            if isinstance(effect_size, bool) or not isinstance(
-                effect_size, (int, float, np.integer, np.floating)
+            surface, _diagnosis, _label = _resolve_event_study(results)
+            if not (
+                isinstance(surface, EventStudyResults) and surface.estimand == _PLACEBO_ESTIMAND
             ):
-                raise ValueError(f"effect_size must be a finite number, got {effect_size!r}")
-            if not np.isfinite(effect_size):
-                raise ValueError(f"effect_size must be a finite number, got {effect_size!r}")
-            effect_size = float(effect_size)
-        draws, n_lost = _placebo_draw_record(surface)
+                raise TypeError(
+                    "power_by_M plans a sensitivity analysis from a design diagnosis "
+                    "(diagnose_design(..., event_study=True)) or one of its placebo "
+                    f"event studies; got {type(results).__name__}. For a fitted model "
+                    "use sensitivity_analysis."
+                )
+            withheld_message = _size_withheld_message(surface, "sensitivity")
+            if withheld_message is not None:
+                raise ValueError(withheld_message)
+            window = getattr(surface, _PLACEBO_WINDOW, None)
+            if window is not None:
+                alpha_problem = _declared_alpha_problem(self.alpha)
+                if alpha_problem is not None:
+                    raise ValueError(
+                        f"alpha must be below 1/3 to plan on the placebo dates of "
+                        f"declared treated units, got HonestDiD(alpha={self.alpha:g}): "
+                        f"{alpha_problem}."
+                    )
+            if self.method == "combined":
+                raise ValueError(
+                    "power_by_M does not plan method='combined': it intersects the "
+                    "smoothness and relative-magnitudes bounds, a library construction "
+                    "that Rambachan & Roth (2023) do not study, so its interval has no "
+                    "coverage guarantee. Plan method='smoothness' or "
+                    "method='relative_magnitude'."
+                )
+            if M_grid is None:
+                M_grid = _default_M_grid(self.method)
+            try:
+                M_values = np.asarray(list(M_grid), dtype=float).ravel()
+            except (TypeError, ValueError):
+                raise ValueError(f"M_grid must be a list of numbers, got {M_grid!r}") from None
+            if M_values.size == 0 or not np.all(np.isfinite(M_values)) or np.any(M_values < 0):
+                raise ValueError(
+                    f"M_grid must be a non-empty list of finite, non-negative values, got {M_grid!r}"
+                )
+            if isinstance(power, bool) or not isinstance(power, (int, float, np.floating)):
+                raise ValueError(f"power must be a number between 0 and 1, got {power!r}")
+            if not 0.0 < float(power) < 1.0:
+                raise ValueError(f"power must be between 0 and 1, got {power!r}")
+            if effect_size is not None:
+                if isinstance(effect_size, bool) or not isinstance(
+                    effect_size, (int, float, np.integer, np.floating)
+                ):
+                    raise ValueError(f"effect_size must be a finite number, got {effect_size!r}")
+                if not np.isfinite(effect_size):
+                    raise ValueError(f"effect_size must be a finite number, got {effect_size!r}")
+                effect_size = float(effect_size)
+            draws, n_lost = _placebo_draw_record(surface)
 
-        if progress:
-            source = (
-                f"{len(draws)} placebo dates (window {window})"
-                if window is not None
-                else f"{len(draws)} placebo draws"
-            )
-            print(f"  power_by_M: method={self.method}, {source}, {M_values.size} values of M")
-        rows: List[Dict[str, Any]] = []
-        errors: Dict[str, int] = {}
-        captured: List[warnings.WarningMessage] = []
-        for M in M_values:
-            ci_lb = np.full(len(draws), np.nan)
-            ci_ub = np.full(len(draws), np.nan)
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                for position, draw in enumerate(draws):
-                    try:
-                        fitted = self.fit(draw, M=float(M))
-                    except _DATA_DEPENDENT_ERRORS as exc:
-                        message = f"{type(exc).__name__}: {exc}"
-                        errors[message] = errors.get(message, 0) + 1
-                        continue
-                    ci_lb[position] = fitted.ci_lb
-                    ci_ub[position] = fitted.ci_ub
-            # The draws' own rejection rate, counted below, replaces this warning.
-            captured.extend(w for w in caught if not str(w.message).startswith(_SMALL_SMOOTHNESS))
-            row = _score_planned_intervals(
-                ci_lb, ci_ub, n_lost, self.alpha, float(power), effect_size, window=window
-            )
-            row = {"M": float(M), **row}
-            rows.append(row)
             if progress:
-                rate = row["placebo_rejection_rate"]
-                rate_text = "n/a" if np.isnan(rate) else f"{rate:.1%}"
-                print(
-                    f"  power_by_M: M={float(M):g}: excludes zero with no effect in "
-                    f"{rate_text} ({row['n_simulations']} scored, "
-                    f"{row['n_simulation_failures']} lost)"
-                )
-        _reemit("HonestDiD.power_by_M", captured, stacklevel=3)
-
-        if not any(row["n_simulations"] for row in rows):
-            reason = max(errors, key=lambda key: errors[key]) if errors else "no finite interval"
-            raise ValueError(
-                "This sensitivity analysis could not be computed on any placebo "
-                f"draw, so it would not run on this design either. Most frequent "
-                f"error: {reason}"
-            )
-        withheld = [row for row in rows if not row["size_controlled"]]
-        if withheld:
-            parts = []
-            for row in withheld:
-                total = row["n_simulations"] + row["n_simulation_failures"]
-                rate = row["placebo_rejection_rate"]
-                rate_text = "n/a" if np.isnan(rate) else f"{rate:.1%}"
-                parts.append(
-                    f"M={row['M']:g} (excludes zero with no effect in {rate_text}; "
-                    f"{row['n_simulation_failures']} of {total} replicates lost)"
-                )
-            warnings.warn(
-                "No planned power or MDE is reported where the robust interval "
-                f"fails the size check at alpha={self.alpha:g} on the placebo "
-                f"draws: {'; '.join(parts)}. An interval that excludes zero too "
-                "often when no effect is present, or that could not be computed "
-                "on more than 10% of the replicates, has no meaningful power."
-                + (
-                    " With declared treated units the dates are dependent and the "
-                    "bound uses their effective number; a row also fails when that "
-                    "bound reaches 50% (too few effective dates for the check)."
+                source = (
+                    f"{len(draws)} placebo dates (window {window})"
                     if window is not None
-                    else ""
-                ),
-                UserWarning,
-                stacklevel=2,
-            )
-        columns = [
-            "M",
-            "placebo_rejection_rate",
-            "ci_width",
-            "mde",
-            "power",
-            "n_simulations",
-            "n_simulation_failures",
-            "size_controlled",
-        ]
-        return pd.DataFrame(rows)[columns]
+                    else f"{len(draws)} placebo draws"
+                )
+                print(f"  power_by_M: method={self.method}, {source}, {M_values.size} values of M")
+            rows: List[Dict[str, Any]] = []
+            errors: Dict[str, int] = {}
+            captured: List[warnings.WarningMessage] = []
+            for M in M_values:
+                ci_lb = np.full(len(draws), np.nan)
+                ci_ub = np.full(len(draws), np.nan)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    for position, draw in enumerate(draws):
+                        try:
+                            fitted = self.fit(draw, M=float(M))
+                        except _DATA_DEPENDENT_ERRORS as exc:
+                            message = f"{type(exc).__name__}: {exc}"
+                            errors[message] = errors.get(message, 0) + 1
+                            continue
+                        ci_lb[position] = fitted.ci_lb
+                        ci_ub[position] = fitted.ci_ub
+                # The draws' own rejection rate, counted below, replaces this warning.
+                captured.extend(
+                    w for w in caught if not str(w.message).startswith(_SMALL_SMOOTHNESS)
+                )
+                row = _score_planned_intervals(
+                    ci_lb, ci_ub, n_lost, self.alpha, float(power), effect_size, window=window
+                )
+                row = {"M": float(M), **row}
+                rows.append(row)
+                if progress:
+                    rate = row["placebo_rejection_rate"]
+                    rate_text = "n/a" if np.isnan(rate) else f"{rate:.1%}"
+                    print(
+                        f"  power_by_M: M={float(M):g}: excludes zero with no effect in "
+                        f"{rate_text} ({row['n_simulations']} scored, "
+                        f"{row['n_simulation_failures']} lost)"
+                    )
+            _reemit("HonestDiD.power_by_M", captured, stacklevel=3)
+
+            if not any(row["n_simulations"] for row in rows):
+                reason = (
+                    max(errors, key=lambda key: errors[key]) if errors else "no finite interval"
+                )
+                raise ValueError(
+                    "This sensitivity analysis could not be computed on any placebo "
+                    f"draw, so it would not run on this design either. Most frequent "
+                    f"error: {reason}"
+                )
+            withheld = [row for row in rows if not row["size_controlled"]]
+            if withheld:
+                parts = []
+                for row in withheld:
+                    total = row["n_simulations"] + row["n_simulation_failures"]
+                    rate = row["placebo_rejection_rate"]
+                    rate_text = "n/a" if np.isnan(rate) else f"{rate:.1%}"
+                    parts.append(
+                        f"M={row['M']:g} (excludes zero with no effect in {rate_text}; "
+                        f"{row['n_simulation_failures']} of {total} replicates lost)"
+                    )
+                warnings.warn(
+                    "No planned power or MDE is reported where the robust interval "
+                    f"fails the size check at alpha={self.alpha:g} on the placebo "
+                    f"draws: {'; '.join(parts)}. An interval that excludes zero too "
+                    "often when no effect is present, or that could not be computed "
+                    "on more than 10% of the replicates, has no meaningful power."
+                    + (
+                        " With declared treated units the dates are dependent and the "
+                        "bound uses their effective number; a row also fails when that "
+                        "bound reaches 50% (too few effective dates for the check)."
+                        if window is not None
+                        else ""
+                    ),
+                    UserWarning,
+                    stacklevel=2,
+                )
+            columns = [
+                "M",
+                "placebo_rejection_rate",
+                "ci_width",
+                "mde",
+                "power",
+                "n_simulations",
+                "n_simulation_failures",
+                "size_controlled",
+            ]
+            return record.returned(pd.DataFrame(rows)[columns])
 
     def _find_breakdown(
         self, results: Any, M_values: np.ndarray, ci_list: List[Tuple[float, float]]
@@ -3880,36 +3891,38 @@ class HonestDiD(BaseEstimator):
             Breakdown value, or None if effect is always significant.
         """
 
-        def _ci_covers_zero(r):
-            if not (np.isfinite(r.ci_lb) and np.isfinite(r.ci_ub)):
-                return True  # Undefined CIs are not "significant"
-            return r.ci_lb <= 0 <= r.ci_ub
+        with _user_helper("HonestDiD.breakdown_value", locals()) as record:
 
-        # Check at M=0
-        with self._quiet_combined_fallback():
-            result_0 = self.fit(results, M=0)
-        if _ci_covers_zero(result_0):
-            return 0.0
+            def _ci_covers_zero(r):
+                if not (np.isfinite(r.ci_lb) and np.isfinite(r.ci_ub)):
+                    return True  # Undefined CIs are not "significant"
+                return r.ci_lb <= 0 <= r.ci_ub
 
-        # Check if significant even for large M
-        with self._quiet_combined_fallback():
-            result_large = self.fit(results, M=10)
-        if not _ci_covers_zero(result_large):
-            return None  # Always significant
-
-        # Binary search
-        lo, hi = 0.0, 10.0
-
-        while hi - lo > tol:
-            mid = (lo + hi) / 2
+            # Check at M=0
             with self._quiet_combined_fallback():
-                result = self.fit(results, M=mid)
-            if _ci_covers_zero(result):
-                hi = mid
-            else:
-                lo = mid
+                result_0 = self.fit(results, M=0)
+            if _ci_covers_zero(result_0):
+                return record.returned(0.0)
 
-        return (lo + hi) / 2
+            # Check if significant even for large M
+            with self._quiet_combined_fallback():
+                result_large = self.fit(results, M=10)
+            if not _ci_covers_zero(result_large):
+                return record.returned(None)  # Always significant
+
+            # Binary search
+            lo, hi = 0.0, 10.0
+
+            while hi - lo > tol:
+                mid = (lo + hi) / 2
+                with self._quiet_combined_fallback():
+                    result = self.fit(results, M=mid)
+                if _ci_covers_zero(result):
+                    hi = mid
+                else:
+                    lo = mid
+
+            return record.returned((lo + hi) / 2)
 
 
 # =============================================================================
@@ -4084,6 +4097,10 @@ def sensitivity_plot(
     ax : matplotlib.axes.Axes
         The axes with the plot.
     """
-    honest = HonestDiD(method=method, alpha=alpha)
-    sensitivity = honest.sensitivity_analysis(results, M_grid=M_grid)
-    return sensitivity.plot(ax=ax, **kwargs)
+    with _user_helper(
+        "sensitivity_plot", locals(), class_name="HonestDiD", varkw="kwargs", skip=("ax",)
+    ) as record:
+        honest = HonestDiD(method=method, alpha=alpha)
+        sensitivity = honest.sensitivity_analysis(results, M_grid=M_grid)
+        record.result_from(sensitivity)
+        return record.returned(sensitivity.plot(ax=ax, **kwargs))

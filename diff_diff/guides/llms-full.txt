@@ -3645,7 +3645,7 @@ with FitLedger() as ledger:
     cs = CallawaySantAnna().fit(df, outcome="y", unit="id", time="t", first_treat="g")
     sa = SunAbraham().fit(df, outcome="y", unit="id", time="t", first_treat="g")
 
-ledger.to_dataframe()          # one row per fit: class_name, source, status, att, se, ...
+ledger.to_dataframe()          # one row per entry: class_name, source, status, att, se, ...
 ledger.entry_for(cs)           # the entry whose fit returned cs
 text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
@@ -3667,7 +3667,7 @@ FitLedger.project_off()             # stops recording, keeps the records
 
 From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show`
 (the project folder as an optional last argument). `show` prints the summary and
-one line per fit, and exits 1 when the records do not verify.
+one line per entry, and exits 1 when the records do not verify.
 
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
 afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
@@ -3702,13 +3702,27 @@ error messages.
   `result` adds the `coefficients` of the returned table; a direct
   `CallawaySantAnna` / `SunAbraham` / `ImputationDiD` fit keeps its scalar
   headline.
+- Robustness helpers record one entry per call: `HonestDiD.sensitivity_analysis`
+  / `breakdown_value` / `power_by_M`, `sensitivity_plot`,
+  `PreTrendsPower.power_at` / `sensitivity_to_honest_did`, `run_placebo_test`,
+  `run_all_placebo_tests`, `placebo_timing_test`, `placebo_group_test`,
+  `permutation_test`, `leave_one_out_test`, `TwoWayFixedEffects.decompose`,
+  `EfficientDiD.hausman_pretest`. `source` names the helper, `class_name` the
+  estimator it runs, `kind` is `diagnostic`, `arguments` are the helper's own
+  (without `sensitivity_plot`'s `ax`), and `params` is None for the functions,
+  `hausman_pretest` and `decompose`. `result` holds what the call returned:
+  `fields` (a single number as `value`; for `hausman_pretest` also
+  `cohorts_compared`, the cohorts the test covers; `att_all` / `att_post` cover
+  every cohort their fit estimates) and, for a sensitivity grid, `power_by_M`,
+  `hausman_pretest` (one row per horizon compared) or `run_all_placebo_tests`,
+  `grid`: `{"n": rows, "columns": {name: [...]}}` with the first 200 rows (also
+  the `grid` column of `to_dataframe()`). A test that failed in `run_all_placebo_tests` keeps only
+  its `error_type`. A helper that library code calls is not recorded.
 - `LinearRegression.fit()` is recorded with its arrays as digests and its
   result as the number of coefficients plus the estimate and SE of the first
   200 (keyed by position); its p-values and intervals are not recorded.
 - Not recorded: bootstrap/jackknife refits, `diagnose_design` and
-  `simulate_power` replicates, `HonestDiD.sensitivity_analysis` /
-  `power_by_M`, `PreTrendsPower.power_at` / `sensitivity_to_honest_did`,
-  `EfficientDiD.hausman_pretest`, placebo helpers, `TwoWayFixedEffects.decompose`,
+  `simulate_power` replicates, the fits inside a robustness helper,
   `DiagnosticReport` / `BusinessReport` checks, fits in a
   context that does not inherit the ledger (a `ContextVar`), a `fit` on your
   own subclass that is not a plain function (classmethod, staticmethod,
