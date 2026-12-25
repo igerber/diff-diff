@@ -459,7 +459,7 @@ def test_reading_a_claude_transcript():
     assert runners.Claude.read(limit, {}, None).limit
 
 
-def test_no_program_takes_an_option_as_its_prompt():
+def test_no_program_takes_an_option_as_its_prompt(root):
     argv = runners.Agy.argv(ARMS["neon"], "/b")
     assert "--print" not in argv and argv[-2:] == ["--model", "gemini-4-neon-xhigh"]
     assert json.loads(runners.Agy.message("a\nb"))["message"] == {"content": "a\nb"}
