@@ -266,7 +266,8 @@ Restrictions
   (pweight-only) weights the moment kernels and passes ``sample_weight``
   into the nuisance learners; two variance lanes. Full-design TSL
   (weights/strata/PSU/FPC) switches to PSU-cohesive cross-fitting folds
-  when the PSU is strictly coarser than the sampling unit and uses
+  when the PSU is strictly coarser than the sampling unit (at most
+  as many folds as PSUs with a positive-weight unit) and uses
   design-based variance with ``df = n_PSU - n_strata`` t-inference: PSU
   designs get the cluster-robust survey kernel per cell, strata/FPC-only
   designs use the weighted influence-function per-cell SE with the full
