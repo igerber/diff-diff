@@ -147,7 +147,10 @@ class _EfficientAggregationMixin:
             self._survey_df = reduced
 
     def _compute_survey_eif_se(self, eif_vals: np.ndarray) -> float:
-        """Compute SE from EIF scores using Taylor Series Linearization.
+        """Design-based SE of ``sum(w * eif) / sum(w)`` (Taylor linearization or replicates).
+
+        Every weight type weights the EIF once, as the overall and event-study
+        aggregates and the bootstrap do.
 
         Uses the pre-built unit-level ``_unit_resolved_survey`` constructed
         once in ``fit()`` (or carried by the post-fit aggregation kit),
@@ -156,23 +159,20 @@ class _EfficientAggregationMixin:
         """
         # Built once in fit() before any call lands here (see docstring).
         assert self._unit_resolved_survey is not None
+        w = self._unit_resolved_survey.weights
+        psi_scaled = w * eif_vals / w.sum()
         if self._unit_resolved_survey.uses_replicate_variance:
             from diff_diff.survey import compute_replicate_if_variance
 
-            # Score-scale IFs to match TSL bread: psi = w * eif / sum(w)
-            w = self._unit_resolved_survey.weights
-            psi_scaled = w * eif_vals / w.sum()
             variance, n_valid = compute_replicate_if_variance(
                 psi_scaled, self._unit_resolved_survey
             )
             self._note_replicate_n_valid(n_valid)
-            return float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
+        else:
+            from diff_diff.survey import compute_survey_if_variance
 
-        from diff_diff.survey import compute_survey_vcov
-
-        X_ones = np.ones((len(eif_vals), 1))
-        vcov = compute_survey_vcov(X_ones, eif_vals, self._unit_resolved_survey)
-        return float(np.sqrt(np.abs(vcov[0, 0])))
+            variance = compute_survey_if_variance(psi_scaled, self._unit_resolved_survey)
+        return float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
 
     def _eif_se(
         self,
@@ -193,8 +193,8 @@ class _EfficientAggregationMixin:
 
     # -- Aggregation helpers --------------------------------------------------
 
+    @staticmethod
     def _compute_wif_contribution(
-        self,
         keepers: List[Tuple],
         effects: np.ndarray,
         unit_cohorts: np.ndarray,
@@ -222,37 +222,29 @@ class _EfficientAggregationMixin:
             Total number of units.
         unit_weights : ndarray, shape (n_units,), optional
             Survey weights at the unit level.  When provided, uses the
-            survey-weighted WIF formula: IF_i(p_g) = (w_i * 1{G_i=g} - pg_k).
+            survey-weighted share: IF_i(p_g) = w_i * 1{G_i=g} - pg.
 
         Returns
         -------
         ndarray, shape (n_units,)
-            WIF contribution at O(1) scale, additive with ``agg_eif``.
+            WIF contribution at O(1) scale, additive with ``agg_eif``. Exactly
+            zero when a single cohort contributes.
         """
-        groups_for_keepers = np.array([g for (g, t) in keepers])
-        pg_keepers = np.array([cohort_fractions.get(g, 0.0) for g, t in keepers])
-        sum_pg = pg_keepers.sum()
-        if sum_pg == 0:
-            return np.zeros(n_units)
-
-        indicator = (unit_cohorts[:, None] == groups_for_keepers[None, :]).astype(float)
-
-        if unit_weights is not None:
-            # Survey-weighted WIF (matches staggered_aggregation.py:392-401):
-            # IF_i(p_g) = (w_i * 1{G_i=g} - pg_k), NOT (1{G_i=g} - pg_k)
-            weighted_indicator = indicator * unit_weights[:, None]
-            indicator_diff = weighted_indicator - pg_keepers
-            indicator_sum = np.sum(indicator_diff, axis=1)
-        else:
-            indicator_diff = indicator - pg_keepers
-            indicator_sum = np.sum(indicator_diff, axis=1)
-
+        groups = np.array([g for (g, t) in keepers])
+        pg = np.array([cohort_fractions.get(g, 0.0) for (g, t) in keepers])
+        wif = np.zeros(n_units)
+        # One contributing cohort has share 1, whatever its size: exactly zero.
+        if len(np.unique(groups[pg > 0])) < 2:
+            return wif
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-            if1 = indicator_diff / sum_pg
-            if2 = np.outer(indicator_sum, pg_keepers) / sum_pg**2
-            wif_matrix = if1 - if2
-            wif_contrib = wif_matrix @ effects
-        return wif_contrib  # O(1) scale, same as agg_eif
+            # d(aggregate)/d(p_g) = (sum over the cells of g of (effect - aggregate)) / sum(pg).
+            # The derivatives times the shares sum to zero, so centring drops out.
+            # Relative to the first effect, equal effects give exactly zero.
+            relative = effects - effects[0]
+            deviations = (relative - pg @ relative / pg.sum()) / pg.sum()
+            for g in np.unique(groups):
+                wif[unit_cohorts == g] = deviations[groups == g].sum()
+            return wif if unit_weights is None else wif * unit_weights
 
     def _aggregate_overall(
         self,

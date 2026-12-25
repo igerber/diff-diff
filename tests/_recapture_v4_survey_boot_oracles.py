@@ -30,9 +30,10 @@ The two ContinuousDiD arms (no survey design, no group surface, plus the overall
 ACRT the contract test also pins) were registered later, for the re-baseline that
 put the cohort-share and dose-mix terms into that estimator's bootstrap.
 
-``EfficientDiD.clustered_all`` and ``EfficientDiD.survey_weights_all`` are
-registered as controls: neither fit takes the PSU multiplier path, so both must
-reproduce the fixture before and after the change.
+``EfficientDiD.clustered_all`` and ``EfficientDiD.survey_weights_all`` were
+controls for the centering (neither fit takes the PSU multiplier path). The other
+EfficientDiD arms without a survey design were registered for the re-baseline that
+put the cohort-share term into that estimator's overall and event-study bootstrap.
 
 Usage::
 
@@ -50,7 +51,7 @@ fixture there proves this routine captures the same quantities the contract
 tests assert. ``--write`` splices only the arms named in ``--arms`` and refuses
 if any other registered arm moved; it records the re-baseline under
 ``provenance.rebaselines[<--record-key>]`` (``bootstrap.survey_centering`` and
-``bootstrap.continuous_share_variance`` so far), once per backend.
+``bootstrap.continuous_share_variance``, ``bootstrap.efficient_share_variance``), once per backend.
 """
 
 from __future__ import annotations
@@ -164,6 +165,24 @@ def _ed_weights_only() -> Fresh:
     return _surfaces(T._efficient_boot_fit(d, survey_design=T._efficient_survey_design()))
 
 
+def _ed_default(**est_kw: Any) -> Fresh:
+    return _surfaces(T._efficient_boot_fit(T._efficient_panel(), est_kw=est_kw))
+
+
+def _ed_covariates() -> Fresh:
+    d = T._efficient_panel().copy()
+    rng = np.random.default_rng(3)
+    d["x1"] = d["unit"].map({u: rng.normal() for u in d["unit"].unique()})
+    return _surfaces(T._efficient_boot_fit(d, covariates=["x1"]))
+
+
+def _ed_fractional() -> Fresh:
+    """Event study only, balanced at horizon 1."""
+    with T._fit_as_before_the_label_checks():
+        res = T._efficient_boot_fit(T._efficient_fractional_panel())
+        return _quiet(lambda: res.aggregate("event_study", balance_e=1)), None, res
+
+
 def _im_survey_tsl() -> Fresh:
     d, _ = T._imputation_survey_panel()
     res = T._fit_imputation(d, est_kw=T._IM_BOOT_KW, survey_design=T._imputation_survey_design())
@@ -190,6 +209,15 @@ ARMS: Dict[Tuple[str, str], Tuple[Callable[[], Fresh], int]] = {
     ("EfficientDiD", "fpc_survey_all"): (lambda: _ed_psu(fpc=200.0), T._EDID_NBOOT),
     ("EfficientDiD", "clustered_all"): (_ed_clustered, T._EDID_NBOOT),
     ("EfficientDiD", "survey_weights_all"): (_ed_weights_only, T._EDID_NBOOT),
+    ("EfficientDiD", "default_all"): (_ed_default, T._EDID_NBOOT),
+    ("EfficientDiD", "default_plain_overall"): (_overall_only(_ed_default), T._EDID_NBOOT),
+    ("EfficientDiD", "covariates_all"): (_ed_covariates, T._EDID_NBOOT),
+    ("EfficientDiD", "anticipation1_all"): (lambda: _ed_default(anticipation=1), T._EDID_NBOOT),
+    ("EfficientDiD", "alpha10_mammen_all"): (
+        lambda: _ed_default(alpha=0.10, bootstrap_weights="mammen"),
+        T._EDID_NBOOT,
+    ),
+    ("EfficientDiD", "fractional_balance_e1_es"): (_ed_fractional, T._EDID_NBOOT),
     ("ImputationDiD", "survey_tsl_all"): (_im_survey_tsl, T._IM_BOOT_KW["n_bootstrap"]),
     ("ImputationDiD", "survey_tsl_plain_overall"): (
         _overall_only(_im_survey_tsl),

@@ -178,6 +178,16 @@ and `unbalanced_all`; EfficientDiD `stratified_psu_survey_all` and
   for the 7-PSU arms, `sqrt(20/19)` (+2.6%) for the 20-PSU EfficientDiD FPC arm,
   under 1% for the unit-PSU arms, and up to 20% on the stratified arm.
 
+**EfficientDiD cohort-share bootstrap re-baseline
+(`provenance.rebaselines["bootstrap.efficient_share_variance"]`).** The overall
+and event-study multiplier bootstrap of EfficientDiD now perturbs the combined
+cell and cohort-share score, as its analytical standard errors do. All ten
+EfficientDiD bootstrap arms moved, in both backend sections;
+`tests/_recapture_v4_survey_boot_oracles.py`, which now covers all ten, rewrote
+their inference leaves after its `--check` had reproduced every arm on the
+pre-fix source under both backends. The group rows, the point estimates and the
+analytic section did not move.
+
 ## `v4_twfe_event_study_oracles.json` - TWFE event-study decoupling oracles (4.0 PR 4c-i)
 
 Numeric reference for `tests/test_twfe_event_study_decoupling.py`, captured by

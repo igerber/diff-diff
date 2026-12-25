@@ -503,10 +503,10 @@ efficient influence function values), it internally forms scores = w_i * eif_i
 and produces sandwich = (sum w)^{-2} * meat(w * eif). The scalar IF function
 `compute_survey_if_variance(psi)` produces meat(psi) directly. These are
 equivalent when psi_i = w_i * eif_i / sum(w) --- i.e., when the IF values
-are on score-scale. EfficientDiD exploits this: the TSL path passes raw EIF
-values to `compute_survey_vcov()` (which handles scaling), while the replicate
-path explicitly converts to score-scale via psi = w * eif / sum(w) before
-calling `compute_replicate_if_variance()`.
+are on score-scale. EfficientDiD converts to score-scale, psi = w * eif / sum(w), on
+both paths: `compute_survey_if_variance()` and `compute_replicate_if_variance()`.
+(With `weight_type="aweight"`, `compute_survey_vcov()` leaves w_i out of the
+scores, so it is not equivalent there.)
 
 ### Degrees of freedom
 

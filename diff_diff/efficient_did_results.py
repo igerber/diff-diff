@@ -426,6 +426,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 balance_e=(balance_e if level == "event_study" else None),
                 treatment_groups=bk["treatment_groups"],
                 cohort_fractions=bk["cohort_fractions"],
+                unit_cohorts=bk["unit_cohorts"],
                 cluster_indices=bk["cluster_indices"],
                 n_clusters=bk["n_clusters"],
                 resolved_survey=bk["resolved_survey_unit"],
