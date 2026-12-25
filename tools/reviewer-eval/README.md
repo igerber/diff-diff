@@ -245,7 +245,8 @@ python run_cross_lab.py costs          # all attempts, failed ones included
   API outside the sandbox, where they must work, and inside, where they must be refused. Commands that
   call a model refuse to start unless stage A passed with exactly the same files, programs, tools and rules.
 - **An approved id works once,** and only for the sessions that the estimate listed, with the same case
-  files and programs. Every commit of a case has to be on `origin/main`, and the files
+  files and programs. Every commit of a case has to be on `origin/main`, which is
+  compared with GitHub's main before the first session, and the files
   of the corpus have to be as they are there. A resume needs a new
   estimate.
 - **Every attempt is kept** in `/Users/Shared/ddr/results/attempts`: the transcript with login values
@@ -257,8 +258,8 @@ python run_cross_lab.py costs          # all attempts, failed ones included
 - **Logins:** Codex uses the login of this account, without the token that renews it, so a review can neither
   end nor replace the real login. A run does not start if the login would end before it. Claude Code needs `claude setup-token`, saved in
   `~/.claude-eval-token` with mode 600. `login-agy` signs in to `agy` inside the sandbox and saves that
-  login in `~/.agy-eval-login`, so the keychain stays closed. Each review gets a copy that lasts an hour
-  and cannot be renewed. Turn "Enable Telemetry" off in the `/config`
+  login in `~/.agy-eval-login`, so the keychain stays closed. Each review gets a copy that lasts just
+  under an hour and cannot be renewed. Turn "Enable Telemetry" off in the `/config`
   of `agy`: that choice is stored with the Google account, and the harness cannot check it.
 
 **Trial of 2026-12-25:** one review per arm of merged pull request 841, which is not a corpus case. It says what

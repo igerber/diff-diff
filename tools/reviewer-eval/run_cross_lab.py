@@ -112,6 +112,7 @@ class Plan:
             self.store = RunStore(contain.folder("results", command))
             self.jobs = estimate.pending(self.cases, self.configs, self.made, self.store)
             done = len(self.cases) * len(self.configs) - len(self.jobs)
+        clone.require_current_main()
         for case in self.cases:
             clone.require_public(case)
         tags = {c.id: self.made.case_tag(c) for c in self.cases}

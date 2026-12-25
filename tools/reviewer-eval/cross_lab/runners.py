@@ -261,7 +261,7 @@ print(json.dumps({"decision": "allow"} if ok else {"decision": "deny", "reason":
 """ % (AGY_TOOLS,)
 
 
-BY_HOOK = "denied by pre-tool hook"
+BY_HOOK = "tool call denied by pre-tool hook: not available"
 OUTSIDE = re.compile(r"web|url|browser|mcp|subagent", re.I)
 AGY_ENDED = re.compile(r"Command exited with code (-?\d+)\.\s*(?:Command output:\n)?")
 
@@ -328,7 +328,8 @@ class Agy:
             if (step.get("subagent_info") or {}).get("subagents"):
                 return "the model used a subagent"
             name, info = str(step.get("tool_name") or ""), step.get("tool_info") or {}
-            refused = BY_HOOK in json.dumps(info.get("error") or "")
+            error = info.get("error")
+            refused = isinstance(error, dict) and error.get("message") == BY_HOOK
             if step.get("state") in ("DONE", "ERROR") and OUTSIDE.search(name) and not refused:
                 return f"the model used {name}"  # an error of the call itself: it was sent
         return None
@@ -350,10 +351,13 @@ class Agy:
                 found.models.add(model)
                 found.efforts.add(effort)
             if OUTSIDE.search(str(step.get("tool_name") or "")):
-                if step.get("state") in ("DONE", "ERROR"):
-                    begun.discard(step.get("step_index"))  # `watch` has judged it
+                number = step.get("step_index")
+                if number is None:
+                    found.errors.append("a call to the web without a number")
+                elif step.get("state") in ("DONE", "ERROR"):
+                    begun.discard(number)  # `watch` has judged how it ended
                 else:
-                    begun.add(step.get("step_index"))
+                    begun.add(number)
             if step.get("step_type") == "tool" and step.get("state") in ("DONE", "ERROR"):
                 info = step.get("tool_info") or {}
                 data, error = info.get("parameters") or {}, info.get("error")

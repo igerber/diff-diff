@@ -108,7 +108,12 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
                 runner.setup(base)
             if hasattr(runner, "message"):
                 text = runner.message(text)
+            argv, allow = runner.argv(arm, base), identity.allowed(arm["mode"])
             with contain.Proxy(identity.hosts(arm["mode"])) as proxy:
+                # All that decides what is sent has been read, so a later edit changes nothing.
+                now = identity.harness_sha(), toolbox.checked(arm["mode"])
+                if now != (record["harness"], record["program"]):
+                    raise contain.NotStarted("a file of the harness or the program changed")
                 if stopped and stopped():
                     raise contain.NotStarted("stopped before the program was started")
                 record.update(started=True, cost_usd=None, cost_upper=True)
@@ -116,8 +121,8 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
                 began = time.monotonic()
                 try:
                     code, reason, stdout, stderr = contain.run(
-                        runner.argv(arm, base), base, toolbox.tools(), proxy, text,
-                        {**runner.env, **login}, timeout, runner.watch, stopped, identity.allowed(arm["mode"]),
+                        argv, base, toolbox.tools(), proxy, text, {**runner.env, **login}, timeout,
+                        runner.watch, stopped, allow,
                     )  # fmt: skip
                 finally:
                     record["seconds"] = round(time.monotonic() - began, 1)

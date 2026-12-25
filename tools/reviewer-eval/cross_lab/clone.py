@@ -203,6 +203,14 @@ CHECKS = os.path.join(identity.HERE, "checks")
 PUBLIC = re.compile(r"(https://github\.com/|git@github\.com:)igerber/diff-diff(\.git)?/?")
 
 
+def require_current_main(source=identity.REPO):
+    """Refuse when `origin/main` here is not GitHub's main, asked without this repository's settings."""
+    real = git("/", "ls-remote", "https://github.com/igerber/diff-diff.git", "refs/heads/main").split()
+    here = git(source, "rev-parse", "refs/remotes/origin/main").strip()
+    if not real or real[0] != here:
+        raise contain.Refused("origin/main is not GitHub's main; run `git fetch origin` first")
+
+
 def require_public(case, source=identity.REPO):
     """Refuse a case with a commit that is not on GitHub's main, or with uncommitted files.
 

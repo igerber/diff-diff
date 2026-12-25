@@ -19,6 +19,7 @@ CLAUDE_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CODEX_FILE = "home/.codex/auth.json"
 NOT_GIVEN = "not-given-to-reviews"
 # agy keeps its login in the keychain, or in a file where that is closed, as in our sandbox.
+AGY_LASTS = 55 * 60  # seconds that a new login has to last at least
 AGY_MARK = "home/.gemini/antigravity-unified-session"  # without this empty file it does not look
 AGY_LOGIN = os.path.expanduser("~/.agy-eval-login")
 
@@ -129,7 +130,7 @@ def _agy_for_an_hour():
     """``({file name: text}, secret values)``: a login that a review cannot renew.
 
     ``agy`` renews it here, in a folder of its own, where no reviewer runs. Google's token then
-    lasts for an hour, which is also the time limit of a review.
+    lasts for a few seconds less than an hour. A review that needs longer fails.
     """
     program, saved = toolbox.program("agy"), _agy_login()
     given, values = {}, []
@@ -148,9 +149,19 @@ def _agy_for_an_hour():
             new = contain.collect(base, f"home/{name}") or ""
             if done.returncode or not _is_json(new) or _token(new) in (None, _token(text)):
                 raise contain.Refused("the login for agy could not be renewed; run `login-agy`")
+            if _agy_seconds_left(new) < AGY_LASTS:
+                raise contain.Refused("the new login for agy ends too soon")
             values += [*_agy_values(text), *_agy_values(new)]
             given[name] = _change_agy(new, "refresh_token", NOT_GIVEN)
     return given, sorted(set(values))
+
+
+def _agy_seconds_left(text):
+    """0 when that cannot be read."""
+    try:
+        return datetime.datetime.fromisoformat(json.loads(text)["token"]["expiry"]).timestamp() - time.time()  # fmt: skip
+    except (KeyError, TypeError, ValueError):
+        return 0
 
 
 def _token(text):

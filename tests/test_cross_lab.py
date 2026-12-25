@@ -465,7 +465,8 @@ def test_no_program_takes_an_option_as_its_prompt():
     assert json.loads(runners.Agy.message("a\nb"))["message"] == {"content": "a\nb"}
 
 
-REFUSED = {"type": "TOOL_ERROR", "message": "tool call denied by pre-tool hook: not available"}
+BY = "tool call denied by pre-tool hook: not available"
+REFUSED = {"type": "TOOL_ERROR", "message": BY}
 
 
 def agy_step(name="run_command", state="DONE", error=None, **more):
@@ -477,7 +478,9 @@ def agy_step(name="run_command", state="DONE", error=None, **more):
 def test_reading_an_agy_transcript():
     counts = {"input_tokens": 1000, "output_tokens": 100, "thinking_tokens": 40,
               "cache_read_tokens": 30_000, "total_tokens": 1100}  # fmt: skip
-    refused = agy_step("search_web", state="ERROR", error={"type": "x", "message": "not available"})
+    refused = agy_step(
+        "search_web", state="ERROR", step_index=3, error={"type": "x", "message": "not available"}
+    )
     start = {"event": "init", "init": {"tools": ["run_command"], "model": "gemini-4-neon-xhigh"}}
     out = lines(start, agy_step(state="ACTIVE"), agy_step(), refused,
                 {"event": "result", "result": {"status": "SUCCESS", "response": "R\n",
@@ -500,6 +503,10 @@ def test_reading_an_agy_transcript():
     denied = agy_step("search_web", state="ERROR", error=REFUSED, step_index=7)
     assert runners.Agy.read(lines(start, asked, denied), {}, None).errors == []
     assert "without a known end" in runners.Agy.read(lines(start, asked), {}, None).errors[0]
+    other = agy_step("search_web", state="ERROR", error=REFUSED, step_index=8)
+    assert runners.Agy.read(lines(start, asked, other), {}, None).errors
+    del asked["step_update"]["step_index"], other["step_update"]["step_index"]
+    assert runners.Agy.read(lines(start, asked, other), {}, None).errors
     bad = {"event": "result", "result": {"status": "ERROR", "error": "quota reached"}}
     found = runners.Agy.read(lines(start, bad), {}, None)
     assert found.limit and not found.complete
@@ -560,6 +567,11 @@ def test_cost_rules():
         ("agy", agy_step("search_web", state="ACTIVE"), False),
         ("agy", agy_step("search_web", state="ERROR", error=REFUSED), False),
         ("agy", agy_step("search_web", state="ERROR", error={"message": "timeout"}), True),
+        (
+            "agy",
+            agy_step("search_web", state="ERROR", error={"message": "timeout", "log": BY}),
+            True,
+        ),
         ("agy", agy_step(), False),
         ("agy", agy_step(subagent_info={"subagents": []}), False),
         ("agy", agy_step(subagent_info={"subagents": [{"role": "x"}]}), True),
@@ -834,7 +846,14 @@ def test_a_review_gets_an_agy_login_that_it_cannot_renew(tmp_path, monkeypatch):
         agy(script)
         with pytest.raises(contain.Refused, match="could not be renewed"):
             logins.place("agy", str(base))
-    agy(f"grep -q 2020-01-01 ../home/{name} && sed -i.old s/{old}/{new}/ ../home/{name}")
+    renew = f"grep -q 2020-01-01 ../home/{name} && sed -i.old s/{old}/{new}/ ../home/{name}"
+    soon, later = (time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(time.time() + s))
+                   for s in (3000, 3590))  # fmt: skip
+    for script in (renew, f"{renew} && sed -i.old s/2020.*00Z/{soon}/ ../home/{name}"):
+        agy(script)
+        with pytest.raises(contain.Refused, match="ends too soon"):
+            logins.place("agy", str(base))
+    agy(f"{renew} && sed -i.old s/2020.*00Z/{later}/ ../home/{name}")
     _, values = logins.place("agy", str(base))
     copy = base / "home" / name
     given = copy.read_text()
@@ -857,6 +876,38 @@ def test_a_change_of_the_harness_ends_what_is_still_to_run(program, matrix, monk
     monkeypatch.setattr(identity, "harness_sha", lambda: "another")
     assert all("changed during the run" in r.infra_error for r in run())
     assert not any(r["started"] for r in reviewer.evidence())
+
+
+@pytest.mark.parametrize("name", ["harness", "program"])
+def test_a_change_while_the_login_is_prepared_starts_nothing(program, monkeypatch, name):
+    def place(mode, base):
+        if name == "harness":
+            monkeypatch.setattr(identity, "harness_sha", lambda: "another")
+        else:
+            monkeypatch.setattr(toolbox, "checked", lambda mode: {"sha256": "another"})
+        return {}, []
+
+    program(GOOD)
+    monkeypatch.setattr(logins, "place", place)
+    with pytest.raises(reviewer.Failed, match="not started: a file of the harness"):
+        start()
+    assert not reviewer.evidence()[0]["started"]
+
+
+def test_the_local_main_is_compared_with_the_one_on_github(source, monkeypatch):
+    repo, _ = source
+    clone.git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    here, real = clone.git(repo, "rev-parse", "main").strip(), clone.git
+    answers = iter([f"{here}\trefs/heads/main\n", "0" * 40 + "\trefs/heads/main\n", ""])
+    monkeypatch.setattr(
+        clone,
+        "git",
+        lambda folder, *a, **k: (next(answers) if a[0] == "ls-remote" else real(folder, *a, **k)),
+    )
+    clone.require_current_main(repo)
+    for _ in ("another", "none"):
+        with pytest.raises(contain.Refused, match="not GitHub's main"):
+            clone.require_current_main(repo)
 
 
 def test_a_case_that_changes_other_files_than_it_says_is_refused(source, tmp_path, monkeypatch):
