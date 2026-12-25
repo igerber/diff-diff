@@ -9,7 +9,10 @@ copies of the notebook's; the sync tests compare them with the notebook.
 from __future__ import annotations
 
 import ast
+import contextlib
 import inspect
+import io
+import re
 import warnings
 
 import numpy as np
@@ -18,7 +21,7 @@ import pytest
 
 from diff_diff import SpilloverDiD, TwoWayFixedEffects
 from tests._spillover_panel import _silence_spillover_matmul_warnings
-from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered
 
 NB = "docs/tutorials/23_spillover_tva.ipynb"
 
@@ -95,11 +98,11 @@ CONSTANTS = (
 ).split()
 
 
-def _fit(panel, outer_km=D_BAR_KM, **se_options):
-    """Any warning other than the documented matmul noise fails the test."""
+def _fit(panel, outer_km=D_BAR_KM, *, strict=True, **se_options):
+    """When strict, any warning other than the documented matmul noise fails the test."""
     est = SpilloverDiD(rings=[0.0, outer_km], conley_coords=("lat", "lon"), **se_options)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error" if strict else "ignore")
         _silence_spillover_matmul_warnings()
         return est.fit(panel, **FIT_COLUMNS)
 
@@ -232,38 +235,42 @@ def test_standard_errors_match_quotes(panel, main_fit, se_by_choice):
     assert _fit(panel).att == pytest.approx(main_fit.att, abs=1e-10)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize(
-    "size, unit_quote, conley_quote, wide_quote",
-    [
-        ((N_AREAS, N_TREATED, N_NEAR, N_FAR), 0.830, 0.935, 0.935),
-        ((1, 40, 60, 40), 0.450, 0.650, 0.640),
-    ],
-)
-def test_coverage_simulation(size, unit_quote, conley_quote, wide_quote):
-    sim_layout = build_layout(*size, seed=SEED)
+def _simulate(sim_layout, options, strict=True):
+    """The notebook's coverage(): actual spread, average SE and coverage per option."""
     rng = np.random.default_rng(1)
-    options = [{}, _conley(100.0), _conley(200.0)]
-    if size[0] > 1:
-        options.append(dict(cluster="area"))
     draws = []
     for _ in range(200):
         sim_panel = draw_outcomes(sim_layout, rng)
-        fits = [_fit(sim_panel, **o) for o in options]
+        fits = [_fit(sim_panel, strict=strict, **o) for o in options]
         draws.append([(f.att, f.se, f.conf_int[0] <= TAU_TOTAL <= f.conf_int[1]) for f in fits])
     att, se, covered = np.moveaxis(np.array(draws, dtype=float), 2, 0)
-    unit, conley, wide, *by_area = covered.mean(axis=0)
-    assert unit == pytest.approx(unit_quote, abs=0.05)
-    assert conley == pytest.approx(conley_quote, abs=0.05)
-    assert wide == pytest.approx(wide_quote, abs=0.05)
-    assert conley - unit > 0.05
-    # Clustering by unit understates the actual spread; one area is far worse
-    ratio = se.mean(axis=0) / att.std(axis=0, ddof=1)
-    if size[0] == 1:
-        assert ratio[1] < 0.65 and abs(wide - conley) < 0.05
-    else:
-        assert ratio[0] == pytest.approx(0.69, abs=0.05) and ratio[1] > 0.9
-        assert by_area == [pytest.approx(0.940, abs=0.05)]
+    return att.std(axis=0, ddof=1), se.mean(axis=0), covered.mean(axis=0)
+
+
+@pytest.mark.slow
+def test_coverage_with_many_areas(layout):
+    options = [{}, _conley(100.0), _conley(200.0), dict(cluster="area")]
+    spread, se, covered = _simulate(layout, options)
+    np.testing.assert_allclose(covered, [0.830, 0.935, 0.935, 0.940], atol=0.05)
+    # Clustering by unit gives a standard error "about 30% too small"; the others are close
+    assert se[0] / spread[0] == pytest.approx(0.69, abs=0.05)
+    assert np.all(se[1:] / spread[1:] > 0.9)
+
+
+@pytest.mark.slow
+def test_one_area_table_is_current():
+    """The one-area intervals miss the truth too often, a limitation the notebook
+    describes. This only checks that its saved table is up to date: it sets no
+    target for the coverage, and a warning from the fit about such a design is fine."""
+    [cell] = [c for c in _read_notebook(NB)["cells"] if "def coverage(" in "".join(c["source"])]
+    saved = _saved_output(cell).split("1 program area")[1]
+    rows = [r for r in saved.splitlines() if r.endswith("%")]
+    table = np.array([[float(x.rstrip("%")) for x in r.split()[-3:]] for r in rows])
+    one_area = build_layout(1, 40, 60, 40, seed=SEED)
+    got = _simulate(one_area, [{}, _conley(100.0), _conley(200.0)], strict=False)
+    np.testing.assert_allclose(got[0], table[:, 0], atol=0.02)
+    np.testing.assert_allclose(got[1], table[:, 1], atol=0.02)
+    np.testing.assert_allclose(got[2], table[:, 2] / 100, atol=0.05)
 
 
 @pytest.mark.slow
@@ -301,10 +308,10 @@ def test_quoted_values_are_rendered():
             "Bias from spillovers alone:      +2.70",
             "Total effect on treated    -7.278  0.142   -7.557    -6.999   -7.4",
             "Spillover within 100 km    -4.390  0.097   -4.580    -4.201   -4.5",
-            "            50         -5.55      -2.64",
-            "           100         -7.28      -4.39",
-            "           150         -7.29      -3.81",
-            "           200         -7.36      -3.50",
+            "            50         -5.55      -2.64           -4.50",
+            "           100         -7.28      -4.39           -4.50",
+            "           150         -7.29      -3.81           -3.88",
+            "           200         -7.36      -3.50           -3.48",
             "Not clustered (HC1)          0.101",
             "Clustered by unit (default)  0.105",
             "Conley, 50 km                0.140",
@@ -367,14 +374,35 @@ def test_notebook_functions_match(func):
     assert ast.dump(defs[func.__name__]) == ast.dump(ours)
 
 
-def test_notebook_calls():
-    [estimator] = notebook_calls(NB, "SpilloverDiD")
-    assert estimator["conley_coords"] == ("lat", "lon")
-    [options] = [c for c in notebook_calls(NB, "dict") if "vcov_type" in c]
-    assert options["vcov_type"] == "conley" and options["conley_lag_cutoff"] == 0
-    [naive] = [c for c in notebook_calls(NB, "fit") if c.get("treatment") == "ever_treated"]
-    assert naive["event_study"] is True
-    assert naive["post_periods"] == [3, 4] and naive["reference_period"] == 2
+def _words(text):
+    return re.findall(r"[A-Za-z]+", text)
+
+
+def _numbers(text):
+    return [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", text)]
+
+
+def _saved_output(cell):
+    return "".join("".join(o.get("text", "")) for o in cell["outputs"])
+
+
+def test_notebook_code_reproduces_its_saved_output():
+    """Runs the notebook's own cells, except the map and the simulation."""
+    pytest.importorskip("matplotlib")
+    namespace: dict = {}
+    checked = 0
+    for cell in _read_notebook(NB)["cells"]:
+        src = "".join(cell["source"])
+        if cell["cell_type"] != "code" or "plt.show()" in src or "def coverage(" in src:
+            continue
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            exec(compile(src, NB, "exec"), namespace)
+        saved = _saved_output(cell)
+        assert _words(printed.getvalue()) == _words(saved)
+        np.testing.assert_allclose(_numbers(printed.getvalue()), _numbers(saved), atol=0.011)
+        checked += 1
+    assert checked == 5
 
 
 def test_notebook_simulation_settings_match():
@@ -387,6 +415,8 @@ def test_notebook_simulation_settings_match():
         "rng = np.random.default_rng(seed)",
         "for _ in range(N_SIM):",
         "panel = draw_outcomes(sim_layout, rng)",
+        "low, high = fit.conf_int",
+        "draws[name].append((fit.att, fit.se, low <= TAU_TOTAL <= high))",
         "one_area = build_layout(1, 40, 60, 40, seed=SEED)",
         "print(coverage(layout).",
         "print(coverage(one_area).",
