@@ -4756,11 +4756,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         if _het_saturated:
             warnings.warn(
                 f"heterogeneity: no standard error for {_het_saturated[:5]}. "
-                f"The covariate varies within one switching cohort only, and "
-                f"only one of its groups differs from the others, so the "
-                f"regression fits that group exactly and says nothing about "
-                f"its variance. The coefficient is reported; its standard "
-                f"error and inference are NaN.",
+                f"One switching group (with a survey design, the groups of one "
+                f"PSU) alone identifies the coefficient: without it, the "
+                f"covariate does not vary within switching cohorts. The "
+                f"regression fits it exactly and says nothing about its "
+                f"variance. The coefficient is reported; its standard error "
+                f"and inference are NaN.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -5634,6 +5635,37 @@ def _rounding_cutoff(raw: np.ndarray, centered: np.ndarray) -> float:
     return float(max(stored, 1e-10 * np.abs(centered).max()))
 
 
+# An HC2 standard error divides by one minus the leverage of each observation.
+# Below this it is rounding error (same cutoff as linalg's HC2 variance).
+_LEVERAGE_TOL = 1e-8
+
+
+def _single_code_per_cell(
+    codes: np.ndarray,
+    rows: np.ndarray,
+    cols: np.ndarray,
+    use: np.ndarray,
+    shape: Tuple[int, int],
+) -> np.ndarray:
+    """The code that all used observations of a cell share, -1 if there is none."""
+    low = np.full(shape, np.iinfo(np.int64).max)
+    high = np.full(shape, -1, dtype=np.int64)
+    np.minimum.at(low, (rows[use], cols[use]), codes[use])
+    np.maximum.at(high, (rows[use], cols[use]), codes[use])
+    return np.where(low == high, high, -1)
+
+
+def _one_psu_identifies(
+    x: np.ndarray, cohort_idx: np.ndarray, psu: np.ndarray, cutoff: float
+) -> bool:
+    """Whether ``x`` is constant within every cohort without the groups of one PSU."""
+    for code in np.unique(psu[psu >= 0]):
+        rest = pd.Series(x[psu != code]).groupby(cohort_idx[psu != code])
+        if not ((rest.max() - rest.min()) > cutoff).any():
+            return True
+    return False
+
+
 def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
     """``values`` minus the mean of their cell. The second pass removes the
     rounding error of the first."""
@@ -5712,7 +5744,8 @@ def _compute_heterogeneity_test(
     cohort indicator dummies ``(D_{g,1}, F_g, S_g)``. Under Assumption 15
     (Lemma 7), the coefficient on ``X_g`` is an unbiased estimator of the
     variance-weighted average of effect differences. Standard OLS inference
-    is valid - no need to account for DID estimation error.
+    is valid - no need to account for DID estimation error. Without a survey
+    design the standard errors are HC2, as in R's ``predict_het``.
 
     The sample at ``l`` holds the switchers with an observed comparison group
     (same first-period treatment, not switched yet) at ``F_g - 1 + |l|``, the
@@ -5794,8 +5827,9 @@ def _compute_heterogeneity_test(
         Receives a label for each horizon at which ``X_g`` does not vary
         within cohorts.
     saturated : list[str], optional
-        Receives a label for each horizon at which one switcher alone
-        identifies the coefficient and is fitted exactly.
+        Receives a label for each horizon at which one switcher, or with a
+        survey design the switchers of one PSU, alone identifies the
+        coefficient and is fitted exactly.
     label : str
         Prefix of these labels.
 
@@ -5860,8 +5894,16 @@ def _compute_heterogeneity_test(
         for i, gid in enumerate(gid_list):
             mask_g = (obs_gids_raw == gid) & valid
             W_g_all[i] = obs_w_raw[mask_g].sum()
+        # PSU of each cell, -1 when it has several or none. Replicate designs
+        # have no PSUs.
+        psu_codes = None if resolved.psu is None else pd.factorize(np.asarray(resolved.psu))[0]
+        if psu_codes is not None:
+            cell_psu = _single_code_per_cell(
+                psu_codes, row_g, row_t, valid & (obs_w_raw > 0), (n_groups, n_periods)
+            )
     else:
         df_s = None
+        psu_codes = None
 
     # Iterate forward (1..L_max) and backward placebo (-1..-placebo)
     # horizons in a single loop. Backward horizons emit "placebo
@@ -5984,7 +6026,15 @@ def _compute_heterogeneity_test(
         varying = np.unique(cohort_idx[np.abs(x_net) > x_cutoff])
         x_only = np.sort(x_net[cohort_idx == varying[0]])
         others_spread = min(x_only[-1] - x_only[1], x_only[-2] - x_only[0])
-        if len(varying) == 1 and others_spread <= x_cutoff:
+        exact_fit = len(varying) == 1 and others_spread <= x_cutoff
+        if use_survey and not exact_fit and psu_codes is not None:
+            # The same holds for the total of a PSU, the unit of the design-based
+            # variance, when X_g varies within cohorts through its groups only.
+            out_cols = first_switch_idx[eligible] - 1 + l_h
+            exact_fit = _one_psu_identifies(
+                x_net, cohort_idx, cell_psu[eligible, out_cols], x_cutoff
+            )
+        if exact_fit:
             if saturated is not None:
                 saturated.append(f"{label}horizon {l_h}")
             wx = W_elig * x_net
@@ -6001,17 +6051,28 @@ def _compute_heterogeneity_test(
         df_ols = n_obs - (n_cohorts + 1)
 
         if not use_survey:
-            # Plain OLS path: standard inference per Lemma 7.
-            coefs, _residuals, vcov = solve_ols(
+            # Plain OLS path: standard inference per Lemma 7, with the HC2
+            # standard error of R's predict_het. A cohort of one switcher has
+            # leverage 1 but x_net = 0: it says nothing about X_g and is left
+            # out, where an HC2 matrix for all coefficients would be undefined.
+            coefs, residuals, _ = solve_ols(
                 design,
                 dep_arr,
-                return_vcov=True,
+                return_vcov=False,
                 rank_deficient_action=rank_deficient_action,
             )
             beta_het = float(coefs[1]) / x_unit
+            cohort_size = np.bincount(cohort_idx)[cohort_idx]
+            shared = cohort_size > 1
+            x_ss = float(x_net @ x_net)
+            slack = 1.0 - 1.0 / cohort_size[shared] - x_net[shared] ** 2 / x_ss
             se_het = float("nan")
-            if vcov is not None and np.isfinite(vcov[1, 1]) and vcov[1, 1] > 0:
-                se_het = float(np.sqrt(vcov[1, 1])) / x_unit
+            if slack.min() > _LEVERAGE_TOL:
+                var_het = float(np.sum((x_net * residuals)[shared] ** 2 / slack)) / x_ss**2
+                if np.isfinite(var_het) and var_het > 0:
+                    se_het = float(np.sqrt(var_het)) / x_unit
+            elif saturated is not None:
+                saturated.append(f"{label}horizon {l_h}")
             t_stat, p_val, ci = safe_inference(beta_het, se_het, alpha=alpha, df=df_ols)
         else:
             # Survey-aware path: WLS with per-group weights + TSL IF variance.
