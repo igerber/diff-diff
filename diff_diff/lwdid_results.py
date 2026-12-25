@@ -122,6 +122,7 @@ class LWDiDResults(BaseResults, AggregationMixin):
         Number of treated units used in estimation. With
         ``estimation_method='psm'``, treated units without a match do not
         count, here and in the cohort, cohort-time and event-study tables.
+        Units used only as controls of an earlier cohort do not count.
     n_control : int
         Number of control units (with ``'psm'``, all those available for
         matching).

@@ -19,3 +19,5 @@
   documented. This changes no cohort-time ATT, and nothing when every treated unit is matched.
   `n_treated` and `n_obs` now count matched treated units only, with one adoption date
   (`treatment=`) as well as with several.
+- **`LWDiD` with several adoption dates:** the overall `n_treated` no longer counts treated units
+  that were in the sample only as controls of an earlier cohort, for every estimation method.

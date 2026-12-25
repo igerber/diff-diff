@@ -2476,6 +2476,8 @@ class TestPSMRowOrder:
             warnings.simplefilter("ignore", UserWarning)
             atts = [est.fit(df, **kw).att]
             atts += [est.fit(df.sample(frac=1, random_state=s), **kw).att for s in range(20)]
+            labels = [np.random.default_rng(s).permutation(70) for s in range(20)]
+            atts += [est.fit(df.assign(unit=ids[df["unit"]]), **kw).att for ids in labels]
         # A control at x=0 changes by 25 on average, one at x=1 by 50. All 40 controls: 37.5.
         both, own = 15 - 37.5, 15 - (10 * 25 + 20 * 50) / 30
         assert np.isclose(atts[0], [both, own], atol=1e-10).any()
@@ -2548,22 +2550,22 @@ class TestPSMRowOrder:
     )
     def test_what_counts_as_tied(self, monkeypatch, p_control, n_neighbors, replace, expected):
         scores = np.array([0.5, *p_control])
-        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda *a, **k: (np.zeros(2), scores))
+        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda X, d: (np.zeros(2), X[:, 0]))
         est = LWDiD(estimation_method="psm", n_neighbors=n_neighbors, with_replacement=replace)
         y, d = np.array([10.0, 0.0, 6.0, 9.0]), np.array([1, 0, 0, 0])
         with pytest.warns(UserWarning, match="NaN inference"):
-            att = est._estimate_psm(y, d, np.zeros((4, 1)), None, 4)[0]
+            att = est._estimate_psm(y, d, scores[:, None], None, 4)[0]
         np.testing.assert_allclose(att, expected, atol=1e-12)
 
     @pytest.mark.parametrize("replace", [True, False])
     def test_caliper_tolerance(self, monkeypatch, replace):
         """The caliper is applied with a tolerance of 1e-8: 5e-9 beyond it is in, 2e-8 is out."""
         scores = np.array([0.5, 0.4 - 2e-8, 0.4 - 5e-9])
-        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda *a, **k: (np.zeros(2), scores))
+        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda X, d: (np.zeros(2), X[:, 0]))
         est = LWDiD(estimation_method="psm", caliper=0.1, n_neighbors=2, with_replacement=replace)
         y, d = np.array([10.0, 6.0, 1.0]), np.array([1, 0, 0])
         with pytest.warns(UserWarning, match="fewer than n_neighbors=2"):
-            att = est._estimate_psm(y, d, np.zeros((3, 1)), None, 3)[0]
+            att = est._estimate_psm(y, d, scores[:, None], None, 3)[0]
         np.testing.assert_allclose(att, 10 - 1, atol=1e-12)
 
 
@@ -2664,6 +2666,15 @@ class TestPSMUnmatchedTreated:
             assert np.isnan(cell["att"]) and cell["n_treated"] == 0
             assert cell["skip_reason"] == "non_finite_estimate"
         assert (res.att, res.n_treated, list(res.cohort_effects)) == (10, 8, [3])
+
+    def test_a_unit_used_only_as_a_control_is_not_counted_as_treated(self):
+        """No late unit is matched, but the late units are controls of cohort 2 at time 2."""
+        late = [(3, 0.5, {3: 10.0})] * 4
+        never = self.NEVER[:15]  # unequal numbers at x=0 and x=1, so the scores differ
+        res = self._fit(self.MATCHED + late + never, caliper=0.01)
+        assert list(res.cohort_effects) == [2]
+        assert (res.att, res.n_treated, res.n_control, res.n_obs) == (2, 4, 15, 23)
+        assert res.aggregate("simple").n.tolist() == [4]
 
     def test_one_adoption_date_counts_alike_on_both_paths(self):
         for staggered in (True, False):

@@ -749,11 +749,10 @@ class LWDiD(BaseEstimator):
         self._validate_vcov_config(self.vcov_type, self.estimation_method, cluster)
         self._validate_inputs(df, outcome, unit, time, treatment, first_treat, cluster, covariates)
         if self.estimation_method == "psm":
-            # Rounding of the scores, and the order of the units without replacement, can
-            # change the matches: take the units in the order of their identifiers (by
-            # value, as groupby sorts them), not that of the rows.
-            unit_rank = df.groupby(df[unit].to_numpy()).ngroup().to_numpy()
-            df = df.iloc[np.argsort(unit_rank, kind="stable")]
+            # Matching without replacement depends on the order of the units: use that of
+            # their identifiers (by value, as groupby sorts them), not that of the rows.
+            rank = df.groupby([df[unit].to_numpy(), df[time].to_numpy()]).ngroup().to_numpy()
+            df = df.iloc[np.argsort(rank, kind="stable")]
         if cluster is not None:
             from diff_diff.linalg import effective_cluster_count
 
@@ -3544,8 +3543,12 @@ class LWDiD(BaseEstimator):
             )
             return np.nan, np.nan, None, None, 2, None
 
-        # Step 1: Estimate propensity score via logit
-        coefs_logit, probs = solve_logit(controls_matrix, treatment)
+        # Step 1: Estimate propensity score via logit, on rows sorted by treatment and
+        # covariates: rounding then cannot make the matches depend on the units' labels.
+        order = np.lexsort((*controls_matrix.T, treatment))
+        coefs_logit, sorted_probs = solve_logit(controls_matrix[order], treatment[order])
+        probs = np.empty_like(sorted_probs)
+        probs[order] = sorted_probs
 
         # Rank/convergence handling (round-19 review; mirrors ipw/dr):
         # NaN coefficients with FINITE probabilities are a reduced-rank
