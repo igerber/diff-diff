@@ -72,6 +72,11 @@ class HausmanPretestResult:
     """``"pt_all"`` if fail to reject, ``"pt_post"`` if reject, ``"inconclusive"`` if test unavailable."""
     gt_details: Optional[pd.DataFrame] = None
     """Per-event-study-horizon details: relative_period, es_all, es_post, delta."""
+    cohorts_compared: Optional[Tuple[float, ...]] = None
+    """The treated cohorts the statistic is computed from: those with a
+    post-treatment cell under both assumptions. A treated cohort of the data that is
+    not here (no pre-treatment period, or no PT-Post baseline because of period gaps)
+    is not covered by the pretest. Empty when there was nothing to compare."""
 
     def __repr__(self) -> str:
         return (

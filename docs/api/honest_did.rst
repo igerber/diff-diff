@@ -144,9 +144,10 @@ compute_honest_did
 
 Quick computation of honest bounds. Inside an open :class:`~diff_diff.FitLedger`,
 or in a project that records, it records one entry, the same as ``HonestDiD(...).fit(results)`` (a call
-started from a debugger may not be recorded; see the FitLedger page);
+started from a debugger may not be recorded; see the FitLedger page).
 ``sensitivity_analysis``, ``breakdown_value``, ``power_by_M`` and
-``sensitivity_plot`` record nothing.
+``sensitivity_plot`` each record one entry per call, with the values they
+returned; the fits they make inside are not recorded.
 
 .. autofunction:: diff_diff.compute_honest_did
 
@@ -183,7 +184,7 @@ Complete Example
        M_grid=np.linspace(0, 2, 21).tolist()
    )
 
-   # Find breakdown value
+   # Find breakdown value (None, with a warning: not reached by the largest M searched)
    breakdown = honest_rm.breakdown_value(results)
    print(f"Breakdown M̄: {breakdown}")
 

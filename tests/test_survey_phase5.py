@@ -1939,35 +1939,40 @@ class TestTROPSurvey:
         assert sm.weight_type == "pweight"
         assert sm.effective_n > 0
 
-    def test_full_design_local_rao_wu(self, trop_survey_data, survey_design_full):
-        """Full design (strata/PSU/FPC) uses Rao-Wu bootstrap and succeeds."""
-        est = TROP(method="local", n_bootstrap=20, seed=42, max_iter=5)
+    @pytest.mark.parametrize("method", ["local", "global"])
+    def test_full_design_rao_wu(self, trop_survey_data, method):
+        """Full design (strata/PSU) uses Rao-Wu bootstrap and succeeds."""
+        data = trop_survey_data.assign(psu2=trop_survey_data["unit"] // 2)
+        est = TROP(method=method, n_bootstrap=20, seed=42, max_iter=5)
         result = est.fit(
-            trop_survey_data,
+            data,
             outcome="outcome",
             treatment="D",
             unit="unit",
             time="time",
-            survey_design=survey_design_full,
+            survey_design=SurveyDesign(weights="weight", strata="stratum", psu="psu2"),
         )
         assert np.isfinite(result.att)
-        assert np.isfinite(result.se)
+        assert np.isfinite(result.se) and result.se > 0.01
         assert result.survey_metadata is not None
 
-    def test_full_design_global_rao_wu(self, trop_survey_data, survey_design_full):
-        """Full design (strata/PSU/FPC) with global method uses Rao-Wu bootstrap."""
-        est = TROP(method="global", n_bootstrap=20, seed=42, max_iter=5)
-        result = est.fit(
-            trop_survey_data,
-            outcome="outcome",
-            treatment="D",
-            unit="unit",
-            time="time",
-            survey_design=survey_design_full,
-        )
+    @pytest.mark.parametrize("method", ["local", "global"])
+    def test_single_treated_psu_gives_nan_inference(
+        self, trop_survey_data, survey_design_full, method
+    ):
+        """All treated units share one PSU: resampling cannot move the ATT."""
+        est = TROP(method=method, n_bootstrap=20, seed=42, max_iter=5)
+        with pytest.warns(RuntimeWarning, match="draws are all identical"):
+            result = est.fit(
+                trop_survey_data,
+                outcome="outcome",
+                treatment="D",
+                unit="unit",
+                time="time",
+                survey_design=survey_design_full,
+            )
         assert np.isfinite(result.att)
-        assert np.isfinite(result.se)
-        assert result.survey_metadata is not None
+        assert np.isnan(result.se) and np.isnan(result.p_value)
 
     def test_fweight_aweight_raises(self, trop_survey_data):
         """Non-pweight raises ValueError."""

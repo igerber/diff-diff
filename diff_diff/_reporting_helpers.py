@@ -265,7 +265,9 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
     - ``WooldridgeDiD``: ``att`` depends on the fit-time
       ``method`` — for OLS ETWFE (``method="ols"``) it is the
       observation-count-weighted average of ``ATT(g, t)``
-      coefficients from the saturated regression; for nonlinear
+      coefficients from the saturated regression (weighted by
+      survey-weight totals on survey fits, or by cohort shares
+      after ``.aggregate("simple", weights="cohort_share")``); for nonlinear
       ETWFE (``method="logit"`` / ``"poisson"``) it is the
       average-structural-function (ASF) contrast across cohort x
       time cells. Both paths preserve ``att`` across
@@ -525,17 +527,25 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
         # the choice; branch on it so OLS fits aren't mislabeled with
         # nonlinear-ASF wording.
         method = getattr(results, "method", "ols")
+        # Name the weights behind the stored ``att``: aggregate("simple") can switch
+        # them, and survey results pickled by 4.2.1 or earlier carry counts.
+        if getattr(results, "aggregation_weights", {}).get("simple") == "cohort_share":
+            cell_w = "cohort-share"
+        elif getattr(results, "_survey_cell_weights", False):
+            cell_w = "survey-weight-total"
+        else:
+            cell_w = "observation-count"
         if method == "ols":
             return {
                 "name": (
-                    "overall ATT (observation-count-weighted average of "
+                    f"overall ATT ({cell_w}-weighted average of "
                     "ATT(g,t) from saturated OLS ETWFE)"
                 ),
                 "definition": (
                     "The overall ATT under OLS ETWFE (Wooldridge 2025): the "
                     "saturated regression fits cohort x time ATT(g, t) "
                     "coefficients, and ``att`` is their "
-                    "observation-count-weighted average across post-"
+                    f"{cell_w}-weighted average across post-"
                     'treatment cells. Calling ``.aggregate("event_study")`` '
                     "populates additional event-study tables but does NOT "
                     "change the ``att`` scalar."
@@ -554,7 +564,7 @@ def describe_target_parameter(results: Any) -> Dict[str, Any]:
                 f"Poisson QMLE): the average-structural-function (ASF) "
                 f"contrast between treated and counterfactual untreated "
                 f"outcomes averaged across cohort x time cells with "
-                f"observation-count weights. The ASF handles the "
+                f"{cell_w} weights. The ASF handles the "
                 f"nonlinearity; OLS ETWFE uses the saturated-regression "
                 f'coefficient path instead. Calling ``.aggregate("event_study")`` '
                 f"populates additional event-study tables but does NOT "

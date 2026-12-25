@@ -64,7 +64,12 @@ upstream end of life. `requires-python` in `pyproject.toml` has a floor and no u
 the classifiers, to the wheel lists in `.github/workflows/build-wheels.yml`, to the venv
 range and candidate list in `.claude/commands/worktree-new.md` (all three kept in step by
 `tests/test_command_contract.py`), and to the test lanes in `.github/workflows/rust-test.yml` (with the expected rows in
-`TestRustTestLanes`, `tests/test_openai_review.py`).
+`TestRustTestLanes`, `tests/test_openai_review.py`). A new floor also changes the Python version in
+`.github/workflows/tooling-tests.yml` and `model-eval-tests.yml` (checked by the same file).
+
+Tests of the repository's own tooling (`.claude/`, `tools/`, `.github/`) are listed in
+`.github/tooling-tests.txt`. Add a new one there: `tooling-tests.yml` then runs it, and a PR that changes
+only tooling skips the test matrix.
 
 ```bash
 git clone https://github.com/<you>/diff-diff.git

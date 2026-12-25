@@ -1848,3 +1848,142 @@ class TestDCDHDynRParityHeterogeneityWithPlacebo:
         assert py_h["conf_int"][1] == pytest.approx(
             r_h["ci_hi"], rel=self.INFERENCE_RTOL
         ), f"h={h} ci_hi: py={py_h['conf_int'][1]:.6f} vs r={r_h['ci_hi']:.6f}"
+
+
+def _assert_path_effects_match(results, r_by_path):
+    """Same paths in the same order, switcher counts and point estimates."""
+    paths = [tuple(int(x) for x in entry["path"].split(",")) for entry in r_by_path]
+    assert list(results.path_effects) == paths
+    for path, entry in zip(paths, r_by_path):
+        for horizon, r in entry["horizons"].items():
+            py = results.path_effects[path]["horizons"][int(horizon)]
+            assert py["n_obs"] == r["n_switchers"]
+            assert py["effect"] == pytest.approx(r["effect"], rel=1e-7, abs=1e-8)
+
+
+class TestDCDHDynRParityPathsNeedControls:
+    """R ranks and estimates paths over switchers that have an observed
+    comparison group at every horizon."""
+
+    SE_RTOL = 0.10  # the multi-horizon SE envelope of the by_path scenarios
+
+    @pytest.mark.parametrize(
+        "name", ["path_without_controls", "path_partial_controls", "path_state_set_controls"]
+    )
+    def test_paths(self, golden_values, name):
+        scenario = golden_values[name]
+        params = scenario["params"]
+        est = ChaisemartinDHaultfoeuille(by_path=params["by_path"], twfe_diagnostic=False)
+        with pytest.warns(UserWarning):  # switchers without controls
+            results = est.fit(
+                pd.DataFrame(scenario["data"]),
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=params["effects"],
+                trends_nonparam=params.get("trends_nonparam"),
+            )
+        r_by_path = scenario["results"]["by_path"]
+        _assert_path_effects_match(results, r_by_path)
+        (path,) = results.path_effects
+        for horizon, r in r_by_path[0]["horizons"].items():
+            se = results.path_effects[path]["horizons"][int(horizon)]["se"]
+            assert se == pytest.approx(r["se"], rel=self.SE_RTOL)
+
+
+class TestDCDHDynRParityHeterogeneityNeedsControls:
+    def test_switchers_without_controls(self, golden_values):
+        """The late cohorts lack a comparison group: R leaves them out of the
+        regressions, placebo lags included."""
+        scenario = golden_values["heterogeneity_partial_controls"]
+        with pytest.warns(UserWarning):  # switchers without controls
+            results = ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+                pd.DataFrame(scenario["data"]),
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=scenario["params"]["effects"],
+                heterogeneity="z",
+            )
+        r = scenario["results"]
+        for horizon, entry in {**r["predict_het"], **r["placebo_predict_het"]}.items():
+            py = results.heterogeneity_effects[int(horizon)]
+            assert py["n_obs"] == entry["n_obs"] == 16
+            assert py["beta"] == pytest.approx(entry["beta"], rel=1e-6, abs=1e-8)
+            # HC1 here, HC2 in R
+            assert py["se"] == pytest.approx(entry["se"], rel=0.03)
+
+
+class TestDCDHDynRParityCovariatesWithTrends:
+    """Covariates with ``trends_nonparam``, ``trends_lin`` and both, and two
+    proportional covariates."""
+
+    RTOL = 1e-7
+
+    @staticmethod
+    def _fit(data, params, **est):
+        covariates = params["controls"]
+        with pytest.warns(UserWarning, match="with covariates"):
+            return ChaisemartinDHaultfoeuille(twfe_diagnostic=False, **est).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=params["effects"],
+                covariates=[covariates] if isinstance(covariates, str) else covariates,
+                trends_nonparam=params.get("trends_nonparam"),
+                trends_linear=params.get("trends_lin"),
+            )
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "covariates_state_set_trends",
+            "covariates_group_trends",
+            "covariates_both_trends",
+            "covariates_proportional",
+        ],
+    )
+    def test_effects_and_placebo(self, golden_values, name):
+        scenario = golden_values[name]
+        params, r = scenario["params"], scenario["results"]
+        results = self._fit(pd.DataFrame(scenario["data"]), params)
+        effects = results.event_study_effects
+        if params.get("trends_lin"):
+            effects = results.linear_trends_effects
+        else:
+            assert results.att == pytest.approx(r["av_tot_eff"]["estimate"], rel=self.RTOL)
+        for horizon, row in r["effects"].items():
+            assert results.event_study_effects[int(horizon)]["n_obs"] == row["n_switchers"]
+            assert effects[int(horizon)]["effect"] == pytest.approx(row["estimate"], rel=self.RTOL)
+        placebo = results.placebo_event_study[-1]
+        assert placebo["n_obs"] == r["placebos"]["1"]["n_switchers"]
+        assert placebo["effect"] == pytest.approx(r["placebos"]["1"]["estimate"], rel=self.RTOL)
+
+    @pytest.mark.parametrize(
+        "name",
+        ["covariates_state_set_trends", "covariates_group_trends", "covariates_both_trends"],
+    )
+    def test_by_path(self, golden_values, name):
+        """With ``trends_lin``, R's by_path drops the first period from the
+        data before it fits each path, so its first stage has one period less;
+        without that period Python gives the same numbers."""
+        scenario = golden_values[name]
+        params = scenario["params"]
+        data = pd.DataFrame(scenario["data"])
+        if params.get("trends_lin"):
+            data = data[data["period"] > 0]
+        results = self._fit(data, params, by_path=2)
+        r_by_path = scenario["results_by_path"]["by_path"]
+        if not params.get("trends_lin"):
+            _assert_path_effects_match(results, r_by_path)
+            return
+        for entry in r_by_path:
+            path = tuple(int(x) for x in entry["path"].split(","))
+            for horizon, row in entry["horizons"].items():
+                py = results.path_cumulated_event_study[path][int(horizon)]
+                assert py["n_obs"] == row["n_switchers"]
+                assert py["effect"] == pytest.approx(row["effect"], rel=self.RTOL)

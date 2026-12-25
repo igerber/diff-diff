@@ -9,7 +9,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from diff_diff import SurveyDesign
+import diff_diff.wooldridge as wooldridge_module
+from diff_diff import SurveyDesign, generate_staggered_data
+from diff_diff._reporting_helpers import describe_target_parameter
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
 from diff_diff.wooldridge import (
     WooldridgeDiD,
@@ -1632,24 +1634,6 @@ class TestWooldridgeSurvey:
         )
         assert r.se != r_no_cluster.se
 
-    def test_survey_gt_weights_are_counts(self, survey_panel):
-        """Survey aggregation uses cell counts, not survey-weight sums."""
-        from diff_diff.survey import SurveyDesign
-
-        sd = SurveyDesign(weights="weight", strata="stratum", psu="unit")
-        r = WooldridgeDiD(method="logit").fit(
-            survey_panel,
-            outcome="y_bin",
-            unit="unit",
-            time="time",
-            first_treat="cohort",
-            survey_design=sd,
-        )
-        for k, w in r._gt_weights.items():
-            assert isinstance(w, int), (
-                f"gt_weights[{k}] = {w} (type {type(w).__name__}); " f"expected int (cell count)"
-            )
-
     def test_weights_only_no_cluster_implicit_psu(self, survey_panel):
         """Weights-only survey without cluster= keeps implicit per-obs PSUs."""
         from diff_diff.survey import SurveyDesign
@@ -1854,6 +1838,178 @@ class TestWooldridgeSurvey:
         s = r.summary()
         assert "Survey Design" in s
         assert "pweight" in s
+
+
+class TestSurveyAggregationWeights:
+    """Survey fits average the cell effects by the survey-weight total of each cell (#1053)."""
+
+    COLS = dict(unit="unit", time="time", first_treat="cohort")
+    LEVELS = ("group", "calendar", "event_study")
+
+    @staticmethod
+    def _panel():
+        """Unbalanced panel; weights and effects differ by cohort, weights also by unit."""
+        rng = np.random.default_rng(1053)
+        n = 90
+        cohort = np.array([0, 3, 4])[np.arange(n) % 3]
+        d = pd.DataFrame({"unit": np.repeat(np.arange(n), 5), "time": np.tile(range(1, 6), n)})
+        d["cohort"] = cohort[d["unit"]]
+        d["w"] = (rng.integers(1, 4, n) + 3 * (cohort == 3))[d["unit"]]
+        d["x"] = rng.normal(size=n)[d["unit"]]
+        post = (d["cohort"] > 0) & (d["time"] >= d["cohort"])
+        index = 0.2 * d["x"] + post * np.where(d["cohort"] == 3, 1.2, 0.2) * (d["time"] - 2)
+        d["y"] = index + rng.normal(size=n)[d["unit"]] + 0.3 * rng.normal(size=len(d))
+        d["y_bin"] = (rng.random(len(d)) < 1 / (1 + np.exp(0.8 - index))).astype(int)
+        d["y_count"] = rng.poisson(np.exp(0.3 + 0.4 * index)).astype(float)
+        return d[(d["time"] < 5) | (d["unit"] % 4 != 0)].reset_index(drop=True)
+
+    def _effects(self, r):
+        out = {("overall", None): (r.att, r.se)}
+        for level in self.LEVELS:
+            r.aggregate(level)
+            for k, e in getattr(r, f"{level}_effects").items():
+                out[(level, k)] = (e["att"], e["se"])
+        r.aggregate("simple")
+        out[("simple", None)] = (r.att, r.se)
+        return out
+
+    @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+    def test_issue_example_gives_the_weighted_effects(self, method):
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(300) for t in (1, 2, 3)], columns=["unit", "time"])
+        d["cohort"] = np.array([0, 2, 3])[d["unit"] % 3]
+        d["w"] = np.where(d["cohort"] == 2, 9.0, 1.0)
+        post = (d["cohort"] > 0) & (d["time"] >= d["cohort"])
+        if method == "ols":
+            effect = np.where(d["cohort"] == 2, 5.0, 1.0)
+            y = rng.normal(size=300)[d["unit"]] + 0.01 * rng.normal(size=900)
+        else:  # cell means the model fits exactly
+            effect = np.where(d["cohort"] == 2, 0.5, 0.1)
+            y = 0.3
+        d["y"] = y + post * effect
+        r = WooldridgeDiD(method=method).fit(
+            d, "y", **self.COLS, survey_design=SurveyDesign(weights="w")
+        )
+        r.aggregate("event_study").aggregate("calendar")
+        both = np.array([9.0, 1.0]) @ np.unique(effect)[::-1] / 10  # one cell of each cohort
+        tol = 0.01 if method == "ols" else 1e-6
+        assert r.att == pytest.approx(np.average(effect[post], weights=d["w"][post]), abs=tol)
+        assert r.event_study_effects[0]["att"] == pytest.approx(both, abs=tol)
+        assert r.calendar_effects[3]["att"] == pytest.approx(both, abs=tol)
+
+    @pytest.mark.parametrize("covariates", [{}, {"exovar": ["x"]}], ids=["plain", "covariate"])
+    @pytest.mark.parametrize(
+        "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
+    )
+    def test_integer_weights_equal_repeated_units(self, method, outcome, covariates):
+        d = self._panel()
+        copies = d.loc[d.index.repeat(d["w"])].copy()
+        copies["original"] = copies["unit"]
+        copies["unit"] = 100 * copies["unit"] + copies.groupby(["unit", "time"]).cumcount()
+
+        def fit(frame, design=None):
+            est = WooldridgeDiD(method=method)
+            return self._effects(
+                est.fit(frame, outcome, **self.COLS, **covariates, survey_design=design)
+            )
+
+        weighted = fit(d, SurveyDesign(weights="w", psu="unit"))
+        repeated = fit(copies)
+        # Copies of a unit are one draw of the sample, so their SE needs the original unit.
+        repeated_se = fit(copies, SurveyDesign(psu="original"))
+        assert weighted.keys() == repeated.keys()
+        for k, (att, se) in weighted.items():
+            assert att == pytest.approx(repeated[k][0], abs=1e-6), k
+            assert se == pytest.approx(repeated_se[k][1], rel=1e-5), k
+
+    def test_ols_standard_errors_by_hand(self):
+        """Explicit-dummy WLS and the linearized variance, with weights that vary by row."""
+        d = self._panel()
+        d["w"] = d["w"] * (1 + 0.5 * (d["time"] == 4))
+        r = WooldridgeDiD().fit(
+            d, "y", **self.COLS, survey_design=SurveyDesign(weights="w", psu="unit")
+        )
+        cells = sorted(r.group_time_effects)
+        own = [((d["cohort"] == g) & (d["time"] == t)).to_numpy(float) for g, t in cells]
+        units = pd.get_dummies(d["unit"]).to_numpy(float)
+        times = pd.get_dummies(d["time"], drop_first=True).to_numpy(float)
+        X = np.column_stack([*own, units, times])
+        w, y = d["w"].to_numpy(float), d["y"].to_numpy()
+        bread = np.linalg.inv(X.T @ (w[:, None] * X))
+        beta = bread @ X.T @ (w * y)
+        scores = units.T @ ((w * (y - X @ beta))[:, None] * X)  # one row per PSU
+        n_psu = len(scores)
+        V = bread @ (scores.T @ scores) @ bread * n_psu / (n_psu - 1)
+        total = np.array([w @ c for c in own])
+        key = {
+            "overall": lambda g, t: None,
+            "simple": lambda g, t: None,
+            "group": lambda g, t: g,
+            "calendar": lambda g, t: t,
+            "event_study": lambda g, t: t - g,
+        }
+        for (level, k), (att, se) in self._effects(r).items():
+            share = total * [key[level](g, t) == k for g, t in cells]
+            share = np.append(share / share.sum(), np.zeros(X.shape[1] - len(cells)))
+            assert att == pytest.approx(share @ beta, abs=1e-7), (level, k)
+            assert se == pytest.approx(np.sqrt(share @ V @ share), rel=1e-6), (level, k)
+
+    @staticmethod
+    def _label(result):
+        found = [
+            w
+            for w in ("observation-count", "survey-weight-total", "cohort-share")
+            if w in describe_target_parameter(result)["definition"]
+        ]
+        assert len(found) == 1
+        return found[0]
+
+    @pytest.mark.parametrize(
+        "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
+    )
+    def test_report_names_the_weights_of_fresh_and_migrated_results(self, method, outcome):
+        d = self._panel()
+        fresh = WooldridgeDiD(method=method).fit(
+            d, outcome, **self.COLS, survey_design=SurveyDesign(weights="w", psu="unit")
+        )
+        # What 4.2.1 stored for this fit: counts, and no record of where they come from.
+        state = dict(fresh.__dict__)
+        del state["_survey_cell_weights"]
+        counts = d.groupby(["cohort", "time"]).size()
+        state["_gt_weights"] = {k: int(counts[k]) for k in fresh._gt_weights}
+        old = type(fresh).__new__(type(fresh))
+        old.__setstate__(state)
+        old = pickle.loads(pickle.dumps(old)).aggregate("simple")
+        cells = {k: e["att"] for k, e in fresh.group_time_effects.items()}
+        by_count = np.average(list(cells.values()), weights=[counts[k] for k in cells])
+
+        assert old.att == pytest.approx(by_count, abs=1e-12)
+        assert abs(old.att - fresh.att) > 0.01
+        assert self._label(old) == "observation-count"
+        assert self._label(fresh) == "survey-weight-total"
+        assert self._label(pickle.loads(pickle.dumps(fresh))) == "survey-weight-total"
+
+    def test_report_names_counts_for_a_design_without_weights(self):
+        r = WooldridgeDiD().fit(
+            self._panel(), "y", **self.COLS, survey_design=SurveyDesign(psu="unit")
+        )
+        assert self._label(r) == "observation-count"
+
+    @pytest.mark.parametrize(
+        "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
+    )
+    def test_report_names_cohort_shares(self, method, outcome):
+        d = self._panel()
+        # Cohort 3 loses rows, so its share of the cells is below its share of the units.
+        d = d[(d["cohort"] != 3) | (d["time"] < 4) | (d["unit"] % 2 == 0)]
+        r = WooldridgeDiD(method=method).fit(d, outcome, **self.COLS)
+        by_count = r.att
+        assert self._label(r) == "observation-count"
+        with pytest.warns(UserWarning, match="cohort_share"):
+            r.aggregate("simple", weights="cohort_share")
+        assert abs(r.att - by_count) > 0.005
+        assert self._label(r) == "cohort-share"
+        assert self._label(r.aggregate("simple")) == "observation-count"
 
 
 class TestMissingCohort:
@@ -5006,8 +5162,9 @@ class TestCovariateDesign:
             cell = fit.group_time_effects[(g, t)]
             assert cell["att"] == pytest.approx(beta[k], abs=1e-8)
             assert cell["se"] == pytest.approx(np.sqrt(V[k, k]), rel=1e-6)
-        rows = np.array([c.sum() for c in inside])  # cells are averaged by rows
-        share = rows / rows.sum()
+        totals = np.array([w[c].sum() for c in inside])  # cells are averaged by weight
+        share = totals / totals.sum()
+        assert fit.att == pytest.approx(share @ beta[:5], abs=1e-8)
         assert fit.se == pytest.approx(np.sqrt(share @ V[:5, :5] @ share), rel=1e-6)
 
     def test_a_covariate_named_twice_enters_once(self):
@@ -5433,3 +5590,552 @@ class TestCovariateLeavesCellUnidentified:
         for method, y in self.METHODS[1:]:
             with pytest.raises(ValueError, match=self.REFUSED.format(2, 2)):
                 self._fit(d, y, ["x"], method=method)
+
+
+class TestPoissonUnitsAndZeroCounts:
+    """Poisson ATTs in any units, and with groups of observations that are all zero."""
+
+    KW = dict(outcome="y", unit="unit", time="period", first_treat="first_treat")
+
+    @staticmethod
+    def _panel(seed=1, n_units=120):
+        df = generate_staggered_data(n_units=n_units, n_periods=6, seed=seed)
+        rng = np.random.default_rng(seed + 10)
+        df["x"] = rng.normal(size=n_units)[df["unit"]]
+        df["w"] = rng.uniform(0.5, 2, n_units)[df["unit"]]
+        df["y"] = rng.poisson(np.exp(1 + 0.2 * df["x"] + 0.4 * df["treated"])).astype(float)
+        return df
+
+    def _zeros(self, df, where):
+        cohort, period = df["first_treat"], df["period"]
+        first = min(cohort[cohort > 0])
+        rows = {
+            "treated cell": (cohort == first) & (period == first),
+            "cohort": cohort == first,
+            "cohort before treatment": (cohort == first) & (period < first),
+            "controls in the last period": (cohort == 0) & (period == period.max()),
+            "first period": period == 0,
+            "never-treated": cohort == 0,
+        }[where]
+        return df.assign(y=np.where(rows, 0.0, df["y"]))
+
+    def _fit(self, df, **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return WooldridgeDiD(method="poisson").fit(df, **self.KW, **kwargs)
+
+    @pytest.mark.parametrize(
+        "change", [lambda x: x * 1e-3, lambda x: x * 1e-6, lambda x: x + 1e3, lambda x: x + 1e5]
+    )
+    def test_covariate_units_and_level(self, change):
+        # The example of issue #1068, whose ATT fell from 0.94 to nearly zero.
+        df = generate_staggered_data(n_units=120, n_periods=8, seed=1)
+        df["x"] = np.random.default_rng(5).normal(size=120)[df["unit"]]
+        mean = np.exp(1 + 0.3 * df["x"] + 0.4 * df["treated"])
+        df["y"] = np.random.default_rng(6).poisson(mean)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            res = WooldridgeDiD(method="poisson").fit(
+                df.assign(x=change(df["x"])), exovar=["x"], **self.KW
+            )
+        assert res.att == pytest.approx(0.9411268237, abs=1e-8)
+        assert res.se == pytest.approx(0.2099669459, abs=1e-5)
+
+    @pytest.mark.parametrize("zeros", [None, "treated cell"])
+    @pytest.mark.parametrize("scale", [1e-6, 1e3, 1e6])
+    def test_valid_fits_are_not_refused_in_any_outcome_units(self, zeros, scale):
+        for seed in range(12):
+            df = self._panel(seed, n_units=80)
+            df = self._zeros(df, zeros) if zeros else df
+            base = self._fit(df, exovar=["x"])
+            res = self._fit(df.assign(y=df["y"] * scale), exovar=["x"])
+            assert res.att / scale == pytest.approx(base.att, rel=1e-7, abs=1e-8)
+            assert res.se / scale == pytest.approx(base.se, rel=1e-6)
+
+    @pytest.mark.parametrize("survey", [False, True])
+    @pytest.mark.parametrize(
+        "where",
+        [
+            "treated cell",
+            "cohort",
+            "cohort before treatment",
+            "controls in the last period",
+            "first period",
+        ],
+    )
+    def test_zero_counts_that_leave_the_att_identified(self, where, survey, monkeypatch):
+        df = self._zeros(self._panel(), where)
+        kwargs = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+        with pytest.warns(UserWarning, match="have only zero outcomes") as caught:
+            base = WooldridgeDiD(method="poisson").fit(df, **self.KW, **kwargs)
+        assert not any("converge" in str(w.message) for w in caught)
+        assert not any("ill-conditioned" in str(w.message) for w in caught)
+        assert np.isfinite(base.att) and base.se > 0
+
+        # Neither the starting point nor the outcome's units may matter.
+        solve = wooldridge_module.solve_poisson
+        for shift in (-2.0, 3.0):
+
+            def shifted(X, y, **kw):
+                start = np.zeros(X.shape[1])
+                start[0] = np.log(np.mean(y)) + shift
+                return solve(X, y, init_beta=start, **kw)
+
+            monkeypatch.setattr(wooldridge_module, "solve_poisson", shifted)
+            res = self._fit(df.assign(y=df["y"] * 1e-4), **kwargs)
+            monkeypatch.setattr(wooldridge_module, "solve_poisson", solve)
+            for cell, effect in base.group_time_effects.items():
+                got = res.group_time_effects[cell]
+                assert got["att"] * 1e4 == pytest.approx(effect["att"], rel=1e-7, abs=1e-8)
+                assert got["se"] * 1e4 == pytest.approx(effect["se"], rel=1e-6, abs=1e-6)
+
+    def test_zero_counts_match_a_fit_without_those_rows(self):
+        # An all-zero period says nothing about the other periods.
+        df = self._zeros(self._panel(), "first period")
+        full, without = self._fit(df), self._fit(df[df["period"] > 0])
+        n, n_less = len(df), int((df["period"] > 0).sum())
+        # Same scores and clusters; only the row count of the small-sample factor differs.
+        # Columns: intercept, cells, cohort dummies, dummies of the 5 other periods.
+        k = 1 + len(full.group_time_effects) + (df["first_treat"].nunique() - 1) + 4
+        factor = np.sqrt((n - 1) / (n - k) / ((n_less - 1) / (n_less - k)))
+        assert full.att == pytest.approx(without.att, rel=1e-8)
+        assert full.se == pytest.approx(without.se * factor, rel=1e-4)
+
+    @pytest.mark.parametrize("scale", [1.0, 1e-6])
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_all_zero_never_treated_units_are_refused(self, scale, survey):
+        # The later periods of the counterfactual rest on them alone.
+        df = self._zeros(self._panel(), "never-treated")
+        df["y"] *= scale
+        df["w"] = np.where(df["first_treat"] == 0, 1e-6, 1.0)
+        kwargs = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+        with pytest.raises(ValueError, match="counterfactual of .* is not identified"):
+            self._fit(df, **kwargs)
+
+    @staticmethod
+    def _two_by_two(control, treated):
+        rows = [
+            (unit, period, 1 if unit >= 10 else 0, (treated if unit >= 10 else control)[period])
+            for unit in range(20)
+            for period in (0, 1)
+        ]
+        return pd.DataFrame(rows, columns=["unit", "period", "first_treat", "y"])
+
+    def test_two_by_two_with_zero_means(self):
+        # ATT = treated post - treated pre * control post / control pre
+        with pytest.raises(ValueError, match=r"not identified: \(1, 1\)"):
+            self._fit(self._two_by_two((0.0, 2.0), (2.0, 3.0)))
+        assert self._fit(self._two_by_two((1.0, 0.0), (2.0, 3.0))).att == pytest.approx(3.0)
+        assert self._fit(self._two_by_two((1.0, 2.0), (2.0, 0.0))).att == pytest.approx(-4.0)
+
+    def test_small_positive_outcomes_are_not_treated_as_zero(self):
+        res = self._fit(self._two_by_two((1.0, 1e10), (1e10, 1e10)))
+        assert res.att == pytest.approx(1e10 - 1e20, rel=1e-6)
+
+    @staticmethod
+    def _two_period_panel(control, treated, x=None):
+        """Units of (pre, post) outcomes; ``x`` holds the covariate per unit in that order."""
+        rows = [
+            (u, t, first, float(y[t - 1]))
+            for u, (first, y) in enumerate([(0, c) for c in control] + [(2, d) for d in treated])
+            for t in (1, 2)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "y"])
+        return df if x is None else df.assign(x=np.asarray(x, dtype=float)[df["unit"]])
+
+    def test_zero_counterfactual_mean_is_exact(self):
+        # The control post mean is zero, so the ATT is the treated post mean, 2.5, however
+        # large the treated pre-period counts are.
+        df = self._two_period_panel([(1, 0), (2, 0)] * 5, [(1e8, 2), (1e8, 3)] * 5)
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = WooldridgeDiD(method="poisson").fit(df, **self.KW)
+        small = self._two_period_panel([(1, 0), (2, 0)] * 5, [(4, 2), (4, 3)] * 5)
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            expected = WooldridgeDiD(method="poisson").fit(small, **self.KW)
+        assert res.att == pytest.approx(2.5, rel=1e-9)
+        assert res.se == pytest.approx(expected.se, rel=1e-9)
+
+    @pytest.mark.parametrize("outside", [1e-7, 1e-3])
+    def test_covariate_just_outside_all_zero_controls(self, outside):
+        x = np.linspace(0, 1, 10)
+        units = ([(1, 0), (2, 0)] * 5, [(1, 2), (2, 4)] * 5)
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            inside = WooldridgeDiD(method="poisson").fit(
+                self._two_period_panel(*units, x=np.r_[x, x]), exovar=["x"], **self.KW
+            )
+        assert inside.att == pytest.approx(3.0, rel=1e-9)
+        beyond = self._two_period_panel(*units, x=np.r_[x, x[:-1], 1 + outside])
+        with pytest.raises(ValueError, match=r"not identified: \(2, 2\)"):
+            WooldridgeDiD(method="poisson").fit(beyond, exovar=["x"], **self.KW)
+
+    @pytest.mark.parametrize("small", [1e-3, 1e-7])
+    def test_small_weights_are_not_mistaken_for_zero_means(self, small):
+        # Control-post outcomes (0, 1, 0) at x = (-1, 0, 1): the zeros on both sides hold the
+        # slope at a finite value, however small their weights are.
+        df = self._two_period_panel([(20, 0), (20, 1), (20, 0)] * 5, [(20, 20)] * 15)
+        side = np.array([-1.0, 0.0, 1.0])[df["unit"] % 3]
+        control_post = (df["first_treat"] == 0) & (df["period"] == 2)
+        treated_post = (df["first_treat"] == 2) & (df["period"] == 2)
+        # Flat outcomes before treatment identify the slope of each cohort there as zero.
+        df["x"] = np.where(treated_post, 0.8, side)
+        df["w"] = np.where(control_post & (side != 0), small, 1.0)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = WooldridgeDiD(method="poisson").fit(
+                df, exovar=["x"], survey_design=SurveyDesign(weights="w"), **self.KW
+            )
+        assert not any("only zero outcomes" in str(w.message) for w in caught)
+        assert res.att == pytest.approx(19.0, abs=0.01)
+        # Only the slope is uncertain: variance 1/10, times 0.8 ** 2 and 60/59.
+        assert res.se == pytest.approx(0.2551, abs=1e-3)
+
+    @staticmethod
+    def _with_covariate(df, control_pre, control_post, treated_pre, treated_post):
+        """Add a time-varying covariate, given per unit for each arm and period."""
+        parts = {(0, 1): control_pre, (0, 2): control_post, (2, 1): treated_pre}
+        parts[(2, 2)] = treated_post
+        df = df.assign(x=0.0, w=1.0)
+        for (first, period), values in parts.items():
+            df.loc[(df["first_treat"] == first) & (df["period"] == period), "x"] = values
+        return df
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_zero_counts_far_apart_in_the_covariate(self, survey):
+        """The full fit runs out of iterations here, but the ATT has a finite estimate."""
+        x = np.tile([0.0, 0.01, 1.0], 4)
+        low = np.repeat([0.0, 1.0, 0.0, 1.0], 3)
+        control = list(zip(2 + low, np.where(x == 0, 4 + low, 0.0)))
+        treated = list(zip(2 + low, np.tile([4.0, 9.0, 5.0], 4) + low))
+        df = self._with_covariate(self._two_period_panel(control, treated), x, x, x, x)
+        kwargs = dict(xtvar=["x"])
+        if survey:
+            kwargs["survey_design"] = SurveyDesign(weights="w")
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = WooldridgeDiD(method="poisson").fit(df, **self.KW, **kwargs)
+        # The counterfactual mean is 4.5 at x = 0 and zero at the other two values.
+        assert res.att == pytest.approx(6.5 - 4.5 / 3, rel=1e-9)
+        # The sandwich of the 7 coefficients the other rows determine, computed by hand.
+        assert res.se == pytest.approx(0.6391863 if survey else 0.6584238, rel=1e-6)
+        # A row with a mean of zero carries no information, wherever its covariate is.
+        zeros = (df["first_treat"] == 0) & (df["period"] == 2) & (df["y"] == 0)
+        near = self._fit(df.assign(x=df["x"].mask(zeros, 1.0)), **kwargs)
+        assert res.att == pytest.approx(near.att, rel=1e-9)
+        assert res.se == pytest.approx(near.se, rel=1e-9)
+
+    @staticmethod
+    def _two_covariates(width, z):
+        """x varies by ``width`` where outcomes are positive; control zeros are at z = 1 only.
+
+        The treated post-period has z at the given value and at 1.
+        """
+        sign = np.array([-1.0, 1.0, -1.0, 1.0])
+        cells = {  # (cohort, period): x, z, y of four kinds of units, eight times each
+            (0, 1): (width * sign, [-1, -1, 1, 1], [1, 2, 2, 1]),
+            (0, 2): (sign * [width / 10, width / 10, 1, 1], [0, 0, 1, 1], [1, 1, 0, 0]),
+            (2, 1): (width * sign, [-1, -1, 1, 1], [1, 2, 2, 1]),
+            (2, 2): (sign * [0.005, 0.005, 1, 1], [z, z, 1, 1], [4, 4, 4, 4]),
+        }
+        blocks = []
+        for (first, period), columns in cells.items():
+            block = pd.DataFrame({k: np.tile(v, 8) for k, v in zip("xzy", columns)}, dtype=float)
+            if (first, period) == (2, 2):
+                block["y"] += np.arange(32) // 4 % 2
+            blocks.append(
+                block.assign(unit=np.arange(32) + 100 * first, period=period, first_treat=first)
+            )
+        return pd.concat(blocks, ignore_index=True).assign(w=1.0)
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_weak_slope_on_one_covariate_does_not_hide_separation_on_another(self, survey):
+        """Positive outcomes barely identify the slope of x and leave that of z unbounded."""
+        kwargs = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+        # Every counterfactual mean is zero, so only the treated post-period is uncertain.
+        for z in (0.01, 1e-8):
+            res = self._fit(self._two_covariates(0.1, z), xtvar=["x", "z"], **kwargs)
+            assert res.att == pytest.approx(4.5, abs=1e-8)
+            assert res.se == pytest.approx(0.088736 if survey else 0.092816, abs=1e-6)
+            # On the other side of z = 0 the counterfactual mean is unbounded.
+            with pytest.raises(ValueError, match=r"is not identified: \(2, 2\)"):
+                self._fit(self._two_covariates(0.1, -z), xtvar=["x", "z"], **kwargs)
+        # Rounding could decide here, so there is no answer (it was 3.5 or 4 for either sign).
+        for width, z in [(1e-5, 0.01), (1e-5, -0.01), (1e-4, 1e-8), (1e-4, 0.0), (1e-4, -1e-8)]:
+            with pytest.raises(ValueError, match="cannot be determined numerically"):
+                self._fit(self._two_covariates(width, z), xtvar=["x", "z"], **kwargs)
+
+    def test_many_distinct_all_zero_rows_with_a_finite_estimate(self):
+        """The search for a cancelling combination stays small with thousands of rows."""
+        rng = np.random.default_rng(0)
+        n, few, m = 3000, 100, 500
+        x = np.r_[rng.uniform(-1, 1, n), np.zeros(few)]
+        y = np.r_[np.zeros(n), rng.integers(1, 4, few)]
+        parts = [(0, 1, rng.normal(size=n + few), rng.integers(1, 5, n + few)), (0, 2, x, y)]
+        parts += [(2, t, rng.uniform(0.2, 0.8, m), rng.integers(1, 5, m) + t) for t in (1, 2)]
+        df = pd.concat(
+            pd.DataFrame(
+                dict(unit=np.arange(len(v)) + 10**6 * g, period=t, first_treat=g, x=v, y=o)
+            )
+            for g, t, v, o in parts
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # zeros lie on both sides, so no estimate runs away
+            res = WooldridgeDiD(method="poisson").fit(
+                df.astype({"y": float}), xtvar=["x"], **self.KW
+            )
+        assert np.isfinite(res.att) and res.se > 0
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_separated_rows_with_ordinary_fitted_means(self, survey):
+        """Large pre-period counts let the solver stop while a separated row has a mean of 1."""
+        n = 10_000
+        blocks = []
+        for first, size in ((0, 4), (2, n)):
+            i = np.arange(size)
+            pre = pd.DataFrame({"x": i % 2, "y": 1e6 * (1 + (i // 2) % 2)})
+            post = pd.DataFrame({"x": 1e-7 * (1 + i % 2), "y": 4.0 + (i // 2) % 2})
+            if first == 0:
+                post = pd.DataFrame({"x": [0, 0, 1e-7, 1.0], "y": [2.0, 1.0, 0.0, 0.0]})
+            for period, block in ((1, pre), (2, post)):
+                block = block.assign(unit=i + first * n, period=period, first_treat=first, w=1.0)
+                blocks.append(block)
+        kwargs = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = WooldridgeDiD(method="poisson").fit(
+                pd.concat(blocks, ignore_index=True), xtvar=["x"], **self.KW, **kwargs
+            )
+        # The counterfactual means are zero, so the ATT is the treated mean of 4.5, with the
+        # standard error of a mean of 10,000 values 4 and 5.
+        assert res.att == pytest.approx(4.5, abs=1e-8)
+        assert res.se == pytest.approx(0.5 / np.sqrt(n), rel=1e-3)
+
+    def test_sparse_counts_do_not_leave_separation_undecided(self):
+        """The 46 positive outcomes determine one direction only weakly, which adds rounding."""
+        rng = np.random.default_rng(133)
+        n_units, n_periods = int(rng.integers(30, 150)), int(rng.integers(4, 8))
+        df = generate_staggered_data(n_units=n_units, n_periods=n_periods, seed=133)
+        x = np.exp(1.5 * rng.normal(size=(n_units, 2)))[:, 0]
+        rng.uniform(size=n_units), rng.integers(5)  # draws that lead to these outcomes
+        df["x"] = x[df["unit"]]
+        z = (df["x"] - df["x"].mean()) / df["x"].std()
+        df["y"] = rng.poisson(np.exp(-3 + 0.3 * z + 0.3 * df["treated"])).astype(float)
+        assert (df["y"] > 0).sum() == 46
+        with pytest.raises(ValueError, match=r"is not identified: \(2, 4\), \(2, 6\)"):
+            self._fit(df, exovar=["x"])
+
+    def test_non_convergence_without_separation_still_raises(self, monkeypatch):
+        solve = wooldridge_module.solve_poisson
+        monkeypatch.setattr(
+            wooldridge_module, "solve_poisson", lambda X, y, **kw: solve(X, y, max_iter=1, **kw)
+        )
+        df = self._panel()
+        assert (df["y"] == 0).any()
+        with pytest.raises(ValueError, match="did not converge") as caught:
+            self._fit(df, exovar=["x"])
+        # A process pool has to be able to send the error back.
+        assert str(pickle.loads(pickle.dumps(caught.value))) == str(caught.value)
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_narrow_covariate_before_treatment_does_not_hide_extrapolation(self, survey):
+        # x spans 0.1 before treatment and 1 after it. A treated unit at 1.001 lies outside
+        # the range of the all-zero controls; one at 1 does not.
+        grid = np.repeat(np.linspace(0, 1, 5), 2)
+        df = self._two_period_panel([(1, 0), (2, 0)] * 5, [(1, 2), (2, 4)] * 5)
+        kw = dict(self.KW, xtvar=["x"], survey_design=SurveyDesign(weights="w") if survey else None)
+        est = WooldridgeDiD(method="poisson", demean_covariates=False)
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = est.fit(self._with_covariate(df, grid * 0.1, grid, grid * 0.1, grid), **kw)
+        assert res.att == pytest.approx(3.0, rel=1e-9)
+        beyond = np.r_[grid[:-1], 1.001]
+        with pytest.raises(ValueError, match=r"not identified: \(2, 2\)"):
+            est.fit(self._with_covariate(df, grid * 0.1, grid, grid * 0.1, beyond), **kw)
+        # With a span of 2e-6, rounding hides which of the two it is.
+        for x in (grid, beyond):
+            with pytest.raises(ValueError, match="cannot be determined numerically"):
+                est.fit(self._with_covariate(df, grid * 2e-6, grid, grid * 2e-6, x), **kw)
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_treated_covariate_inside_the_range_of_all_zero_controls(self, survey):
+        # The slope is weakly determined, but 0.25 and 0.75 lie well inside [0, 1], also when
+        # one control has exactly that value.
+        grid = np.repeat(np.linspace(0, 1, 5), 2)
+        df = self._two_period_panel([(1, 0), (2, 0)] * 5, [(1, 2), (2, 4)] * 5)
+        kwargs = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+
+        def fit(treated):
+            data = self._with_covariate(df, grid * 0.02, grid, grid * 0.02, treated)
+            return self._fit(data, xtvar=["x"], **kwargs)
+
+        res = fit(np.repeat([0.25, 0.75, 0.25, 0.75, 0.5], 2))  # mean outcome 3 at each value
+        assert res.att == pytest.approx(3.0, rel=1e-9)
+        assert res.se == pytest.approx(0.3203 if survey else 0.3475, abs=1e-4)
+        with pytest.raises(ValueError, match=r"not identified: \(2, 2\)"):
+            fit(np.r_[np.full(9, 0.5), 1.01])
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_identified_cell_at_the_edge_is_refused_not_misestimated(self, survey):
+        # Controls with only zero counts cover x in [0, 1], and the slope is weakly determined.
+        # The ATT is 3 for any treated x in that range. Refusing it is a known limitation.
+        x = np.linspace(0, 1, 1002) ** 4
+        df = self._two_period_panel([(1, 0), (2, 0)] * 501, [(1, 2), (2, 4)] * 5)
+        pre, pre_treated = np.linspace(0, 0.005, 1002), np.linspace(0, 0.005, 10)
+        kwargs = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+
+        def fit(last):
+            treated = np.r_[np.full(9, 0.45), last]
+            data = self._with_covariate(df, pre, x, pre_treated, treated)
+            return self._fit(data, xtvar=["x"], **kwargs).att
+
+        assert fit(0.99) == pytest.approx(3.0, rel=1e-9)
+        with pytest.raises(ValueError, match="cannot be determined numerically"):
+            fit(1.0)
+        try:  # rounding decides whether this one is refused
+            att = fit(0.999998)
+        except ValueError as error:
+            assert "cannot be determined numerically" in str(error)
+        else:
+            assert att == pytest.approx(3.0, rel=1e-9)
+
+    def test_many_treated_values_reuse_the_same_controls(self, monkeypatch):
+        calls = []
+        solve = wooldridge_module.linprog
+        monkeypatch.setattr(
+            wooldridge_module, "linprog", lambda *a, **k: calls.append(1) or solve(*a, **k)
+        )
+        n, m = 1500, 300
+        df = self._two_period_panel([(1, 0), (2, 0)] * (n // 2), [(1, 2), (2, 4)] * (m // 2))
+        df = self._with_covariate(
+            df,
+            np.linspace(0, 0.02, n),
+            np.linspace(0, 1, n),
+            np.linspace(0, 0.02, m),
+            np.linspace(0.3, 0.7, m),
+        )
+        assert self._fit(df, xtvar=["x"]).att == pytest.approx(3.0, rel=1e-9)
+        assert len(calls) < 10
+
+    def test_covariate_just_inside_the_range_of_many_all_zero_controls(self):
+        n = 1002  # above the size where a linear program picks the rows to combine
+        x = np.linspace(0, 1, n)
+        df = self._two_period_panel([(1, 0), (2, 0)] * (n // 2), [(1, 2), (2, 4)] * 5)
+        near = np.full(10, 1e-8)
+        res = self._fit(self._with_covariate(df, x, x, np.linspace(0, 1, 10), near), xtvar=["x"])
+        assert res.att == pytest.approx(3.0, rel=1e-9)
+
+    def test_slope_with_almost_no_information_is_refused(self):
+        # Among the positive control-post outcomes x varies by 4e-9 only. The slope is finite,
+        # but too weakly determined for the solver to find.
+        df = self._two_period_panel(
+            [(1, 1), (2, 2), (2, 2), (1, 1), (2, 0)] * 4, [(2, 2), (3, 3), (2, 4), (3, 5)] * 5
+        )
+        df = self._with_covariate(
+            df,
+            [0, 1, 0, 1, 0] * 4,
+            [-2e-9, -2e-9, 2e-9, 2e-9, 1] * 4,
+            [0.5, 0.8] * 10,
+            [0.5, 0.8] * 10,
+        )
+        est = WooldridgeDiD(method="poisson", demean_covariates=False)
+        with pytest.raises(ValueError, match="almost no information|did not converge"):
+            est.fit(df, xtvar=["x"], **self.KW)
+
+    def test_slope_that_only_zero_counts_determine(self):
+        # Control-post outcomes are 0, 1, 0 at x = -1, 0, 1, so the zeros pin the slope down
+        # from both sides: wl * exp(-s) = wr * exp(s). The other cells are 1e8 times larger.
+        wl, wr = 1e-12, 1e-6
+        rows = []
+        for unit in range(60):
+            treated, x = unit < 30, unit % 3 - 1
+            for t in (1, 2):
+                y, w = 1e8, 1.0
+                if t == 2:
+                    y = 4.0 if treated else float(x == 0)
+                    w = 1.0 if treated else (wl, 1.0, wr)[x + 1]
+                rows.append((unit, t, 2 * treated, float(x), y, w))
+        df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "x", "y", "w"])
+        res = WooldridgeDiD(method="poisson").fit(
+            df, xtvar=["x"], survey_design=SurveyDesign(weights="w"), **self.KW
+        )
+        slope = 0.5 * np.log(wl / wr)
+        level = 1 / (1 + wl * np.exp(-slope) + wr * np.exp(slope))
+        expected = 4 - level * (np.exp(-slope) + 1 + np.exp(slope)) / 3
+        assert res.att == pytest.approx(expected, rel=1e-6)  # -329.667
+
+    def test_rounding_in_the_separation_check_does_not_grow_with_the_rows(self):
+        from diff_diff.wooldridge import _row_space_svd
+
+        m = 90_000
+        x, group = np.linspace(0, 1, m), np.random.default_rng(0).integers(0, 5, m)
+        rows = np.column_stack([np.eye(5)[group], x, np.ones(m), 0.5 * x + (group == 0)])
+        rows /= np.linalg.norm(rows, axis=1)[:, None]
+        sv, vt = _row_space_svd(rows)  # the last two columns depend on the others
+        assert np.all(sv[-2:] <= 10 * np.finfo(float).eps * sv[0])
+        np.testing.assert_allclose(sv[:-2] ** 2, np.linalg.eigvalsh(rows.T @ rows)[:1:-1])
+        np.testing.assert_allclose(rows @ vt[:-2].T @ vt[:-2], rows, atol=1e-13)
+
+    @pytest.mark.parametrize("n", [3000, 30_000])
+    def test_many_distinct_covariate_values_among_all_zero_controls(self, n):
+        x = np.linspace(0, 1, n)
+        df = self._two_period_panel([(1, 0), (2, 0)] * (n // 2), [(1, 2), (2, 4)] * (n // 2))
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = WooldridgeDiD(method="poisson").fit(
+                df.assign(x=np.r_[x, x][df["unit"]]), exovar=["x"], **self.KW
+            )
+        assert res.att == pytest.approx(3.0, rel=1e-9)
+
+    def test_search_on_few_rows_that_does_not_finish_falls_back_to_all_rows(self, monkeypatch):
+        # Older SciPy versions can reach the iteration limit of nnls on a handful of rows.
+        import diff_diff.wooldridge as module
+
+        n, stopped, nnls = 200, [], module.nnls
+
+        def stop_on_few(A, b):
+            if A.shape[1] < n:
+                stopped.append(A.shape[1])
+                raise RuntimeError("Maximum number of iterations reached.")
+            return nnls(A, b)
+
+        monkeypatch.setattr(module, "nnls", stop_on_few)
+        x = np.linspace(0, 1, n)
+        df = self._two_period_panel([(1, 0), (2, 0)] * (n // 2), [(1, 2), (2, 4)] * (n // 2))
+        df = df.assign(x=np.r_[x, x][df["unit"]])
+        with pytest.warns(UserWarning, match="only zero outcomes"):
+            res = WooldridgeDiD(method="poisson").fit(df, exovar=["x"], **self.KW)
+        assert stopped
+        assert res.att == pytest.approx(3.0, rel=1e-9)
+
+    @pytest.mark.parametrize("survey", [False, True])
+    @pytest.mark.parametrize("scale", [1e-24, 1e24])
+    def test_inference_does_not_depend_on_the_outcome_scale(self, survey, scale):
+        df = self._two_period_panel([(1, 3), (2, 4)] * 5, [(2, 5), (3, 6)] * 5).assign(w=1.0)
+        kw = dict(self.KW, survey_design=SurveyDesign(weights="w") if survey else None)
+        base = WooldridgeDiD(method="poisson").fit(df, **kw)
+        res = WooldridgeDiD(method="poisson").fit(df.assign(y=df["y"] * scale), **kw)
+        assert res.att / scale == pytest.approx(base.att, rel=1e-9)
+        assert res.se / scale == pytest.approx(base.se, rel=1e-9)
+        assert res.p_value == pytest.approx(base.p_value, rel=1e-9)
+
+    def test_tiny_fitted_means_with_finite_coefficients_do_not_warn(self):
+        # A steep covariate gives some units negligible means; every coefficient is finite.
+        df = self._panel()
+        df["x"] = np.random.default_rng(2).uniform(-12, 2, df["unit"].nunique())[df["unit"]]
+        mean = np.exp(1 + 2 * df["x"] + 0.4 * df["treated"])
+        df["y"] = np.random.default_rng(3).poisson(mean).astype(float)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            res = WooldridgeDiD(method="poisson").fit(df, exovar=["x"], **self.KW)
+        assert np.isfinite(res.att) and res.se > 0
+
+    def test_covariate_outside_the_range_of_all_zero_controls(self):
+        df = self._zeros(self._panel(), "controls in the last period")
+        assert self._fit(df).att > 0
+        df.loc[df["unit"] == df.loc[df["first_treat"] > 0, "unit"].iloc[0], "x"] = 50.0
+        with pytest.raises(ValueError, match="is not identified"):
+            self._fit(df, exovar=["x"])
+        # With zero weight that unit is not part of any ATT.
+        df["w"] = np.where(df["x"] == 50.0, 0.0, 1.0)
+        inside = df["x"].where(df["first_treat"] == 0).agg(["min", "max"])
+        df.loc[(df["first_treat"] > 0) & ~df["x"].between(*inside), "w"] = 0.0
+        assert np.isfinite(self._fit(df, exovar=["x"], survey_design=SurveyDesign(weights="w")).att)
+
+    def test_all_zero_outcome_raises(self):
+        with pytest.raises(ValueError, match="zero in every row"):
+            self._fit(self._panel().assign(y=0.0))

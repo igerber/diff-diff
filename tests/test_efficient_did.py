@@ -1398,6 +1398,7 @@ class TestHausmanPretest:
         mismatch = [m for m in messages if "do not estimate the same cohorts" in m]
         assert len(mismatch) == 1
         assert "cohort(s) 3 are estimated under PT-All only" in mismatch[0]
+        assert pretest.cohorts_compared == (4.0,)
 
         details = pretest.gt_details.set_index("relative_period")
         assert list(details.index) == [0, 1, 2]
@@ -1427,6 +1428,7 @@ class TestHausmanPretest:
         assert np.isnan(pretest.statistic) and np.isnan(pretest.p_value)
         assert pretest.df == 0 and pretest.reject is False
         assert pretest.recommendation == "inconclusive"
+        assert pretest.cohorts_compared == ()
         assert np.isfinite(pretest.att_all) and np.isnan(pretest.att_post)
 
     def test_other_fit_errors_still_propagate_from_the_pretest(self):

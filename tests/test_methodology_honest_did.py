@@ -11,13 +11,13 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from diff_diff.honest_did import (
     HonestDiD,
     _compute_optimal_flci,
     _compute_pre_first_differences,
     _construct_A_sd,
-    _construct_constraints_rm_component,
     _construct_constraints_sd,
     _cv_alpha,
     _solve_bounds_lp,
@@ -118,6 +118,32 @@ class TestIdentifiedSetLP:
             ), f"Width should increase: M={M}, width={width}, prev={prev_width}"
             prev_width = width
 
+    @pytest.mark.parametrize("scale", [1e-9, 1e-6, 1.0, 1e6, 1e19])
+    def test_bounds_scale_with_the_outcome(self, scale):
+        """Curvature 0.3 in the pre-period: empty below M = 0.3, else the same set in any units."""
+        beta_pre, beta_post, l_vec = np.array([0.5, 0.1]), np.array([2.0, 2.5]), np.full(2, 0.5)
+        for M in (0.0, 0.29, 0.31, 20.0):
+            at_one, scaled = (
+                _solve_bounds_lp(
+                    beta_pre * s,
+                    beta_post * s,
+                    l_vec,
+                    *_construct_constraints_sd(2, 2, M=M * s),
+                    2,
+                )
+                for s in (1.0, scale)
+            )
+            assert np.isnan(at_one).all() == (M < 0.3)
+            np.testing.assert_allclose(np.array(scaled) / scale, at_one, rtol=1e-9)
+
+    @pytest.mark.parametrize("scale", [1.0, 1.5])
+    def test_small_curvature_on_a_steep_pre_trend(self, scale):
+        """Curvature 3 on pre-period coefficients of 1e7: the set at M = 0 is empty."""
+        beta_pre = scale * np.array([20_000_003.0, 10_000_000.0])
+        constraints = _construct_constraints_sd(2, 1, M=0.0)
+        bounds = _solve_bounds_lp(beta_pre, np.array([100.0]), np.ones(1), *constraints, 2)
+        assert np.isnan(bounds).all()
+
     def test_three_period_analytical(self):
         """Paper Section 2.3: three-period example (T=1, Tbar=1)."""
         # delta = [d_{-1}, d_1], with delta_0 = 0
@@ -165,22 +191,29 @@ class TestDeltaRMFirstDifferences:
         # Boundary: |0 - 0.5| = 0.5
         np.testing.assert_allclose(diffs, [0.0, 0.5, 0.5], atol=1e-10)
 
-    def test_rm_constraints_are_first_differences(self):
-        """RM constraint matrix constrains consecutive differences, not levels."""
-        A, b = _construct_constraints_rm_component(2, 3, Mbar=1.0, max_pre_first_diff=0.1)
+    @pytest.mark.parametrize("scale", [1e-6, 1.0, 1e6, 1e19])
+    @pytest.mark.parametrize("l_vec", [[1.0], [0, 1.0, 0], [0.25] * 4, [1.0, -2.0, 0.5]])
+    def test_rm_bounds_equal_the_linear_program(self, l_vec, scale):
+        """The closed form against a direct maximum over bounded first differences."""
+        from scipy.optimize import linprog
 
-        # 3 post-period first diffs: |d_1|, |d_2-d_1|, |d_3-d_2|
-        # Each needs pos/neg constraint = 6 rows total
-        assert A.shape[0] == 6
-        assert A.shape[1] == 5  # 2 pre + 3 post
-
-        # First pair: d_1 <= 0.1 and -d_1 <= 0.1
-        assert A[0, 2] == 1  # d_1
-        assert A[1, 2] == -1  # -d_1
-
-        # Second pair: d_2 - d_1 <= 0.1
-        assert A[2, 3] == 1 and A[2, 2] == -1  # d_2 - d_1
-        assert A[3, 3] == -1 and A[3, 2] == 1  # -(d_2 - d_1)
+        l_vec = np.array(l_vec, dtype=float)
+        num_post = len(l_vec)
+        beta_pre = np.array([0.3, -0.4, 0.1])  # first differences 0.7, 0.5, 0.1
+        beta_post = np.arange(1.0, num_post + 1)
+        # delta_1 and delta_{t+1} - delta_t, as rows acting on delta_post
+        steps = np.eye(num_post) - np.eye(num_post, k=-1)
+        lp = linprog(
+            -l_vec,
+            A_ub=np.vstack([steps, -steps]),
+            b_ub=np.full(2 * num_post, 1.5 * 0.7),
+            bounds=(None, None),
+        )
+        theta = l_vec @ beta_post
+        lb, ub = _solve_rm_bounds_union(beta_pre * scale, beta_post * scale, l_vec, 1.5)
+        np.testing.assert_allclose(
+            [lb / scale, ub / scale], [theta + lp.fun, theta - lp.fun], rtol=1e-9
+        )
 
     def test_mbar0_gives_point_estimate(self):
         """Mbar=0: all post first diffs = 0, theta = l'beta_post."""
@@ -188,7 +221,7 @@ class TestDeltaRMFirstDifferences:
         beta_post = np.array([2.0, 2.5])
         l_vec = np.array([0.5, 0.5])
 
-        lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, 3, Mbar=0.0)
+        lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, Mbar=0.0)
 
         theta = np.dot(l_vec, beta_post)
         np.testing.assert_allclose(lb, theta, atol=1e-6)
@@ -202,7 +235,7 @@ class TestDeltaRMFirstDifferences:
 
         prev_width = 0
         for Mbar in [0.0, 0.5, 1.0, 2.0]:
-            lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, 3, Mbar)
+            lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, Mbar)
             width = ub - lb
             assert width >= prev_width - 1e-10, f"Mbar={Mbar}: width decreased"
             prev_width = width
@@ -696,6 +729,364 @@ class TestBreakdownValueMethodology:
         # The optimal FLCI is efficient, so need large M for a weak effect.
         r_large = honest.fit(results, M=20.0)
         assert r_large.ci_lb <= 0 <= r_large.ci_ub, "Should lose significance at large M"
+
+
+def _one_pre_one_post(pre, post, se=1.0, scale=1.0):
+    """One pre-period, a reference and one post-period, independent coefficients.
+
+    Hand-computed robust intervals, with ``z`` the two-sided normal quantile:
+    relative magnitudes  ``post -/+ (M * |pre| + z * se)``;
+    smoothness  ``(post + pre) -/+ half`` with ``half -> M + 1.645 * sd``,
+    ``sd = sqrt(2) * se``, once the bias dominates (M well above ``sd``).
+    """
+    from event_study_surface_builders import calendar_surface
+
+    row = (1.0, 0.5, (0.0, 0.0))  # t, p and interval are not read
+    return calendar_surface(
+        {1: (pre * scale, se * scale, *row), 3: (post * scale, se * scale, *row)},
+        reference=2,
+        post_periods=[3],
+        vcov=np.eye(2) * (se * scale) ** 2,
+    )
+
+
+def _not_reached(caught):
+    return [str(w.message) for w in caught if "was not reached" in str(w.message)]
+
+
+class TestBreakdownSearch:
+    """The breakdown value is found wherever it lies, and None never hides it."""
+
+    @staticmethod
+    def _search(method, results, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            value = HonestDiD(method=method).breakdown_value(results, **kwargs)
+        return value, _not_reached(caught)
+
+    @pytest.mark.parametrize(
+        "method, expected",
+        [
+            ("smoothness", 100.5 - stats.norm.ppf(0.95) * np.sqrt(2)),
+            ("relative_magnitude", (100 - stats.norm.ppf(0.975)) / 0.5),
+            # Beyond M = 1 the relative-magnitudes set is the narrower one.
+            ("combined", (100 - stats.norm.ppf(0.975)) / 0.5),
+        ],
+    )
+    def test_value_above_ten_matches_hand_calculation(self, method, expected):
+        value, messages = self._search(method, _one_pre_one_post(0.5, 100.0), tol=1e-4)
+        assert value == pytest.approx(expected, abs=1e-3)
+        assert messages == []
+
+    @pytest.mark.parametrize("scale", [1e-3, 1 / 50, 1e3, 1e6])
+    def test_rescaled_outcome(self, scale):
+        base, _ = self._search("smoothness", _one_pre_one_post(0.5, 100.0), tol=1e-4)
+        scaled = _one_pre_one_post(0.5, 100.0, scale=scale)
+        value, messages = self._search("smoothness", scaled, tol=1e-4 * scale)
+        assert value / scale == pytest.approx(base, abs=2e-4)
+        assert messages == []
+        # Relative magnitudes: M is a ratio, so the units do not matter.
+        ratio, _ = self._search("relative_magnitude", scaled)
+        assert ratio == pytest.approx((100 - stats.norm.ppf(0.975)) / 0.5, abs=0.01)
+
+    @pytest.mark.parametrize("scale", [1e-6, 1e-3, 1.0, 1e3])
+    @pytest.mark.parametrize("weight", [1.0, 0.01])
+    def test_default_precision_follows_the_standard_error(self, scale, weight):
+        """Without tol the value is within 1% of an SE, whatever the outcome's units."""
+        results = _one_pre_one_post(0.5, 5.0, scale=scale)
+        honest = HonestDiD(method="smoothness", l_vec=np.array([weight]))
+        expected = 5.5 - stats.norm.ppf(0.95) * np.sqrt(2)
+        value = honest.breakdown_value(results)
+        assert value / scale == pytest.approx(expected, abs=0.01)
+        grid = honest.sensitivity_analysis(results, M_grid=[0, 10 * scale]).breakdown_M
+        assert value / scale == pytest.approx(grid / scale, abs=0.01)
+        # An explicit tol stays in the units of M.
+        coarse = honest.breakdown_value(results, tol=100 * scale)
+        assert abs(coarse / scale - expected) > 0.01
+
+    @pytest.mark.parametrize("scale", [1.0, 1e19])
+    def test_relative_magnitudes_at_a_huge_scale(self, scale):
+        results = _one_pre_one_post(0.5, 100.0, scale=scale)
+        crossing = (100 - stats.norm.ppf(0.975)) / 0.5
+        value, messages = self._search("relative_magnitude", results)
+        assert value == pytest.approx(crossing, abs=0.01)
+        assert messages == []
+        honest = HonestDiD(method="relative_magnitude")
+        above = honest.sensitivity_analysis(results, M_grid=[0, 200])
+        assert above.breakdown_M == pytest.approx(crossing, abs=0.01)
+        assert honest.sensitivity_analysis(results, M_grid=[0, 190]).breakdown_M is None
+
+    @pytest.mark.parametrize("method", ["relative_magnitude", "combined"])
+    @pytest.mark.parametrize("pre, post", [(0.0, 100.0), (1e-16, 1e8)])
+    def test_not_reached_is_none_with_a_warning(self, method, pre, post):
+        # The relative-magnitudes set is a point at every M, or includes zero near M = 1e24.
+        value, messages = self._search(method, _one_pre_one_post(pre, post))
+        assert value is None
+        assert len(messages) == 1
+        assert "still excludes zero at M=5.629e+13" in messages[0]
+
+    @pytest.mark.parametrize("weight", [1.0, 1e-7, 1e-19])
+    def test_smoothness_value_does_not_depend_on_the_scale_of_the_target(self, weight):
+        honest = HonestDiD(method="smoothness", l_vec=np.array([weight]))
+        value = honest.breakdown_value(_one_pre_one_post(0.5, 1e8))
+        assert value == pytest.approx(1e8, rel=1e-6)
+
+    @pytest.mark.parametrize("n_pre", [1, 2])
+    def test_interval_narrower_than_rounding(self, n_pre):
+        """Effect 100, noise 1e-15: the M=0 interval rounds to a point."""
+        from event_study_surface_builders import calendar_surface
+
+        row = (1e-15, 1.0, 0.5, (0.0, 0.0))
+        results = calendar_surface(
+            {t: (0.0 if t <= n_pre else 100.0, *row) for t in [*range(1, n_pre + 1), n_pre + 2]},
+            reference=n_pre + 1,
+            post_periods=[n_pre + 2],
+            vcov=np.eye(n_pre + 1) * 1e-30,
+        )
+        assert HonestDiD(method="smoothness").fit(results, M=0).ci_width == 0
+        value, messages = self._search("smoothness", results)
+        assert value == pytest.approx(100, abs=0.01)
+        assert messages == []
+
+    @pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+    def test_insignificant_at_zero(self, method):
+        value, messages = self._search(method, _one_pre_one_post(0.1, 0.5))
+        assert value == 0.0
+        assert messages == []
+
+    @pytest.mark.parametrize("tol", [1e-20, 0.0])
+    def test_tolerance_below_floating_point_resolution_returns(self, tol):
+        # Crossing at M = (2.1 - 1.96 * 0.1) / 0.3 = 6.35
+        results = _one_pre_one_post(0.3, 2.1, se=0.1)
+        value, _ = self._search("relative_magnitude", results, tol=tol)
+        assert value == pytest.approx((2.1 - 0.1 * stats.norm.ppf(0.975)) / 0.3, abs=1e-12)
+
+    @pytest.mark.parametrize("scale", [1e3, 1e4, 1e6])
+    def test_smoothness_interval_scales_with_the_outcome(self, scale):
+        """Several pre-periods run the numerical solver, whose tolerances are absolute."""
+        rng = np.random.default_rng(0)
+        for _ in range(3):
+            root = rng.normal(size=(5, 8))
+            sigma = 0.3 * root @ root.T / 8 + 0.2
+            pre, post = rng.normal(size=3), 10 + rng.normal(size=2)
+            for M in (0.2, 1.0):
+                lb, ub = _compute_optimal_flci(pre, post, sigma, np.full(2, 0.5), 3, 2, M)
+                scaled = _compute_optimal_flci(
+                    pre * scale, post * scale, sigma * scale**2, np.full(2, 0.5), 3, 2, M * scale
+                )
+                np.testing.assert_allclose(np.array(scaled) / scale, [lb, ub], atol=1e-3)
+
+
+def _curved_pre_trend():
+    """Pre-trend curvature 4: the combined interval is undefined below M = 4."""
+    from event_study_surface_builders import calendar_surface
+
+    row = (1.0, 1.0, 0.5, (0.0, 0.0))
+    return calendar_surface(
+        {1: (2.0, *row), 2: (-1.0, *row), 4: (100.0, *row)},
+        reference=3,
+        post_periods=[4],
+        vcov=np.eye(3),
+    )
+
+
+def _fitted_panel(path, scale=1.0):
+    """Callaway-Sant'Anna on 40 treated and 40 control units; ``path`` is their gap by period."""
+    import pandas as pd
+
+    from diff_diff import CallawaySantAnna
+
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(
+        [
+            (u, t, len(path) - 1 if u < 40 else 0, rng.normal() + path[t] * (u < 40))
+            for u in range(80)
+            for t in range(len(path))
+        ],
+        columns=["unit", "period", "first_treat", "y"],
+    )
+    data["y"] *= scale
+    return CallawaySantAnna(base_period="universal").fit(
+        data, outcome="y", unit="unit", time="period", first_treat="first_treat"
+    )
+
+
+class TestZeroDecidesFirst:
+    """An undefined M=0 interval gives 0.0 on a grid whose points all exclude zero."""
+
+    @pytest.mark.parametrize("grid", [[5, 6], [5, 100], [0, 5, 6]])
+    def test_combined(self, grid):
+        honest = HonestDiD(method="combined")
+        results = _curved_pre_trend()
+        assert np.isnan(honest.fit(results, M=0).ci_lb)
+        assert honest.fit(results, M=5).ci_lb > 0
+        assert honest.breakdown_value(results) == 0.0
+        out = honest.sensitivity_analysis(results, M_grid=grid)
+        assert out.breakdown_M == 0.0
+        assert "includes zero, or is undefined, already at M = 0" in out.summary()
+
+    def test_combined_jump_across_zero_is_a_loss(self):
+        # Smoothness set -100 -/+ M, relative-magnitudes set 100 -/+ 200 * M:
+        # the sets are disjoint, and the fallback applies, below M = 200 / 201.
+        honest = HonestDiD(method="combined")
+        results = _one_pre_one_post(-200.0, 100.0)
+        value = honest.breakdown_value(results, tol=1e-4)
+        assert honest.fit(results, M=value - 1e-3).ci_lb > 0
+        assert honest.fit(results, M=value + 1e-3).ci_lb < 0
+        assert value == pytest.approx(200 / 201, abs=1e-4)
+
+    def test_reports_on_a_jump_across_zero(self):
+        from diff_diff import BusinessReport, DiagnosticReport
+
+        # One pre-period, so the smoothness set exists at M = 0.
+        fit = _fitted_panel([-200.0, 0.0, 100.0])
+        report = DiagnosticReport(fit, sensitivity_method="combined", sensitivity_M_grid=(1, 2))
+        section = report.to_dict()["sensitivity"]
+        value = section["breakdown_M"]
+        honest, surface = HonestDiD(method="combined"), fit.aggregate("event_study")
+        before, after = (honest.fit(surface, M=value + d) for d in (-1e-3, 1e-3))
+        assert before.ci_lb > 0 and after.ci_ub < 0
+        text = f"first loses the significance or sign it has at M = 0 at about M = {value:.3g}"
+        for summary in (report.summary(), BusinessReport(fit, diagnostics=report).summary()):
+            assert text in summary and "includes zero" not in summary
+        summary = honest.sensitivity_analysis(surface, M_grid=[1, 2]).summary()
+        assert "Loses the significance or sign it has at M = 0 at about M = " in summary
+        assert sum("no coverage guarantee" in w for w in section["warnings"]) == 1
+
+    @pytest.mark.parametrize("scale", [1.0, 1e-8, 1e19])
+    def test_reports(self, scale):
+        from diff_diff import BusinessReport, DiagnosticReport
+
+        fit = _fitted_panel([2.0, -1.0, 0.0, 100.0], scale)
+        grid = (5 * scale, 6 * scale)
+        report = DiagnosticReport(fit, sensitivity_method="combined", sensitivity_M_grid=grid)
+        section = report.to_dict()["sensitivity"]
+        assert all(point["robust_to_zero"] for point in section["grid"])
+        assert section["breakdown_M"] == 0.0
+        for text in (report.summary(), BusinessReport(fit, diagnostics=report).summary()):
+            assert "includes zero, or is undefined, already at M = 0" in text
+            assert "not reached" not in text
+
+
+class TestSmoothnessFirstLoss:
+    """Significance is lost, regained with the other sign and lost again.
+
+    A steep early pre-trend makes the M=0 interval extrapolate it; as M grows
+    the weight leaves that slope and the interval moves through zero.
+    """
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def results(cls):
+        from event_study_surface_builders import calendar_surface
+
+        row = (1.0, 1.0, 0.5, (0.0, 0.0))
+        return calendar_surface(
+            {1: (-500.0, *row), 2: (-1.0, *row), 4: (100.0, *row)},
+            reference=3,
+            post_periods=[4],
+            vcov=np.eye(3),
+        )
+
+    @pytest.fixture(scope="class")
+    @classmethod
+    def first_loss(cls, results):
+        """The first loss read off two upward scans of plain fits, to within 0.5%."""
+        honest = HonestDiD(method="smoothness")
+        lo, hi = 0.05, 5.0
+        for _ in range(2):
+            scan = np.geomspace(lo, hi, 30)
+            negative = [honest.fit(results, M=M).ci_ub < 0 for M in scan]
+            assert negative[0] and not negative[-1]
+            first = negative.index(False)
+            lo, hi = scan[first - 1], scan[first]
+        return hi
+
+    def test_design_regains_significance(self, results):
+        honest = HonestDiD(method="smoothness")
+        assert honest.fit(results, M=0).ci_ub < 0
+        assert honest.fit(results, M=10).ci_lb > 0 and honest.fit(results, M=20).ci_lb > 0
+        assert not honest.fit(results, M=200).is_significant
+
+    @pytest.mark.parametrize("grid", [None, [10, 20], [0, 10, 200]])
+    def test_first_loss_is_found(self, results, first_loss, grid):
+        honest = HonestDiD(method="smoothness")
+        if grid is None:
+            value = honest.breakdown_value(results, tol=1e-4)
+        else:
+            sensitivity = honest.sensitivity_analysis(results, M_grid=grid)
+            value = sensitivity.breakdown_M
+            assert (
+                "Loses the significance or sign it has at M = 0 at about M = "
+                in sensitivity.summary()
+            )
+            assert "robust to violations" not in sensitivity.summary()
+        assert value == pytest.approx(first_loss, rel=0.007)
+
+    def test_grid_below_the_loss(self, results, first_loss):
+        grid = [0, first_loss / 2]
+        out = HonestDiD(method="smoothness").sensitivity_analysis(results, M_grid=grid)
+        assert out.breakdown_M is None
+
+
+class TestSensitivityBreakdown:
+    """``breakdown_M`` and ``summary()`` tell the three cases apart."""
+
+    #: Relative-magnitudes crossing for ``_one_pre_one_post(0.5, 10)``.
+    CROSSING = (10 - stats.norm.ppf(0.975)) / 0.5
+
+    @staticmethod
+    def _run(grid, post=10.0):
+        return HonestDiD().sensitivity_analysis(_one_pre_one_post(0.5, post), M_grid=grid)
+
+    @pytest.mark.parametrize("grid", [[0, 10, 20], [20, 30], [30, 20], [20, 10, 0]])
+    def test_grid_order_and_start_do_not_matter(self, grid):
+        out = self._run(grid)
+        assert out.breakdown_M == pytest.approx(self.CROSSING, abs=1e-3)
+        np.testing.assert_array_equal(out.M_values, grid)
+        assert "robust to violations up to M = 16.08" in out.summary()
+
+    @pytest.mark.parametrize("post", [2.2, 10.0])
+    def test_wide_grid_agrees_with_a_narrow_one(self, post):
+        expected = (post - stats.norm.ppf(0.975)) / 0.5
+        for grid in ([1e7], [0, 3, 30], [30]):
+            assert self._run(grid, post=post).breakdown_M == pytest.approx(expected, rel=1e-5)
+
+    def test_grid_fits_are_reused(self, monkeypatch):
+        fitted = []
+        fit = HonestDiD.fit
+        monkeypatch.setattr(
+            HonestDiD, "fit", lambda self, r, M=None: fitted.append(M) or fit(self, r, M=M)
+        )
+        grid = [0, 0.05, 0.2, 0.8]
+        assert self._run(grid).breakdown_M is None
+        assert sorted(fitted) == grid
+
+    def test_empty_grid_is_refused(self):
+        with pytest.raises(ValueError, match="M_grid is empty"):
+            self._run([])
+
+    @pytest.mark.parametrize("grid", [[np.nan, 0, 20], [0, 20, np.nan], [0, np.inf], [-np.inf]])
+    def test_non_finite_grid_is_refused_before_fitting(self, grid, monkeypatch):
+        monkeypatch.setattr(HonestDiD, "fit", lambda *a, **k: pytest.fail("fitted"))
+        with pytest.raises(ValueError, match="M must be finite"):
+            self._run(grid)
+
+    def test_grid_ends_before_the_crossing(self):
+        out = self._run([0, 1, 2])
+        assert out.breakdown_M is None
+        assert not out.has_breakdown
+        text = out.summary()
+        assert "not reached by M = 2.0000 (largest M tested)" in text
+        assert "always significant" not in text
+
+    @pytest.mark.parametrize("grid", [[0, 1], [0.5, 1]])
+    def test_insignificant_at_zero(self, grid):
+        out = self._run(grid, post=0.5)
+        assert out.breakdown_M == 0.0
+        assert "breakdown_M=0.0000" in repr(out)
+        assert "Robust CI includes zero, or is undefined, already at M = 0" in out.summary()
+        assert "robust to violations" not in out.summary()
 
 
 class TestARPVertexEnumeration:

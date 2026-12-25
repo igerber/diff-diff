@@ -16,16 +16,20 @@ from __future__ import annotations
 import uuid
 import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy import sparse
 from scipy.linalg import qr
+from scipy.linalg import qr as pivoted_qr
+from scipy.optimize import linprog, nnls
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff.linalg import (
     _absorbed_fe_vcov_scale,
+    _PoissonNotConverged,
     compute_robust_vcov,
     effective_cluster_count,
     solve_logit,
@@ -60,6 +64,13 @@ def _logistic(x: np.ndarray) -> np.ndarray:
 def _logistic_deriv(x: np.ndarray) -> np.ndarray:
     p = _logistic(x)
     return p * (1.0 - p)
+
+
+def _cell_weight_total(cell_mask: Any, survey_weights: Optional[np.ndarray]) -> float:
+    """Aggregation weight of a cohort-time cell: its rows, or their survey-weight total."""
+    if survey_weights is None:
+        return int(cell_mask.sum())
+    return float(survey_weights[np.asarray(cell_mask)].sum())
 
 
 def _compute_weighted_agg(
@@ -139,6 +150,280 @@ def _reject_zero_weight_groups(
                 f"within-transformation. Remove zero-weight "
                 f"{grp_label}s or use non-zero weights."
             )
+
+
+def _row_space_svd(rows: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Singular values and right singular vectors of a matrix with many rows.
+
+    The rounding error of a direct SVD grows with the number of rows, by how much depends on
+    the BLAS. QR on small batches of rows first, repeated until few are left, keeps it at a
+    few machine epsilons.
+    """
+    k = rows.shape[1]
+    batch = max(64, 4 * k)
+    while len(rows) > batch:
+        padded = np.vstack([rows, np.zeros((-len(rows) % batch, k))])
+        rows = np.asarray(np.linalg.qr(padded.reshape(-1, batch, k), mode="r")).reshape(-1, k)
+    _, sv, vt = np.linalg.svd(rows, full_matrices=False)
+    return sv, vt
+
+
+def _poisson_separation(
+    X: np.ndarray,
+    y: np.ndarray,
+    weights: Optional[np.ndarray],
+    counterfactuals: Callable[[], Dict[Any, np.ndarray]],
+) -> Tuple[np.ndarray, np.ndarray, Dict[Any, np.ndarray], List[Any]]:
+    """Zero counts that the Poisson likelihood fits with a mean of exactly zero.
+
+    A row with ``y == 0`` is separated when some change of the coefficients lowers its linear
+    predictor, raises that of no other zero count and leaves every row with a positive outcome
+    alone. The likelihood then rises all the way to a fitted mean of zero, and some
+    coefficients have no finite estimate (Correia, Guimaraes and Zylkin 2019). A linear program
+    on the design decides. Fitted means play no part: those of a separated row can look
+    ordinary when the solver stops.
+
+    A counterfactual row ``x0`` is determined in two cases: it is a combination of the rows
+    that are not separated (its mean is finite), or of those plus a NON-NEGATIVE combination
+    of separated rows (its mean is exactly zero). With any other sign its mean is infinite or
+    arbitrary.
+
+    ``X`` is the full-rank design the fit used and ``counterfactuals()`` maps each cell to its
+    counterfactual design rows. Everything is computed in an orthonormal basis of the design,
+    with rows of length one, so units and levels of the columns play no part. What counts as
+    zero is the rounding error of that basis, which grows with the condition number.
+
+    Returns the mask of separated rows; a matrix ``T`` whose columns span the coefficient
+    directions that the other rows determine; for each cell, which counterfactual rows have a
+    mean of zero; and the cells with a counterfactual that is not determined.
+    """
+    used = np.ones(len(X), dtype=bool) if weights is None else weights > 0
+    candidates = used & (y == 0)
+    separated = np.zeros(len(X), dtype=bool)
+    if not candidates.any():
+        return separated, np.eye(X.shape[1]), {}, []
+
+    undecided = (
+        "method='poisson': some groups of observations have only zero outcomes, and it "
+        "cannot be determined numerically whether the model has a finite estimate for "
+        "them. Drop these observations or simplify the covariates."
+    )
+    eps = np.finfo(np.float64).eps
+    norms = np.sqrt(np.einsum("ij,ij->j", X[used], X[used]))
+    R = np.asarray(np.linalg.qr(X[used] / norms, mode="r"))
+    R_inv = np.linalg.solve(R, np.eye(len(R)))
+
+    # Every quantity below comes with a bound on its rounding error, and the fit raises when
+    # that error could change an answer. Exact ties are the exception, because rounding always
+    # could: a size within its error counts as zero if the error is below ``limit``.
+    limit = 1e-10
+
+    def nonzero(size: np.ndarray, error: Any) -> np.ndarray:
+        near = size <= 10 * error
+        if np.any(near & ((size > error) | (error > limit))):
+            raise ValueError(undecided)
+        return ~near
+
+    def combine(rows: np.ndarray, target: np.ndarray) -> Tuple[np.ndarray, float]:
+        """Non-negative weights that bring ``rows`` closest to ``target``, and the distance.
+
+        The distance is NaN when the search did not finish or was too coarse to tell.
+        """
+        weights = np.zeros(len(rows))
+        some = np.arange(len(rows))
+        if len(rows) > 1000:  # nnls can need memory quadratic in the rows, so pick a few first
+            k = len(target)
+            res = linprog(
+                np.concatenate([np.zeros(len(rows)), np.ones(2 * k)]),
+                A_eq=np.hstack([rows.T, np.eye(k), -np.eye(k)]),
+                b_eq=target,
+                method="highs-ds",
+            )
+            if not res.success:
+                raise ValueError(undecided)
+            some = np.flatnonzero(res.x[: len(rows)] > 0)
+            if not len(some):
+                return weights, float(np.linalg.norm(target))
+        try:
+            weights[some], distance = nnls(rows[some].T, target)
+        except RuntimeError:  # iteration limit
+            return np.zeros(len(rows)), np.nan
+        if len(some) < len(rows) and 1e-12 < distance < 1e-6:  # beyond what linprog resolves
+            distance = np.nan
+        return weights, float(distance)
+
+    def unit_rows(rows: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Distinct rows in the orthonormal basis, their errors, and the position of each row.
+
+        The error is that of the triangular solve. An error in ``R`` is the same change of
+        basis for every row, so it moves no answer.
+        """
+        distinct, position = np.unique(rows, axis=0, return_inverse=True)
+        coords = np.linalg.solve(R.T, (distinct / norms).T).T
+        length = np.linalg.norm(coords, axis=1, keepdims=True)
+        coords = coords / length
+        error = 10 * eps * np.linalg.norm(np.abs(coords) @ np.abs(R) @ np.abs(R_inv), axis=1)
+        return coords, error, position.ravel()
+
+    def span(rows: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float]:
+        """Basis of the row space, how strongly the rows determine it, and their error."""
+        coords, errors, _ = unit_rows(rows)
+        error = float(errors.max())
+        sv, vt = _row_space_svd(coords)
+        keep = nonzero(sv / sv[0], error)
+        return vt[keep], sv[keep] / sv[0], error
+
+    def outside(
+        rows: np.ndarray, error: np.ndarray, basis: np.ndarray, strength: np.ndarray, noise: float
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """What the span leaves of each row, and its error.
+
+        The error is large only for a row that leans on a weakly determined direction.
+        """
+        inside = rows @ basis.T
+        return (
+            rows - inside @ basis,
+            error + noise * np.linalg.norm(inside / strength, axis=1),
+        )
+
+    def own_axes(rest: np.ndarray, error: np.ndarray) -> np.ndarray:
+        """Map to the axes that ``rest`` spans, each scaled by its size in ``rest``.
+
+        Without it, a direction that is short next to the rest of the design would hide
+        differences that are large within that direction.
+        """
+        sv, vt = _row_space_svd(rest)
+        per_row = np.sqrt(len(rest))  # so that ``limit`` applies to one row, not to their sum
+        keep = nonzero(sv / per_row, float(np.linalg.norm(error)) / per_row)
+        return vt[keep].T / sv[keep]
+
+    def on_axes(
+        rest: np.ndarray, error: np.ndarray, axes: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Rows on the new axes, scaled to length one, and the error of that direction."""
+        rows = rest @ axes
+        length = np.linalg.norm(rows, axis=1)
+        return rows / length[:, None], error * np.linalg.norm(axes, 2) / length
+
+    fixed = span(X[used & ~candidates])
+    if len(fixed[0]) == X.shape[1]:  # the positive outcomes determine every coefficient
+        return separated, np.eye(X.shape[1]), {}, []
+    zero_rows, error, position = unit_rows(X[candidates])
+    rest, error = outside(zero_rows, error, *fixed)
+    free = nonzero(np.linalg.norm(rest, axis=1), error)
+    if free.any():
+        # Maximize how many candidates can move down at once, none of them moving up.
+        G, noise = on_axes(rest[free], error[free], own_axes(rest[free], error[free]))
+        m, k = G.shape
+        res = linprog(
+            np.concatenate([np.zeros(k), -np.ones(m)]),
+            A_ub=sparse.hstack([sparse.csr_matrix(G), sparse.identity(m)], format="csr"),
+            b_ub=np.zeros(m),
+            bounds=[(-1e5, 1e5)] * k + [(0, 1)] * m,
+            method="highs",
+        )
+        moves = res.x[k:] if res.success else np.full(m, 0.5)
+        if np.any((moves > 1e-5) & (moves < 1 - 1e-5)):
+            raise ValueError(undecided)
+        moving = moves > 0.5
+        direction = res.x[:k]
+        if not moving.all():
+            # No direction moves the other rows if a combination of them with weights of at
+            # least one cancels: along a direction of length one that raises none of them,
+            # their moves would add up to ``slack`` at most, but they are at least ``sv[-1]``.
+            # The rows are scaled to have the same error; their length plays no part.
+            m, even = int(np.sum(~moving)), float(noise[~moving].min())
+            stay = G[~moving] * (even / noise[~moving])[:, None]
+            extra, gap = combine(stay, -stay.mean(axis=0))
+            slack = m * (gap + even * (1 + float(extra.sum())))
+            sv, vt = _row_space_svd(stay)
+            keep = nonzero(sv / np.sqrt(m), even)
+            if not slack <= 0.1 * sv[keep][-1]:
+                raise ValueError(undecided)
+            direction = direction - (direction @ vt[keep].T) @ vt[keep]
+        margin = -G[moving] @ direction
+        if np.any(noise[moving] * np.linalg.norm(direction) >= 0.1 * margin):
+            raise ValueError(undecided)
+        down = np.zeros(len(zero_rows), dtype=bool)
+        down[np.flatnonzero(free)[moving]] = True
+        separated[np.flatnonzero(candidates)[down[position]]] = True
+    if not separated.any():
+        return separated, np.eye(X.shape[1]), {}, []
+
+    informed = span(X[used & ~separated])
+    rest, error = outside(*unit_rows(X[separated])[:2], *informed)
+    axes = own_axes(rest, error)
+    generators, noise = on_axes(rest, error, axes)
+    spanned = np.linalg.qr(axes)[0].T
+    # A solution uses at most as many generators as there are dimensions, and neighbouring
+    # rows share them, so the ones already found are tried before all of them.
+    found: Set[int] = set()
+
+    core = pivoted_qr(generators.T, mode="r", pivoting=True)[1][: generators.shape[1]]
+    core_strength = float(np.linalg.svd(generators[core], compute_uv=False)[-1])
+
+    def well_inside(row: np.ndarray, row_noise: float) -> bool:
+        """Whether ``row`` stays a non-negative combination whatever the rounding error.
+
+        It does if some combination gives every row of ``core``, which spans the space, a
+        weight that is large next to the error: those weights can absorb it.
+        """
+        res = linprog(
+            np.r_[np.zeros(len(generators)), -1.0],
+            A_eq=np.column_stack([generators.T, generators[core].sum(axis=0)]),
+            b_eq=row,
+            method="highs",
+        )
+        if not res.success:
+            return False
+        solution = res.x[:-1].copy()
+        solution[core] += res.x[-1]
+        off = float(np.linalg.norm(solution @ generators - row) + solution @ noise) + row_noise
+        if off > 0.1 * core_strength * float(res.x[-1]):
+            return False
+        found.update(core.tolist())
+        found.update(np.flatnonzero(solution > 0).tolist())
+        return True
+
+    def has_zero_mean(row: np.ndarray, row_noise: float) -> bool:
+        for columns in (sorted(found), range(len(generators))):
+            if not columns:
+                continue
+            index = np.asarray(columns)
+            solution, distance = combine(generators[index], row)
+            reliance = row_noise + float(solution @ noise[index])
+            support = index[solution > 0]
+            if distance <= reliance <= limit or (
+                len(support) == len(row)
+                and distance + reliance
+                <= 0.1
+                * float(np.linalg.svd(generators[support], compute_uv=False)[-1])
+                * float(solution[solution > 0].min())
+            ):
+                found.update(support.tolist())  # tried first for the next row
+                return True
+        if distance > 10 * reliance:
+            return False
+        if well_inside(row, row_noise):
+            return True
+        raise ValueError(undecided)
+
+    zero_mean = {}
+    lost = []
+    for cell, rows in counterfactuals().items():
+        coords, error, position = unit_rows(rows)
+        rest, error = outside(coords, error, *informed)
+        beyond = nonzero(np.linalg.norm(rest, axis=1), error)
+        missed = np.linalg.norm(rest[beyond] - (rest[beyond] @ spanned.T) @ spanned, axis=1)
+        determined = not nonzero(missed, error[beyond]).any()
+        if determined and beyond.any():
+            targets = zip(*on_axes(rest[beyond], error[beyond], axes))
+            determined = all(has_zero_mean(row, float(size)) for row, size in targets)
+        if determined:
+            zero_mean[cell] = beyond[position]
+        else:
+            lost.append(cell)
+    return separated, np.linalg.solve(R, informed[0].T) / norms[:, None], zero_mean, lost
 
 
 def _require_complete_cell_set(
@@ -1272,6 +1557,17 @@ class WooldridgeDiD(BaseEstimator):
             stratified, clustered, and weighted designs via Taylor Series
             Linearization (TSL).  Replicate-weight designs raise
             ``NotImplementedError``.
+
+        Raises
+        ------
+        ValueError
+            On invalid input or an unidentified design. With ``method="poisson"``, also
+            when the fit does not converge, when every outcome is zero, when the data carry
+            almost no information about a coefficient, and when groups of observations with
+            only zero outcomes leave a cell's counterfactual unidentified (the message names
+            the cells) or rounding could decide whether they do. The second
+            can refuse a cell that is identified. Near ties whose estimated rounding error is
+            at most ``1e-10`` are taken as ties instead of raising.
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -2229,6 +2525,9 @@ class WooldridgeDiD(BaseEstimator):
         }
 
         results.unsupported_period_action = self.unsupported_period_action
+        results._survey_cell_weights = (
+            survey_design is not None and survey_design.weights is not None
+        )
         self._results = results
         self.is_fitted_ = True
         return results
@@ -2673,7 +2972,7 @@ class WooldridgeDiD(BaseEstimator):
         # so per-cell inference fields use the Satterthwaite DOF rather than
         # df_inf=None (normal-theory).
         gt_effects: Dict[Tuple, Dict] = {}
-        gt_weights: Dict[Tuple, int] = {}
+        gt_weights: Dict[Tuple, float] = {}
         gt_coef_index_map: Dict[Tuple, int] = {}  # (g, t) -> full-coef-space index
         for idx, (g, t) in enumerate(gt_keys):
             coef_idx = idx + coef_offset
@@ -2695,7 +2994,9 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": float("nan"),
                 "conf_int": (float("nan"), float("nan")),
             }
-            gt_weights[(g, t)] = int(((sample[cohort] == g) & (sample[time] == t)).sum())
+            gt_weights[(g, t)] = _cell_weight_total(
+                (sample[cohort] == g) & (sample[time] == t), survey_weights
+            )
             gt_coef_index_map[(g, t)] = coef_idx
 
         # Extract vcov submatrix for identified β_{g,t} only (skip NaN/dropped).
@@ -3203,7 +3504,7 @@ class WooldridgeDiD(BaseEstimator):
 
         # ASF ATT(g,t) for treated units in each cell
         gt_effects: Dict[Tuple, Dict] = {}
-        gt_weights: Dict[Tuple, int] = {}
+        gt_weights: Dict[Tuple, float] = {}
         gt_grads: Dict[Tuple, np.ndarray] = {}  # store per-cell gradients for aggregate SE
         for idx, (g, t) in enumerate(gt_keys):
             if idx >= n_int:
@@ -3256,7 +3557,7 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": p_value,
                 "conf_int": conf_int,
             }
-            gt_weights[(g, t)] = int(cell_mask.sum())
+            gt_weights[(g, t)] = _cell_weight_total(cell_mask, survey_weights)
             # Store gradient in reduced space for aggregate SE
             gt_grads[(g, t)] = grad[kept_beta] if np.any(nan_mask) else grad
 
@@ -3397,12 +3698,20 @@ class WooldridgeDiD(BaseEstimator):
         )
         _has_survey = resolved is not None
 
-        beta, mu_hat = solve_poisson(
-            X_full,
-            y,
-            rank_deficient_action=self.rank_deficient_action,
-            weights=survey_weights,
-        )
+        mu_hat: Optional[np.ndarray]
+        not_converged: Optional[ValueError] = None
+        try:
+            beta, mu_hat = solve_poisson(
+                X_full,
+                y,
+                rank_deficient_action=self.rank_deficient_action,
+                weights=survey_weights,
+            )
+        except _PoissonNotConverged as exc:
+            # Zero counts without a finite fit can be the reason, and then the refit below
+            # replaces this one. Only which columns were kept is used until then.
+            beta, mu_hat, not_converged = np.full(X_full.shape[1], np.nan), None, exc
+            beta[exc.kept_cols] = 0.0
 
         if raw_sizes is not None:
             _require_cells_not_aliased(
@@ -3415,7 +3724,7 @@ class WooldridgeDiD(BaseEstimator):
                 n_cov_interact=n_cov_interact,
             )
 
-        # Handle rank-deficient designs: compute vcov on reduced design.
+        # Rank-deficient designs: the vcov is computed on the kept columns.
         # Preserve raw interaction coefficients BEFORE zeroing NaN so the
         # NaN check in the ASF loop correctly skips dropped cells.
         nan_mask = np.isnan(beta)
@@ -3423,48 +3732,104 @@ class WooldridgeDiD(BaseEstimator):
         beta_clean = np.where(nan_mask, 0.0, beta)
         kept_beta = ~nan_mask
 
+        # Zero counts can leave coefficients without a finite estimate. The rows behind them
+        # then have a fitted mean of exactly zero, and the rest of the model is refitted
+        # without them, in the coefficient directions the other rows determine.
+        directions = np.eye(len(beta))[:, kept_beta]
+        zero_mean: Dict[Any, np.ndarray] = {}
+
+        def counterfactuals() -> Dict[Any, np.ndarray]:
+            design = {}
+            for idx, (g, t) in enumerate(gt_keys[:n_int]):
+                rows = ((sample[cohort] == g) & (sample[time] == t)).to_numpy()
+                if survey_weights is not None:
+                    rows = rows & (survey_weights > 0)
+                if not np.isnan(beta_int_raw[idx]) and rows.any():
+                    x0 = X_full[rows]
+                    x0[:, 1 : 1 + n_int * (1 + n_cov_interact)] = 0.0
+                    design[(g, t)] = x0[:, kept_beta]
+            return design
+
+        separated, determined, zero_mean, lost = _poisson_separation(
+            X_full[:, kept_beta], y, survey_weights, counterfactuals
+        )
+        if lost:
+            shown = ", ".join(f"({g}, {t})" for g, t in lost[:8])
+            more = f" (+{len(lost) - 8} more)" if len(lost) > 8 else ""
+            raise ValueError(
+                f"method='poisson': the counterfactual of {len(lost)} cohort-time "
+                f"cell(s) is not identified: {shown}{more}. The comparison "
+                "observations it is built from have only zero outcomes, so the model "
+                "has no finite estimate for it (with covariates, this includes a "
+                "treated unit outside their range). Drop these cohorts or periods, or "
+                "use method='ols'."
+            )
+        if separated.any():
+            directions = directions @ determined
+            rest = ~separated if survey_weights is None else ~separated & (survey_weights > 0)
+            coef, mu_rest = solve_poisson(
+                X_full[rest] @ directions,
+                y[rest],
+                rank_deficient_action="error",
+                weights=None if survey_weights is None else survey_weights[rest],
+            )
+            beta_clean = directions @ coef
+            mu_hat = np.exp(np.clip(X_full @ beta_clean, -500, 500))
+            mu_hat[rest] = mu_rest
+            mu_hat[separated] = 0.0
+            warnings.warn(
+                "method='poisson': some groups of observations have only zero outcomes, "
+                "so their fitted means are zero and the coefficients that describe them "
+                "have no finite estimate. The reported ATTs do not depend on those "
+                "coefficients.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+        if mu_hat is None:
+            assert not_converged is not None
+            raise not_converged
+
         # QMLE sandwich vcov
         resids = y - mu_hat
+        # Rows with a mean of zero add nothing to the variance but stay in the sample counts.
+        info = np.maximum(mu_hat, np.finfo(np.float64).tiny)
+        # The sandwich is computed in a basis where the information matrix is the identity.
+        # It is the same variance, and stays accurate when some directions carry far less
+        # information than others.
+        X_vcov = X_full @ directions if separated.any() else X_full[:, kept_beta]
+        for scale in (np.ones(len(y)), info if survey_weights is None else info * survey_weights):
+            scaled = X_vcov * np.sqrt(scale)[:, None]
+            col_norms = np.linalg.norm(scaled, axis=0)
+            R = np.asarray(np.linalg.qr(scaled / col_norms, mode="r"))
+            basis = np.linalg.inv(R) / col_norms[:, None]
+            directions, X_vcov = directions @ basis, X_vcov @ basis
+        # R now belongs to the information matrix. Below this size solve_poisson cannot
+        # resolve a direction, and its coefficient and standard error would be arbitrary.
+        sv = np.linalg.svd(R, compute_uv=False)
+        if sv[-1] < np.sqrt(8 * len(sv) * np.finfo(np.float64).eps) * sv[0]:
+            raise ValueError(
+                "method='poisson': the data carry almost no information about some "
+                "coefficients, so their estimates and standard errors are not reliable. Likely "
+                "causes: a covariate that hardly varies among the observations with positive "
+                "outcomes, or weights that differ by many orders of magnitude."
+            )
 
         if _has_survey:
             # X_tilde trick for nonlinear survey vcov (V = mu for Poisson)
             from diff_diff.survey import compute_survey_vcov
 
-            sqrt_V = np.sqrt(np.clip(mu_hat, 1e-20, None))
-            X_tilde = X_full * sqrt_V[:, None]
-            r_tilde = resids / sqrt_V
-            if np.any(nan_mask):
-                X_tilde_r = X_tilde[:, kept_beta]
-                vcov_reduced = compute_survey_vcov(X_tilde_r, r_tilde, resolved)
-                k_full = len(beta)
-                vcov_full = np.full((k_full, k_full), np.nan)
-                kept_idx = np.where(kept_beta)[0]
-                vcov_full[np.ix_(kept_idx, kept_idx)] = vcov_reduced
-            else:
-                vcov_full = compute_survey_vcov(X_tilde, r_tilde, resolved)
+            sqrt_V = np.sqrt(info)
+            vcov = compute_survey_vcov(X_vcov * sqrt_V[:, None], resids / sqrt_V, resolved)
         else:
             # Cluster-robust QMLE sandwich (non-survey path)
-            if np.any(nan_mask):
-                X_reduced = X_full[:, kept_beta]
-                vcov_reduced = compute_robust_vcov(
-                    X_reduced,
-                    resids,
-                    cluster_ids=cluster_ids,
-                    weights=mu_hat,
-                    weight_type="aweight",
-                )
-                k_full = len(beta)
-                vcov_full = np.full((k_full, k_full), np.nan)
-                kept_idx = np.where(kept_beta)[0]
-                vcov_full[np.ix_(kept_idx, kept_idx)] = vcov_reduced
-            else:
-                vcov_full = compute_robust_vcov(
-                    X_full,
-                    resids,
-                    cluster_ids=cluster_ids,
-                    weights=mu_hat,
-                    weight_type="aweight",
-                )
+            vcov = compute_robust_vcov(
+                X_vcov,
+                resids,
+                cluster_ids=cluster_ids,
+                weights=info,
+                weight_type="aweight",
+            )
         beta = beta_clean
 
         # Treatment interaction coefficients (from cleaned beta for computation)
@@ -3486,7 +3851,7 @@ class WooldridgeDiD(BaseEstimator):
         # Counterfactual: eta_0 = eta_base - delta  (treatment switched off).
         # ATT = E[exp(η_1)] - E[exp(η_0)] = E[exp(η_base)] - E[exp(η_base - δ)]
         gt_effects: Dict[Tuple, Dict] = {}
-        gt_weights: Dict[Tuple, int] = {}
+        gt_weights: Dict[Tuple, float] = {}
         gt_grads: Dict[Tuple, np.ndarray] = {}  # per-cell gradients for aggregate SE
         for idx, (g, t) in enumerate(gt_keys):
             if idx >= n_int:
@@ -3506,7 +3871,6 @@ class WooldridgeDiD(BaseEstimator):
                 continue
             # Predict only for rows that carry weight, and from the index itself: one
             # that is clipped would shift the counterfactual index by the same amount.
-            cell_size = int(cell_mask.sum())
             if survey_weights is not None:
                 cell_mask = cell_mask & (survey_weights > 0)
             eta_base = X_full[cell_mask] @ beta
@@ -3520,6 +3884,10 @@ class WooldridgeDiD(BaseEstimator):
             eta_0 = eta_base - delta_total
             mu_1 = np.exp(eta_base)
             mu_0 = np.exp(eta_0)
+            if separated.any():
+                cell_rows = np.flatnonzero(cell_mask.to_numpy())
+                mu_1[separated[cell_rows]] = 0.0
+                mu_0[zero_mean[(g, t)]] = 0.0
             att = _avg(mu_1 - mu_0, cell_mask)
             # Delta method gradient:
             #   for nuisance p: mean_i[(μ_1 - μ_0) * X_p]
@@ -3533,12 +3901,8 @@ class WooldridgeDiD(BaseEstimator):
                 if coef_pos < len(beta):
                     x_hat_j = X_full[cell_mask, coef_pos]
                     grad[coef_pos] = _avg(mu_1 * x_hat_j, cell_mask)
-            # Compute SE in reduced parameter space if rank-deficient
-            if np.any(nan_mask):
-                grad_r = grad[kept_beta]
-                se = float(np.sqrt(max(grad_r @ vcov_reduced @ grad_r, 0.0)))
-            else:
-                se = float(np.sqrt(max(grad @ vcov_full @ grad, 0.0)))
+            grad = grad @ directions
+            se = float(np.sqrt(max(grad @ vcov @ grad, 0.0)))
             t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha, df=df_inf)
             gt_effects[(g, t)] = {
                 "att": att,
@@ -3547,15 +3911,14 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": p_value,
                 "conf_int": conf_int,
             }
-            gt_weights[(g, t)] = cell_size
-            gt_grads[(g, t)] = grad[kept_beta] if np.any(nan_mask) else grad
+            gt_weights[(g, t)] = _cell_weight_total(cell_mask, survey_weights)
+            gt_grads[(g, t)] = grad
 
         gt_keys_ordered = [k for k in gt_keys if k in gt_effects]
-        _vcov_se = vcov_reduced if np.any(nan_mask) else vcov_full
         # ATT-level covariance: J @ vcov @ J' where J rows are per-cell gradients
         if gt_keys_ordered:
             J = np.array([gt_grads[k] for k in gt_keys_ordered])
-            gt_vcov = J @ _vcov_se @ J.T
+            gt_vcov = J @ vcov @ J.T
         else:
             gt_vcov = None
 
@@ -3565,7 +3928,7 @@ class WooldridgeDiD(BaseEstimator):
         if w_total > 0 and post_keys:
             overall_att = sum(gt_weights[k] * gt_effects[k]["att"] for k in post_keys) / w_total
             agg_grad = sum((gt_weights[k] / w_total) * gt_grads[k] for k in post_keys)
-            overall_se = float(np.sqrt(max(agg_grad @ _vcov_se @ agg_grad, 0.0)))
+            overall_se = float(np.sqrt(max(agg_grad @ vcov @ agg_grad, 0.0)))
             t_stat, p_value, conf_int = safe_inference(
                 overall_att, overall_se, alpha=self.alpha, df=df_inf
             )

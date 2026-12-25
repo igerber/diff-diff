@@ -33,6 +33,7 @@ from diff_diff.bootstrap_utils import (
 from diff_diff.bootstrap_utils import (
     compute_percentile_ci as _compute_percentile_ci_func,
 )
+from diff_diff.utils import RoundingScreen
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -208,6 +209,7 @@ class CallawaySantAnnaBootstrapMixin:
         cband: bool = True,
         *,
         _replay_bitgen_state: Optional[Dict[str, Any]] = None,
+        rounding_screen: Optional[RoundingScreen] = None,
     ) -> CSBootstrapResults:
         """
         Run multiplier bootstrap for inference on all parameters.
@@ -220,6 +222,11 @@ class CallawaySantAnnaBootstrapMixin:
         backend that captured it (see
         :func:`diff_diff.bootstrap_chunking.effective_weight_backend`);
         the caller enforces the backend guard.
+
+        ``rounding_screen`` (keyword-only): withholds standard errors at the
+        rounding level of the outcome. A withheld horizon also leaves the
+        sup-t band and the event-study covariance. The caller issues the
+        warning.
 
         This implements the multiplier bootstrap procedure from Callaway & Sant'Anna (2021).
         The key idea is to perturb the influence function contributions with random
@@ -650,6 +657,8 @@ class CallawaySantAnnaBootstrapMixin:
             original_atts,
             bootstrap_atts_gt,
             alpha=self.alpha,
+            screen=rounding_screen,
+            labels=[("cell", gt) for gt in gt_pairs],
         )
         gt_ses = {}
         gt_cis = {}
@@ -670,6 +679,8 @@ class CallawaySantAnnaBootstrapMixin:
                 bootstrap_overall,
                 alpha=self.alpha,
                 context="overall ATT",
+                screen=rounding_screen,
+                label=("overall", None),
             )
 
         # Batch compute bootstrap statistics for event study effects
@@ -697,6 +708,8 @@ class CallawaySantAnnaBootstrapMixin:
                 es_effects,
                 es_boot_matrix,
                 alpha=self.alpha,
+                screen=rounding_screen,
+                labels=[("event", e) for e in rel_periods],
             )
             event_study_ses = {e: float(es_ses[i]) for i, e in enumerate(rel_periods)}
             event_study_cis = {
@@ -743,6 +756,8 @@ class CallawaySantAnnaBootstrapMixin:
                     boot_es_overall,
                     alpha=self.alpha,
                     context="overall ATT (event-study average)",
+                    screen=rounding_screen,
+                    label=("event_average", None),
                 )
 
         # Batch compute bootstrap statistics for group effects
@@ -763,6 +778,8 @@ class CallawaySantAnnaBootstrapMixin:
                 grp_effects,
                 grp_boot_matrix,
                 alpha=self.alpha,
+                screen=rounding_screen,
+                labels=[("group", g) for g in group_list],
             )
             group_effect_ses = {g: float(grp_ses[i]) for i, g in enumerate(group_list)}
             group_effect_cis = {
@@ -812,6 +829,9 @@ class CallawaySantAnnaBootstrapMixin:
         # bootstrap variance is unidentified (G<2 PSUs). See guard
         # added at the top of the bootstrap weight generation.
         if _bootstrap_cluster_variance_unidentified:
+            if rounding_screen is not None:
+                # NaN for another reason, which has its own warning.
+                rounding_screen.withheld.clear()
             overall_se = np.nan
             overall_ci = (np.nan, np.nan)
             overall_p_value = np.nan

@@ -1452,6 +1452,107 @@ for (name in names(multi_switch_specs)) {
 }
 
 # ---------------------------------------------------------------------------
+# Paths and comparison groups. In `path_without_controls` the most common path
+# has no comparison group; in `path_partial_controls` the never-treated groups
+# leave the panel, so late switchers have none at horizon 2; in
+# `path_state_set_controls` late switchers have none in their own state set.
+# ---------------------------------------------------------------------------
+fit_panel <- function(panel, ...) did_multiplegt_dyn(
+  df = panel, outcome = "outcome", group = "group", time = "period",
+  treatment = "treatment", ci_level = 95, graph_off = TRUE, ...
+)
+export_panel <- function(panel) lapply(as.list(panel), as.numeric)
+
+cat("  Scenario: path_without_controls\n")
+panel <- multi_switch_panel(c("1110000", "0011111", "0000000"), c(12, 8, 16), 11L)
+scenarios$path_without_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, by_path = 1),
+  results = extract_dcdh_by_path(fit_panel(panel, effects = 2, by_path = 1), 2)
+)
+
+cat("  Scenario: path_partial_controls\n")
+panel <- multi_switch_panel(c("0011111", "0000111", "0000000"), c(8, 8, 8), 12L)
+panel <- panel[panel$group < 16 | panel$period < 5, ]
+scenarios$path_partial_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, by_path = 1),
+  results = extract_dcdh_by_path(fit_panel(panel, effects = 2, by_path = 1), 2)
+)
+
+cat("  Scenario: path_state_set_controls\n")
+panel <- multi_switch_panel(
+  c("0011111", "0001111", "0000100", "0000000"), c(10, 4, 6, 8), 13L)
+panel$state <- as.numeric(panel$group >= 14)
+scenarios$path_state_set_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, by_path = 1, trends_nonparam = "state"),
+  results = extract_dcdh_by_path(
+    fit_panel(panel, effects = 2, by_path = 1, trends_nonparam = "state"), 2)
+)
+
+# Switchers without a comparison group (the never-treated groups leave the
+# panel) take no part in the heterogeneity regressions, placebo lags included.
+cat("  Scenario: heterogeneity_partial_controls\n")
+panel <- multi_switch_panel(
+  c("0011111", "0001111", "0000011", "0000000"), c(8, 8, 8, 8), 14L)
+panel$z <- (panel$group * 7) %% 5
+panel <- panel[panel$group < 24 | panel$period < 5, ]
+scenarios$heterogeneity_partial_controls <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, placebo = 1, predict_het = "z"),
+  results = extract_dcdh_predict_het(
+    fit_panel(panel, effects = 2, placebo = 1, predict_het = list("z", c(-1))), 2)
+)
+
+# Two state sets; the covariate's trend and the outcome's trend are related,
+# by state set or by group, and the switchers' covariate falls by 3.
+covariate_trend_panel <- function(by_set, by_group, seed) {
+  panel <- multi_switch_panel(
+    c("0000111", "0000100", "0000000", "0000111", "0000100", "0000000"),
+    c(8, 6, 12, 8, 6, 12), seed)
+  panel$state <- as.numeric(panel$group >= 26)
+  slope <- by_set * 4 * panel$state + by_group * rnorm(52, sd = 2)[panel$group + 1]
+  ever <- ave(panel$treatment, panel$group, FUN = max)
+  panel$x <- slope * panel$period - 3 * ever * (panel$period >= 4) + rnorm(nrow(panel))
+  panel$outcome <- panel$outcome - 3 * slope * panel$period + panel$x
+  panel
+}
+covariate_trend_specs <- list(
+  covariates_state_set_trends = list(
+    panel = covariate_trend_panel(1, 0, 21L), args = list(trends_nonparam = "state")),
+  covariates_group_trends = list(
+    panel = covariate_trend_panel(0, 1, 22L), args = list(trends_lin = TRUE)),
+  covariates_both_trends = list(
+    panel = covariate_trend_panel(1, 1, 23L),
+    args = list(trends_nonparam = "state", trends_lin = TRUE))
+)
+for (name in names(covariate_trend_specs)) {
+  cat(sprintf("  Scenario: %s\n", name))
+  spec <- covariate_trend_specs[[name]]
+  fit_r <- function(...) do.call(
+    fit_panel, c(list(spec$panel, effects = 2, controls = "x", ...), spec$args))
+  scenarios[[name]] <- list(
+    data = export_panel(spec$panel),
+    params = c(list(effects = 2, placebo = 1, controls = "x"), spec$args),
+    results = extract_multi_switch(fit_r(placebo = 1)),
+    results_by_path = extract_dcdh_by_path(fit_r(by_path = 2), 2)
+  )
+}
+
+# Two proportional covariates: neither coefficient is identified on its own,
+# but every effect is.
+cat("  Scenario: covariates_proportional\n")
+panel <- covariate_trend_panel(0, 0, 24L)
+panel$x2 <- 2 * panel$x
+scenarios$covariates_proportional <- list(
+  data = export_panel(panel),
+  params = list(effects = 2, placebo = 1, controls = c("x", "x2")),
+  results = extract_multi_switch(
+    fit_panel(panel, effects = 2, placebo = 1, controls = c("x", "x2")))
+)
+
+# ---------------------------------------------------------------------------
 # Write output
 # ---------------------------------------------------------------------------
 dir.create(dirname(output_path), showWarnings = FALSE, recursive = TRUE)

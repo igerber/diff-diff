@@ -1459,10 +1459,10 @@ sources:
         note: "DesignLock.fit records one entry"
       - path: docs/api/honest_did.rst
         type: api_reference
-        note: "compute_honest_did records one entry"
+        note: "compute_honest_did and the HonestDiD helpers record one entry each"
       - path: docs/api/pretrends.rst
         type: api_reference
-        note: "compute_pretrends_power / compute_mdv record one entry each"
+        note: "compute_pretrends_power, compute_mdv and the PreTrendsPower helpers record one entry each"
       - path: diff_diff/guides/llms.txt
         type: user_guide
       - path: diff_diff/guides/llms-full.txt
@@ -1926,6 +1926,12 @@ sources:
   diff_diff/prep_dgp.py:
     drift_risk: low
     docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "Survey DGP (`generate_survey_did_data`)"
+        type: methodology
+      - path: docs/tutorials/16_survey_did.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t16_survey_did_drift.py"
       - path: docs/api/prep.rst
         type: api_reference
       - path: docs/practitioner_getting_started.rst

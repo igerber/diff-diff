@@ -116,7 +116,7 @@ def test_ledger_counts_and_checks():
     assert_quotes_in_rendered(
         NB,
         [
-            "fits recorded:     5",
+            "entries recorded:  5",
             "processes:         3 (0 not closed)",
             "scripts:           explore.py, report.py, robustness.py",
             "labels:            checker, explorer, writer",

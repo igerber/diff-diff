@@ -577,7 +577,6 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         unit_weight_arr = _ctx["unit_weight_arr"]
         Y = _ctx["Y"]
         D = _ctx["D"]
-        missing_mask = _ctx["missing_mask"]
         n_treated_obs = _ctx["n_treated_obs"]
         treated_unit_idx = _ctx["treated_unit_idx"]
         control_unit_idx = _ctx["control_unit_idx"]
@@ -776,10 +775,6 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         nonconverg_tracker: list = []
         n_fits_attempted = 0
         n_no_support = 0
-        # A zero weight on an observed control cell (underflowed or
-        # infinite-distance kernel weight) lets a bootstrap resample drop a cell's
-        # only positively-weighted control; see force_python below.
-        zero_weight_control = False
 
         for t, i in treated_observations:
             unit_id = idx_to_unit[i]
@@ -795,10 +790,6 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             weight_matrix = self._compute_observation_weights(
                 Y, D, i, t, lambda_time, lambda_unit, control_unit_idx, n_units, n_periods
             )
-            if not zero_weight_control:
-                zero_weight_control = bool(
-                    np.any(control_mask & np.isfinite(Y) & (weight_matrix <= 0))
-                )
 
             # Guard against a treated cell with no positively-weighted, observed
             # control support. Under non_absorbing with lambda_unit>0, a unit that
@@ -939,28 +930,6 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
                 survey_design=survey_design,
                 unit_weight_arr=unit_weight_arr,
                 resolved_survey=resolved_survey,
-                # Force the guarded Python bootstrap (the Rust per-cell tau path lacks
-                # the estimability guard) whenever a resample could need it: (a) the
-                # point fit already trimmed a cell (n_no_support>0); or (b) the panel
-                # is unbalanced (has missing cells) -- a bootstrap resample can then
-                # lose a cell's only control support even if the original fit was
-                # fully estimable, and Rust would contaminate that draw's SE; (c) a
-                # control cell's outcome is missing (input contract IC-03), or (d) an
-                # observed control cell has zero weight in some treated cell's kernel,
-                # for the same reason. A missing treated outcome removes no control
-                # cell, and both paths skip it, except under survey weights: a draw's
-                # observed treated cells can then all carry zero weight, which the
-                # Rust refits count as a success with a NaN effect.
-                # Fully observed balanced panels keep the Rust happy path: the
-                # stratified resample always re-draws the control stratum, so support
-                # is preserved.
-                force_python=bool(
-                    n_no_support > 0
-                    or np.any(missing_mask)
-                    or np.any((D == 0) & ~np.isfinite(Y))
-                    or (unit_weight_arr is not None and not np.all(np.isfinite(Y)))
-                    or zero_weight_control
-                ),
             )
         else:
             # No ATT (no estimable treated cell, or zero survey mass on them): a

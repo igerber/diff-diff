@@ -49,6 +49,8 @@ ENV/
 
 # Sphinx documentation
 docs/_build/
+# Link inventories that docs-tests.yml downloads before the build
+docs/_inventories/
 
 # OS
 .DS_Store
