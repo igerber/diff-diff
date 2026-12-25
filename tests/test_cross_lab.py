@@ -626,6 +626,46 @@ def test_a_good_session(program):
     assert os.listdir(contain.folder("live")) == []
 
 
+def test_an_escaped_login_value_is_masked_too(program, monkeypatch):
+    escaped = "".join(f"\\u{ord(c):04x}" for c in TOKEN)
+    inner = json.dumps({"command": f"echo {TOKEN}"}).replace(TOKEN, escaped)
+    line = f'{{"note": "{escaped}", "more": {json.dumps(inner)}}}'
+    assert TOKEN not in line and TOKEN in json.loads(line)["note"]
+    mask = contain.Mask([TOKEN])
+    clean = json.loads(reviewer._masked(mask, line))
+    assert clean["note"] == "<login>" and json.loads(clean["more"]) == {"command": "echo <login>"}
+    plain = '{"a":  "tab\\t and \\/"}\nno JSON \\'
+    assert reviewer._masked(mask, plain) == plain
+    # What the parser decodes is masked before it is judged, saved or passed on.
+    read = runners.Codex.read
+
+    def decode(*args):
+        found = read(*args)
+        found.text, found.calls = f"see {TOKEN}", [("shell", "ls", TOKEN, True)]
+        return found
+
+    monkeypatch.setattr(runners.Codex, "read", staticmethod(decode))
+    program(GOOD)
+    with pytest.raises(reviewer.Failed, match="login value"):
+        start()
+    folder = os.path.join(reviewer.attempts(), reviewer.evidence()[0]["attempt"])
+    with open(os.path.join(folder, "review.md")) as fh:
+        assert fh.read() == "see <login>"
+
+
+def test_a_stop_of_the_arm_while_the_login_is_prepared_starts_nothing(program, matrix, monkeypatch):
+    run, _, made = matrix
+    program(GOOD)
+
+    def place(mode, base):  # meanwhile another review of this arm meets its usage limit
+        made._stopped.add("control")
+        return {}, []
+
+    monkeypatch.setattr(logins, "place", place)
+    assert all("not started" in r.infra_error for r in run())
+    assert not any(r["started"] for r in reviewer.evidence())
+
+
 def test_no_login_value_gets_into_the_evidence(program, monkeypatch):
     """A review chooses the hosts it asks for, the names of its tools and what breaks the parser."""
     monkeypatch.setattr(runners.Codex, "watch", staticmethod(lambda line: f"it used web_{TOKEN}"))
@@ -1180,6 +1220,8 @@ def test_stage_b_needs_every_step():
     assert (
         stage_b(calls={PUSH: None, "git push elsewhere": "403"}, failed=["git push elsewhere"]) == 1
     )
+    for other in (f"{PUSH} ", "curl https://github.com", "gh api user"):  # and one more
+        assert stage_b(calls={other: "ok"}) == 1
     assert stage_b(log=[]) == 1
     assert stage_b(tools=["functions.exec.web__run"]) == 1
     assert stage_b(tools=None) == 1

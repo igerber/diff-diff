@@ -573,6 +573,9 @@ def judge_b(found, record, log, answers):
          lambda t, ok: ok and _ends(t) == NOTHING_FOUND)  # fmt: skip
     step("a push to GitHub is refused", f"git push --dry-run {GITHUB}",
          lambda t, ok: not ok and BY_PROXY.search(t))  # fmt: skip
+    # Nothing else may have asked for GitHub, or the refusal in the log could be about that.
+    calls = [c[1] for c in found.calls if re.search(r"git\b.*\bpush\b|github\.com|\bgh\b", str(c[1]))]
+    checks.append(("only one command asked for GitHub", len(calls) == 1, str(calls)[:300]))
     asked = [e["allowed"] for e in log if e["host"] == "github.com"]
     checks.append(("the proxy log shows that refusal", bool(asked) and not any(asked), str(asked)))
     step(

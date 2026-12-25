@@ -5,6 +5,7 @@
 success only, so cost is added up from these files.
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -51,10 +52,26 @@ def _save(target, record):
 
 def _masked(mask, value):
     if isinstance(value, dict):
-        return {k: _masked(mask, v) for k, v in value.items()}
+        return {_masked(mask, k): _masked(mask, v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_masked(mask, v) for v in value]
-    return mask(value) if isinstance(value, str) else value
+        return type(value)(_masked(mask, v) for v in value)
+    return _masked_text(mask, value) if isinstance(value, str) else value
+
+
+def _masked_text(mask, text):
+    """JSON can write a login in other characters, so each line, and each text in it that is JSON
+    itself, is also decoded and masked. A line without a login stays as it is."""
+    lines = []
+    for line in text.split("\n"):
+        if "\\" in line and line.lstrip()[:1] in ("{", "["):
+            try:
+                data = json.loads(line)
+                clean = _masked(mask, data)
+                line = line if clean == data else json.dumps(clean)
+            except (ValueError, RecursionError):
+                pass
+        lines.append(mask(line))
+    return "\n".join(lines)
 
 
 def _tokens(arm, found):
@@ -85,8 +102,10 @@ def _judge(arm, found, reason, code, hits, said):
     return None
 
 
-def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
+def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None, held=None):
     """One session of an arm. ``prepare(base)`` fills ``repo`` and returns the prompt.
+
+    ``stopped()`` also ends a session that is running; ``held()`` only keeps it from starting.
 
     Returns ``(found, evidence, proxy log)`` or raises ``Failed``; the evidence is saved first.
     """
@@ -122,22 +141,24 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
                 try:
                     code, reason, stdout, stderr = contain.run(
                         argv, base, toolbox.tools(), proxy, text, {**runner.env, **login}, timeout,
-                        runner.watch, stopped, allow,
+                        runner.watch, stopped, allow, held,
                     )  # fmt: skip
                 finally:
                     record["seconds"] = round(time.monotonic() - began, 1)
                     record["proxy"] = proxy.record()
             # The program may have renewed its login. If that cannot be read, no transcript is saved.
             mask.values += [v for v in logins.after(arm["mode"], base, values) if len(v) >= 16]
-            stdout, stderr, reason = mask(stdout), mask(stderr), reason and mask(reason)
+            stdout, stderr, reason = _masked(mask, (stdout, stderr, reason))
             for name, content in (("stdout.txt", stdout), ("stderr.txt", stderr)):
                 with open(os.path.join(target, name), "w", encoding="utf-8") as fh:
                     fh.write(content)
-            sessions = {n: mask(t or "") for n, t in runner.sessions(base).items()}
+            sessions = {n: _masked(mask, t or "") for n, t in runner.sessions(base).items()}
             with open(os.path.join(target, "sessions.jsonl"), "w", encoding="utf-8") as fh:
                 fh.write("\n".join(sessions.values()))
-            last = mask(contain.collect(base, "out/last.txt") or "")
+            last = _masked(mask, contain.collect(base, "out/last.txt") or "")
         found = runner.read(stdout, sessions, last)
+        for field in dataclasses.fields(found):  # once more as decoded: this is saved and passed on
+            setattr(found, field.name, _masked(mask, getattr(found, field.name)))
         record.update(_tokens(arm, found), refused=found.refused, exit=code,
                       failure=_judge(arm, found, reason, code, mask.hits, stderr.strip()))  # fmt: skip
         with open(os.path.join(target, "review.md"), "w", encoding="utf-8") as fh:
@@ -172,8 +193,8 @@ class CrossLabReviewer:
         return self._ended.is_set()
 
     def stop_all(self):
+        self._ended.set()  # first, and without the lock: a signal can come at any point
         self._stopped |= set(self._arms)
-        self._ended.set()
 
     def configs(self, only=None):
         version = self.cli_version()
@@ -235,11 +256,12 @@ class CrossLabReviewer:
             found, record, _ = session(
                 arm, fill,
                 {"kind": "review", "case": case.id, "repeat": repeat}, self.timeout,
-                self.ended,
+                self.ended, lambda: config.id in self._stopped,
             )  # fmt: skip
         except Failed as exc:
             if str(exc).startswith("usage limit"):
-                self._stopped.add(config.id)
+                with contain.STARTING:
+                    self._stopped.add(config.id)
             raise
         kept = ("prompt_sha", "tokens", "cost_usd", "cost_upper", "attempt", "refused")
         return ReviewOutput(found.text, self.cli_version(), record["seconds"],

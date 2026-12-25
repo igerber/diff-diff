@@ -452,27 +452,31 @@ def stop(process):
             process.wait(timeout=wait)
 
 
+STARTING = threading.Lock()  # so that a review does not start while its arm is being stopped
+
+
 def run(argv, base, tools, proxy, text="", env=None, timeout=3600, watch=None, stopped=None,
-        allow=()):  # fmt: skip
+        allow=(), held=None):  # fmt: skip
     """Run ``argv`` in the sandbox. Its output stays in memory: it can hold a login that was renewed
     during the review, which no mask knows yet.
 
     ``watch(line)`` sees each output line as it arrives and returns a reason to stop, or None.
     ``stopped()`` is asked every half second. Returns ``(exit code, reason to stop or None, stdout, stderr)``.
     """
-    if stopped and stopped():
-        raise NotStarted("stopped before the program was started")
-    process = subprocess.Popen(
-        contained(argv, base, tools, proxy.port, allow),
-        cwd=os.path.join(base, "repo"),
-        env=environment(base, tools, proxy.port, env),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    with STARTING:
+        if (stopped and stopped()) or (held and held()):
+            raise NotStarted("stopped before the program was started")
+        process = subprocess.Popen(
+            contained(argv, base, tools, proxy.port, allow),
+            cwd=os.path.join(base, "repo"),
+            env=environment(base, tools, proxy.port, env),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            encoding="utf-8",
+            errors="replace",
+        )
     reasons, stdout, stderr = [], bytearray(), bytearray()
 
     def feed():
