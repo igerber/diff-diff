@@ -7,7 +7,10 @@ Tests the placebo test functions for validating DiD assumptions.
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import special, stats
 
+from diff_diff import DifferenceInDifferences
+from diff_diff._backend import HAS_RUST_BACKEND
 from diff_diff.diagnostics import (
     PlaceboTestResults,
     leave_one_out_test,
@@ -177,7 +180,8 @@ class TestPlaceboTestResults:
 
         summary = results.summary()
 
-        assert "No significant placebo effect" in summary
+        assert "The observed effect is not unusually large (p >= 0.05)" in summary
+        assert "parallel trends" not in summary
 
     def test_to_dict(self):
         """Test conversion to dictionary."""
@@ -732,6 +736,267 @@ class TestRunAllPlaceboTests:
         assert set(results) == {"fake_timing_1", "permutation", "leave_one_out"}
         for key, value in results.items():
             assert isinstance(value, PlaceboTestResults), (key, value)
+
+
+class TestIntervalLevel:
+    """The interval, the verdict and the printed level all follow ``alpha``."""
+
+    ALPHAS = [0.01, 0.05, 0.10]
+
+    @staticmethod
+    def _did(data, treatment, post, alpha):
+        return DifferenceInDifferences(alpha=alpha).fit(
+            data, outcome="outcome", treatment=treatment, post=post
+        )
+
+    @pytest.mark.parametrize("alpha", ALPHAS)
+    def test_fake_timing(self, simple_panel_data, alpha):
+        args = dict(outcome="outcome", treatment="treated", time="period", alpha=alpha)
+        args.update(fake_treatment_period=1, post_periods=[2, 3])
+        pre = simple_panel_data[simple_panel_data["period"] < 2].copy()
+        pre["fake"] = (pre["period"] >= 1).astype(int)
+        expected = self._did(pre, "treated", "fake", alpha)
+        suite = run_all_placebo_tests(
+            simple_panel_data,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            unit="unit",
+            pre_periods=[0, 1],
+            post_periods=[2, 3],
+            n_permutations=5,
+            alpha=alpha,
+            seed=1,
+        )
+        for result in (
+            placebo_timing_test(simple_panel_data, **args),
+            run_placebo_test(simple_panel_data, test_type="fake_timing", **args),
+            suite["fake_timing_1"],
+        ):
+            assert result.conf_int == expected.conf_int
+            assert result.p_value == expected.p_value
+            assert result.is_significant == (expected.p_value < alpha)
+
+    @pytest.mark.parametrize("alpha", ALPHAS)
+    def test_fake_group(self, simple_panel_data, alpha):
+        controls = simple_panel_data[simple_panel_data["treated"] == 0].copy()
+        fake_units = sorted(controls["unit"].unique())[:5]
+        controls["fake"] = controls["unit"].isin(fake_units).astype(int)
+        controls["after"] = (controls["period"] >= 2).astype(int)
+        expected = self._did(controls, "fake", "after", alpha)
+        args = dict(outcome="outcome", treatment="treated", time="period", unit="unit")
+        args.update(post_periods=[2, 3], alpha=alpha)
+        for result in (
+            placebo_group_test(simple_panel_data, fake_treated_units=fake_units, **args),
+            run_placebo_test(
+                simple_panel_data, test_type="fake_group", fake_treatment_group=fake_units, **args
+            ),
+        ):
+            assert result.conf_int == expected.conf_int
+            assert result.p_value == expected.p_value
+
+    @pytest.mark.parametrize("alpha", ALPHAS)
+    def test_permutation_and_leave_one_out(self, simple_panel_data, alpha):
+        args = dict(outcome="outcome", treatment="treated", time="period", unit="unit")
+        args.update(post_periods=[2, 3], alpha=alpha)
+        perm = run_placebo_test(
+            simple_panel_data, test_type="permutation", n_permutations=40, seed=1, **args
+        )
+        draws = perm.permutation_distribution
+        assert perm.conf_int == pytest.approx(np.quantile(draws, [alpha / 2, 1 - alpha / 2]))
+        loo = run_placebo_test(simple_panel_data, test_type="leave_one_out", **args)
+        effects = np.array(list(loo.leave_one_out_effects.values()))
+        half = stats.t.ppf(1 - alpha / 2, len(effects) - 1) * effects.std(ddof=1)
+        assert loo.conf_int == pytest.approx((effects.mean() - half, effects.mean() + half))
+
+    @pytest.mark.parametrize("alpha", [0.05, 0.10])
+    def test_wild_bootstrap_interval_agrees_with_its_p_value(self, simple_panel_data, alpha):
+        data = simple_panel_data.assign(state=simple_panel_data["unit"] % 6)
+        result = placebo_timing_test(
+            data,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            fake_treatment_period=1,
+            post_periods=[2, 3],
+            alpha=alpha,
+            inference="wild_bootstrap",
+            cluster="state",
+            n_bootstrap=199,
+            seed=1,
+        )
+        lower, upper = result.conf_int
+        assert np.isfinite([lower, upper]).all()
+        assert (result.p_value < alpha) == (lower > 0 or upper < 0)
+
+    @pytest.mark.parametrize("kind", ["fake_timing", "fake_group", "leave_one_out"])
+    def test_undefined_inference_gets_no_verdict(self, simple_panel_data, kind):
+        data = simple_panel_data.assign(outcome=0.0)
+        controls = sorted(data.loc[data["treated"] == 0, "unit"].unique())
+        result = run_placebo_test(
+            data,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            unit="unit",
+            test_type=kind,
+            fake_treatment_period=1,
+            fake_treatment_group=controls[:3],
+            post_periods=[2, 3],
+            alpha=0.10,
+        )
+        assert np.isnan(result.p_value)
+        summary = result.summary()
+        assert "Inference is undefined" in summary
+        assert "p >=" not in summary and "consistent with" not in summary
+        assert ("parallel trends" in summary) == (kind != "leave_one_out")
+        if kind == "leave_one_out":
+            assert "Dropping one gives estimates from 0.0000 to 0.0000." in summary
+
+    def test_summary_answers_the_question_of_each_test(self, simple_panel_data):
+        """Parallel untreated trends and a true effect of 5."""
+        args = dict(outcome="outcome", treatment="treated", time="period", unit="unit")
+        args.update(post_periods=[2, 3], n_permutations=99, seed=1)
+        args.update(fake_treatment_period=1, fake_treatment_group=[10, 11, 12, 13, 14])
+        text = {}
+        for kind in ("fake_timing", "fake_group", "permutation", "leave_one_out"):
+            result = run_placebo_test(simple_panel_data, test_type=kind, **args)
+            if kind in ("permutation", "leave_one_out"):
+                assert result.is_significant
+            head, text[kind] = result.summary().split("Interpretation")
+            assert ("95% of effects under reassignment: [" in head) == (kind == "permutation")
+            assert ("Heuristic range (not a CI): [" in head) == (kind == "leave_one_out")
+            draws = kind in ("permutation", "leave_one_out")
+            assert ("95% CI: [" in head) != draws
+            assert ("Std. dev. of estimates:" in head) == draws
+            assert ("Standard error:" in head) != draws
+        assert "The observed effect is unusually large (p < 0.05)" in text["permutation"]
+        assert "randomly reassigned treatment" in text["permutation"]
+        assert "The p-value and range are heuristics" in text["leave_one_out"]
+        effects = list(result.leave_one_out_effects.values())
+        assert f"estimates from {min(effects):.4f} to {max(effects):.4f}." in text["leave_one_out"]
+        for kind in ("permutation", "leave_one_out"):
+            assert "parallel trends" not in text[kind] and "WARNING" not in text[kind]
+        for kind in ("fake_timing", "fake_group"):
+            assert "the parallel trends assumption" in text[kind]
+
+    @pytest.mark.parametrize("kind", ["fake_timing", "fake_group"])
+    def test_interval_at_a_tiny_alpha(self, simple_panel_data, kind):
+        result = run_placebo_test(
+            simple_panel_data,
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            unit="unit",
+            test_type=kind,
+            fake_treatment_period=1,
+            fake_treatment_group=[10, 11, 12, 13, 14],
+            post_periods=[2, 3],
+            alpha=1e-17,
+        )
+        rows = 40  # 20 units x 2 pre-periods, or 10 controls x 4 periods
+        assert result.n_obs == rows
+        critical = (result.conf_int[1] - result.placebo_effect) / result.se
+        assert np.isfinite(critical)
+        # The t tail through the incomplete beta function, without a t quantile
+        df = rows - 4
+        tail = special.betainc(df / 2, 0.5, df / (df + critical**2))
+        assert tail == pytest.approx(1e-17, rel=1e-6, abs=0)
+        assert result.placebo_effect - result.conf_int[0] == pytest.approx(critical * result.se)
+
+    @pytest.mark.parametrize("backend", ["python", "rust"])
+    @pytest.mark.parametrize("noise", [0.0, 1.0])
+    def test_permutation_p_value_is_invariant(self, monkeypatch, backend, noise):
+        """Units, level and row order of the outcome, without and with noise."""
+        if backend == "rust" and not HAS_RUST_BACKEND:
+            pytest.skip("Rust backend not available")
+        monkeypatch.setattr("diff_diff.linalg.HAS_RUST_BACKEND", backend == "rust")
+        unit, period = np.divmod(np.arange(120), 6)
+        data = pd.DataFrame({"unit": unit, "treated": (unit < 10) * 1, "post": (period >= 3) * 1})
+        z = np.random.default_rng(0).normal(size=120)
+        data["y"] = 100 + data["treated"] + 0.5 * data["post"] + noise * z
+        # Reversed periods within each unit: the units, so the draws, keep their order
+        order = np.lexsort((-period, unit))
+        variants = [data.assign(y=y) for y in (data.y, data.y * 3, data.y / 3, data.y + 1000)]
+        p_values = []
+        for panel in [*variants, data.iloc[order]]:
+            args = dict(outcome="y", treatment="treated", post="post", unit="unit")
+            result = permutation_test(panel, **args, n_permutations=199, seed=1)
+            p_values.append(result.p_value)
+            if noise:
+                draws = np.abs(result.permutation_distribution)
+                count = np.sum(draws >= abs(result.original_effect))
+                assert result.p_value == (1 + count) / 200
+        assert len(set(p_values)) == 1
+        assert (p_values[0] == 1.0) == (noise == 0.0)
+
+    def test_undefined_observed_effect_has_no_p_value(self):
+        """Without treated rows after treatment the observed effect is NaN, so is its rank."""
+        unit, period = np.divmod(np.arange(120), 4)
+        data = pd.DataFrame({"unit": unit, "treated": (unit < 10) * 1, "post": (period >= 2) * 1})
+        data["y"] = np.random.default_rng(0).normal(size=120)
+        data = data[(data["treated"] == 0) | (data["post"] == 0)]
+        args = dict(outcome="y", treatment="treated", post="post", unit="unit")
+        result = permutation_test(
+            data, **args, n_permutations=99, seed=1, rank_deficient_action="silent"
+        )
+        assert np.isnan(result.original_effect)
+        assert np.isnan(result.p_value) and not result.is_significant
+        assert "unusually large" not in result.summary()
+
+    def test_a_high_level_does_not_create_ties(self):
+        """Effect 0.007, no draw above 0.001: an outcome near 5e8 keeps the smallest p-value."""
+        unit, period = np.divmod(np.arange(4800), 4)
+        data = pd.DataFrame({"unit": unit, "treated": (unit < 600) * 1, "post": (period >= 2) * 1})
+        noise = 0.005 * np.random.default_rng(0).normal(size=4800)
+        # Multiples of 2**-20, so that adding 2**29 is exact
+        y = np.round((noise + 0.0074 * data["treated"] * data["post"]) * 2**20) / 2**20
+        args = dict(outcome="y", treatment="treated", post="post", unit="unit")
+        for level in (0.0, 2.0**29):
+            result = permutation_test(data.assign(y=y + level), **args, n_permutations=99, seed=1)
+            assert result.p_value == 0.01
+
+    def test_no_t_statistic_from_rounding_residue(self):
+        """Every assignment has an effect of exactly zero, computed as about 1e-13."""
+        unit, period = np.divmod(np.arange(120), 6)
+        data = pd.DataFrame({"unit": unit, "treated": (unit < 10) * 1, "post": (period >= 3) * 1})
+        data["y"] = 100 + data["treated"] + 0.5 * data["post"]
+        args = dict(outcome="y", treatment="treated", post="post", unit="unit")
+        result = permutation_test(data, **args, n_permutations=99, seed=1)
+        assert result.p_value == 1.0
+        assert np.isnan(result.t_stat)
+
+    def test_degenerate_permutation_keeps_its_verdict(self, simple_panel_data):
+        result = run_placebo_test(
+            simple_panel_data.assign(outcome=0.0),
+            outcome="outcome",
+            treatment="treated",
+            time="period",
+            unit="unit",
+            test_type="permutation",
+            post_periods=[2, 3],
+            n_permutations=10,
+            seed=1,
+            alpha=0.10,
+        )
+        assert result.p_value == 1.0
+        assert "(p >= 0.1)" in result.summary()
+
+    @pytest.mark.parametrize("alpha", ALPHAS)
+    def test_summary_names_the_level(self, alpha):
+        for p_value, text in ((alpha / 2, f"(p < {alpha:g})"), (0.5, f"(p >= {alpha:g})")):
+            summary = PlaceboTestResults(
+                test_type="fake_timing",
+                placebo_effect=1.0,
+                se=0.5,
+                t_stat=2.0,
+                p_value=p_value,
+                conf_int=(0.0, 2.0),
+                n_obs=10,
+                is_significant=p_value < alpha,
+                alpha=alpha,
+            ).summary()
+            assert text in summary
 
 
 # =============================================================================

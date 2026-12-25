@@ -57,13 +57,19 @@ _critical_value_cache: Dict[Tuple[float, Optional[float]], float] = {}
 
 
 def _get_critical_value(alpha: float, df: Optional[float] = None) -> float:
-    """Return cached critical value for (alpha, df) pair."""
+    """Return cached critical value for (alpha, df) pair.
+
+    ``1 - alpha / 2`` loses digits as ``alpha`` shrinks and rounds to 1 from about
+    1e-16, so a very small ``alpha`` uses the upper tail directly.
+    """
     key = (alpha, df)
     if key not in _critical_value_cache:
-        if df is not None:
-            _critical_value_cache[key] = float(stats.t.ppf(1 - alpha / 2, df))
-        else:
-            _critical_value_cache[key] = float(stats.norm.ppf(1 - alpha / 2))
+        dist, args = (stats.norm, ()) if df is None else (stats.t, (df,))
+        tail = alpha / 2
+        value = dist.isf(tail, *args) if alpha < 1e-8 else dist.ppf(1 - tail, *args)
+        # SciPy's t.isf can return -inf in the far tail (alpha = 1e-300)
+        value = np.inf if alpha < 1e-8 and value <= 0 else value
+        _critical_value_cache[key] = float(value)
     return _critical_value_cache[key]
 
 

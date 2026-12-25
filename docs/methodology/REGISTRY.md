@@ -7056,6 +7056,8 @@ than `|max(delta/SD)|`.
 p = (1 + #{ |ATT*_b| >= |ATT_obs| }) / (B + 1)
 ```
 
+- **Note:** a permuted effect within rounding of the observed one counts as a tie, so as at least as extreme: effects are compared on the outcome minus its mean, `yc`, with an allowance of `10 * eps * (rows * max|yc| + max|y|)` (`eps` = 2.2e-16). On a noiseless panel with no effect this gives p = 1 whatever the units, level or row order of the outcome.
+
 where `ATT*_b` are the `B` valid permutation estimates and the `+1` includes the observed statistic in both numerator and denominator (intrinsic floor `1/(B+1)`). Assignments are drawn independently each iteration (Monte-Carlo sampling **with replacement** from the assignment space), so this is the Phipson & Smyth (2010) **valid but slightly conservative** RI p-value — *not* an exact finite-sample value. The term **exact** is reserved for the full enumeration of all `C(N, n_treated)` assignments (observed included), `#{|ATT*| >= |ATT_obs|} / total`, to which the sampled value converges as `B → ∞` (this enumeration is the R-parity reference).
 
 *Standard errors / inference (stated honestly):*
@@ -7066,7 +7068,7 @@ where `ATT*_b` are the `B` valid permutation estimates and the `+1` includes the
 *Edge cases:*
 - **Permutation NaN-decoupling (deliberate):** the RI p-value is count-based and stays finite even when the permutation `se` is degenerate (`se == 0` for identical permutations, or `se` NaN at `n_valid == 1`), in which case `t_stat` is NaN. This intentionally departs from the bootstrap-NaN contract (non-finite SE → full NaN tuple), because the RI p-value does not depend on `se` (BDM fn 12: the placebo reference distribution is not standard normal, so the count-based RI p-value — not an `se`-based statistic — is the valid one). **Note:** intentional contract; see `tests/test_methodology_placebo.py::TestPlaceboInferenceContracts`.
 - NaN inference for undefined statistics:
-  - `permutation_test`: t_stat is NaN when the permutation SE is zero/degenerate (the p-value remains valid — see decoupling above).
+  - `permutation_test`: t_stat is NaN when the permutation SE is zero or no larger than the rounding allowance for ties (the p-value remains valid — see decoupling above).
   - `leave_one_out_test`: t_stat, p_value, CI are NaN when the LOO SE is zero (all LOO effects identical) or `< 2` valid effects.
   - **Note**: Defensive enhancement matching CallawaySantAnna NaN convention.
 - Fail-closed: `permutation_test` and `leave_one_out_test` raise `RuntimeError` if **all** refits fail; `permutation_test` emits a `UserWarning` when `> 10%` of permutations fail.
@@ -7358,7 +7360,7 @@ Post-treatment consecutive first differences bounded by M̄ × max pre-treatment
 θ^lb = l'β_post − max{l'δ_post : δ ∈ Δ, δ_pre = β_pre}
 θ^ub = l'β_post − min{l'δ_post : δ ∈ Δ, δ_pre = β_pre}
 ```
-CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients. Solved via LP (scipy.optimize.linprog).
+CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients. Δ^SD is solved via LP (scipy.optimize.linprog), in units where the largest pre-period coefficient or `M` is between 1/2 and 1 (a power of two), because the solver's tolerances are absolute: whether the set is empty does not depend on the outcome's units. Δ^RM has a closed form: with the pre-period pinned, the post-treatment first differences vary freely within ± M̄ × (largest pre-treatment first difference), so the bounds are l'β_post ∓ that limit times Σ_t |Σ_{s≥t} l_s|.
 
 *Inference (Sections 3.2, 4.1):*
 - Delta^SD: Optimal FLCI — a nested convex program (inner: minimize worst-case bias at a fixed estimator SD `h`; outer: minimize the half-length over `h`) that matches R `HonestDiD::findOptimalFLCI`'s optimal affine estimator, using the folded-normal quantile cv_α(bias/se) (Equation 18). See the "Δ^SD FLCI optimizer" note below for the algorithm + R parity. When `df_survey` is present, uses folded non-central t (`scipy.stats.nct`) instead of folded normal; `df_survey=0` → NaN inference. For M=0, uses `_get_critical_value(alpha, df)` (standard t/z).
@@ -7373,7 +7375,8 @@ CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients
 *Edge cases:*
 - M=0 for Δ^SD: linear extrapolation, point identification, FLCI near-optimal
 - M̄=0 for Δ^RM: post-treatment first differences = 0, point identification
-- Breakdown point: smallest M where CI includes zero
+- Breakdown point: smallest M where the CI loses the significance or sign it has at M = 0
+  - **Note (breakdown search):** `breakdown_value` and `sensitivity_analysis` share one search. The `M = 0` interval decides first: when it includes zero, or is undefined, the breakdown value is `0.0`, also when the grid omits 0 and its points exclude zero. Otherwise the search steps up from `M = 0` by a constant factor and bisects the first step at which the interval loses the significance or sign it has at `M = 0`; summaries and reports use that phrase for Δ^SD and `"combined"`. For Δ^SD, whose `M` is in the outcome's units, the first step is 0.05 times the width of the `M = 0` interval (per unit of `sum(|l_vec|)`) and the factor is 1.5. For Δ^RM and `"combined"` they are 0.05 and 4. The bisection in `breakdown_value` stops within `tol`, by default 0.01, and for Δ^SD 1% of the original estimate's standard error (per unit of `sum(|l_vec|)`); this sets the numerical precision of the value only. A Δ^SD interval is not nested in `M`: the optimal weights change with `M`, its center moves, and significance can be lost, regained (also with the other sign) and lost again. A loss that is regained within one step, with the same sign, can be missed, so the value is not a guarantee for every smaller `M`. A `"combined"` interval can jump to the other side of zero at the `M` where its non-overlap fallback ends (#1055), which counts as a loss although neither interval includes zero. `breakdown_value` ends after 150 steps (Δ^SD) or 25 (`M` of about 5.6e13) and then returns `None` with a UserWarning that names the largest `M` searched; that includes an interval that does not widen with `M` (Δ^RM with every estimated pre-treatment change exactly zero). `sensitivity_analysis` ends at the largest `M` in its grid, so `breakdown_M=None` means "not reached by the largest grid value", not "always significant". Its `M = 0` fit decides the result, so the Δ^SD small-sample warning for that interval is issued also when the grid omits 0.
 - Negative M: not valid (constraints become infeasible)
 - **Note:** Δ^SD **empty estimated identified set** (the observed pre-trend's curvature exceeds M, so the `δ_pre = β_pre`-pinned identified-set LP is infeasible → `lb`/`ub` = NaN) does **not** suppress the FLCI. The optimal FLCI is an affine estimator whose worst-case bias is taken over `δ ∈ Δ^SD(M)` treating β as random, so it is well-defined given (Σ, M) regardless of whether the realized `β_pre` lies in Δ; R's `HonestDiD::createSensitivityResults` returns it in exactly this case. `_compute_smoothness_bounds` therefore returns the finite FLCI with `lb`/`ub` = NaN (empty id-set), matching R (prior behavior NaN-propagated the whole result, silently yielding no inference on high-curvature pre-trends). The naive fallback FLCI (diagonal Σ only) still requires finite id-set bounds and returns NaN CI when infeasible. Guarded by `test_infeasible_smoothness_fit_returns_flci_with_empty_idset`.
 - **Note (Δ^SD FLCI optimizer — R-faithful nested algorithm; B2b resolved):** The optimal
@@ -7400,7 +7403,11 @@ CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients
   structure removes that drift (SE-audit B2b). A derivative-based outer solve is not viable: the
   min-bias inner solutions are degenerate (most `cumsum(w)` components sit at the abs-value
   kink), so the SD-constraint multiplier is not recoverable from `sign(Lw)`, and the width
-  surface is near-flat at the optimum.
+  surface is near-flat at the optimum. The solver's tolerances are absolute, so when the
+  estimator SD at the minimum-bias weights is above 1 the problem is solved in units where it is
+  at most 1 (`M` and `h` divided by a power of two, the covariance terms by its square) and scaled
+  back. Small units are not
+  rescaled here (the identified-set LP rescales both ways): intervals agree across scales down to SDs of about 1e-9 and are unreliable near 1e-12.
 - **Deviation from R:** diff-diff uses an **analytical** folded-normal critical value
   (`_cv_alpha`, `scipy.stats`) in place of R's Monte-Carlo `.qfoldednormal` (10⁶ draws, seed 0)
   — strictly more accurate (noise-free). Against **override-R** (R with the MC quantile replaced
