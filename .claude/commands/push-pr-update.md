@@ -11,16 +11,17 @@ For same-repo PRs, pushing **automatically starts the CI codex review** — this
 command must never post an `/ai-review` comment to trigger one. Doing so
 double-fires the reviewer and clutters the PR.
 
-For **fork** PRs the reviewer does not run at all: `.github/workflows/ai_pr_review.yml`
-gates `pull_request` runs on `head.repo.full_name == github.repository` to avoid
-untrusted checkout. Ask the PR itself which case applies:
+For **fork** PRs a push starts no review: `.github/workflows/ai_pr_review.yml`
+gates `pull_request` runs on `head.repo.full_name == github.repository`. A maintainer
+starts it with a comment that names the commit, after reading the change. Ask the PR
+itself which case applies:
 
 ```bash
 gh pr view --json isCrossRepository --jq '.isCrossRepository'
 ```
 
-`true` means a fork PR — say the reviewer is security-gated and point at
-`/ai-review-local`, rather than waiting for something that will never arrive.
+`true` means a fork PR: say that a maintainer starts the review, and point at
+`/ai-review-local`, rather than waiting for something that no push starts.
 
 **Do not infer this by comparing `gh pr view --json headRepositoryOwner` against
 `gh repo view --json owner`.** In a fork checkout `gh repo view` resolves to the
@@ -354,7 +355,7 @@ CI tests require the `ready-for-ci` label, which the user adds (never Claude).
 ```
 
 - **Same-repo**: `AI code review started automatically on push. I am waiting for it in the background and will handle it with /address-ci-review.`
-- **Fork**: `The CI AI reviewer is security-gated and will NOT run on fork PRs. Use /ai-review-local instead.`
+- **Fork**: `A maintainer starts the CI AI review of a PR from a fork; a push does not. /ai-review-local reviews it right now.`
 
 If the pushed commits finish a backlog issue that the PR body names only as `Part of #N`, or not
 at all, add: `The PR body needs "Fixes #N" for issue #N.` This command does not edit the body, and

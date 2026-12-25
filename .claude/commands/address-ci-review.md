@@ -13,7 +13,9 @@ You get here in one of two ways:
 
 - **The background watcher finished.** `/submit-pr`, `/push-pr-update` and step 8 below start it.
   Its output is the input of this command.
-- **By hand**, for example after a session was closed. Look once:
+- **By hand**, for example after a session was closed. In a contributor's worktree (a `contrib-<N>` branch), or when
+  the PR comes from a fork, do not run the script below: it could be the contributor's copy. Go to `/contrib-pr` step 6,
+  item 5, which uses the maintainer's own. Otherwise look once:
   ```bash
   PR="$(gh pr view --json number --jq .number)"
   python3 -I .claude/scripts/pr_review_watch.py watch --once --pr "$PR"
@@ -40,10 +42,13 @@ review url: https://github.com/...
 |---|---|
 | `review` | Read the review file and follow the steps below |
 | `conflict` | CI will not review a conflicting PR. Follow "Conflict" below |
-| `review_failed`, `superseded`, `pr_closed`, `not_reviewed`, `timeout`, `error` | Report it and stop |
+| `review_failed`, `superseded`, `pr_closed`, `timeout`, `error` | Report it and stop |
 
 **Never** add or remove a label, and never merge. Both are the user's. `push` reads the labels right
 before it pushes; a `ready-for-ci` added during the push itself is not seen.
+
+**A PR from a fork** (`eligible: no (the PR comes from a fork)`): do not start at step 1. Follow
+`/contrib-pr` step 6, which uses steps 3 and 4 below and asks before every push.
 
 ## Steps
 
@@ -73,9 +78,8 @@ step 6. If nothing would need changing, go to step 9.
 Nothing is taken on trust. A claimed wrong result or crash is run. Reading the code is enough only
 for findings about text or structure.
 
-**In a contributor's worktree** (a `contrib-<N>` branch, mirrors included) nothing is run on this machine. Run it
-with `fork_sandbox.py run`, as `/contrib-pr` "The scripts" describes, here and in step 5. `--pr` takes the number
-of the **contributor's** PR, not the mirror's. Commits and merges go through its `<script> git`.
+**In a contributor's worktree** (a `contrib-<N>` branch) nothing is run on this machine. Run it
+with `fork_sandbox.py run`, as `/contrib-pr` "The scripts" describes, here and in step 5. Commits and merges go through its `<script> git`.
 
 ### 4. Sort the findings
 

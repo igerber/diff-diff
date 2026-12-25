@@ -1,5 +1,15 @@
 name: AI PR Review (Codex)
 
+# A review that a comment started runs on `main`, so GitHub links it to no PR. The title names the PR
+# and holds the comment, for .claude/scripts/pr_review_watch.py. Other runs keep GitHub's title.
+run-name: >-
+  ${{
+  github.event_name == 'issue_comment' && github.event.issue.pull_request != null &&
+  startsWith(github.event.comment.body, '/ai-review') &&
+  contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
+  && format('AI review of #{0}, comment {1}: {2}', github.event.issue.number, github.event.comment.id, github.event.comment.body)
+  || ' ' }}
+
 on:
   pull_request:
     types: [opened, reopened, synchronize]
@@ -8,19 +18,19 @@ on:
   pull_request_review_comment:
     types: [created]
 
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
+# Each job asks for what it needs. Only `post` can write, and no file of the PR is on its machine.
+permissions: {}
 
 # One review per PR at a time: a push or a permitted `/ai-review` comment replaces a running
-# review. Every other comment also starts this workflow, and its job is then skipped. It needs
-# a group of its own, or it would cancel the running review without replacing it. Keep the
-# condition in step with the job's `if` below.
+# review. Every other comment, and every push to a PR from a fork, also starts this workflow, and
+# its job is then skipped. It needs a group of its own, or it would cancel the running review
+# without replacing it. Keep the condition in step with the job's `if` below. (A mistyped
+# `/ai-review <commit>` on a PR from a fork does cancel it, and is then refused: comment again.)
 concurrency:
   group: >-
     ai-pr-review-${{
-    (github.event_name == 'pull_request' ||
+    ((github.event_name == 'pull_request' &&
+    github.event.pull_request.head.repo.full_name == github.repository) ||
     (startsWith(github.event.comment.body, '/ai-review') &&
     contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
     && (github.event.pull_request.number || github.event.issue.number)
@@ -30,19 +40,25 @@ concurrency:
 jobs:
   review:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      final_message: ${{ steps.run_codex.outputs.final-message }}
+      number: ${{ steps.pr.outputs.number }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+      is_fork: ${{ steps.pr.outputs.is_fork }}
     env:
       # The checkout is the PR's tree. Without this, a file such as `re.py` in it would be imported,
       # and so run, by the inline `python3 -c` steps below. Needs Python 3.11 (the image has 3.12).
       PYTHONSAFEPATH: '1'
 
     # Run if:
-    # - PR opened (same-repo only — fork PRs are skipped here at the workflow
-    #   level, since `head.repo.full_name` is available on `pull_request`
-    #   events). For comment-triggered events, the same-repo check happens at
-    #   the step level via `steps.pr.outputs.is_fork` (we have to API-fetch
-    #   the PR there because `issue_comment` event payloads don't include
-    #   head-repo info). Closes CodeQL alerts #11, #12 (untrusted checkout).
-    # - Comment "/ai-review" on a PR by a collaborator/member/owner (issue or inline diff comment)
+    # - PR opened or pushed to, from this repository. A `pull_request` run of a fork has no
+    #   secrets and is skipped.
+    # - Comment "/ai-review" on a PR by a collaborator/member/owner (issue or inline diff comment).
+    #   On a PR from a fork only as "/ai-review <full commit>"; the resolve step checks it.
     if: |
       (
         github.event_name == 'pull_request' &&
@@ -70,65 +86,40 @@ jobs:
 
     steps:
       # ─────────────────────────────────────────────────────────────────
-      # CodeQL alert #14 (untrusted-checkout-toctou/critical) was
-      # dismissed on 2026-05-14 as "won't fix" with the rationale
-      # documented below. The dismissal is valid ONLY while ALL of
+      # CodeQL alert #14 (untrusted-checkout-toctou/critical) is dismissed
+      # as "won't fix". This job checks out a PR's files, also a fork's,
+      # while it holds the OpenAI key. That is acceptable ONLY while ALL of
       # the following hold:
-      #   1. The Codex action runs with sandbox: read-only (see the
-      #      Run Codex step below). No step EXECUTES PR-head FILE
-      #      BYTES — no `pip install -e .`, `pytest`, `npm install`,
-      #      `cargo run`, `make`, `./configure`, `maturin develop`,
-      #      or `python3 <pr-file>.py` against checked-out PR-head
-      #      files. Inline `python3 -c '...'` invocations operating
-      #      on sanitized environment variables (PR_TITLE, PR_BODY,
-      #      PREV_REVIEW) are SAFE — the script body comes from base,
-      #      not from PR head.
-      #   2. The fork-skip gate (`is_fork == 'false'`) gates every
-      #      post-resolve step, including both actions/checkout
-      #      invocations.
-      #   3. The author_association check on issue_comment /
-      #      review-comment events restricts triggers to
-      #      OWNER/MEMBER/COLLABORATOR.
-      #   4. head_sha is API-pinned in this resolve-pr step before
-      #      checkout.
+      #   1. No step EXECUTES files of the PR: no `pip install -e .`,
+      #      `pytest`, `cargo run`, `maturin develop`, `python3 <pr-file>.py`
+      #      and so on. Inline `python3 -c '...'` on sanitized environment
+      #      variables is fine: its text comes from this file. Scripts and
+      #      the review prompt come from TOOLS_SHA, never from the PR.
+      #   2. Codex runs with sandbox: read-only and drop-sudo. It can run
+      #      shell commands, and so could run a file of the PR, but without
+      #      network, writes, sudo or a way to the key.
+      #   3. This job's token can only read. The review is posted by the
+      #      job `post`, which never sees a file of the PR.
+      #   4. Only OWNER/MEMBER/COLLABORATOR can start it with a comment.
+      #   5. A PR from a fork is reviewed only when that comment names its
+      #      current head, so that nothing pushed since is reviewed unread.
+      #      It is refused when it changes files that steer an agent, before
+      #      Codex starts. (Until 2026-12 forks were skipped, PR #427.)
+      #   6. head_sha is API-pinned in the resolve step before checkout.
+      #   7. A refusal is a failed step, and no later step or job runs after
+      #      a failure (no `always()`, `failure()`, `continue-on-error`).
       #
-      # If you are adding a step that VIOLATES any of these
-      # invariants, this dismissal is invalid. Either remove the
-      # offending step OR restructure the workflow to checkout
-      # BASE_SHA only and use `git show` for PR-head reads (degrades
-      # reviewer quality — see plan archive).
+      # If you are adding a step that VIOLATES any of these, the dismissal
+      # is invalid. Remove the step, or restructure the workflow to check
+      # out BASE_SHA only and read the PR with `git show`.
       #
-      # Guard test: tests/test_openai_review.py
-      #   ::TestWorkflowDoesNotExecutePRHeadCode
-      # Catches the common ACCIDENTAL-regression forms: pip / npm /
-      # yarn / cargo / make / maturin / poetry / pdm / uv / tox /
-      # setup.py install/run, python file execution against PR-head
-      # paths, bash -c / sh -c (including compound flags -lc/-ec/-exc)
-      # with python/cp inside, env-var prefixes (`VAR=1 python3 ...`),
-      # wrapper commands (`env`, `nohup`, `exec`, `time`, `command`),
-      # shell negation (`!`), backslash line continuations, single-line
-      # `python3 -c` payloads (literal-allowlisted, currently empty),
-      # subshell `(...)`, brace group `{ ...; }`, and write-overwrites
-      # of allowlisted /tmp paths between staging and execution
-      # (`>`, `>>`, `cp`, `mv`, `tee`, `ln`).
-      #
-      # NOT exhaustive against an adversarial maintainer. Known
-      # unmodeled paths (any of these CAN execute PR-head bytes
-      # without tripping CI; a maintainer reviewing this workflow
-      # MUST refuse changes that introduce them):
-      #   - bash <script> / sh <script> / ./<script> / source <script>
-      #     / . <script>  — direct shell-script execution
-      #   - multi-line `python3 -c` bodies (line-by-line shlex can't
-      #     reassemble across newlines; the workflow's existing 5
-      #     sanitizer bodies are therefore exempt by invisibility)
-      #   - variable expansion: `SCRIPT="$X"; python3 "$SCRIPT"`
-      #   - `eval`, `find -exec`, `xargs -I {}`
-      # The dismissal's primary defense is THIS comment block plus
-      # the `dismissed_comment` field on alert #14. The guard test
-      # is belt-and-suspenders for accidental regressions, not a
-      # complete adversarial parser.
-      # See DEFERRED.md (deferral registry) for the long-term
-      # tracking of this gap.
+      # Guard tests: TestWorkflowDoesNotExecutePRHeadCode and
+      # TestWorkflowForkRules in tests/test_openai_review.py, and
+      # tests/test_fork_review_workflow.py. The first catches the common
+      # ACCIDENTAL forms of running a PR's file, not all: a maintainer MUST
+      # also refuse `bash <script>`, `./<script>`, `source`, `eval`,
+      # `find -exec`, `xargs -I {}`, a path in a variable, and a multi-line
+      # `python3 -c` body that runs a file. See DEFERRED.md.
       # ─────────────────────────────────────────────────────────────────
       - name: Resolve PR number + metadata
         id: pr
@@ -153,58 +144,66 @@ jobs:
             const { owner, repo } = context.repo;
             const pr = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
 
-            // head.repo can be null on fork PRs from deleted forks; fall back
-            // to the base repo so checkout still has a sensible target.
-            const headRepoFullName =
-              pr.data.head.repo?.full_name || `${owner}/${repo}`;
+            // `undefined !== "owner/repo"`: a deleted fork counts as a fork.
+            const headRepoFullName = pr.data.head.repo?.full_name;
+            const isFork = headRepoFullName !== `${owner}/${repo}`;
 
-            // Fork detection for comment-triggered events. Workflow-level
-            // `if:` already excludes fork PRs for `pull_request` events
-            // (uses `github.event.pull_request.head.repo.full_name`), but
-            // `issue_comment` / `pull_request_review_comment` payloads
-            // don't include head-repo info — we have to API-fetch.
-            // Subsequent steps gate on `steps.pr.outputs.is_fork == 'false'`.
-            // Uses raw `pr.data.head.repo?.full_name` (NOT the fallback
-            // `headRepoFullName`): a deleted fork should still skip the
-            // workflow because the code IS untrusted from CodeQL's
-            // perspective. `undefined !== "owner/repo"` -> is_fork = true.
-            // Closes CodeQL alerts #11, #12 (untrusted checkout TOCTOU).
-            const isFork =
-              pr.data.head.repo?.full_name !== `${owner}/${repo}`;
+            let baseSha = pr.data.base.sha;
+            // Where the review prompt and the scripts come from.
+            let toolsSha = baseSha;
             if (isFork) {
-              core.notice(
-                `AI review skipped: PR head is from fork ` +
-                `${pr.data.head.repo?.full_name || "(deleted)"}. ` +
-                `See CodeQL alerts #11, #12 for the security rationale.`
+              const refuse = (reason) => {
+                throw new Error(`No review of PR #${prNumber}, which comes from a fork: ${reason}`);
+              };
+              const head = pr.data.head.sha;
+              // Any other event may run the fork's version of this file.
+              if (context.eventName !== "issue_comment") {
+                refuse("comment on the PR itself, not on a line of its diff.");
+              }
+              const asked = /^\/ai-review ([0-9a-f]{40})$/.exec(
+                (context.payload.comment.body || "").trim()
               );
+              if (!asked) refuse("the comment must be exactly `/ai-review <full commit>`.");
+              if (pr.data.state !== "open") refuse("it is not open.");
+              if (pr.data.base.ref !== context.payload.repository.default_branch) {
+                refuse("it does not target the default branch.");
+              }
+              if (!headRepoFullName) refuse("the fork was deleted.");
+              if (asked[1] !== head) refuse(`its head is now ${head}. Read that one first.`);
+              // An `issue_comment` run has the default branch's newest commit.
+              toolsSha = context.sha;
+              // Compared with the default branch itself, everything merged there since would
+              // show up as removed by the contributor.
+              const compared = await github.rest.repos.compareCommitsWithBasehead({
+                owner, repo, basehead: `${context.sha}...${head}`, per_page: 1,
+              });
+              baseSha = compared.data.merge_base_commit.sha;
             }
 
             core.setOutput("number", prNumber);
             core.setOutput("title", pr.data.title || "");
             core.setOutput("body", pr.data.body || "");
-            core.setOutput("base_sha", pr.data.base.sha);
+            core.setOutput("base_sha", baseSha);
+            core.setOutput("tools_sha", toolsSha);
             core.setOutput("head_sha", pr.data.head.sha);
-            core.setOutput("base_ref", pr.data.base.ref);
-            core.setOutput("head_ref", pr.data.head.ref);
             core.setOutput("head_repo_full_name", headRepoFullName);
             core.setOutput("state", pr.data.state);
             core.setOutput("is_fork", isFork ? "true" : "false");
 
       # The reviewer accepts an open backlog issue as tracking (pr_review.md, "Tracked
       # Work"). Codex has no network access, so the list is fetched here. This step runs
-      # before any checkout: the script comes from BASE_SHA through the API, and no file of
+      # before any checkout: the script comes from TOOLS_SHA through the API, and no file of
       # the PR is on the machine while this step holds the GitHub token. Its output stays in
       # /tmp, which Codex can read. A failure leaves the UNAVAILABLE text in place and does
       # not stop the review.
       - name: Fetch backlog issues
-        if: steps.pr.outputs.is_fork == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           PR_TITLE: ${{ steps.pr.outputs.title }}
           PR_BODY: ${{ steps.pr.outputs.body }}
-          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          TOOLS_SHA: ${{ steps.pr.outputs.tools_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
@@ -219,7 +218,7 @@ jobs:
           gh pr view "$PR_NUMBER" --repo "$REPO" --json closingIssuesReferences \
             --jq '.closingIssuesReferences[] | "Fixes \(.url)"' >> /tmp/backlog_closing_text.txt \
             || rm -f /tmp/backlog_closing_text.txt
-          if gh api "repos/${REPO}/contents/.claude/scripts/backlog.py?ref=${BASE_SHA}" -H "Accept: application/vnd.github.raw+json" > /tmp/backlog.py; then
+          if gh api "repos/${REPO}/contents/.claude/scripts/backlog.py?ref=${TOOLS_SHA}" -H "Accept: application/vnd.github.raw+json" > /tmp/backlog.py; then
             python3 /tmp/backlog.py snapshot \
               --repo "$REPO" \
               --full /tmp/backlog_issues.md \
@@ -229,7 +228,7 @@ jobs:
               --head "$HEAD_SHA" \
               || echo "::warning::The backlog script failed; the review runs without the issue list."
           else
-            echo "::notice::backlog.py could not be read at the base commit; the review runs without the issue list."
+            echo "::notice::backlog.py could not be read at ${TOOLS_SHA}; the review runs without the issue list."
           fi
           sed -n '2p' /tmp/backlog_block.md
 
@@ -239,7 +238,7 @@ jobs:
       # The previous workflow used `refs/pull/<N>/merge`, which is
       # garbage-collected on closed PRs — this path replaces that.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: steps.pr.outputs.state != 'open' && steps.pr.outputs.is_fork == 'false'
+        if: steps.pr.outputs.state != 'open'
         with:
           ref: refs/pull/${{ steps.pr.outputs.number }}/head
           # The reviewer reads this folder: keep the job's token out of it.
@@ -252,26 +251,56 @@ jobs:
       # (see .claude/commands/submit-pr.md:327-345). head_sha is
       # guaranteed to exist on the head repo for an open PR.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: steps.pr.outputs.state == 'open' && steps.pr.outputs.is_fork == 'false'
+        if: steps.pr.outputs.state == 'open'
         with:
           repository: ${{ steps.pr.outputs.head_repo_full_name }}
           ref: ${{ steps.pr.outputs.head_sha }}
           persist-credentials: false
 
       - name: Pre-fetch base SHA
-        if: steps.pr.outputs.is_fork == 'false'
+        env:
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          TOOLS_SHA: ${{ steps.pr.outputs.tools_sha }}
         run: |
           set -euo pipefail
-          # base_sha lives on the base repo (github.repository), which differs
+          # Both commits live on the base repo (github.repository), which differs
           # from origin when this is an open fork PR. Add an explicit `base`
           # remote so `git diff BASE_SHA HEAD_SHA` finds the base-side tree
           # regardless of which checkout path ran.
           git remote add base "https://github.com/${{ github.repository }}.git"
-          git fetch --no-tags --depth=1 base "${{ steps.pr.outputs.base_sha }}"
+          git fetch --no-tags --depth=1 base "$BASE_SHA" "$TOOLS_SHA"
+
+      # Codex, git and the steps below obey some files of the checkout, and links can point outside
+      # it. Triage (contrib_pr.py) stops on the same files; the pattern is its _AGENT_FILE. Any error
+      # stops the job: no pipe, no `|| true`.
+      - name: Refuse files of a fork that steer the review
+        if: steps.pr.outputs.is_fork == 'true'
+        env:
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          git --no-pager diff --raw -z --no-renames "$BASE_SHA" "$HEAD_SHA" -- > /tmp/changed_files
+          python3 -c '
+          import re, sys
+          AGENT_FILE = re.compile(
+              r"(^|/)(\.claude|\.codex|\.agents|\.github)(/|$)|(^|/)(\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md|\.gitattributes|\.pre-commit-config\.yaml)$|^(package\.json|\.npmrc)$",
+              re.IGNORECASE,
+          )
+          with open("/tmp/changed_files", encoding="utf-8", errors="surrogateescape", newline="") as f:
+              fields = f.read().split("\0")
+          refused = []
+          for meta, path in zip(fields[::2], fields[1::2]):
+              if AGENT_FILE.search(path):
+                  refused.append("changes what agents, CI or git obey: " + ascii(path))
+              elif meta.split()[1] == "120000":
+                  refused.append("a symbolic link: " + ascii(path))
+          if refused or len(fields) < 3:
+              sys.exit("\n".join(["This PR gets no review here."] + refused))
+          '
 
       - name: Fetch previous AI review (if any)
         id: prev_review
-        if: steps.pr.outputs.is_fork == 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
@@ -289,12 +318,13 @@ jobs:
             core.setOutput("found", last ? "true" : "false");
 
       - name: Build review prompt with PR context + diff
-        if: steps.pr.outputs.is_fork == 'false'
         env:
           PR_TITLE: ${{ steps.pr.outputs.title }}
           PR_BODY: ${{ steps.pr.outputs.body }}
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          TOOLS_SHA: ${{ steps.pr.outputs.tools_sha }}
+          IS_FORK: ${{ steps.pr.outputs.is_fork }}
           # IS_RERUN must agree with the post-comment step's `isRerun` JS
           # expression below: any non-`opened` pull_request event is also a
           # rerun. Otherwise synchronize/reopened pushes get a new comment
@@ -307,26 +337,34 @@ jobs:
           set -euo pipefail
           PROMPT=.github/codex/prompts/pr_review_compiled.md
 
-          # Source the review prompt from base_sha rather than the PR head.
+          # Source the review prompt from tools_sha rather than the PR head.
           # The prompt defines HOW the reviewer reviews; sourcing it from
-          # base prevents a PR from modifying its own review rules. (Note:
+          # there prevents a PR from modifying its own review rules. (Note:
           # docs/methodology/REGISTRY.md, TODO.md, and DEFERRED.md remain
           # from the PR head intentionally - the prompt instructs the
           # reviewer to recognize PR-added Note/Deviation labels and
           # tracked rows as mitigations, so those must reflect the PR's
           # edits. Backlog issues come from the "Fetch backlog issues" step.)
-          git show "${BASE_SHA}":.github/codex/prompts/pr_review.md > "$PROMPT"
+          mkdir -p "$(dirname "$PROMPT")"  # an old branch does not have it
+          git show "${TOOLS_SHA}":.github/codex/prompts/pr_review.md > "$PROMPT"
+          if [ "$IS_FORK" = "true" ]; then
+            {
+              echo ""
+              echo "This PR comes from an outside contributor. Read its files; do not execute, import, build or"
+              echo "test any of them."
+            } >> "$PROMPT"
+          fi
 
-          # Stage the notebook extractor from BASE_SHA (not the PR head) so a
+          # Stage the notebook extractor from TOOLS_SHA (not the PR head) so a
           # malicious PR cannot modify the extractor to tamper with prompt
           # content before the Codex action runs with OPENAI_API_KEY in env.
           # Bootstrap-safe: the first PR adding the extractor will not find it
           # on base, so we skip prose extraction with a placeholder note.
-          if git show "${BASE_SHA}":tools/notebook_md_extract.py > /tmp/notebook_md_extract.py 2>/dev/null; then
-            echo "Notebook extractor staged from base SHA ${BASE_SHA}."
+          if git show "${TOOLS_SHA}":tools/notebook_md_extract.py > /tmp/notebook_md_extract.py 2>/dev/null; then
+            echo "Notebook extractor staged from ${TOOLS_SHA}."
           else
             rm -f /tmp/notebook_md_extract.py
-            echo "Base SHA does not contain tools/notebook_md_extract.py; tutorial prose extraction will be skipped (one-shot bootstrap)."
+            echo "${TOOLS_SHA} does not contain tools/notebook_md_extract.py; tutorial prose extraction will be skipped (one-shot bootstrap)."
           fi
 
           # Sanitize untrusted text so hostile content can't close the
@@ -416,7 +454,7 @@ jobs:
 
           # Tutorial notebook prose extraction: substitute a markdown view
           # for the .ipynb JSON that the unified diff excludes. The extractor
-          # is staged from BASE_SHA above (or skipped if absent on base).
+          # is staged from TOOLS_SHA above (or skipped if absent there).
           # Per-output cap 20000 chars and per-notebook cap 200000 chars keep
           # the prompt within input budget. Fail-soft per notebook: a
           # malformed one degrades to a placeholder line rather than killing
@@ -576,7 +614,6 @@ jobs:
 
       - name: Run Codex
         id: run_codex
-        if: steps.pr.outputs.is_fork == 'false'
         # v1.12 hung after heavy turns (openai/codex-action#150); the fix
         # landed CLI-side in Codex 0.150.0, which the codex-version pin
         # below already exceeds. v1.13 also bounds post-exit output draining.
@@ -600,17 +637,26 @@ jobs:
           model: gpt-6.2-sol
           effort: xhigh
 
+  # On a machine of its own: this token can write, and Codex has read the PR's files on the other one.
+  post:
+    needs: review
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
       - name: Post PR comment (new on every event except initial open)
-        if: steps.pr.outputs.is_fork == 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          CODEX_FINAL_MESSAGE: ${{ steps.run_codex.outputs.final-message }}
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
-          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          CODEX_FINAL_MESSAGE: ${{ needs.review.outputs.final_message }}
+          PR_NUMBER: ${{ needs.review.outputs.number }}
+          HEAD_SHA: ${{ needs.review.outputs.head_sha }}
+          IS_FORK: ${{ needs.review.outputs.is_fork }}
         with:
           script: |
             const msg = (process.env.CODEX_FINAL_MESSAGE || "").trim();
-            if (!msg) return;
+            // Also when GitHub withheld the output because it holds something like a secret.
+            if (!msg) throw new Error("The review job handed over no text, so there is nothing to post.");
 
             const { owner, repo } = context.repo;
             const issue_number = Number(process.env.PR_NUMBER);
@@ -635,15 +681,20 @@ jobs:
             // For reruns, use a unique marker so nothing ever gets overwritten
             const rerunMarker = `<!-- ai-pr-review:codex:rerun:${process.env.GITHUB_RUN_ID} -->`;
 
-            // Every comment names the commit it reviewed. The hidden line below the marker is
+            // Every comment names the commit it reviewed. The hidden lines below the marker are
             // for .claude/scripts/pr_review_watch.py, the header for people.
             const headMarker = `<!-- ai-pr-review:head:${process.env.HEAD_SHA} -->`;
+            const attemptMarker = `<!-- ai-pr-review:attempt:${process.env.GITHUB_RUN_ATTEMPT} -->`;
+            const forkLine =
+              "*Automated review, started by a maintainer. You do not need to act on it: some " +
+              "findings will not apply, and a maintainer will tell you what matters.*\n\n";
             const rerunLine = isRerun
               ? `🔁 **AI review rerun** (requested by @${context.actor})\n\n`
               : "";
-            const header = `${rerunLine}**Head SHA:** \`${process.env.HEAD_SHA}\`\n\n---\n`;
+            const topLine = process.env.IS_FORK === "true" ? forkLine : rerunLine;
+            const header = `${topLine}**Head SHA:** \`${process.env.HEAD_SHA}\`\n\n---\n`;
 
-            const body = `${isRerun ? rerunMarker : marker}\n${headMarker}\n\n${header}${msg}`.trim();
+            const body = `${isRerun ? rerunMarker : marker}\n${headMarker}\n${attemptMarker}\n\n${header}${msg}`.trim();
 
             if (isRerun) {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
@@ -655,7 +706,9 @@ jobs:
               owner, repo, issue_number, per_page: 100,
             });
 
-            const existing = comments.find(c => (c.body || "").includes(marker));
+            const existing = comments.find(c =>
+              (c.body || "").includes(marker) && c.user?.login === "github-actions[bot]"
+            );
 
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });

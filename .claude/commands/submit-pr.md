@@ -502,7 +502,7 @@ python3 .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
 ```
 
 Then report and end the turn; do not poll. When the watcher finishes, follow `/address-ci-review`.
-Skip the watcher for fork PRs, which CI does not review, and when this run neither opened the PR nor
+Skip the watcher for fork PRs, whose review a maintainer starts later, and when this run neither opened the PR nor
 pushed.
 
 ```
@@ -522,14 +522,12 @@ Next steps:
 
 **The AI review line is conditional.** `.github/workflows/ai_pr_review.yml` runs
 `pull_request` reviews only when `head.repo.full_name == github.repository`, so fork
-PRs are skipped at the workflow level as an untrusted-checkout guard.
+PRs get none on opening or on a push. A maintainer starts it with a comment that names the
+commit, after reading the change, and only for a PR against the default branch.
 
 - **Direct workflow, watcher started**: `AI code review started automatically. I am waiting for it in the background and will handle it with /address-ci-review.` Do NOT post `/ai-review`.
 - **Direct workflow, nothing opened or pushed**: `No new AI review was started. /address-ci-review picks up the latest one.`
-- **Fork workflow**: `The CI AI reviewer is security-gated and will NOT run on fork PRs. Use /ai-review-local instead.`
-
-Telling a fork contributor to wait for a review that cannot appear is worse than
-telling them nothing.
+- **Fork workflow**: `A maintainer looks at the PR and starts the CI AI review; you do not need to do anything. /ai-review-local reviews it right now.` For a base other than the default branch: `The CI AI review does not run for this base. /ai-review-local reviews it right now.`
 
 ## Error Handling
 

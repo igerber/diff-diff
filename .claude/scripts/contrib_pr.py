@@ -63,9 +63,10 @@ _FORK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 _BRANCH_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
 # Files that an agent, CI or git obeys. In any folder: agents also read them from subfolders. Git
 # attributes choose which of this machine's filters run on a checkout, Git LFS for example; a hook of
-# pre-commit, if installed, runs what its file names.
+# pre-commit, if installed, runs what its file names. The last two choose what the Node setup
+# of CI's AI review caches, and where.
 _AGENT_FILE = re.compile(
-    r"(^|/)(\.claude|\.codex|\.agents|\.github)(/|$)|(^|/)(\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md|\.gitattributes|\.pre-commit-config\.yaml)$",
+    r"(^|/)(\.claude|\.codex|\.agents|\.github)(/|$)|(^|/)(\.mcp\.json|CLAUDE(\.local)?\.md|AGENTS(\.override)?\.md|\.gitattributes|\.pre-commit-config\.yaml)$|^(package\.json|\.npmrc)$",
     re.IGNORECASE,
 )
 # Files that run, or change what runs, on install, build or test. A Python file at the top can also
@@ -275,7 +276,7 @@ def refuse_helpers(run: Runner) -> None:
     if found:
         raise Refused(
             f"git here starts other programs by itself: {', '.join(sorted(found))}. The local review, the "
-            "pattern scan and the mirror watcher would let them work on a contributor's files. Before "
+            "pattern scan and the review watcher would let them work on a contributor's files. Before "
             "anything else, make those three use contrib_pr.quiet_git, then drop this check"
         )
 
@@ -397,8 +398,9 @@ def flags(pr: Dict[str, Any], files: List[Change], binary: List[str], diff: str,
             stop.append(f"changes what agents, CI or git obey: {name}")
         elif _READ_CLOSELY.search(change.path):
             closely.append(f"runs on install, build or test: {name}")
+        # Can lead out of the worktree. CI's AI review refuses it, too.
         if change.mode == "120000":
-            closely.append(f"a symbolic link: {name}")
+            stop.append(f"a symbolic link: {name}")
     closely += [f"not shown in the diff: {what}" for what in not_shown(files, binary, diff)]
     # Characters that show code in another order than it runs, or hide it.
     if any(unicodedata.category(char) == "Cf" for char in diff if ord(char) > 127):
@@ -444,7 +446,7 @@ def workflow_runs(run: Runner, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     None is left out: a label change starts another run that skips its jobs or is cancelled, so the
     newest run of a workflow need not be the one that tested.
-    Only runs of the contributor's branch: a mirror PR can share the commit.
+    Only runs of the contributor's branch: another PR can share the commit.
     """
     path = f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={pr['head']['sha']}&per_page=100"
     found = [
@@ -572,6 +574,8 @@ def triage(run: Runner, number: int) -> str:
         *(f"STOP: {reason}" for reason in stop),
         *(f"read closely: {reason}" for reason in closely),
     ]
+    if not stop and read[-1:] == [sha]:
+        lines.append(f"CI REVIEW: the maintainer can comment: /ai-review {sha}")
     twins = twin_prs(run, pr) if fork_name(pr) else []
     if twins:
         same = ", ".join(f"#{other}" for other in twins)
