@@ -4706,9 +4706,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 f"heterogeneity: no standard error for {_het_saturated[:5]}. "
                 f"One switching group (with a survey design, the groups of one "
                 f"PSU) alone identifies the coefficient: without it, the "
-                f"covariate does not vary within switching cohorts. The "
-                f"regression fits it exactly and says nothing about its "
-                f"variance. The coefficient is reported; its standard error "
+                f"covariate does not vary within switching cohorts, or hardly "
+                f"does. The data then do not show how uncertain the "
+                f"coefficient is. The coefficient is reported; its standard error "
                 f"and inference are NaN.",
                 UserWarning,
                 stacklevel=2,
@@ -5606,12 +5606,40 @@ def _single_code_per_cell(
 def _one_psu_identifies(
     x: np.ndarray, cohort_idx: np.ndarray, psu: np.ndarray, cutoff: float
 ) -> bool:
-    """Whether ``x`` is constant within every cohort without the groups of one PSU."""
-    for code in np.unique(psu[psu >= 0]):
+    """Whether ``x`` is constant within every cohort without the groups of one PSU.
+
+    Groups with a negative code belong to no PSU that could be left out.
+    """
+    by_cohort = pd.Series(x).groupby(cohort_idx)
+    cohort = (by_cohort.max() - by_cohort.min()).idxmax()
+    rows = np.flatnonzero(cohort_idx == cohort)
+    # While both ends of this cohort's range stay in, x varies: only their PSUs matter.
+    ends = psu[[rows[np.argmin(x[rows])], rows[np.argmax(x[rows])]]]
+    for code in np.unique(ends[ends >= 0]):
         rest = pd.Series(x[psu != code]).groupby(cohort_idx[psu != code])
         if not ((rest.max() - rest.min()) > cutoff).any():
             return True
     return False
+
+
+def _psu_drawn_with_certainty(resolved: Any, psu_codes: np.ndarray) -> np.ndarray:
+    """Per PSU code, whether it adds no sampling variance by design.
+
+    That is a PSU of a fully sampled stratum, or the only one of a stratum under
+    ``lonely_psu="certainty"``: the rules of ``compute_survey_if_variance``.
+    """
+    first = np.unique(psu_codes, return_index=True)[1]
+    if resolved.strata is None:
+        stratum = np.zeros(len(first), dtype=np.int64)
+    else:
+        stratum = pd.factorize(np.asarray(resolved.strata)[first])[0]
+    n_psu = np.bincount(stratum)[stratum]
+    certain = np.zeros(len(first), dtype=bool)
+    if resolved.fpc is not None:
+        certain |= n_psu >= np.asarray(resolved.fpc)[first]
+    if resolved.strata is not None and resolved.lonely_psu == "certainty":
+        certain |= n_psu == 1
+    return certain
 
 
 def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
@@ -5849,6 +5877,9 @@ def _compute_heterogeneity_test(
             cell_psu = _single_code_per_cell(
                 psu_codes, row_g, row_t, valid & (obs_w_raw > 0), (n_groups, n_periods)
             )
+            # A PSU without sampling variance is not one that the variance misses
+            certain = _psu_drawn_with_certainty(resolved, psu_codes)
+            cell_psu[(cell_psu >= 0) & certain[cell_psu]] = -1
     else:
         df_s = None
         psu_codes = None

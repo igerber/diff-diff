@@ -14088,6 +14088,61 @@ class TestHeterogeneityWithinCohorts:
         hits = [m for m in messages if "heterogeneity: no standard error for" in m]
         assert len(hits) == 1 - inference
 
+    @pytest.mark.parametrize("certain_by", ["fpc", "lonely_psu"])
+    def test_inference_when_the_one_psu_is_sampled_with_certainty(self, certain_by):
+        """The exposed switchers share a PSU that has no sampling variance by
+        design. All of it comes from the six PSUs of the other stratum."""
+        from diff_diff import SurveyDesign
+
+        change = np.array([4.0, 6, 1, 2, 3, 4, 5, 6, 0, 0, 0])
+        rows = [(g, t) for g in range(11) for t in (1, 2, 3)]
+        data = pd.DataFrame(rows, columns=["group", "period"])
+        g = data["group"]
+        data["treatment"] = ((g < 8) & (data["period"] >= 2)).astype(int)
+        data["outcome"] = change[g] * data["treatment"]
+        data["z"] = (g < 2).astype(float)
+        data["pw"] = 1.0
+        census, sampled = ((g < 2) | (g >= 8)), g.between(2, 7)
+        data["st"] = sampled.astype(int)
+        if certain_by == "fpc":
+            data["psu"] = np.where(sampled, g, np.where(g < 2, 0, 1))
+            data["fpc"] = np.where(census, 2.0, 12.0)
+            design = SurveyDesign(weights="pw", strata="st", psu="psu", fpc="fpc")
+        else:
+            data["psu"] = np.where(sampled, g, 0)
+            data["fpc"] = 12.0
+            design = SurveyDesign(
+                weights="pw", strata="st", psu="psu", fpc="fpc", lonely_psu="certainty"
+            )
+        results, messages = _ms_fit(
+            data, L_max=1, est_kwargs={"by_path": 1}, heterogeneity="z", survey_design=design
+        )
+        for table in (results.heterogeneity_effects, *results.path_heterogeneity_effects.values()):
+            assert table[1]["beta"] == pytest.approx(1.5, rel=1e-10)
+            assert table[1]["se"] == pytest.approx(np.sqrt((1 - 6 / 12) * 3.5 / 6), rel=1e-10)
+            assert 0 < table[1]["p_value"] < 1
+        assert not [m for m in messages if "heterogeneity: no standard error for" in m]
+
+    def test_one_psu_check_matches_leaving_out_every_psu(self):
+        from diff_diff.chaisemartin_dhaultfoeuille import _one_psu_identifies
+
+        rng = np.random.default_rng(0)
+        seen = set()
+        for _ in range(500):
+            n = int(rng.integers(4, 9))
+            x = rng.integers(0, 2, n).astype(float)
+            cohort, psu = rng.integers(0, 2, n), rng.integers(-1, 4, n)
+
+            def varies(keep):
+                return any(np.ptp(x[keep & (cohort == c)]) > 0 for c in set(cohort[keep]))
+
+            if not varies(np.ones(n, bool)):
+                continue
+            expected = any(not varies(psu != p) for p in set(psu[psu >= 0]))
+            assert _one_psu_identifies(x, cohort, psu, 1e-10) == expected
+            seen.add(expected)
+        assert seen == {True, False}
+
     def test_no_inference_from_a_switcher_fitted_almost_exactly(self):
         """Among the other groups of its cohort the covariate varies by 1e-6
         only: one minus the leverage of group 0 is rounding error."""
