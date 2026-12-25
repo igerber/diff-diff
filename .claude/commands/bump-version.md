@@ -117,10 +117,16 @@ When `watch` prints `passed` and the review of that commit is handled:
 
 ```bash
 python3 .claude/scripts/release.py publish --version VERSION --commit COMMIT --dry-run
-gh pr edit PR --add-label ready-for-ci
 ```
 
-`COMMIT` is the release commit in full. The label starts the PR's own tests, which the merge in step 10
+`COMMIT` is the release commit in full. Only when it prints `ready`, label the PR it names, with the
+full address from its `pr:` line:
+
+```bash
+gh pr edit PR_URL --add-label ready-for-ci
+```
+
+The label starts the PR's own tests, which the merge in step 10
 waits for; they come this late so that they do not take runners from the release checks. If the dry run
 reports only the date, correct it in `CHANGELOG.md` and `CITATION.cff` before labeling, and repeat
 step 6 for the new commit.

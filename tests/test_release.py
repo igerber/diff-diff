@@ -128,6 +128,7 @@ class World:
             "head_sha": sha or self.head,
             "status": "completed" if conclusion else "in_progress",
             "conclusion": conclusion,
+            "head_branch": BRANCH,
             "pull_requests": [{"number": 9}],
             "display_title": title or "a title",
             "html_url": f"https://example.test/run/{run_id}",
@@ -148,7 +149,10 @@ class World:
             return result(0, json.dumps({"jobs": self.jobs}), "")
         if "/actions/workflows/" in line:
             workflow = line.split("/actions/workflows/")[1].split("/")[0]
-            return result(0, json.dumps({"workflow_runs": self.runs.get(workflow, [])}), "")
+            runs = self.runs.get(workflow, [])
+            if f"branch={BRANCH}&" in line:
+                runs = [r for r in runs if r["head_branch"] == BRANCH]
+            return result(0, json.dumps({"workflow_runs": runs}), "")
         if "/comments?" in line:
             bodies = [
                 f"<!-- ai-pr-review:codex:auto -->\n<!-- ai-pr-review:head:{sha} -->\nfine"
@@ -267,6 +271,20 @@ class TestPublish:
         with pytest.raises(mod.Refused, match=message):
             self.publish(world)
         assert not world.did("release")
+
+    @pytest.mark.parametrize("dry_run", [True, False])
+    def test_checks_of_a_newer_commit_do_not_count(self, world, mod, dry_run):
+        real = world.run
+
+        def run(argv, timeout):
+            if argv[:3] == ["gh", "pr", "checks"]:
+                world.pr["headRefOid"] = "f" * 40  # pushed just before the checks are read
+            return real(argv, timeout)
+
+        world.release.run = run
+        with pytest.raises(mod.Refused, match="PR #9 is at fff"):
+            self.publish(world, dry_run=dry_run)
+        assert not world.did("api", "repos/{owner}/{repo}/git/refs")
 
     def test_other_refusals(self, world, mod):
         with pytest.raises(mod.Refused, match="not at"):
@@ -588,6 +606,12 @@ class TestMergeBack:
             ),
             (
                 lambda w: w.runs["rust-test.yml"][0].update(pull_requests=[]),
+                "rust-test.yml is missing",
+            ),
+            (
+                lambda w: w.runs["rust-test.yml"][0].update(
+                    head_branch="other", pull_requests=[{"number": 8}, {"number": 9}]
+                ),
                 "rust-test.yml is missing",
             ),
             (

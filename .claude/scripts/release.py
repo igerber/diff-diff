@@ -477,12 +477,14 @@ class Release:
         for name, r in check_runs(self.run, version, commit).items():
             if outcome(r) != "success":
                 problems.append(f"{name} is {outcome(r)} on {commit}")
+        # The checks are those of the PR's newest commit, so its head is read after them.
+        checks = pr_checks(self.run, release_pr(self.run, version)["number"])
         pr = release_pr(self.run, version)
         if pr["headRefOid"] != commit:
             problems.append(f"PR #{pr['number']} is at {pr['headRefOid']}")
         if find_review(fetch_comments(self.run, pr["number"]), commit) is None:
             problems.append(f"PR #{pr['number']} has no AI review of {commit}")
-        lint = [b for name, b in pr_checks(self.run, pr["number"]) if name == LINT_GATE]
+        lint = [b for name, b in checks if name == LINT_GATE]
         if set(lint) != {"pass"}:
             problems.append(f"Lint Gate is {' and '.join(lint) or 'missing'}")
         if problems:
@@ -582,7 +584,8 @@ class Release:
         # `CI Gate` only looks at the label, so the test runs are looked up by name. A run that a
         # missing or unrelated label skipped is not a result.
         for workflow in PR_WORKFLOWS:
-            runs = workflow_runs(self.run, workflow, event="pull_request", head_sha=head)
+            source = {"branch": branch_of(version), "head_sha": head}
+            runs = workflow_runs(self.run, workflow, event="pull_request", **source)
             # GitHub links the runs of an open PR from this repository to it.
             runs = [r for r in runs if pr["number"] in _pr_numbers(r)]
             state = outcome(next((r for r in runs if r["conclusion"] != "skipped"), None))
