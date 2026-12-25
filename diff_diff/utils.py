@@ -5,10 +5,11 @@ Utility functions for difference-in-differences estimation.
 import inspect
 import numbers
 import os
+import sys
 import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     Collection,
@@ -42,7 +43,7 @@ from diff_diff._backend import (
     _rust_sdid_unit_weights,
 )
 from diff_diff._working_names import _require_columns, _unused_name
-from diff_diff.linalg import _validate_cluster_k_adjustment_type
+from diff_diff.linalg import _coefficient_units, _validate_cluster_k_adjustment_type
 from diff_diff.linalg import compute_robust_vcov as _compute_robust_vcov_linalg
 from diff_diff.linalg import solve_ols as _solve_ols_linalg
 from diff_diff.results_base import _coverage_pct
@@ -637,7 +638,9 @@ class RoundingScreen:
     label is recorded; the point estimate is never touched. Zero and NaN SEs
     pass through unrecorded: a zero variance can be genuine (a full census),
     and ``safe_inference`` already withholds inference for both. ``scale=None``
-    disables the screen, and so does :func:`rounding_screen_off`.
+    disables the screen, and so does :func:`rounding_screen_off`, unless
+    ``always`` is set: for rows that a caller of ``rounding_screen_off`` reads
+    without judging them. They are withheld there without a warning.
     """
 
     _NAMES = {
@@ -646,19 +649,28 @@ class RoundingScreen:
         "event": "event time",
         "group": "group",
         "event_average": "the event-study average",
+        "period": "period",
+        "coefficient": "coefficient",
     }
 
-    def __init__(self, scale: Optional[float]) -> None:
-        self.scale = None if _SCREEN_OFF.get() else scale
+    def __init__(self, scale: Optional[float], always: bool = False) -> None:
+        self._silent = _SCREEN_OFF.get()
+        self.scale = None if self._silent and not always else scale
         self.withheld: List[ScreenLabel] = []
 
-    def se(self, ses: Any, labels: Sequence[ScreenLabel]) -> np.ndarray:
-        """A copy of ``ses`` with the rounding-level ones set to NaN."""
+    def se(
+        self, ses: Any, labels: Sequence[ScreenLabel], units: Union[float, np.ndarray] = 1.0
+    ) -> np.ndarray:
+        """A copy of ``ses`` with the rounding-level ones set to NaN.
+
+        ``units`` is the size of each estimate's unit in units of the outcome,
+        for estimates that are not on the outcome's scale.
+        """
         out = np.array(ses, dtype=float)
         if self.scale is None:
             return out
         with np.errstate(invalid="ignore"):
-            hit = (out > 0) & (out <= ROUNDING_SE_RTOL * self.scale)
+            hit = (out > 0) & (out <= ROUNDING_SE_RTOL * self.scale * units)
         self.withheld.extend(label for label, h in zip(labels, hit) if h)
         out[hit] = np.nan
         return out
@@ -689,27 +701,40 @@ class RoundingScreen:
         self.rows({None: row}, kind)
         return row["se"], row["t_stat"], row["p_value"], row["conf_int"]
 
-    def warn(self, estimator: str, kinds: Sequence[str], stacklevel: int) -> None:
+    def warn(self, estimator: str, kinds: Sequence[str]) -> None:
         """One warning naming the withheld rows of these kinds, if any.
 
-        ``stacklevel`` is what the caller would pass to ``warnings.warn``.
+        It points at the first line outside this package, so a fit that another
+        helper runs is reported at the user's call of that helper.
         """
         names = [
             self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {key}"
             for kind, key in self.withheld
             if kind in kinds
         ]
-        if not names:
+        if not names or self._silent:
             return
         shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        coefficient = "coefficient" in kinds
+        per_unit = " per unit of the regressor's range" if coefficient else ""
+        example = (
+            "a unit dummy in a fit clustered by unit" if coefficient else "one cluster per arm"
+        )
+        level, frame = 2, sys._getframe(1)
+        while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith(
+            "diff_diff."
+        ):
+            level, frame = level + 1, frame.f_back
         warnings.warn(
             f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
-            f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude), so "
-            f"SE, t-statistic, p-value and confidence interval are NaN: {shown}. The point "
-            f"estimates are unaffected. Usually the model explains the outcome exactly; if its "
-            f"level is very large relative to its variation, subtract a constant from it.",
+            f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
+            f"{per_unit}), so SE, t-statistic, p-value and confidence interval are NaN: "
+            f"{shown}. The point estimates are unaffected. Usually the model explains the "
+            f"outcome exactly or the variance is zero by construction ({example}); if the "
+            f"outcome's level is very large relative to its variation, subtract a constant "
+            f"from it.",
             RuntimeWarning,
-            stacklevel=stacklevel + 1,
+            stacklevel=level,
         )
 
 
@@ -1256,6 +1281,10 @@ def wild_bootstrap_se(
     the original estimate — the studentized bootstrap drives the p-value and CI,
     not a re-scaled bootstrap dispersion.
 
+    An SE that is only rounding residue (at most 1e-12 of the largest ``|y|``, per
+    unit of the regressor's range) is withheld with a ``RuntimeWarning``: SE,
+    t-statistic, p-value and interval are NaN and no distribution is returned.
+
     ``cluster_k_adjustment`` (keyword-only, default 0) applies the signed
     K_reference count to BOTH the analytical CR1 SE and the bootstrap ``corr``
     factor, keeping
@@ -1344,6 +1373,59 @@ def wild_bootstrap_se(
     MacKinnon, J. G., & Webb, M. D. (2018). The wild bootstrap for
     few (treated) clusters. The Econometrics Journal, 21(2), 114-135.
     """
+    X = np.asarray(X, dtype=np.float64)  # X'X of a small integer type would overflow
+    results = _wild_bootstrap(
+        X,
+        y,
+        cluster_ids,
+        coefficient_index,
+        n_bootstrap=n_bootstrap,
+        weight_type=weight_type,
+        null_hypothesis=null_hypothesis,
+        alpha=alpha,
+        seed=seed,
+        return_distribution=return_distribution,
+        p_val_type=p_val_type,
+        cluster_k_adjustment=cluster_k_adjustment,
+    )
+    if not np.isfinite(results.se):
+        return results
+    screen = RoundingScreen(outcome_scale([y]))
+    screen.se(
+        [results.se],
+        [("coefficient", coefficient_index)],
+        _coefficient_units(X)[[coefficient_index]],
+    )
+    if not screen.withheld:
+        return results
+    screen.warn("wild_bootstrap_se", ("coefficient",))
+    nan = float("nan")
+    return replace(
+        results,
+        se=nan,
+        p_value=nan,
+        t_stat_original=nan,
+        ci_lower=nan,
+        ci_upper=nan,
+        bootstrap_distribution=None,
+    )
+
+
+def _wild_bootstrap(
+    X: np.ndarray,
+    y: np.ndarray,
+    cluster_ids: np.ndarray,
+    coefficient_index: int,
+    n_bootstrap: int,
+    weight_type: str,
+    null_hypothesis: float,
+    alpha: float,
+    seed: Optional[int],
+    return_distribution: bool,
+    p_val_type: str,
+    cluster_k_adjustment: int,
+) -> WildBootstrapResults:
+    """:func:`wild_bootstrap_se` before the rounding rule, for estimators with their own."""
     # Validate inputs. The adjustment TYPE is checked at entry — before the
     # dropped-coefficient / saturation early returns below — so a non-int
     # cannot be silently absorbed into a degenerate NaN result on those

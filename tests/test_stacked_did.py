@@ -3702,3 +3702,26 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+@pytest.mark.parametrize("vcov_type", ["hc1", "hc2_bm"])
+@pytest.mark.parametrize("unit_step, trend", [(50.0, 0.0), (0.0, 50.0)], ids=["levels", "trend"])
+def test_se_is_proportional_to_the_noise(vcov_type, unit_step, trend):
+    """Unit levels and a common trend cancel from the effects, so SE / sd is constant.
+
+    In a stack a common trend is a difference between sub-experiments, so it
+    swamped the clustered variance just as unit levels did.
+    """
+    unit, period = np.repeat(np.arange(60), 8), np.tile(np.arange(1, 9), 60)
+    g = np.array([4, 6, 0])[unit % 3]
+    signal = unit_step * unit + trend * period + 2.0 * ((g > 0) & (period >= g))
+    z = np.random.default_rng(0).normal(size=len(unit))
+    ratios = []
+    for sd in (1.0, 1e-4, 1e-6, 1e-7):
+        data = pd.DataFrame({"unit": unit, "t": period, "g": g, "y": signal + sd * z})
+        res = StackedDiD(vcov_type=vcov_type).fit(
+            data, outcome="y", unit="unit", time="t", first_treat="g"
+        )
+        rows = [r for r in res.event_study_effects.values() if not r.get("is_reference")]
+        ratios.append([res.se / sd] + [r["se"] / sd for r in rows])
+    np.testing.assert_allclose(ratios, [ratios[0]] * 4, rtol=0.01)

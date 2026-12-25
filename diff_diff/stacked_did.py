@@ -33,7 +33,10 @@ from diff_diff._working_names import _unused_names
 from diff_diff.balancing import BalanceError, entropy_balance
 from diff_diff.linalg import effective_cluster_count, solve_ols
 from diff_diff.stacked_did_results import StackedDiDResults  # noqa: F401 (re-export)
+from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.utils import (
+    RoundingScreen,
+    outcome_scale,
     resolve_tail_df,
     safe_inference,
     validate_anticipation,
@@ -499,7 +502,11 @@ class StackedDiD(BaseEstimator):
             ``results.aggregate('event_study')`` / ``results.aggregate('simple')``
             (``'group'`` is not available: the pooled stacked regression
             cannot produce cohort-specific effects - use CallawaySantAnna or
-            ImputationDiD for cohort-level estimates).
+            ImputationDiD for cohort-level estimates). A standard
+            error at the float64 rounding level of the outcome (at most ``1e-12``
+            of its largest magnitude) is NaN together with its t-statistic,
+            p-value and confidence interval, with one ``RuntimeWarning``; the
+            point estimate is kept.
 
         Raises
         ------
@@ -1521,6 +1528,23 @@ class StackedDiD(BaseEstimator):
             if _df_overall_eff is not None and np.isfinite(_df_overall_eff) and _df_overall_eff > 0:
                 _overall_df_used = float(_df_overall_eff)
 
+        # ---- Withhold standard errors at the rounding level ----
+        scale = outcome_scale([Y[composed_weights > 0]])
+        headline = RoundingScreen(scale)
+        overall_se, overall_t, overall_p, overall_ci = headline.scalar(
+            "overall", overall_se, overall_t, overall_p, overall_ci
+        )
+        if headline.withheld:
+            _overall_df_used = None
+        # aggregate() relays these rows as stored, so diagnose_design, which
+        # judges only the headline SE itself, needs them screened here.
+        screen = RoundingScreen(scale, always=True)
+        withheld = screen.rows(event_study_effects, "event")
+        es_df_used.update({h: float("nan") for h in withheld})
+        es_vcov, es_vcov_index = drop_withheld_horizons(es_vcov, es_vcov_index, withheld)
+        screen.withheld = headline.withheld + screen.withheld
+        screen.warn(type(self).__name__, ("overall", "event"))
+
         # ---- Construct results ----
         self.results_ = StackedDiDResults(
             att=overall_att,
@@ -1559,6 +1583,7 @@ class StackedDiD(BaseEstimator):
             inference_df=_overall_df_used,
             control_cutoff_includes_anticipation=True,
         )
+        self.results_._headline_se_withheld = bool(headline.withheld)
         # The rows the regression used: complete windows with positive weight.
         # Original units count under either clustering: a unit reused across
         # sub-experiments is one independent unit.

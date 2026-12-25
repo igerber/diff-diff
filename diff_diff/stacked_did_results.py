@@ -203,6 +203,9 @@ class StackedDiDResults(BaseResults, AggregationMixin):
     # earlier, whose cutoff ignored ``anticipation``, or one built by hand. The
     # report descriptions read it to state the rule the fit actually used.
     control_cutoff_includes_anticipation: Optional[bool] = None
+    # True when fit() withheld the SE as rounding residue. No annotation, so it is
+    # not a dataclass field.
+    _headline_se_withheld = False
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles: the ``clean_control`` -> ``control_group``

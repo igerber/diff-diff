@@ -1,0 +1,24 @@
+### Fixed
+- **Clustered standard errors when clusters differ much more than the noise**: the CR1 and CR2
+  variances were formed in an order that lost half the digits when large differences between
+  clusters cancel from the effect: units with very different levels in a regression without unit
+  effects, or a steep common trend in `StackedDiD`. The standard error could then be several times
+  too large, zero or NaN; with levels in steps of 0.5 and noise of sd 1e-7 it was 5 times (NumPy)
+  or 11 times (Rust) its exact value. It is now accurate on both backends. Ordinary fits agree
+  with earlier releases to about 1e-14 (#1077). Survey-design variances still have this limitation
+  (#1078).
+- **`DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study), `StackedDiD`,
+  `LinearRegression` and `wild_bootstrap_se` withhold a positive standard error at or below
+  `1e-12` of the outcome's largest magnitude**, as `CallawaySantAnna` already does. Such a value
+  cannot be told apart from rounding, and typically comes from an outcome the model explains
+  exactly: SE, t-statistic, p-value and interval are NaN with one `RuntimeWarning`, and the point
+  estimate is kept. The same now happens on ordinary data when one treated and one control cluster
+  leave the clustered variance zero by construction, where p-values near 1e-14 were reported. A
+  withheld period also leaves the event-study covariance, and `simulate_power` counts such a
+  replicate as failed. `LinearRegression` and `wild_bootstrap_se` measure a coefficient in its
+  regressor's units, and also withhold coefficients whose clustered variance is zero by
+  construction, such as unit dummies in a fit clustered by unit. Noiseless data can still give
+  finite inference where the residue is above that cutoff: with a survey design (#1078), or on an
+  unbalanced `TwoWayFixedEffects` panel with a very small outcome (#1083).
+- **`wild_bootstrap_se` with a design matrix of a small integer type** (such as `int8`) could
+  overflow and return a wrong p-value and interval. The design is now converted to float64.

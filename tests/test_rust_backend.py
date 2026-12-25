@@ -20,6 +20,7 @@ import pytest
 
 from diff_diff import HAS_RUST_BACKEND
 from diff_diff._backend import _rust_demean_map as _demean_map_symbol
+from tests.conftest import paired_clusters
 
 
 @pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
@@ -4853,3 +4854,22 @@ class TestRustAfterFork:
             assert out == ["child", "0"], " ".join(out) + err[-3000:]
         else:
             assert out in (["child", "0"], ["child", "5"]), " ".join(out) + err[-3000:]
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("noise", [1.0, 1e-4, 1e-6, 1e-8])
+def test_clustered_variance_against_the_exact_value(noise):
+    """Every clustered kernel, with clusters that differ far more than the noise."""
+    from diff_diff import _rust_backend
+
+    X, y, clusters, _, cr1, _ = paired_clusters(noise)
+    residuals = y - X @ np.linalg.lstsq(X, y, rcond=None)[0]
+    cholesky = _rust_backend.solve_ols_chol(X, y, clusters, True)
+    assert cholesky is not None, "the Cholesky kernel declined"
+    for vcov in (
+        _rust_backend.compute_robust_vcov(X, residuals, clusters),
+        _rust_backend.solve_ols(X, y, clusters, True)[2],
+        cholesky[2],
+    ):
+        assert np.sqrt(vcov[1, 1]) == pytest.approx(cr1, rel=1e-4)
+        np.testing.assert_allclose(vcov, np.transpose(vcov), rtol=1e-12)

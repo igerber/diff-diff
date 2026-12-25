@@ -1810,7 +1810,8 @@ A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be to
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN because the
 survey df is undefined, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
-staggered `TripleDifference`.
+staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects` and `StackedDiD`
+(with `survey_design=`, noiseless data can still give finite inference there).
 
 ### ChainedDiDResults
 

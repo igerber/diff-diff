@@ -2763,7 +2763,7 @@ class SunAbraham(BaseEstimator):
             # coef_index_map is 0-based within the interactions block; under
             # full-dummy we shift by +1 to skip the intercept.
             for key, idx in coef_index_map.items():
-                cohort_ses[key] = reg.get_inference(idx + coef_offset).se
+                cohort_ses[key] = reg._computed_inference(idx + coef_offset).se
 
         cohort_effects: Dict[Tuple[Any, int], float] = {
             key: float(coefficients[idx + coef_offset]) for key, idx in coef_index_map.items()

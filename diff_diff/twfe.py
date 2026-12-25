@@ -21,11 +21,13 @@ from diff_diff.linalg import LinearRegression
 from diff_diff.results import DiDResults
 from diff_diff.results_base import EventStudyResults, _from_event_study_payload
 from diff_diff.utils import (
+    RoundingScreen,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
     cluster_nested_fe_dims,
     fe_dummy_names,
+    outcome_scale,
     pre_demean_norms,
     snap_absorbed_regressors,
     validate_cluster,
@@ -257,7 +259,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         -------
         DiDResults or EventStudyResults
             Static estimation results, or the unified event-study surface
-            when ``event_study=True``.
+            when ``event_study=True``. A standard
+            error at the float64 rounding level of the outcome (at most ``1e-12``
+            of its largest magnitude) is NaN together with its t-statistic,
+            p-value and confidence interval, with one ``RuntimeWarning``; the
+            point estimate is kept.
 
         Raises
         ------
@@ -963,7 +969,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         else:
             # Use analytical inference from LinearRegression
             vcov = reg.vcov_
-            inference = reg.get_inference(att_idx)
+            inference = reg._computed_inference(att_idx)
             se = inference.se
             t_stat = inference.t_stat
             p_value = inference.p_value
@@ -971,6 +977,16 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             _inference_df_used = (
                 float(inference.df) if inference.df is not None and inference.df > 0 else None
             )
+
+        screen = RoundingScreen(
+            outcome_scale(
+                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
+            )
+        )
+        se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
+        if screen.withheld:
+            _inference_df_used = None
+            screen.warn(type(self).__name__, ("overall",))
 
         # Count observations
         treated_units = data[data[treatment] == 1][unit].unique()
@@ -1036,7 +1052,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             if _twfe_var_names is not None
             else {"ATT": float(att)}
         )
-        self.results_ = DiDResults(
+        results = DiDResults(
             att=att,
             se=se,
             t_stat=t_stat,
@@ -1064,6 +1080,8 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             df_convention=self.df_convention,
             inference_df=_inference_df_used,
         )
+        results._headline_se_withheld = bool(screen.withheld)
+        self.results_ = results
 
         self.is_fitted_ = True
         return self.results_

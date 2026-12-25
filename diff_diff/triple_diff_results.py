@@ -901,7 +901,7 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
                 apply_bootstrap_group_overrides(effects, boot_replay, kit.alpha)
             else:
                 screen.rows(effects, "group")
-            screen.warn("TripleDifference", ("group",), stacklevel=3)
+            screen.warn("TripleDifference", ("group",))
             return self._group_effects_to_aggregation(effects, kit)
 
         es = agg._aggregate_event_study(
@@ -928,7 +928,7 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
             es_vcov, es_vcov_index = drop_withheld_horizons(
                 es.vcov, es.vcov_index, screen.rows(es.effects, "event")
             )
-        screen.warn("TripleDifference", ("event",), stacklevel=3)
+        screen.warn("TripleDifference", ("event",))
         carrier = replace(
             self,
             event_study_effects=es.effects,
@@ -1032,7 +1032,7 @@ class TripleDifferenceResults(BaseResults, AggregationMixin):
             p_es = boot_replay.overall_att_es_p_value
         else:
             se_es, t_es, p_es, ci_es = screen.scalar("event_average", se_es, t_es, p_es, ci_es)
-        screen.warn("TripleDifference", ("event_average",), stacklevel=4)
+        screen.warn("TripleDifference", ("event_average",))
         if analytical_se_nonfinite and not np.isfinite(se_es):
             warnings.warn(
                 "Eq. 4.14 overall (aggregate('simple', weights='event_time')) point "

@@ -627,7 +627,11 @@ class TestFewClustersEdgeCases:
         assert results.n_clusters == 3
 
     def test_two_clusters_minimum(self, ci_params):
-        """Test wild bootstrap works with exactly 2 clusters (absolute minimum)."""
+        """One cluster per arm: the ATT is returned, its variance is not identified.
+
+        The clustered variance is zero by construction, so the SE is rounding
+        residue and is withheld with the rest of the inference.
+        """
         np.random.seed(42)
         n_boot = ci_params.bootstrap(99)
 
@@ -671,10 +675,10 @@ class TestFewClustersEdgeCases:
 
         # Should warn about few clusters
         with pytest.warns(UserWarning, match="Only 2 clusters"):
-            results = did.fit(df, outcome="outcome", treatment="treated", post="post")
+            with pytest.warns(RuntimeWarning, match="zero by construction"):
+                results = did.fit(df, outcome="outcome", treatment="treated", post="post")
 
-        # Results should still be valid (though may have high variance)
-        assert results.se > 0
+        assert np.isnan([results.se, results.t_stat, results.p_value, *results.conf_int]).all()
         assert np.isfinite(results.att)
         assert results.n_clusters == 2
 

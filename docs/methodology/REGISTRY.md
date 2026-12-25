@@ -125,16 +125,35 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   estimators, adding a constant to the outcome should leave point estimates and standard
   errors unchanged. Precision is lost as `abs(mean(y)) / sd(y)` grows, and nothing warns
   about it today. Nonlinear fits are excluded, as above.
+- **Note (clustered variance):** the CR1 and CR2 variances of the shared regression
+  kernels (NumPy and Rust) are computed as `V = c * psi' psi`, where row `g` of `psi` is
+  cluster `g`'s score sum times `(X'X)^{-1}`. This is the usual sandwich
+  `(X'X)^{-1} (S'S) (X'X)^{-1}` in another order. When clusters differ persistently by much
+  more than the noise (units with different levels in a regression without unit effects, or
+  a common trend in a stacked design, which becomes a difference between
+  sub-experiments), those differences cancel from the effect. Forming `S'S` first squares
+  them before they cancel and loses half the digits: at a ratio of level steps to noise of
+  about `1e7` the standard error came out 5 to 11 times too large, zero or NaN. The survey
+  (Taylor linearization), two-stage HAD and local-polynomial variances still form
+  the squares first (#1078).
 - **Note (standard errors at rounding level):** a positive standard error at or below
-  `1e-12` of the outcome's largest magnitude (`max|y|` over the
-  positive-weight outcomes that enter an estimated cell, so an always-treated unit does not count) cannot be told apart from `float64` rounding. It is withheld: the
+  `1e-12` of the outcome's largest magnitude (`max|y|` over the positive-weight outcomes
+  that enter the estimate, before any demeaning: an always-treated unit of
+  `CallawaySantAnna` or a trimmed cohort of `StackedDiD` does not count) cannot be told apart from `float64` rounding. It is withheld: the
   point estimate is returned, the standard error, t-statistic, p-value and interval are
   NaN, and one `RuntimeWarning` per call names the affected estimates. A withheld horizon
   also leaves the event-study covariance and takes no part in calibrating a sup-t band.
-  The rule applies to analytical, multiplier-bootstrap and cluster-jackknife inference.
-  Covered so far: `CallawaySantAnna` and staggered `TripleDifference`
+  The rule applies to analytical, bootstrap and cluster-jackknife inference.
+  Covered so far: `CallawaySantAnna`, staggered `TripleDifference`,
+  `DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study), `StackedDiD`
+  and the public `LinearRegression` and `wild_bootstrap_se`
   (`RoundingScreen` in `diff_diff/utils.py`); the other estimators are under the known
-  limitation below. The cutoff withheld none of 1,908 standard errors of ordinary fits
+  limitation below. A coefficient of the last two is in units of `y / x`, so its
+  cutoff is `1e-12 * max|y|` divided by the range of its regressor, or by the regressor's
+  largest magnitude when it is constant or the design has no constant column. An
+  estimate whose clustered variance is zero by construction is withheld on ordinary data
+  too: a unit dummy in a fit clustered by unit, or the effect when each arm is a single
+  cluster (reported before with an SE near `1e-14` and p-values near 0). The cutoff withheld none of 1,908 standard errors of ordinary fits
   with noise of sd 1 (about 55 configurations, both backends), nor any with a constant of
   `1e4` to `1e10` added to the outcome; `1e-10` withheld almost all of them at `1e10`.
   Limits:
@@ -144,13 +163,22 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - Residue can exceed the cutoff when a covariate has a very large mean relative to its
     spread. On noiseless panels with a covariate of sd 1 it reached `1.5e-13` of the
     outcome's magnitude at a covariate mean of `1e4` (withheld) and `1.7e-11` at `1e6`,
-    where the fit still reports finite inference. Centering the covariate avoids it.
+    where the fit still reports finite inference. The opt-in Cholesky solver
+    (`DIFF_DIFF_SOLVE_OLS_FASTPATH`) exceeds the cutoff earlier, at a covariate mean of about
+    100 times its spread. Centering the covariate avoids it.
+  - With a `survey_design=` (Taylor linearization), the regression estimators' residue is often
+    above the cutoff, so inference on noiseless data is mostly not withheld (#1078).
+  - Within transformation on an unbalanced panel iterates to an absolute tolerance, so with a
+    very small outcome (largest value about 0.01) its error is above the cutoff (#1083).
+  - The overall ATT of `StackedDiD` averages the post-period effects. When their errors
+    offset each other to about 1 part in `1e7`, its standard error is unreliable and is not
+    withheld.
   - An estimate whose inference is already NaN for another reason (undefined survey degrees
     of freedom) keeps its standard error, whatever its size, without this warning. `PreTrendsPower` still reads such a standard error (#1086).
   - A standard error of exactly 0 is not withheld, because a zero variance can be genuine
     (a full census). It gives NaN inference without this warning, so the same noiseless
     data can warn on one backend and not on the other.
-- **Known limitation (tracked in `TODO.md` and issues #1077 to #1082): standard errors at
+- **Known limitation (tracked in `TODO.md` and issues #1078 to #1082): standard errors at
   rounding level, other estimators.** On an
   outcome with no noise, a standard error can come out as rounding residue instead of
   exactly zero. Inference is then finite and meaningless, with no warning. Intended
@@ -195,6 +223,9 @@ where τ is the ATT.
 *Standard errors:*
 - Default: HC1 heteroskedasticity-robust
 - Optional: Cluster-robust (specify `cluster` parameter)
+- **Note:** A standard error at the rounding level of the outcome is withheld, wild
+  bootstrap included, see "Numerical conventions (all estimators)". `results.vcov` keeps
+  the computed matrix.
 - Optional: Wild cluster bootstrap for small number of clusters
   (`inference="wild_bootstrap"` with `cluster=` — required since 3.9, see the WCR Note)
 - With `absorb=`, the absorbed-FE degrees-of-freedom adjustment uses the
@@ -592,6 +623,9 @@ retired at 4.0 with it, row M-007 done).
   rejected default. The midpoint default is gone at 4.0 with the class.
 
 *Inference:*
+- **Note:** Standard errors at the rounding level of the outcome are withheld, in static
+  and event-study mode, see "Numerical conventions (all estimators)". A withheld period also
+  leaves the event-study covariance.
 - **Note:** the event-study mode auto-clusters at the unit level from 3.9
   (decision 2026-08-07; new API adopts the section-7 end-state policy
   immediately), mirroring the static carve-outs lane-for-lane: the
@@ -2934,6 +2968,10 @@ z → t(residual) movement was a convention alignment with near-zero numeric
 effect — the materially moving step on this surface was the 4.0 flip to
 `G − 1` (M-130). No public per-row df channel changes: `event_study_df`
 records the resolved df per event time as before.
+
+**Note:** Standard errors at the rounding level of the outcome (event times, overall ATT) are
+withheld, see "Numerical conventions (all estimators)". A withheld event time also leaves
+`event_study_vcov`.
 
 *Edge cases:*
 - All events trimmed: `len(Omega_kappa) == 0` -> ValueError suggesting reduced kappa
@@ -9092,8 +9130,8 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   variance is exactly 0 (for example PSU scores constant within every stratum with 2+
   PSUs and no `adjust` singleton), the centered draws vary only at rounding level, so the
   bootstrap reports an SE near 1e-16 and p = 1/(B+1) where the analytical path reports NaN.
-  `CallawaySantAnna` and staggered `TripleDifference` withhold such an SE ("Numerical
-  conventions", standard errors at rounding level); the other estimators do not yet.
+  The estimators covered by the rule in "Numerical conventions" (standard errors at
+  rounding level) withhold such an SE; the others do not yet.
   The constant-draw guard below catches only exactly constant draws. Tracked in TODO.md
   ("Standard errors at rounding level, bootstrap inference"); see "Numerical conventions".
 - **Note (weight-backend identity and post-fit replay):** the multiplier-weight generators
