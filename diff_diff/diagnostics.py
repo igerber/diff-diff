@@ -35,19 +35,32 @@ class PlaceboTestResults(Diagnostic):
     test_type : str
         Type of placebo test performed.
     placebo_effect : float
-        Estimated placebo treatment effect.
+        Estimated placebo treatment effect. For the permutation test, the mean
+        effect under reassigned treatment; for leave-one-out, the mean of the
+        estimates with one treated unit dropped.
     se : float
-        Standard error of the placebo effect.
+        Standard error of the placebo effect. For the permutation and
+        leave-one-out tests, the standard deviation of the estimates.
     t_stat : float
-        T-statistic for the placebo effect.
+        T-statistic for the placebo effect. For the permutation test,
+        ``original_effect`` divided by ``se``.
     p_value : float
-        P-value for testing placebo_effect = 0.
+        P-value for testing placebo_effect = 0. For the permutation test, the
+        share of treatment assignments (the observed one included) with an
+        effect at least as large in absolute value as ``original_effect``; for
+        leave-one-out, a heuristic that compares the mean of the estimates with
+        their spread.
     conf_int : tuple
-        Confidence interval for the placebo effect.
+        Confidence interval for the placebo effect. For the permutation test, the
+        percentile interval of the effects under reassigned treatment; for
+        leave-one-out, a heuristic range built from the spread of the estimates.
+        Neither is a confidence interval.
     n_obs : int
         Number of observations used in the test.
     is_significant : bool
-        Whether the placebo effect is significant at alpha=0.05.
+        Whether ``p_value`` is below ``alpha``. This is evidence against parallel
+        trends for the fake timing and fake group tests only; for the permutation
+        test it means that the observed effect is unusually large.
     original_effect : float, optional
         Original ATT estimate for comparison.
     original_se : float, optional
@@ -88,7 +101,14 @@ class PlaceboTestResults(Diagnostic):
 
     def summary(self) -> str:
         """Generate formatted summary of placebo test results."""
-        conf_level = _coverage_pct(self.alpha)
+        interval = f"{_coverage_pct(self.alpha)}% CI"
+        if self.test_type == "permutation":
+            interval = f"{_coverage_pct(self.alpha)}% of effects under reassignment"
+        elif self.test_type == "leave_one_out":
+            interval = "Heuristic range (not a CI)"
+        spread = "Standard error:"
+        if self.test_type in ("permutation", "leave_one_out"):
+            spread = "Std. dev. of estimates:"
 
         lines = [
             "=" * 65,
@@ -96,10 +116,10 @@ class PlaceboTestResults(Diagnostic):
             "=" * 65,
             "",
             f"{'Placebo effect:':<25} {self.placebo_effect:>12.4f}",
-            f"{'Standard error:':<25} {self.se:>12.4f}",
+            f"{spread:<25} {self.se:>12.4f}",
             f"{'T-statistic:':<25} {self.t_stat:>12.4f}",
             f"{'P-value:':<25} {self.p_value:>12.4f}",
-            f"{conf_level}% CI: [{self.conf_int[0]:.4f}, {self.conf_int[1]:.4f}]",
+            f"{interval}: [{self.conf_int[0]:.4f}, {self.conf_int[1]:.4f}]",
             "",
             f"{'Observations:':<25} {self.n_obs:>12}",
         ]
@@ -150,11 +170,33 @@ class PlaceboTestResults(Diagnostic):
             ]
         )
 
-        if self.is_significant:
-            lines.append("WARNING: Significant placebo effect detected (p < 0.05).")
+        defined = np.isfinite(self.p_value)
+        if not defined:
+            lines.append("Inference is undefined: the p-value is not a finite number.")
+
+        if self.test_type == "permutation":
+            if defined:
+                verdict, sign = ("is", "<") if self.is_significant else ("is not", ">=")
+                lines.append(
+                    f"The observed effect {verdict} unusually large (p {sign} {self.alpha:g})"
+                )
+                lines.append("compared with effects under randomly reassigned treatment.")
+        elif self.test_type == "leave_one_out":
+            lines.append("This shows how much the estimate depends on any single treated unit.")
+            effects = [e for e in (self.leave_one_out_effects or {}).values() if np.isfinite(e)]
+            if effects:
+                lines.append(
+                    f"Dropping one gives estimates from {min(effects):.4f} to {max(effects):.4f}."
+                )
+            if defined:
+                lines.append("The p-value and range are heuristics based on their spread.")
+        elif not defined:
+            lines.append("This test gives no evidence for or against parallel trends.")
+        elif self.is_significant:
+            lines.append(f"WARNING: Significant placebo effect detected (p < {self.alpha:g}).")
             lines.append("This suggests potential violations of the parallel trends assumption.")
         else:
-            lines.append("No significant placebo effect detected (p >= 0.05).")
+            lines.append(f"No significant placebo effect detected (p >= {self.alpha:g}).")
             lines.append("This is consistent with the parallel trends assumption.")
 
         lines.append("=" * 65)
@@ -262,12 +304,13 @@ def run_placebo_test(
     **estimator_kwargs,
 ) -> PlaceboTestResults:
     """
-    Run a placebo test to validate DiD assumptions.
+    Run a placebo test or a related robustness check for a DiD design.
 
-    Placebo tests provide evidence on the validity of the parallel trends
-    assumption by testing whether "fake" treatments produce significant effects.
-    A significant placebo effect suggests the parallel trends assumption may
-    be violated.
+    The fake timing and fake group tests provide evidence on the parallel trends
+    assumption: a significant effect of a "fake" treatment suggests that it may be
+    violated. The permutation test instead asks whether the observed effect is
+    unusually large compared with randomly reassigned treatment, and leave-one-out
+    how much the estimate depends on any single treated unit.
 
     Parameters
     ----------
@@ -510,7 +553,7 @@ def placebo_timing_test(
         pre_data[fake_post] = (pre_data[time] >= fake_treatment_period).astype(int)
 
         # Fit DiD on pre-treatment data with fake post
-        did = DifferenceInDifferences(**estimator_kwargs)
+        did = DifferenceInDifferences(alpha=alpha, **estimator_kwargs)
         results = did.fit(pre_data, outcome=outcome, treatment=treatment, post=fake_post)
 
         # Also fit on full data for comparison
@@ -659,7 +702,7 @@ def placebo_group_test(
             )
 
         # Fit DiD
-        did = DifferenceInDifferences(**estimator_kwargs)
+        did = DifferenceInDifferences(alpha=alpha, **estimator_kwargs)
         results = did.fit(fake_data, outcome=outcome, treatment=fake_treated, post=post_col)
 
         # Record the fake-treated units actually used (after any never-treated
@@ -760,6 +803,12 @@ def permutation_test(
         original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
         original_att = original_results.att
 
+        # Compare effects on the centered outcome: a high level only adds rounding error
+        y = data[outcome].to_numpy(dtype=float)
+        centered = data.copy()
+        centered[outcome] = y - y.mean()
+        observed = did.fit(centered, outcome=outcome, treatment=treatment, post=time).att
+
         # Get unit-level treatment assignment
         unit_treatment = data.groupby(unit)[treatment].first().reset_index()
         units = unit_treatment[unit].values
@@ -774,7 +823,7 @@ def permutation_test(
             perm_treated_units = rng.choice(units, size=n_treated, replace=False)
 
             # Create permuted data
-            perm_data = data.copy()
+            perm_data = centered.copy()
             perm_data[perm_col] = perm_data[unit].isin(perm_treated_units).astype(int)
 
             # Fit DiD
@@ -818,8 +867,15 @@ def permutation_test(
         # statistic in both numerator and denominator. The 1/(B+1) floor is intrinsic
         # (count == 0 -> 1/(B+1)), so no separate clamp is needed. With sampled
         # permutations this converges to the exact full-enumeration value count/total.
-        count = int(np.sum(np.abs(valid_effects) >= np.abs(original_att)))
-        p_value = (1 + count) / (len(valid_effects) + 1)
+        # An effect within rounding of the observed one is a tie. The rounding error of an
+        # estimate grows with the number of rows and the size of the outcome (measured on
+        # noiseless panels: below eps * rows * largest outcome on both backends). The outcome
+        # itself is rounded to eps times its level.
+        spread = float(np.abs(centered[outcome]).max())
+        tie_tol = 10 * np.finfo(float).eps * (len(data) * spread + float(np.abs(y).max()))
+        count = int(np.sum(np.abs(valid_effects) >= np.abs(observed) - tie_tol))
+        # An undefined observed effect has no rank
+        p_value = (1 + count) / (len(valid_effects) + 1) if np.isfinite(observed) else np.nan
 
         # Compute SE and CI from permutation distribution
         se = np.std(valid_effects, ddof=1)

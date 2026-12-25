@@ -3523,7 +3523,7 @@ no-scalar branch.
 ## DiagnosticReport
 
 Unified diagnostic runner orchestrating `check_parallel_trends`,
-`compute_pretrends_power`, `HonestDiD.sensitivity`, `BaconDecomposition`,
+`compute_pretrends_power`, `HonestDiD.sensitivity_analysis`, `BaconDecomposition`,
 plus estimator-native surfaces for SyntheticDiD (`pre_treatment_fit`,
 `get_weight_concentration`, `in_time_placebo`, `sensitivity_to_zeta_omega`)
 and TROP (factor-model metrics). EfficientDiD PT uses the native

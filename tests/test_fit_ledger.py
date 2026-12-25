@@ -5546,14 +5546,13 @@ class TestRobustnessHelpers:
         honest = dd.HonestDiD()
         with _quiet(), FitLedger() as ledger:
             honest.sensitivity_analysis(cs_event_study)
-            result = honest.sensitivity_analysis(cs_event_study, M_grid=[])
+            with pytest.raises(ValueError, match="M_grid is empty"):
+                honest.sensitivity_analysis(cs_event_study, M_grid=[])
         default, empty = ledger.entries
         assert default["arguments"]["M_grid"] is None
         assert default["result"]["grid"]["n"] > 0
-        assert result.breakdown_M is None
-        assert empty["result"]["fields"]["breakdown_M"] is None
-        names = ("M", "bound_lower", "bound_upper", "ci_lower", "ci_upper")
-        assert empty["result"]["grid"] == {"n": 0, "columns": {name: [] for name in names}}
+        assert empty["status"] == "error" and "M_grid is empty" in empty["error"]
+        assert "result" not in empty
 
     def test_breakdown_value(self, cs_event_study):
         honest = dd.HonestDiD()

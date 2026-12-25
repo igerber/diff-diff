@@ -3970,7 +3970,7 @@ class TestFullReportSingleM:
         fit, _ = cs_fit
         br = BusinessReport(fit, honest_did_results=self._fake_single_m())
         md = br.full_report()
-        assert "robust across full grid" not in md
+        assert "full grid" not in md
         assert "Single point checked" in md or "single point" in md.lower()
 
 
@@ -4684,6 +4684,19 @@ class TestCanonicalValidationSurfaceFixes:
             f"Fragile fit with robust smallest-M should quote the interpolated "
             f"breakdown multiplier. Got: {summary!r}"
         )
+
+    def test_grid_that_ends_before_the_breakdown_value(self):
+        """``breakdown_M=None`` means not reached on the grid, not "robust"."""
+        rows = [{"M": 0.5, "robust_to_zero": True}, {"M": 2.0, "robust_to_zero": True}]
+        report = BusinessReport(
+            self._cs_like_stub_with_zero_breakdown(),
+            diagnostics=self._fragile_dr_schema(breakdown_m=None, grid=rows),
+        )
+        assert (
+            "across the full grid (up to M = 2); the breakdown value was not reached."
+        ) in report.summary()
+        assert "Breakdown M: not reached on the full grid (up to M = 2)" in report.full_report()
+        assert "robust to plausible" not in report.summary()
 
     def test_breakdown_m_normal_keeps_multiplier_wording(self):
         """Breakdown values at the usual fragile-but-nonzero range
