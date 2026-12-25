@@ -107,12 +107,17 @@ class DCDHBootstrapResults:
         Percentile bootstrap p-value of that headline.
     joiners_se : float, optional
         Bootstrap SE for joiners-only ``DID_+`` (``None`` if no joiners).
+        With ``trends_nonparam``, ``DID_M``, ``DID_+`` and ``DID_-`` ignore
+        the state sets: different set trends can bias them, and these
+        intervals do not account for it. Use ``event_study_ses`` /
+        ``event_study_cis`` (``DID_1`` and later horizons) instead.
     joiners_ci : tuple of float, optional
         Bootstrap CI for joiners-only ``DID_+``.
     joiners_p_value : float, optional
         Bootstrap p-value for joiners-only ``DID_+``.
     leavers_se : float, optional
         Bootstrap SE for leavers-only ``DID_-`` (``None`` if no leavers).
+        With ``trends_nonparam``, see ``joiners_se``.
     leavers_ci : tuple of float, optional
         Bootstrap CI for leavers-only ``DID_-``.
     leavers_p_value : float, optional
@@ -442,7 +447,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         library's choice is a documented deviation - see the
         equal-cell weighting Note in the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
     n_cohorts : int
-        Distinct cohorts ``(D_{g,1}, F_g, S_g)`` after filtering.
+        Distinct variance cohorts among the groups that enter the variance:
+        ``(D_{g,1}, F_g, S_g)``, and with ``trends_nonparam`` also the state
+        set, so that the same cohort in two sets counts twice (``DID_M``
+        and its parts still use the cohorts without the set).
     n_groups_dropped_crossers : int
         Number of groups that lost at least one period to
         ``drop_larger_lower``: their treatment had been both above and
