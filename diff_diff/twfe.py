@@ -897,7 +897,8 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     X_r[:, _id_cols_twfe],
                     y_r,
                     weights=w_nz,
-                    weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    weight_type="pweight",
                     rank_deficient_action="silent",
                     return_vcov=False,
                 )

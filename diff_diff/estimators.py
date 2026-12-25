@@ -936,7 +936,8 @@ class DifferenceInDifferences(BaseEstimator):
                     X_r[:, _id_cols],
                     y_r,
                     weights=w_nz,
-                    weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    weight_type="pweight",
                     rank_deficient_action="silent",
                     return_vcov=False,
                 )
@@ -2128,7 +2129,8 @@ class DifferenceInDifferences(BaseEstimator):
                     X_r[:, _id_cols_mp],
                     y_r,
                     weights=w_nz,
-                    weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    weight_type="pweight",
                     rank_deficient_action="silent",
                     return_vcov=False,
                 )

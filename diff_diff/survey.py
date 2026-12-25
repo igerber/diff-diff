@@ -2505,6 +2505,8 @@ def compute_replicate_vcov(
         Must have ``uses_replicate_variance == True``.
     weight_type : str, default "pweight"
         Weight type for per-replicate WLS.
+        "fweight" is solved as "pweight": replicate weights are rescaled, so
+        they are not frequency counts. The coefficients are the same.
 
     Returns
     -------
@@ -2513,6 +2515,8 @@ def compute_replicate_vcov(
     """
     from diff_diff.linalg import solve_ols
 
+    if weight_type == "fweight":
+        weight_type = "pweight"
     rep_weights = resolved.replicate_weights
     # Replicate-variance entry points are only reached on replicate designs.
     assert rep_weights is not None

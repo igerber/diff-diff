@@ -1646,10 +1646,12 @@ class SunAbraham(BaseEstimator):
                     covariates,
                     cluster_var,
                     survey_weights=w_nz,
-                    survey_weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    survey_weight_type="pweight",
                     resolved_survey=None,
                     vcov_type=self.vcov_type,
                     rel_col=rel_col,
+                    nan_if_confounded=True,
                 )
                 # Create temp weight column for IW aggregation with w_r
                 # Use full w_r (including zeros) for correct mass computation
@@ -2003,10 +2005,12 @@ class SunAbraham(BaseEstimator):
                     covariates,
                     cluster_var,
                     survey_weights=w_nz,
-                    survey_weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    survey_weight_type="pweight",
                     resolved_survey=None,
                     vcov_type=self.vcov_type,
                     rel_col=rel_col,
+                    nan_if_confounded=True,
                 )
                 return np.array([ce_r.get(k, np.nan) for k in _keys_ordered])
 
@@ -2260,7 +2264,7 @@ class SunAbraham(BaseEstimator):
         the caller's non-finite handling, not be replaced by the caller's
         exception fallback.
 
-        ``nan_if_confounded`` is True for the bootstrap draws: a cell is NaN when
+        ``nan_if_confounded`` is True for bootstrap and replicate refits: a cell is NaN when
         the rows cannot separate it from a covariate. ``rank_deficient_action`` does
         not apply there: every other redundant covariate is left out.
 

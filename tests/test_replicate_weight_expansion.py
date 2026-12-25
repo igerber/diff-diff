@@ -1050,3 +1050,114 @@ class TestTrueBRRHalfSample:
         )
         assert np.isfinite(res.se) and res.se > 0
         self._assert_point_invariance(res.att, base.att)
+
+
+class TestFrequencyWeightReplicates:
+    """Replicate columns are rescaled weights, so they are not whole-number counts (#1029)."""
+
+    FITS = {
+        "did": lambda d, sd: DifferenceInDifferences().fit(
+            d, outcome="y", treatment="treated", post="post", survey_design=sd
+        ),
+        "did_absorb": lambda d, sd: DifferenceInDifferences().fit(
+            d, outcome="y", treatment="treated", post="post", absorb=["unit"], survey_design=sd
+        ),
+        "twfe": lambda d, sd: TwoWayFixedEffects().fit(
+            d, outcome="y", treatment="treated", post="post", unit="unit", survey_design=sd
+        ),
+        "event_study_within": lambda d, sd: TwoWayFixedEffects().fit(
+            d,
+            outcome="y",
+            treatment="treated",
+            time="time",
+            unit="unit",
+            event_study=True,
+            spec="within",
+            post_periods=[3, 4],
+            survey_design=sd,
+        ),
+        "event_study_pooled": lambda d, sd: TwoWayFixedEffects().fit(
+            d,
+            outcome="y",
+            treatment="treated",
+            time="time",
+            event_study=True,
+            spec="pooled",
+            post_periods=[3, 4],
+            survey_design=sd,
+        ),
+        "sun_abraham": lambda d, sd: SunAbraham().fit(
+            d, outcome="y", unit="unit", time="time", first_treat="g", survey_design=sd
+        ),
+    }
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(20) for t in range(1, 5)], columns=["unit", "time"])
+        d["treated"] = (d["unit"] < 10).astype(int)
+        d["post"] = (d["time"] >= 3).astype(int)
+        d["g"] = np.where(d["treated"] == 1, 3, 0)
+        d["y"] = rng.normal(size=20)[d["unit"]] + d["treated"] * d["post"] + rng.normal(size=80)
+        d["w"] = 2.0
+        reps = {f"r{u}": np.where(d["unit"] == u, 0.0, 2 * 20 / 19) for u in range(20)}
+        return d.assign(**reps), list(reps)
+
+    @pytest.mark.parametrize("name", list(FITS))
+    def test_se_matches_probability_weights(self, name):
+        data, reps = self._panel()
+        fweight, pweight = (
+            self.FITS[name](
+                data,
+                SurveyDesign(
+                    weights="w", weight_type=wt, replicate_weights=reps, replicate_method="JK1"
+                ),
+            )
+            for wt in ("fweight", "pweight")
+        )
+        se = np.atleast_1d(pweight.se)
+        assert np.isfinite(se).any() and np.nanmax(se) > 0
+        np.testing.assert_allclose(fweight.att, pweight.att, rtol=1e-12)
+        np.testing.assert_allclose(fweight.se, pweight.se, rtol=1e-10)
+
+
+class TestSunAbrahamConfoundedReplicate:
+    @pytest.mark.parametrize("weight_type", ["pweight", "fweight"])
+    def test_replicate_that_confounds_a_covariate_is_dropped(self, weight_type):
+        """Without PSU 9 the covariate equals the treatment, so that replicate has no ATT (#1031)."""
+        d = pd.DataFrame([(u, t) for u in range(40) for t in (1, 2)], columns=["unit", "time"])
+        psu = d["unit"] // 4
+        effect = ((psu < 5) & (d["time"] == 2)).astype(float)
+        d["g"] = np.where(psu < 5, 2, 0)
+        d["x"] = np.where((psu == 9) & (d["time"] == 2), 1.0, effect)
+        d["y"] = 2 * effect + 0.5 * d["x"] + np.random.default_rng(0).normal(size=80)
+        d["w"] = 1.0
+        reps = [f"r{p}" for p in range(10)]
+        for p, col in enumerate(reps):
+            d[col] = np.where(psu == p, 0.0, 10 / 9)
+
+        def fit(data, design):
+            return SunAbraham().fit(
+                data,
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="g",
+                covariates=["x"],
+                survey_design=design,
+            )
+
+        with pytest.warns(UserWarning, match="1 of 10 replicate refits failed"):
+            res = fit(
+                d,
+                SurveyDesign(
+                    weights="w",
+                    weight_type=weight_type,
+                    replicate_weights=reps,
+                    replicate_method="JK1",
+                ),
+            )
+        kept = np.array([fit(d[psu != p], SurveyDesign(weights="w")).att for p in range(9)])
+        expected = np.sqrt(0.9 * np.sum((kept - kept.mean()) ** 2))
+        assert res.se == pytest.approx(expected, rel=1e-8)
+        assert res.cohort_effects[(2, 0)]["se"] == pytest.approx(expected, rel=1e-8)
