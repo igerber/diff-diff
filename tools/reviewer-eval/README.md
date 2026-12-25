@@ -249,7 +249,8 @@ python run_cross_lab.py costs          # all attempts, failed ones included
   of the corpus have to be as they are there. A resume needs a new
   estimate.
 - **Every attempt is kept** in `/Users/Shared/ddr/results/attempts`: the transcript with login values
-  replaced, the tokens, the cost at API prices and the hosts it asked for. A review counts only with the
+  replaced, the tokens, the cost at API prices and the hosts it asked for (by name only where the harness
+  knows the host, because a review could put its login into a name). A review counts only with the
   right model and effort, a final answer and no web call. The folder of a review, which holds a copy of
   the login, is deleted however it ends.
 - **Changing a harness file** makes the preflight and all saved reviews out of date, on purpose.

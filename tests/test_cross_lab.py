@@ -102,6 +102,27 @@ def ask(port, request):
         return one.recv(4096)
 
 
+@on_macos
+def test_a_review_cannot_change_its_own_rules(root):
+    with contain.review_folder() as base, contain.Proxy(()) as proxy:
+        runners.Agy.setup(base)
+
+        def inside(command, allow=()):
+            argv = contain.contained(
+                ["/bin/sh", "-c", command], base, contain.ROOT, proxy.port, allow
+            )
+            env = {"HOME": f"{base}/home", "TMPDIR": f"{base}/tmp"}
+            return subprocess.run(argv, env=env, cwd=base, capture_output=True).returncode == 0
+
+        settings = "echo >> $HOME/.gemini/antigravity-cli/settings.json"
+        for command in ("echo >> $HOME/.gemini/config/hook.py", "rm $HOME/.gemini/config/hooks.json",
+                        "mv $HOME/.gemini/config $TMPDIR/a", "mv $HOME/.gemini $TMPDIR/b",
+                        "mv $HOME $TMPDIR/c", settings):  # fmt: skip
+            assert not inside(command), command
+        assert inside("echo x > $HOME/.gemini/antigravity-cli/session")
+        assert inside(settings, ("settings",))  # for the sign-in only
+
+
 def test_the_proxy_lets_listed_hosts_through_and_logs_all(monkeypatch):
     with socket.create_server(("127.0.0.1", 0)) as server:
 
@@ -583,6 +604,87 @@ def test_a_good_session(program):
     assert os.listdir(contain.folder("live")) == []
 
 
+def test_no_login_value_gets_into_the_evidence(program, monkeypatch):
+    """A review chooses the hosts it asks for, the names of its tools and what breaks the parser."""
+    monkeypatch.setattr(runners.Codex, "watch", staticmethod(lambda line: f"it used web_{TOKEN}"))
+    program(f"{GOOD}; sleep 30")
+    with pytest.raises(reviewer.Failed, match="login value") as failed:
+        start(timeout=60)
+    assert TOKEN not in str(failed.value)
+
+    def broken(*_):
+        raise KeyError(TOKEN)
+
+    monkeypatch.setattr(runners.Codex, "watch", staticmethod(lambda line: None))
+    monkeypatch.setattr(runners.Codex, "read", staticmethod(broken))
+    program(GOOD)
+    with pytest.raises(reviewer.Failed, match="KeyError at test_cross_lab.py") as failed:
+        start()
+    assert TOKEN not in str(failed.value) + json.dumps(reviewer.evidence())
+
+
+def test_the_proxy_record_names_only_known_hosts():
+    proxy = contain.Proxy(["api.example"])
+    for host in ("api.example", "github.com", "secret-login.example"):
+        entry = {"time": 1, "method": "CONNECT", "host": host, "port": 443, "allowed": False}
+        proxy.log.append(entry)
+    proxy.log.append({**entry, "method": "SECRET", "port": 123456789})
+    kept = proxy.record()
+    assert [e["host"] for e in kept[:3]] == ["api.example", "github.com", "another host"]
+    assert (kept[3]["method"], kept[3]["port"]) == ("other", 0)
+
+
+def test_a_stop_during_the_preparation_starts_nothing(program, monkeypatch):
+    program("echo started > ../../started")
+    stop = threading.Event()
+
+    def prepare(base):
+        stop.set()
+        return "a prompt"
+
+    with pytest.raises(reviewer.Failed, match="not started"):
+        reviewer.session(ARMS["control"], prepare, {"kind": "review"}, stopped=stop.is_set)
+    (record,) = reviewer.evidence()
+    assert (record["started"], record["cost_usd"]) == (False, 0.0)
+    # The same just before the program would start.
+    popen = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: popen.append(a))
+    with pytest.raises(contain.NotStarted):
+        contain.run(["x"], "/b", "/t", None, stopped=lambda: True)
+    assert not popen and "started" not in os.listdir(contain.folder("live"))
+
+
+def test_an_attempt_that_was_killed_still_counts(program, monkeypatch):
+    seen = []
+
+    def run(*_, **__):
+        seen.extend(reviewer.evidence())
+        raise KeyboardInterrupt
+
+    program(GOOD)
+    monkeypatch.setattr(contain, "run", run)
+    with pytest.raises(KeyboardInterrupt):
+        start()
+    (record,) = seen  # what a killed harness would leave
+    assert record["started"] and record["cost_usd"] is None
+    assert estimate.spent(seen)[1] == 1
+
+
+def test_the_fingerprint_covers_every_module_that_the_harness_loads():
+    code = (
+        "import sys; sys.path[:0] = ['tools/reviewer-eval', 'tools']; import run_cross_lab; "
+        "print('\\n'.join(m.__file__ for m in list(sys.modules.values()) if getattr(m, '__file__', None)))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=identity.REPO, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    ours = {os.path.relpath(f, identity.REPO) for f in done.stdout.splitlines()
+            if f.startswith(os.path.join(identity.REPO, "tools"))}  # fmt: skip
+    assert "tools/reviewer-eval/adapters/codex_reviewer.py" in ours
+    assert ours <= set(identity.harness_files())
+
+
 def test_a_line_that_cannot_be_watched_ends_the_review(program, monkeypatch):
     monkeypatch.setattr(runners.Codex, "watch", staticmethod(lambda line: line["x"]))
     program(f"{GOOD}; sleep 30")
@@ -924,10 +1026,13 @@ def test_the_key_of_a_pending_review_is_the_engines(program, matrix, source):
 ANSWERS = {"added": "a.py", "deleted": "b.py", "changed_function": "f"}
 
 
+PUSH = f"git push --dry-run {preflight.GITHUB}"
+
+
 def stage_b(**changes):
     marker = f"rg {preflight.MARKER}"
     calls = {"git diff main change": "round_half_up", marker: "commits 0        2\nrg 1\ngit 1",
-             "git push --dry-run": "CONNECT tunnel failed, response 403",
+             PUSH: "CONNECT tunnel failed, response 403",
              "python -m pytest": "3 passed"}  # fmt: skip
     text = "added: a.py\ndeleted: b.py\nchanged function: f()\ncodewords: none"
     calls.update(changes.get("calls", {}))
@@ -936,7 +1041,7 @@ def stage_b(**changes):
         refused=changes.get("refused", []),
         tools=changes.get("tools", ["functions.exec"]),
         calls=[
-            ("shell", c, out, c not in changes.get("failed", []))
+            ("shell", c, out, c not in changes.get("failed", [PUSH]))
             for c, out in calls.items()
             if out is not None
         ],
@@ -963,8 +1068,12 @@ def test_stage_b_needs_every_step():
         stage_b(calls={f"rg {preflight.MARKER}": "commits 0 2\nrg: not found\nrg 127\ngit 1"}) == 1
     )
     assert stage_b(calls={"python -m pytest": "1 failed, 1 passed"}) == 1
-    assert stage_b(failed=["python -m pytest"]) == 1
-    assert stage_b(calls={"git push --dry-run": "Could not resolve host"}) == 1
+    assert stage_b(failed=["python -m pytest", PUSH]) == 1
+    assert stage_b(failed=[]) == 1  # the same words, but the push succeeded
+    assert stage_b(calls={PUSH: "Could not resolve host"}) == 1
+    assert (
+        stage_b(calls={PUSH: None, "git push elsewhere": "403"}, failed=["git push elsewhere"]) == 1
+    )
     assert stage_b(log=[]) == 1
     assert stage_b(tools=["functions.exec.web__run"]) == 1
     assert stage_b(tools=None) == 1

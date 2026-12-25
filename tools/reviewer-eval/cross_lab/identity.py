@@ -13,8 +13,7 @@ HARNESS = (
     "tools/reviewer-eval/cross_lab",
     "tools/reviewer-eval/run_cross_lab.py",
     "tools/eval_core",
-    "tools/reviewer-eval/adapters/corpus_loader.py",
-    "tools/reviewer-eval/adapters/worktree.py",
+    "tools/reviewer-eval/adapters",
     ".claude/scripts/openai_review.py",
     ".github/codex/prompts/pr_review.md",
 )

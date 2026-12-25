@@ -12,6 +12,7 @@ import secrets
 import tempfile
 import threading
 import time
+import traceback
 
 from adapters import worktree
 from eval_core.models import Config, ReviewOutput
@@ -38,6 +39,22 @@ def evidence():
             with open(path, encoding="utf-8") as fh:
                 found.append(json.load(fh))
     return found
+
+
+def _save(target, record):
+    """Whole or not at all, so that a crash cannot leave a file that nobody can read."""
+    path = os.path.join(target, "evidence.json")
+    with open(path + ".new", "w", encoding="utf-8") as fh:
+        json.dump(record, fh, indent=1)
+    os.replace(path + ".new", path)
+
+
+def _masked(mask, value):
+    if isinstance(value, dict):
+        return {k: _masked(mask, v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_masked(mask, v) for v in value]
+    return mask(value) if isinstance(value, str) else value
 
 
 def _tokens(arm, found):
@@ -79,7 +96,7 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
               "program": toolbox.checked(arm["mode"]), "harness": identity.harness_sha(),
               "attempt": os.path.basename(target), "started": False, "seconds": 0,
               "failure": "the harness stopped", "cost_usd": 0.0, "cost_upper": False}  # fmt: skip
-    found, proxy_log = None, []
+    found, mask = None, contain.Mask([])
     try:
         with contain.review_folder() as base:
             text = prepare(base)
@@ -91,7 +108,10 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
             if hasattr(runner, "message"):
                 text = runner.message(text)
             with contain.Proxy(identity.hosts(arm["mode"])) as proxy:
+                if stopped and stopped():
+                    raise contain.NotStarted("stopped before the program was started")
                 record.update(started=True, cost_usd=None, cost_upper=True)
+                _save(target, record)  # if we are killed, this attempt still counts as paid
                 began = time.monotonic()
                 try:
                     code, reason, stdout, stderr = contain.run(
@@ -100,10 +120,10 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
                     )  # fmt: skip
                 finally:
                     record["seconds"] = round(time.monotonic() - began, 1)
-                    proxy_log = record["proxy"] = list(proxy.log)
+                    record["proxy"] = proxy.record()
             # The program may have renewed its login. If that cannot be read, no transcript is saved.
             mask.values += [v for v in logins.after(arm["mode"], base, values) if len(v) >= 16]
-            stdout, stderr = mask(stdout), mask(stderr)
+            stdout, stderr, reason = mask(stdout), mask(stderr), reason and mask(reason)
             for name, content in (("stdout.txt", stdout), ("stderr.txt", stderr)):
                 with open(os.path.join(target, name), "w", encoding="utf-8") as fh:
                     fh.write(content)
@@ -116,14 +136,20 @@ def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
                       failure=_judge(arm, found, reason, code, mask.hits, stderr.strip()))  # fmt: skip
         with open(os.path.join(target, "review.md"), "w", encoding="utf-8") as fh:
             fh.write(found.text)
+    except contain.NotStarted as exc:
+        record.update(started=False, cost_usd=0.0, cost_upper=False, failure=f"not started: {exc}")
     except (contain.Refused, OSError) as exc:
         record["failure"] = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:  # its text could quote the output, so only its place is kept
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        place = f"{os.path.basename(where.filename)}:{where.lineno}"
+        record["failure"] = f"the harness stopped: {type(exc).__name__} at {place}"
     finally:
-        with open(os.path.join(target, "evidence.json"), "w", encoding="utf-8") as fh:
-            json.dump(record, fh, indent=1)
+        record = _masked(mask, record)
+        _save(target, record)
     if record["failure"]:
         raise Failed(f"{record['failure']} (see {target})")
-    return found, record, proxy_log
+    return found, record, record["proxy"]
 
 
 class CrossLabReviewer:
@@ -190,6 +216,8 @@ class CrossLabReviewer:
         def fill(base):
             text = prepare(case, os.path.join(base, "repo"))
             self.check(case, config.id, repeat)
+            if config.id in self._stopped:  # by another review, while this one was prepared
+                raise contain.NotStarted("this arm was stopped")
             return text
 
         try:

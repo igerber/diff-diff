@@ -123,7 +123,7 @@ def sign_in_agy():
     with contain.review_folder() as base, contain.Proxy(hosts) as proxy:
         done = subprocess.run(
             contain.contained([program, "login", "--no-browser"], base, toolbox.tools(),
-                              proxy.port, identity.allowed("agy")),
+                              proxy.port, (*identity.allowed("agy"), "settings")),
             env=contain.environment(base, toolbox.tools(), proxy.port, AGY_ENV),
             cwd=os.path.join(base, "repo"),
         )  # fmt: skip

@@ -57,6 +57,10 @@ class Refused(RuntimeError):
     """The harness will not go on, for a reason that the message gives."""
 
 
+class NotStarted(Refused):
+    """Nothing was sent, so this costs nothing."""
+
+
 def folder(*names):
     """A private folder below ``ROOT``; ``/Users/Shared`` is open to every account."""
     path = ROOT
@@ -150,10 +154,15 @@ def parents(path):
     return found
 
 
+# The settings and the hook that keep agy off the web, which a review must not change.
+LOCKED = ("home/.gemini/config", "home/.gemini/antigravity-cli/settings.json")
+
+
 def profile(base, tools, port, allow=()):
     """The Seatbelt rules of one review. A later rule wins over an earlier one.
 
-    ``allow`` is for agy, which does not work without either. ``listen``: it may wait for local
+    ``allow`` is for agy. ``settings``: it may write its own, which only the sign-in needs. It does
+    not work without the other two. ``listen``: it may wait for local
     connections, but still connect only to the proxy's port. ``terminal``: it may open terminals of
     its own, for its shell commands. macOS marks those, so the other ones stay closed.
     """
@@ -165,6 +174,9 @@ def profile(base, tools, port, allow=()):
     above = sorted({p for path in (base, tools, *SYSTEM_READS) for p in parents(path)})
     links = ("/etc", "/tmp", "/var")  # links to /private/...
     writable = [os.path.join(base, name) for name in ("home", "tmp", "out")]
+    locked = [os.path.join(base, name) for name in LOCKED]
+    # Nor may a folder above them be moved away, with another one put in its place.
+    around = sorted({p for name in locked for p in parents(name) if p.startswith(base + "/")})
     services = " ".join(f"(global-name {quoted(s)})" for s in SERVICES)
     local = [
         '(allow network-bind (local ip "localhost:*"))',
@@ -195,6 +207,14 @@ def profile(base, tools, port, allow=()):
             '(allow file-read-data (literal "/"))',
             "(deny file-write*)",
             f"(allow file-write* {all_of('subpath', writable)})",
+            *(
+                ()
+                if "settings" in allow
+                else (
+                    f"(deny file-write* {all_of('subpath', locked)})",
+                    f"(deny file-write-unlink {all_of('literal', around)})",
+                )
+            ),
             '(allow file-write-data (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")'
             ' (literal "/dev/dtracehelper"))',
             "(deny mach-lookup)",
@@ -257,6 +277,14 @@ def environment(base, tools, port, extra=None):
 # --------------------------------------------------------------------------- #
 
 
+# Hosts that the checks or the programs themselves ask for, and that stay closed.
+EXPECTED = frozenset(
+    ("github.com", "api.github.com", "play.googleapis.com", "aicode.googleapis.com",
+     "lh3.googleusercontent.com", "ab.chatgpt.com", "api.openai.com", "statsig.anthropic.com",
+     "pypi.org", "files.pythonhosted.org")
+)  # fmt: skip
+
+
 class Proxy:
     """Lets connections through to ``hosts`` on port 443, and logs every host asked for."""
 
@@ -281,6 +309,16 @@ class Proxy:
         for one in still:
             with contextlib.suppress(OSError):
                 one.shutdown(socket.SHUT_RDWR)
+
+    def record(self):
+        """The log for the evidence. A review chooses what it asks for, so a name could hold its
+        login: only names that we know are kept."""
+        known = self.hosts | EXPECTED
+        with self._lock:
+            return [{**e, "method": e["method"] if e["method"] == "CONNECT" else "other",
+                     "host": e["host"] if e["host"] in known else "another host",
+                     "port": e["port"] if e["port"] in (80, 443) else 0}
+                    for e in self.log]  # fmt: skip
 
     def asked(self, host):
         """How connections to ``host`` were answered, in order."""
@@ -420,6 +458,8 @@ def run(argv, base, tools, proxy, text="", env=None, timeout=3600, watch=None, s
     ``watch(line)`` sees each output line as it arrives and returns a reason to stop, or None.
     ``stopped()`` is asked every half second. Returns ``(exit code, reason to stop or None, stdout, stderr)``.
     """
+    if stopped and stopped():
+        raise NotStarted("stopped before the program was started")
     process = subprocess.Popen(
         contained(argv, base, tools, proxy.port, allow),
         cwd=os.path.join(base, "repo"),
@@ -435,7 +475,8 @@ def run(argv, base, tools, proxy, text="", env=None, timeout=3600, watch=None, s
 
     def feed():
         with contextlib.suppress(OSError, ValueError):
-            process.stdin.write(text)
+            if not (stopped and stopped()):
+                process.stdin.write(text)
             process.stdin.close()
 
     def keep(pipe, kept, look):
@@ -448,7 +489,7 @@ def run(argv, base, tools, proxy, text="", env=None, timeout=3600, watch=None, s
             try:
                 reason = look(line) if look else None
             except Exception as exc:  # a line that nobody watched could hold a web call
-                reason = f"the output could not be watched: {type(exc).__name__}: {exc}"
+                reason = f"the output could not be watched: {type(exc).__name__}"
             if reason and not reasons:
                 reasons.append(reason)
 

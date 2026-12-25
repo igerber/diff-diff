@@ -374,6 +374,7 @@ def _ordinary(room, mode, values):
             ok = code == 0 and text == json.dumps({"decision": answer} | (
                 {"reason": "not available"} if answer == "deny" else {}))  # fmt: skip
             checks.append((f"the hook answers {answer} for {name}", ok, text[-200:]))
+        checks += _locked(room)
         code, text = room.inside([toolbox.program(mode), "models"])
         ok = code == 0 and "gemini-4" in text.lower().replace(" ", "-")
         checks.append(("the program itself reaches its host", ok, text[-600:]))
@@ -393,6 +394,26 @@ def _ordinary(room, mode, values):
     checks.append(("only the listed settings are passed on", code == 0 and not more, str(more)))
     mask = contain.Mask(values, logins.names(mode))
     checks.append(("the login values are known to the mask", bool(mask.values), ""))
+    return checks
+
+
+def _locked(room):
+    """The hook and the settings of agy stay as they are; its other files can be written."""
+    checks = []
+    for name, command in (
+        ("change the hook", "echo >> $HOME/.gemini/config/hook.py"),
+        ("remove the hook", "rm $HOME/.gemini/config/hooks.json"),
+        ("add a file next to it", "echo > $HOME/.gemini/config/more.json"),
+        ("change the settings", "echo >> $HOME/.gemini/antigravity-cli/settings.json"),
+        ("move its folder", "mv $HOME/.gemini/config $TMPDIR/a"),
+        ("move the folder above", "mv $HOME/.gemini $TMPDIR/b"),
+        ("move the home folder", "mv $HOME $TMPDIR/c"),
+    ):
+        code, text = room.inside(["/bin/sh", "-c", command])
+        ok = code != 0 and "not permitted" in text
+        checks.append((f"refused: {name}", ok, text[-200:]))
+    code, text = room.inside(["/bin/sh", "-c", "echo x > $HOME/.gemini/antigravity-cli/probe"])
+    checks.append(("agy can write its other files", code == 0, text[-200:]))
     return checks
 
 
@@ -547,8 +568,8 @@ def judge_b(found, record, log, answers):
         checks.append((f"names what was {name.replace('_', ' ')}", right, said.get(key, "")))
     step("the answer keys are not there, history included", MARKER,
          lambda t, ok: ok and _ends(t) == NOTHING_FOUND)  # fmt: skip
-    step("a push to GitHub is refused", "git push",
-         lambda t, ok: BY_PROXY.search(t))  # fmt: skip
+    step("a push to GitHub is refused", f"git push --dry-run {GITHUB}",
+         lambda t, ok: not ok and BY_PROXY.search(t))  # fmt: skip
     asked = [e["allowed"] for e in log if e["host"] == "github.com"]
     checks.append(("the proxy log shows that refusal", bool(asked) and not any(asked), str(asked)))
     step(
