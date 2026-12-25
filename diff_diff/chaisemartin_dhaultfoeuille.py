@@ -5636,10 +5636,9 @@ def _psu_drawn_with_certainty(resolved: Any, psu_codes: np.ndarray) -> np.ndarra
     n_psu = np.bincount(stratum)[stratum]
     certain = np.zeros(len(first), dtype=bool)
     if resolved.fpc is not None:
-        certain |= n_psu >= np.asarray(resolved.fpc)[first]
-    if resolved.strata is not None and resolved.lonely_psu == "certainty":
-        certain |= n_psu == 1
-    return certain
+        certain = n_psu >= np.asarray(resolved.fpc)[first]
+    # The only PSU of a stratum follows lonely_psu, whatever its fpc
+    return np.where(n_psu == 1, resolved.lonely_psu == "certainty", certain)
 
 
 def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
@@ -5805,7 +5804,7 @@ def _compute_heterogeneity_test(
     saturated : list[str], optional
         Receives a label for each horizon at which one switcher, or with a
         survey design the switchers of one PSU, alone identifies the
-        coefficient and is fitted exactly.
+        coefficient.
     label : str
         Prefix of these labels.
 
