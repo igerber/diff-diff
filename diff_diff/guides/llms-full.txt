@@ -3706,10 +3706,11 @@ error messages.
   estimator it runs, `kind` is `diagnostic`, `arguments` are the helper's own
   (without `sensitivity_plot`'s `ax`), and `params` is None for the functions,
   `hausman_pretest` and `decompose`. `result` holds what the call returned:
-  `fields` (a single number as `value`) and, for a sensitivity grid,
-  `power_by_M` or `run_all_placebo_tests`, `grid`: `{"n": rows, "columns":
-  {name: [...]}}` with the first 200 rows (also the `grid` column of
-  `to_dataframe()`). A test that failed in `run_all_placebo_tests` keeps only
+  `fields` (a single number as `value`; for `hausman_pretest` also
+  `cohorts_all_only` / `cohorts_post_only`, the cohorts the test does not cover)
+  and, for a sensitivity grid, `power_by_M` or `run_all_placebo_tests`,
+  `grid`: `{"n": rows, "columns": {name: [...]}}` with the first 200 rows (also
+  the `grid` column of `to_dataframe()`). A test that failed in `run_all_placebo_tests` keeps only
   its `error_type`. A helper that library code calls is not recorded.
 - `LinearRegression.fit()` is recorded with its arrays as digests and its
   result as the number of coefficients plus the estimate and SE of the first

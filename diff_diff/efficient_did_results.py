@@ -72,6 +72,12 @@ class HausmanPretestResult:
     """``"pt_all"`` if fail to reject, ``"pt_post"`` if reject, ``"inconclusive"`` if test unavailable."""
     gt_details: Optional[pd.DataFrame] = None
     """Per-event-study-horizon details: relative_period, es_all, es_post, delta."""
+    cohorts_all_only: Optional[Tuple[float, ...]] = None
+    """Cohorts only the PT-All fit estimates, which the pretest therefore does not
+    cover (period gaps, or a cohort adopting off the period grid). Empty when there
+    are none; None when one of the fits could estimate nothing."""
+    cohorts_post_only: Optional[Tuple[float, ...]] = None
+    """Cohorts only the PT-Post fit estimates (see ``cohorts_all_only``)."""
 
     def __repr__(self) -> str:
         return (

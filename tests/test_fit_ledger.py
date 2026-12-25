@@ -5469,6 +5469,31 @@ class TestRobustnessHelpers:
         assert fields["recommendation"] == result.recommendation
         assert ledger.entry_for(result) == entry
 
+    def test_hausman_pretest_names_the_cohorts_it_leaves_out(self):
+        """PT-Post has no period ``g - 1`` for cohorts 3, 5 and 7 here: the test
+        covers cohort 11 alone, and the entry says so without the warning."""
+        rng = np.random.default_rng(3)
+        left_out = (3.0, 5.0, 7.0)
+        rows = [
+            (f"{g}-{i}", t, g, rng.normal() + 2 * (g > 0 and t >= g))
+            for g in (0, 3, 5, 7, 11)
+            for i in range(30)
+            for t in (1, 3, 5, 7, 9, 10, 11)
+        ]
+        panel = pd.DataFrame(rows, columns=["unit", "period", "g", "y"])
+        with _quiet(), FitLedger() as ledger:
+            result = dd.EfficientDiD.hausman_pretest(
+                panel, outcome="y", unit="unit", time="period", first_treat="g"
+            )
+        assert result.cohorts_all_only == left_out and result.cohorts_post_only == ()
+        loaded = FitLedger.from_json(ledger.to_json())
+        fields = _decoded(
+            _only_entry(loaded, "EfficientDiD.hausman_pretest", "EfficientDiD"), "fields"
+        )
+        assert fields["cohorts_all_only"] == list(left_out)
+        assert fields["cohorts_post_only"] == []
+        assert np.isfinite(fields["p_value"])
+
     def test_hausman_pretest_on_a_subclass_with_its_own_fit(self, staggered):
         calls = UserEfficientDiD.calls
         with _quiet(), FitLedger() as ledger:

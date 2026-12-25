@@ -11,6 +11,10 @@
   `power_by_M` table or a placebo battery, a `grid` with its first 200 rows.
   `to_dataframe()` has a new `grid` column. The record format is now schema 1.2;
   diff-diff 4.2.x reads it.
+- **`HausmanPretestResult.cohorts_all_only` and `cohorts_post_only`**: the
+  cohorts `EfficientDiD.hausman_pretest` leaves out because only one of its two
+  fits estimates them (a panel with missing periods, for example). The pretest
+  already warned about them; the ledger entry now shows them too.
 
 ### Changed
 - **`FitLedger` read-outs name entries**: `summary()` says "entries recorded"

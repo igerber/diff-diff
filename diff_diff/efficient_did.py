@@ -1749,6 +1749,11 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
 
             only_all = sorted(_post_cohorts(usable_all) - _post_cohorts(common_set))
             only_post = sorted(_post_cohorts(usable_post) - _post_cohorts(common_set))
+            # What the pretest leaves out, kept on every result below.
+            scope: Dict[str, Any] = {
+                "cohorts_all_only": tuple(float(g) for g in only_all),
+                "cohorts_post_only": tuple(float(g) for g in only_post),
+            }
             if only_all or only_post:
 
                 def _labels(values: List) -> str:
@@ -1780,6 +1785,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     att_post=result_post.att,
                     recommendation="inconclusive",
                     gt_details=None,
+                    **scope,
                 )
 
             if not common_gts:
@@ -1968,5 +1974,6 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     att_post=result_post.att,
                     recommendation="pt_post" if reject else "pt_all",
                     gt_details=es_details,
+                    **scope,
                 )
             )
