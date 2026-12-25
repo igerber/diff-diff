@@ -13,6 +13,7 @@ from scipy import stats
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
 from diff_diff.sun_abraham import SunAbraham, SunAbrahamResults
 from tests.conftest import assert_nan_inference
+from tests.helpers.ragged_panel import ragged
 
 
 def generate_staggered_data(
@@ -1281,6 +1282,8 @@ class TestSunAbrahamMethodology:
             coef_index_map,
             survey_weight_col=None,
             return_overall_weights=False,
+            *,
+            rel_col="_rel_time",
         ):
             # Pass an empty coef_index_map to trigger the fallback
             return original_method(
@@ -1293,6 +1296,7 @@ class TestSunAbrahamMethodology:
                 {},  # Empty coef_index_map forces fallback
                 survey_weight_col=survey_weight_col,
                 return_overall_weights=return_overall_weights,
+                rel_col=rel_col,
             )
 
         with patch.object(sa, "_compute_overall_att", side_effect=patched_compute_overall_att):
@@ -3460,20 +3464,7 @@ class TestMissingDraws:
         Removing the fixed effects converges slowly here. Only the clusters in
         ``separate`` tell ``x`` from the treatment minus the period effect.
         """
-        rows = [
-            (c, f"{c}-{kind}-{j}", t, kind)
-            for c in range(60)
-            for kind, n, periods in (("both", 2, (1, 2)), ("one", 16, (1,)), ("two", 16, (2,)))
-            for j in range(n)
-            for t in periods
-        ]
-        d = pd.DataFrame(rows, columns=["c", "unit", "t", "kind"])
-        treated, post = (d["c"] < 20) & (d["kind"] == "both"), 1.0 * (d["t"] == 2)
-        own = post * (d["c"].isin(separate) & (d["kind"] == "both"))
-        x = treated * post - post + 0.5 * own
-        d["y"] = 4 * (x + post) + 0.01 * post * np.sin(d["c"])
-        d["x"] = unit_of_x * x + level * (1 + d["c"] % 7)
-        return d.assign(g=2 * treated, w=1.0, s=1)
+        return ragged(60, separate=separate, unit_of_x=unit_of_x, level=level)
 
     @pytest.mark.parametrize("n_bootstrap", [0, 20])
     @pytest.mark.parametrize("weighted", [False, True])
@@ -3568,6 +3559,82 @@ class TestMissingDraws:
             exact = np.linalg.lstsq(X * root[:, None], change["y"] * root, rcond=None)[0][1]
             assert draws[1][0] == pytest.approx(exact, abs=1e-5)
 
+    @staticmethod
+    def _level_panel(step, level):
+        """60 clusters of two units, two periods; x is a level plus a change.
+
+        The change is ``z / step`` apart from cluster 59, which moves by 4096 more:
+        without cluster 59 only the ``1 / step`` variation separates x from the
+        treatment.
+        """
+        d = pd.DataFrame(
+            [(c, 2 * c + j, t, j) for c in range(60) for j in (0, 1) for t in (1, 2)],
+            columns=["c", "unit", "t", "j"],
+        )
+        post = 1.0 * (d["t"] == 2)
+        z = ((d["c"] < 20) + 2.0 * d["j"] - 1) / step + 4096.0 * (d["c"] == 59)
+        d["y"] = post * (128 * z + 0.01 * np.sin(d["c"]))
+        return d.assign(g=2 * (d["c"] < 20), w=1.0, s=1, x=level + post * z)
+
+    @staticmethod
+    def _draw_snaps(monkeypatch):
+        """Record, per bootstrap draw, whether the draw snapped ``x``."""
+        import diff_diff.sun_abraham as sa_module
+
+        snapped = []
+        original = sa_module.snap_absorbed_regressors
+
+        def spy(*args, **kwargs):
+            out = original(*args, **kwargs)
+            if kwargs["rel_tol"] == 1e-13:  # the draws
+                snapped.append("x" in out)
+            return out
+
+        monkeypatch.setattr(sa_module, "snap_absorbed_regressors", spy)
+        return snapped
+
+    @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
+    def test_a_draw_keeps_a_covariate_at_a_level_of_2_to_the_40(self, path, monkeypatch):
+        from diff_diff.survey import SurveyDesign
+
+        survey = {
+            "pairs": None,
+            "weights": SurveyDesign(weights="w"),
+            "strata": SurveyDesign(weights="w", strata="s"),
+        }[path]
+        snapped = self._draw_snaps(monkeypatch)
+        fits = []
+        for level in (0.0, 2.0**40):
+            d = self._level_panel(32, level)
+            res, texts = _cluster_fit(d, survey, ["x"], cluster="c", n_bootstrap=60, seed=1)
+            assert not any("collinear" in t or "dropping" in t for t in texts)
+            fits.append(res)
+        # The 1/32 variation is above the rounding floor: no draw loses x
+        assert len(snapped) == 120 and not any(snapped)
+        draws = [f.bootstrap_results.bootstrap_distribution for f in fits]
+        np.testing.assert_allclose(draws[1], draws[0], atol=1e-8)
+        assert fits[1].se == pytest.approx(fits[0].se, rel=1e-6)
+        if path != "strata":
+            assert fits[1].se == pytest.approx(0.001747, abs=1e-6)
+
+    def test_variation_below_the_rounding_floor_is_dropped_in_a_draw(self, monkeypatch):
+        # The documented limit: at a level of 2**40, a change of 1/512 is within
+        # 16 machine epsilons of the raw norm, so a draw without cluster 59 drops x
+        snapped = self._draw_snaps(monkeypatch)
+        level0, _ = _cluster_fit(
+            self._level_panel(512, 0.0), None, ["x"], cluster="c", n_bootstrap=60, seed=1
+        )
+        assert not any(snapped)
+        snapped.clear()
+        res, _ = _cluster_fit(
+            self._level_panel(512, 2.0**40), None, ["x"], cluster="c", n_bootstrap=60, seed=1
+        )
+        rng = np.random.default_rng(1)
+        without_59 = [59 not in rng.choice(60, size=60, replace=True) for _ in range(60)]
+        assert snapped == without_59 and 0 < sum(snapped) < 60
+        assert res.att == pytest.approx(level0.att, abs=1e-8)
+        assert res.se > 10 * level0.se
+
     @pytest.mark.parametrize("path", ["pairs", "weights", "strata"])
     @pytest.mark.parametrize("missing", [0.0, 0.2])
     def test_a_covariate_inside_the_fixed_effects_loses_no_draw(self, path, missing):
@@ -3638,10 +3705,11 @@ class TestMissingDraws:
         d = pd.DataFrame([(u, t) for u in range(26) for t in (1, 2)], columns=["unit", "t"])
         d = d.assign(g=2 * (d["unit"] < 10), x=rng.normal(size=52), y=rng.normal(size=52))
 
-        def fit(unit="unit", t="t"):
+        def fit(y="y", unit="unit", t="t", g="g", x="x", index=None):
             est = SunAbraham(n_bootstrap=n_bootstrap, seed=1)
-            named = d.rename(columns={"unit": unit, "t": t})
-            res = est.fit(named, "y", unit=unit, time=t, first_treat="g", covariates=["x"])
+            named = d.rename(columns={"y": y, "unit": unit, "t": t, "g": g, "x": x})
+            named = named.rename_axis(index=index)
+            res = est.fit(named, y, unit=unit, time=t, first_treat=g, covariates=[x])
             return [res.att, res.se, *res.conf_int]
 
         base = fit()
@@ -3649,6 +3717,48 @@ class TestMissingDraws:
         for name in ("y_dm", "x_dm"):  # names the fit could use for its own columns
             np.testing.assert_array_equal(fit(unit=name), base)
             np.testing.assert_array_equal(fit(t=name), base)
+        for name in ("_rel_time", "_never_treated"):  # the fit's own columns
+            for key in ("y", "unit", "t", "g", "x"):
+                np.testing.assert_array_equal(fit(**{key: name}), base)
+            # An index level name is taken as well, also by the name tried second
+            np.testing.assert_array_equal(fit(index=name), base)
+            np.testing.assert_array_equal(fit(x=name, index=f"{name}_"), base)
+
+    @pytest.mark.parametrize("name", ["_rel_time", "_never_treated"])
+    @pytest.mark.parametrize("n_bootstrap", [0, 30])
+    def test_design_columns_may_have_the_names_of_working_columns(self, n_bootstrap, name):
+        """#1088: weight, stratum, PSU and cluster columns, which the fit reads by name."""
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(2)
+        d = pd.DataFrame([(u, t) for u in range(48) for t in range(1, 6)], columns=["u", "t"])
+        d = d.assign(c=d["u"] // 2, s=d["u"] // 2 % 2, w=1.0 + d["u"] % 3)
+        d["g"] = (d["u"] // 4).map(lambda k: [0, 3, 4][k % 3])
+        d["y"] = 1.0 * (d["g"] > 0) * (d["t"] >= d["g"]) + rng.normal(size=len(d))
+
+        def fit(survey=True, **renamed):
+            names = {**dict(w="w", s="s", c="c"), **renamed}
+            design = SurveyDesign(weights=names["w"], strata=names["s"], psu=names["c"])
+            est = SunAbraham(
+                n_bootstrap=n_bootstrap, seed=4, cluster=None if survey else names["c"]
+            )
+            res = est.fit(
+                d.rename(columns=names),
+                "y",
+                "u",
+                "t",
+                "g",
+                survey_design=design if survey else None,
+            )
+            effects = res.event_study_effects
+            by_time = [effects[e][k] for e in sorted(effects) for k in ("effect", "se")]
+            return [res.att, res.se, *res.conf_int, *by_time]
+
+        base = fit()
+        assert np.isfinite(base).all() and base[1] > 0
+        for key in ("w", "s", "c"):
+            np.testing.assert_array_equal(fit(**{key: name}), base)
+        np.testing.assert_array_equal(fit(survey=False, c=name), fit(survey=False))
 
     @pytest.mark.parametrize("path", ["pairs", "weights", "strata", "psu"])
     def test_the_name_of_a_covariate_does_not_change_the_draws(self, path):
@@ -3675,7 +3785,8 @@ class TestMissingDraws:
 
         base = fit("x")
         assert np.isfinite(base[0]).all() and abs(base[1]) < 0.3
-        for name in ("__rw_boot_weight", "_unit_copy", "_D_3_0"):  # columns the fit adds
+        # columns the fit adds
+        for name in ("__rw_boot_weight", "_unit_copy", "_D_3_0", "_rel_time", "_never_treated"):
             for value, expected in zip(fit(name), base):
                 np.testing.assert_array_equal(value, expected)
 
@@ -3939,14 +4050,21 @@ def test_replicate_weights_leave_a_cohort_column_named_like_the_temporary_column
         cols.append(f"r{j}")
     survey = SurveyDesign(weights="w", replicate_weights=cols, replicate_method="JK1")
     kw = dict(outcome="y", unit="unit", time="t", survey_design=survey)
+    data["x"] = np.random.default_rng(7).normal(size=len(data))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        plain = SunAbraham().fit(data, first_treat="g", **kw)
-        renamed = SunAbraham().fit(
-            data.rename(columns={"g": "_rep_wt"}), first_treat="_rep_wt", **kw
-        )
-    assert np.isfinite(plain.se)
-    np.testing.assert_allclose(_inference(renamed), _inference(plain), rtol=1e-12)
+        plain = SunAbraham().fit(data, first_treat="g", covariates=["x"], **kw)
+        assert np.isfinite(plain.se)
+        for name in ("_rep_wt", "_rel_time", "_never_treated"):
+            renamed = SunAbraham().fit(
+                data.rename(columns={"g": name}), first_treat=name, covariates=["x"], **kw
+            )
+            np.testing.assert_allclose(_inference(renamed), _inference(plain), rtol=1e-12)
+            if name != "_rep_wt":
+                as_covariate = SunAbraham().fit(
+                    data.rename(columns={"x": name}), first_treat="g", covariates=[name], **kw
+                )
+                np.testing.assert_allclose(_inference(as_covariate), _inference(plain), rtol=1e-12)
 
 
 class TestFPCSinglePSUSupport:

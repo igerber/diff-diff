@@ -674,6 +674,9 @@ class DifferenceInDifferences(BaseEstimator):
                 list(absorb),
                 inplace=True,
                 weights=survey_weights,
+                # Precise to each column's size when there are covariates
+                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
+                rescaled_pass=bool(covariates),
             )
             # FE-spanned regressors demean to numerical junk, not exact zero;
             # snap them so rank handling drops them deterministically instead
@@ -900,7 +903,14 @@ class DifferenceInDifferences(BaseEstimator):
                 wd[tt_col] = wd[treatment].values.astype(float) * wd[time].values.astype(float)
                 vars_dm = [outcome, treatment, time, tt_col] + (covariates or [])
                 _rep_norms = pre_demean_norms(wd, vars_dm[1:], weights=w_nz)
-                wd, _ = demean_by_groups(wd, vars_dm, _absorb_list, inplace=True, weights=w_nz)
+                wd, _ = demean_by_groups(
+                    wd,
+                    vars_dm,
+                    _absorb_list,
+                    inplace=True,
+                    weights=w_nz,
+                    rescaled_pass=bool(covariates),
+                )
                 # A regressor can become FE-spanned WITHIN a replicate's
                 # effective sample (half-sample zeroing): snap silently so the
                 # replicate solve drops it (NaN replicate -> invalid) instead

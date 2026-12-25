@@ -235,3 +235,53 @@ class TestCovariateLostInOneReplicate:
         df, design = self.panel(covariates)
         _, messages = fit(cls, df, covariates, design, rank_deficient_action="silent")
         assert self.reported(messages, covariates) == 0
+
+
+def small_scale_panel(scale, level=0.0):
+    """120 units, periods 1-8, about 70% of the rows kept; cohorts 5, 6 and never.
+
+    ``x = scale * (a_unit + 0.3 t) + level`` lies in the span of the unit and time
+    effects. Before the rescaled pass, an absolute stopping tolerance left a small
+    ``x`` far from its projection, and the guard missed it.
+    """
+    rng = np.random.default_rng(5)
+    df = pd.DataFrame([(u, t) for u in range(120) for t in range(1, 9)], columns=["unit", "time"])
+    df = df[rng.random(len(df)) > 0.3].reset_index(drop=True)
+    df["first_treat"] = np.where(df["unit"] < 40, 5, np.where(df["unit"] < 70, 6, 0))
+    a, b = rng.normal(size=120), rng.normal(size=9)
+    treated = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+    df["y"] = a[df["unit"]] + b[df["time"]] + 1.0 * treated + rng.normal(size=len(df))
+    df["x"] = scale * (a[df["unit"]] + 0.3 * df["time"]) + level
+    return df
+
+
+@pytest.mark.parametrize("cls", ESTIMATORS)
+@pytest.mark.parametrize("scale", [1e-9, 1e-12])
+def test_a_small_covariate_inside_the_fixed_effects_is_dropped(cls, scale):
+    df = small_scale_panel(scale)
+    res, messages = fit(cls, df, ["x"])
+    ref, _ = fit(cls, df, None)
+    assert sum(ABSORBED in m for m in messages) == 1, messages
+    assert res.att == pytest.approx(ref.att, rel=1e-10)
+
+
+@pytest.mark.parametrize("level", [0.0, 1e3])
+def test_the_lead_model_drops_a_small_covariate_inside_the_fixed_effects(level):
+    # level 1e3 is a guard: there the raw-norm snap already dropped x
+    df = small_scale_panel(1e-9, level)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = ImputationDiD(pretrends=True).fit(df, covariates=["x"], **FIT)
+        lead_x = res.pretrend_test()
+    messages = [str(w.message) for w in caught]
+    assert any(ABSORBED in m and "pretrends lead model" in m for m in messages), messages
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ref = ImputationDiD(pretrends=True).fit(df, **FIT)
+        lead_ref = ref.pretrend_test()
+    table = res.aggregate("event_study").to_dataframe().set_index("event_time")
+    table_ref = ref.aggregate("event_study").to_dataframe().set_index("event_time")
+    leads = table_ref.index[table_ref.index < 0]
+    assert len(leads) >= 3
+    np.testing.assert_allclose(table.loc[leads, "se"], table_ref.loc[leads, "se"], rtol=1e-9)
+    assert lead_x["f_stat"] == pytest.approx(lead_ref["f_stat"], rel=1e-9)

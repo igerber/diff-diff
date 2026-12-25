@@ -261,6 +261,9 @@ class _TwoStageAggregationMixin:
                 weights=w_0,
                 max_iter=10_000,
                 tol=1e-10,
+                # Precise to each column's size when there are covariates
+                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
+                rescaled_pass=bool(covariates),
             )
             # A covariate that unit and time effects fully explain on Omega_0
             # demeans to rounding noise, not exact zero. Unsnapped, the solver

@@ -160,3 +160,120 @@ class TestWithinTransformConvergence:
         df = _unbalanced_panel(seed=3)
         with pytest.warns(UserWarning, match="did not converge"):
             within_transform(df, ["v0"], "unit", "time", max_iter=1, tol=1e-15)
+
+
+class TestRescaledPass:
+    """``rescaled_pass=True``: a second pass on columns of size 1, to 1e-12."""
+
+    @staticmethod
+    def _first_difference_residual(d, col):
+        """The exact two-way residual of ``d[col]`` on the ragged panel.
+
+        Units seen once are absorbed by their own effect (residual 0). For the units
+        seen in both periods the residual is half the deviation of their change from
+        the mean change, with opposite signs in the two periods.
+        """
+        out = np.zeros(len(d))
+        both = d["kind"] == "both"
+        wide = d[both].pivot(index="unit", columns="t", values=col)
+        dev = (wide[2] - wide[1]) - (wide[2] - wide[1]).mean()
+        half = (d.loc[both, "unit"].map(dev) / 2).to_numpy()
+        out[both.to_numpy()] = np.where(d.loc[both, "t"] == 2, half, -half)
+        return out
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_the_block_width_changes_no_value(self, weighted, monkeypatch):
+        from tests.helpers.ragged_panel import ragged
+
+        d = ragged(20)
+        rng = np.random.default_rng(2)
+        cols = [f"v{i}" for i in range(7)]
+        for i, col in enumerate(cols):
+            d[col] = 10.0 ** (i - 3) * rng.normal(size=len(d))
+        before = d.copy()
+        w = 1.0 + d["c"].to_numpy() % 3 if weighted else None
+        whole = within_transform(d, cols, "unit", "t", weights=w, rescaled_pass=True)
+        monkeypatch.setenv("DIFF_DIFF_DEMEAN_CHUNK_COLS", "2")
+        blocks = within_transform(d, cols, "unit", "t", weights=w, rescaled_pass=True)
+        pd.testing.assert_frame_equal(whole, blocks, check_exact=True)
+        # The blocks are updated in place; the caller's columns are not
+        pd.testing.assert_frame_equal(d, before, check_exact=True)
+
+    def test_a_small_column_reaches_the_projection(self):
+        from tests.helpers.ragged_panel import ragged
+
+        d = ragged(60, separate=(59,))
+        d["small"] = 1e-9 * d["x"]
+        exact = self._first_difference_residual(d, "small")
+        one = within_transform(d, ["small"], "unit", "t")["small_demeaned"].to_numpy()
+        two = within_transform(d, ["small"], "unit", "t", rescaled_pass=True)
+        # One pass stops after the first sweep: its steps are below the tolerance
+        assert np.max(np.abs(one - exact)) > 1e-3 * np.max(np.abs(exact))
+        np.testing.assert_allclose(two["small_demeaned"], exact, rtol=0, atol=1e-20)
+
+    def test_a_starved_budget_warns_once_for_the_rescaled_pass(self):
+        from tests.helpers.ragged_panel import ragged
+
+        d = ragged(60, separate=(59,))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            within_transform(d, ["x", "y"], "unit", "t", max_iter=1, rescaled_pass=True)
+        texts = [str(w.message) for w in caught]
+        assert len(texts) == 1, texts
+        assert "rescaled pass" in texts[0] and "did not converge" in texts[0]
+
+    def test_a_large_column_does_not_warn_for_the_first_pass(self):
+        from tests.helpers.ragged_panel import ragged
+
+        d = ragged(60, separate=(59,))
+        d["large"] = 1e12 * d["x"]
+        # With one pass an absolute tolerance is out of reach for this column
+        with pytest.warns(UserWarning, match="did not converge"):
+            within_transform(d, ["large"], "unit", "t", max_iter=200)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = within_transform(d, ["large"], "unit", "t", max_iter=200, rescaled_pass=True)
+        exact = self._first_difference_residual(d, "large")
+        # The stop bounds the last step, not the distance to the limit
+        scale = np.max(np.abs(exact))
+        np.testing.assert_allclose(out["large_demeaned"], exact, rtol=0, atol=1e-9 * scale)
+
+    def test_a_huge_value_on_a_row_without_weight_stays_finite(self):
+        from tests.helpers.ragged_panel import ragged
+
+        d = ragged(10, separate=(9,))
+        d["small"] = 1e-9 * d["x"]
+        w = np.ones(len(d))
+        # A row without weight, in a unit seen with weight in the other period
+        k = int(np.flatnonzero((d["kind"] == "both") & (d["t"] == 2) & (d["c"] == 3))[0])
+        w[k] = 0.0
+
+        def run(value):
+            frame = d.copy()
+            frame.loc[k, "small"] = value
+            return within_transform(frame, ["small"], "unit", "t", weights=w, rescaled_pass=True)[
+                "small_demeaned"
+            ].to_numpy()
+
+        huge, zero = run(1e300), run(0.0)
+        assert np.isfinite(huge).all()
+        seen = w > 0
+        np.testing.assert_allclose(huge[seen], zero[seen], rtol=1e-10, atol=1e-22)
+        # The row without weight loses the unit and period effects fitted on the
+        # rows with weight: a weighted dense least-squares fit of the same effects
+        units = pd.factorize(d["unit"])[0]
+        D = np.zeros((len(d), units.max() + 2))
+        D[np.arange(len(d)), units] = 1.0
+        D[:, -1] = d["t"] == 2
+        coef = np.linalg.lstsq(D[seen], d.loc[seen, "small"].to_numpy(), rcond=None)[0]
+        assert zero[k] == pytest.approx(0.0 - D[k] @ coef, rel=1e-9, abs=1e-24)
+        assert huge[k] == 1e300 - D[k] @ coef
+
+    def test_no_positive_weight_skips_the_second_pass(self):
+        from tests.helpers.ragged_panel import ragged
+
+        d = ragged(10, separate=(9,))
+        w = np.zeros(len(d))
+        plain = within_transform(d, ["x", "y"], "unit", "t", weights=w)
+        rescaled = within_transform(d, ["x", "y"], "unit", "t", weights=w, rescaled_pass=True)
+        pd.testing.assert_frame_equal(rescaled, plain)

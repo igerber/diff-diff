@@ -609,6 +609,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 time,
                 suffix=dm_sfx,
                 weights=survey_weights,
+                # Precise to each column's size when there are covariates
+                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
+                rescaled_pass=bool(covariates),
             )
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
             # exact zero so rank handling drops them deterministically.
@@ -872,6 +875,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     time,
                     suffix=dm_sfx_r,
                     weights=w_nz,
+                    rescaled_pass=bool(_covariates_twfe),
                 )
                 # Replicate-local FE spanning: snap silently (see DiD closure).
                 snap_absorbed_regressors(
