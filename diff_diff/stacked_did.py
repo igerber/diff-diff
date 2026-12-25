@@ -260,7 +260,7 @@ class StackedDiD(BaseEstimator):
         covariates=[...])`` list, each clean-control group is reweighted by
         entropy balancing (Hainmueller 2012) so its covariate means match the
         treated cohort's (measured at the last pre-treatment period) to ``1e-8``
-        standard deviations of each covariate, whatever its units, and the
+        standard deviations of the covariates and their combinations, and the
         resulting design weights ``b_sa`` are composed with the Wing corrective
         weights via the effective control mass into the final stacked weights
         ``W_sa``. This is **control-only reweighting**, so it preserves the
@@ -2035,7 +2035,7 @@ class StackedDiD(BaseEstimator):
         raises a cohort-named ``ValueError`` if a cohort's balance is infeasible —
         dropping the cohort would silently shift the estimand to an overlap-trimmed ATT.
         """
-        balance_tol = 1e-8  # in standard deviations of each covariate among the controls
+        balance_tol = 1e-8  # in standard deviations among the controls
         sub_exps = list(pd.unique(stacked_df[sub_col]))
 
         b_lookup: Dict[Tuple[Any, Any], float] = {}

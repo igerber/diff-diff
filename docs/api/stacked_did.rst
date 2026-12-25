@@ -137,5 +137,5 @@ Comparison with Other Staggered Estimators
      - Full stacked dataset accessible
      - Group-time effects accessible
    * - Covariates
-     - Entropy balancing via ``balance="entropy"`` + ``fit(covariates=...)`` (CBWSDID, Ustyuzhanin 2026); requires ``weighting="aggregate"``, no ``survey_design``. Means match to ``1e-8`` standard deviations of each covariate, in any units; a covariate that does not vary among a cohort's controls must equal the treated mean
+     - Entropy balancing via ``balance="entropy"`` + ``fit(covariates=...)`` (CBWSDID, Ustyuzhanin 2026); requires ``weighting="aggregate"``, no ``survey_design``. Means match to ``1e-8`` standard deviations of the covariates and their linear combinations, in any units; a covariate or combination that does not vary among a cohort's controls must equal the treated mean
      - Supported (OR, IPW, DR)

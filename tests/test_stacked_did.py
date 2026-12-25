@@ -2335,6 +2335,23 @@ class TestStackedDiDCovariateBalance:
         with pytest.raises(ValueError, match="worst covariate 'x'"):
             _cb_fit(df, balance="entropy", covariates=["big", "x"])
 
+    def test_nearly_equal_covariates_are_balanced_on_their_difference(self):
+        df = _balance_panel(seed=6)
+        sign = np.where(df["unit"] % 2 == 0, 1024.0, -1024.0)
+        near = df.assign(big=sign, sum=sign + 2.0**-18 * df["x"])
+        expected = _cb_fit(near, balance="entropy", covariates=["big", "x"])
+        res = _cb_fit(near, balance="entropy", covariates=["big", "sum"])
+        assert res.att == pytest.approx(expected.att, abs=1e-6)
+        assert res.se == pytest.approx(expected.se, rel=1e-5)
+        alone = _cb_fit(near, balance="entropy", covariates=["big"])
+        assert abs(alone.att - expected.att) > 1e-3  # balancing x matters here
+        # A combination that differs between the arms but is constant among the controls.
+        near["sum"] = sign + 2.0**-18 * (df["first_treat"] > 0)
+        with pytest.raises(ValueError, match="cohort"):
+            _cb_fit(
+                near, balance="entropy", clean_control="never_treated", covariates=["big", "sum"]
+            )
+
     def test_covariate_constant_among_the_controls_must_match(self):
         df = _balance_panel(seed=6)
         df["flag"] = df["first_treat"].between(1, 100).astype(float) * 1e-10

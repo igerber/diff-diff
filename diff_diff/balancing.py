@@ -80,15 +80,15 @@ def entropy_balance(
     max_iter : int
         Maximum damped-Newton iterations (then a scipy L-BFGS fallback is attempted).
     tol : float
-        Convergence tolerance on the maximum absolute moment residual, each measured in
-        standard deviations of the covariate among the rows of ``X``:
-        ``max_r |Σ_i w_i X_{i,r} − target_r| / sd(X_r)``. It does not depend on a
-        covariate's units. A column that is constant up to rounding has no standard
-        deviation and no weights can move its mean, so its target must equal that constant
-        up to rounding.
+        Convergence tolerance on the maximum absolute moment residual, in standard deviations
+        among the rows of ``X``. It is applied to uncorrelated linear combinations of the
+        covariates that span all of them, so it depends neither on a covariate's units nor on
+        which of several equivalent sets of covariates is passed. A column, or a combination
+        of columns, that is constant up to rounding has no standard deviation and no weights
+        can move its mean, so its target must equal that constant up to rounding.
     target_magnitude : np.ndarray, shape (k,), optional
         Largest absolute value that entered each target mean. It sets how precisely the target
-        is known when it is compared with a constant column, and has no effect on the others.
+        is known when it is compared with a constant column or combination, and has no effect on the others.
 
     Returns
     -------
@@ -102,8 +102,8 @@ def entropy_balance(
     ------
     BalanceError
         If neither the damped-Newton nor the L-BFGS fallback drives the maximum moment
-        residual below ``tol``, or a constant column differs from its target (the target is
-        outside the control covariate hull, i.e. infeasible).
+        residual below ``tol``, or a constant column or combination of columns differs from
+        its target (the target is outside the control covariate hull, i.e. infeasible).
     ValueError
         On malformed inputs (shape mismatch, non-finite, negative base weights or magnitudes).
     """
@@ -167,11 +167,37 @@ def entropy_balance(
             "solver": "newton",
         }
 
-    # Centered moments, in standard deviations of each column. The set of balancing weights
-    # does not depend on the rescaling (it is absorbed into the dual variable λ), and the
-    # tolerance then means the same in any units.
-    Z = X[:, varying] - target[varying]
-    Zs = Z / Z.std(axis=0)
+    # Center and standardize, then solve in an orthogonal basis of the columns, each direction
+    # scaled to a standard deviation of 1. The balancing weights are the same (the change of
+    # basis is absorbed into the dual variable λ), and the tolerance then holds for every
+    # combination of the covariates: two nearly equal columns cannot hide a gap in their
+    # difference.
+    center = X[:, varying].mean(axis=0)
+    sd = X[:, varying].std(axis=0)
+    D = (X[:, varying] - center) / sd
+    goal = (target[varying] - center) / sd
+    _, spread, Vt = np.linalg.svd(np.linalg.qr(D / np.sqrt(n), mode="r"))
+    spread = np.pad(spread, (0, k - spread.size))
+    # A combination that is constant up to rounding is settled like a constant column.
+    from_basis = unit * k * spread[0]
+    tied = spread <= np.abs(Vt) @ (unit * magnitude[varying] / sd) + from_basis
+    miss = np.abs(Vt @ goal) - (
+        np.abs(Vt) @ (rounding[varying] / sd + unit * np.abs(goal)) + from_basis
+    )
+    mismatched = np.flatnonzero(tied & (miss > 0))
+    if mismatched.size:
+        worst = int(varying[np.argmax(np.abs(Vt[mismatched[0]]))])
+        raise BalanceError(
+            "entropy balancing is infeasible: a linear combination of the covariates "
+            f"(largest term: covariate index {worst}) is constant among the controls, and "
+            "the target means do not satisfy it.",
+            max_residual=float(np.max(np.abs(raw_residuals(q)))),
+            residuals=raw_residuals(q),
+            worst_index=worst,
+        )
+    basis = Vt[~tied].T / spread[~tied]
+    Zs = D @ basis - goal @ basis
+    k = Zs.shape[1]
 
     def weights_at(lam: np.ndarray) -> np.ndarray:
         logits = Zs @ lam
@@ -199,12 +225,18 @@ def entropy_balance(
             direction = -np.linalg.solve(H + ridge * np.eye(k), g)
         except np.linalg.LinAlgError:
             direction = -np.linalg.lstsq(H, g, rcond=None)[0]
-        # Backtracking (Armijo) line search on the convex dual loss.
+        # Backtracking (Armijo) line search on the convex dual loss. Near the solution the
+        # difference of two losses is lost in rounding, so the change is summed row by row.
         base = dual_loss(lam)
+        shift = Zs @ direction
         slope = float(g @ direction)  # < 0 (descent)
         step = 1.0
         for _ in range(40):
-            if dual_loss(lam + step * direction) <= base + 1e-4 * step * slope:
+            change = dual_loss(lam + step * direction) - base
+            if abs(change) < 0.1:
+                with np.errstate(over="ignore"):
+                    change = np.log1p(w @ np.expm1(step * shift))
+            if change <= 1e-4 * step * slope:
                 break
             step *= 0.5
         lam = lam + step * direction
@@ -245,7 +277,7 @@ def entropy_balance(
         "solver": solver,
     }
     if not converged:
-        worst = int(varying[np.argmax(np.abs(resid))])
+        worst = int(varying[np.argmax(np.abs(raw_residuals(w)[varying]) / sd)])
         raise BalanceError(
             "entropy balancing did not converge to first-moment balance "
             f"(max moment residual {max_resid:.3e} >= tol {tol:.1e} standard deviations; "

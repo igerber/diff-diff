@@ -5570,9 +5570,10 @@ def solve_poisson(
     Notes
     -----
     Rows with a zero outcome can have no finite best linear predictor (for example, all
-    rows of a dummy). The fit then converges with their fitted means numerically zero,
-    and the coefficients concerned are large and arbitrary. The caller must check that
-    what it reports does not depend on them.
+    rows of a dummy). The fit can still converge: it stops once their fitted means are
+    small next to the total, which need not be near zero, and the coefficients concerned
+    are arbitrary. Convergence therefore does not show that a finite solution exists. The
+    caller must check that what it reports does not depend on those coefficients.
     """
     n, k_orig = X.shape
 

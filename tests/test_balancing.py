@@ -136,6 +136,45 @@ class TestEntropyBalance:
         np.testing.assert_allclose(w, q / 4)
         assert info["converged"] and info["max_residual"] == 0.0
 
+    @pytest.mark.parametrize("small", [2.0**-4, 2.0**-18, 2.0**-24])
+    def test_nearly_equal_columns_are_balanced_on_their_difference(self, small):
+        # [x, x + small * z] carries the same information as [x, z].
+        x = np.tile([-1024.0, 1024.0], 40)
+        z = np.repeat([1.0, 0.0], [16, 64])
+        expected, _ = entropy_balance(np.column_stack([x, z]), [0.0, 0.8])
+        w, _ = entropy_balance(np.column_stack([x, x + small * z]), [0.0, 0.8 * small])
+        assert w @ z == pytest.approx(0.8, abs=1e-5)
+        np.testing.assert_allclose(w, expected, atol=1e-6)
+        with pytest.raises(BalanceError, match="linear combination") as exc:
+            entropy_balance(np.column_stack([x, x]), [0.0, small])
+        assert exc.value.worst_index in (0, 1)
+
+    def test_linearly_dependent_columns(self):
+        rng = np.random.default_rng(3)
+        groups, celsius = rng.integers(0, 3, 90), rng.normal(20.0, 5.0, 90)
+        dummies = np.eye(3)[groups]
+        X = np.column_stack([dummies, celsius, 1.8 * celsius + 32.0])
+        target = np.array([0.2, 0.3, 0.5, 21.0, 1.8 * 21.0 + 32.0])
+        w, _ = entropy_balance(X, target)
+        expected, _ = entropy_balance(X[:, [0, 1, 3]], target[[0, 1, 3]])
+        np.testing.assert_allclose(w, expected, atol=1e-9)
+        with pytest.raises(BalanceError, match="linear combination"):
+            entropy_balance(X, target + [0.0, 0.0, 0.0, 0.0, 1e-6])
+
+    def test_more_columns_than_rows(self):
+        X = np.random.default_rng(4).normal(size=(4, 6))
+        w, _ = entropy_balance(X, np.array([0.1, 0.2, 0.3, 0.4]) @ X)
+        np.testing.assert_allclose(w, [0.1, 0.2, 0.3, 0.4], atol=1e-7)
+
+    @pytest.mark.parametrize("seed", [1644, 1765, 11024])
+    def test_feasible_target_is_not_refused(self, seed):
+        # In these the line search stalled on rounding, just above the tolerance.
+        rng = np.random.default_rng(seed)
+        X = rng.normal(size=(120, 1 + seed % 4))
+        target = rng.normal(0.3, 1.0, size=(20, X.shape[1])).mean(axis=0)
+        w, _ = entropy_balance(X, target)
+        np.testing.assert_allclose(w @ X, target, atol=1e-7)
+
     def test_column_that_varies_little_next_to_its_level(self):
         X = 1e12 + np.array([[0.0], [0.5], [1.0]])
         w, _ = entropy_balance(X, [1e12 + 0.75])

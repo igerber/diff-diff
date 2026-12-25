@@ -13,4 +13,6 @@
   balancing tolerance was absolute, so covariates with large units (a standard deviation of
   `1e3` or more, such as income) could make a valid fit raise, and small ones (`1e-6` or less)
   were balanced only partly or not at all, without a warning. A covariate that is constant
-  among the controls must now equal the treated mean up to rounding.
+  among the controls must now equal the treated mean up to rounding, and so must a linear
+  combination of covariates. Two nearly equal covariates, which used to raise or could be left
+  unbalanced on their difference, are balanced.
