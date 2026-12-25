@@ -170,6 +170,18 @@ class TestEntropyBalance:
         w, _ = entropy_balance(np.column_stack([x, shifted]), [0.0, 2.0**48 + 0.75])
         assert w @ z == pytest.approx(0.75, abs=1e-7)
 
+    @pytest.mark.parametrize("unused", [0.5, 1e9])
+    def test_rows_with_zero_base_weight_play_no_part(self, unused):
+        X, q = np.array([[0.0], [unused], [1.0]]), np.array([1.0, 0.0, 1.0])
+        w, info = entropy_balance(X, [0.9], q)
+        np.testing.assert_allclose(w, [0.1, 0.0, 0.9], atol=1e-7)
+        assert info["max_residual"] < 1e-7
+        with pytest.raises(BalanceError):
+            entropy_balance(X, [2.0], q)
+        # constant among the rows that count
+        with pytest.raises(BalanceError, match="constant"):
+            entropy_balance(np.array([[1.0], [unused], [1.0]]), [0.9], q)
+
     def test_linearly_dependent_columns(self):
         rng = np.random.default_rng(3)
         groups, celsius = rng.integers(0, 3, 90), rng.normal(20.0, 5.0, 90)

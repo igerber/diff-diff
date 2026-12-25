@@ -76,7 +76,8 @@ def entropy_balance(
         covariate means.
     base_weights : np.ndarray, shape (n,), optional
         Nonnegative base weights ``q_i`` (the KL reference). Defaults to uniform.
-        Internally renormalized to sum to one.
+        Internally renormalized to sum to one. Rows with zero base weight get weight zero and
+        play no part in the fit, the tolerance or the checks.
     max_iter : int
         Maximum damped-Newton iterations (then a scipy L-BFGS fallback is attempted).
     tol : float
@@ -136,6 +137,19 @@ def entropy_balance(
         if s <= 0:
             raise ValueError("base_weights sum to zero")
         q = q / s
+        used = q > 0
+        if not used.all():
+            # A row with zero base weight keeps weight zero, so nothing may depend on its values.
+            weights = np.zeros(n)
+            weights[used], used_info = entropy_balance(
+                X[used],
+                target,
+                q[used],
+                max_iter=max_iter,
+                tol=tol,
+                target_magnitude=target_magnitude,
+            )
+            return weights, used_info
 
     def raw_residuals(w: np.ndarray) -> np.ndarray:
         return w @ (X - target)
