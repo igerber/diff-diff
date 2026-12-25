@@ -670,7 +670,8 @@ estimand is not well-defined regardless of the variance estimator.
 
 **Weight variability.** Highly variable weights reduce effective sample size.
 The Kish design effect due to unequal weighting,
-deff_w = n * sum(w_i^2) / (sum(w_i))^2, measures this: when deff_w >> 1,
+deff_w = n * sum(w_i^2) / (sum(w_i))^2 with n the number of observations with
+positive weight, measures this: when deff_w >> 1,
 estimates are less precise than the nominal sample size suggests. (This
 captures only the weighting component of the full design effect discussed in
 Section 1.1, which also incorporates clustering and stratification effects.)
