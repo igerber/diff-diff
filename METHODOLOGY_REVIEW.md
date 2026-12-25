@@ -845,7 +845,7 @@ and covariate-adjusted specifications.)
 4. **SE centering and small-sample factor (~4% smaller analytical SE).** Python implements the dynamic paper's Section 3.7.3 plug-in formula verbatim: `SE = sigma-hat / sqrt(N_l)` where `N_l` is the number of eligible switcher groups at horizon `l`. R centers comparison groups on all not-yet-switched groups with the same baseline at that date rather than on their own cohort, and multiplies by `sqrt(n/(n-1))`; its division by `G` cancels. The paper's variance bounds the asymptotic variance from above (Jensen's inequality under Assumption 8), so each eligible horizon's interval is asymptotically conservative under Theorem 1; there is no finite-sample coverage guarantee. Gap is deterministic on identical data: ~3.5-5.1% across horizons on the short pure-direction binary scenarios and up to ~13% on the mixed-direction and long ones (the cost-benefit `delta` SE is about 4% below R's `Av_tot_eff` on the short pure-direction scenarios and about 9% below on the mixed-direction and long ones); with non-binary doses (R's cohorts also split on the dose at the switch) or cohorts only partly observed at a horizon (R centres over the observed switchers only), Python's SE can be above R's (tracked in `TODO.md`).
 5. **Singleton-cohort degeneracy → NaN with warning (deviation from R `DIDmultiplegtDYN`).** When every variance-eligible group forms its own `(D_{g,1}, F_g, S_g)` cohort, cohort recentering collapses the centered IF vector to all zeros and the estimator returns `overall_se = NaN` with `UserWarning`. R returns a non-zero SE on degenerate small-panel cases via small-sample sandwich machinery that Python does not implement. Both responses are valid for a degenerate case; Python's `NaN` + warning is the safer default. Bootstrap inherits the same degeneracy.
 6. **`<50%` switcher warning at far horizons (library extension).** When fewer than 50% of the `l=1` switchers contribute at a far horizon `l`, `fit()` emits a `UserWarning`. The dynamic paper (NBER WP 29873) recommends not reporting such horizons (Favara-Imbs application, footnote 14). Library convention is to warn but compute; not present in R.
-7. **DID^X covariate first-stage equal-cell weights (deviation from R `DIDmultiplegtDYN`).** Phase 3 covariate adjustment (`controls=[...]`) residualizes outcomes via per-baseline first-stage OLS on first-differenced covariates with time FEs. Python uses equal cell weights consistent with the Phase 1 cell-count convention (Deviation #1); R weights by `N_{gt}`. On one-observation-per-cell panels results are identical. When baseline-specific first stages fail (`n_obs = 0` or `n_obs < n_params`), both Python and R drop the affected strata.
+7. **DID^X covariate first-stage equal-cell weights (deviation from R `DIDmultiplegtDYN`).** Phase 3 covariate adjustment (`controls=[...]`) residualizes outcomes via per-baseline first-stage OLS on first-differenced covariates with time FEs. Python uses equal cell weights consistent with the Phase 1 cell-count convention (Deviation #1); R weights by `N_{gt}`. On one-observation-per-cell panels results are identical. When baseline-specific first stages fail (`n_obs = 0` or `n_obs < n_params`), both Python and R drop the affected strata. For covariates whose coefficient is not identified, see the DID^X Note in REGISTRY.md.
 8. **Sign of crossing groups with `drop_larger_lower=False` (deviation from R `DIDmultiplegtDYN`).** Python signs a group by its first change, R by its average treatment after the switch. They differ only for groups whose treatment crosses its baseline, whose later periods the default filter removes; under the default the two agree.
 
 **Outstanding Concerns:**
@@ -1214,7 +1214,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] Delta^SD: second-difference constraints [1,-2,1] with delta_0=0 boundary handling
 - [x] Delta^SD: T+Tbar-1 constraint rows (bridge constraint at t=0)
 - [x] Delta^RM: constrains first differences (not levels), union of polyhedra per Lemma 2.2
-- [x] Identified set LP: pins delta_pre = beta_pre via equality constraints (Equations 5-6)
+- [x] Identified set: pins delta_pre = beta_pre (Equations 5-6), via LP equality constraints for Delta^SD and in closed form for Delta^RM
 - [x] M=0 for Delta^SD: linear extrapolation gives finite point-identified bounds
 - [x] Mbar=0 for Delta^RM: point identification (all post first-diffs = 0)
 - [x] Optimal FLCI for Delta^SD: folded normal cv_alpha, Nelder-Mead over pre-period weights
@@ -1233,7 +1233,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - Paper review on file: `docs/methodology/papers/rambachan-roth-2023-review.md`
 
 **Corrections Made:**
-1. **DeltaRM: first differences, not levels** (`honest_did.py`, `_construct_constraints_rm_component`):
+1. **DeltaRM: first differences, not levels** (`honest_did.py`, `_solve_rm_bounds_union`):
    The paper's Delta^RM constrains `|delta_{t+1} - delta_t|` (consecutive first differences)
    bounded by Mbar × max pre-treatment first difference. The code constrained `|delta_post|`
    (absolute levels) bounded by Mbar × max `|beta_pre|`. Completely rewritten using

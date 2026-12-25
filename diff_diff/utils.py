@@ -3,19 +3,24 @@ Utility functions for difference-in-differences estimation.
 """
 
 import inspect
+import numbers
 import os
 import warnings
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import (
     Any,
     Collection,
     Dict,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -52,13 +57,19 @@ _critical_value_cache: Dict[Tuple[float, Optional[float]], float] = {}
 
 
 def _get_critical_value(alpha: float, df: Optional[float] = None) -> float:
-    """Return cached critical value for (alpha, df) pair."""
+    """Return cached critical value for (alpha, df) pair.
+
+    ``1 - alpha / 2`` loses digits as ``alpha`` shrinks and rounds to 1 from about
+    1e-16, so a very small ``alpha`` uses the upper tail directly.
+    """
     key = (alpha, df)
     if key not in _critical_value_cache:
-        if df is not None:
-            _critical_value_cache[key] = float(stats.t.ppf(1 - alpha / 2, df))
-        else:
-            _critical_value_cache[key] = float(stats.norm.ppf(1 - alpha / 2))
+        dist, args = (stats.norm, ()) if df is None else (stats.t, (df,))
+        tail = alpha / 2
+        value = dist.isf(tail, *args) if alpha < 1e-8 else dist.ppf(1 - tail, *args)
+        # SciPy's t.isf can return -inf in the far tail (alpha = 1e-300)
+        value = np.inf if alpha < 1e-8 and value <= 0 else value
+        _critical_value_cache[key] = float(value)
     return _critical_value_cache[key]
 
 
@@ -148,6 +159,106 @@ def validate_covariate_names(
             f"in `covariates`. Each covariate maps to one coefficient; duplicates "
             f"collapse to a single entry. Remove the duplicate(s)."
         )
+
+
+def _covariate_values(column: pd.Series) -> Optional[np.ndarray]:
+    """One covariate column as ``float64``, NaN where a value is missing.
+
+    The column's dtype decides. Numbers or booleans in any storage (NumPy,
+    nullable ``Float64``/``Int64``/``boolean``, Arrow-backed, Sparse) are
+    converted. An ``object`` column is converted when every non-missing value is
+    a real number or a boolean and not a boxed ``np.timedelta64``. Any other
+    dtype (text, datetime, timedelta, categorical, Arrow decimal) gives ``None``:
+    it is not read as a number, even when every value is missing, and a cast
+    would turn ``NaT`` into a finite number. An Arrow dictionary column is read
+    as the type of its values, and an Arrow ``null`` column, which has no other
+    type, as all missing.
+    """
+    dtype = column.dtype
+    kind = getattr(dtype, "kind", "O")
+    arrow_type = getattr(dtype, "pyarrow_dtype", None)
+    if arrow_type is not None:
+        import pyarrow as pa
+
+        if pa.types.is_null(arrow_type):
+            return np.full(len(column), np.nan, dtype=np.float64)
+        if pa.types.is_dictionary(arrow_type):
+            kind = pd.ArrowDtype(arrow_type.value_type).kind
+    if kind in "biuf":
+        if isinstance(dtype, np.dtype):
+            return column.to_numpy().astype(np.float64, copy=False)
+        # Nullable and Arrow columns: convert the non-null entries only, since
+        # pandas < 2 casts pd.NA before applying na_value and raises.
+        null = np.asarray(column.isna(), dtype=bool)
+        values = np.full(len(column), np.nan, dtype=np.float64)
+        values[~null] = column[~null].to_numpy(dtype=np.float64)
+        return values
+    if dtype != np.dtype(object):
+        return None
+    values = column.to_numpy()
+    missing = np.asarray(pd.isna(values), dtype=bool)
+    if not all(
+        isinstance(v, (numbers.Real, np.bool_)) and not isinstance(v, np.timedelta64)
+        for v in values[~missing]
+    ):
+        return None
+    return np.where(missing, np.nan, values).astype(np.float64)
+
+
+def _covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
+    """Covariate columns as one ``float64`` matrix, NaN where a value is missing.
+
+    Each column is read by :func:`_covariate_values`, so a ``bool`` column next
+    to a ``float64`` one, or nullable and Arrow-backed columns, give one numeric
+    matrix (selecting such columns with ``.values`` gives an ``object`` one).
+    When a column does not hold numbers, the matrix is returned as pandas gives
+    it, so a fit that failed on such covariates still fails.
+    """
+    if all(isinstance(t, np.dtype) and t == np.float64 for t in frame.dtypes):
+        return frame.to_numpy()
+    columns = [_covariate_values(column) for _, column in frame.items()]
+    if any(values is None for values in columns):
+        return frame.to_numpy()
+    if not columns:
+        return np.empty((len(frame), 0))
+    return np.column_stack(columns)
+
+
+def _float_covariates(data: pd.DataFrame, covariates: Iterable[Any]) -> pd.DataFrame:
+    """``data`` with its covariate columns stored so that they read as numbers.
+
+    A covariate that :func:`_covariate_values` reads as numbers is replaced by its
+    ``float64`` values, so ``data[covariates].to_numpy()`` is numeric and code
+    that writes floats into the columns can. Left as they are: NumPy integer and
+    float columns, which already mix into a numeric matrix, columns that do not
+    hold numbers, and columns whose values ``float64`` cannot hold exactly (an
+    integer above ``2**53``), since a covariate can also be the cluster or
+    another label column of the fit and must keep its labels. Returns ``data``
+    itself when nothing changes, and a shallow copy otherwise.
+    """
+    out = data
+    for name in dict.fromkeys(covariates):
+        column = data[name]
+        if isinstance(column.dtype, np.dtype) and column.dtype.kind in "iuf":
+            continue
+        values = _covariate_values(column)
+        if values is None:
+            continue
+        if getattr(column.dtype, "kind", "O") not in "bf":  # integers, object, dictionary
+            observed = ~np.isnan(values)
+            given = column.to_numpy(dtype=object)[observed]
+            # Compared as Python numbers, which is exact: NumPy would round an
+            # integer scalar to float first (np.int64(2**53 + 1) == 2.0**53).
+            exact = all(
+                (v.item() if isinstance(v, np.generic) else v) == f
+                for v, f in zip(given, values[observed].tolist())
+            )
+            if not exact:
+                continue
+        if out is data:
+            out = data.copy(deep=False)
+        out[name] = values
+    return out
 
 
 def validate_design_term_names(
@@ -479,6 +590,127 @@ def safe_inference_batch(effects, ses, alpha=0.05, df=None):
     ci_uppers[valid] = effects[valid] + crit * ses[valid]
 
     return t_stats, p_values, ci_lowers, ci_uppers
+
+
+#: A standard error at or below this share of the outcome's largest magnitude
+#: cannot be told apart from float64 rounding (REGISTRY, "Numerical
+#: conventions (all estimators)").
+ROUNDING_SE_RTOL = 1e-12
+
+_SCREEN_OFF: "ContextVar[bool]" = ContextVar("diff_diff_rounding_screen_off", default=False)
+
+
+@contextmanager
+def rounding_screen_off() -> Iterator[None]:
+    """Screens created inside this block withhold nothing.
+
+    For callers that judge a fit's headline standard error by a rule of their
+    own and need the computed value (``diagnose_design``). The fit still keeps
+    its outcome scale, so an ``aggregate()`` call after the block is screened.
+    """
+    token = _SCREEN_OFF.set(True)
+    try:
+        yield
+    finally:
+        _SCREEN_OFF.reset(token)
+
+
+def outcome_scale(parts: Iterable[Any]) -> Optional[float]:
+    """The largest finite ``|y|`` over arrays of outcomes, None if there is none."""
+    scale = None
+    for part in parts:
+        values = np.abs(np.asarray(part, dtype=np.float64))
+        largest = float(np.max(values, initial=-1.0, where=np.isfinite(values)))
+        if largest >= 0 and (scale is None or largest > scale):
+            scale = largest
+    return scale
+
+
+#: What a withheld row is: (kind, key), e.g. ``("cell", (2004, 2005))``.
+ScreenLabel = Tuple[str, Any]
+
+
+class RoundingScreen:
+    """Withholds inference whose standard error is only rounding residue.
+
+    A positive SE at or below ``ROUNDING_SE_RTOL * scale`` becomes NaN and its
+    label is recorded; the point estimate is never touched. Zero and NaN SEs
+    pass through unrecorded: a zero variance can be genuine (a full census),
+    and ``safe_inference`` already withholds inference for both. ``scale=None``
+    disables the screen, and so does :func:`rounding_screen_off`.
+    """
+
+    _NAMES = {
+        "overall": "the overall ATT",
+        "cell": "ATT(g,t)",
+        "event": "event time",
+        "group": "group",
+        "event_average": "the event-study average",
+    }
+
+    def __init__(self, scale: Optional[float]) -> None:
+        self.scale = None if _SCREEN_OFF.get() else scale
+        self.withheld: List[ScreenLabel] = []
+
+    def se(self, ses: Any, labels: Sequence[ScreenLabel]) -> np.ndarray:
+        """A copy of ``ses`` with the rounding-level ones set to NaN."""
+        out = np.array(ses, dtype=float)
+        if self.scale is None:
+            return out
+        with np.errstate(invalid="ignore"):
+            hit = (out > 0) & (out <= ROUNDING_SE_RTOL * self.scale)
+        self.withheld.extend(label for label, h in zip(labels, hit) if h)
+        out[hit] = np.nan
+        return out
+
+    def rows(self, rows: Dict[Any, Dict[str, Any]], kind: str) -> List[Any]:
+        """Screen finished result rows in place; return the withheld keys.
+
+        A row whose p-value is already NaN (undefined df, reference period)
+        keeps its SE and is not recorded.
+        """
+        keys = [k for k, row in rows.items() if np.isfinite(row["p_value"])]
+        ses = self.se([float(rows[k]["se"]) for k in keys], [(kind, k) for k in keys])
+        withheld = [k for k, se in zip(keys, ses) if np.isnan(se)]
+        for k in withheld:
+            rows[k].update(se=np.nan, t_stat=np.nan, p_value=np.nan, conf_int=(np.nan, np.nan))
+        return withheld
+
+    def scalar(
+        self, kind: str, se: float, t_stat: float, p_value: float, conf_int: Tuple[float, float]
+    ) -> Tuple[float, float, float, Tuple[float, float]]:
+        """:meth:`rows` for one estimate."""
+        row: Dict[str, Any] = {
+            "se": se,
+            "t_stat": t_stat,
+            "p_value": p_value,
+            "conf_int": conf_int,
+        }
+        self.rows({None: row}, kind)
+        return row["se"], row["t_stat"], row["p_value"], row["conf_int"]
+
+    def warn(self, estimator: str, kinds: Sequence[str], stacklevel: int) -> None:
+        """One warning naming the withheld rows of these kinds, if any.
+
+        ``stacklevel`` is what the caller would pass to ``warnings.warn``.
+        """
+        names = [
+            self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {key}"
+            for kind, key in self.withheld
+            if kind in kinds
+        ]
+        if not names:
+            return
+        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        warnings.warn(
+            f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
+            f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude), so "
+            f"SE, t-statistic, p-value and confidence interval are NaN: {shown}. The point "
+            f"estimates are unaffected. Usually the model explains the outcome exactly; if its "
+            f"level is very large relative to its variation, subtract a constant from it.",
+            RuntimeWarning,
+            stacklevel=stacklevel + 1,
+        )
 
 
 _DF_CONVENTIONS = ("residual", "cluster", "normal")

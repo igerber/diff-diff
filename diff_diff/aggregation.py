@@ -811,6 +811,12 @@ class AggregationMixin:
         :class:`~diff_diff.results_base.EventStudyResults`, every other type an
         :class:`AggregationResult`.
 
+        On ``CallawaySantAnna`` and staggered ``TripleDifference`` fits, rows
+        whose standard error is at the rounding level of the outcome have NaN
+        inference and stay out of ``vcov``. One ``RuntimeWarning`` names the
+        rows this call withholds; a type that returns what ``fit()`` stored
+        (``"simple"``, ``"total"``) adds none, since ``fit()`` has warned.
+
         Raises ``ValueError`` - never falls back silently - on an unsupported
         type, on a ``weights`` value this estimator does not accept, and on
         ``balance_e`` passed with a type that does not use it.

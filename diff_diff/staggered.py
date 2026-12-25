@@ -6,9 +6,8 @@ including the Callaway-Sant'Anna (2021) estimator.
 """
 
 import bisect
-import numbers
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -48,6 +47,9 @@ from diff_diff.staggered_results import (
 )
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
+    _covariate_matrix,
+    outcome_scale,
     safe_inference,
     safe_inference_batch,
     validate_anticipation,
@@ -189,6 +191,35 @@ def _replicate_se_from_per_gt_if(
     if not np.isfinite(variance) or variance <= 0.0:
         return float("nan"), int(n_valid)
     return float(np.sqrt(variance)), int(n_valid)
+
+
+def _contributing_outcomes(
+    precomputed: Dict[str, Any],
+    influence_func_info: Dict[Any, Dict[str, Any]],
+    select_base_period: Callable[[Any, Any, List], Optional[Any]],
+) -> Iterator[np.ndarray]:
+    """The positive-weight outcomes behind each estimated cell, in parts.
+
+    On a panel these are a cell's units at its two periods. An outcome no cell
+    uses (an always-treated unit, a not-yet-treated unit's later periods when
+    nothing is left to compare with) must not set the rounding cutoff.
+    """
+    is_panel = precomputed["is_panel"]
+    y = np.asarray(precomputed["outcome_matrix" if is_panel else "obs_outcome"])
+    weights = precomputed["survey_weights"]
+    for (g, t), info in influence_func_info.items():
+        base = select_base_period(g, t, precomputed["observed_sorted"]) if is_panel else None
+        for key in ("treated_idx", "control_idx"):
+            rows = np.asarray(info[key], dtype=int)
+            if weights is not None:
+                rows = rows[np.asarray(weights)[rows] > 0]
+            if not rows.size:  # a reference cell has no rows
+                continue
+            if is_panel:
+                for period in (base, t):
+                    yield y[rows, precomputed["period_to_col"][period]]
+            else:
+                yield y[rows]
 
 
 def _design_se_for_cell(
@@ -649,30 +680,6 @@ def _nan_gt_entry(
     if survey_weight_sum is not None:
         entry["survey_weight_sum"] = survey_weight_sum
     return entry
-
-
-def _rc_covariate_matrix(frame: pd.DataFrame) -> np.ndarray:
-    """Covariates of the repeated-cross-section route as ``float64``, NaN if missing.
-
-    A bool, integer or float matrix is cast. An ``object`` matrix (nullable
-    ``Float64`` / ``Int64`` columns, or ``object`` columns) is converted only
-    when every non-missing value is a real number and not a boxed
-    ``np.timedelta64``; missing values (``pd.NA``, ``None``, ``NaN``) become NaN.
-    Anything else (datetime or timedelta columns, other ``object`` values) is
-    returned as it is, as before this conversion existed: a cast would turn
-    ``NaT`` into a finite number.
-    """
-    values = frame.to_numpy()
-    if values.dtype.kind in "biuf":
-        return values.astype(np.float64)
-    if values.dtype != object:
-        return values
-    missing = np.asarray(pd.isna(values), dtype=bool)
-    if not all(
-        isinstance(v, numbers.Real) and not isinstance(v, np.timedelta64) for v in values[~missing]
-    ):
-        return values
-    return np.where(missing, np.nan, values).astype(np.float64)
 
 
 class CallawaySantAnna(
@@ -1300,10 +1307,14 @@ class CallawaySantAnna(
         covariate_by_period = None
         if covariates:
             covariate_by_period = {}
+            # One float64 matrix whatever each covariate's storage (bool next to
+            # float, nullable or Arrow-backed columns); missing values are NaN.
+            cov_values = _covariate_matrix(df[covariates])
             for t in time_periods:
-                period_data = df[df[time] == t].set_index(unit)
-                period_cov = period_data.reindex(all_units)[covariates]
-                covariate_by_period[t] = period_cov.values  # Shape: (n_units, n_covariates)
+                in_t = (df[time] == t).to_numpy()
+                period_cov = pd.DataFrame(cov_values[in_t], index=df.loc[in_t, unit])
+                # Shape: (n_units, n_covariates)
+                covariate_by_period[t] = period_cov.reindex(all_units).to_numpy()
 
         is_balanced = not np.any(np.isnan(outcome_matrix))
 
@@ -2434,7 +2445,11 @@ class CallawaySantAnna(
         CallawaySantAnnaResults
             Object containing all estimation results. Aggregations are a
             post-fit step: ``results.aggregate("simple" | "event_study" |
-            "group" | "total", balance_e=...)``.
+            "group" | "total", balance_e=...)``. A standard error at the
+            float64 rounding level of the outcome (at most ``1e-12`` of its
+            largest magnitude) is NaN together with its t-statistic, p-value
+            and confidence interval, with one ``RuntimeWarning`` naming the
+            affected estimates; the point estimates are kept.
 
         Raises
         ------
@@ -2624,9 +2639,11 @@ class CallawaySantAnna(
                 "allow_unbalanced_panel=True: routing the unbalanced panel "
                 "through the repeated-cross-section (RC) levels estimator to "
                 "match R `did::att_gt(allow_unbalanced_panel=TRUE)`. The RC "
-                "estimator assumes the population distribution of (Y, X, G) is "
-                "stable across periods (not data-checkable); standard errors "
-                "cluster the per-observation influence function by unit.",
+                "estimator assumes the joint population distribution of "
+                "treatment groups and covariates (G, X) is the same in every "
+                "period, which the fit does not test; standard errors "
+                "cluster the per-observation influence function by unit, or by "
+                "the `cluster` column when one is given.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2685,9 +2702,9 @@ class CallawaySantAnna(
             warnings.warn(
                 "panel=False uses repeated cross-section DRDID estimators "
                 "(Sant'Anna & Zhao 2020, Section 4) which assume stationary "
-                "cross-sectional sampling: the population distribution of "
-                "(Y, X, G) must be stable across periods. This assumption "
-                "is not data-checkable.",
+                "cross-sectional sampling: the joint population distribution "
+                "of treatment groups and covariates (G, X) must be the same in "
+                "every period. Outcomes may change. The fit does not test this.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -3508,6 +3525,20 @@ class CallawaySantAnna(
             if _left_out and not self._jackknife_refit:
                 warn_reference_left_out(type(self).__name__, _left_out)
 
+        # Withhold inference at the rounding level of the outcome. Each inference
+        # regime (analytical, bootstrap, jackknife) has its own screen, and the
+        # fit warns from the one whose inference it returns. A jackknife refit
+        # keeps only point estimates.
+        _scale = (
+            None
+            if self._jackknife_refit
+            else outcome_scale(
+                _contributing_outcomes(precomputed, influence_func_info, self._select_base_period)
+            )
+        )
+        _screen = RoundingScreen(_scale)
+        _screen.rows(group_time_effects, "cell")
+
         # Compute overall ATT (simple aggregation)
         overall_att, overall_se, overall_effective_df = self._aggregate_simple(
             group_time_effects, influence_func_info, df, unit, precomputed, first_treat=first_treat
@@ -3532,6 +3563,9 @@ class CallawaySantAnna(
             overall_se,
             alpha=self.alpha,
             df=df_survey,
+        )
+        overall_se, overall_t, overall_p, overall_ci = _screen.scalar(
+            "overall", overall_se, overall_t, overall_p, overall_ci
         )
 
         # Since 4.0 fit() computes no event-study / group surface: both are
@@ -3559,6 +3593,7 @@ class CallawaySantAnna(
         # Run bootstrap inference if requested
         bootstrap_results = None
         if self.n_bootstrap > 0 and influence_func_info:
+            _screen = RoundingScreen(_scale)
             bootstrap_results = self._run_multiplier_bootstrap(
                 group_time_effects=group_time_effects,
                 influence_func_info=influence_func_info,
@@ -3570,6 +3605,7 @@ class CallawaySantAnna(
                 unit=unit,
                 precomputed=precomputed,
                 cband=self.cband,
+                rounding_screen=_screen,
             )
 
             # Update estimates with bootstrap inference
@@ -3644,8 +3680,9 @@ class CallawaySantAnna(
             )
             if jackknife_payload.n_replicates < 2:
                 raise ValueError(_too_few_clusters_message(jackknife_payload.n_replicates))
+            _screen = RoundingScreen(_scale)
             overall_se, overall_t, overall_p, overall_ci = apply_to_fit(
-                jackknife_payload, overall_att, group_time_effects, self.alpha
+                jackknife_payload, overall_att, group_time_effects, self.alpha, _screen
             )
             for _message in fit_messages(
                 jackknife_payload,
@@ -3656,6 +3693,8 @@ class CallawaySantAnna(
                 _rebased,
             ):
                 warnings.warn(_message, UserWarning, stacklevel=2)
+
+        _screen.warn(type(self).__name__, ("overall", "cell"), stacklevel=2)
 
         # No fit-time event-study surface -> the bootstrap never builds
         # ``event_study_info`` and no simultaneous band is computed at fit;
@@ -3798,6 +3837,9 @@ class CallawaySantAnna(
             covariates=covariates,
             jackknife=jackknife_payload,
         )
+        if self.results_._aggregation_kit is not None:
+            self.results_._aggregation_kit.bookkeeping["outcome_scale"] = _scale
+        self.results_._headline_se_withheld = ("overall", None) in _screen.withheld
 
         self.is_fitted_ = True
         return self.results_
@@ -4622,7 +4664,7 @@ class CallawaySantAnna(
         # Covariates (observation-level, not per-period)
         obs_covariates = None
         if covariates:
-            obs_covariates = _rc_covariate_matrix(df[covariates])
+            obs_covariates = _covariate_matrix(df[covariates])
 
         # Survey weights (already per-observation for RCS)
         if resolved_survey is not None:

@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
+from scipy import optimize, sparse
 
 
 def generate_did_data(
@@ -1630,6 +1631,118 @@ def _rank_pair_weights(
             unit_weight[idx_s[y0_order]] = w_sorted
 
 
+def _check_conditional_pt_groups(n_units: int, n_never: int, never_treated_frac: float) -> None:
+    """Raise unless ``conditional_pt`` has both ever-treated and never-treated units."""
+    n_treated = n_units - n_never
+    if n_never < 1 or n_treated < 1:
+        raise ValueError(
+            "conditional_pt requires at least one ever-treated and one "
+            f"never-treated unit (n_units={n_units}, "
+            f"never_treated_frac={never_treated_frac} yields "
+            f"{n_never} never-treated, {n_treated} treated). "
+            "The x1 mean shift differentiates ever-treated from "
+            "never-treated units; both groups must be present."
+        )
+
+
+def _assign_cohorts_by_psu(
+    unit_stratum: np.ndarray,
+    unit_psu: np.ndarray,
+    cohort_periods: List[int],
+    never_treated_frac: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """
+    Assign whole PSUs to cohorts at random within strata (0 = never-treated).
+
+    Uses controlled rounding: group totals over all populated PSUs are rounded
+    by largest remainder, and each stratum gets the floor of its proportional
+    share per group plus at most one PSU. Rounding each stratum on its own would
+    repeat the same rounding error in every equal-sized stratum.
+    """
+    cohorts = sorted({int(g) for g in cohort_periods})
+    labels = np.array([0] + cohorts)
+    listed = np.array([sum(int(g) == c for g in cohort_periods) for c in cohorts], dtype=float)
+    shares = np.concatenate(
+        ([never_treated_frac], (1.0 - never_treated_frac) * listed / listed.sum())
+    )
+
+    def _floor(x: np.ndarray) -> np.ndarray:
+        # The tolerance keeps whole-number shares whole (0.29 * 100 < 29 in floats).
+        return np.floor(x + 1e-9).astype(int)
+
+    strata = np.unique(unit_stratum)
+    psus_by_stratum = [np.unique(unit_psu[unit_stratum == s]) for s in strata]
+    n_psu = np.array([len(p) for p in psus_by_stratum])
+    n_total = int(n_psu.sum())
+
+    # Largest-remainder totals over the whole design. Ties go to groups that would
+    # otherwise get no PSU, then at random.
+    base = _floor(shares * n_total)
+    remainder = np.round(shares * n_total - base, 9)
+    unserved = (shares > 0) & (base == 0)
+    order = np.lexsort((rng.random(len(labels)), ~unserved, -remainder))
+    n_extra = n_total - int(base.sum())
+    targets = base.copy()
+    targets[order[:n_extra]] += 1
+    empty = (shares > 0) & (targets == 0)
+    if empty.any():
+        share_text = ", ".join(
+            f"{'never-treated' if g == 0 else f'cohort {g}'}: share {s:.3f} -> {n} PSUs"
+            for g, s, n in zip(labels, shares, targets)
+        )
+        raise ValueError(
+            f"treatment_assignment='psu' cannot give every group a PSU: {n_total} "
+            f"populated PSUs in total ({share_text}). Use more PSUs (n_strata, "
+            "psu_per_stratum, n_units) or fewer groups."
+        )
+
+    # At most one PSU above the floor per group and stratum, largest deficits first
+    floors = _floor(np.outer(n_psu, shares))
+    counts = floors.copy()
+    deficit = targets - counts.sum(axis=0)
+    open_slots = n_psu - counts.sum(axis=1)
+    for s in np.lexsort((rng.random(len(strata)), -open_slots)):
+        ranked = np.lexsort((rng.random(len(labels)), -deficit))
+        picks = [k for k in ranked if deficit[k] > 0][: open_slots[s]]
+        counts[s, picks] += 1
+        deficit[picks] -= 1
+
+    if (deficit != 0).any() or (counts.sum(axis=1) != n_psu).any():
+        # The strata cannot hold these totals; look for another way to break the ties. This
+        # is a transportation problem, so a vertex of the linear program is a whole-number
+        # allocation. Random costs pick one of the vertices.
+        cutoff = remainder[order[n_extra - 1]] if n_extra else np.inf
+        lower = base + ((remainder > cutoff) | ((remainder == cutoff) & unserved))
+        upper = base + (remainder >= cutoff)
+        n_s, n_k = floors.shape
+        per_stratum = sparse.kron(sparse.eye(n_s), np.ones((1, n_k)), format="csr")
+        per_group = sparse.kron(np.ones((1, n_s)), sparse.eye(n_k), format="csr")
+        placed = floors.sum(axis=0)
+        solution = optimize.linprog(
+            rng.random(n_s * n_k),
+            A_ub=sparse.vstack([per_group, -per_group], format="csr"),
+            b_ub=np.concatenate([upper - placed, placed - lower]),
+            A_eq=per_stratum,
+            b_eq=n_psu - floors.sum(axis=1),
+            bounds=(0, 1),
+            method="highs-ds",
+        )
+        if solution.status != 0:
+            raise ValueError(
+                "treatment_assignment='psu' could not spread the cohorts over the strata "
+                f"(PSUs per stratum: {n_psu.tolist()}, group shares: {shares.tolist()}). "
+                "Change n_strata, psu_per_stratum, or the group shares."
+            )
+        counts = floors + np.rint(solution.x).astype(int).reshape(n_s, n_k)
+
+    # PSU ids are unique across strata
+    psus = np.concatenate(psus_by_stratum)
+    cohorts = np.concatenate([rng.permutation(np.repeat(labels, c)) for c in counts])
+    order = np.argsort(psus)
+    return cohorts[order][np.searchsorted(psus[order], unit_psu)].astype(int)
+
+
 def generate_survey_did_data(
     n_units: int = 200,
     n_periods: int = 8,
@@ -1660,6 +1773,7 @@ def generate_survey_did_data(
     covariate_effects: Optional[tuple] = None,
     te_covariate_interaction: float = 0.0,
     conditional_pt: float = 0.0,
+    treatment_assignment: str = "sequential",
 ) -> pd.DataFrame:
     """
     Generate synthetic staggered DiD data with survey structure.
@@ -1685,7 +1799,9 @@ def generate_survey_did_data(
         one pre-treatment period). Default derived from n_periods; [3, 5]
         when n_periods >= 8. Requires n_periods >= 4 when not specified.
     never_treated_frac : float, default=0.3
-        Fraction of units that are never treated.
+        Share that is never treated: a fraction of units with
+        ``treatment_assignment="sequential"``, a fraction of PSUs with
+        ``treatment_assignment="psu"`` (rounded as described there).
     treatment_effect : float, default=2.0
         True ATT for treated units.
     dynamic_effects : bool, default=False
@@ -1788,6 +1904,23 @@ def generate_survey_did_data(
         .. note:: When used with ``icc``, the ICC calibration is approximate
            because the x1 mean shift creates a mixture distribution with
            slightly higher marginal variance than the assumed Var(x1) = 1.
+    treatment_assignment : str, default="sequential"
+        How units are assigned to cohorts.
+
+        - ``"sequential"``: cohorts are contiguous blocks of units, in the
+          order never-treated, then each entry of ``cohort_periods``. Strata
+          are contiguous blocks as well, so cohort and stratum are strongly
+          associated, and a stratum can hold a single cohort.
+        - ``"psu"``: whole PSUs are assigned at random within each stratum, so
+          ``first_treat`` is constant within a PSU and cohorts are spread
+          across strata. Never-treated gets the share ``never_treated_frac``
+          of the PSUs that hold units, and the cohorts split the rest in
+          proportion to how often each is listed in ``cohort_periods``.
+          Totals are rounded across the whole design, and each stratum's count
+          is the floor of its proportional share or one more. Raises
+          ``ValueError`` if a group with a positive share would get no PSU,
+          or if no allocation meets both rules, which can
+          happen with few strata of unequal size.
 
     Returns
     -------
@@ -1852,6 +1985,12 @@ def generate_survey_did_data(
     if weight_variation not in valid_wv:
         raise ValueError(f"weight_variation must be one of {valid_wv}, got {weight_variation!r}")
 
+    valid_ta = ("sequential", "psu")
+    if treatment_assignment not in valid_ta:
+        raise ValueError(
+            f"treatment_assignment must be one of {valid_ta}, got {treatment_assignment!r}"
+        )
+
     # --- Validate research-grade DGP parameters ---
     if icc is not None:
         if not (0 < icc < 1):
@@ -1905,18 +2044,9 @@ def generate_survey_did_data(
         raise ValueError(f"conditional_pt must be finite, got {conditional_pt}")
     if conditional_pt != 0.0 and not add_covariates:
         raise ValueError("conditional_pt requires add_covariates=True")
-    if conditional_pt != 0.0:
-        n_never = int(n_units * never_treated_frac)
-        n_treated = n_units - n_never
-        if n_never < 1 or n_treated < 1:
-            raise ValueError(
-                "conditional_pt requires at least one ever-treated and one "
-                f"never-treated unit (n_units={n_units}, "
-                f"never_treated_frac={never_treated_frac} yields "
-                f"{n_never} never-treated, {n_treated} treated). "
-                "The x1 mean shift differentiates ever-treated from "
-                "never-treated units; both groups must be present."
-            )
+    if conditional_pt != 0.0 and treatment_assignment == "sequential":
+        # "psu" mode checks the realized counts after assignment instead.
+        _check_conditional_pt_groups(n_units, int(n_units * never_treated_frac), never_treated_frac)
 
     # --- ICC -> psu_re_sd resolution ---
     if icc is not None:
@@ -1965,16 +2095,23 @@ def generate_survey_did_data(
         unit_weight = 1.0 + scale * (unit_stratum / denom)
 
     # --- Treatment assignment (cohort structure) ---
-    n_never = int(n_units * never_treated_frac)
-    n_treated_total = n_units - n_never
-    n_per_cohort = n_treated_total // len(cohort_periods)
+    if treatment_assignment == "psu":
+        unit_cohort = _assign_cohorts_by_psu(
+            unit_stratum, unit_psu, cohort_periods, never_treated_frac, rng
+        )
+        if conditional_pt != 0.0:
+            _check_conditional_pt_groups(n_units, int(np.sum(unit_cohort == 0)), never_treated_frac)
+    else:
+        n_never = int(n_units * never_treated_frac)
+        n_treated_total = n_units - n_never
+        n_per_cohort = n_treated_total // len(cohort_periods)
 
-    unit_cohort = np.zeros(n_units, dtype=int)
-    ci = n_never
-    for i, g in enumerate(cohort_periods):
-        n_g = n_per_cohort if i < len(cohort_periods) - 1 else n_treated_total - ci + n_never
-        unit_cohort[ci : ci + n_g] = g
-        ci += n_g
+        unit_cohort = np.zeros(n_units, dtype=int)
+        ci = n_never
+        for i, g in enumerate(cohort_periods):
+            n_g = n_per_cohort if i < len(cohort_periods) - 1 else n_treated_total - ci + n_never
+            unit_cohort[ci : ci + n_g] = g
+            ci += n_g
 
     # --- JK1 early guard (configured count; populated count checked after build) ---
     if include_replicate_weights and n_psu_total < 2:

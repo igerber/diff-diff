@@ -1,0 +1,36 @@
+# The tests of the repository's tooling: .claude/, tools/, .github/ and CLAUDE.md.
+#
+# One path per line. tooling-tests.yml runs the tests/test_*.py entries. A pull request that
+# changes only files on this list and other tooling or docs files skips the test matrix
+# (the `select` job of rust-test.yml). The library's own tests do not belong here.
+tests/test_backlog.py
+tests/test_ci_test_halves.py
+tests/test_claim_workflow.py
+tests/test_codex_limited.py
+tests/test_command_contract.py
+tests/test_commit_message_safety.py
+tests/test_contrib_pr.py
+tests/test_evals_adapters.py
+tests/test_evals_engine.py
+tests/test_evals_runtime.py
+tests/test_fork_review_workflow.py
+tests/test_fork_sandbox.py
+tests/test_ledger_eval.py
+tests/test_model_eval.py
+tests/test_notebook_md_extract.py
+tests/test_openai_review.py
+tests/test_plan_review_eval.py
+tests/test_plan_review_hook.py
+tests/test_plan_review_skill.py
+tests/test_plan_snapshot.py
+tests/test_pr_prepare.py
+tests/test_pr_review_watch.py
+tests/test_premerge_scan.py
+tests/test_reviewer_audit.py
+tests/test_reviewer_verdict.py
+
+# Files that only these tests use.
+tests/_on_it_cases.py
+tests/fixtures/codex_stderr_0_162_1.txt
+tests/fixtures/codex_stderr_0_162_1_websearch.txt
+tests/fixtures/codex_stderr_0_172_0.txt

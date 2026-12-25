@@ -1009,14 +1009,18 @@ class TestSurveyDeltaInference:
         assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
 
     @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
-    def test_delta_warning_on_cells_reached_by_recentering(self, route):
+    @pytest.mark.parametrize("n_controls, warns", [(1, True), (10, False)])
+    def test_delta_warning_on_cells_reached_by_recentering(self, route, n_controls, warns):
         """trends_nonparam: set A adopts at period 1 and set B at period 3,
         each with its own never-treated controls (L_max=2). Set B's controls
-        never use periods 0-1 in a contrast, but they share a variance
-        cohort with set A's controls, whose contrasts do, so recentering
-        puts score mass on those cells. Splitting only those cells warns."""
+        never use periods 0-1 in a contrast. A single one is centered on the
+        controls of both sets, and set A's contrasts do use them, so
+        recentering puts score mass on those cells: splitting only those cells
+        warns. Several share a variance cohort within set B, which set A's
+        contrasts do not reach."""
         rng = np.random.default_rng(5)
-        paths = [[0, 1, 1, 1, 1]] * 10 + [[0] * 5] * 10 + [[0, 0, 0, 1, 1]] * 10 + [[0] * 5] * 10
+        paths = [[0, 1, 1, 1, 1]] * 10 + [[0] * 5] * 10 + [[0, 0, 0, 1, 1]] * 10
+        paths += [[0] * 5] * n_controls
         rows = [
             (g, t, d, int(g >= 20), rng.standard_normal() + 0.25 * d)
             for g, path in enumerate(paths)
@@ -1029,7 +1033,7 @@ class TestSurveyDeltaInference:
         if route == "jk1":
             R = 6
             frng = np.random.default_rng(1)
-            factors = frng.uniform(0.5, 1.5, (40, R))[df_["group"].to_numpy()]
+            factors = frng.uniform(0.5, 1.5, (len(paths), R))[df_["group"].to_numpy()]
             factors[split] = frng.uniform(0.5, 1.5, (split.sum(), R))
             for r in range(R):
                 df_[f"rep{r}"] = factors[:, r]
@@ -1054,7 +1058,7 @@ class TestSurveyDeltaInference:
                 survey_design=design,
             )
         assert np.isfinite(r.se) and r.se > 0
-        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == 1
+        assert len([w for w in caught if "shared baseline period" in str(w.message)]) == warns
 
     @pytest.mark.parametrize("route", ["psu", "psu_bootstrap", "jk1"])
     def test_delta_warning_silent_when_every_contrast_stays_in_one_psu(self, route):

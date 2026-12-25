@@ -7,12 +7,12 @@ bootstrap engines.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
 
 from diff_diff._backend import HAS_RUST_BACKEND, _rust_bootstrap_weights
-from diff_diff.utils import safe_inference_batch
+from diff_diff.utils import RoundingScreen, ScreenLabel, safe_inference_batch
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -314,6 +314,8 @@ def compute_effect_bootstrap_stats(
     boot_dist: np.ndarray,
     alpha: float = 0.05,
     context: str = "bootstrap distribution",
+    screen: Optional[RoundingScreen] = None,
+    label: ScreenLabel = ("overall", None),
 ) -> Tuple[float, Tuple[float, float], float]:
     """
     Compute bootstrap statistics for a single effect.
@@ -331,6 +333,12 @@ def compute_effect_bootstrap_stats(
         Significance level.
     context : str, optional
         Description for warning messages.
+    screen : RoundingScreen, optional
+        Withholds a standard error at the rounding level of the outcome:
+        all statistics are NaN and ``label`` is recorded on the screen,
+        whose owner issues the warning.
+    label : tuple, optional
+        ``(kind, key)`` naming this effect on ``screen``.
 
     Returns
     -------
@@ -384,6 +392,9 @@ def compute_effect_bootstrap_stats(
         )
         return np.nan, (np.nan, np.nan), np.nan
 
+    if screen is not None and np.isnan(screen.se([se], [label])[0]):
+        return np.nan, (np.nan, np.nan), np.nan
+
     ci = compute_percentile_ci(valid_dist, alpha)
     p_value = compute_bootstrap_pvalue(original_effect, valid_dist, n_valid=len(valid_dist))
     return se, ci, p_value
@@ -393,6 +404,8 @@ def compute_effect_bootstrap_stats_batch(
     original_effects: np.ndarray,
     bootstrap_matrix: np.ndarray,
     alpha: float = 0.05,
+    screen: Optional[RoundingScreen] = None,
+    labels: Optional[Sequence[ScreenLabel]] = None,
 ) -> tuple:
     """
     Batch-compute bootstrap statistics for multiple effects at once.
@@ -405,6 +418,11 @@ def compute_effect_bootstrap_stats_batch(
         Bootstrap distributions, shape (n_bootstrap, n_effects).
     alpha : float, default=0.05
         Significance level.
+    screen : RoundingScreen, optional
+        Withholds standard errors at the rounding level of the outcome, as
+        in :func:`compute_effect_bootstrap_stats`.
+    labels : sequence of tuple, optional
+        One ``(kind, key)`` per effect; required with ``screen``.
 
     Returns
     -------
@@ -417,6 +435,8 @@ def compute_effect_bootstrap_stats_batch(
     p_values : np.ndarray
         Bootstrap p-values for each effect.
     """
+    if screen is not None and labels is None:
+        raise ValueError("labels are required with screen")
     n_bootstrap, n_effects = bootstrap_matrix.shape
     ses = np.full(n_effects, np.nan)
     ci_lowers = np.full(n_effects, np.nan)
@@ -496,6 +516,10 @@ def compute_effect_bootstrap_stats_batch(
                 RuntimeWarning,
                 stacklevel=2,
             )
+        if screen is not None and labels is not None:
+            kept = np.flatnonzero(se_valid)
+            screened = screen.se(batch_ses[kept], [labels[idx[i]] for i in kept])
+            se_valid[kept] = ~np.isnan(screened)
         ses[idx[se_valid]] = batch_ses[se_valid]
         ci_lowers[idx[se_valid]] = batch_ci[0][se_valid]
         ci_uppers[idx[se_valid]] = batch_ci[1][se_valid]
@@ -510,6 +534,8 @@ def compute_effect_bootstrap_stats_batch(
                 bootstrap_matrix[:, j],
                 alpha=alpha,
                 context=f"effect {j}",
+                screen=screen,
+                label=labels[j] if labels is not None else ("overall", None),
             )
             ses[j] = se
             ci_lowers[j] = ci[0]

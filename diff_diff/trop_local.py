@@ -32,6 +32,16 @@ from diff_diff.trop_results import _PrecomputedStructures
 from diff_diff.utils import warn_if_not_converged
 
 
+def _drop_subnormal_weights(weights: np.ndarray) -> np.ndarray:
+    """Set kernel weights below the smallest normal double (about exp(-708.4)) to zero.
+
+    Such a weight has lost precision and its products round to zero, so a solver
+    cannot use it. Applied where the weights are made, so that the solvers and the
+    connected-support check see the same cells.
+    """
+    return np.where(weights < np.finfo(np.float64).tiny, 0.0, weights)
+
+
 def _treated_cell_is_estimable(
     control_mask: np.ndarray,
     Y: np.ndarray,
@@ -342,7 +352,7 @@ def _run_trop_bootstrap_loop(
     nonconverg_tracker) -> float`` performs the fixed-lambda refit -- the only thing
     that differs between the local and global methods. Returns the list of finite
     per-draw estimates and the shared non-convergence tracker; the caller keeps its
-    own (method-specific) warnings and ``np.std(ddof=1)`` SE computation.
+    own (method-specific) warnings and computes the SE with ``_bootstrap_se``.
     """
     bootstrap_estimates_list: List[float] = []
     nonconverg_tracker: List[int] = []
@@ -377,6 +387,123 @@ def _run_trop_bootstrap_loop(
             continue
 
     return bootstrap_estimates_list, nonconverg_tracker
+
+
+def _bootstrap_se(estimates: np.ndarray) -> float:
+    """Standard error of the successful bootstrap draws.
+
+    Divides by their number B, as Algorithm 3 of Athey et al. (2025) does, not B - 1.
+
+    NaN when fewer than two draws succeeded, or, with a warning, when every draw
+    equals every other (e.g. a census design, whose resampling adds no variance):
+    ``np.std`` of a constant can come back as a rounding-level positive number,
+    which would give a finite p-value.
+    """
+    estimates = np.asarray(estimates, dtype=float)
+    if estimates.size < 2:
+        return float("nan")
+    if estimates.max() == estimates.min():
+        warnings.warn(
+            "TROP bootstrap draws are all identical (the resampling adds no "
+            "variance), so the standard error and inference are NaN.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return float("nan")
+    return float(np.std(estimates))
+
+
+def _rao_wu_arm_draws(
+    data: pd.DataFrame, unit: str, treatment: str, resolved_survey, survey_design
+) -> Optional[Tuple[np.ndarray, Callable[[np.random.Generator], np.ndarray]]]:
+    """Rao-Wu weight draws with each survey stratum split by treatment arm.
+
+    Returns ``(treatment_group, draw)``: the units' ever-treated indicator and a
+    function giving one set of rescaled unit weights, both in sorted unit order.
+    Returns ``None`` when the variance is not identified (one unstratified PSU).
+
+    The pseudo-strata are (survey stratum x arm), or the arms alone without survey
+    strata. Each arm is given its parent stratum's sampling fraction
+    ``f_h = n_h / N_h``, with ``n_h`` the parent's PSU count: the population share
+    of an arm with ``n_ha`` PSUs is ``N_h * n_ha / n_h``. The arms of a census
+    stratum (``f_h = 1``) keep their weights in every draw. That is decided on the
+    parent, so an arm with one PSU does not enter the singleton pool of
+    ``lonely_psu="adjust"``; only a parent with one PSU does.
+    """
+    from diff_diff.bootstrap_utils import generate_rao_wu_weights
+    from diff_diff.linalg import _factorize_cluster_ids
+    from diff_diff.survey import ResolvedSurveyDesign
+
+    all_units = sorted(data[unit].unique())
+    n_units = len(all_units)
+    unit_ever_treated = data.groupby(unit)[treatment].max()
+    treatment_group = np.array([int(unit_ever_treated[u]) for u in all_units], dtype=np.int64)
+
+    # reset_index() brings the unit column back, since a survey field (such as the
+    # PSU) may name the unit column itself.
+    first_rows = data.groupby(unit).first().loc[all_units].reset_index()
+
+    if survey_design.weights is not None:
+        unit_weights = first_rows[survey_design.weights].values.astype(np.float64)
+    else:
+        unit_weights = np.ones(n_units, dtype=np.float64)
+
+    if survey_design.strata is not None:
+        parent = _factorize_cluster_ids(first_rows[survey_design.strata].values)
+        arm_strata = _factorize_cluster_ids(2 * parent + treatment_group)
+    else:
+        parent = np.zeros(n_units, dtype=np.int64)
+        arm_strata = treatment_group
+
+    if survey_design.psu is not None:
+        psu = _factorize_cluster_ids(first_rows[survey_design.psu].values)
+    else:
+        # Implicit PSU: each unit is its own PSU
+        psu = np.arange(n_units, dtype=np.int64)
+    if survey_design.psu is not None and survey_design.strata is None and len(np.unique(psu)) < 2:
+        return None
+
+    # generate_rao_wu_weights pools singletons by PSU label, so a label must not
+    # repeat across arm strata.
+    arm_psu = _factorize_cluster_ids(arm_strata * n_units + psu)
+
+    def psu_count(groups: np.ndarray) -> np.ndarray:
+        # Counted within group, so labels repeated across strata (nest=True) count
+        # once per stratum.
+        return pd.Series(psu).groupby(groups).transform("nunique").to_numpy()
+
+    varying = np.ones(n_units, dtype=bool)
+    fpc = None
+    if survey_design.fpc is not None:
+        population = first_rows[survey_design.fpc].values.astype(np.float64)
+        n_parent = psu_count(parent)
+        if np.any(population < n_parent):
+            bad = int(np.argmax(population < n_parent))
+            raise ValueError(
+                f"FPC ({population[bad]}) is less than the number of PSUs "
+                f"({n_parent[bad]}). FPC must be >= number of PSUs."
+            )
+        fpc = psu_count(arm_strata) * (population / n_parent)
+        varying = (population > n_parent) | (n_parent < 2)
+
+    arm_design = ResolvedSurveyDesign(
+        weights=unit_weights[varying],
+        weight_type=resolved_survey.weight_type,
+        strata=arm_strata[varying],
+        psu=arm_psu[varying],
+        fpc=None if fpc is None else fpc[varying],
+        n_strata=len(np.unique(arm_strata[varying])),
+        n_psu=len(np.unique(arm_psu[varying])),
+        lonely_psu=resolved_survey.lonely_psu,
+    )
+
+    def draw(rng: np.random.Generator) -> np.ndarray:
+        weights = unit_weights.copy()
+        if np.any(varying):
+            weights[varying] = generate_rao_wu_weights(arm_design, rng)
+        return weights
+
+    return treatment_group, draw
 
 
 # Module-level convergence tolerance for SVD singular value truncation.
@@ -765,7 +892,7 @@ class TROPLocalMixin:
         # Weight matrix: outer product (n_periods x n_units)
         W = np.outer(time_weights, unit_weights)
 
-        return W
+        return _drop_subnormal_weights(W)
 
     def _soft_threshold_svd(
         self,
@@ -1156,16 +1283,14 @@ class TROPLocalMixin:
         survey_design=None,
         unit_weight_arr: Optional[np.ndarray] = None,
         resolved_survey=None,
-        force_python: bool = False,
     ) -> Tuple[float, np.ndarray]:
         """
         Compute bootstrap standard error using unit-level block bootstrap.
 
-        ``force_python=True`` skips the Rust happy path so the cell-specific
-        estimability guard in ``_fit_with_fixed_lambda`` is applied per draw. The
-        point fit sets this whenever it trimmed any non-estimable treated cell
-        (the Rust per-cell tau path lacks the guard), keeping the bootstrap SE
-        and the point ATT on the same estimable-cell set.
+        Both backends recompute the kernel weights on each draw and skip a treated
+        cell those weights leave without control support, as the point fit does. A
+        draw with no estimable cell, or no survey weight on the estimable ones, is
+        a failed draw.
 
         When the optional Rust backend is available and the matrix parameters
         (Y, D, control_unit_idx) are provided, uses parallelized Rust
@@ -1263,17 +1388,13 @@ class TROPLocalMixin:
             rng, n_control_units, n_treated_units, self.n_bootstrap
         )
 
+        draws: Optional[Tuple[np.ndarray, int]] = None  # (estimates, non-converged fits)
+        context = "TROP local bootstrap"
+
         # Try Rust backend for parallel bootstrap (5-15x speedup)
         # Only used for pweight-only designs (no strata/PSU/FPC).
-        # Routed to the Python loop when the cell-specific estimability contract
-        # could diverge from Rust: (a) non_absorbing fits -- a fully non-absorbing
-        # panel can have zero never-treated units (empty control stratum -> Rust
-        # can return a degenerate ~0 SE), and the Rust per-cell tau path lacks the
-        # estimability guard; (b) force_python -- the point fit trimmed at least
-        # one non-estimable treated cell (e.g. an unbalanced absorbing panel), so
-        # the Rust path (no guard) would compute SE over a different cell set than
-        # the point ATT. The Python `_fit_with_fixed_lambda` enforces the guard
-        # per draw in both cases.
+        # non_absorbing fits use the Python loop: such a panel can have zero
+        # never-treated units, and the Rust refits need a control stratum.
         if (
             HAS_RUST_BACKEND
             and _rust_bootstrap_trop_variance is not None
@@ -1282,13 +1403,12 @@ class TROPLocalMixin:
             and D is not None
             and n_control_units > 0
             and not getattr(self, "non_absorbing", False)
-            and not force_python
         ):
             try:
                 control_mask = self._precomputed["control_mask"]
                 time_dist_matrix = self._precomputed["time_dist_matrix"].astype(np.int64)
 
-                bootstrap_estimates, se = _rust_bootstrap_trop_variance(
+                draws = _rust_bootstrap_trop_variance(
                     Y,
                     D.astype(np.float64),
                     control_mask.astype(np.uint8),
@@ -1303,15 +1423,7 @@ class TROPLocalMixin:
                     treated_idx,
                     unit_weight_arr,
                 )
-
-                if len(bootstrap_estimates) > 0:
-                    warn_bootstrap_failure_rate(
-                        n_success=len(bootstrap_estimates),
-                        n_attempted=self.n_bootstrap,
-                        context="TROP local bootstrap (Rust)",
-                    )
-                    return float(se), bootstrap_estimates
-                logger.debug("Rust bootstrap returned 0 samples, falling back to Python")
+                context += " (Rust)"
             except Exception as e:
                 logger.debug("Rust bootstrap variance failed, falling back to Python: %s", e)
                 warnings.warn(
@@ -1322,39 +1434,40 @@ class TROPLocalMixin:
                     stacklevel=2,
                 )
 
-        # Python fallback: consume the same indices the Rust branch would have used.
-        # Each draw keeps the full sample's calendar.
-        full_periods = sorted(data[time].unique())
-        bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
-            data,
-            unit,
-            control_units,
-            treated_units,
-            control_idx,
-            treated_idx,
-            n_control_units,
-            n_treated_units,
-            self.n_bootstrap,
-            # Fit with fixed lambda (skip LOOCV for speed)
-            lambda boot_data, tracker: self._fit_with_fixed_lambda(
-                boot_data,
-                outcome,
-                treatment,
+        if draws is None:
+            # Python fallback: consume the same indices the Rust branch would have used.
+            # Each draw keeps the full sample's calendar.
+            full_periods = sorted(data[time].unique())
+            bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
+                data,
                 unit,
-                time,
-                optimal_lambda,
-                survey_design=survey_design,
-                _nonconvergence_tracker=tracker,
-                all_periods=full_periods,
-            ),
-        )
+                control_units,
+                treated_units,
+                control_idx,
+                treated_idx,
+                n_control_units,
+                n_treated_units,
+                self.n_bootstrap,
+                # Fit with fixed lambda (skip LOOCV for speed)
+                lambda boot_data, tracker: self._fit_with_fixed_lambda(
+                    boot_data,
+                    outcome,
+                    treatment,
+                    unit,
+                    time,
+                    optimal_lambda,
+                    survey_design=survey_design,
+                    _nonconvergence_tracker=tracker,
+                    all_periods=full_periods,
+                ),
+            )
+            draws = np.array(bootstrap_estimates_list), len(nonconverg_tracker)
+        bootstrap_estimates, n_nonconverged = draws
 
-        bootstrap_estimates = np.array(bootstrap_estimates_list)
-
-        if nonconverg_tracker:
+        if n_nonconverged:
             warn_if_not_converged(
                 False,
-                f"TROP local bootstrap: {len(nonconverg_tracker)} non-converged "
+                f"TROP local bootstrap: {n_nonconverged} non-converged "
                 f"per-observation fits across {self.n_bootstrap} bootstrap replicates",
                 self.max_iter,
                 self.tol,
@@ -1363,13 +1476,12 @@ class TROPLocalMixin:
         warn_bootstrap_failure_rate(
             n_success=len(bootstrap_estimates),
             n_attempted=self.n_bootstrap,
-            context="TROP local bootstrap",
+            context=context,
         )
         if len(bootstrap_estimates) == 0:
             return np.nan, np.array([])
 
-        se = np.std(bootstrap_estimates, ddof=1)
-        return float(se), bootstrap_estimates
+        return _bootstrap_se(bootstrap_estimates), bootstrap_estimates
 
     def _bootstrap_rao_wu_local(
         self,
@@ -1408,81 +1520,11 @@ class TROPLocalMixin:
         Tuple[float, np.ndarray]
             (se, bootstrap_estimates).
         """
-
-        from diff_diff.bootstrap_utils import generate_rao_wu_weights
-        from diff_diff.linalg import _factorize_cluster_ids
-        from diff_diff.survey import ResolvedSurveyDesign
-
         rng = np.random.default_rng(self.seed)
-
-        # Build unit-level resolved survey with cross-classified strata
-        all_units = sorted(data[unit].unique())
-        n_units = len(all_units)
-
-        # Determine treatment status per unit
-        unit_ever_treated = data.groupby(unit)[treatment].max()
-        treatment_group = np.array([int(unit_ever_treated[u]) for u in all_units], dtype=np.int64)
-
-        # Extract unit-level survey design fields
-        # reset_index() brings the unit column back, since a survey field
-        # (such as the PSU) may name the unit column itself.
-        first_rows = data.groupby(unit).first().loc[all_units].reset_index()
-
-        # Weights (unit-level)
-        if survey_design.weights is not None:
-            unit_weights = first_rows[survey_design.weights].values.astype(np.float64)
-        else:
-            unit_weights = np.ones(n_units, dtype=np.float64)
-
-        # Strata: cross-classify survey strata x treatment group
-        if survey_design.strata is not None:
-            survey_strata = first_rows[survey_design.strata].values
-            cross_labels = np.array([f"{s}_{g}" for s, g in zip(survey_strata, treatment_group)])
-            cross_strata = _factorize_cluster_ids(cross_labels)
-        else:
-            # No survey strata: use treatment group as strata
-            cross_strata = treatment_group.copy()
-        n_strata = len(np.unique(cross_strata))
-
-        # PSU (unit-level)
-        psu_arr = None
-        n_psu = 0
-        if survey_design.psu is not None:
-            psu_raw = first_rows[survey_design.psu].values
-            if survey_design.nest and survey_design.strata is not None:
-                combined = np.array([f"{s}_{p}" for s, p in zip(cross_strata, psu_raw)])
-                psu_arr = _factorize_cluster_ids(combined)
-            else:
-                psu_arr = _factorize_cluster_ids(psu_raw)
-            n_psu = len(np.unique(psu_arr))
-        else:
-            # Implicit PSU: each unit is its own PSU
-            psu_arr = np.arange(n_units, dtype=np.int64)
-            n_psu = n_units
-
-        # FPC (unit-level)
-        fpc_arr = None
-        if survey_design.fpc is not None:
-            fpc_arr = first_rows[survey_design.fpc].values.astype(np.float64)
-
-        unit_resolved = ResolvedSurveyDesign(
-            weights=unit_weights,
-            weight_type=resolved_survey.weight_type,
-            strata=cross_strata,
-            psu=psu_arr,
-            fpc=fpc_arr,
-            n_strata=n_strata,
-            n_psu=n_psu,
-            lonely_psu=resolved_survey.lonely_psu,
-        )
-
-        # Check for unidentified variance (single unstratified PSU)
-        if (
-            survey_design.psu is not None
-            and unit_resolved.n_psu < 2
-            and survey_design.strata is None
-        ):
+        arm_draws = _rao_wu_arm_draws(data, unit, treatment, resolved_survey, survey_design)
+        if arm_draws is None:
             return np.nan, np.array([])
+        _, draw_weights = arm_draws
 
         # Bootstrap loop: refit the full model per draw with Rao-Wu rescaled
         # weights, mirroring the physical-resampling bootstrap but using weight
@@ -1493,7 +1535,7 @@ class TROPLocalMixin:
         for _ in range(self.n_bootstrap):
             try:
                 # Generate Rao-Wu rescaled unit weights
-                boot_weights = generate_rao_wu_weights(unit_resolved, rng)
+                boot_weights = draw_weights(rng)
 
                 # Skip if all weights are zero
                 if boot_weights.sum() == 0:
@@ -1536,8 +1578,7 @@ class TROPLocalMixin:
         if len(bootstrap_estimates) == 0:
             return np.nan, np.array([])
 
-        se = np.std(bootstrap_estimates, ddof=1)
-        return float(se), bootstrap_estimates
+        return _bootstrap_se(bootstrap_estimates), bootstrap_estimates
 
     def _fit_with_fixed_lambda(
         self,

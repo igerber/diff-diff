@@ -1575,29 +1575,22 @@ class TestTROPMissingControlSupport:
         texts = [str(w.message) for w in caught]
         assert any("Only 3 of 6 treated" in t for t in texts), texts
 
+    @pytest.mark.parametrize("backend", ["rust", "python"])
     @pytest.mark.parametrize("case", ["missing-outcome", "zero-kernel-weight"])
     @pytest.mark.parametrize("method", ["local", "global"])
-    def test_losable_support_skips_the_unguarded_rust_bootstrap(self, method, case, monkeypatch):
-        # The Rust refits lack the control-support guard, so a resample that drops
-        # the only observed control at period 4 would be fitted unguarded.
+    def test_draws_that_lose_support_are_guarded(self, method, case, backend, monkeypatch):
         import diff_diff.trop_global as trop_global
         import diff_diff.trop_local as trop_local
 
-        calls = []
-
-        def record(*args, **kwargs):
-            # Recorded, not raised: the bootstrap catches exceptions from Rust and
-            # falls back to Python, which would hide a raise here.
-            calls.append(1)
-            raise RuntimeError("Rust bootstrap called on an outcome with missing cells")
-
-        monkeypatch.setattr(trop_local, "_rust_bootstrap_trop_variance", record)
-        monkeypatch.setattr(trop_global, "_rust_bootstrap_trop_variance_global", record)
-        monkeypatch.setattr(trop_local, "HAS_RUST_BACKEND", True)
-        monkeypatch.setattr(trop_global, "HAS_RUST_BACKEND", True)
+        module = trop_local if method == "local" else trop_global
+        if backend == "rust" and not module.HAS_RUST_BACKEND:
+            pytest.skip("Rust backend not built")
+        monkeypatch.setattr(module, "HAS_RUST_BACKEND", backend == "rust")
         if case == "missing-outcome":
+            # Only control 3 is observed at period 4: a resample without it keeps
+            # the period-3 effects and drops the period-4 ones.
             df = _trop_panel(missing_controls_at_last=[4, 5, 6, 7])
-            ctor = TROP_UNIFORM
+            ctor = {**TROP_UNIFORM, "lambda_nn_grid": [np.inf]}
         else:
             # Fully observed, but four controls sit so far from the treated units
             # that their kernel weight underflows to 0: a resample that drops the
@@ -1608,14 +1601,35 @@ class TestTROPMissingControlSupport:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             res = diff_diff.TROP(method=method, **ctor).fit(df, **TROP_KW)
-        assert calls == []
-        assert np.isfinite(res.att) and np.isfinite(res.se)
-        if case == "zero-kernel-weight":
-            # 9 of the 20 draws drop the only positively-weighted control; the
-            # guarded refits count them as failures and say so.
-            texts = [str(w.message) for w in caught]
+        texts = [str(w.message) for w in caught]
+        if case == "missing-outcome":
+            # Uniform weights: each draw is a two-way fixed-effects fit by hand.
+            from diff_diff.bootstrap_utils import stratified_bootstrap_indices
+
+            Y = df.pivot(index="time", columns="unit", values="outcome").to_numpy()
+            control, treated = stratified_bootstrap_indices(np.random.default_rng(0), 5, 3, 20)
+            expected = []
+            for c, tr in zip(control + 3, treated):
+                units = np.r_[c, tr]
+                last = 5 if 3 in c else 4  # without control 3, period 4 has no support
+                X, y = [], []
+                for j, u in enumerate(units):
+                    for t in range(last if j < 5 else 3):
+                        if np.isfinite(Y[t, u]):
+                            X.append(np.r_[np.arange(8) == j, np.arange(last) == t].astype(float))
+                            y.append(Y[t, u])
+                fit = np.linalg.lstsq(np.array(X), np.array(y), rcond=None)[0]
+                unit_fe, time_fe = fit[5:8], fit[8:]
+                effects = Y[3:last, tr] - unit_fe - time_fe[3:, np.newaxis]
+                expected.append(effects.mean())
+            assert any(3 not in c for c in control + 3)
+            np.testing.assert_allclose(
+                np.sort(res.bootstrap_distribution), np.sort(expected), atol=1e-4
+            )
+        else:
+            # 9 of the 20 draws drop the only positively-weighted control.
             assert any("Only 11/20 bootstrap iterations succeeded" in m for m in texts), texts
-            np.testing.assert_allclose(res.se, 0.545, atol=5e-4)
+            np.testing.assert_allclose(res.se, 0.545 * np.sqrt(10 / 11), atol=5e-4)
 
     @pytest.mark.parametrize("method", ["local", "global"])
     @pytest.mark.parametrize("panel", ["missing-pre-periods", "complete"])
@@ -1690,7 +1704,10 @@ def test_trop_rao_wu_draw_with_zero_estimable_mass_is_a_failed_draw(method):
         res = diff_diff.TROP(method=method, **TROP_UNIFORM).fit(
             df, survey_design=diff_diff.SurveyDesign(weights="w", psu="psu"), **TROP_KW
         )
-    assert np.isfinite(res.att) and np.isfinite(res.se)
+    # The successful draws all give unit 2's effect, so they carry no SE.
+    assert np.isfinite(res.att) and np.isnan(res.se)
+    np.testing.assert_allclose(res.bootstrap_distribution, res.att, rtol=1e-12)
+    assert len(res.bootstrap_distribution) == 12
     texts = [str(w.message) for w in caught]
     assert any("Only 12/20 bootstrap iterations succeeded" in m for m in texts), texts
 
@@ -1731,14 +1748,13 @@ def test_trop_bootstrap_draw_keeps_the_full_calendar(monkeypatch, method):
             seed=0,
         ).fit(df, outcome="outcome", treatment="treated", unit="unit", time="time")
     np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [11.0, 19.0], atol=1e-5)
-    np.testing.assert_allclose(res.se, 8.0 / np.sqrt(2.0), atol=1e-5)
+    np.testing.assert_allclose(res.se, 8.0 / 2, atol=1e-5)
 
 
 @pytest.mark.parametrize("lambda_nn", [np.inf, 0.1])
 @pytest.mark.parametrize("method", ["local", "global"])
 def test_trop_missing_treated_outcome_keeps_the_rust_bootstrap(monkeypatch, method, lambda_nn):
-    # A missing treated outcome removes no control cell, so a resample cannot lose
-    # support through it: the Rust bootstrap still runs, and matches the guarded
+    # The Rust bootstrap runs on a panel with a missing outcome, and matches the
     # Python refits draw for draw.
     import diff_diff.trop_global as trop_global
     import diff_diff.trop_local as trop_local
@@ -1829,7 +1845,7 @@ def test_trop_weighted_draw_with_no_observed_treated_mass_is_a_failed_draw(monke
             survey_design=diff_diff.SurveyDesign(weights="w"),
         )
     np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [4.0, 8.0], atol=1e-5)
-    np.testing.assert_allclose(res.se, 4.0 / np.sqrt(2.0), atol=1e-5)
+    np.testing.assert_allclose(res.se, 4.0 / 2, atol=1e-5)
     texts = [str(w.message) for w in caught]
     assert any("Only 2/3 bootstrap iterations succeeded" in t for t in texts), texts
 
@@ -1838,8 +1854,7 @@ def test_trop_weighted_draw_with_no_observed_treated_mass_is_a_failed_draw(monke
 @pytest.mark.parametrize("method", ["local", "global"])
 def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method, ids):
     # Treated IDs 0 and 1 alone would infer int64, controls above 2**63 uint64; a
-    # float64 cast of the pooled IDs would merge the two controls (IC-07). The
-    # missing final outcome routes a Rust-enabled fit to the Python refits.
+    # float64 cast of the pooled IDs would merge the two controls (IC-07).
     rows = []
     for k, u in enumerate(ids):
         for t in range(4):
@@ -1865,7 +1880,7 @@ def test_trop_bootstrap_keeps_large_uint64_unit_ids_distinct(monkeypatch, method
             seed=0,
         ).fit(df, outcome="outcome", treatment="treated", unit="unit", time="time")
     np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [2.0, 6.0], atol=1e-5)
-    np.testing.assert_allclose(res.se, 4.0 / np.sqrt(2.0), atol=1e-5)
+    np.testing.assert_allclose(res.se, 4.0 / 2, atol=1e-5)
 
 
 @pytest.mark.parametrize("method", ["local", "global"])
@@ -1888,12 +1903,9 @@ def test_trop_no_observed_treated_pre_period_gives_nan_not_an_error(method):
     )
 
 
-def test_trop_global_tiny_positive_weights_still_refused_loudly():
-    # Complete panel, every control edge has a positive (underflowing) kernel
-    # weight: this is not an empty support graph, so the empty-support branch
-    # must not turn it into NaN effects with a survey-weight diagnosis. The
-    # solver's absolute weight floor still refuses it loudly, as on main
-    # (tracked in TODO.md; the fix should make this an ATT of 3).
+def test_trop_global_tiny_positive_weights_give_the_weighted_fit():
+    # Complete panel whose control weights are all positive but near exp(-50): the
+    # weighted fixed-effects fit identifies an ATT of 3 whatever their scale.
     rows = []
     for u, (offset, treated) in enumerate([(0, 1), (100, 1), (0, 0), (100, 0)]):
         for t in range(3):
@@ -1907,10 +1919,12 @@ def test_trop_global_tiny_positive_weights_still_refused_loudly():
         n_bootstrap=10,
         seed=0,
     )
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        with pytest.raises(ValueError, match="All weights are zero"):
-            est.fit(pd.DataFrame(rows), **TROP_KW)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = est.fit(pd.DataFrame(rows), **TROP_KW)
+    assert not [w for w in caught if "LOOCV" in str(w.message) or "defaults" in str(w.message)]
+    assert (res.lambda_time, res.lambda_unit) == (0.0, 1.0)
+    np.testing.assert_allclose(res.att, 3.0, atol=1e-10)
 
 
 def test_trop_global_support_check_matches_the_per_cell_rule():
@@ -3762,6 +3776,9 @@ class TestIC03Survey:
                     rows += [dict(time=t, first_treat=g, x1=a, x2=b, outcome=y)] * n
         df = pd.DataFrame(rows, dtype=float)
         df["psu"] = np.arange(len(df)) % 10
+        # PSU effects that average 0 in every cell: the ATT stays 1, the SE is not 0.
+        noisy = (df["first_treat"] == 0) & (df["time"] == 2)
+        df.loc[noisy, "outcome"] += (df.loc[noisy, "psu"] - 4.5) / 10
         extra = df.iloc[[5]].assign(x1=1e10, x2=1e10, outcome=np.nan)
         fits = []
         for frame in (df, pd.concat([df, extra], ignore_index=True)):
@@ -3779,7 +3796,8 @@ class TestIC03Survey:
             )
         ref, res = fits
         np.testing.assert_allclose(res.att, 1.0, rtol=1e-10)
-        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10, atol=1e-12)
+        assert ref.se > 0.01
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
         assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
 
     @pytest.mark.parametrize("method", ["ipw", "dr"])
@@ -5060,8 +5078,6 @@ KNOWN_FAILURES = {
         for method in ("cic", "qdid")
         for kind in ("plus-1e3", "times-1e6", "times-1e-6", "plus-1e7")
     },
-    ("StackedDiD-default+cov", "times-1e6"): ("#1065", _ANY, "Covariate balancing failed"),
-    ("StackedDiD-default+cov", "times-1e-6"): ("#1065", _ANY, None),
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
@@ -5100,13 +5116,9 @@ KNOWN_FAILURES = {
 }
 
 # Known failures that rounding decides, so they happen on some platforms only: whether the
-# entropy solver ends within its absolute tolerance, and whether the rank check of the
-# propensity model drops the intercept, which changes the matches. These may pass; every
-# other known failure must fail.
-PLATFORM_DEPENDENT = {
-    ("StackedDiD-default+cov", "times-1e6"),
-    ("LWDiD-default+cov-psm", "plus-1e7"),
-}
+# rank check of the propensity model drops the intercept, which changes the matches. These
+# may pass; every other known failure must fail.
+PLATFORM_DEPENDENT = {("LWDiD-default+cov-psm", "plus-1e7")}
 
 # The known failures that also drop outputs, resize them or turn finite ones into NaN, and
 # the outputs concerned. Anywhere else that is a new failure.

@@ -76,7 +76,7 @@ from diff_diff.power import (
     simulate_power,
 )
 from diff_diff.results_base import Diagnostic, EventStudyResults
-from diff_diff.utils import safe_inference
+from diff_diff.utils import rounding_screen_off, safe_inference
 
 __all__ = [
     "diagnose_design",
@@ -1201,7 +1201,8 @@ class _PlaceboFit:
     def fit(self, data: pd.DataFrame, **kwargs: Any) -> Any:
         self.n_fits += 1
         try:
-            result = self._estimator.fit(data, **kwargs)
+            with rounding_screen_off():  # _rounding_problem judges the computed SE
+                result = self._estimator.fit(data, **kwargs)
             if _has_scalar_inference(result) and _has_finite_inference(result):
                 problem = _rounding_problem(data, result, self._estimator, kwargs)
                 if problem is not None:
@@ -2436,7 +2437,8 @@ def _rounding_problem(
     shifted = data.copy()
     shifted[outcome] = shifted[outcome].to_numpy(dtype=np.float64) + shift
     try:
-        repeat = _clone(estimator).fit(shifted, **fit_kwargs)
+        with rounding_screen_off():
+            repeat = _clone(estimator).fit(shifted, **fit_kwargs)
         repeat_se = abs(float(repeat.se))
     except _DATA_DEPENDENT_ERRORS:
         return _NOISELESS_MESSAGE
@@ -2787,7 +2789,8 @@ def _preflight(
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
         try:
-            result = _clone(estimator).fit(frame, **fit_kwargs)
+            with rounding_screen_off():
+                result = _clone(estimator).fit(frame, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
             if first_error is None:
                 first_error = f"{type(exc).__name__}: {exc}"
@@ -3400,7 +3403,8 @@ def _preflight_dates(
     for position in positions:
         window = frame(int(position))
         try:
-            result = _clone(estimator).fit(window, **fit_kwargs)
+            with rounding_screen_off():
+                result = _clone(estimator).fit(window, **fit_kwargs)
         except _DATA_DEPENDENT_ERRORS as exc:
             if first_error is None:
                 first_error = f"{type(exc).__name__}: {exc}"

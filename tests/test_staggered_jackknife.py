@@ -629,9 +629,13 @@ class TestEstimationSample:
         np.testing.assert_allclose(jk.se, eq20(full.att, [r.att for r in reps]), rtol=1e-12)
         got = es_frame(jk)
         rep_att = np.array([es_frame(r)["att"].reindex(got.index).to_numpy() for r in reps])
-        np.testing.assert_allclose(
-            got["se"], eq20(es_frame(full)["att"].to_numpy(), rep_att), rtol=1e-12, atol=1e-15
-        )
+        expected = eq20(es_frame(full)["att"].to_numpy(), rep_att)
+        # The outcome has no noise: a horizon whose replicates differ only at
+        # rounding level has its SE withheld (NaN) or exactly 0.
+        residue = expected < 1e-12 * 3.0
+        assert not residue.all()
+        np.testing.assert_allclose(got["se"][~residue], expected[~residue], rtol=1e-12)
+        assert (np.isnan(got["se"][residue]) | (got["se"][residue] == 0)).all()
         # Without a cluster column cells are weighted by their own counts,
         # the one-period units enter nothing, and they are not deleted.
         unit_jk = quiet_fit(CallawaySantAnna(vcov_type="jackknife"), data)

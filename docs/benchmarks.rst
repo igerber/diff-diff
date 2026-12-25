@@ -858,6 +858,10 @@ comparisons match to machine precision (differences < 1e-10).
 
 **Suite B — NHANES (TSL with Strata + PSU + nest=TRUE):**
 
+This suite checks that both packages give the same numbers for the same inputs. It uses the exam
+weights and counts the five "refused" and "don't know" answers as uninsured. For an analysis with
+the interview weights that suit an insurance question, see :doc:`tutorials/16_survey_did`.
+
 .. list-table::
    :header-rows: 1
    :widths: 10 30 20 20 20
@@ -923,10 +927,11 @@ comparisons match to machine precision (differences < 1e-10).
 
 3. **Known differences:** A4 (TWFE) validates ATT only — SE differs because
    TWFE absorbs unit fixed effects. A5 (subpopulation) validates ATT/SE but
-   df differs: ``subpopulation()`` preserves all strata (df=397) while R's
-   ``subset()`` drops empty strata (df=199). This is a documented deviation
-   (see the "Survey Data Support" section of the :doc:`Methodology Registry </methodology/REGISTRY>`); the
-   diff-diff approach is conservative per Lumley (2004).
+   df differs: ``subpopulation()`` counts every PSU and stratum of the design
+   (df=397) while R's ``subset()`` counts only those with positive weight
+   (df=199). The larger df gives a slightly narrower t-based CI. This is a
+   documented deviation (see the "Survey Data Support" section of the
+   :doc:`Methodology Registry </methodology/REGISTRY>`).
 
 Survey Estimator Validation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
