@@ -460,3 +460,66 @@ class TestChangRCSSlopeWeights:
             chang_rcs_score_augmented(summand, D, T, y, m2, ps, theta, p_hat, lam_hat, weights=w),
         )
         assert g2 == chang_rcs_lambda_slope(y, D, T, m2, ps, p_hat, lam_hat, weights=w)
+
+
+def _score_inputs(seed=0, n=80):
+    rng = np.random.default_rng(seed)
+    D = (np.arange(n) < 30).astype(float)
+    z, u = rng.normal(size=n), rng.normal(size=n)
+    dY = rng.normal(size=n) + z
+    index = 0.3 * z - 0.2 * u
+    ps = 1.0 / (1.0 + np.exp(-index))
+    return dY, D, z, u, ps
+
+
+def test_first_stage_terms_survive_near_collinearity():
+    """An exact change of basis with a nearly collinear pair (singular-value
+    ratio about 1e-6, below the old rank-guarded cutoff) leaves the influence
+    function unchanged."""
+    dY, D, z, u, ps = _score_inputs()
+    one = np.ones_like(z)
+    X = np.column_stack([one, z, u])
+    gamma = np.linalg.lstsq(X[D == 0], dY[D == 0], rcond=None)[0]
+    s = 2.0**-20
+    X_near = np.column_stack([one, z, z + s * u])
+    gamma_near = np.array([gamma[0], gamma[1] - gamma[2] / s, gamma[2] / s])
+    np.testing.assert_allclose(
+        _dr_inf_func(dY, D, X_near, gamma_near, ps),
+        _dr_inf_func(dY, D, X, gamma, ps),
+        atol=1e-7,
+    )
+
+
+def test_kept_masks_drop_the_columns_a_fit_dropped():
+    """A column both fits dropped contributes nothing, whatever it holds."""
+    from diff_diff._dr_scores import drdid_panel_inf_func
+
+    dY, D, z, u, ps = _score_inputs()
+    X = np.column_stack([np.ones_like(z), z])
+    gamma = np.linalg.lstsq(X[D == 0], dY[D == 0], rcond=None)[0]
+    kept = np.array([True, True, False])
+    got = drdid_panel_inf_func(
+        dY, D, np.column_stack([X, u]), np.r_[gamma, 0.0], ps, or_kept=kept, ps_kept=kept
+    )
+    np.testing.assert_allclose(got, _dr_inf_func(dY, D, X, gamma, ps), atol=1e-12)
+
+
+@pytest.mark.parametrize("name", ["or_kept", "ps_kept"])
+@pytest.mark.parametrize("mask", [np.array([True]), np.array([1, 1])])
+def test_kept_masks_are_validated(name, mask):
+    from diff_diff._dr_scores import drdid_panel_inf_func
+
+    dY, D, z, _, ps = _score_inputs()
+    X = np.column_stack([np.ones_like(z), z])
+    with pytest.raises(ValueError, match=f"{name} must be a boolean mask"):
+        drdid_panel_inf_func(dY, D, X, np.zeros(2), ps, **{name: mask})
+
+
+def test_ps_fit_is_validated():
+    from diff_diff._dr_scores import drdid_panel_inf_func
+
+    dY, D, z, _, ps = _score_inputs()
+    X = np.column_stack([np.ones_like(z), z])
+    for bad in (ps[:-1], np.full_like(ps, 1.5), np.full_like(ps, np.nan)):
+        with pytest.raises(ValueError, match="ps_fit must hold one probability"):
+            drdid_panel_inf_func(dY, D, X, np.zeros(2), ps, ps_fit=bad)

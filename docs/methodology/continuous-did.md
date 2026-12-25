@@ -218,8 +218,7 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   this references the zero-dose baseline, `ACRT(d_1) = ATT(d_1)/d_1`, so a single positive dose
   (`J = 1`, e.g. binary `D in {0,1}`) gives `ACRT(d_1) = ATT(d_1)/d_1` and, for `d_1 = 1`, the
   documented binary identity `ACRT = ATT`. **reg vs dr:** the constant DR augmentation cancels in the
-  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there, the SE unless a nearly
-  collinear covariate pair separates their control influence functions, REGISTRY Note #5), but `ACRT(d_1)` references
+  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there), but `ACRT(d_1)` references
   the fixed baseline `ATT(0) = 0`, so reg and dr differ at `ACRT(d_1)` by `eta_cont/d_1` (the dr
   influence function carries the augmentation variance there). R `contdid` v0.1.0 does not implement
   the discrete path (§9, "Current limitations"), so there is no external R anchor — validated R-free

@@ -8,8 +8,8 @@ interchangeable:
   doubly-robust panel influence function (``DRDID::drdid_panel$att.inf.func``
   parity), including the first-stage nuisance-correction terms.
   Algebra-preserving relocation from ``ContinuousDiD._dr_cell_inf_func``
-  (fail-closed input validation added; the mathematical body is unchanged); the relocation is pinned
-  by committed oracles in ``tests/test_dr_scores.py``.
+  (fail-closed input validation added; the first-stage terms are built on the directions each
+  nuisance fit kept); pinned by committed oracles in ``tests/test_dr_scores.py``.
 - :func:`chang_panel_score` / :func:`chang_panel_score_augmented` — the
   Chang (2020) Neyman-orthogonal Case 1 (repeated outcomes) score for
   cross-fitted (DML) nuisances, normalized by the unconditional treated share
@@ -55,7 +55,9 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from diff_diff.linalg import _rank_guarded_inv
+# Relative singular-value cutoff of the outcome solve (``linalg.solve_ols``:
+# gelsd on the unit-norm design).
+_OUTCOME_SOLVE_COND = 1e-7
 
 __all__ = [
     "drdid_panel_inf_func",
@@ -69,12 +71,46 @@ __all__ = [
 ]
 
 
+def _normal_equation_score(
+    X: np.ndarray, kept: np.ndarray, n: int, rcond: float, sqrt_w: Optional[np.ndarray] = None
+) -> np.ndarray:
+    """``X_i' (X' W X / n)^+`` per row, on the directions a least-squares fit kept.
+
+    ``kept`` marks the columns the fit kept; among them, directions whose
+    singular value is at or below ``rcond`` times the largest one are dropped,
+    as in the fit's own solve: of the unit-norm design, with its rows then
+    weighted (not normalized again). A
+    nuisance influence function built from it is therefore that of the fit the
+    point estimate used (issue #1006). With ``W^{1/2} (X_kept / norm) = U S V'``
+    it is ``n W^{-1/2} U S^{-1} V' / norm``, formed without the Gram matrix,
+    which squares the condition number and overflows for covariates of tiny
+    magnitude. Dropped columns get zeros. ``sqrt_w`` must be positive.
+    """
+    out = np.zeros(X.shape)
+    Xk = X[:, kept]
+    if Xk.size == 0:
+        return out
+    norm = np.linalg.norm(Xk, axis=0)
+    norm[norm == 0] = 1.0
+    Xk = Xk / norm
+    if sqrt_w is not None:
+        Xk = Xk * sqrt_w[:, np.newaxis]
+    u, sv, vt = np.linalg.svd(Xk, full_matrices=False)
+    keep = sv > rcond * sv[0]
+    score = n * ((u[:, keep] / sv[keep]) @ vt[keep]) / norm
+    out[:, kept] = score if sqrt_w is None else score / sqrt_w[:, np.newaxis]
+    return out
+
+
 def drdid_panel_inf_func(
     dY: np.ndarray,
     D: np.ndarray,
     X: np.ndarray,
     gamma: np.ndarray,
     ps: np.ndarray,
+    or_kept: Optional[np.ndarray] = None,
+    ps_kept: Optional[np.ndarray] = None,
+    ps_fit: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """DRDID ``drdid_panel`` doubly-robust per-unit influence function.
 
@@ -82,7 +118,7 @@ def drdid_panel_inf_func(
     propensity already clipped so no drop-trimming). Units are ordered
     treated-then-control. Validated to ~1e-13 against DRDID in the original
     spike; the algebra-preserving relocation from
-    ``ContinuousDiD._dr_cell_inf_func`` (validation added, body unchanged) is pinned
+    ``ContinuousDiD._dr_cell_inf_func`` is pinned
     by the committed oracles in ``tests/test_dr_scores.py``.
 
     Parameters
@@ -97,6 +133,17 @@ def drdid_panel_inf_func(
         Outcome-regression coefficients (fit on controls), shape (p,).
     ps : np.ndarray
         Propensity scores, already clipped away from 1, shape (n,).
+    or_kept, ps_kept : np.ndarray, optional
+        Boolean masks, shape (p,), of the columns the outcome regression and
+        the propensity fit kept (default: all). The first-stage terms are
+        built on the directions each fit used, so the influence function is
+        that of the point estimate (DRDID inverts full-rank matrices only).
+    ps_fit : np.ndarray, optional
+        The fitted probabilities ``ps`` was clipped from, in [0, 1], shape
+        (n,) (default: ``ps``). The logit score and Hessian are those of the
+        fit, and the weight of a control whose probability clipping changed
+        does not move with the logit coefficients. One that already sat on
+        the bound (relative 1e-9) counts as unchanged.
 
     Returns
     -------
@@ -137,6 +184,15 @@ def drdid_panel_inf_func(
         raise ValueError(
             f"{context}: ps must lie in [0, 1) strictly; clip propensity scores " "before calling"
         )
+    masks = []
+    for name, mask in (("or_kept", or_kept), ("ps_kept", ps_kept)):
+        m = np.ones(X.shape[1], dtype=bool) if mask is None else np.asarray(mask)
+        if m.dtype != bool or m.shape != (X.shape[1],):
+            raise ValueError(f"{context}: {name} must be a boolean mask with one entry per column")
+        masks.append(m)
+    p_fit = ps if ps_fit is None else np.asarray(ps_fit, dtype=np.float64)
+    if p_fit.shape != (n,) or not np.all((p_fit >= 0.0) & (p_fit <= 1.0)):
+        raise ValueError(f"{context}: ps_fit must hold one probability in [0, 1] per row")
     out_delta = X @ gamma
     w_treat = D
     w_cont = ps * (1 - D) / (1 - ps)
@@ -151,20 +207,28 @@ def drdid_panel_inf_func(
         )
     eta_treat = dr_treat.mean() / w_treat.mean()
     eta_cont = dr_cont.mean() / w_cont_mean
-    weights_ols = 1.0 - D
-    wols_eX = (weights_ols * (dY - out_delta))[:, np.newaxis] * X
-    XpX = ((weights_ols[:, np.newaxis] * X).T @ X) / n
-    XpX_inv, _, _ = _rank_guarded_inv(XpX)
-    asy_wols = wols_eX @ XpX_inv
-    W = ps * (1 - ps)
-    score_ps = (D - ps)[:, np.newaxis] * X
-    Hess, _, _ = _rank_guarded_inv((X.T @ (W[:, np.newaxis] * X)) / n)
-    asy_ps = score_ps @ Hess
+    # Outcome regression: e_i X_i' (X_c' X_c / n)^+ on the controls.
+    control = D == 0.0
+    asy_wols = np.zeros(X.shape)
+    asy_wols[control] = (dY - out_delta)[control, np.newaxis] * _normal_equation_score(
+        X[control], masks[0], n, _OUTCOME_SOLVE_COND
+    )
+    # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the
+    # fitted p, bounded away from 0 and 1 as in solve_logit's own weights.
+    # Beyond the columns it drops, solve_logit truncates only at lstsq's
+    # machine-precision cutoff.
+    p_w = np.clip(p_fit, 1e-10, 1 - 1e-10)
+    asy_ps = (D - p_fit)[:, np.newaxis] * _normal_equation_score(
+        X, masks[1], n, max(X.shape) * np.finfo(np.float64).eps, np.sqrt(p_w * (1 - p_w))
+    )
     inf_treat_1 = dr_treat - w_treat * eta_treat
     M1 = (w_treat[:, np.newaxis] * X).mean(axis=0)
     inf_treat = (inf_treat_1 - asy_wols @ M1) / w_treat.mean()
     inf_cont_1 = dr_cont - w_cont * eta_cont
-    M2 = (w_cont[:, np.newaxis] * (dY - out_delta - eta_cont)[:, np.newaxis] * X).mean(axis=0)
+    # d(odds) = odds X' d(coef), and 0 where clipping changed the probability. One
+    # that sits on a bound up to rounding was not changed: it moves with the fit.
+    moves = np.where(np.isclose(ps, p_fit, rtol=1e-9, atol=0.0), w_cont, 0.0)
+    M2 = (moves[:, np.newaxis] * (dY - out_delta - eta_cont)[:, np.newaxis] * X).mean(axis=0)
     M3 = (w_cont[:, np.newaxis] * X).mean(axis=0)
     inf_control = (inf_cont_1 + asy_ps @ M2 - asy_wols @ M3) / w_cont_mean
     return inf_treat - inf_control

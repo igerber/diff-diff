@@ -21,7 +21,11 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._dr_scores import drdid_panel_inf_func
+from diff_diff._dr_scores import (
+    _OUTCOME_SOLVE_COND,
+    _normal_equation_score,
+    drdid_panel_inf_func,
+)
 from diff_diff.aggregation import AggregationKit
 from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats,
@@ -104,7 +108,7 @@ _ES_PAYLOAD_KEYS = (
 _EXACT_FIT_LEVERAGE = 1.0 - 1e-8
 #: Singular values at or below this fraction of the largest are dropped by the
 #: dose solve (``_equilibrated_lstsq``'s gelsd ``cond``, and the Rust SVD).
-_SOLVER_COND = 1e-7
+_SOLVER_COND = _OUTCOME_SOLVE_COND
 #: Residual degrees of freedom a pool needs before it estimates the error
 #: scale of an exactly fitted treated unit (REGISTRY ContinuousDiD Note #14).
 _MIN_ERROR_DF = 20.0
@@ -1196,8 +1200,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         IPW's covariate adjustment is a single scalar level shift, so it cannot
         adjust the dose-response *shape* (ACRT(d) would be identical to the
         unconditional fit); it raises ``NotImplementedError``. ``reg`` and ``dr``
-        share the dose-response shape and ACRT(d); ``dr`` differs only in the
-        ``att`` / ATT(d) level and in its doubly-robust standard errors.
+        share the dose-response shape and ACRT(d); ``dr`` differs in the
+        ``att`` / ATT(d) level, in its doubly-robust standard errors and, with
+        discrete doses, in the lowest dose's ACRT(d) and the overall ACRT
+        (measured from the fixed zero-dose baseline).
         A covariate collinear among the controls only leaves the treated
         counterfactual unidentified: the targets it moves are withheld, and
         under ``"dr"`` the whole cell (REGISTRY ContinuousDiD Note #17).
@@ -3059,23 +3065,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
         # with M_c inverted on the directions the outcome solve kept (its
         # columns and gelsd's cutoff on the unit-norm design), so the variance
-        # is that of the regression the point estimate used (issue #1006).
-        # With X_kept / col_norm = U S V' (truncated), X_c M_c^+ = n_c U S^{-1} V'
-        # / col_norm, formed without the inverse itself (which overflows for
-        # covariates of tiny magnitude).
-        # Under dr the shared DRDID score still inverts with _rank_guarded_inv,
-        # and mixing the two ranks in one influence function can be worse than
-        # either, so dr keeps that inverse here too (its rank gap stays open
-        # in #1006).
-        IF_gamma = np.zeros((n_c, Xc.shape[1]))
-        if self.estimation_method == "dr":
-            Mc_inv, _, _ = _rank_guarded_inv((Xc.T @ Xc) / n_c)
-            IF_gamma = Xc @ Mc_inv
-        elif n_c:
-            u_c, sv_c, v_c = _truncated_svd(control_design_norm)
-            IF_gamma[:, kept_cols] = (
-                n_c * ((u_c / sv_c[np.newaxis, :]) @ v_c.T) / col_norm[np.newaxis, :]
-            )
+        # is that of the regression the point estimate used (issue #1006). The
+        # dr score below builds its first-stage terms the same way.
+        IF_gamma = _normal_equation_score(Xc, kept_cols, n_c, _SOLVER_COND)
         IF_gamma *= or_resid_c[:, np.newaxis]  # (n_c, p)
         n_total = n_t + n_c
 
@@ -3093,14 +3085,22 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
         elif self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
+            # Unit-RMS columns: the same model, but solve_logit's fallback
+            # lstsq cuts directions on the columns as given, so a covariate of
+            # tiny scale would otherwise lose one the score below keeps.
             X_all_c = np.vstack([X_treated_c, X_control_c])
+            peak = np.max(np.abs(X_all_c), axis=0, initial=0.0)
+            X_all_c = X_all_c / np.where(peak > 0, peak, 1.0)
+            rms = np.sqrt(np.mean(X_all_c**2, axis=0))
+            X_all_c = X_all_c / np.where(rms > 0, rms, 1.0)
             try:
-                _, ps = solve_logit(
+                ps_beta, ps = solve_logit(
                     X_all_c,
                     D,
                     rank_deficient_action=self.rank_deficient_action,
                     epv_threshold=self.epv_threshold,
                 )
+                ps_kept = ~np.isnan(ps_beta)
             except (np.linalg.LinAlgError, ValueError):
                 # Fail closed by default; also honor an explicit
                 # rank_deficient_action="error" request (mirrors CS).
@@ -3115,11 +3115,22 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     stacklevel=3,
                 )
                 ps = np.full(n_total, n_t / n_total)
+                ps_kept = np.arange(Xc.shape[1]) == 0  # intercept only
+            ps_fit = ps
             ps = np.clip(ps, self.pscore_trim, 1 - self.pscore_trim)
             odds_c = ps[n_t:] / (1 - ps[n_t:])
             eta_cont = float(np.sum(odds_c * or_resid_c) / np.sum(odds_c))
             dY_all = np.concatenate([delta_y_treated, delta_y_control])
-            dr_inf = drdid_panel_inf_func(dY_all, D, np.vstack([Xt, Xc]), gamma, ps)
+            dr_inf = drdid_panel_inf_func(
+                dY_all,
+                D,
+                np.vstack([Xt, Xc]),
+                gamma,
+                ps,
+                or_kept=kept_cols,
+                ps_kept=ps_kept,
+                ps_fit=ps_fit,
+            )
 
         return {
             "mu_0_vec": mu_treated + eta_cont,  # per-treated counterfactual
