@@ -384,12 +384,14 @@ def plot_event_study(
                 )
 
     plot_data = []
+    skipped = False  # a period without an estimate since the last plotted one
     for period in periods:
         effect = effects.get(period, np.nan)
         std_err = se.get(period, np.nan)
 
         # Skip entries with NaN effect, but allow NaN SE (will plot without error bars)
         if np.isnan(effect):
+            skipped = True
             continue
 
         # Use cband CI overrides when available, otherwise compute pointwise
@@ -434,8 +436,10 @@ def plot_event_study(
                 # single-reference routes.
                 "is_reference": period == reference_period
                 or (reference_marks is not None and period in reference_marks),
+                "after_gap": skipped,
             }
         )
+        skipped = False
 
     if not plot_data:
         raise ValueError("No valid data to plot")
@@ -641,6 +645,7 @@ def _render_event_study_plotly(
 ):
     """Render event study plot with plotly."""
     from diff_diff.visualization._common import (
+        _add_plotly_intervals,
         _color_to_rgba,
         _mpl_marker_to_plotly_symbol,
         _plotly_default_layout,
@@ -688,24 +693,14 @@ def _render_event_study_plotly(
             x=period_to_x[reference_period], line_dash="dot", line_color="gray", line_width=1
         )
 
-    # CI band (filled area)
-    has_ci = [not (np.isnan(lo) or np.isnan(hi)) for lo, hi in zip(ci_lower, ci_upper)]
-    ci_x = [period_to_x[p] for p, h in zip(periods, has_ci) if h]
-    ci_lo = [lo for lo, h in zip(ci_lower, has_ci) if h]
-    ci_hi = [hi for hi, h in zip(ci_upper, has_ci) if h]
-
-    if ci_x:
-        fig.add_trace(
-            go.Scatter(
-                x=ci_x + ci_x[::-1],
-                y=ci_hi + ci_lo[::-1],
-                fill="toself",
-                fillcolor=_color_to_rgba(color, 0.15),
-                line=dict(color="rgba(0,0,0,0)"),
-                showlegend=False,
-                hoverinfo="skip",
-            )
-        )
+    # CI band (filled area), with a gap at a row that has no interval and between two rows
+    # with a period left out because it has no estimate
+    band = []
+    for x, lower, upper, after_gap in zip(x_vals, ci_lower, ci_upper, df["after_gap"]):
+        if after_gap:
+            band.append((x, np.nan, np.nan))
+        band.append((x, lower, upper))
+    _add_plotly_intervals(fig, *zip(*band), color=color)
 
     # Point estimates — separate reference vs non-reference.
     # Attach original period labels via customdata + hovertemplate so hover
@@ -1667,7 +1662,7 @@ def _render_honest_event_study_plotly(
 ):
     """Render honest event study plot with plotly."""
     from diff_diff.visualization._common import (
-        _color_to_rgba,
+        _add_plotly_intervals,
         _mpl_marker_to_plotly_symbol,
         _plotly_default_layout,
         _require_plotly,
@@ -1680,30 +1675,24 @@ def _render_honest_event_study_plotly(
     # Zero line
     fig.add_hline(y=0, line_dash="dash", line_color="gray", line_width=1, opacity=0.5)
 
-    # Original CI band
-    fig.add_trace(
-        go.Scatter(
-            x=list(periods) + list(periods)[::-1],
-            y=list(original_ci_upper) + list(original_ci_lower)[::-1],
-            fill="toself",
-            fillcolor=_color_to_rgba(original_color, 0.15),
-            line=dict(color="rgba(0,0,0,0)"),
-            name="Standard CI",
-            hoverinfo="skip",
-        )
+    # CI bands, with a gap at a period that has no interval
+    _add_plotly_intervals(
+        fig,
+        periods,
+        original_ci_lower,
+        original_ci_upper,
+        color=original_color,
+        name="Standard CI",
+        group="standard",
     )
-
-    # Honest CI band
-    fig.add_trace(
-        go.Scatter(
-            x=list(periods) + list(periods)[::-1],
-            y=list(honest_ci_upper) + list(honest_ci_lower)[::-1],
-            fill="toself",
-            fillcolor=_color_to_rgba(honest_color, 0.15),
-            line=dict(color="rgba(0,0,0,0)"),
-            name=f"Honest CI (M={honest_M:.2f})",
-            hoverinfo="skip",
-        )
+    _add_plotly_intervals(
+        fig,
+        periods,
+        honest_ci_lower,
+        honest_ci_upper,
+        color=honest_color,
+        name=f"Honest CI (M={honest_M:.2f})",
+        group="honest",
     )
 
     # Point estimates

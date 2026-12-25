@@ -525,9 +525,7 @@ class TestPlotlyPretrendsPowerStyling:
 
 
 class TestPlotEventStudyZeroSEPlotly:
-    """The plotly CI band omits zero-SE non-reference rows entirely (the
-    renderer filters NaN-CI rows via has_ci; the polygon interpolating
-    across the gap is the pre-existing NaN-SE convention)."""
+    """The plotly CI band omits zero-SE non-reference rows entirely."""
 
     def test_zero_se_row_absent_from_ci_band(self):
         from diff_diff.visualization import plot_event_study
@@ -548,10 +546,104 @@ class TestPlotEventStudyZeroSEPlotly:
         assert band_traces, "CI band trace missing"
         band_x = set()
         for t in band_traces:
-            band_x.update(float(x) for x in t.x)
+            band_x.update(float(x) for x in t.x if x is not None)
         # ordinal x: -1 -> 0.0 (reference, retained), 0 -> 1.0 (gated), 1 -> 2.0
         assert 1.0 not in band_x, "zero-SE non-reference row still in the CI band"
         assert 0.0 in band_x and 2.0 in band_x
+
+
+def _runs_and_bars(fig, name=None):
+    """x positions of each closed band, and (x, low, high) of each interval bar."""
+    bands, bars = [], []
+    for trace in fig.data:
+        if name is not None and trace.name != name:
+            continue
+        if trace.fill == "toself":
+            runs = [[]]
+            for x in trace.x:
+                runs.append([]) if x is None else runs[-1].append(x)
+            assert all(run == run[::-1] for run in runs)  # out and back: each is closed
+            bands += [run[: len(run) // 2] for run in runs]
+        elif trace.mode == "lines" and trace.hoverinfo == "skip":
+            bars += list(zip(trace.x[::3], trace.y[::3], trace.y[1::3]))
+    return bands, bars
+
+
+class TestPlotlyBandsStopAtMissingIntervals:
+    """One band per run of finite intervals, and a bar for a run of one."""
+
+    def test_sun_abraham_withheld_event_time(self):
+        import pandas as pd
+
+        from diff_diff import SunAbraham, plot_event_study
+
+        rng = np.random.default_rng(3)
+        data = pd.DataFrame(
+            [(u, 2 if u < 8 else 0, t) for u in range(28) for t in range(1, 5)],
+            columns=["unit", "g", "t"],
+        )
+        data["y"] = rng.normal(size=len(data))
+        data = data[(data["g"] == 0) | (data["t"] != 3) | (data["unit"] == 0)]
+        with pytest.warns(UserWarning, match="Without one of the 'unit' clusters"):
+            res = SunAbraham().fit(data, outcome="y", unit="unit", time="t", first_treat="g")
+        effects = res.event_study_effects
+        assert np.isfinite(effects[1]["effect"]) and np.isnan(effects[1]["se"])
+        fig = plot_event_study(res, backend="plotly", show=False)
+        at = {label: x for x, label in enumerate(fig.layout.xaxis.ticktext)}
+        bands, bars = _runs_and_bars(fig)
+        assert not any(at["1"] in band for band in bands)
+        assert not any(min(b) < at["1"] < max(b) for b in bands)
+        assert {at["0"], at["2"]} <= {x for band in bands for x in band}
+        (bar,) = [b for b in bars if b[0] == at["2"]]
+        assert bar[1] < effects[2]["effect"] < bar[2]
+
+    def test_every_run_of_an_event_study(self):
+        from diff_diff import plot_event_study
+
+        se = {0: 0.1, 1: 0.1, 2: np.nan, 3: 0.2, 4: np.nan, 5: 0.1, 6: 0.1}
+        fig = plot_event_study(
+            effects={e: 1.0 * e for e in se}, se=se, backend="plotly", show=False
+        )
+        bands, bars = _runs_and_bars(fig)
+        assert bands == [[0, 1], [3], [5, 6]]
+        assert bars == [(3, pytest.approx(3 - 0.392, abs=1e-3), pytest.approx(3.392, abs=1e-3))]
+
+    def test_honest_bounds(self, honest_results):
+        import copy
+
+        from diff_diff.visualization import plot_honest_event_study
+
+        fig = plot_honest_event_study(honest_results, backend="plotly", show=False)
+        name = next(t.name for t in fig.data if t.fill and t.name.startswith("Honest"))
+        periods = sorted(x for band in _runs_and_bars(fig, name)[0] for x in band)
+        assert len(periods) >= 4
+        gapped = copy.copy(honest_results)
+        gapped.event_study_bounds = {
+            p: {"ci_lb": -1.0, "ci_ub": np.nan if p == periods[1] else 1.0} for p in periods
+        }
+        fig = plot_honest_event_study(gapped, periods=periods, backend="plotly", show=False)
+        bands, bars = _runs_and_bars(fig, name)
+        assert [periods[0]] in bands and bars[0] == (periods[0], -1.0, 1.0)
+        assert not any(min(b) <= periods[1] <= max(b) for b in bands)
+
+    def test_sensitivity_bounds(self, sensitivity_results):
+        import copy
+
+        plt = pytest.importorskip("matplotlib.pyplot")
+
+        from diff_diff.visualization import plot_sensitivity
+
+        gapped = copy.copy(sensitivity_results)
+        gapped.M_values = np.array([0.0, 1.0, 2.0, 3.0])
+        gapped.bounds = [(-1.0, 1.0), (np.nan, np.nan), (-2.0, 2.0), (-3.0, 3.0)]
+        gapped.robust_cis = [(-4.0, 4.0)] * 4
+        fig = plot_sensitivity(gapped, backend="plotly", show=False)
+        bands, bars = _runs_and_bars(fig, "Identified set")
+        assert bands == [[0.0], [2.0, 3.0]] and bars == [(0.0, -1.0, 1.0)]
+        ax = plot_sensitivity(gapped, show=False)
+        segments = [s.tolist() for c in ax.collections for s in getattr(c, "get_segments", list)()]
+        assert segments == [[[0.0, -1.0], [0.0, 1.0]]]
+        plt.close("all")
 
 
 # ── Dose-response band tests (plotly backend) ────────────────────────────────

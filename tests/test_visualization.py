@@ -1076,7 +1076,7 @@ class TestPlotEventStudyFittedUndefinedRow:
     """End to end on a fitted model: SunAbraham with ``vcov_type="hc2_bm"``.
     Calendar period 7 is observed only for the one-unit cohort adopting at
     7 and for the never-treated units, so only that unit identifies event
-    time 0: the fit stores a finite SE and NaN inference there."""
+    time 0: the fit keeps the estimate and withholds the SE and inference there."""
 
     @staticmethod
     def _fit():
@@ -1105,7 +1105,7 @@ class TestPlotEventStudyFittedUndefinedRow:
         results = self._fit()
         surface = results.event_study_effects
         row = surface[0.0]
-        assert np.isfinite(row["se"]) and row["se"] > 0 and np.isnan(row["conf_int"][0])
+        assert np.isfinite(row["effect"]) and np.isnan(row["se"]) and np.isnan(row["conf_int"][0])
         horizons = sorted(surface)
         ax = plot_event_study(results, show=False, **kwargs)
         drawn = _plotted_intervals(ax)

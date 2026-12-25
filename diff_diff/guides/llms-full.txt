@@ -442,10 +442,10 @@ SunAbraham(
     anticipation: int = 0,  # non-negative integer; bool rejected
     alpha: float = 0.05,
     cluster: str | None | False = None,  # Defaults to unit-level clustering (dropped on explicit vcov_type='hc2' / 'classical'); False = plain HC sandwich (rejected with hc2_bm)
-    n_bootstrap: int = 0,                        # 0 = analytical cluster-robust SEs; > 0 resamples units, or the clusters `cluster` names (a unit in two of them raises; an event time or overall ATT that cannot be computed without one cluster gets NaN inference; not checked when units are resampled, also with `cluster` set to the unit column, where an estimate that rests on one unit has an SE that is too small)
+    n_bootstrap: int = 0,                        # 0 = analytical cluster-robust SEs; > 0 resamples units, or the clusters `cluster` names (a unit in two of them raises)
     seed: int | None = None,
     rank_deficient_action: str = "warn",
-    vcov_type: str = "hc1",                       # {"classical","hc1","hc2","hc2_bm","conley"}; classical/hc2/hc2_bm via full-dummy saturated design; conley (Conley-1999 spatial-HAC) via within-transform — also pass conley_coords=(lat_col,lon_col), conley_cutoff_km, conley_lag_cutoff (unit auto-cluster dropped; explicit cluster= -> spatial+cluster product kernel). survey_design=/weights/n_bootstrap rejected for non-hc1 (use hc1 default for surveys)
+    vcov_type: str = "hc1",                       # {"classical","hc1","hc2","hc2_bm","conley"}; classical/hc2/hc2_bm via full-dummy saturated design; conley (Conley-1999 spatial-HAC) via within-transform — also pass conley_coords=(lat_col,lon_col), conley_cutoff_km, conley_lag_cutoff (unit auto-cluster dropped; explicit cluster= -> spatial+cluster product kernel). survey_design= rejected for non-hc1 (use hc1 default for surveys); n_bootstrap > 0 rejected for conley only
     conley_coords: tuple[str, str] | None = None, # (lat_col, lon_col); required for vcov_type="conley"
     conley_cutoff_km: float | None = None,        # km bandwidth; required for vcov_type="conley"
     conley_metric: str = "haversine",             # "haversine" | "euclidean"
@@ -469,6 +469,13 @@ sa.fit(
     covariates: list[str] = None,
 ) -> SunAbrahamResults
 ```
+
+An event time or overall ATT that cannot be computed without one of the clusters (the units by default,
+or the survey PSUs) keeps its estimate and gets NaN SE, t, p-value and CI, with a UserWarning that names
+it, with or without a bootstrap: for example an event time that a single unit reaches, or a single treated
+cluster. Not checked: replicate weights, and analytical fits without clusters (`cluster=False`, `"hc2"`,
+`"classical"`, Conley without `cluster=`). With `n_bootstrap > 0` the first three resample units and are
+checked over them; Conley has no bootstrap. The SEs in `cohort_effects` are not withheld.
 
 **Usage:**
 

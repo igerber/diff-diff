@@ -9,6 +9,7 @@ Tests cover:
 - Plotly backend for all functions
 """
 
+import warnings
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -508,6 +509,69 @@ class TestPlotDoseResponse:
         df.loc[2, ["effect", "conf_int_lower", "conf_int_upper"]] = [0.8, 0.6, 1.0]
         ax = plot_dose_response(data=df, show=False)
         assert not self._mpl_marks_and_segments(ax)[0]
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_two_intervals_at_one_dose_are_two_bars(self, backend):
+        pytest.importorskip(backend)
+        from diff_diff import plot_dose_response
+
+        nan = np.nan
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 2.0, 3.0],
+                "effect": [0.5, 1.0, 5.0, 2.0],
+                "conf_int_lower": [nan, 0.0, 4.0, nan],
+                "conf_int_upper": [nan, 2.0, 6.0, nan],
+            }
+        )
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            (bars,) = [t for t in out.data if t.name == "CI" and t.mode == "lines"]
+            assert bars.x == (2.0, 2.0, None) * 2
+            assert bars.y == (0.0, 2.0, None, 4.0, 6.0, None)
+        else:
+            drawn = [
+                s.tolist() for c in out.collections for s in getattr(c, "get_segments", list)()
+            ]
+            assert drawn == [[[2.0, 0.0], [2.0, 2.0]], [[2.0, 4.0], [2.0, 6.0]]]
+
+    def test_a_none_bound_leaves_a_gap_plotly(self):
+        pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame({"dose": [1.0, 2.0, 3.0], "effect": [0.5, 1.0, 2.0]})
+        df["conf_int_lower"] = pd.Series([0.0, None, 1.0], dtype=object)
+        df["conf_int_upper"] = [1.0, 2.0, 3.0]
+        out = plot_dose_response(data=df, backend="plotly", show=False)
+        (bars,) = [t for t in out.data if t.name == "CI" and t.mode == "lines"]
+        assert bars.x == (1.0, 1.0, None, 3.0, 3.0, None)
+        assert bars.y == (0.0, 1.0, None, 1.0, 3.0, None)
+
+    def test_a_masked_bound_leaves_a_gap(self):
+        go = pytest.importorskip("plotly.graph_objects")
+        from diff_diff.visualization._common import _add_plotly_intervals
+
+        fig = go.Figure()
+        lower = np.ma.array([0.0, 0.5, 1.0, 1.0], mask=[False, True, False, False])
+        _add_plotly_intervals(fig, [1, 2, 3, 4], lower, np.full(4, 2.0), color="blue")
+        assert [list(t.x) for t in fig.data] == [[1, 1, None, 3, 4, 4, 3], [1, 1, None]]
+
+    def test_the_band_stops_at_a_period_without_an_estimate(self):
+        pytest.importorskip("plotly")
+        from diff_diff import SunAbraham, plot_event_study
+
+        rows = [(u, t, 3 if u < 10 else 0) for u in range(30) for t in range(1, 7)]
+        df = pd.DataFrame(rows, columns=["unit", "time", "g"])
+        df["y"] = np.random.default_rng(0).normal(size=len(df))
+        df = df[~((df["g"] == 0) & (df["time"] == 4))]  # event time 1 is not identified
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = SunAbraham().fit(df, outcome="y", unit="unit", time="time", first_treat="g")
+            fig = plot_event_study(res, backend="plotly", show=False)
+        assert np.isnan(res.event_study_effects[1]["effect"])
+        (band,) = [t for t in fig.data if t.fill == "toself"]
+        assert fig.layout.xaxis.ticktext == ("-2", "0", "2", "3")
+        assert list(band.x) == [0, 1, 1, 0, None, 2, 3, 3, 2]
 
     def test_lone_finite_dose_is_marked_with_its_ci_plotly(self):
         pytest.importorskip("plotly")

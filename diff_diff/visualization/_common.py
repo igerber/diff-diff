@@ -1,6 +1,9 @@
 """Shared utilities for the visualization subpackage."""
 
+import math
 import re
+
+import numpy as np
 
 
 def _require_matplotlib():
@@ -65,6 +68,72 @@ def _plotly_default_layout(fig, *, title=None, xlabel=None, ylabel=None, show_le
         font=dict(size=12),
         margin=dict(l=60, r=30, t=50, b=50),
     )
+
+
+def _finite_runs(finite):
+    """First and last position of each run of consecutive true values."""
+    runs = []
+    for i in range(len(finite)):
+        if not finite[i]:
+            continue
+        if runs and runs[-1][1] == i - 1:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return runs
+
+
+def _add_plotly_intervals(
+    fig, x, lower, upper, *, color, opacity=0.15, name=None, group="interval"
+):
+    """Draw intervals as a band that stops where an interval is missing.
+
+    One trace holds a closed polygon per run of finite intervals: a None vertex splits
+    a ``fill="toself"`` trace, which keeps one legend entry. A run at a single position
+    has no area and is drawn as a vertical bar. Without a finite interval nothing is
+    drawn. ``x`` may be non-numeric.
+    """
+    go = _require_plotly()
+    # None and masked entries are missing bounds.
+    x = list(x)
+    lower, upper = (np.ma.asarray(v, dtype=float).filled(np.nan).tolist() for v in (lower, upper))
+    band_x, band_y, bar_x, bar_y = [], [], [], []
+    finite = [math.isfinite(lo) and math.isfinite(hi) for lo, hi in zip(lower, upper)]
+    for i, j in _finite_runs(finite):
+        at, lo, hi = x[i : j + 1], lower[i : j + 1], upper[i : j + 1]
+        if band_x:
+            band_x.append(None)
+            band_y.append(None)
+        band_x += at + at[::-1]
+        band_y += hi + lo[::-1]
+        if all(v == at[0] for v in at):
+            for ends in dict.fromkeys(zip(lo, hi)):  # a dose can carry several intervals
+                bar_x += [at[0], at[0], None]
+                bar_y += [*ends, None]
+    shared = dict(name=name, legendgroup=group, hoverinfo="skip")
+    if band_x:
+        fig.add_trace(
+            go.Scatter(
+                x=band_x,
+                y=band_y,
+                fill="toself",
+                fillcolor=_color_to_rgba(color, opacity),
+                line=dict(color="rgba(0,0,0,0)"),
+                showlegend=name is not None,
+                **shared,
+            )
+        )
+    if bar_x:
+        fig.add_trace(
+            go.Scatter(
+                x=bar_x,
+                y=bar_y,
+                mode="lines",
+                line=dict(color=color, width=2),
+                showlegend=False,
+                **shared,
+            )
+        )
 
 
 # Complete CSS named color table (all 148 standard CSS colors).
