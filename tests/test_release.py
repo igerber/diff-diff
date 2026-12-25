@@ -290,6 +290,23 @@ class TestPublish:
         world.create = "lost"
         assert self.publish(world) == 0
 
+    def test_a_tag_that_cannot_be_read_back_is_not_a_refusal(self, world, mod, capsys):
+        real = world.run
+
+        def run(argv, timeout):
+            if argv[:2] == ["git", "ls-remote"] and world.did(
+                "api", "repos/{owner}/{repo}/git/refs"
+            ):
+                raise mod.CommandError("timed out")
+            return real(argv, timeout)
+
+        world.release.run = run
+        argv = ["publish", "--version", VERSION, "--commit", world.head]
+        assert mod.main(argv, world.release) == 2
+        assert "may exist" in capsys.readouterr().err
+        world.release.run = real
+        assert mod.main(argv, world.release) == 0
+
     def test_a_reserved_tag_is_published_on_the_next_day(self, world, mod):
         world.release.today = lambda: TODAY + datetime.timedelta(days=1)
         with pytest.raises(mod.Refused, match="today is 2026-12-31"):

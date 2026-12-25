@@ -465,7 +465,10 @@ class Release:
             except CommandError as exc:
                 error = f": {exc}"
             # The answer may be lost although the tag was made, so the tag itself decides.
-            tagged = remote_sha(self.run, f"refs/tags/{tag}")
+            try:
+                tagged = remote_sha(self.run, f"refs/tags/{tag}")
+            except CommandError as exc:
+                raise Unknown(f"the tag {tag} may exist at {commit}: {exc}") from None
             if tagged != commit:
                 raise Refused(f"the tag {tag} is at {tagged}, not at {commit}{error}")
         with tempfile.TemporaryDirectory() as folder:

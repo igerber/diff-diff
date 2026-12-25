@@ -140,7 +140,7 @@ python3 .claude/scripts/release.py publish --version VERSION --commit COMMIT
 It repeats every check, then creates the tag and the GitHub release together. That starts the upload.
 
 - `refused`: nothing was published. Report why.
-- `result unknown`: the tag exists, the release may not. Running the same command again is safe: it
+- `result unknown`: the tag or the release may exist. Running the same command again is safe: it
   goes on from the tag, and refuses when the release exists.
 
 Then, in the background, wait for PyPI:
