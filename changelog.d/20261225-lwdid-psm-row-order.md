@@ -12,3 +12,10 @@
   identifiers instead of row order, and of several tied controls the first identifiers are
   taken. That ATT changes if the rows were not sorted by unit, or if controls are tied. It
   still depends on how the units are labelled, which is now documented.
+- **`LWDiD(estimation_method="psm")` with several adoption dates no longer gives weight to
+  treated units without a match** (#1131): when a `caliper`, or matching without replacement,
+  left treated units unmatched, the cohort, event-study and overall ATT still weighted cells
+  and cohorts by all treated units. The weights are now the matched treated units, as
+  documented. This changes no cohort-time ATT, and nothing when every treated unit is matched.
+  `n_treated` and `n_obs` now count matched treated units only, with one adoption date
+  (`treatment=`) as well as with several.

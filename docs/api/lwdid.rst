@@ -618,7 +618,10 @@ Restrictions
   non-absorbing treatment raises ``ValueError``.
 - **PSM matching** — when ``estimation_method='psm'``, unmatched treated units
   (no control within ``caliper``) receive NaN and are excluded from the
-  ATT. A ``UserWarning`` reports the count of dropped treated units.
+  ATT. A ``UserWarning`` reports the count of dropped treated units. They do
+  not count in ``n_treated`` or ``n_obs`` and carry no weight in the cohort,
+  event-study and overall ATT; ``n_control`` counts all controls available
+  for matching.
   With replacement (the default), every control tied at the last matched
   distance is used and the matches are averaged, so a treated unit can have
   more than ``n_neighbors`` matches. Categorical covariates are a common

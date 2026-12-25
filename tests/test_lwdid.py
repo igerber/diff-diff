@@ -2555,6 +2555,123 @@ class TestPSMRowOrder:
             att = est._estimate_psm(y, d, np.zeros((4, 1)), None, 4)[0]
         np.testing.assert_allclose(att, expected, atol=1e-12)
 
+    @pytest.mark.parametrize("replace", [True, False])
+    def test_caliper_tolerance(self, monkeypatch, replace):
+        """The caliper is applied with a tolerance of 1e-8: 5e-9 beyond it is in, 2e-8 is out."""
+        scores = np.array([0.5, 0.4 - 2e-8, 0.4 - 5e-9])
+        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda *a, **k: (np.zeros(2), scores))
+        est = LWDiD(estimation_method="psm", caliper=0.1, n_neighbors=2, with_replacement=replace)
+        y, d = np.array([10.0, 6.0, 1.0]), np.array([1, 0, 0])
+        with pytest.warns(UserWarning, match="fewer than n_neighbors=2"):
+            att = est._estimate_psm(y, d, np.zeros((3, 1)), None, 3)[0]
+        np.testing.assert_allclose(att, 10 - 1, atol=1e-12)
+
+
+class TestPSMUnmatchedTreated:
+    """Treated units without a match are in no cell ATT, so they do not count and carry no
+    weight in the aggregates (#1131)."""
+
+    # Units as (cohort, x, {time: outcome}); every other outcome is 0. No control has x=0.5.
+    MATCHED = [(2, 0.0, {2: 2.0, 3: 2.0})] * 4
+    UNMATCHED = [(2, 0.5, {2: 100.0, 3: 100.0})] * 4
+    LATE = [(3, 0.0, {3: 10.0})] * 4 + [(3, 1.0, {3: 10.0})] * 4
+    NEVER = [(0, 0.0, {})] * 10 + [(0, 1.0, {})] * 10
+
+    @staticmethod
+    def _fit(units, staggered=True, covariates=("x",), shuffle=None, **ctor):
+        df = pd.DataFrame(
+            [
+                dict(unit=u, time=t, x=x, g=g, d=int(g > 0 and t >= g), y=y.get(t, 0.0))
+                for u, (g, x, y) in enumerate(units)
+                for t in (1, 2, 3)
+            ]
+        )
+        df["mid"], df["high"] = (df["x"] == 1) * 1.0, (df["x"] == 2) * 1.0
+        if shuffle is not None:
+            df = df.sample(frac=1, random_state=shuffle)
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=[*covariates])
+        if staggered:
+            kw["first_treat"] = "g"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return LWDiD(estimation_method="psm", **ctor).fit(df, **kw)
+
+    @staticmethod
+    def _table(rows, *columns):
+        return {key: tuple(row[c] for c in columns) for key, row in rows.items()}
+
+    def test_caliper(self):
+        res = self._fit(self.MATCHED + self.UNMATCHED + self.LATE + self.NEVER, caliper=0.01)
+        cells = self._table(res.cohort_time_effects, "att", "n_treated")
+        assert cells == {(2, 2): (2, 4), (2, 3): (2, 4), (3, 1): (0, 8), (3, 3): (10, 8)}
+        # Weights 4 and 8. With all 8 treated units of cohort 2 the ATT was (2 + 10) / 2.
+        both = (4 * 2 + 8 * 10) / 12
+        np.testing.assert_allclose(res.att, both, rtol=1e-12)
+        assert (res.n_obs, res.n_treated, res.n_control) == (12 + 20, 12, 20)
+        cohorts = self._table(res.cohort_effects, "att", "n_treated", "weight")
+        np.testing.assert_allclose([cohorts[2], cohorts[3]], [(2, 4, 4 / 12), (10, 8, 8 / 12)])
+        events = self._table(res.event_study_effects, "effect", "n_treated")
+        np.testing.assert_allclose([events[0], events[1]], [(both, 12), (2, 4)])
+        # The tables and the summary read the same counts.
+        assert res.aggregate("simple").n.tolist() == [12]
+        assert res.aggregate("group").n.tolist() == [4, 8]
+        table = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        assert table.loc[[0, 1], "n"].tolist() == [12, 4]
+        assert res.to_dict()["n_treated"] == 12
+        assert "Treated units: 12 " in res.summary()
+
+    def test_controls_run_out(self):
+        """Cohort 2 has 4 units. The late unit is still a control at time 2, so 3 of them are
+        matched there and 2 at time 3."""
+        early = [(2, x, {2: 1.0, 3: 4.0}) for x in (0.0, 1.0, 2.0, 3.0)]
+        units = early + [(3, 1.5, {3: 10.0}), (0, 1.0, {}), (0, 2.0, {})]
+        res = self._fit(units, with_replacement=False)
+        cells = self._table(res.cohort_time_effects, "att", "n_treated")
+        assert cells == {(2, 2): (1, 3), (2, 3): (4, 2), (3, 1): (0, 1), (3, 3): (10, 1)}
+        within = (3 * 1 + 2 * 4) / 5
+        np.testing.assert_allclose(res.cohort_effects[2]["att"], within, rtol=1e-12)
+        assert res.cohort_effects[2]["n_treated"] == 3  # matched at some time
+        np.testing.assert_allclose(res.att, (3 * within + 1 * 10) / 4, rtol=1e-12)
+        events = self._table(res.event_study_effects, "effect", "n_treated")
+        np.testing.assert_allclose([events[0], events[1]], [((3 * 1 + 10) / 4, 4), (4, 2)])
+
+    @pytest.mark.parametrize("shuffle", [None, 0, 1])
+    def test_caliper_and_controls_run_out(self, shuffle):
+        """Scores of the early cohort at low, mid and high are 30/150, 20/50 and 30/70, so low
+        and high are farther apart than the caliper. In identifier order, the 20 mid units take
+        the 30 mid controls and 10 high ones, which leaves 30 high controls for 15 of the 30
+        high units. The 30 low units and, with equal scores of 1/3, all late units are matched.
+        """
+        early, late = {2: 4.0, 3: 4.0}, {3: 1.0}
+        units = [(2, 1, early)] * 20 + [(2, 2, early)] * 30 + [(2, 0, early)] * 30
+        units += [(3, 0, late)] * 60 + [(3, 1, late)] * 15 + [(3, 2, late)] * 20
+        units += [(0, 0, {})] * 120 + [(0, 1, {})] * 30 + [(0, 2, {})] * 40
+        ctor = dict(n_neighbors=2, caliper=0.21, with_replacement=False)
+        ctor["control_group"] = "never_treated"
+        res = self._fit(units, covariates=("mid", "high"), shuffle=shuffle, **ctor)
+        counts = {key: cell["n_treated"] for key, cell in res.cohort_time_effects.items()}
+        assert counts == {(2, 2): 65, (2, 3): 65, (3, 1): 95, (3, 3): 95}
+        expected = (65 * 4 + 95 * 1) / 160
+        assert expected == 2.21875
+        np.testing.assert_allclose(res.att, expected, rtol=1e-12)
+        np.testing.assert_allclose(res.event_study_effects[0]["effect"], expected, rtol=1e-12)
+
+    def test_cohort_without_any_match(self):
+        never = self.NEVER[:15]  # unequal numbers at x=0 and x=1, so the scores differ
+        res = self._fit(self.UNMATCHED + self.LATE + never, caliper=0.01)
+        for t in (2, 3):
+            cell = res.cohort_time_effects[2, t]
+            assert np.isnan(cell["att"]) and cell["n_treated"] == 0
+            assert cell["skip_reason"] == "non_finite_estimate"
+        assert (res.att, res.n_treated, list(res.cohort_effects)) == (10, 8, [3])
+
+    def test_one_adoption_date_counts_alike_on_both_paths(self):
+        for staggered in (True, False):
+            res = self._fit(self.MATCHED + self.UNMATCHED + self.NEVER, staggered, caliper=0.01)
+            assert (res.att, res.n_obs, res.n_treated, res.n_control) == (2, 24, 4, 20)
+            events = self._table(res.event_study_effects, "effect", "n_treated")
+            assert events == {0: (2, 4), 1: (2, 4)}
+
 
 class TestSilentDataHandling:
     """LWDiD fix-wave WS8 (campaign findings): NaN covariates silently

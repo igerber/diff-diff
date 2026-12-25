@@ -413,9 +413,10 @@ def fit_staggered(
                     # a CR1 label; reg raised mid-fit).
                     cell_single_cluster = True
                     cluster_ids = None
+            info: Dict[str, Any] = {}
             try:
                 att, se, _, _, n_params, influence = estimator._dispatch_estimator(
-                    y, treatment, controls_matrix, cluster_ids, len(cell)
+                    y, treatment, controls_matrix, cluster_ids, len(cell), diagnostics_out=info
                 )
             except ValueError as exc:
                 if "Invalid exact-inference design" in str(exc):
@@ -426,6 +427,10 @@ def fit_staggered(
                     skipped.append((g, t, "insufficient_sample"))
                     continue
                 raise
+            # Matching leaves treated units without a match out of the ATT, so they carry
+            # no weight in the aggregates either (#1131).
+            contributing = info.get("contributing", np.ones(len(cell), dtype=bool))
+            n_treated = int(treatment[contributing].sum())
             if not np.isfinite(att):
                 cell_effects[key] = _empty_cell(g, t, "non_finite_estimate", n_treated, n_control)
                 skipped.append((g, t, "non_finite_estimate"))
@@ -464,7 +469,7 @@ def fit_staggered(
                 "inference_status": "ok" if np.isfinite(se) else "degenerate",
             }
             member_mask = np.zeros(len(all_units), dtype=bool)
-            for unit_value in cell[unit].unique():
+            for unit_value in cell.loc[contributing, unit].unique():
                 member_mask[unit_to_index[unit_value]] = True
             cell_members[key] = member_mask
             if influence is not None and np.isfinite(se):

@@ -1574,9 +1574,13 @@ class LWDiD(BaseEstimator):
                 cluster_ids = None  # estimate the POINT unclustered
 
         # Estimate
+        info: Dict[str, Any] = {}
         att, se, coefs, vcov, n_params, _ = self._dispatch_estimator(
-            y, treat, controls_matrix, cluster_ids, n_obs
+            y, treat, controls_matrix, cluster_ids, n_obs, diagnostics_out=info
         )
+        if "contributing" in info:  # matching: treated units without a match do not count
+            n_treated = int(treat[info["contributing"]].sum())
+            n_obs = n_treated + n_control
         if collapsed_single_cluster:
             se = np.nan  # fail-closed (warned above); point retained
 
@@ -1858,9 +1862,15 @@ class LWDiD(BaseEstimator):
                     )
                     single_cluster_period = True
                     cluster_ids = None  # estimate the POINT unclustered
+            info: Dict[str, Any] = {}
             try:
                 att, se, _, _, n_params, influence = self._dispatch_estimator(
-                    y, treatment_vec, controls_matrix, cluster_ids, len(cell)
+                    y,
+                    treatment_vec,
+                    controls_matrix,
+                    cluster_ids,
+                    len(cell),
+                    diagnostics_out=info,
                 )
             except ValueError as exc:
                 if "Invalid exact-inference design" in str(exc):
@@ -1872,6 +1882,9 @@ class LWDiD(BaseEstimator):
             if not np.isfinite(att):
                 skipped.append((relative_time, "non_finite_estimate"))
                 continue
+
+            if "contributing" in info:
+                n_treated = int(treatment_vec[info["contributing"]].sum())
 
             se = _guard_standard_error(att, se, scale=float(np.max(np.abs(y))))
             if single_cluster_period:
@@ -2849,6 +2862,7 @@ class LWDiD(BaseEstimator):
         controls_matrix: Optional[np.ndarray],
         cluster_ids: Optional[np.ndarray],
         n_obs: int,
+        diagnostics_out: Optional[Dict[str, Any]] = None,
     ) -> Tuple[
         float,
         float,
@@ -2883,6 +2897,9 @@ class LWDiD(BaseEstimator):
             None unless the cluster= constructor parameter is set.
         n_obs : int
             Number of cross-sectional observations (units).
+        diagnostics_out : dict, optional
+            If provided, ``estimation_method='psm'`` sets ``"contributing"``:
+            see ``_estimate_psm``. The other methods use every row.
 
         Returns
         -------
@@ -2954,7 +2971,9 @@ class LWDiD(BaseEstimator):
         elif self.estimation_method == "ipw":
             return self._estimate_ipw(y, treatment, controls_matrix, cluster_ids, n_obs)
         elif self.estimation_method == "psm":
-            return self._estimate_psm(y, treatment, controls_matrix, cluster_ids, n_obs)
+            return self._estimate_psm(
+                y, treatment, controls_matrix, cluster_ids, n_obs, diagnostics_out
+            )
         else:  # dr
             return self._estimate_dr(y, treatment, controls_matrix, cluster_ids, n_obs)
 
@@ -3449,6 +3468,7 @@ class LWDiD(BaseEstimator):
         controls_matrix: Optional[np.ndarray],
         cluster_ids: Optional[np.ndarray],
         n_obs: int,
+        diagnostics_out: Optional[Dict[str, Any]] = None,
     ) -> Tuple[
         float,
         float,
@@ -3479,6 +3499,11 @@ class LWDiD(BaseEstimator):
             Cluster identifiers.
         n_obs : int
             Number of observations.
+        diagnostics_out : dict, optional
+            If provided, ``"contributing"`` is set to a boolean mask of the
+            rows: all controls, and the treated units that have a match.
+            It is not set when the point falls back to regression, which
+            uses every row.
 
         Returns
         -------
@@ -3633,6 +3658,10 @@ class LWDiD(BaseEstimator):
         # Step 4: Compute ATT = mean(Y_treated - Y_matched_control)
         # Exclude NaN matches (from caliper)
         valid_matches = np.isfinite(matched_y_control)
+        if diagnostics_out is not None:
+            contributing = ctrl_mask.copy()
+            contributing[treat_mask] = valid_matches
+            diagnostics_out["contributing"] = contributing
         n_unmatched = int(np.isnan(matched_y_control).sum())
         if n_unmatched > 0:
             warnings.warn(
