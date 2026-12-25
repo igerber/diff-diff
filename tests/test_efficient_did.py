@@ -2609,6 +2609,16 @@ class TestBootstrapCohortShareVariance:
         slope = [(aggregate(w + h * e) - aggregate(w - h * e)) / (2 * h) for e in np.eye(len(w))]
         np.testing.assert_allclose(wif / w.sum(), w * np.array(slope), atol=1e-8)
 
+    def test_share_term_with_a_huge_effect_in_a_cohort_of_almost_no_weight(self):
+        """The contrast of the two weighty cohorts survives: equal shares, effects 1 and -2."""
+        cohorts, effects = np.array([2, 3, 4, 0]), np.array([2.0**60, 1.0, -2.0])
+        shares = {2: 2.0**-82, 3: 0.25, 4: 0.25}
+        wif = EfficientDiD()._compute_wif_contribution(
+            [(2, 4), (3, 4), (4, 4)], effects, cohorts, shares, 4
+        )
+        average = (2.0**-22 + 0.25 - 0.5) / 0.5
+        np.testing.assert_allclose(wif[1:], [2 * (1 - average), 2 * (-2 - average), 0], rtol=1e-12)
+
 
 class TestAnalyticWeightScale:
     """Cell and group SEs under analytic weights weight each unit's score once."""

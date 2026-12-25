@@ -239,8 +239,8 @@ class _EfficientAggregationMixin:
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             # d(aggregate)/d(p_g) = (sum over the cells of g of (effect - aggregate)) / sum(pg).
             # The derivatives times the shares sum to zero, so centring drops out.
-            # Relative to the first effect, equal effects give exactly zero.
-            relative = effects - effects[0]
+            # Relative to the effect of the largest cohort, equal effects give exactly zero.
+            relative = effects - effects[np.argmax(pg)]
             deviations = (relative - pg @ relative / pg.sum()) / pg.sum()
             for g in np.unique(groups):
                 wif[unit_cohorts == g] = deviations[groups == g].sum()
