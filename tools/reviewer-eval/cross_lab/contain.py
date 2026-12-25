@@ -156,6 +156,7 @@ def parents(path):
 
 # The settings and the hook that keep agy off the web, which a review must not change.
 LOCKED = ("home/.gemini/config", "home/.gemini/antigravity-cli/settings.json")
+PROJECTS = "home/.gemini/config/projects"  # agy does not start without writing here
 
 
 def profile(base, tools, port, allow=()):
@@ -212,6 +213,7 @@ def profile(base, tools, port, allow=()):
                 if "settings" in allow
                 else (
                     f"(deny file-write* {all_of('subpath', locked)})",
+                    f"(allow file-write* {all_of('subpath', [os.path.join(base, PROJECTS)])})",
                     f"(deny file-write-unlink {all_of('literal', around)})",
                 )
             ),

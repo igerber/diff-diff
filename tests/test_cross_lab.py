@@ -120,6 +120,7 @@ def test_a_review_cannot_change_its_own_rules(root):
                         "mv $HOME $TMPDIR/c", settings):  # fmt: skip
             assert not inside(command), command
         assert inside("echo x > $HOME/.gemini/antigravity-cli/session")
+        assert inside("mkdir -p $HOME/.gemini/config/projects/a")
         assert inside(settings, ("settings",))  # for the sign-in only
 
 

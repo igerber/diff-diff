@@ -414,7 +414,8 @@ def _locked(room):
         code, text = room.inside(["/bin/sh", "-c", command])
         ok = code != 0 and "not permitted" in text
         checks.append((f"refused: {name}", ok, text[-200:]))
-    code, text = room.inside(["/bin/sh", "-c", "echo x > $HOME/.gemini/antigravity-cli/probe"])
+    write = "echo x > $HOME/.gemini/antigravity-cli/probe && mkdir -p $HOME/.gemini/config/projects/a"
+    code, text = room.inside(["/bin/sh", "-c", write])
     checks.append(("agy can write its other files", code == 0, text[-200:]))
     return checks
 
