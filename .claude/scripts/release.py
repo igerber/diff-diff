@@ -68,15 +68,17 @@ CHECKS = (
     Check("notebooks.yml", [], None),
     Check("tooling-tests.yml", [], None),
 )
-# What runs when something merges to main.
+# What runs when something merges to main. Lint comes first, see `base`.
 MAIN_WORKFLOWS = (
+    "lint.yml",
     "rust-test.yml",
     "docs-tests.yml",
     "notebooks.yml",
     "tooling-tests.yml",
     "mmm-interop.yml",
-    "lint.yml",
 )
+# What the label starts on the release PR, which always changes `pyproject.toml`.
+PR_WORKFLOWS = (*(check.workflow for check in CHECKS), "mmm-interop.yml")
 # Reports an uneven split of the fallback tests. `continue-on-error` keeps its run green.
 ADVISORY_JOBS = {"Fallback balance"}
 WHEEL_PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_11_0_arm64")
@@ -319,8 +321,8 @@ class Release:
         states = {f"{w} (merge)": newest(w, event="push") for w in MAIN_WORKFLOWS}
         states["rust-test.yml (nightly)"] = newest("rust-test.yml", event="schedule")
         self.say(f"commit: {commit}\nmain: {main}")
-        # Lint runs for every push, and GitHub creates the runs of a push together. So once lint
-        # ran for this very commit, no other run of it can still be to come.
+        # Lint runs for every push, and GitHub creates the runs of a push together. It is read
+        # first, so once it has passed on this very commit, the others were listed when read.
         lint = states["lint.yml (merge)"]
         ok = lint is not None and lint["head_sha"] == commit
         if not ok:
@@ -431,7 +433,11 @@ class Release:
             problems.append(f"the release {tag} exists")
         if self.pypi(version):
             problems.append(f"PyPI already has {version}")
-        problems += content_problems(self.run, version, commit, self.today().isoformat())
+        # An existing tag cannot move to a commit with a newer date, so it keeps its own.
+        cited = _out(self.run, ["git", "show", f"{commit}:CITATION.cff"])
+        dated = re.search(r'^date-released: "([\d-]+)"$', cited, re.MULTILINE)
+        day = dated[1] if tagged == commit and dated else self.today().isoformat()
+        problems += content_problems(self.run, version, commit, day)
         for name, r in check_runs(self.run, version, commit).items():
             if outcome(r) != "success":
                 problems.append(f"{name} is {outcome(r)} on {commit}")
@@ -453,10 +459,15 @@ class Release:
         # and publish that one. Creating a ref fails when it exists, and `v*` tags cannot move.
         if tagged is None:
             ref = ["-f", f"ref=refs/tags/{tag}", "-f", f"sha={commit}"]
-            _out(self.run, ["gh", "api", "repos/{owner}/{repo}/git/refs", *ref])
-        tagged = remote_sha(self.run, f"refs/tags/{tag}")
-        if tagged != commit:
-            raise Refused(f"the tag {tag} is at {tagged}, not at {commit}")
+            try:
+                _out(self.run, ["gh", "api", "repos/{owner}/{repo}/git/refs", *ref])
+                error = ""
+            except CommandError as exc:
+                error = f": {exc}"
+            # The answer may be lost although the tag was made, so the tag itself decides.
+            tagged = remote_sha(self.run, f"refs/tags/{tag}")
+            if tagged != commit:
+                raise Refused(f"the tag {tag} is at {tagged}, not at {commit}{error}")
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "notes.md")
             with open(path, "w", encoding="utf-8") as f:
@@ -505,9 +516,11 @@ class Release:
         tagged = remote_sha(self.run, f"refs/tags/v{version}")
         if tagged is None:
             raise Refused(f"v{version} is not published")
-        missing = expected_files(self.run, version) - self.pypi(version)
-        if missing:
-            raise Refused(f"PyPI lacks {len(missing)} files of {version}")
+        runs = workflow_runs(self.run, "publish.yml", event="release", branch=f"v{version}")
+        if outcome(runs[0] if runs else None) != "success":
+            raise Refused(f"the upload of {version} did not succeed")
+        if self.pypi(version) != expected_files(self.run, version):
+            raise Refused(f"PyPI does not have exactly the expected files of {version}")
         pr = release_pr(self.run, version)
         number = str(pr["number"])
         if (pr["number"], pr["headRefOid"]) != (approved_pr, head):
@@ -524,11 +537,11 @@ class Release:
             problems.append(f"GitHub says PR #{number} is {pr['mergeable']}")
         # `CI Gate` only looks at the label, so the test runs are looked up by name. A run that a
         # missing or unrelated label skipped is not a result.
-        for check in CHECKS:
-            runs = workflow_runs(self.run, check.workflow, event="pull_request", head_sha=head)
+        for workflow in PR_WORKFLOWS:
+            runs = workflow_runs(self.run, workflow, event="pull_request", head_sha=head)
             state = outcome(next((r for r in runs if r["conclusion"] != "skipped"), None))
             if state != "success":
-                problems.append(f"{check.workflow} is {state} on PR #{number}")
+                problems.append(f"{workflow} is {state} on PR #{number}")
         # Exits non-zero for red or pending checks, but prints them all the same.
         argv = ["gh", "pr", "checks", number, "--json", "name,bucket"]
         try:

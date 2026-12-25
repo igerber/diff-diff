@@ -164,12 +164,16 @@ class World:
             if self.create == "race":
                 sha = self.base
             _git(self.repo, "push", "-q", "origin", f"{sha}:{ref}")
-            return result(1, "", "HTTP 422") if self.create == "race" else result(0, "", "")
+            if self.create in ("race", "lost"):
+                return result(1, "", "HTTP 422")
+            return result(0, "", "")
         if argv[:3] == ["gh", "release", "create"]:
             path = argv[argv.index("--notes-file") + 1]
             self.notes = pathlib.Path(path).read_text(encoding="utf-8")
             self.released = self.create != "error"
-            return result(0 if self.create == "ok" else 1, "https://example.test/r\n", "HTTP 502")
+            return result(
+                0 if self.create in ("ok", "lost") else 1, "https://example.test/r\n", "HTTP 502"
+            )
         if argv[:3] in (["gh", "workflow", "run"], ["gh", "run", "cancel"], ["gh", "pr", "merge"]):
             return result(0, "", "")
         raise AssertionError(f"unexpected call: {line}")
@@ -278,9 +282,20 @@ class TestPublish:
 
     def test_a_tag_made_meanwhile_publishes_nothing(self, world, mod):
         world.create = "race"
-        with pytest.raises(mod.CommandError, match="422"):
+        with pytest.raises(mod.Refused, match="not at .*422"):
             self.publish(world)
         assert not world.did("release")
+
+    def test_a_lost_answer_after_the_tag_was_made(self, world):
+        world.create = "lost"
+        assert self.publish(world) == 0
+
+    def test_a_reserved_tag_is_published_on_the_next_day(self, world, mod):
+        world.release.today = lambda: TODAY + datetime.timedelta(days=1)
+        with pytest.raises(mod.Refused, match="today is 2026-12-31"):
+            self.publish(world)
+        world.tag()
+        assert self.publish(world) == 0
 
     @pytest.mark.parametrize("answer", ["error", "error after creating"])
     def test_after_an_unclear_result_the_command_can_be_repeated(self, world, mod, answer, capsys):
@@ -394,10 +409,10 @@ class TestBase:
     def test_a_commit_without_runs_of_its_own_is_not_green(self, green):
         # Right after a merge GitHub may still list only the runs of the commit before.
         _git(green.repo, "switch", "-q", "main")
-        later = green.commit({"diff_diff/new.py": "x = 1\n"}, "later")
+        later = green.commit({"NOTES.md": "x\n"}, "later")
         _git(green.repo, "push", "-q", "origin", "main")
         assert green.release.base(None) == 1
-        # Its lint run is there, so a workflow without a run had nothing to test.
+        # Its lint run has passed, so a workflow without a run had nothing to test.
         green.runs["lint.yml"].append(green.a_run(sha=later, run_id=9))
         assert green.release.base(None) == 0
 
@@ -422,7 +437,7 @@ class TestBase:
 
 def _upload(world):
     world.tag()
-    world.runs["publish.yml"] = [world.a_run()]
+    world.runs.update({"publish.yml": [world.a_run()], "mmm-interop.yml": [world.a_run()]})
     platforms = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_11_0_arm64")
     world.pypi = {"diff_diff-4.4.0.tar.gz"} | {
         f"diff_diff-4.4.0-cp{py}-cp{py}-{platform}.whl"
@@ -470,7 +485,10 @@ class TestMergeBack:
     @pytest.mark.parametrize(
         "change, message",
         [
-            (lambda w: w.pypi.clear(), "PyPI lacks 9 files"),
+            (lambda w: w.pypi.clear(), "exactly the expected files"),
+            (lambda w: w.pypi.add("extra.whl"), "exactly the expected files"),
+            (lambda w: w.runs.update({"publish.yml": []}), "did not succeed"),
+            (lambda w: w.runs.update({"mmm-interop.yml": []}), "mmm-interop.yml is missing"),
             (lambda w: w.checks.update(Tests="pending"), "Tests is pending"),
             (lambda w: w.checks.update(Tests="fail"), "Tests is fail"),
             (lambda w: w.checks.pop("CI Gate"), "CI Gate is missing"),
