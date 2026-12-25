@@ -3610,9 +3610,9 @@ class TestNestedSignedZeroPsuLabels:
     _SIGNED_ZERO_PSU = [0.0, -0.0, 1.0, 1.0, 0.0, -0.0, 1.0, 1.0]
 
     def test_resolve_nest_signed_zero_is_one_psu(self):
-        resolved = SurveyDesign(
-            weights="weight", strata="stratum", psu="psu", nest=True
-        ).resolve(self._frame(self._SIGNED_ZERO_PSU))
+        resolved = SurveyDesign(weights="weight", strata="stratum", psu="psu", nest=True).resolve(
+            self._frame(self._SIGNED_ZERO_PSU)
+        )
         # Two PSUs per stratum; 0.0 and -0.0 are the same label.
         assert resolved.n_psu == 4
         assert resolved.psu[0] == resolved.psu[1]
@@ -3625,9 +3625,7 @@ class TestNestedSignedZeroPsuLabels:
         resolved = SurveyDesign(weights="weight", strata="stratum", nest=True).resolve(
             self._frame(self._SIGNED_ZERO_PSU)
         )
-        injected = _inject_cluster_as_psu(
-            resolved, np.array(self._SIGNED_ZERO_PSU)
-        )
+        injected = _inject_cluster_as_psu(resolved, np.array(self._SIGNED_ZERO_PSU))
         assert injected.n_psu == 4
         assert injected.psu[0] == injected.psu[1]
         assert injected.psu[4] == injected.psu[5]
@@ -3636,9 +3634,7 @@ class TestNestedSignedZeroPsuLabels:
     def test_resolve_nest_false_signed_zero_overlap_raises(self):
         frame = self._frame([0.0, 2.0, 3.0, 4.0, -0.0, 5.0, 6.0, 7.0])
         with pytest.raises(ValueError, match="appear in multiple strata"):
-            SurveyDesign(
-                weights="weight", strata="stratum", psu="psu", nest=False
-            ).resolve(frame)
+            SurveyDesign(weights="weight", strata="stratum", psu="psu", nest=False).resolve(frame)
 
     def test_inject_cluster_as_psu_nest_false_signed_zero_overlap_raises(self):
         resolved = SurveyDesign(weights="weight", strata="stratum", nest=False).resolve(
@@ -3650,9 +3646,9 @@ class TestNestedSignedZeroPsuLabels:
 
     def test_string_labels_still_nest_by_stratum(self):
         frame = self._frame(["a", "a", "b", "b", "a", "a", "b", "b"])
-        resolved = SurveyDesign(
-            weights="weight", strata="stratum", psu="psu", nest=True
-        ).resolve(frame)
+        resolved = SurveyDesign(weights="weight", strata="stratum", psu="psu", nest=True).resolve(
+            frame
+        )
         assert resolved.n_psu == 4
         assert resolved.psu[0] == resolved.psu[1]
         assert resolved.psu[0] != resolved.psu[4]

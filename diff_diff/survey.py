@@ -82,9 +82,7 @@ def _nested_label_codes(strata_codes: np.ndarray, labels: Any) -> np.ndarray:
     label_codes = _factorize_cluster_ids(np.asarray(labels))
     if label_codes.size == 0:
         return label_codes
-    combined = (
-        strata_codes.astype(np.int64) * (int(label_codes.max()) + 1) + label_codes
-    )
+    combined = strata_codes.astype(np.int64) * (int(label_codes.max()) + 1) + label_codes
     return _factorize_cluster_ids(combined)
 
 
