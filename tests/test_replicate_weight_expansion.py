@@ -1161,3 +1161,33 @@ class TestSunAbrahamConfoundedReplicate:
         expected = np.sqrt(0.9 * np.sum((kept - kept.mean()) ** 2))
         assert res.se == pytest.approx(expected, rel=1e-8)
         assert res.cohort_effects[(2, 0)]["se"] == pytest.approx(expected, rel=1e-8)
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "fweight"])
+    def test_covariate_that_the_fit_left_out_stays_out(self, weight_type):
+        """``x`` is a multiple of the treatment: the fit drops it, and no replicate may fail on it."""
+        d = pd.DataFrame([(u, t) for u in range(40) for t in (1, 2)], columns=["unit", "time"])
+        psu = d["unit"] // 4
+        effect = ((psu < 5) & (d["time"] == 2)).astype(float)
+        d["g"] = np.where(psu < 5, 2, 0)
+        d["x"] = 0.5 * effect
+        d["y"] = 2 * effect + np.random.default_rng(0).normal(size=80)
+        d["w"] = 1.0
+        reps = [f"r{p}" for p in range(10)]
+        for p, col in enumerate(reps):
+            d[col] = np.where(psu == p, 0.0, 10 / 9)
+        design = SurveyDesign(
+            weights="w", weight_type=weight_type, replicate_weights=reps, replicate_method="JK1"
+        )
+        cols = dict(outcome="y", unit="unit", time="time", first_treat="g", survey_design=design)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = SunAbraham().fit(d, covariates=["x"], **cols)
+        assert not [w for w in caught if "replicate refits failed" in str(w.message)]
+        without = SunAbraham().fit(d, **cols)
+        assert np.isfinite(without.se) and without.se > 0
+        assert res.se == pytest.approx(without.se, rel=1e-8)
+        for effects, expected in (
+            (res.event_study_effects[0], without.event_study_effects[0]),
+            (res.cohort_effects[(2, 0)], without.cohort_effects[(2, 0)]),
+        ):
+            assert effects["se"] == pytest.approx(expected["se"], rel=1e-8)

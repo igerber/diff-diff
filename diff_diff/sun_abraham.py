@@ -1643,7 +1643,8 @@ class SunAbraham(BaseEstimator):
                     first_treat,
                     treatment_groups,
                     _sa_rel_periods,
-                    covariates,
+                    # A covariate that the fit left out stays out of the refits
+                    list(_sa_fit_stats.covariates),
                     cluster_var,
                     survey_weights=w_nz,
                     # Rescaled weights are not frequency counts; the coefficients are the same
@@ -2002,7 +2003,8 @@ class SunAbraham(BaseEstimator):
                     first_treat,
                     treatment_groups,
                     _sa_rel_periods,
-                    covariates,
+                    # A covariate that the fit left out stays out of the refits
+                    list(_sa_fit_stats.covariates),
                     cluster_var,
                     survey_weights=w_nz,
                     # Rescaled weights are not frequency counts; the coefficients are the same
