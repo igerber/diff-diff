@@ -157,16 +157,6 @@ def entropy_balance(
             worst_index=worst,
         )
     varying = np.flatnonzero(~constant)
-    k = varying.size
-    if k == 0:
-        return q, {
-            "converged": True,
-            "max_residual": float(np.max(np.abs(raw_residuals(q)), initial=0.0)),
-            "n_iter": 0,
-            "ess": float(1.0 / np.sum(q**2)),
-            "solver": "newton",
-        }
-
     # Center and standardize, then solve in an orthogonal basis of the columns, each direction
     # scaled to a standard deviation of 1. The balancing weights are the same (the change of
     # basis is absorbed into the dual variable λ), and the tolerance then holds for every
@@ -176,17 +166,17 @@ def entropy_balance(
     sd = X[:, varying].std(axis=0)
     D = (X[:, varying] - center) / sd
     goal = (target[varying] - center) / sd
-    _, spread, Vt = np.linalg.svd(np.linalg.qr(D / np.sqrt(n), mode="r"))
-    spread = np.pad(spread, (0, k - spread.size))
-    # A combination that is constant up to rounding is settled like a constant column.
-    from_basis = unit * k * spread[0]
-    tied = spread <= np.abs(Vt) @ (unit * magnitude[varying] / sd) + from_basis
-    miss = np.abs(Vt @ goal) - (
-        np.abs(Vt) @ (rounding[varying] / sd + unit * np.abs(goal)) + from_basis
-    )
+    V = np.eye(varying.size)
+    if varying.size > 1:
+        V = np.linalg.svd(np.linalg.qr(D, mode="r"))[2].T
+    # A combination that is constant up to rounding is settled like a constant column: its
+    # range is compared with the sum of the bounds of its columns.
+    combos = D @ V
+    tied = np.ptp(combos, axis=0) <= (unit * magnitude[varying] / sd) @ np.abs(V)
+    miss = np.abs(combos - goal @ V).max(axis=0) - (rounding[varying] / sd) @ np.abs(V)
     mismatched = np.flatnonzero(tied & (miss > 0))
     if mismatched.size:
-        worst = int(varying[np.argmax(np.abs(Vt[mismatched[0]]))])
+        worst = int(varying[np.argmax(np.abs(V[:, mismatched[0]]))])
         raise BalanceError(
             "entropy balancing is infeasible: a linear combination of the covariates "
             f"(largest term: covariate index {worst}) is constant among the controls, and "
@@ -195,9 +185,16 @@ def entropy_balance(
             residuals=raw_residuals(q),
             worst_index=worst,
         )
-    basis = Vt[~tied].T / spread[~tied]
-    Zs = D @ basis - goal @ basis
-    k = Zs.shape[1]
+    k = int(np.sum(~tied))
+    if k == 0:
+        return q, {
+            "converged": True,
+            "max_residual": float(np.max(np.abs(raw_residuals(q)), initial=0.0)),
+            "n_iter": 0,
+            "ess": float(1.0 / np.sum(q**2)),
+            "solver": "newton",
+        }
+    Zs = (combos - goal @ V)[:, ~tied] / combos[:, ~tied].std(axis=0)
 
     def weights_at(lam: np.ndarray) -> np.ndarray:
         logits = Zs @ lam

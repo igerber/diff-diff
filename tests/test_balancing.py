@@ -149,6 +149,20 @@ class TestEntropyBalance:
             entropy_balance(np.column_stack([x, x]), [0.0, small])
         assert exc.value.worst_index in (0, 1)
 
+    def test_smallest_differences_above_the_rounding_bound(self):
+        # The bound is 8 machine epsilons of each column's largest value.
+        x = np.tile([-1024.0, 1024.0], 40)
+        z = np.repeat([1.0, 0.0], [20, 60])
+        w, _ = entropy_balance(np.column_stack([x, x + 2.0**-36 * z]), [0.0, 0.75 * 2.0**-36])
+        assert w @ z == pytest.approx(0.75, abs=0.02)  # x + 2**-36 * z is itself rounded
+        with pytest.raises(BalanceError, match="linear combination"):
+            entropy_balance(np.column_stack([x, x]), [0.0, 2.0**-37])
+        shifted = 2.0**48 + z
+        w, _ = entropy_balance(shifted[:, None], [2.0**48 + 0.75])
+        assert w @ z == pytest.approx(0.75, abs=1e-7)
+        w, _ = entropy_balance(np.column_stack([x, shifted]), [0.0, 2.0**48 + 0.75])
+        assert w @ z == pytest.approx(0.75, abs=1e-7)
+
     def test_linearly_dependent_columns(self):
         rng = np.random.default_rng(3)
         groups, celsius = rng.integers(0, 3, 90), rng.normal(20.0, 5.0, 90)
