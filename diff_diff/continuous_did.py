@@ -1499,8 +1499,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             of the cell is NaN with NaN inference, under ``reg`` and ``dr`` and
             any ``rank_deficient_action``. See REGISTRY ContinuousDiD Note #17.
         UserWarning
-            Under ``dr``, when the propensity model separates units completely
-            (fitted propensity within ``1e-10`` of 0 or 1): the standard errors
+            Under ``dr``, when fitted propensities come within ``1e-10`` of 0 or 1
+            (the solver's numerical floor): the standard errors
             linearize that model and may be wrong. See REGISTRY ContinuousDiD
             Note #5.
         """
@@ -3028,7 +3028,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Xk = Xc[:, kept_cols]
         col_norm = np.linalg.norm(Xk, axis=0)
         col_norm[col_norm == 0] = 1.0
-        q_k, _ = np.linalg.qr(Xk / col_norm)
+        q_k, r_k = np.linalg.qr(Xk / col_norm)
         # The unit-norm columns the solve used: the plug-in's control residual
         # pool takes the directions it keeps (gelsd's cutoff), factored only
         # when that pool is needed (Note #14).
@@ -3061,7 +3061,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # cell is withheld, reg and dr (Note #17).
         truncated = False
         if self._covariate_guard and not is_reference and n_c:
-            _, sv_c, vt_c = np.linalg.svd(control_design_norm, full_matrices=False)
+            # R has the design's singular values and right singular vectors.
+            _, sv_c, vt_c = np.linalg.svd(r_k)
             cut = sv_c <= _SOLVER_COND * sv_c[0]
             truncated = bool(cut.any())
             if truncated:
@@ -3165,11 +3166,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
             if n_floor:
                 warnings.warn(
-                    f"ContinuousDiD: the propensity model for (g={g}, t={t}) separates "
-                    f"{n_floor} of {n_total} units completely (fitted propensity within "
-                    f"{_LOGIT_PROB_FLOOR:g} of 0 or 1). The 'dr' standard errors "
-                    "linearize that model and may be wrong here. Check overlap, or "
-                    "drop the covariates that separate the groups (REGISTRY "
+                    f"ContinuousDiD: the propensity model for (g={g}, t={t}) puts "
+                    f"{n_floor} of {n_total} units within {_LOGIT_PROB_FLOOR:g} of "
+                    "propensity 0 or 1, the solver's numerical floor. The 'dr' "
+                    "standard errors linearize that model and may be wrong here. "
+                    "Check overlap and extreme covariate values (REGISTRY "
                     "ContinuousDiD Note #5).",
                     UserWarning,
                     stacklevel=3,

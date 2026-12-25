@@ -145,7 +145,7 @@ def drdid_panel_inf_func(
         (n,) (default: ``ps``). The logit score and Hessian are those of the
         fit, and the weight of a control whose probability clipping changed
         does not move with the logit coefficients. One that already sat on
-        the bound (relative 1e-9) counts as unchanged.
+        the bound (relative 1e-9 of its odds) counts as unchanged.
 
     Returns
     -------
@@ -229,7 +229,8 @@ def drdid_panel_inf_func(
     inf_cont_1 = dr_cont - w_cont * eta_cont
     # d(odds) = odds X' d(coef), and 0 where clipping changed the probability. One
     # that sits on a bound up to rounding was not changed: it moves with the fit.
-    moves = np.where(np.isclose(ps, p_fit, rtol=1e-9, atol=0.0), w_cont, 0.0)
+    # Measured on min(p, 1 - p), the scale of the odds: near 1, p barely differs.
+    moves = np.where(np.abs(ps - p_fit) <= 1e-9 * np.minimum(ps, 1 - ps), w_cont, 0.0)
     M2 = (moves[:, np.newaxis] * (dY - out_delta - eta_cont)[:, np.newaxis] * X).mean(axis=0)
     M3 = (w_cont[:, np.newaxis] * X).mean(axis=0)
     inf_control = (inf_cont_1 + asy_ps @ M2 - asy_wols @ M3) / w_cont_mean

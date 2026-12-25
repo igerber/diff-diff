@@ -5683,7 +5683,7 @@ class TestTruncatedCovariateDirection:
         assert np.isnan(es.loc[[-2, 0], "att"]).all()
 
 
-def test_dr_warns_when_the_propensity_model_separates_units():
+def test_dr_warns_when_propensities_reach_the_solver_floor():
     """Fitted propensities within 1e-10 of 0 or 1: the dr SE is reported with
     a warning that it may be wrong (Note #5); moderate overlap has none."""
     text = "standard errors linearize that model and may be wrong"
@@ -5716,7 +5716,34 @@ def test_dr_warns_when_the_propensity_model_separates_units():
         assert len(hits) == expected, far
         assert np.isfinite([res.att, res.se]).all()
         if hits:
-            assert "(g=2, t=2) separates 20 of 320 units" in hits[0]
+            assert "(g=2, t=2) puts 20 of 320 units" in hits[0]
+
+
+@pytest.mark.parametrize("trim, refit_se", [(1e-9, 0.2197), (0.01, 0.0843)])
+def test_dr_se_with_controls_clipped_near_one(trim, refit_se):
+    """Two controls with 1 - p about 3e-10: clipping at 1e-9 cuts their odds by
+    71% though p barely changes, so they carry no propensity derivative. The
+    references come from refitting with perturbed unit weights; the score that
+    let these weights move gave 6.406 and 1.294."""
+    rows, uid = [], 0
+    for s, n_t, n_c in ((-1.0, 40, 160), (0.0, 80, 80), (1.0, 160, 40), (20.0, 3, 1)):
+        for q in (-1.0, 1.0):
+            x = q * (32 if s == 20 else 1)
+            for g, n, dy in ((2, n_t, 0.3), (0, n_c, q if s == 20 else -32 * q / 280)):
+                for _ in range(n):
+                    rows += [(uid, 1, g, float(g > 0), 0.0, s, x)]
+                    rows += [(uid, 2, g, float(g > 0), dy, s, x)]
+                    uid += 1
+    data = pd.DataFrame(
+        rows, columns=["unit", "period", "first_treat", "dose", "outcome", "s", "x"]
+    )
+    kw = dict(treatment_type="discrete", estimation_method="dr", pscore_trim=trim)
+    res = _cid_fit(data, ["s", "x"], **kw)
+    assert res.att == pytest.approx(0.3, abs=1e-9)
+    assert res.se == pytest.approx(refit_se, rel=0.03)
+    assert _es(res).loc[0, "se"] == pytest.approx(res.se, rel=1e-10)
+    boot = _cid_fit(data, ["s", "x"], n_boot=499, seed=1, **kw)
+    assert boot.se == pytest.approx(refit_se, rel=0.2)
 
 
 def test_dr_se_with_a_propensity_on_the_clipping_bound():
