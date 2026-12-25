@@ -1,5 +1,6 @@
 """Tests for Triply Robust Panel (TROP) estimator."""
 
+import re
 import sys
 import warnings
 from unittest.mock import patch
@@ -12,6 +13,7 @@ from diff_diff import HAS_RUST_BACKEND
 from diff_diff.prep import generate_factor_data
 from diff_diff.trop import TROP, TROPResults
 from diff_diff.trop_local import _run_trop_bootstrap_loop
+from tests.conftest import assert_nan_inference
 
 
 def _trop_fit(data, *, outcome, treatment, unit, time, survey_design=None, **ctor_kwargs):
@@ -1085,60 +1087,6 @@ class TestDMatrixValidation:
         )
         assert res_abs.non_absorbing is False
         assert res_abs.to_dict()["non_absorbing"] is False
-
-    @pytest.mark.slow
-    @pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
-    def test_unbalanced_panel_bootstrap_uses_python_guard(self):
-        """On an UNBALANCED panel (default absorbing here), the point fit may be
-        fully estimable, yet a bootstrap resample can lose a treated cell's only
-        control support. The Rust bootstrap lacks the estimability guard, so the
-        fit must route the bootstrap to the guarded Python path whenever the panel
-        has missing cells -- locking the force_python condition. Balanced panels
-        keep the Rust happy path (covered elsewhere).
-        """
-        rng = np.random.default_rng(5)
-        rows = []
-        for i in range(12):
-            g = 4 if i < 4 else (6 if i < 8 else None)  # 4 never-treated controls
-            for t in range(8):
-                d = 1 if (g is not None and t >= g) else 0
-                rows.append(
-                    {
-                        "unit": i,
-                        "period": t,
-                        "outcome": float(i) * 0.1
-                        + 0.2 * t
-                        + rng.normal(0, 0.05)
-                        + (2.0 if d else 0.0),
-                        "treated": d,
-                    }
-                )
-        df = pd.DataFrame(rows)
-        # Drop a few control rows -> unbalanced, but leave ample support so the
-        # point fit trims nothing (isolates the missing-cell trigger).
-        ctrl = df.index[df["treated"] == 0].to_numpy()
-        drop = rng.choice(ctrl, size=max(1, int(0.06 * len(ctrl))), replace=False)
-        df = df.drop(index=drop).reset_index(drop=True)
-
-        est = TROP(
-            method="local",
-            lambda_time_grid=[0.0],
-            lambda_unit_grid=[0.0],
-            lambda_nn_grid=[0.1],
-            n_bootstrap=3,
-            seed=1,
-        )
-        trop_local_mod = sys.modules["diff_diff.trop_local"]
-        with patch.object(trop_local_mod, "_rust_bootstrap_trop_variance") as mock_rust:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                res = est.fit(df, "outcome", "treated", "unit", "period")
-        # The Rust bootstrap must NOT be used for an unbalanced panel.
-        mock_rust.assert_not_called()
-        # The point fit itself trimmed nothing (so the trigger was the missing
-        # cells, not point-fit non-estimability).
-        assert all(np.isfinite(v) for v in res.treatment_effects.values())
-        assert np.isfinite(res.att) and np.isfinite(res.se)
 
 
 @pytest.mark.slow
@@ -2888,7 +2836,7 @@ class TestTROPGlobalMethod:
         delta = trop_est._compute_global_weights(
             Y, D, 1.0, 1.0, treated_periods, n_units, n_periods
         )
-        mu1, alpha1, beta1, L1 = trop_est._solve_global_with_lowrank(Y, delta, 0.1, 100, 1e-6)
+        alpha1, beta1, L1 = trop_est._solve_global_with_lowrank(Y, delta, 0.1, 100, 1e-6)
 
         # Perturb treated outcomes by large amount
         Y_perturbed = Y.copy()
@@ -2898,12 +2846,9 @@ class TestTROPGlobalMethod:
         delta2 = trop_est._compute_global_weights(
             Y_perturbed, D, 1.0, 1.0, treated_periods, n_units, n_periods
         )
-        mu2, alpha2, beta2, L2 = trop_est._solve_global_with_lowrank(
-            Y_perturbed, delta2, 0.1, 100, 1e-6
-        )
+        alpha2, beta2, L2 = trop_est._solve_global_with_lowrank(Y_perturbed, delta2, 0.1, 100, 1e-6)
 
         # Model parameters should be identical
-        assert np.isclose(mu1, mu2, atol=1e-8), f"mu changed: {mu1} vs {mu2}"
         assert np.allclose(alpha1, alpha2, atol=1e-8), "alpha changed"
         assert np.allclose(beta1, beta2, atol=1e-8), "beta changed"
         assert np.allclose(L1, L2, atol=1e-8), "L changed"
@@ -3319,7 +3264,8 @@ class TestTROPBootstrapFailureRateGuard:
         def _fit(*args, **kwargs):
             state["calls"] += 1
             if state["calls"] <= n_success:
-                return success_value
+                # Distinct draws: a constant distribution has no standard error.
+                return success_value + 0.01 * state["calls"]
             raise ValueError("forced bootstrap failure")
 
         return _fit
@@ -3461,7 +3407,7 @@ class TestTROPBootstrapFailureRateGuard:
         fake_boot = rng.normal(size=11)
 
         def _fake_rust_boot(*args, **kwargs):
-            return fake_boot, float(np.std(fake_boot, ddof=1))
+            return fake_boot, 0
 
         with (
             patch.object(trop_local_module, "HAS_RUST_BACKEND", True),
@@ -3510,7 +3456,7 @@ class TestTROPBootstrapFailureRateGuard:
         fake_boot = rng.normal(size=3)
 
         def _fake_rust_boot_global(*args, **kwargs):
-            return fake_boot, float(np.std(fake_boot, ddof=1))
+            return fake_boot, 0
 
         with (
             patch.object(trop_global_module, "HAS_RUST_BACKEND", True),
@@ -3682,7 +3628,7 @@ class TestTROPBootstrapFailureRateGuard:
             n_calls["count"] += 1
             if n_calls["count"] <= 3:
                 n_periods, n_units = args[0].shape
-                return 0.0, np.zeros(n_units), np.zeros(n_periods), np.zeros((n_periods, n_units))
+                return np.zeros(n_units), np.zeros(n_periods), np.zeros((n_periods, n_units))
             raise ValueError("forced Rao-Wu failure")
 
         with patch.object(TROP, "_solve_global_model", side_effect=_flaky_solve):
@@ -3934,27 +3880,6 @@ class TestSilentWarningAudit:
             assert len(rust_warnings) > 0, (
                 f"Expected 'Rust backend failed' warning. " f"Got: {[str(x.message) for x in w]}"
             )
-
-    def test_item1_lstsq_pinv_fallback_warning(self):
-        """Item 1: Warn when lstsq falls back to pseudo-inverse."""
-        from unittest.mock import patch
-
-        df = self._make_panel()
-        trop_est = TROP(
-            method="global",
-            n_bootstrap=2,
-            seed=42,
-            lambda_time_grid=[0.0],
-            lambda_unit_grid=[0.0],
-            lambda_nn_grid=[np.inf],
-        )
-
-        def failing_lstsq(*args, **kwargs):
-            raise np.linalg.LinAlgError("test failure")
-
-        with patch("numpy.linalg.lstsq", side_effect=failing_lstsq):
-            with pytest.warns(UserWarning, match="pseudo-inverse"):
-                trop_est.fit(df, "outcome", "treated", "unit", "time")
 
     def test_observed_treatment_nan_raises_global(self):
         """P1-2: Observed treatment=NaN raises ValueError (global method)."""
@@ -4331,3 +4256,825 @@ def test_rao_wu_with_a_partial_fpc_gives_finite_inference(method):
     assert np.isfinite(res.att)
     assert np.isfinite(res.se) and res.se > 0
     assert np.isfinite(res.p_value) and np.all(np.isfinite(res.conf_int))
+
+
+# ---------------------------------------------------------------------------
+# Rao-Wu survey bootstrap: finite population correction of the treatment arms
+# ---------------------------------------------------------------------------
+
+_FPC_FIT = dict(lambda_time_grid=[0.0], lambda_unit_grid=[0.0], lambda_nn_grid=[np.inf], seed=1)
+_FPC_COLS = dict(outcome="outcome", treatment="treated", unit="unit", time="time")
+
+
+def _fpc_panel(strata):
+    """One PSU per unit. ``strata`` lists (treated PSUs, control PSUs, sampling fraction)."""
+    rng = np.random.default_rng(0)
+    rows = []
+    unit = 0
+    for s, (n_treated, n_control, fraction) in enumerate(strata):
+        for k in range(n_treated + n_control):
+            effect = 2.0 + s + rng.normal()
+            for t in range(4):
+                d = int(k < n_treated and t >= 2)
+                rows.append(
+                    dict(
+                        unit=unit,
+                        time=t,
+                        outcome=0.1 * unit + t + effect * d + rng.normal(0, 0.1),
+                        treated=d,
+                        wt=1.0 + 0.5 * s + 0.1 * (k % 3),
+                        stratum=s,
+                        psu=100 * s + k,
+                        psu_in_stratum=k,
+                        N=(n_treated + n_control) / fraction,
+                    )
+                )
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+def _fpc_analytical_se(df, res):
+    """First-stage variance of the weighted mean effect, treated PSUs within strata."""
+    units = df.groupby("unit").first()
+    tau = pd.Series(res.treatment_effects).groupby(level=0).mean()
+    treated = units.loc[tau.index]
+    z = treated["wt"] * (tau - np.average(tau, weights=treated["wt"])) / treated["wt"].sum()
+    variance = 0.0
+    for s, z_s in z.groupby(treated["stratum"]):
+        in_stratum = units[units["stratum"] == s]
+        f = len(in_stratum) / in_stratum["N"].iloc[0]
+        variance += (1 - f) * len(z_s) / (len(z_s) - 1) * ((z_s - z_s.mean()) ** 2).sum()
+    return float(np.sqrt(variance))
+
+
+@pytest.mark.parametrize("nest", [False, True])
+@pytest.mark.parametrize("method,n_bootstrap", [("global", 2000), ("local", 400)])
+def test_rao_wu_arms_use_the_parent_sampling_fraction(method, n_bootstrap, nest):
+    """A census stratum adds nothing; the others are corrected by the parent's f_h."""
+    from diff_diff import SurveyDesign
+
+    df = _fpc_panel([(5, 15, 1.0), (6, 14, 0.8), (6, 10, 0.25)])
+    design = SurveyDesign(
+        weights="wt",
+        strata="stratum",
+        psu="psu_in_stratum" if nest else "psu",
+        nest=nest,
+        fpc="N",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = _trop_fit(
+            df,
+            survey_design=design,
+            method=method,
+            n_bootstrap=n_bootstrap,
+            **_FPC_COLS,
+            **_FPC_FIT,
+        )
+    expected = _fpc_analytical_se(df, res)
+    # With each arm's fraction taken from the full stratum population the SE is
+    # about 30% too large here.
+    np.testing.assert_allclose(res.se, expected, rtol=0.05 if method == "global" else 0.12)
+
+
+@pytest.mark.parametrize("lonely_psu", ["remove", "adjust"])
+@pytest.mark.parametrize("stratified", [False, True])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_rao_wu_census_adds_no_variance(method, stratified, lonely_psu):
+    """Every stratum enumerated, single-PSU arms included: no draw moves the ATT."""
+    from diff_diff import SurveyDesign
+
+    df = _fpc_panel([(1, 7, 1.0), (1, 5, 1.0), (3, 6, 1.0)])
+    if not stratified:
+        df["N"] = float(df["unit"].nunique())
+    design = SurveyDesign(
+        weights="wt",
+        strata="stratum" if stratified else None,
+        psu="psu",
+        fpc="N",
+        lonely_psu=lonely_psu,
+    )
+    with pytest.warns(RuntimeWarning, match="draws are all identical"):
+        res = _trop_fit(
+            df, survey_design=design, method=method, n_bootstrap=20, **_FPC_COLS, **_FPC_FIT
+        )
+    assert np.isfinite(res.att)
+    assert len(res.bootstrap_distribution) == 20
+    np.testing.assert_array_equal(res.bootstrap_distribution, res.bootstrap_distribution[0])
+    np.testing.assert_allclose(res.bootstrap_distribution[0], res.att, rtol=1e-12)
+    assert_nan_inference(
+        {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+    )
+
+
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_rao_wu_fpc_below_the_unit_count_is_refused(method):
+    """Units are the PSUs when none are declared; 20 units cannot come from N = 18."""
+    from diff_diff import SurveyDesign
+
+    df = _fpc_panel([(5, 15, 1.0)]).assign(N=18.0)
+    with pytest.raises(ValueError, match=r"FPC \(18.0\) is less than the number of PSUs \(20\)"):
+        _trop_fit(
+            df,
+            survey_design=SurveyDesign(weights="wt", fpc="N"),
+            method=method,
+            n_bootstrap=5,
+            **_FPC_COLS,
+            **_FPC_FIT,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Global method: kernel weights far apart
+# ---------------------------------------------------------------------------
+
+
+def _exact_two_way_fit(Y, W):
+    """Weighted two-way fixed effects in rational arithmetic (connected support)."""
+    from fractions import Fraction
+
+    n_t, n_u = Y.shape
+    n = n_u + n_t - 1  # unit effects, then periods 1.. (period 0 is the reference)
+    system = [[Fraction(0)] * (n + 1) for _ in range(n)]
+    for t, i in zip(*np.nonzero(W > 0)):
+        w, y = Fraction(float(W[t, i])), Fraction(float(Y[t, i]))
+        idx = [i] + ([n_u + t - 1] if t else [])
+        for row in idx:
+            system[row][n] += w * y
+            for col in idx:
+                system[row][col] += w
+    for k in range(n):
+        pivot = next(r for r in range(k, n) if system[r][k] != 0)
+        system[k], system[pivot] = system[pivot], system[k]
+        for r in range(n):
+            if r != k and system[r][k] != 0:
+                m = system[r][k] / system[k][k]
+                system[r] = [x - m * z for x, z in zip(system[r], system[k])]
+    x = [float(system[k][n] / system[k][k]) for k in range(n)]
+    return np.array(x[:n_u]), np.array([0.0] + x[n_u:])
+
+
+@pytest.mark.parametrize("spread", [1.0, 40.0, 354.0])
+def test_global_solver_matches_exact_arithmetic(spread):
+    """Weights from 1 down to exp(-2 * spread): every fitted value is the exact one.
+
+    The largest spread ends just above the smallest normal double, exp(-708.4).
+    """
+    rng = np.random.default_rng(int(spread))
+    est = TROP(method="global")
+    for _ in range(10):
+        n_t, n_u = rng.integers(3, 6), rng.integers(4, 8)
+        W = np.exp(-rng.uniform(0, spread, (n_t, 1)) - rng.uniform(0, spread, (1, n_u)))
+        W[-1, :2] = 0.0
+        Y = 100 * rng.normal(size=n_u) + 5 * rng.normal(size=(n_t, n_u))
+        alpha, beta = est._solve_global_no_lowrank(Y, W)
+        a, b = _exact_two_way_fit(Y, W)
+        assert beta[0] == 0.0
+        np.testing.assert_allclose(
+            alpha + beta[:, np.newaxis], a + b[:, np.newaxis], rtol=0, atol=1e-10
+        )
+
+
+def test_global_solver_conventions_for_unidentified_effects():
+    # Unit 1 has no weight (mean effect of the others); periods 2-3 are linked to periods 0-1 by no unit.
+    Y = np.array([[1.0, 9, 3, 0], [2, 9, 4, 0], [0, 9, 0, 7], [0, 9, 0, 9]])
+    W = np.array([[1.0, 0, 1, 0], [1, 0, 1, 0], [0, 0, 0, 1], [0, 0, 0, 1]])
+    alpha, beta = TROP(method="global")._solve_global_no_lowrank(Y, W)
+    np.testing.assert_allclose(beta, [0, 1, 0, 2], atol=1e-12)
+    np.testing.assert_allclose(alpha, [1, 11 / 3, 3, 7], atol=1e-12)
+
+
+def _spread_panel():
+    """Complete panel whose treated units sit at 0 and 195, controls in between.
+
+    The unit distances are taken to the treated mean (97.5), so with lambda_unit=5
+    every treated unit's own rows have weights near exp(-487).
+    """
+    rng = np.random.default_rng(1)
+    offsets = [0.0] * 4 + [195.0] * 4 + list(np.linspace(0, 195, 26))
+    rows = []
+    for u, offset in enumerate(offsets):
+        for t in range(6):
+            d = int(u < 8 and t >= 4)
+            rows.append(
+                dict(unit=u, time=t, treated=d, outcome=offset + t + 2 * d + rng.normal(0, 0.3))
+            )
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("backend", ["rust", "python"])
+def test_global_fit_with_kernel_weights_far_apart(monkeypatch, backend):
+    """A least-squares rank cutoff dropped the treated units' effects (ATT 21.5)."""
+    trop_global = sys.modules["diff_diff.trop_global"]
+    if backend == "rust" and not HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    monkeypatch.setattr(trop_global, "HAS_RUST_BACKEND", backend == "rust")
+    df = _spread_panel()
+    Y = df.pivot(index="time", columns="unit", values="outcome").to_numpy()
+    D = df.pivot(index="time", columns="unit", values="treated").to_numpy()
+    ctor = dict(
+        method="global",
+        lambda_time_grid=[0.1],
+        lambda_unit_grid=[5.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=2,
+        seed=0,
+    )
+    res = _trop_fit(df, outcome="outcome", treatment="treated", unit="unit", time="time", **ctor)
+    est = TROP(**ctor)
+    W = est._compute_global_weights(Y, D, 0.1, 5.0, 2, 34, 6)
+    a, b = _exact_two_way_fit(Y, W)
+    expected = (Y - a - b[:, np.newaxis])[D == 1].mean()
+    np.testing.assert_allclose(res.att, expected, atol=1e-9)
+    assert abs(res.att - 2.0) < 0.5
+
+    for t, i in [(0, 0), (3, 7), (5, 8), (5, 33), (2, 20)]:
+        W_ex = W.copy()
+        W_ex[t, i] = 0.0
+        a, b = _exact_two_way_fit(Y, W_ex)
+        alpha, beta = est._solve_global_no_lowrank(Y, W_ex)
+        np.testing.assert_allclose(alpha[i] + beta[t], a[i] + b[t], atol=1e-9)
+    control_obs = list(zip(*np.nonzero(D == 0)))
+    python_score = est._loocv_score_global(Y, D, control_obs, 0.1, 5.0, 1e10, 2, 34, 6)
+    np.testing.assert_allclose(res.loocv_score, python_score, rtol=1e-9)
+
+
+@pytest.mark.parametrize("far_level,far_post", [(12, 22), (100, 110)])
+def test_global_distant_control_as_only_post_support(far_level, far_post):
+    """The post-period effect comes from unit 3 alone, however small its weight."""
+    paths = [[0, 1, 12], [0, 1, 14], [0, 1, np.nan], [far_level, far_level + 1, far_post]]
+    rows = [
+        dict(unit=u, time=t, outcome=float(y), treated=int(u < 2 and t == 2))
+        for u, path in enumerate(paths)
+        for t, y in enumerate(path)
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = _trop_fit(
+            pd.DataFrame(rows),
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="time",
+            method="global",
+            lambda_time_grid=[0.0],
+            lambda_unit_grid=[1.0],
+            lambda_nn_grid=[np.inf],
+            n_bootstrap=20,
+            seed=0,
+        )
+    # Counterfactual at period 2: 0.5 (pre mean) + 9.5 (unit 3's change)
+    np.testing.assert_allclose(
+        [res.treatment_effects[(0, 2)], res.treatment_effects[(1, 2)]], [2.0, 4.0], atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("backend", ["rust", "python"])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_support_ends_with_the_smallest_normal_double(monkeypatch, method, backend):
+    """Four controls at distance 708 or 709 are the only support of the last period.
+
+    exp(-708) is a normal double and gives the weighted effect, 3; exp(-709) is
+    subnormal and counts as no support, in the point fit and in every draw.
+    """
+    if backend == "rust" and not HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    for name in ("trop", "trop_local", "trop_global"):
+        module = sys.modules[f"diff_diff.{name}"]
+        if hasattr(module, "HAS_RUST_BACKEND"):
+            monkeypatch.setattr(module, "HAS_RUST_BACKEND", backend == "rust")
+
+    def fit(far):
+        paths = [[0, 1, 12], [0, 1, 14], [0, 1, np.nan]]
+        paths += [[far, far + 1, far + last] for last in (9.0, 9.5, 10.5, 11.0)]
+        rows = [
+            dict(unit=u, time=t, outcome=float(y), treated=int(u < 2 and t == 2))
+            for u, path in enumerate(paths)
+            for t, y in enumerate(path)
+        ]
+        ctor = dict(lambda_time_grid=[0.0], lambda_unit_grid=[1.0], lambda_nn_grid=[np.inf])
+        return _trop_fit(
+            pd.DataFrame(rows),
+            **_FPC_COLS,
+            method=method,
+            n_bootstrap=20,
+            max_iter=5000,
+            seed=0,
+            **ctor,
+        )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = fit(708.0)
+    np.testing.assert_allclose(res.att, 3.0, atol=1e-5)
+    assert 0 < res.se < 2.0
+    with pytest.warns(UserWarning, match="estimable"):
+        res = fit(709.0)
+    assert np.isnan(res.att)
+    assert_nan_inference(
+        {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+    )
+
+
+@pytest.mark.parametrize("lambda_nn", [np.inf, 1.0])
+@pytest.mark.parametrize("backend", ["rust", "python"])
+def test_global_fit_does_not_depend_on_unit_labels(monkeypatch, backend, lambda_nn):
+    """Holding out a unit's only control outcome must not bring in another unit's effect."""
+    if backend == "rust" and not HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    monkeypatch.setattr(sys.modules["diff_diff.trop_global"], "HAS_RUST_BACKEND", backend == "rust")
+    rng = np.random.default_rng(0)
+    Y = 3 * rng.normal(size=5) + rng.normal(size=(4, 5)) + np.arange(4.0)[:, np.newaxis]
+    Y[1:, 0] = np.nan  # one outcome only
+    fits = []
+    for labels in ([0, 1, 2, 3, 4], [2, 0, 1, 3, 4], [4, 3, 2, 1, 0]):
+        rows = [
+            dict(unit=labels[i], time=t, outcome=Y[t, i], treated=int(i >= 3 and t == 3))
+            for t in range(4)
+            for i in range(5)
+            if np.isfinite(Y[t, i])
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = _trop_fit(
+                pd.DataFrame(rows),
+                **_FPC_COLS,
+                method="global",
+                lambda_time_grid=[0.0, 0.5],
+                lambda_unit_grid=[0.0, 0.25, 1.0],
+                lambda_nn_grid=[lambda_nn],
+                n_bootstrap=2,
+                seed=0,
+            )
+        fits.append([res.loocv_score, res.lambda_time, res.lambda_unit, res.att])
+    np.testing.assert_allclose(fits[1], fits[0], rtol=1e-9)
+    np.testing.assert_allclose(fits[2], fits[0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("backend", ["rust", "python"])
+@pytest.mark.parametrize("large_first", [True, False])
+def test_global_fitted_values_do_not_pass_through_another_unit(monkeypatch, large_first, backend):
+    """One control at 2**55 next to units near 1 must not cost the others their digits."""
+    if backend == "rust" and not HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    monkeypatch.setattr(sys.modules["diff_diff.trop_global"], "HAS_RUST_BACKEND", backend == "rust")
+    label = -1 if large_first else 9
+    levels = {label: 2.0**55, 1: 1.0, 2: 1.25, 3: 4.0}
+    effects = {1: 2.0, 2: 2.25}
+    rows = [
+        dict(unit=u, time=t, treated=int(t == 3 and u in effects), outcome=level)
+        for u, level in levels.items()
+        for t in range(4)
+    ]
+    for row in rows:
+        if row["treated"]:
+            row["outcome"] += effects[row["unit"]]
+    res = _trop_fit(
+        pd.DataFrame(rows),
+        **_FPC_COLS,
+        method="global",
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[0.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=10,
+        seed=0,
+    )
+    np.testing.assert_allclose(res.att, 2.125, rtol=1e-12)
+    draws = res.bootstrap_distribution
+    assert np.all((draws > 2.0 - 1e-9) & (draws < 2.25 + 1e-9))
+    assert res.unit_effects[min(levels)] == 0.0
+
+
+def test_rao_wu_draws_without_control_mass_are_kept():
+    """Control weights do not enter the ATT, so both methods use every draw.
+
+    The only control PSU of stratum 0 and the only (treated) PSU of stratum 1 share
+    the singleton pool, so about half the draws give the control PSU no weight. The
+    treated PSU of stratum 1 has weight 0 in all other draws.
+    """
+    from diff_diff import SurveyDesign
+
+    rng = np.random.default_rng(3)
+    effects = [1.0, 2.0, 3.0, None, None, None, 6.0]
+    psus = [0, 1, 2, 3, 3, 3, 4]
+    rows = []
+    for u, effect in enumerate(effects):
+        for t in range(5):
+            d = int(effect is not None and t >= 3)
+            y = rng.normal(0, 0.2) + (effect if d else 0.0)
+            rows.append(
+                dict(unit=u, time=t, outcome=y, treated=d, wt=1.0, s=int(u == 6), psu=psus[u])
+            )
+    design = SurveyDesign(weights="wt", strata="s", psu="psu", lonely_psu="adjust")
+    fits = {}
+    for method in ("global", "local"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fits[method] = _trop_fit(
+                pd.DataFrame(rows),
+                survey_design=design,
+                method=method,
+                n_bootstrap=100,
+                max_iter=1000,
+                **_FPC_COLS,
+                **_FPC_FIT,
+            )
+        assert len(fits[method].bootstrap_distribution) == 100
+    np.testing.assert_allclose(
+        fits["global"].bootstrap_distribution, fits["local"].bootstrap_distribution, atol=1e-4
+    )
+    # Draws without the control PSU were dropped: SE 0.47 instead of 0.89.
+    assert fits["global"].se > 0.7
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap draws: the Rust and Python refits apply the same guards
+# ---------------------------------------------------------------------------
+
+
+_RUST_BOOTSTRAP = {
+    "local": "bootstrap_trop_variance",
+    "global": "bootstrap_trop_variance_global",
+}
+
+
+def _fit_on_both_backends(monkeypatch, df, survey_design=None, **ctor):
+    """Fit with the Rust and with the Python bootstrap; returns (rust, python, warnings)."""
+    module = sys.modules[
+        "diff_diff.trop_local" if ctor["method"] == "local" else "diff_diff.trop_global"
+    ]
+    fits, texts = [], []
+    for rust in (True, False):
+        monkeypatch.setattr(module, "HAS_RUST_BACKEND", rust)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fits.append(
+                _trop_fit(
+                    df,
+                    outcome="outcome",
+                    treatment="treated",
+                    unit="unit",
+                    time="time",
+                    survey_design=survey_design,
+                    **ctor,
+                )
+            )
+        texts.append([str(w.message) for w in caught if "succeeded" in str(w.message)])
+    return fits[0], fits[1], texts
+
+
+def _assert_same_draws(rust, python):
+    np.testing.assert_allclose(
+        np.sort(rust.bootstrap_distribution), np.sort(python.bootstrap_distribution), atol=1e-8
+    )
+    np.testing.assert_allclose(rust.se, python.se, rtol=1e-8)
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("far", [400.0, 372.0])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_bootstrap_support_lost_through_recomputed_weights(monkeypatch, method, far):
+    """Complete panel; a draw's own weights can leave treated cells without support.
+
+    Treated units sit at 0, 0 and ``far``, controls at 0 and ``far``, and lambda_unit=2.
+    For the global method every full-sample weight is positive (treated mean far / 3),
+    but a draw holding treated units of one level has distance ``far`` to the control
+    at the other. Its weight exp(-800) underflows to zero; exp(-744) is subnormal and
+    counts as zero.
+    """
+    rng = np.random.default_rng(2)
+    offsets = [0.0, 0.0, far, 0.0, far]
+    rows = []
+    for u, offset in enumerate(offsets):
+        for t in range(5):
+            d = int(u < 3 and t >= 3)
+            y = offset + t + 2 * d + rng.normal(0, 0.3)
+            rows.append(dict(unit=u, time=t, treated=d, outcome=y))
+    ctor = dict(
+        method=method,
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[2.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=40,
+        seed=0,
+    )
+    rust, python, texts = _fit_on_both_backends(monkeypatch, pd.DataFrame(rows), **ctor)
+    _assert_same_draws(rust, python)
+    assert 0 < len(rust.bootstrap_distribution) < 40
+    assert texts[0] and texts[1]
+    # A draw fitted without support would leave a unit's level in the effect.
+    assert np.all(np.abs(rust.bootstrap_distribution - 2.0) < 1.5)
+    assert rust.se < 1.0
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_bootstrap_on_spread_panel_matches_across_backends(monkeypatch, method):
+    ctor = dict(
+        method=method,
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[5.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=40,
+        seed=0,
+    )
+    rust, python, _ = _fit_on_both_backends(monkeypatch, _spread_panel(), **ctor)
+    _assert_same_draws(rust, python)
+    # Noise sd 0.3 and no effect heterogeneity; the rank cutoff gave SEs above 10.
+    assert 0 < rust.se < 0.5
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_bootstrap_draw_without_treated_survey_mass_fails(monkeypatch, method):
+    """Complete panel: one treated unit in four has weight, so some draws have none."""
+    from diff_diff import SurveyDesign
+    from diff_diff.bootstrap_utils import stratified_bootstrap_indices
+
+    rng = np.random.default_rng(4)
+    rows = []
+    for u in range(10):
+        for t in range(5):
+            d = int(u < 4 and t >= 3)
+            y = 0.3 * u + t + 2 * d + rng.normal(0, 0.3)
+            weight = 0.0 if u in (1, 2, 3) else 1.0
+            rows.append(dict(unit=u, time=t, treated=d, outcome=y, wt=weight))
+    ctor = dict(
+        method=method,
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[0.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=20,
+        seed=0,
+    )
+    rust, python, texts = _fit_on_both_backends(
+        monkeypatch, pd.DataFrame(rows), survey_design=SurveyDesign(weights="wt"), **ctor
+    )
+    _, treated = stratified_bootstrap_indices(np.random.default_rng(0), 6, 4, 20)
+    n_with_mass = int((treated == 0).any(axis=1).sum())
+    assert 2 <= n_with_mass <= 18
+    _assert_same_draws(rust, python)
+    assert len(rust.bootstrap_distribution) == n_with_mass
+    assert np.isfinite(rust.se) and rust.se > 0
+    for messages in texts:
+        assert any(f"Only {n_with_mass}/20 bootstrap" in m for m in messages), messages
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("lambda_nn", [np.inf, 1.0])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_bootstrap_on_unbalanced_panel_matches_across_backends(monkeypatch, method, lambda_nn):
+    """Missing cells no longer send the bootstrap to the Python refits."""
+    rng = np.random.default_rng(5)
+    rows = []
+    for u in range(12):
+        for t in range(6):
+            d = int(u < 4 and t >= 4)
+            y = 0.2 * u + 0.3 * t + 2 * d + rng.normal(0, 0.3)
+            rows.append(dict(unit=u, time=t, treated=d, outcome=y))
+    df = pd.DataFrame(rows)
+    df = df[~((df["treated"] == 0) & (rng.random(len(df)) < 0.25))]
+    ctor = dict(
+        method=method,
+        lambda_time_grid=[0.2],
+        lambda_unit_grid=[0.5],
+        lambda_nn_grid=[lambda_nn],
+        n_bootstrap=30,
+        max_iter=1000,
+        seed=1,
+    )
+    trop_module = sys.modules[
+        "diff_diff.trop_local" if method == "local" else "diff_diff.trop_global"
+    ]
+    with patch.object(trop_module, "_run_trop_bootstrap_loop", side_effect=AssertionError):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _trop_fit(df, outcome="outcome", treatment="treated", unit="unit", time="time", **ctor)
+    rust, python, _ = _fit_on_both_backends(monkeypatch, df, **ctor)
+    _assert_same_draws(rust, python)
+    assert rust.se > 0
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("balanced", [True, False])
+@pytest.mark.parametrize("method,max_iter", [("local", 30), ("global", 25)])
+def test_bootstrap_reports_non_converged_refits(monkeypatch, method, max_iter, balanced):
+    """The point fit converges, some refits do not: same warning from both backends."""
+    rng = np.random.default_rng(1)
+    Y = rng.normal(size=(6, 1)) * rng.normal(size=12) + rng.normal(0, 0.5, (6, 12))
+    rows = [
+        dict(unit=u, time=t, treated=int(u < 4 and t >= 4), outcome=Y[t, u] + (u < 4 and t >= 4))
+        for u in range(12)
+        for t in range(6)
+        if balanced or (u, t) != (7, 1)
+    ]
+    module = sys.modules["diff_diff.trop_local" if method == "local" else "diff_diff.trop_global"]
+    texts = []
+    for rust in (True, False):
+        with monkeypatch.context() as patched:
+            # The bootstrap only: Python's cross-validation has warnings of its own.
+            if not rust:
+                patched.setattr(module, f"_rust_{_RUST_BOOTSTRAP[method]}", None)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = _trop_fit(
+                    pd.DataFrame(rows),
+                    **_FPC_COLS,
+                    method=method,
+                    lambda_time_grid=[0.1],
+                    lambda_unit_grid=[0.1],
+                    lambda_nn_grid=[1.0],
+                    n_bootstrap=20,
+                    max_iter=max_iter,
+                    tol=1e-4,
+                    seed=1,
+                )
+        assert np.isfinite(res.se)
+        texts.append([str(w.message) for w in caught if "converge" in str(w.message)])
+    assert texts[0] == texts[1]
+    (message,) = texts[0]
+    pattern = (
+        r"TROP local bootstrap: (\d+) non-converged per-observation fits across 20 "
+        if method == "local"
+        else r"TROP global bootstrap: (\d+) of 20 replicate fits did not converge"
+    )
+    match = re.match(pattern, message)
+    assert match, message
+    assert 0 < int(match.group(1)) < (20 if method == "global" else 160)
+
+
+def _random_unbalanced_panel(seed):
+    """Small panel with missing cells, a unit seen only after adoption or once before it."""
+    rng = np.random.default_rng(seed)
+    n_t, n_u = int(rng.integers(4, 7)), int(rng.integers(5, 9))
+    n_treated, n_post = int(rng.integers(1, n_u - 1)), int(rng.integers(1, n_t - 1))
+    n_pre = n_t - n_post
+    treated_units = rng.permutation(n_u)[:n_treated]
+    D = np.zeros((n_t, n_u), dtype=int)
+    D[n_pre:, treated_units] = 1
+    Y = rng.choice([1.0, 5.0]) * rng.normal(size=n_u) + 0.3 * np.arange(n_t)[:, np.newaxis]
+    Y = Y + rng.normal(size=(n_t, 1)) * rng.normal(size=n_u) + rng.normal(0, 0.5, (n_t, n_u))
+    keep = rng.random((n_t, n_u)) >= rng.choice([0.0, 0.15, 0.3])
+    keep[:n_pre, rng.integers(n_u)] = False
+    if rng.random() < 0.5:
+        once = rng.integers(n_u)
+        keep[:n_pre, once] = False
+        keep[rng.integers(n_pre), once] = True
+    weights = rng.choice([0.0, 1.0, 2.5], n_u) if rng.random() < 0.5 else np.ones(n_u)
+    return pd.DataFrame(
+        [
+            dict(unit=i, time=t, outcome=Y[t, i] + 2 * D[t, i], treated=D[t, i], wt=weights[i])
+            for t in range(n_t)
+            for i in range(n_u)
+            if keep[t, i]
+        ]
+    )
+
+
+@pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
+@pytest.mark.parametrize("lambda_nn", [0.0, 0.5, np.inf])
+@pytest.mark.parametrize("lambda_unit", [0.0, 0.5])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_random_unbalanced_panels_match_across_backends(
+    monkeypatch, method, lambda_unit, lambda_nn
+):
+    """LOOCV scores, draws, failures and bootstrap warnings of the two backends.
+
+    A unit without an observed pre-period outcome once had a NaN weight in the
+    global Rust code at lambda_unit = 0, which switched the factor term off.
+    """
+    from diff_diff import SurveyDesign
+
+    modules = [sys.modules[f"diff_diff.{name}"] for name in ("trop", "trop_local", "trop_global")]
+    scorer = "_loocv_score_global" if method == "global" else "_loocv_score_obs_specific"
+    python_scorer, python_calls = getattr(TROP, scorer), []
+
+    def counting(self, *args, **kwargs):
+        python_calls.append(1)
+        return python_scorer(self, *args, **kwargs)
+
+    monkeypatch.setattr(TROP, scorer, counting)
+    n_with_draws = 0
+    for seed in range(4):
+        df = _random_unbalanced_panel(seed)
+        fits, texts = [], []
+        for rust in (True, False):
+            for module in modules:
+                if hasattr(module, "HAS_RUST_BACKEND"):
+                    monkeypatch.setattr(module, "HAS_RUST_BACKEND", rust)
+            python_calls.clear()
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = _trop_fit(
+                    df,
+                    **_FPC_COLS,
+                    survey_design=SurveyDesign(weights="wt"),
+                    method=method,
+                    lambda_time_grid=[0.3],
+                    lambda_unit_grid=[lambda_unit],
+                    lambda_nn_grid=[lambda_nn],
+                    n_bootstrap=6,
+                    max_iter=30,
+                    seed=seed,
+                )
+            # A fallback would compare Python with itself. Rust hands over to Python
+            # legitimately only when no fold can be scored.
+            assert not any("falling back" in str(w.message) for w in caught), seed
+            assert bool(python_calls) != rust or not np.isfinite(res.loocv_score), seed
+            draws = res.bootstrap_distribution
+            fits.append((res.loocv_score, res.att, res.se, [] if draws is None else draws))
+            texts.append(
+                sorted(
+                    str(w.message).replace(" (Rust)", "")
+                    for w in caught
+                    if "LOOCV" not in str(w.message)
+                )
+            )
+        assert texts[0] == texts[1], seed
+        for rust_value, python_value in zip(*fits):
+            assert np.shape(rust_value) == np.shape(python_value), seed
+            np.testing.assert_allclose(rust_value, python_value, rtol=1e-7, atol=1e-7)
+        n_with_draws += len(fits[0][3]) > 1
+    assert n_with_draws >= 2
+
+
+@pytest.mark.parametrize("rust", [True, False])
+def test_global_draws_use_the_residual_of_the_point_fit(monkeypatch, rust):
+    """Unit and period effects of 2**55 that cancel: effects 1 and 3 stay exact."""
+    if rust and not HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    for name in ("trop", "trop_global"):
+        module = sys.modules[f"diff_diff.{name}"]
+        if hasattr(module, "HAS_RUST_BACKEND"):
+            monkeypatch.setattr(module, "HAS_RUST_BACKEND", rust)
+    last = [0.0, 0.0, 1.0, 3.0]
+    df = pd.DataFrame(
+        [
+            dict(unit=i, time=t, outcome=last[i] if t == 2 else 2.0**55, treated=int(i > 1 < t))
+            for t in range(3)
+            for i in range(4)
+        ]
+    )
+    res = _trop_fit(
+        df,
+        **_FPC_COLS,
+        method="global",
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[0.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=20,
+        seed=0,
+    )
+    assert res.att == 2.0
+    assert set(res.bootstrap_distribution) == {1.0, 2.0, 3.0}
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap standard error: Algorithm 3 divides by B
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["rust", "python", "rao-wu"])
+@pytest.mark.parametrize("method", ["local", "global"])
+def test_bootstrap_se_divides_by_the_number_of_draws(monkeypatch, method, path):
+    """Effects 2, 6 and 10, three draws of one treated unit each: SE = sqrt(32 / 3)."""
+    from diff_diff import SurveyDesign
+
+    if path == "rust" and not HAS_RUST_BACKEND:
+        pytest.skip("Rust backend not built")
+    module = sys.modules["diff_diff.trop_local" if method == "local" else "diff_diff.trop_global"]
+    monkeypatch.setattr(module, "HAS_RUST_BACKEND", path == "rust")
+    rows = []
+    for u in range(6):
+        for t in range(4):
+            d = int(u < 3 and t == 3)
+            y = 0.5 * u + t + (2.0 + 4.0 * u) * d
+            rows.append(dict(unit=u, time=t, outcome=y, treated=d, wt=1.0))
+    design = None
+    if path == "rao-wu":
+        design = SurveyDesign(weights="wt", psu="unit")
+        draws = iter(np.vstack([np.eye(6)[k] + (np.arange(6) >= 3) for k in range(3)]))
+        monkeypatch.setattr(
+            "diff_diff.bootstrap_utils.generate_rao_wu_weights", lambda *a: next(draws)
+        )
+    else:
+        indices = (np.tile(np.arange(3), (3, 1)), np.repeat(np.arange(3), 3).reshape(3, 3))
+        monkeypatch.setattr(module, "stratified_bootstrap_indices", lambda *a: indices)
+    res = _trop_fit(
+        pd.DataFrame(rows),
+        outcome="outcome",
+        treatment="treated",
+        unit="unit",
+        time="time",
+        survey_design=design,
+        method=method,
+        lambda_time_grid=[0.0],
+        lambda_unit_grid=[0.0],
+        lambda_nn_grid=[np.inf],
+        n_bootstrap=3,
+        max_iter=1000,
+        tol=1e-10,
+        seed=0,
+    )
+    np.testing.assert_allclose(np.sort(res.bootstrap_distribution), [2.0, 6.0, 10.0], atol=1e-6)
+    np.testing.assert_allclose(res.se, np.sqrt(32.0 / 3.0), rtol=1e-6)

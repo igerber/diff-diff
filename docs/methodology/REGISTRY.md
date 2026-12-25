@@ -5249,7 +5249,8 @@ Q(λ) = Σ_{j,s: D_js=0} [τ̂_js^loocv(λ)]²
   - This ensures λ selection only considers fully estimable combinations
 
 *Standard errors:*
-- Block bootstrap preserving panel structure (Algorithm 3)
+- Block bootstrap preserving panel structure (Algorithm 3). The variance is the mean squared deviation of the draws, `(1/B) Σ_b (τ̂^(b) - τ̄)²`, dividing by `B` and not `B - 1`, on every bootstrap path (both methods, Rust and Python, pairs and Rao-Wu)
+- **Note:** `B` counts the successful draws; a failed draw leaves both the sum and the count (the failure-rate warning below reports how many failed).
 - **Note:** Each bootstrap resample is refitted with the tuning parameters (`lambda_time`, `lambda_unit`, `lambda_nn`) selected by LOOCV on the original data; cross-validation is not repeated per resample, although Algorithm 3 recomputes the estimator, tuning included. The bootstrap interval is therefore conditional on the selected penalties and does not reflect tuning uncertainty (both `method="local"` and `method="global"`).
 
 *Edge cases:*
@@ -5276,10 +5277,10 @@ Q(λ) = Σ_{j,s: D_js=0} [τ̂_js^loocv(λ)]²
   - **n_post_periods metadata**: Counts periods where D=1 is actually observed (at least one unit has D=1), not calendar periods from first treatment. In unbalanced panels where treated units are missing in some post-treatment periods, only periods with observed D=1 values are counted.
 - Wrong D specification: with the default `non_absorbing=False`, an event-style D (only first treatment period) is rejected with a `ValueError` carrying both the convert-to-absorbing guidance and the `non_absorbing=True` opt-in pointer
 - **Bootstrap minimum**: `n_bootstrap` must be >= 2 (enforced via `ValueError`). TROP uses bootstrap for all variance estimation — there is no analytical SE formula.
-- **Note:** TROP bootstrap loops (`_bootstrap_variance`, `_bootstrap_rao_wu`, and their global counterparts, including both Rust happy paths — local and global) emit a proportional `UserWarning` via `diff_diff.bootstrap_utils.warn_bootstrap_failure_rate` when the replicate failure rate exceeds 5%. The previous hard-coded `< 10 successes` threshold let high-failure runs (e.g. 11 of 200) pass silently; this was classified as a silent failure under the Phase 2 audit (axis D — degenerate-replicate handling). The 5% threshold matches the existing SyntheticDiD bootstrap and placebo guards. When zero replicates succeed, SE is set to `NaN` (unchanged). The local Rust path previously also used `len >= 10` as a Python-fallback trigger; it now accepts any non-zero Rust result and emits the proportional warning instead of path-switching silently.
+- **Note:** TROP bootstrap loops (`_bootstrap_variance`, `_bootstrap_rao_wu`, and their global counterparts, including both Rust happy paths — local and global) emit a proportional `UserWarning` via `diff_diff.bootstrap_utils.warn_bootstrap_failure_rate` when the replicate failure rate exceeds 5%. The previous hard-coded `< 10 successes` threshold let high-failure runs (e.g. 11 of 200) pass silently; this was classified as a silent failure under the Phase 2 audit (axis D — degenerate-replicate handling). The 5% threshold matches the existing SyntheticDiD bootstrap and placebo guards. When zero replicates succeed, SE is set to `NaN` (unchanged). Both Rust paths take the Rust result as it is, with this warning, and never switch to Python because draws failed.
 - **LOOCV failure metadata**: When LOOCV fits fail in the Rust backend, the first failed observation coordinates (t, i) are returned to Python for informative warning messages
 - **Inference CI distribution**: After `safe_inference()` migration, CI uses t-distribution (df = max(1, n_treated_obs - 1)), consistent with p_value. Previously CI used normal-distribution while p_value used t-distribution (inconsistent). This is a minor behavioral change; CIs may be slightly wider for small n_treated_obs.
-- **Note:** Both the `local` alternating-minimization solver (`_estimate_model`) and the `global` alternating-minimization solver (`_solve_global_with_lowrank`, including its hard-coded inner FISTA loop of 20 iterations) emit `UserWarning` via `diff_diff.utils.warn_if_not_converged` when the outer loop exhausts `max_iter` without reaching `tol`. The global-method warning surfaces the inner-FISTA non-convergence count as diagnostic context. Silent return of the current iterate was classified as a silent failure under the Phase 2 audit and replaced with an explicit signal to match the convention used across other iterative solvers in the library.
+- **Note:** Both the `local` alternating-minimization solver (`_estimate_model`) and the `global` alternating-minimization solver (`_solve_global_with_lowrank`, including its hard-coded inner FISTA loop of 20 iterations) emit `UserWarning` via `diff_diff.utils.warn_if_not_converged` when the outer loop exhausts `max_iter` without reaching `tol`. The global-method warning surfaces the inner-FISTA non-convergence count as diagnostic context. Bootstrap refits, in Python and in Rust, give one aggregated warning with the number of non-converged fits. Silent return of the current iterate was classified as a silent failure under the Phase 2 audit and replaced with an explicit signal to match the convention used across other iterative solvers in the library.
 
 **Reference implementation(s):**
 - Authors' replication code (forthcoming)
@@ -5305,7 +5306,7 @@ Q(λ) = Σ_{j,s: D_js=0} [τ̂_js^loocv(λ)]²
 - **Note (defensive default):** `non_absorbing` defaults to `False`, retaining the absorbing-state monotonicity gate. This is an implementation choice, not a paper requirement: the gate's primary value is catching the common mistake of encoding *absorbing* treatment as an event-style spike (a single D=1 period), which silently biases the ATT. Genuine on/off designs opt in with `non_absorbing=True`. The default-mode rejection message carries both the convert-to-absorbing guidance and the opt-in pointer.
 - **Note (scope — local only):** `non_absorbing=True` is supported only for `method='local'`. The `global` method's post-hoc weighting and bootstrap bake in a contiguous, simultaneous treated block (it already rejects staggered adoption), so `TROP(method='global', non_absorbing=True)` raises a `ValueError`. The Rust local LOOCV/bootstrap paths are already mask-driven (`D==0`/`D==1`) and required no change; Rust/Python ATT parity on a non-absorbing panel is locked by `tests/test_trop.py::TestDMatrixValidation::test_non_absorbing_rust_python_parity`. For a fully toggling panel (no never-treated unit), the local Rust bootstrap is bypassed in favour of the Python loop (the Rust stratified resampler can return a degenerate ~0 SE on an empty control stratum).
 - **Note (inference caveat for non-absorbing):** The paper's *point estimator* (Eq. 12 / Algorithm 2) supports general assignment, but the formal **triple-robustness guarantee (Theorem 5.1) is proven only under Assumption 1(i) block assignment** `W_it = 1{i>N0}·1{t>T0}`; the paper does not extend that guarantee to general/non-absorbing patterns (cf. `docs/methodology/papers/athey-2025-review.md`). The non-parametric bootstrap (Algorithm 3) is offered generally but "its validity requires a growing number of treated units." Non-absorbing validity additionally relies on the paper's **no-spillover / no-dynamic-effects (no carryover)** assumption (paper §2.1). `TROP.fit()` emits a one-time `UserWarning` carrying these caveats whenever `non_absorbing=True`; the warning is locked by `tests/test_methodology_trop.py::TestTROPDeviations::test_non_absorbing_general_assignment_supported` and its absence in default mode by `test_non_absorbing_no_caveat_in_default_mode`.
-- **Note (non-absorbing non-estimable-cell trimming → estimable-cell ATT):** The working model fits unregularized unit/time fixed effects `alpha_j` / `beta_s` on the weighted observed control cells, then sets `tau_it = Y_it - alpha_i - beta_t - L_it`. A treated cell (i,t) is **estimable** only if the sum `alpha_i + beta_t` is identified by that two-way-FE fit. In a two-way FE model the effects are pinned only **within each connected component** of the bipartite graph whose nodes are units and periods and whose edges are the positively-weighted **observed** control cells (`usable = (D==0) & ~missing & isfinite(Y) & ω>0`); across components there is a free per-component offset. So estimability requires the **target unit node and target period node to lie in the same connected component** of that graph (predicate `diff_diff.trop_local._treated_cell_is_estimable`, a bipartite BFS run per treated cell with a cheap empty-row/empty-column fast-path). A marginal "the target unit has some usable control AND the target period has some usable control" test is **necessary but not sufficient** — e.g. usable cells at `(unitA,t0)` and `(unitB,t1)` with target `(unitA,t1)` pass it yet span two disconnected components, leaving `alpha_A + beta_1` unidentified. The connected-component check subsumes the simpler degeneracies: under `non_absorbing=True` (1) an **always-treated unit** has an empty control column (isolated unit node) — true even with `lambda_unit=0`; and (2) a **fully-treated period** has an empty control row (isolated period node). In all these cases tau would silently leak the fixed effect. Non-estimable cells are materialized as `NaN` in `treatment_effects` and **excluded from the ATT**, which is therefore the mean over **estimable** treated cells — NOT all D=1 cells. This matches the library-wide non-estimable→NaN convention (the per-named-cell analogue of CallawaySantAnna materializing non-estimable (g,t) as NaN); it is a **defensive choice for a degeneracy the paper does not cover** (the paper assumes enough overlap), not a deviation from Eq. 1 on the cells it covers. There is no `λ` that restores identification for these cells (the missing control row/column is structural), so the warning does not suggest one. **The predicate is applied to every local fit (absorbing and non-absorbing) as a general correctness guard** — it NaNs exactly the cells whose FE is genuinely unidentified. It is a **no-op whenever every treated cell's target unit and period have an OBSERVED control cell**: always true on a balanced panel, and in **absorbing** mode also true on unbalanced panels (a never-treated unit is a control at every observed period and each treated unit's pre-treatment controls are observed) — *unless* an unbalanced absorbing panel happens to leave a treated unit's pre-period controls or a period's controls entirely missing, in which case NaN-ing those cells is the correct fix to the identical latent FE leak (the prior behavior silently reported a contaminated tau). So estimable-cell trimming is the contract for **all** local TROP fits on unbalanced panels, not only non-absorbing ones. The point fit and the bootstrap refit apply the identical predicate; a draw with no estimable cell returns NaN and counts as a failed bootstrap replicate. **Rust/bootstrap parity:** the Rust per-cell bootstrap lacks the estimability guard, so whenever the point fit trims any cell (`force_python=True`, set from `n_no_support>0`) — or under `non_absorbing` generally — the bootstrap is routed to the guarded Python `_fit_with_fixed_lambda`, keeping the SE and the point ATT on the same estimable-cell set. (Rust remains the happy path for clean fits with no trimming.) **LOOCV is support-agnostic** by design: a degenerate pseudo-control cell yields a large raw-outcome pseudo-effect that inflates `Q(λ)`, so support-destroying `λ_unit` values are *naturally disfavored* (a soft penalty) rather than hard-rejected — hard-rejecting (`Q=∞`) would over-restrict. `TROP.fit()` emits a `UserWarning` naming the count of non-estimable cells. Locked by `tests/test_methodology_trop.py::TestTROPDeviations`: `test_non_absorbing_always_treated_unit_not_raw_outcome` (always-treated unit, `lambda_unit>0` and `lambda_unit=0`), `test_non_absorbing_fully_treated_period_not_estimable` (fully-treated period), `test_non_absorbing_disconnected_support_not_estimable` (disconnected bipartite control graph), and `test_unbalanced_absorbing_unidentified_unit_not_estimable` (the guard + `force_python` bootstrap parity in default absorbing mode).
+- **Note (non-absorbing non-estimable-cell trimming → estimable-cell ATT):** The working model fits unregularized unit/time fixed effects `alpha_j` / `beta_s` on the weighted observed control cells, then sets `tau_it = Y_it - alpha_i - beta_t - L_it`. A treated cell (i,t) is **estimable** only if the sum `alpha_i + beta_t` is identified by that two-way-FE fit. In a two-way FE model the effects are pinned only **within each connected component** of the bipartite graph whose nodes are units and periods and whose edges are the positively-weighted **observed** control cells (`usable = (D==0) & ~missing & isfinite(Y) & ω>0`); across components there is a free per-component offset. So estimability requires the **target unit node and target period node to lie in the same connected component** of that graph (predicate `diff_diff.trop_local._treated_cell_is_estimable`, a bipartite BFS run per treated cell with a cheap empty-row/empty-column fast-path). A marginal "the target unit has some usable control AND the target period has some usable control" test is **necessary but not sufficient** — e.g. usable cells at `(unitA,t0)` and `(unitB,t1)` with target `(unitA,t1)` pass it yet span two disconnected components, leaving `alpha_A + beta_1` unidentified. The connected-component check subsumes the simpler degeneracies: under `non_absorbing=True` (1) an **always-treated unit** has an empty control column (isolated unit node) — true even with `lambda_unit=0`; and (2) a **fully-treated period** has an empty control row (isolated period node). In all these cases tau would silently leak the fixed effect. Non-estimable cells are materialized as `NaN` in `treatment_effects` and **excluded from the ATT**, which is therefore the mean over **estimable** treated cells — NOT all D=1 cells. This matches the library-wide non-estimable→NaN convention (the per-named-cell analogue of CallawaySantAnna materializing non-estimable (g,t) as NaN); it is a **defensive choice for a degeneracy the paper does not cover** (the paper assumes enough overlap), not a deviation from Eq. 1 on the cells it covers. There is no `λ` that restores identification for these cells (the missing control row/column is structural), so the warning does not suggest one. **The predicate is applied to every local fit (absorbing and non-absorbing) as a general correctness guard** — it NaNs exactly the cells whose FE is genuinely unidentified. It is a **no-op whenever every treated cell's target unit and period have an OBSERVED control cell**: always true on a balanced panel, and in **absorbing** mode also true on unbalanced panels (a never-treated unit is a control at every observed period and each treated unit's pre-treatment controls are observed) — *unless* an unbalanced absorbing panel happens to leave a treated unit's pre-period controls or a period's controls entirely missing, in which case NaN-ing those cells is the correct fix to the identical latent FE leak (the prior behavior silently reported a contaminated tau). So estimable-cell trimming is the contract for **all** local TROP fits on unbalanced panels, not only non-absorbing ones. The point fit and the bootstrap refit apply the identical predicate; a draw with no estimable cell returns NaN and counts as a failed bootstrap replicate. **Rust/bootstrap parity:** the Rust refits apply the same rule to each draw (`support_components` in `rust/src/trop.rs`), so the SE and the point ATT use the same estimability rule on either backend; `non_absorbing` fits run the Python refits. **LOOCV is support-agnostic** by design: a degenerate pseudo-control cell yields a large raw-outcome pseudo-effect that inflates `Q(λ)`, so support-destroying `λ_unit` values are *naturally disfavored* (a soft penalty) rather than hard-rejected — hard-rejecting (`Q=∞`) would over-restrict. `TROP.fit()` emits a `UserWarning` naming the count of non-estimable cells. Locked by `tests/test_methodology_trop.py::TestTROPDeviations`: `test_non_absorbing_always_treated_unit_not_raw_outcome` (always-treated unit, `lambda_unit>0` and `lambda_unit=0`), `test_non_absorbing_fully_treated_period_not_estimable` (fully-treated period), `test_non_absorbing_disconnected_support_not_estimable` (disconnected bipartite control graph), and `test_unbalanced_absorbing_unidentified_unit_not_estimable` (the guard in default absorbing mode).
 
 ### TROP Global Estimation Method
 
@@ -5346,12 +5347,28 @@ Treatment effects are **heterogeneous** per-observation values. ATT is their mea
 **Implementation approach** (without CVXPY):
 
 1. **Without low-rank (λ_nn = ∞)**: Standard weighted least squares
-   - Build design matrix with unit/time dummies (no treatment indicator)
-   - Solve via np.linalg.lstsq for (μ, α, β) using (1-W)-masked weights
-   - Both the Python fallback and the Rust acceleration path use SVD-based
-     minimum-norm least squares with numpy-compatible rcond = eps × max(n, k),
-     so they return the canonical minimum-norm solution on rank-deficient Y
-     (e.g., two near-parallel control units)
+   - Solve the normal equations for (μ, α, β), with (1-W)-masked weights and no
+     treatment indicator, by eliminating the unit effects and then the periods
+     one at a time, in Python and in Rust
+   - **Note:** the kernel weights `exp(-λ × distance)` depend on the scale of the
+     outcome and can lie hundreds of orders of magnitude apart, while each unit's
+     effect depends only on its own weights relative to each other. The elimination
+     adds and multiplies positive weights only, so it needs no rank cutoff
+     and no weight floor within double precision: every effect linked by positive weights is fitted at full
+     accuracy (checked against rational arithmetic over the whole range below).
+     A least-squares solver with a cutoff relative to the largest weight drops such
+     effects
+   - **Note:** the range ends where double precision does. In both methods and
+     backends, a kernel weight below the smallest normal double (2.2e-308, a total
+     kernel exponent `λ_time × time distance + λ_unit × unit distance` above about
+     708.4) counts as zero in the fit and in the connected-support check alike. A
+     treated cell or draw supported only by such weights is reported as having no
+     control support
+   - What the weighted cells do not identify (this can occur in LOOCV, and in the
+     reported unit and time effects) is set by convention: a further connected
+     component has `β = 0` at its earliest period, and a unit without weight gets
+     the mean effect of the units with weight. Neither depends on the units' labels,
+     so the LOOCV score, the selected penalties and the ATT do not either
 
 2. **With low-rank (finite λ_nn)**: Alternating minimization
    - Alternate between:
@@ -5422,18 +5439,10 @@ For global method, LOOCV works as follows:
   fit with a missing outcome warns at entry, naming the column and counting the
   treated and control cells. On both methods a treated cell with no identified
   control support (for example, a period with no observed control outcome) gets no
-  effect, with a warning. The Python bootstrap refits apply the same support rule
-  to each draw, and a resample that leaves no estimable treated cell is a failed
-  draw. The Rust refits do not, so a bootstrap runs the Python refits when the full
-  sample shows that a resample could drop a cell's only positively-weighted
-  control: a control cell's outcome is missing (including a treated unit's
-  pre-period), or an observed control cell has zero kernel weight (an underflowed
-  or infinite-distance weight). A missing treated outcome alone removes no control
-  cell, so an unweighted fit keeps the Rust refits, which skip it as the Python
-  refits do; under survey weights it runs the Python refits, since a draw's
-  observed treated cells can all carry zero weight, and the Rust refits would
-  count that draw as a success with a NaN effect. Each
-  Python refit keeps the
+  effect, with a warning. The bootstrap refits of both backends apply the same support
+  rule to each draw, using the kernel weights recomputed on that draw. A draw with no
+  estimable treated cell, or whose estimable treated cells carry zero total survey
+  weight, is a failed draw. Each refit keeps the
   full sample's period index, so a draw with no row for some period keeps the
   original calendar and pre/post split. If no observed control cell carries
   weight (for global, when every treated pre-period outcome is missing), no
@@ -5442,12 +5451,8 @@ For global method, LOOCV works as follows:
   and its inference are NaN, with a warning. An infinite outcome is refused with `ValueError` at entry. Known gaps
   (`n_obs`/`n_treated`/`n_control` and the bootstrap pools still count units with no
   observed outcome) are tracked in `TODO.md` (IC-03, slice 2b).
-- **Note:** Known gap, tracked in `TODO.md` at High priority: on the Rust bootstrap
-  path, support lost only through a draw's recomputed weights (for global, a shift
-  in the resampled treated mean), and draws with zero treated survey mass, are not
-  caught, so the SE can be wrong or NaN with no warning.
-- **Bootstrap SE with <2 draws**: Returns `se=NaN` (not 0.0) when zero bootstrap
-  iterations succeed. `safe_inference()` propagates NaN downstream.
+- **Bootstrap SE with <2 draws**: Returns `se=NaN` (not 0.0) when fewer than two
+  bootstrap iterations succeed. `safe_inference()` propagates NaN downstream.
 
 **Requirements checklist:**
 - [x] Same LOOCV framework as local (Equation 5)
@@ -9123,16 +9128,28 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
 
 - **Note (deviation from R):** When survey strata and treatment groups both exist, TROP
   creates pseudo-strata as `(survey_stratum x treatment_group)` for Rao-Wu resampling.
-  This keeps the treatment ratio and the survey strata. Survey df computed from
-  pseudo-strata structure. Each pseudo-stratum keeps its parent stratum's population
-  `N_h` as its FPC, so a fully enumerated stratum split across treatment arms still adds
-  bootstrap variance (issue #1028).
+  This keeps the treatment ratio and the survey strata. Each arm uses its parent
+  stratum's sampling fraction `f_h = n_h / N_h`, with `n_h` counted over the parent's PSUs
+  in both arms, so an arm with `n_ha` PSUs contributes
+  `(1 - f_h) * n_ha / (n_ha - 1) * sum_i (z_i - zbar)^2` for the linearized ATT. The arms
+  of a census stratum (`f_h = 1`, two or more PSUs in the parent) keep their weights in
+  every draw, including an arm with a single PSU under `lonely_psu="adjust"`. A single-PSU
+  arm of a partially sampled stratum follows the `lonely_psu` rule above (pooled without
+  FPC under `"adjust"`, no variance under `"remove"`). An `fpc` below the parent's PSU
+  count, units counting as PSUs when none are declared, is refused with `ValueError`.
+  Survey weights enter only the average over treated cells, so the control arm's draws do
+  not affect the ATT, and drawing the arms independently drops no covariance. A draw
+  whose control weights are all zero is therefore kept; one without weight on any
+  estimable treated cell is a failed draw.
 - **Note:** When `survey_design.strata` is None but PSU/FPC trigger full-design bootstrap,
   TROP uses treatment group (treated vs control) as pseudo-strata for Rao-Wu resampling
-  to preserve treatment ratio. FPC is applied within these pseudo-strata, each with the
-  whole-sample population as `N`, so an unstratified census still adds bootstrap variance
-  (issue #1028). This matches
-  TROP's existing treatment-stratified resampling pattern.
+  to preserve treatment ratio, each with the whole sample's sampling fraction. This
+  matches TROP's existing treatment-stratified resampling pattern.
+- **Note:** When all bootstrap draws are exactly equal (a census of the treated PSUs, for
+  example), the standard error and inference are NaN with a `RuntimeWarning`, as in
+  "exactly-constant bootstrap distributions NaN out" above. This holds for every TROP
+  bootstrap path. Draws that differ only by rounding are not detected: that is the
+  library-wide limitation of the bootstraps, and no tolerance is applied.
 - **Note (deviation from block bootstrap):** In Rao-Wu survey bootstrap, per-observation
   treatment effects tau_{it} are deterministic given (Y, D, lambda) because survey weights
   do not enter the kernel-weighted matrix completion. The Rao-Wu path therefore precomputes

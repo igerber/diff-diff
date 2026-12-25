@@ -29,6 +29,9 @@ from diff_diff.bootstrap_utils import (
     warn_bootstrap_failure_rate,
 )
 from diff_diff.trop_local import (
+    _bootstrap_se,
+    _drop_subnormal_weights,
+    _rao_wu_arm_draws,
     _run_trop_bootstrap_loop,
     _setup_trop_data,
     _soft_threshold_svd,
@@ -60,34 +63,6 @@ def _estimable_treated_cells(
     has_unit = usable.any(axis=0)
     same = labels[:n_periods][:, np.newaxis] == labels[n_periods:][np.newaxis, :]
     return cells & same & has_period[:, np.newaxis] & has_unit[np.newaxis, :]
-
-
-def _support_can_be_lost(
-    control_mask: np.ndarray,
-    Y: np.ndarray,
-    weights: np.ndarray,
-    survey_weighted: bool = False,
-) -> bool:
-    """True when a bootstrap resample could leave a treated cell without support.
-
-    A missing outcome in a control cell, or a zero weight on an observed control
-    cell (an underflowed or infinite-distance kernel weight), means a resample can
-    drop the only positively-weighted control that identifies a cell. The Rust
-    refits lack the support guard, so those bootstraps run the guarded Python
-    refits. A missing treated outcome removes no control cell: both paths skip it,
-    except under survey weights, where a draw's observed treated cells can all
-    carry zero weight; the Rust refits count that draw as a success with a NaN
-    effect, so it also runs the guarded Python refits.
-    """
-    if np.any(control_mask & ~np.isfinite(Y)):
-        return True
-    if survey_weighted and not np.all(np.isfinite(Y)):
-        return True
-    return bool(np.any(control_mask & (weights <= 0)))
-
-
-class _UseGuardedPythonBootstrap(Exception):
-    """Route a global bootstrap with missing outcome cells to the guarded Python loop."""
 
 
 class TROPGlobalMixin:
@@ -214,7 +189,7 @@ class TROPGlobalMixin:
         # Model is fit on control data only; tau extracted post-hoc
         delta = delta * (1 - D)
 
-        return delta
+        return _drop_subnormal_weights(delta)
 
     def _solve_global_model(
         self,
@@ -222,18 +197,18 @@ class TROPGlobalMixin:
         delta: np.ndarray,
         lambda_nn: float,
         _nonconvergence_tracker: Optional[List[int]] = None,
-    ) -> Tuple[float, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Dispatch to no-lowrank or with-lowrank solver based on lambda_nn.
 
-        Returns (mu, alpha, beta, L) in all cases.
+        Returns (alpha, beta, L) in all cases.
         """
         n_periods, n_units = Y.shape
         if lambda_nn >= 1e10:
-            mu, alpha, beta = self._solve_global_no_lowrank(Y, delta)
+            alpha, beta = self._solve_global_no_lowrank(Y, delta)
             L = np.zeros((n_periods, n_units))
         else:
-            mu, alpha, beta, L = self._solve_global_with_lowrank(
+            alpha, beta, L = self._solve_global_with_lowrank(
                 Y,
                 delta,
                 lambda_nn,
@@ -241,13 +216,12 @@ class TROPGlobalMixin:
                 self.tol,
                 _nonconvergence_tracker=_nonconvergence_tracker,
             )
-        return mu, alpha, beta, L
+        return alpha, beta, L
 
     @staticmethod
     def _extract_posthoc_tau(
         Y: np.ndarray,
         D: np.ndarray,
-        mu: float,
         alpha: np.ndarray,
         beta: np.ndarray,
         L: np.ndarray,
@@ -257,7 +231,7 @@ class TROPGlobalMixin:
         delta: Optional[np.ndarray] = None,
     ) -> Tuple[float, Dict, List[float]]:
         """
-        Extract post-hoc treatment effects: tau_it = Y - mu - alpha - beta - L.
+        Extract post-hoc treatment effects: tau_it = Y - alpha - beta - L.
 
         Returns (att, treatment_effects_dict, tau_values_list).
         When idx_to_unit/idx_to_period are None, treatment_effects uses raw indices.
@@ -268,7 +242,7 @@ class TROPGlobalMixin:
         method applies) gets no effect: NaN in the dict, left out of the ATT. A
         period with no observed control outcome is the common case.
         """
-        counterfactual = mu + alpha[np.newaxis, :] + beta[:, np.newaxis] + L
+        counterfactual = alpha[np.newaxis, :] + beta[:, np.newaxis] + L
         tau_matrix = Y - counterfactual
 
         treated_mask = D == 1
@@ -366,16 +340,16 @@ class TROPGlobalMixin:
             delta_ex[t_ex, i_ex] = 0.0
 
             try:
-                mu, alpha, beta, L = self._solve_global_model(
+                alpha, beta, L = self._solve_global_model(
                     Y,
                     delta_ex,
                     lambda_nn,
                     _nonconvergence_tracker=nonconverg_tracker,
                 )
 
-                # Pseudo treatment effect: tau = Y - mu - alpha - beta - L
+                # Pseudo treatment effect, summed in the order of _extract_posthoc_tau
                 if np.isfinite(Y[t_ex, i_ex]):
-                    tau_loocv = Y[t_ex, i_ex] - mu - alpha[i_ex] - beta[t_ex] - L[t_ex, i_ex]
+                    tau_loocv = Y[t_ex, i_ex] - (alpha[i_ex] + beta[t_ex] + L[t_ex, i_ex])
                     tau_sq_sum += tau_loocv**2
                     n_valid += 1
 
@@ -402,14 +376,22 @@ class TROPGlobalMixin:
         self,
         Y: np.ndarray,
         delta: np.ndarray,
-    ) -> Tuple[float, np.ndarray, np.ndarray]:
+    ) -> Tuple[np.ndarray, np.ndarray]:
         """
         Solve TWFE via weighted least squares on control data (no low-rank).
 
-        Solves: min sum (1-W)*delta_{it}(Y_{it} - mu - alpha_i - beta_t)^2
+        Solves: min sum (1-W)*delta_{it}(Y_{it} - alpha_i - beta_t)^2
 
         The (1-W) masking is already applied to delta by _compute_global_weights,
         so treated observations have zero weight and do not affect the fit.
+
+        Kernel weights can differ by hundreds of orders of magnitude, so a
+        least-squares routine with a rank cutoff relative to the largest weight
+        drops identified effects. The normal equations are solved by elimination
+        instead: first the unit effects, then the periods one at a time. Eliminating
+        a node replaces its links by links between its neighbours, which only adds
+        and multiplies positive weights, so no link is lost to cancellation and no
+        cutoff is needed, however small its weight.
 
         Parameters
         ----------
@@ -420,74 +402,52 @@ class TROPGlobalMixin:
 
         Returns
         -------
-        Tuple[float, np.ndarray, np.ndarray]
-            (mu, alpha, beta) estimated parameters.
+        Tuple[np.ndarray, np.ndarray]
+            (alpha, beta) with beta[0] = 0; alpha includes the level. Only the reported
+            unit effects are taken relative to the first unit, so that no fitted value
+            goes through another unit's effect. What the weighted cells do not identify
+            is set by convention: in each further connected component the earliest
+            period has beta = 0, and a unit without weight gets the mean effect of the
+            units with weight. Neither depends on the units' labels, so the LOOCV score,
+            which can hold out a unit's only cell, does not either.
         """
+        valid = np.isfinite(Y) & np.isfinite(delta) & (delta > 0)
+        if not valid.any():
+            raise ValueError("All weights are zero - cannot estimate")
+        w = np.where(valid, delta, 0.0)
+        w /= w.max()
+        y = np.where(valid, Y, 0.0)
         n_periods, n_units = Y.shape
 
-        # Flatten matrices for regression
-        y = Y.flatten()  # length n_periods * n_units
-        weights = delta.flatten()
+        # Eliminate the units. share[t, i] is period t's share of unit i's weight;
+        # link[t, s] is the resulting weight between periods t and s, and flow[t, s]
+        # is that weight times the outcome difference it carries, so that
+        # sum_s link[t, s] * (beta[t] - beta[s]) = sum_s flow[t, s].
+        unit_weight = w.sum(axis=0)
+        has_weight = unit_weight > 0
+        share = w / np.where(has_weight, unit_weight, 1.0)
+        centered = y - (share * y).sum(axis=0)
+        link = w @ share.T
+        flow = (w * centered) @ share.T - w @ (share * centered).T
 
-        # Handle NaN values: zero weight for NaN outcomes/weights, impute with 0
-        # This ensures NaN observations don't contribute to estimation
-        valid_y = np.isfinite(y)
-        valid_w = np.isfinite(weights)
-        valid_mask = valid_y & valid_w
-        weights = np.where(valid_mask, weights, 0.0)
-        y = np.where(valid_mask, y, 0.0)
-
-        sqrt_weights = np.sqrt(np.maximum(weights, 0))
-
-        # Check for all-zero weights (matches Rust's sum_w < 1e-10 check)
-        sum_w = np.sum(weights)
-        if sum_w < 1e-10:
-            raise ValueError("All weights are zero - cannot estimate")
-
-        # Build design matrix: [intercept, unit_dummies, time_dummies]
-        # Drop first unit (unit 0) and first time (time 0) for identification
-        n_obs = n_periods * n_units
-        n_params = 1 + (n_units - 1) + (n_periods - 1)
-
-        X = np.zeros((n_obs, n_params))
-        X[:, 0] = 1.0  # intercept
-
-        # Unit dummies (skip unit 0)
-        for i in range(1, n_units):
-            for t in range(n_periods):
-                X[t * n_units + i, i] = 1.0
-
-        # Time dummies (skip time 0)
-        for t in range(1, n_periods):
-            for i in range(n_units):
-                X[t * n_units + i, (n_units - 1) + t] = 1.0
-
-        # Apply weights
-        X_weighted = X * sqrt_weights[:, np.newaxis]
-        y_weighted = y * sqrt_weights
-
-        # Solve weighted least squares
-        try:
-            coeffs, _, _, _ = np.linalg.lstsq(X_weighted, y_weighted, rcond=None)
-        except np.linalg.LinAlgError:
-            # Fallback: use pseudo-inverse
-            warnings.warn(
-                "Least-squares solver failed in TROP global estimation; "
-                "falling back to pseudo-inverse. Results may be less "
-                "numerically stable.",
-                UserWarning,
-                stacklevel=2,
-            )
-            coeffs = np.dot(np.linalg.pinv(X_weighted), y_weighted)
-
-        # Extract parameters
-        mu = coeffs[0]
-        alpha = np.zeros(n_units)
-        alpha[1:] = coeffs[1:n_units]
+        # Eliminate the periods from last to first, then substitute back. A period
+        # with no link to an earlier one is the first of its component (beta = 0).
+        total = np.zeros(n_periods)
+        for k in range(n_periods - 1, 0, -1):
+            total[k] = link[k, :k].sum()
+            if total[k] > 0:
+                into_k = link[:k, k] / total[k]
+                flow[:k, :k] += np.outer(flow[:k, k], link[k, :k] / total[k])
+                flow[:k, :k] += np.outer(into_k, flow[k, :k])
+                link[:k, :k] += np.outer(into_k, link[k, :k])
         beta = np.zeros(n_periods)
-        beta[1:] = coeffs[n_units : (n_units + n_periods - 1)]
+        for k in range(1, n_periods):
+            if total[k] > 0:
+                beta[k] = (link[k, :k] @ beta[:k] + flow[k, :k].sum()) / total[k]
 
-        return float(mu), alpha, beta
+        alpha = (share * (y - beta[:, np.newaxis])).sum(axis=0)
+        alpha[~has_weight] = alpha[has_weight].mean()
+        return alpha, beta
 
     def _solve_global_with_lowrank(
         self,
@@ -497,11 +457,11 @@ class TROPGlobalMixin:
         max_iter: int = 100,
         tol: float = 1e-6,
         _nonconvergence_tracker: Optional[List[int]] = None,
-    ) -> Tuple[float, np.ndarray, np.ndarray, np.ndarray]:
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Solve TWFE + low-rank on control data via alternating minimization.
 
-        Solves: min sum (1-W)*delta_{it}(Y_{it} - mu - alpha_i - beta_t - L_{it})^2 + lambda_nn||L||_*
+        Solves: min sum (1-W)*delta_{it}(Y_{it} - alpha_i - beta_t - L_{it})^2 + lambda_nn||L||_*
 
         The (1-W) masking is already applied to delta by _compute_global_weights,
         so treated observations have zero weight and do not affect the fit.
@@ -521,8 +481,8 @@ class TROPGlobalMixin:
 
         Returns
         -------
-        Tuple[float, np.ndarray, np.ndarray, np.ndarray]
-            (mu, alpha, beta, L) estimated parameters.
+        Tuple[np.ndarray, np.ndarray, np.ndarray]
+            (alpha, beta, L) estimated parameters.
         """
         n_periods, n_units = Y.shape
 
@@ -553,12 +513,12 @@ class TROPGlobalMixin:
         for iteration in range(max_iter):
             L_old = L.copy()
 
-            # Step 1: Fix L, solve for (mu, alpha, beta)
+            # Step 1: Fix L, solve for (alpha, beta)
             Y_adj = Y_safe - L
-            mu, alpha, beta = self._solve_global_no_lowrank(Y_adj, delta_masked)
+            alpha, beta = self._solve_global_no_lowrank(Y_adj, delta_masked)
 
-            # Step 2: Fix (mu, alpha, beta), update L with FISTA acceleration
-            R = Y_safe - mu - alpha[np.newaxis, :] - beta[:, np.newaxis]
+            # Step 2: Fix (alpha, beta), update L with FISTA acceleration
+            R = Y_safe - alpha[np.newaxis, :] - beta[:, np.newaxis]
 
             # For delta=0 observations (treated/NaN), keep L rather than R
             R_masked = np.where(delta_masked > 0, R, L)
@@ -610,9 +570,9 @@ class TROPGlobalMixin:
 
         # Final re-solve with converged L (match Rust behavior)
         Y_adj = Y_safe - L
-        mu, alpha, beta = self._solve_global_no_lowrank(Y_adj, delta_masked)
+        alpha, beta = self._solve_global_no_lowrank(Y_adj, delta_masked)
 
-        return mu, alpha, beta, L
+        return alpha, beta, L
 
     def _fit_global(
         self,
@@ -840,18 +800,16 @@ class TROPGlobalMixin:
             # distance to the treated trajectory). No treated cell is estimable;
             # skip the solve so the fit returns NaN effects with the warning
             # below instead of raising.
-            mu = np.nan
             alpha = np.full(n_units, np.nan)
             beta = np.full(n_periods, np.nan)
             L = np.zeros((n_periods, n_units))
         else:
-            mu, alpha, beta, L = self._solve_global_model(Y, delta, lambda_nn)
+            alpha, beta, L = self._solve_global_model(Y, delta, lambda_nn)
 
         # Post-hoc tau extraction (per paper Eq. 2)
         att, treatment_effects, tau_values = self._extract_posthoc_tau(
             Y,
             D,
-            mu,
             alpha,
             beta,
             L,
@@ -938,7 +896,7 @@ class TROPGlobalMixin:
         t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha, df=df_trop)
 
         # Create results dictionaries
-        unit_effects_dict = {idx_to_unit[i]: alpha[i] for i in range(n_units)}
+        unit_effects_dict = {idx_to_unit[i]: alpha[i] - alpha[0] for i in range(n_units)}
         time_effects_dict = {idx_to_period[t]: beta[t] for t in range(n_periods)}
 
         self.results_ = TROPResults(
@@ -1063,6 +1021,9 @@ class TROPGlobalMixin:
             rng, n_control_units, n_treated_units, self.n_bootstrap
         )
 
+        draws: Optional[Tuple[np.ndarray, int]] = None  # (estimates, non-converged fits)
+        context = "TROP global bootstrap"
+
         # Try Rust backend for parallel bootstrap (5-15x speedup)
         # Only used for pweight-only designs (no strata/PSU/FPC)
         if HAS_RUST_BACKEND and _rust_bootstrap_trop_variance_global is not None:
@@ -1084,18 +1045,7 @@ class TROPGlobalMixin:
                     .values
                 )
 
-                support_weights = self._compute_global_weights(
-                    Y, D, lambda_time, lambda_unit, treated_periods, Y.shape[1], Y.shape[0]
-                )
-                if _support_can_be_lost(
-                    D == 0, Y, support_weights, survey_weighted=unit_weight_arr is not None
-                ):
-                    # The Rust refit lacks the control-support guard that
-                    # _extract_posthoc_tau applies: a resample can lose a cell's
-                    # only positively-weighted control. Use the guarded Python loop.
-                    raise _UseGuardedPythonBootstrap()
-
-                bootstrap_estimates, se = _rust_bootstrap_trop_variance_global(
+                draws = _rust_bootstrap_trop_variance_global(
                     Y,
                     D,
                     lambda_time,
@@ -1108,19 +1058,7 @@ class TROPGlobalMixin:
                     treated_idx,
                     unit_weight_arr,
                 )
-
-                warn_bootstrap_failure_rate(
-                    n_success=len(bootstrap_estimates),
-                    n_attempted=self.n_bootstrap,
-                    context="TROP global bootstrap (Rust)",
-                )
-                if len(bootstrap_estimates) == 0:
-                    return np.nan, np.array([])
-
-                return float(se), np.array(bootstrap_estimates)
-
-            except _UseGuardedPythonBootstrap:
-                pass
+                context += " (Rust)"
             except Exception as e:
                 logger.debug("Rust bootstrap (global) failed, falling back to Python: %s", e)
                 warnings.warn(
@@ -1131,39 +1069,40 @@ class TROPGlobalMixin:
                     stacklevel=2,
                 )
 
-        # Python fallback: consume the same indices the Rust branch would have used.
-        # Each draw keeps the full sample's calendar.
-        full_periods = sorted(data[time].unique())
-        bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
-            data,
-            unit,
-            control_units,
-            treated_units,
-            control_idx,
-            treated_idx,
-            n_control_units,
-            n_treated_units,
-            self.n_bootstrap,
-            lambda boot_data, tracker: self._fit_global_with_fixed_lambda(
-                boot_data,
-                outcome,
-                treatment,
+        if draws is None:
+            # Python fallback: consume the same indices the Rust branch would have used.
+            # Each draw keeps the full sample's calendar.
+            full_periods = sorted(data[time].unique())
+            bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
+                data,
                 unit,
-                time,
-                optimal_lambda,
-                treated_periods,
-                survey_design=survey_design,
-                _nonconvergence_tracker=tracker,
-                all_periods=full_periods,
-            ),
-        )
+                control_units,
+                treated_units,
+                control_idx,
+                treated_idx,
+                n_control_units,
+                n_treated_units,
+                self.n_bootstrap,
+                lambda boot_data, tracker: self._fit_global_with_fixed_lambda(
+                    boot_data,
+                    outcome,
+                    treatment,
+                    unit,
+                    time,
+                    optimal_lambda,
+                    treated_periods,
+                    survey_design=survey_design,
+                    _nonconvergence_tracker=tracker,
+                    all_periods=full_periods,
+                ),
+            )
+            draws = np.array(bootstrap_estimates_list), len(nonconverg_tracker)
+        bootstrap_estimates, n_nonconverged = draws
 
-        bootstrap_estimates = np.array(bootstrap_estimates_list)
-
-        if nonconverg_tracker:
+        if n_nonconverged:
             warn_if_not_converged(
                 False,
-                f"TROP global bootstrap: {len(nonconverg_tracker)} of "
+                f"TROP global bootstrap: {n_nonconverged} of "
                 f"{self.n_bootstrap} replicate fits did not converge",
                 self.max_iter,
                 self.tol,
@@ -1172,13 +1111,12 @@ class TROPGlobalMixin:
         warn_bootstrap_failure_rate(
             n_success=len(bootstrap_estimates),
             n_attempted=self.n_bootstrap,
-            context="TROP global bootstrap",
+            context=context,
         )
         if len(bootstrap_estimates) == 0:
             return np.nan, np.array([])
 
-        se = np.std(bootstrap_estimates, ddof=1)
-        return float(se), bootstrap_estimates
+        return _bootstrap_se(bootstrap_estimates), bootstrap_estimates
 
     def _bootstrap_rao_wu_global(
         self,
@@ -1220,84 +1158,16 @@ class TROPGlobalMixin:
         Tuple[float, np.ndarray]
             (se, bootstrap_estimates).
         """
-        from diff_diff.bootstrap_utils import generate_rao_wu_weights
-        from diff_diff.survey import ResolvedSurveyDesign
-
         lambda_time, lambda_unit, lambda_nn = optimal_lambda
         rng = np.random.default_rng(self.seed)
-
-        # Build unit-level resolved survey with cross-classified strata
-        all_units = sorted(data[unit].unique())
-        n_units = len(all_units)
-
-        # Determine treatment status per unit
-        unit_ever_treated = data.groupby(unit)[treatment].max()
-        treatment_group = np.array([int(unit_ever_treated[u]) for u in all_units], dtype=np.int64)
-
-        # Extract unit-level survey design fields
-        # reset_index() brings the unit column back, since a survey field
-        # (such as the PSU) may name the unit column itself.
-        first_rows = data.groupby(unit).first().loc[all_units].reset_index()
-
-        # Weights (unit-level)
-        if survey_design.weights is not None:
-            unit_weights = first_rows[survey_design.weights].values.astype(np.float64)
-        else:
-            unit_weights = np.ones(n_units, dtype=np.float64)
-
-        # Strata: cross-classify survey strata x treatment group
-        from diff_diff.linalg import _factorize_cluster_ids
-
-        if survey_design.strata is not None:
-            survey_strata = first_rows[survey_design.strata].values
-            cross_labels = np.array([f"{s}_{g}" for s, g in zip(survey_strata, treatment_group)])
-            cross_strata = _factorize_cluster_ids(cross_labels)
-        else:
-            # No survey strata: use treatment group as strata
-            cross_strata = treatment_group.copy()
-        n_strata = len(np.unique(cross_strata))
-
-        # PSU (unit-level)
-        psu_arr = None
-        n_psu = 0
-        if survey_design.psu is not None:
-            psu_raw = first_rows[survey_design.psu].values
-            if survey_design.nest and survey_design.strata is not None:
-                combined = np.array([f"{s}_{p}" for s, p in zip(cross_strata, psu_raw)])
-                psu_arr = _factorize_cluster_ids(combined)
-            else:
-                psu_arr = _factorize_cluster_ids(psu_raw)
-            n_psu = len(np.unique(psu_arr))
-        else:
-            # Implicit PSU: each unit is its own PSU
-            psu_arr = np.arange(n_units, dtype=np.int64)
-            n_psu = n_units
-
-        # FPC (unit-level)
-        fpc_arr = None
-        if survey_design.fpc is not None:
-            fpc_arr = first_rows[survey_design.fpc].values.astype(np.float64)
-
-        unit_resolved = ResolvedSurveyDesign(
-            weights=unit_weights,
-            weight_type=resolved_survey.weight_type,
-            strata=cross_strata,
-            psu=psu_arr,
-            fpc=fpc_arr,
-            n_strata=n_strata,
-            n_psu=n_psu,
-            lonely_psu=resolved_survey.lonely_psu,
-        )
-
-        # Check for unidentified variance (single unstratified PSU)
-        if (
-            survey_design.psu is not None
-            and unit_resolved.n_psu < 2
-            and survey_design.strata is None
-        ):
+        arm_draws = _rao_wu_arm_draws(data, unit, treatment, resolved_survey, survey_design)
+        if arm_draws is None:
             return np.nan, np.array([])
+        treatment_group, draw_weights = arm_draws
 
         # Bootstrap loop with Rao-Wu rescaled weights
+        all_units = sorted(data[unit].unique())
+        n_units = len(all_units)
         all_periods = sorted(data[time].unique())
         n_periods = len(all_periods)
 
@@ -1320,21 +1190,18 @@ class TROPGlobalMixin:
         for _ in range(self.n_bootstrap):
             try:
                 # Generate Rao-Wu rescaled weights (unit-level)
-                boot_weights = generate_rao_wu_weights(unit_resolved, rng)
+                boot_weights = draw_weights(rng)
 
-                # Skip if all control or all treated weights are zero
-                control_mask_units = treatment_group == 0
-                treated_mask_units = treatment_group == 1
-                if boot_weights[control_mask_units].sum() == 0:
-                    continue
-                if boot_weights[treated_mask_units].sum() == 0:
+                # No ATT without treated weight. The control weights do not enter
+                # it, so a draw without any is kept.
+                if boot_weights[treatment_group == 1].sum() == 0:
                     continue
 
                 # Compute global weights and fit model
                 delta = self._compute_global_weights(
                     Y, D, lambda_time, lambda_unit, treated_periods, n_units, n_periods
                 )
-                mu, alpha, beta, L = self._solve_global_model(
+                alpha, beta, L = self._solve_global_model(
                     Y,
                     delta,
                     lambda_nn,
@@ -1343,7 +1210,7 @@ class TROPGlobalMixin:
 
                 # Extract weighted ATT using Rao-Wu rescaled weights
                 att, _, _ = self._extract_posthoc_tau(
-                    Y, D, mu, alpha, beta, L, unit_weights=boot_weights, delta=delta
+                    Y, D, alpha, beta, L, unit_weights=boot_weights, delta=delta
                 )
 
                 if np.isfinite(att):
@@ -1370,8 +1237,7 @@ class TROPGlobalMixin:
         if len(bootstrap_estimates) == 0:
             return np.nan, np.array([])
 
-        se = np.std(bootstrap_estimates, ddof=1)
-        return float(se), bootstrap_estimates
+        return _bootstrap_se(bootstrap_estimates), bootstrap_estimates
 
     def _fit_global_with_fixed_lambda(
         self,
@@ -1431,13 +1297,13 @@ class TROPGlobalMixin:
         )
 
         # Fit model on control data and extract post-hoc tau
-        mu, alpha, beta, L = self._solve_global_model(
+        alpha, beta, L = self._solve_global_model(
             Y,
             delta,
             lambda_nn,
             _nonconvergence_tracker=_nonconvergence_tracker,
         )
         att, _, _ = self._extract_posthoc_tau(
-            Y, D, mu, alpha, beta, L, unit_weights=local_weight_arr, delta=delta
+            Y, D, alpha, beta, L, unit_weights=local_weight_arr, delta=delta
         )
         return att
