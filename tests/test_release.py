@@ -89,6 +89,7 @@ class World:
             "labels": [{"name": "ready-for-ci"}],
         }
         self.checks = {"CI Gate": "pass", "Lint Gate": "pass", "Tests": "pass", "x": "skipping"}
+        self.first_checks = []
         self.create = "ok"
         self.released = False
         self.calls, self.said, self.notes = [], [], None
@@ -126,7 +127,7 @@ class World:
             "head_sha": sha or self.head,
             "status": "completed" if conclusion else "in_progress",
             "conclusion": conclusion,
-            "pull_requests": [],
+            "pull_requests": [{"number": 9}],
             "display_title": title or "a title",
             "html_url": f"https://example.test/run/{run_id}",
         }
@@ -161,11 +162,14 @@ class World:
             return result(0, json.dumps([self.pr] if self.pr else []), "")
         if argv[:3] == ["gh", "pr", "checks"]:
             checks = [{"name": n, "bucket": b} for n, b in self.checks.items()]
+            checks = [*self.first_checks, *checks]
             return result(0 if set(self.checks.values()) <= {"pass"} else 8, json.dumps(checks), "")
         if "/releases/tags/" in line:
             return result(0, "{}", "") if self.released else result(1, "", "gh: (HTTP 404)")
         if argv[2:3] == ["repos/{owner}/{repo}/git/refs"]:
             ref, sha = argv[4].split("=")[1], argv[6].split("=")[1]
+            if self.create == "late":
+                return result(1, "", "timed out")
             if self.create == "race":
                 sha = self.base
             _git(self.repo, "push", "-q", "origin", f"{sha}:{ref}")
@@ -316,6 +320,14 @@ class TestPublish:
         world.release.run = real
         assert mod.main(argv, world.release) == 0
 
+    def test_a_tag_that_is_not_there_yet_is_not_a_refusal(self, world, mod):
+        world.create = "late"
+        argv = ["publish", "--version", VERSION, "--commit", world.head]
+        assert mod.main(argv, world.release) == 2
+        world.create = "ok"
+        world.tag()
+        assert mod.main(argv, world.release) == 0
+
     def test_a_reserved_tag_is_published_on_the_next_day(self, world, mod):
         world.release.today = lambda: TODAY + datetime.timedelta(days=1)
         with pytest.raises(mod.Refused, match="today is 2026-12-31"):
@@ -454,6 +466,20 @@ class TestBase:
         green.runs["mmm-interop.yml"].append(green.a_run(sha=later, run_id=9))
         assert green.release.base(None) == 0
 
+    def test_an_empty_commit_needs_its_own_lint_run(self, green):
+        _git(green.repo, "switch", "-q", "main")
+        _git(green.repo, "commit", "-q", "--allow-empty", "-m", "empty")
+        _git(green.repo, "push", "-q", "origin", "main")
+        assert green.release.base(None) == 1
+
+    def test_an_unreadable_trigger_is_an_error(self, green, mod):
+        _git(green.repo, "switch", "-q", "main")
+        name = ".github/workflows/rust-test.yml"
+        text = (green.repo / name).read_text(encoding="utf-8")
+        later = green.commit({name: text.replace(f"'{name}'", f'"{name}"')}, "quotes")
+        with pytest.raises(mod.CommandError, match="cannot be read"):
+            mod.triggers_changed(green.run, "rust-test.yml", green.base, later)
+
     def test_excluded_paths_start_nothing(self, green, mod):
         _git(green.repo, "switch", "-q", "main")
         later = green.commit({"tests/test_tracking_files.py": "x = 1\n"}, "later")
@@ -543,6 +569,14 @@ class TestMergeBack:
                 lambda w: w.runs["rust-test.yml"][0].update(pull_requests=[{"number": 8}]),
                 "rust-test.yml is missing",
             ),
+            (
+                lambda w: w.runs["rust-test.yml"][0].update(pull_requests=[]),
+                "rust-test.yml is missing",
+            ),
+            (
+                lambda w: w.first_checks.append({"name": "Tests", "bucket": "fail"}),
+                "Tests is fail",
+            ),
             (lambda w: w.pr.update(mergeable="CONFLICTING"), "CONFLICTING"),
             (lambda w: w.pr.update(labels=[]), "no label"),
             (lambda w: w.pr.update(number=10), "the release PR is #10"),
@@ -570,6 +604,7 @@ class TestMergeBack:
         ("https://user@github.com/o/r", "o/r"),
         ("https://notgithub.com/o/r", None),
         ("/tmp/origin.git", None),
+        ("https://mirror.test/github.com/o/r", None),
     ],
 )
 def test_gh_uses_the_repository_of_origin(mod, monkeypatch, url, name):
@@ -578,10 +613,12 @@ def test_gh_uses_the_repository_of_origin(mod, monkeypatch, url, name):
 
     class Fake:
         def base(self, commit):
+            assert os.environ["GH_HOST"] == "github.com"
             seen.append(os.environ["GH_REPO"])
             return 0
 
     monkeypatch.setenv("GH_REPO", "other/repo")
+    monkeypatch.setenv("GH_HOST", "other.test")
     monkeypatch.setattr(mod, "run_command", lambda argv, timeout: result(0, url + "\n", ""))
     monkeypatch.setattr(mod, "Release", Fake)
     assert mod.main(["base"]) == (0 if name else 1)

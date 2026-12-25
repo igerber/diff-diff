@@ -37,7 +37,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -165,22 +165,26 @@ def triggers_changed(run: Runner, workflow: str, since: str, commit: str) -> boo
     push = re.search(r"^  push:\n((?:    .*\n|\s*\n|\s*#.*\n)*)", text, re.MULTILINE)
     if push is None:
         raise CommandError(f"{workflow} has no push trigger")
-    # GitHub's patterns mean the same as git's `glob` ones. Without a list, everything counts.
+    if "    paths" not in push[1]:
+        return True  # it runs for every push
+    # GitHub's patterns mean the same as git's `glob` ones.
     paths = [
         f":(top,exclude,glob){name[1:]}" if name.startswith("!") else f":(top,glob){name}"
         for name in re.findall(r"^      - '([^']+)'$", push[1], re.MULTILINE)
     ]
-    if not paths and "paths" in push[1]:
+    # An entry in another form must not be dropped silently. The other list is `branches`.
+    entries = len(re.findall(r"^ *- ", push[1], re.MULTILINE))
+    if not paths or len(paths) != entries or "\n    branches: [main]\n" not in f"\n{push[1]}":
         raise CommandError(f"the push paths of {workflow} cannot be read")
     return bool(_out(run, ["git", "diff", "--name-only", since, commit, "--", *paths]).strip())
 
 
-def pr_checks(run: Runner, number: int) -> Dict[str, str]:
-    """The PR's checks as GitHub shows them: name to pass, fail, pending, skipping or cancel."""
+def pr_checks(run: Runner, number: int) -> List[Tuple[str, str]]:
+    """The PR's checks: name, and pass, fail, pending, skipping or cancel. Names can repeat."""
     # Exits non-zero for red or pending checks, but prints them all the same.
     result = run(["gh", "pr", "checks", str(number), "--json", "name,bucket"], 60)
     try:
-        return {c["name"]: c["bucket"] for c in json.loads(result.stdout)}
+        return [(c["name"], c["bucket"]) for c in json.loads(result.stdout)]
     except ValueError:
         raise CommandError(f"the checks of PR #{number} cannot be read") from None
 
@@ -474,9 +478,9 @@ class Release:
             problems.append(f"PR #{pr['number']} is at {pr['headRefOid']}")
         if find_review(fetch_comments(self.run, pr["number"]), commit) is None:
             problems.append(f"PR #{pr['number']} has no AI review of {commit}")
-        lint = pr_checks(self.run, pr["number"]).get("Lint Gate", "missing")
-        if lint != "pass":
-            problems.append(f"Lint Gate is {lint} on PR #{pr['number']}")
+        lint = [b for name, b in pr_checks(self.run, pr["number"]) if name == "Lint Gate"]
+        if set(lint) != {"pass"}:
+            problems.append(f"Lint Gate is {' and '.join(lint) or 'missing'}")
         if problems:
             raise Refused("; ".join(problems))
         body = release_body(self.run, version, commit)
@@ -500,6 +504,8 @@ class Release:
                 tagged = remote_sha(self.run, f"refs/tags/{tag}")
             except CommandError as exc:
                 raise Unknown(f"the tag {tag} may exist at {commit}: {exc}") from None
+            if tagged is None:
+                raise Unknown(f"the tag {tag} is not there, but may still appear{error}")
             if tagged != commit:
                 raise Refused(f"the tag {tag} is at {tagged}, not at {commit}{error}")
         with tempfile.TemporaryDirectory() as folder:
@@ -573,16 +579,16 @@ class Release:
         # missing or unrelated label skipped is not a result.
         for workflow in PR_WORKFLOWS:
             runs = workflow_runs(self.run, workflow, event="pull_request", head_sha=head)
-            # GitHub does not always say which PR a run belongs to.
-            runs = [r for r in runs if not _pr_numbers(r) or pr["number"] in _pr_numbers(r)]
+            # GitHub links the runs of an open PR from this repository to it.
+            runs = [r for r in runs if pr["number"] in _pr_numbers(r)]
             state = outcome(next((r for r in runs if r["conclusion"] != "skipped"), None))
             if state != "success":
                 problems.append(f"{workflow} is {state} on PR #{number}")
         checks = pr_checks(self.run, pr["number"])
         for gate in ("CI Gate", "Lint Gate"):
-            if gate not in checks:
+            if gate not in [name for name, _ in checks]:
                 problems.append(f"{gate} is missing")
-        for name, bucket in checks.items():
+        for name, bucket in checks:
             if bucket != "pass" and (bucket != "skipping" or name.endswith(" Gate")):
                 problems.append(f"{name} is {bucket}")
         if problems:
@@ -595,7 +601,11 @@ class Release:
 
 def origin_repository(run: Runner) -> str:
     url = _out(run, ["git", "remote", "get-url", "origin"]).strip()
-    match = re.fullmatch(r"(?:.*[/@])?github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
+    match = re.fullmatch(
+        r"(?:https://(?:[^/@]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])"
+        r"([\w.-]+/[\w.-]+?)(?:\.git)?/?",
+        url,
+    )
     if match is None:
         raise Refused("origin is not a repository on GitHub")
     return match[1]
@@ -638,6 +648,7 @@ def main(argv: Optional[List[str]] = None, release: Optional[Release] = None) ->
         if release is None:
             # `gh` must act on the repository that git reads, whatever its own default is.
             os.environ["GH_REPO"] = origin_repository(run_command)
+            os.environ["GH_HOST"] = "github.com"
             release = Release()
         if args.command == "base":
             return release.base(args.commit)
