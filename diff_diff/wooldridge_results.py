@@ -328,8 +328,7 @@ class WooldridgeDiDResults(BaseResults):
                 f"weights='cohort_share' is only supported for type='simple' "
                 f"(paper W2025 Eq. 7.4) and type='event_study' (paper W2025 Eq. 7.6). "
                 f"type={type!r} has no explicit paper closed-form cohort-share "
-                f"weighting; use weights='cell' (default) for "
-                f"jwdid_estat-style cell-count weighting."
+                f"weighting; use weights='cell' (default)."
             )
 
         gt = self.group_time_effects

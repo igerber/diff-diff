@@ -711,7 +711,7 @@ No cross-validation or information-criterion tuning is involved.
 
 ### Reference Implementations
 
-- **Stata `jwdid`** (Rios-Avila 2021): Implements Procedure 5.1 (POLS on the (5.3) regressor set). The `jwdid_estat` post-estimation command computes aggregations. The shipped `WooldridgeDiD` matches `jwdid_estat` cell-count weights as the **default** `aggregate(weights="cell")` surface; the opt-in `aggregate(weights="cohort_share")` exposes the paper W2025 Eq. 7.4 / 7.6 cohort-share forms for `type ∈ {"simple", "event"}` (shipped in PR-B).
+- **Stata `jwdid`** (Rios-Avila 2021): Implements Procedure 5.1 (POLS on the (5.3) regressor set). The `jwdid_estat` post-estimation command computes aggregations. The shipped `WooldridgeDiD` matches `jwdid_estat` cell-count weights as the **default** `aggregate(weights="cell")` surface on unweighted fits; the opt-in `aggregate(weights="cohort_share")` exposes the paper W2025 Eq. 7.4 / 7.6 cohort-share forms for `type ∈ {"simple", "event"}` (shipped in PR-B).
 - **R `etwfe`** (McDermott 2023): Implements ETWFE for OLS, logit, and Poisson via `fixest`. The shipped `WooldridgeDiD` uses direct QMLE via `compute_robust_vcov` to avoid a `fixest`/statsmodels dependency.
 
 ### Cross-link to 2023 Companion Review
@@ -722,7 +722,7 @@ For nonlinear extensions (logit, Poisson, fractional outcomes, ASF counterfactua
 
 ## Gaps and Uncertainties
 
-1. **Aggregation deviation framing.** **Status:** Resolved in PR-B by taking option (a) — `WooldridgeDiD` now exposes opt-in `aggregate(weights="cohort_share")` alongside the default `weights="cell"`. Paper Eqs. 7.4 (simple) and 7.6 (event, restricted to `k >= 0`) are implemented; default `weights="cell"` matches `jwdid_estat` back-compat. The `group`/`calendar` paths still use cell-count weights (no paper closed-form). Two remaining sub-followups: survey-weighted cohort totals (raises `ValueError` on `survey_design`) and unconditional inference accounting for sampling uncertainty in the cohort shares (t-stat / p-value / conf-int fail-closed to NaN today; tracked in `DEFERRED.md`).
+1. **Aggregation deviation framing.** **Status:** Resolved in PR-B by taking option (a) — `WooldridgeDiD` now exposes opt-in `aggregate(weights="cohort_share")` alongside the default `weights="cell"`. Paper Eqs. 7.4 (simple) and 7.6 (event, restricted to `k >= 0`) are implemented; default `weights="cell"` matches `jwdid_estat` on unweighted fits. The `group`/`calendar` paths still use the cell weights (no paper closed-form). Two remaining sub-followups: survey-weighted cohort totals (raises `ValueError` on `survey_design`) and unconditional inference accounting for sampling uncertainty in the cohort shares (t-stat / p-value / conf-int fail-closed to NaN today; tracked in `DEFERRED.md`).
 
 2. **Proposition / theorem labeling cross-check.** Propositions 5.1 and 5.2 are introduced on pages 1-15 (Proposition 5.2 statement on p. 2558); Sections 5.5-5.6 (pages 16-35) discuss the equivalence chain referring back to these propositions. No contradiction.
 
