@@ -725,7 +725,7 @@ and covariate-adjusted specifications.)
 
 **Deviations (ratified; each carries a recognized REGISTRY label):**
 - `overall_att` is the cohort-size-weighted post-treatment average (Callaway-Sant'Anna convention), not the paper's uniform `ES_avg` (Eq 2.3); `ES_avg` is recoverable from the event-study output.
-- The multiplier bootstrap re-aggregates with fixed cohort-size weights (matching the CS bootstrap); the analytical path carries the `(G_g − π_g)` WIF weight-estimation correction.
+- The multiplier bootstrap perturbs the same combined score as the analytical path for the overall and event-study effects: the weighted cell EIFs plus the `(G_g − π_g)` WIF weight-estimation correction (matching the CS bootstrap).
 - The Hausman χ² uses the effective rank of `V` as degrees of freedom (equal to `|E|` when `V` is well-conditioned), rather than a fixed `|E|`, and estimates `V` from paired influence-function differences rather than as a difference of covariances. On staggered designs the pretest is conservative (REGISTRY Hausman Note; `TODO.md`).
 - `vcov_type` is permanently narrow to `{"hc1"}` (the IF-based variance has no single design matrix for analytical-sandwich families); the polynomial sieve basis and the Silverman kernel bandwidth are working-model choices the paper leaves open.
 - SEs are i.i.d.-asymptotics (`sqrt(mean(EIF²)/n)` or multiplier bootstrap); cluster/survey EIF variants are documented library extensions beyond the paper's stated scope.

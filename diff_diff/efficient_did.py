@@ -190,6 +190,9 @@ def _build_edid_aggregation_kit(
             "unit_level_weights": unit_level_weights,
             "resolved_survey_unit": resolved_survey_unit,
             "df_survey": df_survey,
+            # The bootstrap's aggregate draws include the cohort-share term. Absent from
+            # results saved by earlier releases, whose stored overall inference left it out.
+            "bootstrap_share_term": True,
         },
         influence=eif_by_gt,
         alpha=alpha,
@@ -370,6 +373,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         REGISTRY.md for details.
     n_bootstrap : int, default 0
         Number of multiplier bootstrap iterations (0 = analytical only).
+        The overall and event-study draws include the sampling variability of
+        the cohort shares, as the analytical standard errors do.
     bootstrap_weights : str, default ``"rademacher"``
         Bootstrap weight distribution.
     seed : int or None
@@ -974,7 +979,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             deferred (pass-2) paths.
 
             Analytical SE = sqrt(mean(EIF^2) / n)  [paper p.21]; with survey:
-            TSL variance via compute_survey_vcov.
+            the design-based variance (_compute_survey_eif_se).
             """
             if self._unit_resolved_survey is not None:
                 se_gt = self._compute_survey_eif_se(eif_vals)
@@ -991,6 +996,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 "n_control": n_control_count,
             }
 
+        missing_baselines: List[Tuple[Any, Any]] = []
         for g in treatment_groups:
             # Under PT-Post, use per-group baseline Y_{g-1-anticipation}
             # instead of the universal Y_1.  This implements the weaker
@@ -1005,6 +1011,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         UserWarning,
                         stacklevel=2,
                     )
+                    missing_baselines.append((g, effective_base))
                     continue
                 effective_p1_col = period_to_col[effective_base]
             else:
@@ -1358,6 +1365,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
 
         if not group_time_effects:
+            if missing_baselines:
+                shown = ", ".join(f"{b} (cohort {g})" for g, b in missing_baselines[:5])
+                more = len(missing_baselines) - 5
+                raise _NoEstimableCells(
+                    "Could not estimate any group-time effects. With pt_assumption='post' a "
+                    "cohort is measured from period g - 1 - anticipation, in the units of the "
+                    f"time labels, and the data have no period {shown}"
+                    + (f" and {more} more" if more > 0 else "")
+                    + ". If the periods are evenly spaced with a step other than 1 (2000, 2002, "
+                    "...), number them 1, 2, 3, ... in both the time and first-treatment columns."
+                )
             raise _NoEstimableCells(
                 "Could not estimate any group-time effects. "
                 "Check data has sufficient observations."
@@ -1408,6 +1426,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 balance_e=None,
                 treatment_groups=treatment_groups,
                 cohort_fractions=cohort_fractions,
+                unit_cohorts=unit_cohorts,
                 cluster_indices=unit_cluster_indices,
                 n_clusters=n_clusters,
                 resolved_survey=self._unit_resolved_survey,
@@ -1837,17 +1856,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     for k_idx in range(len(eifs)):
                         es_eif += w[k_idx] * eifs[k_idx]
                     # WIF correction for estimated cohort-size weights
-                    groups_e = np.array([g for (g, t) in gt_pairs_e])
-                    pg_e = np.array([cohort_fractions.get(g, 0.0) for g, t in gt_pairs_e])
-                    sum_pg = pg_e.sum()
-                    if sum_pg > 0:
-                        indicator = (unit_cohorts[:, None] == groups_e[None, :]).astype(float)
-                        indicator_sum = np.sum(indicator - pg_e, axis=1)
-                        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                            if1 = (indicator - pg_e) / sum_pg
-                            if2 = np.outer(indicator_sum, pg_e) / sum_pg**2
-                            wif = (if1 - if2) @ effs
-                        es_eif = es_eif + wif
+                    es_eif += _EfficientAggregationMixin._compute_wif_contribution(
+                        gt_pairs_e, effs, unit_cohorts, cohort_fractions, n_units
+                    )
                     result[e] = (es_eff, es_eif)
                 return result
 

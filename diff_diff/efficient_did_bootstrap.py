@@ -24,6 +24,7 @@ from diff_diff.bootstrap_chunking import (
 from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats as _compute_effect_bootstrap_stats_func,
 )
+from diff_diff.efficient_did_aggregation import _EfficientAggregationMixin
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -83,6 +84,7 @@ class EfficientDiDBootstrapMixin:
         balance_e: Optional[int],
         treatment_groups: List[Any],
         cohort_fractions: Dict[float, float],
+        unit_cohorts: np.ndarray,
         cluster_indices: Optional[np.ndarray] = None,
         n_clusters: Optional[int] = None,
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
@@ -100,15 +102,11 @@ class EfficientDiDBootstrapMixin:
         When ``cluster_indices`` is provided, weights are generated at the
         cluster level and expanded to units.
 
-        Aggregations (overall, event study, group) are recomputed from
-        the perturbed ATT(g,t) values.
-
-        Note: Bootstrap aggregation uses fixed cohort-size weights. The
-        analytical aggregate SEs include the cohort-share term (WIF); these
-        draws do not, so the overall and event-study bootstrap SEs target a
-        different variance and can be larger or smaller than the analytical
-        ones. CallawaySantAnna's bootstrap perturbs the combined score
-        (staggered_bootstrap.py). Tracked in TODO.md.
+        The overall and event-study draws perturb the combined score of the
+        aggregate, the same one its analytical SE uses: the weighted cell EIFs
+        plus the cohort-share term (WIF), since the cohort-size weights are
+        estimated. Group effects weight a cohort's cells equally, so they are
+        re-aggregated from the perturbed ATT(g,t) values.
         """
         if self.n_bootstrap < 50:
             warnings.warn(
@@ -287,9 +285,9 @@ class EfficientDiDBootstrapMixin:
         # would erode the memory win on weighted panels (tiles are capped by
         # _TARGET_TILE_BYTES). The unweighted path folds its 1/n prefactor into
         # the column (W @ (eif/n) instead of (W @ eif)/n) — a pure BLAS
-        # reassociation-level change. The aggregations below (overall, event
-        # study, group) re-aggregate these columns and never touch the weight
-        # matrix.
+        # reassociation-level change. The overall and event-study aggregates
+        # add one column each; the group aggregation re-aggregates the cell
+        # columns.
         def _scaled_eif_column(gt: Tuple[Any, Any]):
             def _make() -> List[Tuple[Optional[np.ndarray], np.ndarray]]:
                 if _has_unit_weights:
@@ -298,19 +296,68 @@ class EfficientDiDBootstrapMixin:
 
             return _make
 
-        perturbations = tiled_if_matmul(
-            weight_stream,
-            self.n_bootstrap,
-            n_units,
-            [_scaled_eif_column(gt) for gt in gt_pairs],
+        def _combined_column(idx: np.ndarray, w: np.ndarray):
+            """Score of an aggregate with cohort-share weights ``w`` over the cells ``idx``:
+            the ``psi`` of ``_aggregate_overall`` / ``_aggregate_event_study``."""
+
+            def _make() -> List[Tuple[Optional[np.ndarray], np.ndarray]]:
+                pairs = [gt_pairs[j] for j in idx]
+                eif = np.zeros(n_units)
+                for w_k, gt in zip(w, pairs):
+                    eif += w_k * eif_by_gt[gt]
+                wif = _EfficientAggregationMixin._compute_wif_contribution(
+                    pairs,
+                    original_atts[idx],
+                    unit_cohorts,
+                    cohort_fractions,
+                    n_units,
+                    unit_weights=unit_level_weights,
+                )
+                if unit_level_weights is not None:
+                    return [(None, (unit_level_weights * eif + wif) / _total_w)]
+                return [(None, (eif + wif) / n_units)]
+
+            return _make
+
+        # Overall ATT: post-treatment cells with finite effects. The post-fit
+        # event-study and group replays do not read it.
+        post_indices = np.array(
+            [
+                j
+                for j, (g, t) in enumerate(gt_pairs)
+                if t >= g - self.anticipation and np.isfinite(original_atts[j])
+            ],
+            dtype=int,
         )
+        skip_overall = len(post_indices) == 0 or aggregate in ("event_study", "group")
+        event_study_info = None
+        if aggregate in ("event_study", "all"):
+            event_study_info = self._prepare_es_agg_boot(
+                gt_pairs, original_atts, cohort_fractions, balance_e
+            )
+        horizons = list(event_study_info or {})
+
+        columns = [_scaled_eif_column(gt) for gt in gt_pairs]
+        original_overall = np.nan
+        if not skip_overall:
+            pg = np.array([cohort_fractions.get(gt_pairs[i][0], 0.0) for i in post_indices])
+            agg_w = pg / pg.sum() if pg.sum() > 0 else np.ones(len(pg)) / len(pg)
+            original_overall = float(np.sum(agg_w * original_atts[post_indices]))
+            columns.append(_combined_column(post_indices, agg_w))
+        for e in horizons:
+            assert event_study_info is not None
+            info = event_study_info[e]
+            columns.append(_combined_column(info["gt_indices"], info["weights"]))
+
+        all_perturbations = tiled_if_matmul(weight_stream, self.n_bootstrap, n_units, columns)
+        perturbations = all_perturbations[:, : len(gt_pairs)]
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             bootstrap_atts = original_atts[None, :] + perturbations
 
         # Degenerate weight streams (census-FPC zeroes every block) leave
         # every replicate row IDENTICAL — zero information. The per-cell
         # columns are then exactly constant and NaN out via the stats
-        # guards, but the second-stage re-aggregations below reduce each
+        # guards, but the second-stage group re-aggregation below reduces each
         # ROW separately, and BLAS kernels may use different reduction
         # orders for different row positions: identical rows in, rows
         # differing by ~1 ULP out — enough to leak a roundoff SE past the
@@ -324,44 +371,17 @@ class EfficientDiDBootstrapMixin:
                 return np.full(self.n_bootstrap, float(cols[0] @ w))
             return cols @ w
 
-        # Post-treatment mask — also exclude NaN effects
-        post_mask = np.array(
-            [
-                t >= g - self.anticipation and np.isfinite(original_atts[j])
-                for j, (g, t) in enumerate(gt_pairs)
-            ]
-        )
-        post_indices = np.where(post_mask)[0]
-
-        # Overall ATT: fixed-weight re-aggregation of perturbed cell ATTs. The
-        # cohort-share term (WIF) of the analytical aggregate is not perturbed
-        # here (see the docstring Note; tracked in TODO.md).
-        skip_overall = len(post_indices) == 0
-        if skip_overall:
-            bootstrap_overall = np.full(self.n_bootstrap, np.nan)
-            original_overall = np.nan
-        else:
-            post_groups = [gt_pairs[i][0] for i in post_indices]
-            pg = np.array([cohort_fractions.get(g, 0.0) for g in post_groups])
-            agg_w = pg / pg.sum() if pg.sum() > 0 else np.ones(len(pg)) / len(pg)
-            original_overall = float(np.sum(agg_w * original_atts[post_mask]))
-            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                bootstrap_overall = _replicate_reduce(bootstrap_atts[:, post_indices], agg_w)
-
-        # Event study: fixed-weight re-aggregation (same pattern as overall).
-        # The cohort-share term is not perturbed here either (see above).
+        # Overall and event study: the combined-score columns.
+        bootstrap_overall = np.full(self.n_bootstrap, np.nan)
+        if not skip_overall:
+            bootstrap_overall = original_overall + all_perturbations[:, len(gt_pairs)]
         bootstrap_event_study = None
-        event_study_info = None
-        if aggregate in ("event_study", "all"):
-            event_study_info = self._prepare_es_agg_boot(
-                gt_pairs, original_atts, cohort_fractions, balance_e
-            )
-            bootstrap_event_study = {}
-            for e, info in event_study_info.items():
-                idx = info["gt_indices"]
-                w = info["weights"]
-                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                    bootstrap_event_study[e] = _replicate_reduce(bootstrap_atts[:, idx], w)
+        if event_study_info is not None:
+            first = all_perturbations.shape[1] - len(horizons)
+            bootstrap_event_study = {
+                e: event_study_info[e]["effect"] + all_perturbations[:, first + k]
+                for k, e in enumerate(horizons)
+            }
 
         # Group aggregation
         bootstrap_group = None

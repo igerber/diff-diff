@@ -8,6 +8,7 @@ Organized into tiers:
   Tier 4 — Simulation validation (slow, scaled via ci_params)
 """
 
+import pickle
 import warnings
 
 import numpy as np
@@ -495,6 +496,14 @@ class TestCohortWithoutPreTreatmentPeriod:
             warnings.simplefilter("ignore")
             with pytest.raises(ValueError, match="Could not estimate any group-time effects"):
                 EfficientDiD(pt_assumption=assumption).fit(df, **_KW)
+
+    def test_post_error_names_the_missing_baseline(self):
+        """Adoption at 4 with anticipation 1 is measured from period 2."""
+        df = _panel_with_cohorts([4, 0])
+        est = EfficientDiD(pt_assumption="post", anticipation=1)
+        with pytest.warns(UserWarning, match="baseline period 2"):
+            with pytest.raises(ValueError, match=r"no period 2 \(cohort 4\)\."):
+                est.fit(df[df["time"] != 2], **_KW)
 
     @pytest.mark.parametrize("assumption", ["all", "post"])
     def test_unsigned_labels_fit_like_signed_ones(self, assumption):
@@ -2408,6 +2417,275 @@ class TestWIFCorrection:
                 f"WIF-corrected SE ({anal_se:.4f}) differs from bootstrap SE "
                 f"({boot_se:.4f}) by {rel_diff:.2%}"
             )
+
+
+class TestBootstrapCohortShareVariance:
+    """The overall and event-study bootstrap includes the cohort-share variance.
+
+    The panel is almost noiseless, so the cells are known and the whole variance
+    of an aggregate comes from the estimated cohort shares. It is calculated here
+    by the delta method, without the estimator's own code.
+    """
+
+    A, B = 1.0, -1.5  # effects of cohorts 3 and 5; periods 1..6
+
+    def _panel(self):
+        rng = np.random.default_rng(3)
+        n = 120
+        g = np.tile([3, 3, 5, 0], n // 4)
+        # Strata with different cohort mixes, unequal weights, clusters of 4.
+        stratum = np.where(np.arange(n) < 60, 0, 1)
+        g[(stratum == 1) & (np.arange(n) % 4 == 0)] = 0
+        units = pd.DataFrame(
+            dict(
+                unit=np.arange(n),
+                first_treat=g,
+                stratum=stratum,
+                w=rng.choice([0.5, 1.0, 2.5], size=n),
+                cl=np.arange(n) // 3,
+            )
+        )
+        df = units.merge(pd.DataFrame(dict(time=np.arange(1, 7))), how="cross")
+        eff = np.where(df["first_treat"] == 3, self.A, self.B)
+        on = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+        df["y"] = 0.1 * df["time"] + eff * on + rng.normal(scale=1e-4, size=len(df))
+        return df, units
+
+    def _share_se(self, units, cells, w, strata, clusters):
+        """SE of sum_g cells_g W_g effect_g / sum_g cells_g W_g, W_g the cohort totals."""
+        m = units["first_treat"].map({3: cells[0], 5: cells[1], 0: 0}).to_numpy(float)
+        eff = units["first_treat"].map({3: self.A, 5: self.B, 0: 0.0}).to_numpy(float)
+        theta = (w * m * eff).sum() / (w * m).sum()
+        psi = pd.Series(w * m * (eff - theta) / (w * m).sum())
+        totals = psi.groupby([strata, clusters]).sum()
+        var = 0.0
+        for _, z in totals.groupby(level=0):
+            var += len(z) / (len(z) - 1) * ((z - z.mean()) ** 2).sum()
+        return np.sqrt(var)
+
+    @pytest.mark.parametrize("design", ["none", "cluster", "weights", "stratified"])
+    def test_matches_the_hand_calculated_share_variance(self, design, ci_params):
+        df, units = self._panel()
+        n = len(units)
+        ones, zeros, ids = np.ones(n), np.zeros(n), np.arange(n)
+        w = units["w"].to_numpy()
+        est, fit, (rw, rs, rc) = {
+            "none": ({}, {}, (ones, zeros, ids)),
+            "cluster": ({"cluster": "cl"}, {}, (ones, zeros, units["cl"].to_numpy())),
+            "weights": ({}, {"survey_design": SurveyDesign(weights="w")}, (w, zeros, ids)),
+            "stratified": (
+                {},
+                {"survey_design": SurveyDesign(weights="w", strata="stratum", psu="unit")},
+                (w, units["stratum"].to_numpy(), ids),
+            ),
+        }[design]
+        n_boot = ci_params.bootstrap(1999, min_n=199)
+        tol = 0.25 if n_boot < 1000 else 0.08
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = EfficientDiD(n_bootstrap=n_boot, seed=1, **est).fit(
+                df, "y", "unit", "time", "first_treat", **fit
+            )
+            es = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        # Cohort 3 has four post-treatment cells and cohort 5 has two.
+        assert res.se == pytest.approx(self._share_se(units, (4, 2), rw, rs, rc), rel=tol)
+        for e in (0, 1):
+            expected = self._share_se(units, (1, 1), rw, rs, rc)
+            assert es.loc[e, "se"] == pytest.approx(expected, rel=tol)
+        # One cohort at this horizon: its share is 1, so only the noise is left.
+        assert es.loc[3, "se"] < 1e-3
+
+    def test_strata_that_mix_cohorts_against_their_means(self, ci_params):
+        """Share and cell scores that cancel within a stratum: the bootstrap SE used
+        to be about 1.8 times the analytical one."""
+        rng = np.random.default_rng(0)
+        stratum = np.repeat([0, 1, 2, 3], [60, 30, 30, 60])
+        n = len(stratum)
+        g = np.select([stratum == 0, stratum == 1, stratum == 2], [np.tile([3, 5], n // 2), 3, 5])
+        eff = np.select(
+            [(stratum == 0) & (g == 3), (stratum == 0) & (g == 5), stratum == 1], [0, 2, 4], -2
+        )
+        units = pd.DataFrame(
+            dict(unit=np.arange(n), first_treat=g, stratum=stratum, eff=eff, w=1.0)
+        )
+        df = units.merge(pd.DataFrame(dict(time=np.arange(1, 7))), how="cross")
+        on = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+        df["y"] = df["eff"] * on + rng.normal(scale=0.1, size=len(df))
+        kw = dict(survey_design=SurveyDesign(weights="w", strata="stratum", psu="unit"))
+        n_boot = ci_params.bootstrap(1999, min_n=199)
+        tol = 0.25 if n_boot < 1000 else 0.08
+        fits = [
+            EfficientDiD(n_bootstrap=b, seed=1).fit(df, "y", "unit", "time", "first_treat", **kw)
+            for b in (0, n_boot)
+        ]
+        assert fits[1].se == pytest.approx(fits[0].se, rel=tol)
+        es = [r.aggregate("event_study").to_dataframe().set_index("event_time") for r in fits]
+        assert es[1].loc[0, "se"] == pytest.approx(es[0].loc[0, "se"], rel=tol)
+
+    def test_one_cohort_without_noise_has_no_inference(self):
+        """The share of a single cohort is 1, so the share term adds no variance:
+        every draw equals the estimate and inference is NaN, with a warning."""
+        df = pd.DataFrame([(u, t) for u in range(5) for t in (1, 2)], columns=["unit", "time"])
+        df["first_treat"] = np.where(df["unit"] < 2, 2, 0)
+        df["y"] = 1.0 * ((df["first_treat"] == 2) & (df["time"] == 2))
+        with pytest.warns(RuntimeWarning, match="overall ATT"):
+            res = EfficientDiD(n_bootstrap=199, seed=1).fit(df, "y", "unit", "time", "first_treat")
+        with pytest.warns(RuntimeWarning, match=r"event study \(e=0\)"):
+            es = res.aggregate("event_study").to_dataframe().set_index("event_time").loc[0]
+        rows = [es] + [res.aggregate(lv).to_dataframe().iloc[0] for lv in ("simple", "total")]
+        assert [row["att"] for row in rows] == [1.0, 1.0, 2.0]
+        for row in rows:
+            assert np.isnan(row["se"])
+            assert_nan_inference(
+                dict(
+                    se=row["se"],
+                    t_stat=row["t_stat"],
+                    p_value=row["p_value"],
+                    conf_int=(row["conf_int_lower"], row["conf_int_upper"]),
+                )
+            )
+        assert res.att == 1.0 and np.isnan(res.se)
+        analytical = EfficientDiD().fit(df, "y", "unit", "time", "first_treat")
+        assert analytical.se == 0.0 or np.isnan(analytical.se)
+
+    @pytest.mark.parametrize("cohorts", [(3, 5), (3,)])
+    def test_a_fit_saved_without_the_share_term_is_not_replayed(self, cohorts):
+        rng = np.random.default_rng(4)
+        cohort = np.repeat([*cohorts, 0], 15)
+        df = pd.DataFrame([(u, t) for u in range(len(cohort)) for t in range(1, 7)])
+        df.columns = ["unit", "time"]
+        df["first_treat"] = cohort[df["unit"]]
+        on = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+        df["y"] = on * (df["first_treat"] - 4.0) + rng.normal(size=len(df))
+        res = EfficientDiD(n_bootstrap=30, seed=1).fit(df, "y", "unit", "time", "first_treat")
+        now = {lv: res.aggregate(lv).to_dataframe() for lv in ("event_study", "group", "simple")}
+        del res._aggregation_kit.bookkeeping["bootstrap_share_term"]
+        saved = pickle.loads(pickle.dumps(res))
+        for lv in ("group", "simple"):
+            pd.testing.assert_frame_equal(saved.aggregate(lv).to_dataframe(), now[lv])
+        if len(cohorts) == 1:  # the share term is zero, so the replay is the same
+            replay = saved.aggregate("event_study").to_dataframe()
+            pd.testing.assert_frame_equal(replay, now["event_study"])
+        else:
+            with pytest.raises(NotImplementedError, match="cohort shares.*Refit"):
+                saved.aggregate("event_study")
+
+    @pytest.mark.parametrize("n_never, effect", [(3, 1.25), (6, 0.75)])
+    def test_equal_effects_without_noise_have_no_inference(self, n_never, effect):
+        """Cohort shares do not move an average of equal effects."""
+        cohort = np.array([2, 2, 3, 3] + [0] * n_never)
+        df = pd.DataFrame([(u, t) for u in range(len(cohort)) for t in (1, 2, 3)])
+        df.columns = ["unit", "time"]
+        df["first_treat"] = cohort[df["unit"]]
+        df["y"] = effect * ((df["first_treat"] > 0) & (df["time"] >= df["first_treat"]))
+        kw = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+        with pytest.warns(RuntimeWarning, match="overall ATT"):
+            res = EfficientDiD(pt_assumption="post", n_bootstrap=199, seed=1).fit(df, **kw)
+        with pytest.warns(RuntimeWarning, match=r"event study \(e=0\)"):
+            es = res.aggregate("event_study").to_dataframe().set_index("event_time").loc[0]
+        assert res.att == es["att"] == effect
+        for row in [es] + [res.aggregate(lv).to_dataframe().iloc[0] for lv in ("simple", "total")]:
+            assert np.isnan(row[["se", "t_stat", "p_value"]].astype(float)).all()
+        analytical = EfficientDiD(pt_assumption="post").fit(df, **kw)
+        assert analytical.se == 0.0 or np.isnan(analytical.se)
+        assert np.isnan(analytical.p_value)
+
+    def test_share_term_is_the_derivative_of_the_aggregate(self):
+        """Against a numerical derivative in each unit's weight."""
+        cohorts = np.array([3, 3, 3, 5, 5, 0, 0, 0])
+        w = np.array([0.5, 1.0, 1.5, 2.0, 0.5, 1.0, 1.0, 0.5])
+        keepers = [(3, 3), (3, 4), (3, 5), (5, 5)]
+        effects = np.array([1.0, 2.0, 4.0, -1.5])
+
+        def aggregate(weights):
+            mass = np.array([weights[cohorts == g].sum() for g, _ in keepers])
+            return mass @ effects / mass.sum()
+
+        shares = {g: w[cohorts == g].sum() / w.sum() for g in (3, 5)}
+        wif = EfficientDiD()._compute_wif_contribution(
+            keepers, effects, cohorts, shares, len(w), unit_weights=w
+        )
+        h = 1e-6
+        slope = [(aggregate(w + h * e) - aggregate(w - h * e)) / (2 * h) for e in np.eye(len(w))]
+        np.testing.assert_allclose(wif / w.sum(), w * np.array(slope), atol=1e-8)
+
+    def test_share_term_with_a_huge_effect_in_a_cohort_of_almost_no_weight(self):
+        """The contrast of the two weighty cohorts survives: equal shares, effects 1 and -2."""
+        cohorts, effects = np.array([2, 3, 4, 0]), np.array([2.0**60, 1.0, -2.0])
+        shares = {2: 2.0**-82, 3: 0.25, 4: 0.25}
+        wif = EfficientDiD()._compute_wif_contribution(
+            [(2, 4), (3, 4), (4, 4)], effects, cohorts, shares, 4
+        )
+        average = (2.0**-22 + 0.25 - 0.5) / 0.5
+        np.testing.assert_allclose(wif[1:], [2 * (1 - average), 2 * (-2 - average), 0], rtol=1e-12)
+
+
+class TestAnalyticWeightScale:
+    """Cell and group SEs under analytic weights weight each unit's score once."""
+
+    KW = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
+
+    @staticmethod
+    def _panel(cohorts, periods, n=60, seed=8):
+        rng = np.random.default_rng(seed)
+        units = pd.DataFrame(
+            dict(
+                unit=np.arange(n),
+                first_treat=np.resize(cohorts, n),
+                w=rng.choice([0.25, 1.0, 4.0], size=n),
+            )
+        )
+        df = units.merge(pd.DataFrame(dict(time=np.arange(1, periods + 1))), how="cross")
+        on = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+        df["y"] = 1.0 * on + rng.normal(size=len(df)) / np.sqrt(df["w"])
+        return df
+
+    def test_two_by_two_matches_the_hand_calculated_se(self):
+        df = self._panel([2, 0], 2)
+        res = EfficientDiD().fit(
+            df, **self.KW, survey_design=SurveyDesign(weights="w", weight_type="aweight")
+        )
+        wide = df.pivot(index="unit", columns="time", values="y")
+        dy = (wide[2] - wide[1]).to_numpy()
+        first = df[df["time"] == 1]
+        w, treated = first["w"].to_numpy(), first["first_treat"].to_numpy() == 2
+        z = np.zeros(len(w))  # linearized difference of two weighted means
+        for arm, sign in ((treated, 1.0), (~treated, -1.0)):
+            mean = np.average(dy[arm], weights=w[arm])
+            z[arm] = sign * w[arm] * (dy[arm] - mean) / w[arm].sum()
+        expected = np.sqrt(len(w) / (len(w) - 1) * ((z - z.mean()) ** 2).sum())
+        assert res.group_time_effects[(2, 2)]["se"] == pytest.approx(expected, rel=1e-6)
+        # The one cell is also the group effect and the overall effect.
+        assert group_dict(res)[2]["se"] == pytest.approx(expected, rel=1e-6)
+        assert res.se == pytest.approx(expected, rel=1e-6)
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "aweight"])
+    def test_linearization_matches_delete_one_unit_replicates(self, weight_type):
+        df = self._panel([3, 5, 0], 6)
+        n = df["unit"].nunique()
+        reps = {f"r{i}": np.where(df["unit"] == i, 0.0, df["w"] * n / (n - 1)) for i in range(n)}
+        df = df.assign(**reps)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tsl, jk1 = (
+                EfficientDiD().fit(df, **self.KW, survey_design=sd)
+                for sd in (
+                    SurveyDesign(weights="w", weight_type=weight_type),
+                    SurveyDesign(
+                        weights="w",
+                        weight_type=weight_type,
+                        replicate_weights=list(reps),
+                        replicate_method="JK1",
+                    ),
+                )
+            )
+        assert len(tsl.group_time_effects) == 10
+        # 1e-3: Taylor linearization centres the scores at their mean, which the
+        # ridge on Omega* leaves slightly off zero.
+        for gt, cell in tsl.group_time_effects.items():
+            assert cell["se"] == pytest.approx(jk1.group_time_effects[gt]["se"], rel=1e-3)
+        for g, row in group_dict(tsl).items():
+            assert row["se"] == pytest.approx(group_dict(jk1)[g]["se"], rel=1e-3)
 
 
 class TestResultsParams:

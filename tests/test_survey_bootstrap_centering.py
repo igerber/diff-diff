@@ -402,10 +402,6 @@ def _overall_se(r):
     return r.se
 
 
-def _edid_cell_se(r):
-    return r.group_time_effects[(3, 3)]["se"]
-
-
 #: name -> (estimator class name, panel kwargs, extra fit kwargs, SE reader,
 #:          legacy patch target)
 MC_CASES = {
@@ -418,10 +414,7 @@ MC_CASES = {
         _overall_se,
         _SHARED,
     ),
-    # EfficientDiD's aggregate bootstrap holds the cohort weights fixed (no
-    # WIF) while its analytical aggregate SE includes the WIF, so the
-    # comparison is on a (g, t) cell.
-    "EfficientDiD": ("EfficientDiD", {}, {}, _edid_cell_se, _SHARED),
+    "EfficientDiD": ("EfficientDiD", {}, {}, _overall_se, _SHARED),
     "ContinuousDiD": ("ContinuousDiD", {"dose": True}, {"dose": "dose"}, _overall_se, _SHARED),
     "ImputationDiD": (
         "ImputationDiD",
