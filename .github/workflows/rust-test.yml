@@ -16,6 +16,8 @@ on:
       - '!tests/test_doc_snippets.py'
       - '!tests/test_changelog_fragments.py'
       - '!tests/test_tracking_files.py'
+      # The R and Stata reference values that the fallback compares with.
+      - 'benchmarks/data/**'
       # The two scripts that jobs below run.
       - 'tools/min_deps_smoke.py'
       - 'tools/ci_fallback_balance.py'
@@ -32,6 +34,8 @@ on:
       - '!tests/test_doc_snippets.py'
       - '!tests/test_changelog_fragments.py'
       - '!tests/test_tracking_files.py'
+      # The R and Stata reference values that the fallback compares with.
+      - 'benchmarks/data/**'
       # The two scripts that jobs below run.
       - 'tools/min_deps_smoke.py'
       - 'tools/ci_fallback_balance.py'

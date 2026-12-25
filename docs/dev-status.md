@@ -239,9 +239,9 @@ the release check in `/bump-version` reads it.
 - A PR that changes tooling files outside `tests/` does not start `rust-test.yml` at all. One
   that also changes tests starts it, and `select` skips the jobs when every changed file is on
   the list or is a known tooling or docs path. Anything else keeps the PR's jobs, and so does
-  a failed lookup of the list. Changes to `rust-test.yml`, `pyproject.toml` and the two
-  scripts its jobs run (`tools/min_deps_smoke.py`, `tools/ci_fallback_balance.py`) still
-  start the matrix.
+  a failed lookup of the list. Changes to `rust-test.yml`, `pyproject.toml`, the reference
+  values in `benchmarks/data/` and the two scripts its jobs run (`tools/min_deps_smoke.py`,
+  `tools/ci_fallback_balance.py`) still start the matrix.
 - The cost: on such a PR the tooling suites run on Linux 3.11 only. The fallback also runs
   them on Linux 3.15 for library PRs, for merges that touch `tests/` or the library, and in
   the nightly. The macOS-only tests of the session-model evaluation run in

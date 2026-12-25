@@ -2969,6 +2969,7 @@ class TestToolingWorkflowPathFilter:
         "tests/conftest.py",
         "tools/min_deps_smoke.py",
         "tools/ci_fallback_balance.py",
+        "benchmarks/data/qte_golden.json",
         "pyproject.toml",
         ".github/workflows/rust-test.yml",
     )
@@ -3714,6 +3715,18 @@ class TestRustTestLanes:
         got_lane, _, _, stdout = pick("pull_request", self._listing(files), tooling=self.TOOLING)
         assert got_lane == lane
         assert ("Only tooling changed" in stdout) == (lane == "none")
+
+    def test_a_reference_data_refresh_runs_the_matrix(self, workflow, pick):
+        """New R versions and the values made with them, without a change under tests/."""
+        files = [
+            "benchmarks/R/requirements.R",
+            "benchmarks/R/generate_qte_golden.R",
+            "benchmarks/data/qte_golden.json",
+        ]
+        for paths in TestToolingWorkflowPathFilter._filters(workflow):
+            assert any(path in paths for path in files)
+        listing = self._listing([(path,) for path in files])
+        assert pick("pull_request", listing, tooling=self.TOOLING)[:2] == ("pr", self.PR)
 
     def test_a_rename_counts_both_paths(self, pick):
         files = [("tests/test_backlog.py", "tests/test_estimators.py")]
