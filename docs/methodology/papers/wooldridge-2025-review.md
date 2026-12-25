@@ -539,9 +539,11 @@ d_i · fq̄_i, ..., d_i · fT̄_i, f2̄_i, ..., fT̄_i                 (10.6)
 
 ### Aggregations Comparison Table (default + opt-in surfaces)
 
+On survey fits, `weights="cell"` uses the survey-weight total of each cell instead of its count, for all four aggregations.
+
 | Aggregation | Paper (Eqs. 7.2-7.4 / 7.6) | Shipped `WooldridgeDiD` |
 |-------------|----------------------|-------------------------|
-| `simple` / overall | Cohort-share `ω̂_g = N_g / Σ_g (T-g+1) N_g`, constant within cohort, decreasing-coefficient denominator | Default `weights="cell"`: cell-level `n_{g,t}` observation counts (matches Stata `jwdid_estat`). Opt-in `weights="cohort_share"`: paper Eq. 7.4 form (shipped in PR-B). |
+| `simple` / overall | Cohort-share `ω̂_g = N_g / Σ_g (T-g+1) N_g`, constant within cohort, decreasing-coefficient denominator | Default `weights="cell"`: cell-level `n_{g,t}` observation counts (matches Stata `jwdid_estat` on unweighted fits). Opt-in `weights="cohort_share"`: paper Eq. 7.4 form (shipped in PR-B). |
 | `event` / exposure-time | Eq. 7.6: `ω̂_{ge} = N_g / (N_q + ··· + N_{T-e})` | Default `weights="cell"`: cell counts (placebo leads included). Opt-in `weights="cohort_share"`: paper Eq. 7.6 form, restricted to `k >= 0` (shipped in PR-B). |
 | `group` | Not explicitly given in paper as a closed-form weight | Weighted average across `t` for each cohort `g` (cell-count weights; `weights="cohort_share"` raises by design — no paper closed-form). |
 | `calendar` | Not explicitly given in paper as a closed-form weight | Weighted average across `g` for each calendar time `t` (cell-count weights; `weights="cohort_share"` raises by design — no paper closed-form). |

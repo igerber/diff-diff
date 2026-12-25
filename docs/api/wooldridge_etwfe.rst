@@ -11,7 +11,7 @@ This module implements ETWFE via a single saturated regression that:
 2. **Supports linear (OLS), Poisson QMLE, and logit** link functions
 3. **Uses ASF-based ATT** for nonlinear models: E[f(η₁)] − E[f(η₀)]
 4. **Computes delta-method SEs** for all aggregations (event_study, group, calendar, simple)
-5. **Supports paper W2025 cohort-share aggregation** via ``aggregate(weights="cohort_share")`` (Eqs. 7.4 + 7.6; default is cell-count matching Stata ``jwdid_estat``)
+5. **Supports paper W2025 cohort-share aggregation** via ``aggregate(weights="cohort_share")`` (Eqs. 7.4 + 7.6; the default ``weights="cell"`` uses cell counts, matching Stata ``jwdid_estat``, or survey-weight totals with ``survey_design=``)
 6. **Supports paper W2025 Section 8 heterogeneous cohort trends** via ``cohort_trends=True`` (OLS path only; auto-routes to full-dummy mode; requires ``control_group="not_yet_treated"`` — the default — and ``survey_design=None``; the ``never_treated`` and survey paths are fail-closed with ``NotImplementedError`` because the placebo-cell basis remaining collinear with the trend columns through the unit fixed effects / unvalidated survey-TSL composition would make the trend specification unidentified or unverified — see Methodology Registry for the full contract)
 7. **Follows the Stata jwdid specification** for OLS defaults and nonlinear paths (see Methodology Registry for documented SE/aggregation deviations)
 
@@ -22,7 +22,7 @@ This module implements ETWFE via a single saturated regression that:
 - You want a single-regression approach matching Stata's ``jwdid``
 - You need event-study, group, calendar, or simple ATT aggregations
 - You need paper W2025 cohort-share aggregation weights as an alternative
-  to the default cell-count weighting
+  to the default ``weights="cell"``
 - You need heterogeneous cohort-specific linear trends when parallel
   trends is violated (paper W2025 Section 8)
 
@@ -224,7 +224,9 @@ raises if ``aggregate('event_study')`` has not been called):
 opt-in):
 
 - ``weights="cell"`` (default) — cell-count ``n_{g,t}`` weighting; matches
-  Stata ``jwdid_estat``. Supported for all four aggregation types.
+  Stata ``jwdid_estat`` on unweighted fits. With ``survey_design=``, each cell
+  counts with the total survey weight of its observations instead. Supported
+  for all four aggregation types.
 - ``weights="cohort_share"`` — paper W2025 Eq. 7.4 (simple) and Eq. 7.6
   (event, restricted to ``k >= 0``) cohort-share weighting. Supported
   only for ``type="simple"`` and ``type="event_study"``; raises on

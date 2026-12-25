@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import SurveyDesign
+from diff_diff._reporting_helpers import describe_target_parameter
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
 from diff_diff.wooldridge import (
     WooldridgeDiD,
@@ -1632,24 +1633,6 @@ class TestWooldridgeSurvey:
         )
         assert r.se != r_no_cluster.se
 
-    def test_survey_gt_weights_are_counts(self, survey_panel):
-        """Survey aggregation uses cell counts, not survey-weight sums."""
-        from diff_diff.survey import SurveyDesign
-
-        sd = SurveyDesign(weights="weight", strata="stratum", psu="unit")
-        r = WooldridgeDiD(method="logit").fit(
-            survey_panel,
-            outcome="y_bin",
-            unit="unit",
-            time="time",
-            first_treat="cohort",
-            survey_design=sd,
-        )
-        for k, w in r._gt_weights.items():
-            assert isinstance(w, int), (
-                f"gt_weights[{k}] = {w} (type {type(w).__name__}); " f"expected int (cell count)"
-            )
-
     def test_weights_only_no_cluster_implicit_psu(self, survey_panel):
         """Weights-only survey without cluster= keeps implicit per-obs PSUs."""
         from diff_diff.survey import SurveyDesign
@@ -1854,6 +1837,172 @@ class TestWooldridgeSurvey:
         s = r.summary()
         assert "Survey Design" in s
         assert "pweight" in s
+
+
+class TestSurveyAggregationWeights:
+    """Survey fits average the cell effects by the survey-weight total of each cell (#1053)."""
+
+    COLS = dict(unit="unit", time="time", first_treat="cohort")
+    LEVELS = ("group", "calendar", "event_study")
+
+    @staticmethod
+    def _panel():
+        """Unbalanced panel; weights and effects differ by cohort, weights also by unit."""
+        rng = np.random.default_rng(1053)
+        n = 90
+        cohort = np.array([0, 3, 4])[np.arange(n) % 3]
+        d = pd.DataFrame({"unit": np.repeat(np.arange(n), 5), "time": np.tile(range(1, 6), n)})
+        d["cohort"] = cohort[d["unit"]]
+        d["w"] = (rng.integers(1, 4, n) + 3 * (cohort == 3))[d["unit"]]
+        d["x"] = rng.normal(size=n)[d["unit"]]
+        post = (d["cohort"] > 0) & (d["time"] >= d["cohort"])
+        index = 0.2 * d["x"] + post * np.where(d["cohort"] == 3, 1.2, 0.2) * (d["time"] - 2)
+        d["y"] = index + rng.normal(size=n)[d["unit"]] + 0.3 * rng.normal(size=len(d))
+        d["y_bin"] = (rng.random(len(d)) < 1 / (1 + np.exp(0.8 - index))).astype(int)
+        d["y_count"] = rng.poisson(np.exp(0.3 + 0.4 * index)).astype(float)
+        return d[(d["time"] < 5) | (d["unit"] % 4 != 0)].reset_index(drop=True)
+
+    def _effects(self, r):
+        out = {("overall", None): (r.att, r.se)}
+        for level in self.LEVELS:
+            r.aggregate(level)
+            for k, e in getattr(r, f"{level}_effects").items():
+                out[(level, k)] = (e["att"], e["se"])
+        r.aggregate("simple")
+        out[("simple", None)] = (r.att, r.se)
+        return out
+
+    @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+    def test_issue_example_gives_the_weighted_effects(self, method):
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame([(u, t) for u in range(300) for t in (1, 2, 3)], columns=["unit", "time"])
+        d["cohort"] = np.array([0, 2, 3])[d["unit"] % 3]
+        d["w"] = np.where(d["cohort"] == 2, 9.0, 1.0)
+        post = (d["cohort"] > 0) & (d["time"] >= d["cohort"])
+        if method == "ols":
+            effect = np.where(d["cohort"] == 2, 5.0, 1.0)
+            y = rng.normal(size=300)[d["unit"]] + 0.01 * rng.normal(size=900)
+        else:  # cell means the model fits exactly
+            effect = np.where(d["cohort"] == 2, 0.5, 0.1)
+            y = 0.3
+        d["y"] = y + post * effect
+        r = WooldridgeDiD(method=method).fit(
+            d, "y", **self.COLS, survey_design=SurveyDesign(weights="w")
+        )
+        r.aggregate("event_study").aggregate("calendar")
+        both = np.array([9.0, 1.0]) @ np.unique(effect)[::-1] / 10  # one cell of each cohort
+        tol = 0.01 if method == "ols" else 1e-6
+        assert r.att == pytest.approx(np.average(effect[post], weights=d["w"][post]), abs=tol)
+        assert r.event_study_effects[0]["att"] == pytest.approx(both, abs=tol)
+        assert r.calendar_effects[3]["att"] == pytest.approx(both, abs=tol)
+
+    @pytest.mark.parametrize("covariates", [{}, {"exovar": ["x"]}], ids=["plain", "covariate"])
+    @pytest.mark.parametrize(
+        "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
+    )
+    def test_integer_weights_equal_repeated_units(self, method, outcome, covariates):
+        d = self._panel()
+        copies = d.loc[d.index.repeat(d["w"])].copy()
+        copies["original"] = copies["unit"]
+        copies["unit"] = 100 * copies["unit"] + copies.groupby(["unit", "time"]).cumcount()
+
+        def fit(frame, design=None):
+            est = WooldridgeDiD(method=method)
+            return self._effects(
+                est.fit(frame, outcome, **self.COLS, **covariates, survey_design=design)
+            )
+
+        weighted = fit(d, SurveyDesign(weights="w", psu="unit"))
+        repeated = fit(copies)
+        # Copies of a unit are one draw of the sample, so their SE needs the original unit.
+        repeated_se = fit(copies, SurveyDesign(psu="original"))
+        assert weighted.keys() == repeated.keys()
+        for k, (att, se) in weighted.items():
+            assert att == pytest.approx(repeated[k][0], abs=1e-6), k
+            assert se == pytest.approx(repeated_se[k][1], rel=1e-5), k
+
+    def test_ols_standard_errors_by_hand(self):
+        """Explicit-dummy WLS and the linearized variance, with weights that vary by row."""
+        d = self._panel()
+        d["w"] = d["w"] * (1 + 0.5 * (d["time"] == 4))
+        r = WooldridgeDiD().fit(
+            d, "y", **self.COLS, survey_design=SurveyDesign(weights="w", psu="unit")
+        )
+        cells = sorted(r.group_time_effects)
+        own = [((d["cohort"] == g) & (d["time"] == t)).to_numpy(float) for g, t in cells]
+        units = pd.get_dummies(d["unit"]).to_numpy(float)
+        times = pd.get_dummies(d["time"], drop_first=True).to_numpy(float)
+        X = np.column_stack([*own, units, times])
+        w, y = d["w"].to_numpy(float), d["y"].to_numpy()
+        bread = np.linalg.inv(X.T @ (w[:, None] * X))
+        beta = bread @ X.T @ (w * y)
+        scores = units.T @ ((w * (y - X @ beta))[:, None] * X)  # one row per PSU
+        n_psu = len(scores)
+        V = bread @ (scores.T @ scores) @ bread * n_psu / (n_psu - 1)
+        total = np.array([w @ c for c in own])
+        key = {
+            "overall": lambda g, t: None,
+            "simple": lambda g, t: None,
+            "group": lambda g, t: g,
+            "calendar": lambda g, t: t,
+            "event_study": lambda g, t: t - g,
+        }
+        for (level, k), (att, se) in self._effects(r).items():
+            share = total * [key[level](g, t) == k for g, t in cells]
+            share = np.append(share / share.sum(), np.zeros(X.shape[1] - len(cells)))
+            assert att == pytest.approx(share @ beta, abs=1e-7), (level, k)
+            assert se == pytest.approx(np.sqrt(share @ V @ share), rel=1e-6), (level, k)
+
+    @staticmethod
+    def _label(result):
+        found = [
+            w
+            for w in ("observation-count", "survey-weight-total", "cohort-share")
+            if w in describe_target_parameter(result)["definition"]
+        ]
+        assert len(found) == 1
+        return found[0]
+
+    @pytest.mark.parametrize(
+        "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
+    )
+    def test_report_names_the_weights_of_fresh_and_migrated_results(self, method, outcome):
+        d = self._panel()
+        fresh = WooldridgeDiD(method=method).fit(
+            d, outcome, **self.COLS, survey_design=SurveyDesign(weights="w", psu="unit")
+        )
+        # What 4.2.1 stored for this fit: counts, and no record of where they come from.
+        state = dict(fresh.__dict__)
+        del state["_survey_cell_weights"]
+        counts = d.groupby(["cohort", "time"]).size()
+        state["_gt_weights"] = {k: int(counts[k]) for k in fresh._gt_weights}
+        old = type(fresh).__new__(type(fresh))
+        old.__setstate__(state)
+        old = pickle.loads(pickle.dumps(old)).aggregate("simple")
+        cells = {k: e["att"] for k, e in fresh.group_time_effects.items()}
+        by_count = np.average(list(cells.values()), weights=[counts[k] for k in cells])
+
+        assert old.att == pytest.approx(by_count, abs=1e-12)
+        assert abs(old.att - fresh.att) > 0.01
+        assert self._label(old) == "observation-count"
+        assert self._label(fresh) == "survey-weight-total"
+        assert self._label(pickle.loads(pickle.dumps(fresh))) == "survey-weight-total"
+
+    @pytest.mark.parametrize(
+        "method, outcome", [("ols", "y"), ("logit", "y_bin"), ("poisson", "y_count")]
+    )
+    def test_report_names_cohort_shares(self, method, outcome):
+        d = self._panel()
+        # Cohort 3 loses rows, so its share of the cells is below its share of the units.
+        d = d[(d["cohort"] != 3) | (d["time"] < 4) | (d["unit"] % 2 == 0)]
+        r = WooldridgeDiD(method=method).fit(d, outcome, **self.COLS)
+        by_count = r.att
+        assert self._label(r) == "observation-count"
+        with pytest.warns(UserWarning, match="cohort_share"):
+            r.aggregate("simple", weights="cohort_share")
+        assert abs(r.att - by_count) > 0.005
+        assert self._label(r) == "cohort-share"
+        assert self._label(r.aggregate("simple")) == "observation-count"
 
 
 class TestMissingCohort:
@@ -5006,8 +5155,9 @@ class TestCovariateDesign:
             cell = fit.group_time_effects[(g, t)]
             assert cell["att"] == pytest.approx(beta[k], abs=1e-8)
             assert cell["se"] == pytest.approx(np.sqrt(V[k, k]), rel=1e-6)
-        rows = np.array([c.sum() for c in inside])  # cells are averaged by rows
-        share = rows / rows.sum()
+        totals = np.array([w[c].sum() for c in inside])  # cells are averaged by weight
+        share = totals / totals.sum()
+        assert fit.att == pytest.approx(share @ beta[:5], abs=1e-8)
         assert fit.se == pytest.approx(np.sqrt(share @ V[:5, :5] @ share), rel=1e-6)
 
     def test_a_covariate_named_twice_enters_once(self):
