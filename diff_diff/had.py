@@ -65,7 +65,7 @@ References
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple, Union, overload
 
 import numpy as np
@@ -1132,7 +1132,7 @@ def _validate_had_panel(
         )
 
     # Balanced-panel check: every unit appears exactly once per period.
-    counts = data.groupby([unit_col, time_col]).size()
+    counts = data.groupby([unit_col, time_col], observed=True).size()
     if (counts != 1).any():
         n_bad = int((counts != 1).sum())
         raise ValueError(
@@ -1140,7 +1140,7 @@ def _validate_had_panel(
             f"observation. HAD requires a balanced two-period panel "
             f"(each unit observed exactly once at each period)."
         )
-    unit_counts = data.groupby(unit_col)[time_col].nunique()
+    unit_counts = data.groupby(unit_col, observed=True)[time_col].nunique()
     incomplete = unit_counts[unit_counts != 2]
     if len(incomplete) > 0:
         raise ValueError(
@@ -1250,7 +1250,9 @@ def _validate_had_panel(
         # first_treat value across its rows. Uses dropna=False so a unit
         # with [value, NaN] counts as 2 unique values (caught above by
         # the NaN check anyway, but this is belt-and-suspenders).
-        ft_per_unit_nunique = data.groupby(unit_col)[first_treat_col].nunique(dropna=False)
+        ft_per_unit_nunique = data.groupby(unit_col, observed=True)[first_treat_col].nunique(
+            dropna=False
+        )
         if (ft_per_unit_nunique > 1).any():
             n_bad = int((ft_per_unit_nunique > 1).sum())
             raise ValueError(
@@ -1407,7 +1409,9 @@ def _validate_had_panel_event_study(
                 f"before calling fit()."
             )
         # Within-unit constancy check.
-        ft_per_unit_nunique = data.groupby(unit_col)[first_treat_col].nunique(dropna=False)
+        ft_per_unit_nunique = data.groupby(unit_col, observed=True)[first_treat_col].nunique(
+            dropna=False
+        )
         if (ft_per_unit_nunique > 1).any():
             n_bad = int((ft_per_unit_nunique > 1).sum())
             raise ValueError(
@@ -1425,8 +1429,8 @@ def _validate_had_panel_event_study(
         #     D > 0 must equal F_g
         df_for_check = data.sort_values([unit_col, time_col])
         pos_rows = df_for_check.loc[df_for_check[dose_col] > 0]
-        actual_first_pos = pos_rows.groupby(unit_col)[time_col].first()
-        declared_ft = df_for_check.groupby(unit_col)[first_treat_col].first()
+        actual_first_pos = pos_rows.groupby(unit_col, observed=True)[time_col].first()
+        declared_ft = df_for_check.groupby(unit_col, observed=True)[first_treat_col].first()
         n_mismatch = 0
         example_mismatch: Optional[Tuple[Any, Any, Any]] = None
         for u, declared in declared_ft.items():
@@ -1555,7 +1559,7 @@ def _validate_had_panel_event_study(
             f"observation. HAD requires a balanced panel (each unit "
             f"observed exactly once at each period)."
         )
-    unit_counts = data_filtered.groupby(unit_col)[time_col].nunique()
+    unit_counts = data_filtered.groupby(unit_col, observed=True)[time_col].nunique()
     incomplete = unit_counts[unit_counts != len(periods_list)]
     if len(incomplete) > 0:
         raise ValueError(
@@ -1648,7 +1652,9 @@ def _validate_had_panel_event_study(
         df_sorted = data_filtered.sort_values([unit_col, time_col])
         # For each unit, the first period at which dose > 0.
         pos_mask_global = df_sorted[dose_col] > 0
-        first_pos_per_unit = df_sorted.loc[pos_mask_global].groupby(unit_col)[time_col].first()
+        first_pos_per_unit = (
+            df_sorted.loc[pos_mask_global].groupby(unit_col, observed=True)[time_col].first()
+        )
         cohort_labels = list(first_pos_per_unit.unique())
         if len(cohort_labels) > 1:
             # Sort chronologically via the validated time-column order.
@@ -1675,7 +1681,7 @@ def _validate_had_panel_event_study(
     # for genuinely time-varying post-treatment doses.
     if len(t_post_list) > 1:
         post_data = data_filtered.loc[post_mask]
-        dose_spread_per_unit = post_data.groupby(unit_col)[dose_col].agg(
+        dose_spread_per_unit = post_data.groupby(unit_col, observed=True)[dose_col].agg(
             lambda x: float(x.max() - x.min())
         )
         abs_max_dose = float(np.max(np.abs(post_doses))) if post_doses.size else 0.0
@@ -1762,7 +1768,7 @@ def _aggregate_first_difference(
         # Cluster must be unit-constant. `nunique(dropna=False)` counts NaN
         # as a distinct value so rows like [value, NaN] register as 2
         # uniques (also caught by the row-level NaN check above).
-        cluster_per_unit = df.groupby(unit_col)[cluster_col].nunique(dropna=False)
+        cluster_per_unit = df.groupby(unit_col, observed=True)[cluster_col].nunique(dropna=False)
         if (cluster_per_unit > 1).any():
             n_bad = int((cluster_per_unit > 1).sum())
             raise ValueError(
@@ -1771,7 +1777,9 @@ def _aggregate_first_difference(
                 f"(e.g., cluster_col=unit_col, or a coarser grouping "
                 f"where each unit belongs to a single cluster)."
             )
-        cluster_arr = df.groupby(unit_col)[cluster_col].first().sort_index().to_numpy()
+        cluster_arr = (
+            df.groupby(unit_col, observed=True)[cluster_col].first().sort_index().to_numpy()
+        )
 
     return d_arr, dy_arr, cluster_arr, unit_ids
 
@@ -1825,9 +1833,8 @@ def _aggregate_unit_weights(
     if np.sum(w) <= 0:
         raise ValueError("weights sum to zero — no observations have positive weight.")
 
-    df = data.reset_index(drop=True).copy()
-    df["_w_tmp__"] = w
-    w_per_unit = df.groupby(unit_col)["_w_tmp__"].agg(lambda s: (float(s.min()), float(s.max())))
+    by_unit = pd.Series(w).groupby(data[unit_col].reset_index(drop=True), observed=True)
+    w_per_unit = by_unit.agg(lambda s: (float(s.min()), float(s.max())))
     varying = w_per_unit.apply(lambda t: not np.isclose(t[0], t[1], rtol=1e-12, atol=0.0))
     if bool(varying.any()):
         n_bad = int(varying.sum())
@@ -1839,8 +1846,15 @@ def _aggregate_unit_weights(
             f"vary within unit would require an obs-level estimator not "
             f"available on this path."
         )
-    w_unit = df.groupby(unit_col)["_w_tmp__"].first().sort_index().to_numpy(dtype=np.float64)
+    w_unit = by_unit.first().sort_index().to_numpy(dtype=np.float64)
     return w_unit
+
+
+_REPLICATE_WEIGHTS_MESSAGE = (
+    "Replicate-weight SurveyDesign is not supported on HAD. "
+    "Pass a SurveyDesign with weights/strata/psu/fpc (Taylor-series "
+    "linearization path)."
+)
 
 
 def _aggregate_unit_resolved_survey(
@@ -1882,11 +1896,7 @@ def _aggregate_unit_resolved_survey(
     from diff_diff.survey import ResolvedSurveyDesign
 
     if resolved.replicate_weights is not None:
-        raise NotImplementedError(
-            "Replicate-weight SurveyDesign is not supported on HAD. "
-            "Pass a SurveyDesign with weights/strata/psu/fpc (Taylor-series "
-            "linearization path)."
-        )
+        raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
 
     n_rows = int(data.shape[0])
     if resolved.weights.shape[0] != n_rows:
@@ -1896,6 +1906,8 @@ def _aggregate_unit_resolved_survey(
             f"have been resolved against the same DataFrame passed to fit()."
         )
 
+    unit_keys = data[unit_col].reset_index(drop=True)
+
     def _collapse(arr: Optional[np.ndarray], name: str) -> Optional[np.ndarray]:
         if arr is None:
             return None
@@ -1903,15 +1915,9 @@ def _aggregate_unit_resolved_survey(
             raise ValueError(
                 f"ResolvedSurveyDesign.{name} length does not match " f"data rows ({n_rows})."
             )
-        df = data.reset_index(drop=True).copy()
-        # Use a stable per-row column so we can take first() per unit and
-        # verify constancy. For numeric designs, use np.isclose; for
-        # object/string (rare), require equality.
-        df["_tmp__"] = arr
-        unit_min = df.groupby(unit_col)["_tmp__"].min()
-        unit_max = df.groupby(unit_col)["_tmp__"].max()
+        by_unit = pd.Series(arr).groupby(unit_keys, observed=True)
         # nunique=1 is the robust check across dtypes.
-        nunique = df.groupby(unit_col)["_tmp__"].nunique(dropna=False)
+        nunique = by_unit.nunique(dropna=False)
         if (nunique > 1).any():
             n_bad = int((nunique > 1).sum())
             raise ValueError(
@@ -1921,9 +1927,7 @@ def _aggregate_unit_resolved_survey(
                 f"panel uses unit-varying design columns, aggregate them "
                 f"to unit-level before calling fit()."
             )
-        # The unit-level min and max coincide by the nunique check; take min.
-        _ = unit_max  # referenced for symmetry of intent; min suffices
-        return unit_min.sort_index().to_numpy(dtype=arr.dtype)
+        return by_unit.first().sort_index().to_numpy(dtype=arr.dtype)
 
     w_unit = _collapse(resolved.weights, "weights")
     assert w_unit is not None  # resolved.weights is non-Optional
@@ -1954,6 +1958,52 @@ def _aggregate_unit_resolved_survey(
         replicate_rscales=None,
         mse=resolved.mse,
     )
+
+
+def _resolve_unit_survey_domain(
+    data: pd.DataFrame,
+    data_filtered: pd.DataFrame,
+    survey: Any,  # SurveyDesign
+    unit_col: str,
+) -> Tuple[Any, Optional[np.ndarray]]:
+    """Resolve a survey design per unit, keeping units the staggered filter drops.
+
+    The last-cohort filter defines a domain of the sampled units, so the
+    design is resolved on ``data`` with the dropped units at zero weight, as
+    ``SurveyDesign.subpopulation`` does (REGISTRY *Subpopulation Analysis*).
+    PSU and stratum counts, ``df_survey`` and the FPC sampling fractions
+    then describe the full design.
+
+    Returns
+    -------
+    (resolved_unit, in_domain) : Tuple[ResolvedSurveyDesign, Optional[np.ndarray]]
+        ``resolved_unit`` has one row per unit of ``data``, in sorted unit
+        order, and ``in_domain`` flags the units of ``data_filtered``.
+        ``in_domain`` is ``None`` when the filter dropped no unit.
+    """
+    if survey.replicate_weights is not None:
+        # Before the weights are masked: resolve() would call the replicate
+        # columns of dropped units malformed.
+        raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
+    kept_rows = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
+    if kept_rows.all():
+        resolved = survey.resolve(data_filtered)
+        return _aggregate_unit_resolved_survey(data_filtered, resolved, unit_col), None
+    if survey.weights is not None and survey.weights not in data.columns:
+        raise ValueError(f"Weight column '{survey.weights}' not found in data")
+    # Unlike subpopulation(), take a weight name that no design, key or data
+    # column uses.
+    name = "_domain_weight"
+    while name in data.columns or name in (survey.strata, survey.psu, survey.fpc):
+        name += "_"
+    base = 1.0 if survey.weights is None else data[survey.weights].to_numpy(dtype=np.float64)
+    domain_data = data.assign(**{name: np.where(kept_rows, base, 0.0)})
+    domain_design = replace(survey, weights=name)
+    resolved = domain_design.resolve(domain_data)
+    resolved_unit = _aggregate_unit_resolved_survey(domain_data, resolved, unit_col)
+    unit_keys = data[unit_col].reset_index(drop=True)
+    in_domain = pd.Series(kept_rows).groupby(unit_keys, observed=True).first().sort_index()
+    return resolved_unit, in_domain.to_numpy(dtype=bool)
 
 
 def _aggregate_multi_period_first_differences(
@@ -2078,14 +2128,16 @@ def _aggregate_multi_period_first_differences(
                 f"value(s) at the row level. Silent row dropping is "
                 f"disabled; drop or impute cluster ids before calling fit()."
             )
-        cluster_per_unit = df.groupby(unit_col)[cluster_col].nunique(dropna=False)
+        cluster_per_unit = df.groupby(unit_col, observed=True)[cluster_col].nunique(dropna=False)
         if (cluster_per_unit > 1).any():
             n_bad = int((cluster_per_unit > 1).sum())
             raise ValueError(
                 f"cluster column {cluster_col!r} is not constant within "
                 f"unit for {n_bad} unit(s). Cluster must be unit-level."
             )
-        cluster_arr = df.groupby(unit_col)[cluster_col].first().sort_index().to_numpy()
+        cluster_arr = (
+            df.groupby(unit_col, observed=True)[cluster_col].first().sort_index().to_numpy()
+        )
 
     return d_at_F, dy_dict, cluster_arr, unit_ids, t_anchor
 
@@ -2248,8 +2300,8 @@ def _sup_t_multiplier_bootstrap(
         / ``cband_high`` are simultaneous-band endpoints shape
         ``(n_horizons,)``; ``n_valid`` is the count of finite sup-t
         draws (<= ``n_bootstrap``). Returns ``(nan, None, None,
-        n_valid)`` when fewer than half the draws are finite — warns the
-        caller.
+        n_valid)`` with a warning when fewer than half the draws are
+        finite, or without drawing when ``df_survey <= 0``.
     """
     influence_matrix = np.asarray(influence_matrix, dtype=np.float64)
     att_per_horizon = np.asarray(att_per_horizon, dtype=np.float64)
@@ -2267,6 +2319,21 @@ def _sup_t_multiplier_bootstrap(
     # centering and small-sample factor). The unit-level branch below is
     # reserved for the unweighted path (no survey object at all).
     use_survey_bootstrap = resolved_survey is not None
+
+    if use_survey_bootstrap:
+        df_survey = resolved_survey.df_survey
+        if df_survey is not None and df_survey <= 0:
+            # Same rule as safe_inference for the pointwise fields. The SEs can
+            # be positive here: lonely_psu="adjust" with one PSU per stratum.
+            warnings.warn(
+                f"The survey design has no degrees of freedom (df_survey={df_survey}, "
+                "e.g. one PSU in every stratum), so the simultaneous confidence "
+                "band is undefined, like the pointwise inference. Point estimates "
+                "are not affected.",
+                UserWarning,
+                stacklevel=4,
+            )
+            return float("nan"), None, None, 0
 
     if cluster_ids is not None:
         # Cluster-robust multiplier bootstrap (had.py clustered event-study
@@ -2294,37 +2361,6 @@ def _sup_t_multiplier_bootstrap(
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 perturbations[_cs : _cs + _w_block.shape[0]] = _w_block @ Psi_cl
     elif use_survey_bootstrap:
-        # lonely_psu="adjust" with singleton strata is refused. The shared
-        # multiplier generator now implements the Taylor grand-mean rule for
-        # singletons, but this sup-t path has not been validated against it;
-        # lifting the refusal is tracked in TODO.md. "remove" / "certainty"
-        # (singleton multipliers zero) are supported.
-        _lonely = getattr(resolved_survey, "lonely_psu", "remove")
-        if _lonely == "adjust":
-            strata_arr = resolved_survey.strata
-            psu_arr = resolved_survey.psu
-            _has_singleton = False
-            if strata_arr is not None:
-                for h in np.unique(strata_arr):
-                    mask_h = np.asarray(strata_arr) == h
-                    if psu_arr is not None:
-                        n_psu_h = int(np.unique(np.asarray(psu_arr)[mask_h]).shape[0])
-                    else:
-                        n_psu_h = int(mask_h.sum())
-                    if n_psu_h < 2:
-                        _has_singleton = True
-                        break
-            if _has_singleton:
-                raise NotImplementedError(
-                    "HeterogeneousAdoptionDiD event-study sup-t bootstrap "
-                    "does not yet support SurveyDesign(lonely_psu='adjust') "
-                    "with singleton strata: this simultaneous band has not "
-                    "yet been validated against the singleton-variance rule "
-                    "(singleton PSU scores centered at the grand mean). Use "
-                    "lonely_psu='remove' (drops singleton "
-                    "contributions; matches the 'remove' analytical target) "
-                    "or pass cband=False to skip the simultaneous band."
-                )
         # PSU-level multiplier weights, generated one draw-block at a time so the
         # (n_bootstrap, n_psu) matrix is never materialized in full (n_psu ==
         # n_units when each unit is its own PSU). Unstratified designs tile the
@@ -2340,7 +2376,8 @@ def _sup_t_multiplier_bootstrap(
         # sqrt(n_h / (n_h - 1)), so Var_xi(xi @ Psi_psu) matches the
         # analytical Binder-TSL variance
         #   V = sum_h (1 - f_h) (n_h / (n_h - 1)) sum_j (psi_hj - psi_h_bar)²
-        # exactly, without centering Psi itself.
+        # exactly, without centering Psi itself. lonely_psu="adjust" adds the
+        # singleton term sum_s (psi_s - psi_grand_mean)² to both.
         n_psu = len(psu_ids)
         psu_id_to_col = {int(p): c for c, p in enumerate(psu_ids)}
         Psi_psu = np.zeros((n_psu, n_horizons), dtype=np.float64)
@@ -3105,11 +3142,15 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             HeterogeneousAdoptionDiD section, "Note (HAD survey-design API
             consolidation)", for the full dispatch matrix. On the
             event-study path with ``first_treat`` and several cohorts, the
-            design is resolved on the retained sample (last cohort plus
-            never-treated units), not as a domain of the full design: when
-            the filter drops whole PSUs or strata, the PSU and stratum
-            counts, ``df_survey``, the FPC sampling fractions and the SEs
-            can differ from their full-design values.
+            retained sample (last cohort plus never-treated units) is a
+            domain of the full design: dropped units keep their PSUs and
+            strata at zero weight, so the PSU and stratum counts,
+            ``df_survey``, the FPC sampling fractions, the SEs and the
+            simultaneous band follow the full design. Dropped units therefore
+            need valid strata, PSU and FPC values; their weights must
+            convert to numbers but are then set to zero without validation
+            (NaN or negative values pass). With ``df_survey <= 0`` the p-values,
+            intervals and band are NaN or ``None``.
         cband : bool, default True
             Controls the multiplier-bootstrap simultaneous confidence band
             on the event-study path. When ``True`` (default) on a
@@ -4160,19 +4201,17 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             data, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
-        # ---- Filter weights / resolve survey on the FILTERED frame.
-        # ``data_filtered`` preserves the original row index (via
-        # ``.loc[keep_mask].copy()`` in the validator), so the filtered
-        # weights array is ``weights[data_filtered.index]``. Survey
-        # resolution runs against ``data_filtered`` directly — the
-        # SurveyDesign reads its columns by name from the DataFrame. ----
+        # ---- Resolve the survey design. Units dropped by the staggered
+        # filter stay in it at zero weight (domain estimation), so the
+        # design arrays can be longer than the retained panel. ----
+        in_domain: Optional[np.ndarray] = None  # retained units of the full design
         weights_unit: Optional[np.ndarray] = None
         raw_weights_unit: Optional[np.ndarray] = None
         resolved_survey_unit: Any = None  # ResolvedSurveyDesign (G,) or None
         if survey is not None:
-            from diff_diff.survey import ResolvedSurveyDesign  # noqa: F401
-
-            resolved_survey_row = survey.resolve(data_filtered)
+            resolved_survey_unit, in_domain = _resolve_unit_survey_domain(
+                data, data_filtered, survey, unit_col
+            )
             # Capture RAW pre-normalization per-row weights for
             # compute_survey_metadata (matches PR #359 static-path
             # contract: sum_weights / weight_range surface the user-
@@ -4181,9 +4220,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             if isinstance(weight_col_name, str):
                 raw_row_w = np.asarray(data_filtered[weight_col_name], dtype=np.float64)
                 raw_weights_unit = _aggregate_unit_weights(data_filtered, raw_row_w, unit_col)
-            resolved_survey_unit = _aggregate_unit_resolved_survey(
-                data_filtered, resolved_survey_row, unit_col
-            )
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # ---- Aggregate to per-horizon first differences ----
@@ -4257,6 +4293,20 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             # to dropping e = -2).
             del dy_dict[-2]
 
+        # ---- Align the retained units with the full design. Dropped units
+        # have weight 0, so the filler dose and outcome values never enter
+        # the fit and their influence is 0. ----
+        n_dropped_cohort = 0
+        if in_domain is not None:
+            n_dropped_cohort = int((~in_domain).sum())
+            d_padded = np.full(in_domain.shape[0], float(d_arr.min()), dtype=np.float64)
+            d_padded[in_domain] = d_arr
+            d_arr = d_padded
+            for e, dy_e in dy_dict.items():
+                dy_padded = np.zeros(in_domain.shape[0], dtype=np.float64)
+                dy_padded[in_domain] = dy_e
+                dy_dict[e] = dy_padded
+
         # ---- Zero-weight subpopulation convention (mirrors static path).
         # Design decisions (auto-detect, d_lower, mass-point threshold)
         # run on the positive-weight subset; variance composition runs
@@ -4269,16 +4319,18 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         if weights_unit is not None:
             positive_mask = weights_unit > 0.0
             if not bool(positive_mask.all()):
-                n_dropped = int((~positive_mask).sum())
-                warnings.warn(
-                    f"HAD event-study: {n_dropped} unit(s) have weight == 0 "
-                    f"and are excluded from design resolution (auto-detect, "
-                    f"d_lower, mass-point threshold). Retained in the survey "
-                    f"design for variance + SurveyMetadata (subpopulation "
-                    f"convention).",
-                    UserWarning,
-                    stacklevel=2,
-                )
+                # The staggered filter already warned about its own units.
+                n_dropped = int((~positive_mask).sum()) - n_dropped_cohort
+                if n_dropped > 0:
+                    warnings.warn(
+                        f"HAD event-study: {n_dropped} unit(s) have weight == 0 "
+                        f"and are excluded from design resolution (auto-detect, "
+                        f"d_lower, mass-point threshold). Retained in the survey "
+                        f"design for variance + SurveyMetadata (subpopulation "
+                        f"convention).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 d_arr = d_arr[positive_mask]
                 dy_dict = {e: v[positive_mask] for e, v in dy_dict.items()}
                 weights_unit = weights_unit[positive_mask]
@@ -4712,7 +4764,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             )
             cband_crit_value = q
             cband_method_label = "multiplier_bootstrap"
-            cband_n_bootstrap_eff = n_bootstrap_eff
+            # No draws are made at zero survey df (see the helper).
+            no_df = df_infer is not None and df_infer <= 0
+            cband_n_bootstrap_eff = 0 if no_df else n_bootstrap_eff
 
         # ---- Build survey metadata + variance_formula + effective_dose_mean
         # (mirrors static-path branch). ----
@@ -4722,6 +4776,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         if weights_unit_full is not None:
             if resolved_survey_unit_full is not None:
                 assert raw_weights_unit_full is not None
+                # Design counts and df describe the full design, the weight
+                # summaries the units the staggered filter retained.
                 survey_metadata = compute_survey_metadata(
                     resolved_survey_unit_full, raw_weights_unit_full
                 )

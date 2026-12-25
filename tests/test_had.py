@@ -31,6 +31,7 @@ Covers the 12 plan commit criteria:
 from __future__ import annotations
 
 import inspect
+import re
 import warnings
 from typing import Any, cast
 
@@ -51,6 +52,7 @@ from diff_diff.had import (
 )
 from diff_diff.local_linear import bias_corrected_local_linear
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
+from diff_diff.survey import SurveyDesign
 from tests.conftest import assert_nan_inference
 
 # =============================================================================
@@ -5092,44 +5094,147 @@ class TestEventStudySurveyCband:
             with pytest.raises(NotImplementedError, match="cluster"):
                 est.fit(panel, "outcome", "dose", "period", "unit", survey_design=sd)
 
-    def test_lonely_psu_adjust_with_singletons_rejected_on_cband(self):
-        """The sup-t bootstrap rejects lonely_psu='adjust' when there are
-        singleton strata: the band has not been validated against the
-        generator's singleton grand-mean rule (lifting it is tracked)."""
+    @staticmethod
+    def _assert_no_inference_at_zero_df(df, first_treat=None, **kwargs):
+        design = SurveyDesign(weights="w", strata="unit", psu="unit", lonely_psu="adjust")
+        est = HeterogeneousAdoptionDiD(seed=0, n_bootstrap=199, **kwargs)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = est.fit(
+                df, "y", "d", "time", "unit", first_treat=first_treat, survey_design=design
+            )
+        assert sum("df_survey=0" in str(w.message) for w in caught) == 1
+        assert result.survey_metadata.df_survey == 0
+        assert np.all(np.isfinite(result.att)) and np.all(result.se[1:] > 0)
+        assert np.all(np.isnan(result.p_value)) and np.all(np.isnan(result.conf_int_low))
+        assert np.isnan(result.cband_crit_value)
+        assert result.cband_low is None and result.cband_high is None
+        assert result.cband_n_bootstrap == 0
+        assert re.search(r"Bootstrap replicates:\s+0\n", result.summary())
+        table = result.aggregate("event_study").to_dataframe()
+        assert table[["cband_lower", "cband_upper", "conf_int_lower"]].isna().all().all()
+        assert "Sup-t crit" in result.summary()
+        return result
+
+    def test_band_withheld_at_zero_survey_df_three_psus(self):
+        rows = [
+            {"unit": u, "time": t, "y": y * (t == 2), "d": d * (t == 2), "w": 1.0}
+            for u, (d, y) in enumerate([(1.0, 0.0), (1.0, 2.0), (2.0, 4.0)])
+            for t in range(3)
+        ]
+        result = self._assert_no_inference_at_zero_df(
+            pd.DataFrame(rows), design="mass_point", vcov_type="hc1"
+        )
+        assert result.att[-1] == pytest.approx(3.0)
+        assert result.se[-1] == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("staggered", [True, False])
+    @pytest.mark.parametrize("mass_point", [True, False])
+    def test_band_withheld_when_every_stratum_is_a_singleton(self, staggered, mass_point):
+        df = _staggered_survey_panel(mass_point=mass_point)
+        if not staggered:
+            df = df[df["F"] != 3].reset_index(drop=True)
+        kwargs = {"design": "mass_point", "vcov_type": "hc1"} if mass_point else {}
+        self._assert_no_inference_at_zero_df(df, "F" if staggered else None, **kwargs)
+
+    @pytest.mark.parametrize("bad", [np.nan, -1.0, np.inf])
+    def test_weights_of_dropped_units_are_not_checked(self, bad):
+        df = _staggered_survey_panel()
+        spoiled = df.assign(w=df["w"].where(df["F"] != 3, bad))
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            a, b = (
+                HeterogeneousAdoptionDiD(seed=0, n_bootstrap=199).fit(
+                    x, "y", "d", "time", "unit", first_treat="F", survey_design=design
+                )
+                for x in (df, spoiled)
+            )
+        np.testing.assert_array_equal(a.se, b.se)
+        assert a.cband_crit_value == b.cband_crit_value
+
+    @pytest.mark.parametrize("with_fpc", [False, True])
+    def test_lonely_psu_adjust_sup_t_matches_exact_enumeration(self, with_fpc):
+        """Two sampled strata plus three singletons under ``adjust``: every
+        Rademacher sign vector is enumerated, so the covariance of the
+        perturbations and the sup-t quantile are exact."""
+        import itertools
+
+        from diff_diff.bootstrap_utils import _center_survey_multipliers
         from diff_diff.had import _sup_t_multiplier_bootstrap
         from diff_diff.survey import ResolvedSurveyDesign
 
         rng = np.random.default_rng(0)
-        G = 80
-        # 3 strata, two with multiple PSUs, one singleton.
-        strata = np.array([1] * 30 + [2] * 30 + [3] * 20)
-        # PSUs: 10 in stratum 1, 10 in stratum 2, 1 in stratum 3 (singleton).
-        psu = np.concatenate(
-            [np.arange(10).repeat(3), (10 + np.arange(10)).repeat(3), np.full(20, 20)]
-        )
-        adjust_resolved = ResolvedSurveyDesign(
-            weights=np.ones(G),
+        sizes = [4, 3, 1, 1, 1]
+        n_psu, units_per_psu = sum(sizes), 3
+        psu_stratum = np.repeat(np.arange(5), sizes)
+        psu = np.repeat(np.arange(n_psu), units_per_psu)
+        population = np.array([8.0, 30.0, 5.0, 1.0, 9.0])
+        psi = rng.normal(size=(len(psu), 3))
+        psi[:, 1] += psi[:, 0]
+        resolved = ResolvedSurveyDesign(
+            weights=np.ones(len(psu)),
             weight_type="pweight",
-            strata=strata,
+            strata=psu_stratum[psu],
             psu=psu,
-            fpc=None,
-            n_strata=3,
-            n_psu=21,
+            fpc=population[psu_stratum[psu]] if with_fpc else None,
+            n_strata=5,
+            n_psu=n_psu,
             lonely_psu="adjust",
-            combined_weights=True,
-            mse=False,
         )
-        psi = rng.standard_normal((G, 2))
-        with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
-            _sup_t_multiplier_bootstrap(
-                psi,
-                np.zeros(2),
-                np.array([1.0, 1.0]),
-                adjust_resolved,
-                n_bootstrap=200,
-                alpha=0.05,
-                seed=0,
+
+        # Taylor covariance written out: singletons center at the grand mean.
+        z = np.array([psi[psu == j].sum(axis=0) for j in range(n_psu)])
+        cov = np.zeros((3, 3))
+        for h, n_h in enumerate(sizes):
+            z_h = z[psu_stratum == h]
+            if n_h == 1:
+                dev, factor = z_h - z.mean(axis=0), 1.0
+            else:
+                f_h = n_h / population[h] if with_fpc else 0.0
+                dev, factor = z_h - z_h.mean(axis=0), (1.0 - f_h) * n_h / (n_h - 1)
+            cov += factor * dev.T @ dev
+        se = np.sqrt(np.diag(cov))
+
+        signs = np.array(list(itertools.product([-1.0, 1.0], repeat=n_psu)))
+        exact = _center_survey_multipliers(signs, resolved, np.arange(n_psu)) @ z
+        np.testing.assert_allclose(exact.mean(axis=0), 0.0, atol=1e-12)
+        np.testing.assert_allclose(exact.T @ exact / len(exact), cov, atol=1e-12)
+        exact_sup = np.abs(exact / se).max(axis=1)
+
+        q, low, high, n_valid = _sup_t_multiplier_bootstrap(
+            psi, np.zeros(3), se, resolved, n_bootstrap=100_000, alpha=0.05, seed=1
+        )
+        assert n_valid == 100_000
+        # The exact law is discrete, so bound the quantile by its neighbors.
+        assert np.quantile(exact_sup, 0.945) <= q <= np.quantile(exact_sup, 0.955)
+        np.testing.assert_allclose(high, q * se)
+        np.testing.assert_allclose(low, -q * se)
+
+    def test_lonely_psu_adjust_event_study_fit(self):
+        """End to end: the band is reported, and the SEs carry the singleton
+        term that ``remove`` drops."""
+        df = _staggered_survey_panel()
+        df = df[df["F"] != 3].copy()
+        singles = df["unit"].isin(df["unit"].unique()[-3:])
+        df.loc[singles, "stratum"] = 10 + df.loc[singles, "unit"]
+        fits = {}
+        for lonely_psu in ("adjust", "remove"):
+            design = SurveyDesign(
+                weights="w", strata="stratum", psu="psu", fpc="fpc", lonely_psu=lonely_psu
             )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                fits[lonely_psu] = HeterogeneousAdoptionDiD(seed=0, n_bootstrap=999).fit(
+                    df, "y", "d", "time", "unit", first_treat="F", survey_design=design
+                )
+        adjust, remove = fits["adjust"], fits["remove"]
+        np.testing.assert_allclose(adjust.att, remove.att, rtol=1e-12)
+        assert np.all(adjust.se > remove.se)
+        assert 1.96 < adjust.cband_crit_value < 3.0
+        np.testing.assert_allclose(
+            adjust.cband_high - adjust.att, adjust.cband_crit_value * adjust.se, rtol=1e-10
+        )
 
     def test_stratified_h1_sup_t_matches_analytical(self):
         """Review R2 P1 coverage: stratum-centered H=1 bootstrap variance
@@ -5646,3 +5751,186 @@ class TestCovariatesTrap:
                 panel, "outcome", "dose", "period", "unit", covariates=None
             )
         assert np.isfinite(r.att)
+
+
+# =============================================================================
+# Staggered filter under a survey design: domain estimation
+# =============================================================================
+
+
+def _staggered_survey_panel(mass_point=False, fpc=60.0, n_strata=3, seed=0):
+    """Three strata of 30 single-unit PSUs, cohorts F=3 (10 per stratum), F=4
+    and, off the mass-point variant, never-treated units. Stratum
+    ``n_strata`` (label 3) holds earlier-cohort units only."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    unit = 0
+    for h in range(n_strata + 1):
+        for i in range(30 if h < n_strata else 5):
+            if i < 10:
+                first = 3
+            else:
+                first = 4 if mass_point or i < 22 else 0
+            if mass_point:
+                dose = 0.3 if i % 3 == 0 else rng.uniform(0.3, 1.3)
+            else:
+                dose = rng.uniform(0.0, 1.0) if first else 0.0
+            for t in range(1, 7):
+                on = first > 0 and t >= first
+                rows.append(
+                    {
+                        "unit": unit,
+                        "time": t,
+                        "y": rng.normal() + 2.0 * dose * on,
+                        "d": dose * on,
+                        "F": first,
+                        "w": 1.0 + 0.5 * (unit % 3),
+                        "stratum": h,
+                        "psu": unit,
+                        "fpc": float(fpc),
+                    }
+                )
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+class TestStaggeredFilterDomainEstimation:
+    """Units the last-cohort filter drops stay in the survey design at zero
+    weight (REGISTRY "Subpopulation Analysis")."""
+
+    DESIGN = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+    COLS = ("y", "d", "time", "unit")
+
+    @classmethod
+    def _fit(cls, df, survey_design=None, first_treat="F", **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return HeterogeneousAdoptionDiD(seed=3, n_bootstrap=199, **kwargs).fit(
+                df, *cls.COLS, first_treat=first_treat, survey_design=survey_design or cls.DESIGN
+            )
+
+    @staticmethod
+    def _taylor_se(psi, units):
+        """Stratified Taylor SE of PSU scores, written out."""
+        variance = 0.0
+        for _, idx in units.groupby("stratum").indices.items():
+            z = psi[idx]
+            n_h = len(z)
+            f_h = n_h / units["fpc"].iloc[idx[0]]
+            variance += (1.0 - f_h) * n_h / (n_h - 1) * np.sum((z - z.mean()) ** 2)
+        return np.sqrt(variance)
+
+    def test_se_df_and_fpc_follow_full_design(self):
+        from scipy import stats
+
+        df = _staggered_survey_panel()
+        result = self._fit(df)
+        naive = self._fit(df[df["F"] != 3])
+        units = df.drop_duplicates("unit").sort_values("unit").reset_index(drop=True)
+        kept = (units["F"] != 3).to_numpy()
+
+        # Point estimates and the reported sample are those of the retained units.
+        np.testing.assert_allclose(result.att, naive.att, rtol=1e-10)
+        assert result.n_units == naive.n_units == int(kept.sum())
+        assert result.survey_metadata.sum_weights == pytest.approx(units["w"][kept].sum())
+        assert result.survey_metadata.weight_range == (1.0, 2.0)
+
+        # 95 PSUs in 4 strata; the filter leaves 60 PSUs in 3.
+        assert (result.survey_metadata.n_psu, result.survey_metadata.n_strata) == (95, 4)
+        assert result.survey_metadata.df_survey == 91
+        assert naive.survey_metadata.df_survey == 57
+
+        dose = units["unit"].map(df.groupby("unit")["d"].max()).to_numpy()
+        dose_mean = np.average(dose[kept], weights=units["w"][kept])
+        for i, bc_fit in enumerate(result.bias_corrected_fit):
+            psi = bc_fit.influence_function
+            assert psi.shape == (95,)
+            assert np.all(psi[~kept] == 0.0)
+            se = self._taylor_se(psi, units) / dose_mean
+            assert result.se[i] == pytest.approx(se, rel=1e-10)
+            assert result.p_value[i] == pytest.approx(
+                2 * stats.t.sf(abs(result.att[i] / se), 91), rel=1e-8
+            )
+        # The naive design has 20 PSUs per stratum (f = 1/3, not 1/2).
+        assert np.all(np.abs(result.se / naive.se - 1.0) > 0.05)
+
+    @pytest.mark.parametrize("design", ["continuous", "mass_point"])
+    def test_matches_subpopulation_design(self, design):
+        """Same numbers as an unfiltered fit on ``SurveyDesign.subpopulation``
+        output, for the SEs and the simultaneous band."""
+        mass_point = design == "mass_point"
+        kwargs = {"design": "mass_point", "vcov_type": "hc1"} if mass_point else {}
+        df = _staggered_survey_panel(mass_point=mass_point)
+        result = self._fit(df, **kwargs)
+
+        early = df["F"] == 3
+        sub_design, sub = self.DESIGN.subpopulation(df, ~early)
+        sub.loc[early, "d"] = 0.0  # weight 0; keeps the common adoption date
+        reference = self._fit(sub, sub_design, first_treat=None, **kwargs)
+
+        assert result.design == reference.design
+        assert np.all(np.isfinite(result.se))
+        for field in ("att", "se", "p_value", "conf_int_low", "cband_low", "cband_high"):
+            np.testing.assert_allclose(
+                getattr(result, field), getattr(reference, field), rtol=1e-9, err_msg=field
+            )
+        assert result.cband_crit_value == pytest.approx(reference.cband_crit_value, rel=1e-9)
+        assert result.survey_metadata.df_survey == reference.survey_metadata.df_survey
+
+    def test_full_census_reports_no_sampling_variance(self):
+        """fpc = 30 is a census of each full stratum, not a 20-in-30 sample."""
+        df = _staggered_survey_panel(fpc=30.0, n_strata=3)
+        df = df[df["stratum"] < 3]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            result = self._fit(df)
+        assert np.all(np.isfinite(result.att))
+        assert np.all(np.isnan(result.se)) and np.all(np.isnan(result.p_value))
+        assert np.isnan(result.cband_crit_value)
+
+    @pytest.mark.parametrize("role", ["psu", "stratum", "fpc", "w", "unit"])
+    @pytest.mark.parametrize("name", ["_subpop_weight", "_domain_weight"])
+    def test_columns_named_like_generated_weights(self, role, name):
+        """Renaming a design or key column changes nothing."""
+        df = _staggered_survey_panel()
+        expected = self._fit(df)
+        roles = {"weights": "w", "strata": "stratum", "psu": "psu", "fpc": "fpc"}
+        design = SurveyDesign(**{k: name if v == role else v for k, v in roles.items()})
+        cols = [name if c == role else c for c in self.COLS]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            result = HeterogeneousAdoptionDiD(seed=3, n_bootstrap=199).fit(
+                df.rename(columns={role: name}), *cols, first_treat="F", survey_design=design
+            )
+        np.testing.assert_array_equal(result.att, expected.att)
+        np.testing.assert_array_equal(result.se, expected.se)
+        assert result.cband_crit_value == expected.cband_crit_value
+        assert result.survey_metadata.n_psu == expected.survey_metadata.n_psu
+
+    @pytest.mark.parametrize("never_treated", [True, False])
+    def test_categorical_units_align(self, never_treated):
+        """Unit order follows the categories, not the label sort. The filter
+        leaves unused categories, which pandas 2 keeps by default."""
+        df = _staggered_survey_panel(mass_point=not never_treated)
+        kwargs = {} if never_treated else {"design": "mass_point", "vcov_type": "hc1"}
+        expected = self._fit(df, **kwargs)
+        labels = df["unit"].map(lambda u: f"u{(u * 37) % 95:02d}")
+        order = labels.drop_duplicates().tolist()
+        df["unit"] = pd.Categorical(labels, categories=order)
+        result = self._fit(df, **kwargs)
+        np.testing.assert_allclose(result.att, expected.att, rtol=1e-10)
+        np.testing.assert_allclose(result.se, expected.se, rtol=1e-10)
+
+    def test_replicate_weights_refused_before_weights_are_masked(self):
+        """Positive replicate weights on dropped units are not malformed."""
+        df = _staggered_survey_panel().assign(r1=1.0, r2=2.0)
+        design = SurveyDesign(weights="w", replicate_weights=["r1", "r2"], replicate_method="BRR")
+        with pytest.raises(NotImplementedError, match="Replicate-weight SurveyDesign"):
+            self._fit(df, design)
+
+    def test_dropped_units_need_valid_design_columns(self):
+        df = _staggered_survey_panel()
+        df["stratum"] = df["stratum"].astype(float)
+        df.loc[df["unit"] == 0, "stratum"] = np.nan
+        with pytest.raises(ValueError, match="missing values"):
+            self._fit(df)

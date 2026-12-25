@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import warnings
 
 import numpy as np
@@ -4209,69 +4211,6 @@ class TestPhase45CR1Regressions:
                 seed=0,
             )
 
-    # --- R5 P1: lonely_psu='adjust' singleton-strata rejection ------------
-
-    def _make_singleton_strata_resolved(self, G=30, lonely_psu="adjust"):
-        """Resolved survey design with one PSU per stratum (singleton strata).
-        Under lonely_psu='adjust' the Stute multiplier bootstrap refuses
-        these designs (its calibration has not been validated against the
-        generator's singleton grand-mean rule)."""
-        from diff_diff.survey import ResolvedSurveyDesign
-
-        # G strata, each with exactly 1 PSU (each unit is its own stratum +
-        # PSU). Tests the worst-case singleton-pooling regime.
-        strata = np.arange(G, dtype=np.int64)
-        psu = np.arange(G, dtype=np.int64)
-        return ResolvedSurveyDesign(
-            weights=np.ones(G),
-            weight_type="pweight",
-            strata=strata,
-            psu=psu,
-            fpc=None,
-            n_strata=G,
-            n_psu=G,
-            lonely_psu=lonely_psu,
-        )
-
-    def test_stute_test_lonely_psu_adjust_singleton_still_raises(self):
-        """Stratified designs (``SurveyDesign(strata=...)``) are now
-        supported via the stratified clustered wild-bootstrap correction
-        (within-stratum demean + ``sqrt(n_h/(n_h-1))`` on PSU
-        multipliers; see REGISTRY § "Note (Stute stratified survey-
-        bootstrap calibration)"). But the ``lonely_psu='adjust'`` +
-        singleton-strata subcase remains rejected — the Stute CvM
-        calibration has not been validated against the generator's
-        singleton grand-mean rule (same refusal as the HAD sup-t
-        bootstrap). This test verifies the preserved gate."""
-        d, dy = _linear_dgp(G=30)
-        resolved = self._make_singleton_strata_resolved(G=30, lonely_psu="adjust")
-        with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
-            stute_test(d, dy, survey_design=resolved, n_bootstrap=199, seed=0)
-
-    def test_stute_joint_pretest_lonely_psu_adjust_singleton_still_raises(self):
-        """``lonely_psu='adjust'`` + singleton-strata stays rejected on
-        the joint Stute path after stratified-design support lands
-        (mirrors the single-horizon ``stute_test`` regression above)."""
-        G = 20
-        residuals_by_horizon = {
-            "0": np.random.default_rng(0).normal(size=G),
-            "1": np.random.default_rng(1).normal(size=G),
-        }
-        fitted_by_horizon = {"0": np.zeros(G), "1": np.zeros(G)}
-        doses = np.linspace(0.1, 1.0, G)
-        design_matrix = np.column_stack([np.ones(G), doses])
-        resolved = self._make_singleton_strata_resolved(G=G, lonely_psu="adjust")
-        with pytest.raises(NotImplementedError, match="lonely_psu='adjust'"):
-            stute_joint_pretest(
-                residuals_by_horizon=residuals_by_horizon,
-                fitted_by_horizon=fitted_by_horizon,
-                doses=doses,
-                design_matrix=design_matrix,
-                n_bootstrap=199,
-                seed=0,
-                survey_design=resolved,
-            )
-
     # --- R6 P1: positive non-trivial PSU/strata survey coverage -----------
 
     def _make_event_study_panel_with_psu_strata(
@@ -4514,15 +4453,12 @@ class TestPhase45CR1Regressions:
         """R12 P3: positive smoke for FPC-only survey designs on the Stute
         family. Phase 4.5 C narrows survey support to pweight+PSU+FPC; the
         previous test matrix covered pweight-only and PSU-only but no FPC
-        case, so the FPC scaling branch in
-        generate_survey_multiplier_weights_batch was unpinned by direct
-        regression."""
+        case. The FPC does not enter the Stute bootstrap; see
+        TestStuteIgnoresFpc for the p-value equality."""
         from diff_diff.survey import ResolvedSurveyDesign
 
         d, dy = _linear_dgp(G=30, beta=2.0, sigma=0.3)
-        # Construct an FPC-only design: no strata, no PSU, but FPC = N=200
-        # (population size) so f = G/N = 0.15. The bootstrap helper applies
-        # a sqrt(1 - f) scaling to the multipliers under FPC.
+        # An FPC-only design: no strata, no PSU, population size 200.
         w = np.ones(30)
         resolved = ResolvedSurveyDesign(
             weights=w,
@@ -5924,3 +5860,819 @@ class TestStuteBootstrapHoistedInvariants:
 
         assert r_batched.p_value == r_literal.p_value
         assert r_batched.cvm_stat_joint == r_literal.cvm_stat_joint
+
+
+def _survey_panel(n_periods, stratum_sizes, fpc=None, seed=0):
+    """Common-adoption panel with single-unit PSUs. ``fpc`` maps stratum ->
+    population count (default: a census of every stratum)."""
+    rng = np.random.default_rng(seed)
+    first = n_periods - 1 if n_periods > 2 else 1
+    rows = []
+    unit = 0
+    for h, n_h in enumerate(stratum_sizes):
+        for _ in range(n_h):
+            dose = rng.uniform(0.0, 1.0)
+            for t in range(n_periods):
+                on = t >= first
+                rows.append(
+                    {
+                        "unit": unit,
+                        "time": t,
+                        "y": rng.normal() + 2.0 * dose * on,
+                        "d": dose * on,
+                        "w": 1.0,
+                        "stratum": h,
+                        "psu": unit,
+                        "fpc": float(n_h if fpc is None else fpc[h]),
+                    }
+                )
+            unit += 1
+    return pd.DataFrame(rows)
+
+
+class TestStuteIgnoresFpc:
+    """The Stute nulls are about the process behind the population, so ``fpc``
+    is validated but does not enter the bootstrap: same seed, same p-value."""
+
+    COLS = ("y", "d", "time", "unit")
+    # Per-stratum population counts for strata of 10 PSUs: a census, half
+    # sampled, and unequal fractions.
+    FPCS = [(10, 10, 10), (20, 20, 20), (10, 11, 1000)]
+
+    @staticmethod
+    def _designs(**kwargs):
+        base = dict(weights="w", strata="stratum", psu="psu") | kwargs
+        return SurveyDesign(fpc="fpc", **base), SurveyDesign(**base)
+
+    @pytest.mark.parametrize("fpc", FPCS)
+    def test_array_in_tests(self, fpc):
+        unit = _survey_panel(2, (10, 10, 10), fpc=fpc).query("time == 1")
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        single, joint = [], []
+        for design in self._designs():
+            resolved = design.resolve(unit)
+            fpc_before = None if resolved.fpc is None else resolved.fpc.copy()
+            kw = dict(survey_design=resolved, n_bootstrap=199, seed=0)
+            single.append(stute_test(d, dy, **kw).p_value)
+            joint.append(
+                stute_joint_pretest(
+                    {"0": dy - dy.mean()},
+                    {"0": np.full(len(dy), dy.mean())},
+                    d,
+                    np.ones((len(dy), 1)),
+                    **kw,
+                ).p_value
+            )
+            if fpc_before is not None:  # the caller's design is untouched
+                np.testing.assert_array_equal(resolved.fpc, fpc_before)
+        assert single[0] == single[1] and joint[0] == joint[1]
+        assert single[0] > 1 / 200 and joint[0] >= 1 / 200
+
+    def test_unstratified_design(self):
+        unit = _survey_panel(2, (30,), fpc=(30,)).query("time == 1")
+        with_fpc, without = (
+            stute_test(
+                unit["d"].to_numpy(),
+                unit["y"].to_numpy(),
+                survey_design=SurveyDesign(weights="w", **kw).resolve(unit),
+                n_bootstrap=199,
+                seed=0,
+            ).p_value
+            for kw in ({"fpc": "fpc"}, {})
+        )
+        assert with_fpc == without and np.isfinite(with_fpc)
+
+    @pytest.mark.parametrize("fpc", FPCS)
+    def test_wrappers_and_event_study_workflow(self, fpc):
+        df = _survey_panel(4, (10, 10, 10), fpc=fpc)
+        p_values = []
+        for design in self._designs():
+            kw = dict(survey_design=design, n_bootstrap=199, seed=0)
+            pre = joint_pretrends_test(df, *self.COLS, pre_periods=[0, 1], base_period=2, **kw)
+            hom = joint_homogeneity_test(df, *self.COLS, post_periods=[3], base_period=2, **kw)
+            with pytest.warns(UserWarning, match="QUG step skipped"):
+                report = did_had_pretest_workflow(df, *self.COLS, **kw)
+            assert report.pretrends_joint.p_value == pre.p_value
+            assert report.homogeneity_joint.p_value == hom.p_value
+            p_values.append((pre.p_value, hom.p_value, report.verdict, report.all_pass))
+        assert p_values[0] == p_values[1]
+        assert np.all(np.isfinite(p_values[0][:2]))
+
+    @pytest.mark.parametrize("fpc", FPCS)
+    def test_two_period_workflow(self, fpc):
+        df = _survey_panel(2, (10, 10, 10), fpc=fpc)
+        reports = []
+        for design in self._designs():
+            with pytest.warns(UserWarning, match="QUG step skipped"):
+                reports.append(
+                    did_had_pretest_workflow(
+                        df, *self.COLS, survey_design=design, n_bootstrap=199, seed=0
+                    )
+                )
+        assert reports[0].stute.p_value == reports[1].stute.p_value
+        assert reports[0].yatchew.p_value == reports[1].yatchew.p_value
+        assert reports[0].verdict == reports[1].verdict
+
+    @pytest.mark.parametrize("strata", ["stratum", None])
+    def test_fpc_below_unit_count_still_raises(self, strata):
+        """With implicit unit PSUs only the bootstrap checks the FPC."""
+        unit = _survey_panel(2, (10, 10), fpc=(9, 9)).query("time == 1")
+        resolved = SurveyDesign(weights="w", strata=strata, fpc="fpc").resolve(unit)
+        with pytest.raises(ValueError, match="FPC .* is less than the number of PSUs"):
+            stute_test(
+                unit["d"].to_numpy(),
+                unit["y"].to_numpy(),
+                survey_design=resolved,
+                n_bootstrap=199,
+                seed=0,
+            )
+
+
+class TestStuteUnperturbedSingletons:
+    """``remove`` / ``certainty`` zero the multipliers of singleton strata."""
+
+    COLS = ("y", "d", "time", "unit")
+    SOME = "tested unit\\(s\\) are in single-PSU strata"
+    ALL = "share one survey bootstrap multiplier|every bootstrap statistic is zero"
+
+    @staticmethod
+    def _design(lonely_psu):
+        return SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu=lonely_psu)
+
+    @staticmethod
+    def _messages(caught, pattern):
+        return [str(w.message) for w in caught if re.search(pattern, str(w.message))]
+
+    def _run(self, call):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = call()
+        return result, self._messages(caught, self.SOME), self._messages(caught, self.ALL)
+
+    @pytest.mark.parametrize(
+        "lonely_psu, n_warnings", [("remove", 1), ("certainty", 1), ("adjust", 0)]
+    )
+    def test_every_entry_point_warns_once(self, lonely_psu, n_warnings):
+        design = self._design(lonely_psu)
+        kw = dict(n_bootstrap=199, seed=0)
+        short = _survey_panel(2, (10, 10, 1, 1))
+        long = _survey_panel(4, (10, 10, 1, 1))
+        unit = short.query("time == 1")
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = design.resolve(unit)
+        residuals, fitted = {"0": dy - dy.mean()}, {"0": np.full(22, dy.mean())}
+        calls = {
+            "stute_test": lambda: stute_test(d, dy, survey_design=resolved, **kw),
+            "stute_joint_pretest": lambda: stute_joint_pretest(
+                residuals, fitted, d, np.ones((22, 1)), survey_design=resolved, **kw
+            ),
+            "joint_pretrends_test": lambda: joint_pretrends_test(
+                long, *self.COLS, pre_periods=[0, 1], base_period=2, survey_design=design, **kw
+            ),
+            "joint_homogeneity_test": lambda: joint_homogeneity_test(
+                long, *self.COLS, post_periods=[3], base_period=2, survey_design=design, **kw
+            ),
+            "two-period workflow": lambda: did_had_pretest_workflow(
+                short, *self.COLS, survey_design=design, **kw
+            ),
+            "event-study workflow": lambda: did_had_pretest_workflow(
+                long, *self.COLS, survey_design=design, **kw
+            ),
+        }
+        for name, call in calls.items():
+            result, some, every = self._run(call)
+            assert len(some) == n_warnings, (name, some)
+            assert not every, name
+            for message in some:
+                assert "2 tested unit(s)" in message and "lonely_psu='adjust'" in message
+            if hasattr(result, "p_value"):
+                assert np.isfinite(result.p_value), name
+
+    FEW = r"tested units are in only (\d+) PSUs"
+
+    @pytest.mark.parametrize("n_psu, n_warnings", [(9, 1), (10, 0)])
+    def test_few_tested_psus_warn_once(self, n_psu, n_warnings):
+        """Counts the PSUs of the tested units, not those of the design."""
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu")
+        kw = dict(survey_design=design, n_bootstrap=199, seed=0)
+        short = _survey_panel(2, (30, 30)).assign(psu=lambda x: x["unit"] % n_psu, stratum=0)
+        # Staggered: the 30 units of stratum 1 adopt early, one PSU each.
+        long = _survey_panel(5, (30, 30))
+        early = long["stratum"] == 1
+        dose = long.groupby("unit")["d"].transform("max")
+        long.loc[early & (long["time"] == 3), "d"] = dose
+        long["F"] = np.where(early, 3, 4)
+        long["psu"] = np.where(early, long["unit"], long["unit"] % n_psu)
+        staggered = dict(first_treat="F", **kw)
+        unit = short.query("time == 1")
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = design.resolve(unit)
+        calls = [
+            lambda: stute_test(d, dy, survey_design=resolved, n_bootstrap=199, seed=0),
+            lambda: joint_pretrends_test(
+                long[~early], *self.COLS, pre_periods=[0, 1, 2], base_period=3, **kw
+            ),
+            lambda: joint_homogeneity_test(
+                long[~early], *self.COLS, post_periods=[4], base_period=3, **kw
+            ),
+            lambda: did_had_pretest_workflow(short, *self.COLS, **kw),
+            lambda: did_had_pretest_workflow(long, *self.COLS, **staggered),
+        ]
+        for i, call in enumerate(calls):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                call()
+            few = self._messages(caught, self.FEW)
+            assert len(few) == n_warnings, (i, few)
+            assert all("only 9 PSUs" in message for message in few)
+
+    @pytest.mark.parametrize("sizes", [(2, 2, 1), (2, 1)])
+    def test_singleton_warning_replaces_few_psu_warning(self, sizes):
+        unit = _survey_panel(2, sizes).query("time == 1")
+        unit = pd.concat([unit] * 8, ignore_index=True)
+        rng = np.random.default_rng(0)
+        resolved = self._design("certainty").resolve(unit)
+        d = rng.uniform(size=len(unit))
+        _, some, _ = self._run(
+            lambda: stute_test(
+                d, rng.normal(size=len(unit)), survey_design=resolved, n_bootstrap=199, seed=0
+            )
+        )
+        assert len(some) == 1
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            stute_test(
+                d, rng.normal(size=len(unit)), survey_design=resolved, n_bootstrap=199, seed=0
+            )
+        assert not self._messages(caught, self.FEW)
+
+    def test_no_warning_without_singletons(self):
+        unit = _survey_panel(2, (10, 10)).query("time == 1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            stute_test(
+                unit["d"].to_numpy(),
+                unit["y"].to_numpy(),
+                survey_design=self._design("remove").resolve(unit),
+                n_bootstrap=199,
+                seed=0,
+            )
+
+    def test_adjusted_singleton_variance_by_enumeration(self):
+        """REGISTRY example: a stratum of two PSUs plus an adjusted singleton,
+        scores (0, 0, 1), variance 4/9 over the Mammen law."""
+        import itertools
+
+        from diff_diff.bootstrap_utils import _center_survey_multipliers
+
+        unit = _survey_panel(2, (2, 1)).query("time == 1")
+        resolved = self._design("adjust").resolve(unit)
+        root5 = np.sqrt(5.0)
+        atoms = {
+            (1 - root5) / 2: (root5 + 1) / (2 * root5),
+            (1 + root5) / 2: (root5 - 1) / (2 * root5),
+        }
+        raw = np.array(list(itertools.product(atoms, repeat=3)))
+        prob = np.array([np.prod([atoms[v] for v in row]) for row in raw])
+        draws = _center_survey_multipliers(raw, resolved, np.arange(3)) @ np.array([0.0, 0.0, 1.0])
+        assert prob @ draws == pytest.approx(0.0, abs=1e-12)
+        assert prob @ draws**2 == pytest.approx(4 / 9, rel=1e-12)
+
+    def test_zero_survey_df_is_inconclusive(self):
+        """One PSU in every stratum: no Stute p-value, as in the fit."""
+        df = _survey_panel(4, (1,) * 30)
+        with pytest.warns(UserWarning, match="df_survey=0"):
+            report = did_had_pretest_workflow(
+                df, *self.COLS, survey_design=self._design("adjust"), n_bootstrap=199, seed=0
+            )
+        assert np.isnan(report.pretrends_joint.p_value)
+        assert np.isnan(report.homogeneity_joint.p_value)
+        assert report.all_pass is False and report.verdict.startswith("inconclusive")
+
+    @pytest.mark.parametrize("case", ["matched_pair", "equal_totals"])
+    def test_residuals_that_cancel_within_strata(self, case):
+        """PSUs of a stratum that contribute alike: centering leaves no
+        reference distribution, though every PSU has residuals of its own."""
+        if case == "matched_pair":  # a pair with residuals, ten exact PSUs
+            d = np.r_[np.tile([1.0, 2.0, 3.0], 2), np.arange(4.0, 14.0)]
+            r = np.r_[np.tile([1.0, -2.0, 1.0], 2), np.zeros(10)]
+            psu, stratum = np.r_[np.repeat([0, 1], 3), np.arange(2, 12)], np.repeat([0, 1], [6, 10])
+        else:  # 12 PSUs with different units but the same total at each dose
+            d = np.tile(np.repeat([1.0, 2.0, 3.0], 2), 12)
+            r = np.concatenate([[1 + a, 1 - a, -2 - a, -2 + a, 1 + a, 1 - a] for a in range(12)])
+            psu, stratum = np.repeat(np.arange(12), 6), np.zeros(72, dtype=int)
+        n = len(d)
+        unit = pd.DataFrame({"d": d, "w": 1.0, "stratum": stratum, "psu": psu})
+        design = self._design("adjust")
+        resolved = design.resolve(unit)
+        X = np.column_stack([np.ones(n), d])
+        kw = dict(n_bootstrap=199, seed=0)
+        single, _, warned = self._run(
+            lambda: stute_test(d, 2 * d + r, survey_design=resolved, **kw)
+        )
+        assert np.isnan(single.p_value) and not single.reject and single.cvm_stat > 0
+        assert len(warned) == 1 and "every bootstrap statistic is zero" in warned[0]
+        joint, _, warned = self._run(
+            lambda: stute_joint_pretest({"a": r}, {"a": 2 * d}, d, X, survey_design=resolved, **kw)
+        )
+        assert np.isnan(joint.p_value) and not joint.reject and len(warned) == 1
+        rows = [
+            unit.assign(unit=np.arange(n), time=t, y=y, d=d * (t == 3))
+            for t, y in enumerate((r, r, 0.0 * d, 2.0 * d + r))
+        ]
+        report, _, _ = self._run(
+            lambda: did_had_pretest_workflow(
+                pd.concat(rows, ignore_index=True), *self.COLS, survey_design=design, **kw
+            )
+        )
+        assert report.all_pass is False and report.verdict.startswith("inconclusive")
+
+    @pytest.mark.parametrize("amplitude", [1.0, 100.0])
+    def test_residuals_in_one_psu_only(self, amplitude):
+        """Ten PSUs fit the line exactly; the residuals A * (1, -2, 1) sit in
+        one adjusted singleton, so every draw is a multiple of the statistic."""
+        d = np.arange(1.0, 14.0)
+        r = amplitude * np.array([1.0, -2.0, 1.0] + [0.0] * 10)
+        unit = pd.DataFrame(
+            {"d": d, "w": 1.0, "stratum": [0] * 3 + [1] * 10, "psu": [0] * 3 + list(range(1, 11))}
+        )
+        design = self._design("adjust")
+        resolved = design.resolve(unit)
+        X = np.column_stack([np.ones(13), d])
+        rows = [
+            unit.assign(unit=np.arange(13), time=t, y=y, d=d * (t == 3))
+            for t, y in enumerate((r, r, 0.0 * d, 2.0 * d + r))
+        ]
+        panel = pd.concat(rows, ignore_index=True)
+        kw = dict(n_bootstrap=199, seed=0)
+        single, _, warned = self._run(
+            lambda: stute_test(d, 2 * d + r, survey_design=resolved, **kw)
+        )
+        assert np.isnan(single.p_value) and not single.reject and len(warned) == 1
+        # A second horizon with an exact fit adds nothing.
+        joint, _, warned = self._run(
+            lambda: stute_joint_pretest(
+                {"a": r, "b": 0 * d}, {"a": 2 * d, "b": d}, d, X, survey_design=resolved, **kw
+            )
+        )
+        assert np.isnan(joint.p_value) and not joint.reject and len(warned) == 1
+        report, _, warned = self._run(
+            lambda: did_had_pretest_workflow(panel, *self.COLS, survey_design=design, **kw)
+        )
+        assert len(warned) == 2
+        assert np.isnan(report.pretrends_joint.p_value)
+        assert np.isnan(report.homogeneity_joint.p_value)
+        assert report.all_pass is False and report.verdict.startswith("inconclusive")
+        # Residuals in a second PSU at another horizon make the test usable.
+        other = np.r_[np.zeros(3), amplitude * np.array([1.0, -2.0, 1.0]), np.zeros(7)]
+        joint, _, warned = self._run(
+            lambda: stute_joint_pretest(
+                {"a": r, "b": other}, {"a": 2 * d, "b": d}, d, X, survey_design=resolved, **kw
+            )
+        )
+        assert np.isfinite(joint.p_value) and not warned
+
+    def test_degenerate_domain_returns_before_drawing(self, monkeypatch):
+        import diff_diff.had_pretests as module
+
+        def fail(*args, **kwargs):
+            raise AssertionError("multipliers were drawn")
+
+        monkeypatch.setattr(module, "generate_survey_multiplier_weights_batch", fail)
+        unit = _survey_panel(2, (10, 1, 1)).query("time == 1")
+        resolved = self._design("remove").resolve(unit)
+        first, singletons = np.arange(12) == 0, np.arange(12) >= 10
+        for in_domain in (first, singletons):
+            with pytest.warns(UserWarning, match=self.ALL):
+                drawn = module._draw_survey_multipliers(
+                    resolved,
+                    [(np.ones(in_domain.sum()), np.arange(float(in_domain.sum())))],
+                    in_domain,
+                    n_bootstrap=199,
+                    rng=np.random.default_rng(0),
+                    caller="stute_test",
+                )
+            assert drawn is None
+
+    @pytest.mark.parametrize("lonely_psu", ["remove", "certainty"])
+    def test_only_singletons_tested_returns_nan(self, lonely_psu):
+        """The staggered filter leaves only units of singleton strata while
+        the dropped cohort's strata keep ``df_survey`` positive."""
+        df = _survey_panel(5, (10, 10) + (1,) * 20)
+        early = df["stratum"] < 2
+        dose = df.groupby("unit")["d"].transform("max")
+        df.loc[early & (df["time"] == 3), "d"] = dose
+        df["F"] = np.where(early, 3, 4)
+        kw = dict(first_treat="F", survey_design=self._design(lonely_psu), n_bootstrap=199, seed=0)
+        report, some, every = self._run(lambda: did_had_pretest_workflow(df, *self.COLS, **kw))
+        assert len(every) == 2 and not some  # one per joint test
+        for joint in (report.pretrends_joint, report.homogeneity_joint):
+            assert np.isnan(joint.p_value) and joint.reject is False
+            assert joint.cvm_stat_joint > 0.0
+        assert report.all_pass is False
+        assert report.verdict.startswith("inconclusive - joint pre-trends NaN; joint linearity NaN")
+
+
+class TestStaggeredFilterDomainPretests:
+    """Units the last-cohort filter drops keep their PSUs in the Stute
+    multiplier draw (REGISTRY "Subpopulation Analysis")."""
+
+    COLS = ("y", "d", "time", "unit")
+    DESIGN = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+
+    @staticmethod
+    def _panel(fpc=40.0):
+        rng = np.random.default_rng(4)
+        rows = []
+        for unit in range(60):
+            first = (3, 4, 4, 0)[unit % 4]
+            dose = rng.uniform(0.0, 1.0) if first else 0.0
+            for t in range(1, 6):
+                on = first > 0 and t >= first
+                rows.append(
+                    {
+                        "unit": unit,
+                        "time": t,
+                        "y": rng.normal() + 2.0 * dose * on,
+                        "d": dose * on,
+                        "F": first,
+                        "w": 1.0 + 0.5 * (unit % 3),
+                        "stratum": unit // 20,
+                        "psu": unit,
+                        "fpc": fpc,
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _reference_p(self, df, horizons, linear, seed, n_bootstrap):
+        """The bootstrap written out: full-design multipliers, retained units."""
+        from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
+
+        full = SurveyDesign(weights="w", strata="stratum", psu="psu").resolve(df[df["time"] == 1])
+        mults, _ = generate_survey_multiplier_weights_batch(
+            n_bootstrap, full, "mammen", np.random.default_rng(seed)
+        )
+        kept = (df[df["time"] == 1]["F"] != 3).to_numpy()
+        eta = mults[:, kept]
+        wide = df[df["F"] != 3].pivot(index="unit", columns="time", values="y")
+        w = df[(df["time"] == 1) & (df["F"] != 3)]["w"].to_numpy()
+        d = df[df["F"] != 3].groupby("unit")["d"].max().to_numpy()
+        X = np.column_stack([np.ones(len(d)), d]) if linear else np.ones((len(d), 1))
+        below = (d[:, None] <= d[None, :]).astype(float)  # [i, g]: d_i <= d_g
+
+        def fit(y):
+            return X @ np.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+
+        def cvm(resid):
+            return np.sum(w * ((w * resid) @ below) ** 2) / w.sum() ** 2
+
+        observed = 0.0
+        draws = np.zeros(n_bootstrap)
+        for t in horizons:
+            dy = (wide[t] - wide[3]).to_numpy()
+            fitted = fit(dy)
+            observed += cvm(dy - fitted)
+            for b in range(n_bootstrap):
+                y_b = fitted + (dy - fitted) * eta[b]
+                draws[b] += cvm(y_b - fit(y_b))
+        return (1 + np.sum(draws >= observed)) / (n_bootstrap + 1)
+
+    def test_p_values_use_full_design_multipliers(self):
+        df = self._panel()
+        kw = dict(first_treat="F", survey_design=self.DESIGN, n_bootstrap=199, seed=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            pre = joint_pretrends_test(df, *self.COLS, pre_periods=[1, 2], base_period=3, **kw)
+            hom = joint_homogeneity_test(df, *self.COLS, post_periods=[4, 5], base_period=3, **kw)
+            report = did_had_pretest_workflow(df, *self.COLS, **kw)
+        assert pre.n_obs == hom.n_obs == report.n_obs == 45
+        p_pre = self._reference_p(df, [1, 2], False, 5, 199)
+        p_hom = self._reference_p(df, [4, 5], True, 5, 199)
+        assert pre.p_value == pytest.approx(p_pre, abs=1e-12)
+        assert hom.p_value == pytest.approx(p_hom, abs=1e-12)
+        assert report.pretrends_joint.p_value == pre.p_value
+        assert report.homogeneity_joint.p_value == hom.p_value
+
+    @pytest.mark.parametrize("fpc", [20.0, 40.0])  # 20 is a census
+    def test_fpc_does_not_change_p_values(self, fpc):
+        df = self._panel(fpc=fpc)
+        kw = dict(first_treat="F", n_bootstrap=199, seed=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with_fpc, without = (
+                did_had_pretest_workflow(df, *self.COLS, survey_design=design, **kw)
+                for design in (
+                    self.DESIGN,
+                    SurveyDesign(weights="w", strata="stratum", psu="psu"),
+                )
+            )
+        for name in ("pretrends_joint", "homogeneity_joint"):
+            p_value = getattr(with_fpc, name).p_value
+            assert np.isfinite(p_value)
+            assert p_value == getattr(without, name).p_value
+        assert with_fpc.verdict == without.verdict
+
+    @pytest.mark.parametrize("role", ["psu", "stratum", "fpc", "w", "unit"])
+    @pytest.mark.parametrize("name", ["_subpop_weight", "_domain_weight"])
+    def test_columns_named_like_generated_weights(self, role, name):
+        """Renaming a design or key column changes nothing."""
+        df = self._panel()
+        roles = {"weights": "w", "strata": "stratum", "psu": "psu", "fpc": "fpc"}
+
+        def run(data, new):
+            design = SurveyDesign(**{k: new.get(v, v) for k, v in roles.items()})
+            cols = [new.get(c, c) for c in self.COLS]
+            kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                report = did_had_pretest_workflow(data, *cols, **kw)
+                return (
+                    joint_pretrends_test(
+                        data, *cols, pre_periods=[1, 2], base_period=3, **kw
+                    ).p_value,
+                    joint_homogeneity_test(
+                        data, *cols, post_periods=[4, 5], base_period=3, **kw
+                    ).p_value,
+                    report.pretrends_joint.p_value,
+                    report.homogeneity_joint.p_value,
+                )
+
+        expected = run(df, {})
+        assert np.all(np.isfinite(expected))
+        assert run(df.rename(columns={role: name}), {role: name}) == expected
+
+    def test_replicate_weights_refused(self):
+        df = self._panel().assign(r1=1.0, r2=2.0)
+        design = SurveyDesign(weights="w", replicate_weights=["r1", "r2"], replicate_method="BRR")
+        kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
+        calls = [
+            lambda: joint_pretrends_test(df, *self.COLS, pre_periods=[1, 2], base_period=3, **kw),
+            lambda: joint_homogeneity_test(
+                df, *self.COLS, post_periods=[4, 5], base_period=3, **kw
+            ),
+            lambda: did_had_pretest_workflow(df, *self.COLS, **kw),
+        ]
+        for call in calls:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with pytest.raises(NotImplementedError, match="replicate-weight"):
+                    call()
+
+    @pytest.mark.parametrize("never_treated", [True, False])
+    @pytest.mark.parametrize("survey", [True, False])
+    def test_categorical_units(self, never_treated, survey):
+        """The filter leaves unused categories, which pandas 2 keeps by default."""
+        df = self._panel()
+        if not never_treated:
+            df = df[df["F"] > 0]
+        labels = df["unit"].map("u{:02d}".format)
+        as_category = df.assign(unit=pd.Categorical(labels))
+        kw = dict(first_treat="F", n_bootstrap=199, seed=0)
+        kw["survey_design"] = self.DESIGN if survey else None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            a, b = (did_had_pretest_workflow(x, *self.COLS, **kw) for x in (df, as_category))
+        assert a.pretrends_joint.p_value == b.pretrends_joint.p_value
+        assert a.homogeneity_joint.p_value == b.homogeneity_joint.p_value
+        assert a.n_obs == b.n_obs
+
+    @pytest.mark.parametrize("case", ["singleton, adjust", "one PSU of a larger stratum"])
+    def test_one_tested_psu_is_inconclusive(self, case):
+        """Every bootstrap statistic is a multiple of the observed one, so the
+        p-value used to ignore the data."""
+        df = self._panel()
+        early = df["F"] == 3
+        df["psu"] = np.where(early, df["unit"], 1000)
+        if case == "singleton, adjust":
+            df["stratum"] = np.where(early, df["stratum"], 99)
+        else:
+            df["stratum"] = 0
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu="adjust")
+        kw = dict(first_treat="F", survey_design=design, n_bootstrap=199, seed=0)
+        for cubic in (0.0, 1e4):
+            data = df.assign(y=df["y"] + cubic * df["d"] ** 3)
+            with pytest.warns(UserWarning, match="share one survey bootstrap"):
+                pre = joint_pretrends_test(
+                    data, *self.COLS, pre_periods=[1, 2], base_period=3, **kw
+                )
+            with pytest.warns(UserWarning, match="share one survey bootstrap"):
+                hom = joint_homogeneity_test(
+                    data, *self.COLS, post_periods=[4, 5], base_period=3, **kw
+                )
+            with pytest.warns(UserWarning, match="share one survey bootstrap"):
+                report = did_had_pretest_workflow(data, *self.COLS, **kw)
+            for joint in (pre, hom, report.pretrends_joint, report.homogeneity_joint):
+                assert np.isnan(joint.p_value) and joint.reject is False
+                assert joint.cvm_stat_joint > 0.0
+            assert report.all_pass is False
+            assert report.verdict.startswith("inconclusive")
+
+    def test_one_tested_psu_in_array_in_tests(self):
+        """Arrays cut from a larger design keep its PSU count, so ``df_survey``
+        stays positive."""
+        unit = _survey_panel(2, (30,)).query("time == 1")
+        resolved = SurveyDesign(weights="w", psu="psu").resolve(unit)
+        resolved = dataclasses.replace(resolved, psu=np.zeros(30, dtype=int))
+        assert resolved.df_survey > 0
+        d, dy = unit["d"].to_numpy(), unit["y"].to_numpy()
+        kw = dict(survey_design=resolved, n_bootstrap=199, seed=0)
+        with pytest.warns(UserWarning, match="share one survey bootstrap"):
+            single = stute_test(d, dy, **kw)
+        with pytest.warns(UserWarning, match="share one survey bootstrap"):
+            joint = stute_joint_pretest(
+                {"0": dy - dy.mean()}, {"0": np.full(30, dy.mean())}, d, np.ones((30, 1)), **kw
+            )
+        assert np.isnan(single.p_value) and np.isnan(joint.p_value)
+
+    def test_staggered_warning_is_not_repeated(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            did_had_pretest_workflow(
+                self._panel(),
+                *self.COLS,
+                first_treat="F",
+                survey_design=self.DESIGN,
+                n_bootstrap=199,
+                seed=0,
+            )
+        assert sum("Staggered-timing panel" in str(w.message) for w in caught) == 1
+
+
+class TestStuteAdjustSingletons:
+    """``lonely_psu="adjust"`` with singleton strata on the Stute tests."""
+
+    @staticmethod
+    def _unit_frame(rng, sizes):
+        stratum = np.repeat(np.arange(len(sizes)), sizes)
+        G = len(stratum)
+        return pd.DataFrame(
+            {
+                "d": rng.uniform(0.0, 1.0, G),
+                "e0": rng.normal(size=G),
+                "e1": rng.normal(size=G),
+                "w": rng.uniform(0.7, 1.5, G),
+                "stratum": stratum,
+                "psu": np.arange(G),
+            }
+        )
+
+    @staticmethod
+    def _p_values(frame, seed, lonely_psu, n_bootstrap=199):
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", lonely_psu=lonely_psu)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            resolved = design.resolve(frame)
+        d = frame["d"].to_numpy()
+        kw = dict(survey_design=resolved, n_bootstrap=n_bootstrap, seed=seed)
+        single = stute_test(d, 2.0 * d + frame["e0"].to_numpy(), **kw)
+        w = frame["w"].to_numpy()
+        means = {k: np.average(frame[k], weights=w) for k in ("e0", "e1")}
+        joint = stute_joint_pretest(
+            residuals_by_horizon={k: frame[k].to_numpy() - m for k, m in means.items()},
+            fitted_by_horizon={k: np.full(len(d), m) for k, m in means.items()},
+            doses=d,
+            design_matrix=np.ones((len(d), 1)),
+            **kw,
+        )
+        return single.p_value, joint.p_value
+
+    def test_singletons_are_perturbed(self):
+        """The p-value is the written-out bootstrap with each singleton's
+        multiplier included; ``remove`` zeroes them and gives another one."""
+        from diff_diff.bootstrap_utils import generate_survey_multiplier_weights_batch
+
+        frame = self._unit_frame(np.random.default_rng(2), [6, 6, 1, 1, 1, 1])
+        p_adjust, _ = self._p_values(frame, 7, "adjust")
+        p_remove, _ = self._p_values(frame, 7, "remove")
+        assert p_adjust != p_remove
+
+        resolved = SurveyDesign(
+            weights="w", strata="stratum", psu="psu", lonely_psu="adjust"
+        ).resolve(frame)
+        eta, _ = generate_survey_multiplier_weights_batch(
+            199, resolved, "mammen", np.random.default_rng(7)
+        )
+        assert np.all(eta[:, -4:].std(axis=0) > 0.5)
+        d, w = frame["d"].to_numpy(), frame["w"].to_numpy()
+        X = np.column_stack([np.ones(len(d)), d])
+        below = (d[:, None] <= d[None, :]).astype(float)
+
+        def resid(y):
+            return y - X @ np.linalg.solve(X.T @ (w[:, None] * X), X.T @ (w * y))
+
+        def cvm(r):
+            return np.sum(w * ((w * r) @ below) ** 2) / w.sum() ** 2
+
+        dy = 2.0 * d + frame["e0"].to_numpy()
+        r = resid(dy)
+        draws = np.array([cvm(resid(dy - r + r * row)) for row in eta])
+        assert p_adjust == pytest.approx((1 + np.sum(draws >= cvm(r))) / 200, abs=1e-12)
+
+    def test_every_stratum_singleton_returns_nan(self):
+        """``df_survey = 0`` stays unidentified under ``adjust``."""
+        frame = self._unit_frame(np.random.default_rng(0), [1] * 20)
+        with pytest.warns(UserWarning, match="variance-unidentified"):
+            p_values = self._p_values_with_warnings(frame)
+        assert np.all(np.isnan(p_values))
+
+    @staticmethod
+    def _p_values_with_warnings(frame):
+        resolved = SurveyDesign(
+            weights="w", strata="stratum", psu="psu", lonely_psu="adjust"
+        ).resolve(frame)
+        d = frame["d"].to_numpy()
+        kw = dict(survey_design=resolved, n_bootstrap=199, seed=0)
+        joint = stute_joint_pretest(
+            {"0": frame["e0"].to_numpy()}, {"0": np.zeros(20)}, d, np.ones((20, 1)), **kw
+        )
+        return [stute_test(d, frame["e0"].to_numpy(), **kw).p_value, joint.p_value]
+
+    @pytest.mark.slow
+    @pytest.mark.filterwarnings("ignore:.*single-PSU strata:UserWarning")
+    def test_mc_size_with_many_singletons(self):
+        """Two strata of 5 PSUs plus 10 singletons, 400 null panels at 5%.
+        ``adjust`` holds its size (0.05-0.06 in 2,000 panels); ``remove``
+        leaves the singletons unperturbed (0.38)."""
+        rejections = {"adjust": np.zeros(2), "remove": np.zeros(2)}
+        for sim in range(400):
+            frame = self._unit_frame(np.random.default_rng(sim), [5, 5] + [1] * 10)
+            for lonely_psu, count in rejections.items():
+                count += np.array(self._p_values(frame, sim, lonely_psu)) <= 0.05
+        assert np.all(rejections["adjust"] / 400 <= 0.095)  # 0.055 + 3.5 MC SEs
+        assert np.all(rejections["adjust"] / 400 >= 0.015)
+        assert np.all(rejections["remove"] / 400 > 0.25)
+
+
+@pytest.mark.slow
+class TestStuteSurveySizeStudy:
+    """Null rejection rates of the three survey Stute entry points at 5%.
+
+    A small rerun of the study in REGISTRY "Note (Stute stratified
+    survey-bootstrap calibration)" (2,000 panels per design there)."""
+
+    N_PANELS = 300
+
+    @staticmethod
+    def _superpopulation(rng, n_h, units_per_psu):
+        """Four strata of ``n_h`` PSUs with a PSU shock (ICC 0.5 when a PSU
+        holds several units)."""
+        n_psu = 4 * n_h
+        psu = np.repeat(np.arange(n_psu), units_per_psu)
+        G = len(psu)
+        rho = 0.5 if units_per_psu > 1 else 0.0
+        noise = np.sqrt(rho) * rng.normal(size=(n_psu, 5))[psu]
+        noise += np.sqrt(1.0 - rho) * rng.normal(size=(G, 5))
+        return pd.DataFrame(
+            {"d": rng.uniform(0.0, 1.0, G), "w": rng.uniform(0.7, 1.5, G), "psu": psu}
+        ).assign(stratum=psu // n_h, **{f"e{t}": noise[:, t] for t in range(5)})
+
+    def _rates(self, draw, fpc):
+        design = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc" if fpc else None)
+        kw = dict(survey_design=design, n_bootstrap=199)
+        cols = ("y", "dose", "time", "unit")
+        rejections = np.zeros(3)
+        for sim in range(self.N_PANELS):
+            units = draw(np.random.default_rng(sim))
+            units["unit"] = np.arange(len(units))
+            # Base period 3 has y = 0, so each y_t is a first difference.
+            outcome = {t: units[f"e{t}"] for t in range(3)} | {3: 0.0}
+            outcome |= {t: 2.0 * units["d"] + units[f"e{t - 1}"] for t in (4, 5)}
+            panel = pd.concat(
+                [units.assign(time=t, y=y, dose=units["d"] * (t > 3)) for t, y in outcome.items()],
+                ignore_index=True,
+            )
+            single = stute_test(
+                units["d"].to_numpy(),
+                outcome[4].to_numpy(),
+                survey_design=design.resolve(units),
+                n_bootstrap=199,
+                seed=sim,
+            )
+            pre = joint_pretrends_test(
+                panel, *cols, pre_periods=[0, 1, 2], base_period=3, seed=sim, **kw
+            )
+            hom = joint_homogeneity_test(
+                panel, *cols, post_periods=[4, 5], base_period=3, seed=sim, **kw
+            )
+            rejections += [r.p_value <= 0.05 for r in (single, pre, hom)]
+        return rejections / self.N_PANELS
+
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    @pytest.mark.parametrize("n_h, units_per_psu", [(3, 4), (25, 1)])
+    def test_size_without_fpc(self, n_h, units_per_psu):
+        rates = self._rates(lambda rng: self._superpopulation(rng, n_h, units_per_psu), fpc=False)
+        assert np.all((rates >= 0.01) & (rates <= 0.11)), rates
+
+    @pytest.mark.filterwarnings("ignore::UserWarning")
+    def test_size_with_half_the_population_sampled(self):
+        """Applying the FPC to the bootstrap rejected 34% to 48% here."""
+
+        def draw(rng):
+            return self._superpopulation(rng, 25, 1).assign(fpc=50.0)
+
+        rates = self._rates(draw, fpc=True)
+        assert np.all((rates >= 0.01) & (rates <= 0.11)), rates

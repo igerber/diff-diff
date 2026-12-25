@@ -692,11 +692,11 @@ class TestResolvePretestUnitWeightsInternal:
                 "w": np.repeat(w_unit, 2),
             }
         )
-        weights_unit, resolved = _resolve_pretest_unit_weights(
+        weights_unit, resolved, _ = _resolve_pretest_unit_weights(
             df, "unit", df["w"].to_numpy(), None, "internal-test"
         )
         assert resolved is None
-        _, resolved_col = _resolve_pretest_unit_weights(
+        _, resolved_col, _ = _resolve_pretest_unit_weights(
             df, "unit", None, SurveyDesign(weights="w"), "internal-test"
         )
         np.testing.assert_allclose(
@@ -707,4 +707,4 @@ class TestResolvePretestUnitWeightsInternal:
         from diff_diff.had_pretests import _resolve_pretest_unit_weights
 
         df = pd.DataFrame({"unit": [0, 0, 1, 1]})
-        assert _resolve_pretest_unit_weights(df, "unit", None, None, "x") == (None, None)
+        assert _resolve_pretest_unit_weights(df, "unit", None, None, "x") == (None, None, None)

@@ -1258,10 +1258,9 @@ class TestHADDispatch:
         self, mock_had_results, mock_had_event_study_results
     ):
         # Strata, PSU and FPC are supported on the HAD pretest workflow
-        # (tutorial 22 runs strata=). The designs that still raise are
-        # replicate weights and lonely_psu='adjust' with singleton strata
-        # (NotImplementedError), and a non-pweight weight_type
-        # (ValueError). Both HAD handlers' Step-3 text must state this
+        # (tutorial 22 runs strata=). Replicate weights raise
+        # NotImplementedError and a non-pweight weight_type raises
+        # ValueError; singleton strata need lonely_psu='adjust'. Both HAD handlers' Step-3 text must state this
         # scope and name only survey_design= as the workflow argument.
         for fixture in (mock_had_results, mock_had_event_study_results):
             output = practitioner_next_steps(fixture, verbose=False)
@@ -1275,8 +1274,8 @@ class TestHADDispatch:
             )
             assert "stratified" not in text and "deferred" not in text, raw
             assert "replicate" in text and "lonely_psu='adjust'" in text, (
-                "Step-3 text must name each design that still raises "
-                "(replicate weights, lonely_psu='adjust' singleton strata)."
+                "Step-3 text must name the design that still raises "
+                "(replicate weights) and the singleton-strata advice."
             )
             assert "zero or varies within a retained unit" in text, raw
             assert "notimplementederror" in text and "valueerror" in text, (
@@ -1289,22 +1288,19 @@ class TestHADDispatch:
             code = step_3_steps[0].get("code", "")
             assert "weights=" not in code and "Phase" not in code, code
 
-    def test_had_event_study_survey_guidance_names_cohort_exclusion_scope(
+    def test_had_event_study_survey_guidance_names_domain_estimation(
         self, mock_had_event_study_results
     ):
-        # The staggered filter keeps the last cohort and re-resolves the
-        # survey design on the kept rows (no domain estimation), so the
-        # event-study step-3 and step-6 guidance must say that dropping whole
-        # PSUs or strata loses the full design.
+        # The staggered filter keeps the last cohort as a domain of the full
+        # survey design. Pre-filtering the panel would lose the dropped PSUs,
+        # so the step-3 and step-6 guidance must say to pass the full panel.
         output = practitioner_next_steps(mock_had_event_study_results, verbose=False)
         for baker_step in (3, 6):
             steps = [s for s in output["next_steps"] if s["baker_step"] == baker_step]
             assert steps, baker_step
             text = " ".join(s.get("why", "") for s in steps)
-            assert "drops whole PSUs or strata" in text, (baker_step, text)
-            # No assurance that inference is valid when every PSU survives:
-            # a census FPC still leaves the bootstrap uncalibrated.
-            assert "keeps at least one retained unit" not in text, (baker_step, text)
+            assert "follow the full design" in text, (baker_step, text)
+            assert "rather than pre-filtering" in text, (baker_step, text)
 
     def test_had_step_3_pretest_assumption_labels_correct(self, mock_had_results):
         # Per docs/methodology/REGISTRY.md and diff_diff/had_pretests.py
