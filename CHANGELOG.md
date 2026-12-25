@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Unweighted OLS fits on balanced panels with a time-constant `exovar` or `xgvar` covariate, and all fits without covariates, are unchanged.
   - `exovar`, `xtvar` and `xgvar` now give a covariate the same terms, and one named under two of them enters once.
 - `WooldridgeDiD` with covariates and no never-treated units leaves out the redundant interaction of the covariate with the last cohort (W2025 Section 5.4) instead of dropping an arbitrary column. This does not change the effects.
-- `WooldridgeDiD` raises when the covariates leave the effect of a treatment cell unidentified, for all three methods and under every `rank_deficient_action`. It returned a number that depended on the covariate's units (2.0 or 0.5 on the same data). Usual causes are a covariate that varies only by period, when the pre-treatment periods of a cohort do not pin down its own slope, one that is constant within each cohort in some period, and, in OLS fits with `control_group="never_treated"`, one with a common time trend such as age. OLS fits with covariates now repeat the step that removes the fixed effects on columns rescaled to size 1, with a stopping tolerance of 1e-12, so that such ties are also found on unbalanced and weighted panels. A tie can still pass when that step converges very slowly (it then warns about non-convergence), or when it is too weak to tell from rounding.
+- `WooldridgeDiD` raises when the covariates are collinear with a treatment cell's effect, which leaves it unidentified, for all three methods and under every `rank_deficient_action`. (A logit fit whose comparison outcomes are separated, by a covariate or because a group has only one outcome value, can still return an ATT that is not identified; #1090.) Such fits returned a number that depended on the covariate's units (2.0 or 0.5 on the same data). Usual causes are a covariate that varies only by period, when the pre-treatment periods of a cohort do not pin down its own slope, one that is constant within each cohort in some period, and, in OLS fits with `control_group="never_treated"`, one with a common time trend such as age. OLS fits with covariates now repeat the step that removes the fixed effects on columns rescaled to size 1, with a stopping tolerance of 1e-12, so that such ties are also found on unbalanced and weighted panels. A tie can still pass when that step converges very slowly (it then warns about non-convergence), or when it is too weak to tell from rounding.
 
 - **Survey-weighted `WooldridgeDiD` fits average the cohort-time effects by survey weight**: the overall ATT and the group, calendar and event-study effects averaged the cells by their number of observations, although the cell effects come from a survey-weighted fit. They now weight each cell by the total survey weight of its observations, for OLS, logit and Poisson fits, and the standard errors follow. In an example with a survey-weighted effect of 4.79, the overall ATT was 3.67 and is now 4.79, which is also what `CallawaySantAnna` reports. Estimates change in fits where both the effects and the average weights differ between cells; standard errors also change when only the average weights differ. Cell effects, fits without `survey_design=` and designs without weights are unchanged. Survey results pickled by an earlier version keep their old weights. (#1053)
 
@@ -154,7 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Aggregates, event-study bins and `group_time_effects` follow the cells, and one warning names the
   cells and covariates. Fits whose control design has full rank are unchanged. Nearly collinear
   covariates are not covered yet. See REGISTRY ContinuousDiD Note #17. Part of #1004.
-- **`ContinuousDiD` dose curves no longer extrapolate past a cohort's doses**: on the spline
+- **`ContinuousDiD` aggregate dose curves (`ATT(d)`, `ACRT(d)`) no longer extrapolate past a cohort's
+  doses** (the per-cell curves in `group_time_effects` still can): on the spline
   path every cohort's curve was evaluated on the pooled dose grid, so at a dose outside one
   cohort's own doses the aggregate `ATT(d)` and `ACRT(d)` averaged in an extrapolated curve, with
   a finite SE and no warning (two cohorts with doses U(1, 2.4) and U(2.6, 4): `ATT(3.5)` 10.35
@@ -380,6 +381,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`simulate_power`, `simulate_mde` and `simulate_sample_size`** count a replicate whose standard
   error was withheld this way (for example `sigma=0`) as a failed simulation, and raise
   `RuntimeError` when every replicate fails. Before, power was computed from arbitrary p-values.
+  With a custom `result_extractor` the extractor decides: a NaN p-value it returns counts as a
+  non-rejection, a `ValueError` it raises as a failure.
 - **`simulate_power`, `simulate_mde` and `simulate_sample_size` use a given `result_extractor` for
   every estimator** (#1091): it was ignored, without a warning, for estimators with a built-in
   profile, so the headline ATT was scored instead. Bias, RMSE and coverage still compare with the
