@@ -2194,8 +2194,8 @@ EIF^{att(g,t)}_stg = (1' Omega*_{gt}(X)^{-1}) / (1' Omega*_{gt}(X)^{-1} 1) * IF^
 *Efficient influence function for ES(e) (following Theorem 3.2, page 17):*
 ```
 EIF^{es(e)}_stg = sum_{g in G_{trt,e}} ( q_{g,e} * EIF^{att(g,g+e)}_stg
-    + ATT(g,g+e) / (sum_{g' in G_{trt,e}} pi_{g'}) * (G_g - pi_g)
-    - q_{g,e} * sum_{s in G_{trt,e}} (G_s - pi_s) )
+    + ATT(g,g+e) / (sum_{g' in G_{trt,e}} pi_{g'})
+      * ( (G_g - pi_g) - q_{g,e} * sum_{s in G_{trt,e}} (G_s - pi_s) ) )
 ```
 where `q_{g,e} = pi_g / sum_{g' in G_{trt,e}} pi_{g'}`.
 

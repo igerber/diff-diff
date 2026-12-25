@@ -190,6 +190,9 @@ def _build_edid_aggregation_kit(
             "unit_level_weights": unit_level_weights,
             "resolved_survey_unit": resolved_survey_unit,
             "df_survey": df_survey,
+            # The bootstrap's aggregate draws include the cohort-share term. Absent from
+            # results saved by earlier releases, whose stored overall inference left it out.
+            "bootstrap_share_term": True,
         },
         influence=eif_by_gt,
         alpha=alpha,

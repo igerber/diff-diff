@@ -8,6 +8,7 @@ Organized into tiers:
   Tier 4 — Simulation validation (slow, scaled via ci_params)
 """
 
+import pickle
 import warnings
 
 import numpy as np
@@ -2546,6 +2547,28 @@ class TestBootstrapCohortShareVariance:
         assert res.att == 1.0 and np.isnan(res.se)
         analytical = EfficientDiD().fit(df, "y", "unit", "time", "first_treat")
         assert analytical.se == 0.0 or np.isnan(analytical.se)
+
+    @pytest.mark.parametrize("cohorts", [(3, 5), (3,)])
+    def test_a_fit_saved_without_the_share_term_is_not_replayed(self, cohorts):
+        rng = np.random.default_rng(4)
+        cohort = np.repeat([*cohorts, 0], 15)
+        df = pd.DataFrame([(u, t) for u in range(len(cohort)) for t in range(1, 7)])
+        df.columns = ["unit", "time"]
+        df["first_treat"] = cohort[df["unit"]]
+        on = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+        df["y"] = on * (df["first_treat"] - 4.0) + rng.normal(size=len(df))
+        res = EfficientDiD(n_bootstrap=30, seed=1).fit(df, "y", "unit", "time", "first_treat")
+        now = {lv: res.aggregate(lv).to_dataframe() for lv in ("event_study", "group", "simple")}
+        del res._aggregation_kit.bookkeeping["bootstrap_share_term"]
+        saved = pickle.loads(pickle.dumps(res))
+        for lv in ("group", "simple"):
+            pd.testing.assert_frame_equal(saved.aggregate(lv).to_dataframe(), now[lv])
+        if len(cohorts) == 1:  # the share term is zero, so the replay is the same
+            replay = saved.aggregate("event_study").to_dataframe()
+            pd.testing.assert_frame_equal(replay, now["event_study"])
+        else:
+            with pytest.raises(NotImplementedError, match="cohort shares.*Refit"):
+                saved.aggregate("event_study")
 
     @pytest.mark.parametrize("n_never, effect", [(3, 1.25), (6, 0.75)])
     def test_equal_effects_without_noise_have_no_inference(self, n_never, effect):

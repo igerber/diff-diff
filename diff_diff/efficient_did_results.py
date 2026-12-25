@@ -402,6 +402,18 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                     "aggregate('total') relay the stored inference."
                 )
             check_replay_multiplier_scheme(spec, kit.bookkeeping.get("resolved_survey_unit"), level)
+            if (
+                level == "event_study"
+                and len(kit.bookkeeping["treatment_groups"]) > 1
+                and not kit.bookkeeping.get("bootstrap_share_term", False)
+            ):
+                raise NotImplementedError(
+                    "aggregate('event_study'): this bootstrapped result was saved before the "
+                    "EfficientDiD bootstrap included the sampling variability of the cohort "
+                    "shares, so replaying it here would not match its stored overall "
+                    "inference. Refit it. aggregate('simple') and aggregate('total') relay "
+                    "the stored inference, and aggregate('group') is not affected."
+                )
         bk = dict(kit.bookkeeping)
         if self.bootstrap_results is not None:
             spec = kit.bootstrap
