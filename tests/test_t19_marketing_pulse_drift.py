@@ -12,8 +12,8 @@ the tutorial markdown. If a future change moves any number outside its
 band, this test fails and a maintainer is forced to either update the
 prose or investigate the methodology shift before merge.
 
-DGP and seed locked at `_scratch/dcdh_tutorial/40_build_notebook.py`.
-Quoted numbers derived from `_scratch/dcdh_tutorial/lock_seed.py`.
+Tests that read the notebook itself (its calls and quoted text) skip when it
+is not available, so they are kept separate from the numerical checks.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 
 from diff_diff import DCDH, generate_reversible_did_data
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
 
 # Locked DGP parameters (must stay in sync with the notebook)
 MAIN_SEED = 46
@@ -31,6 +32,8 @@ N_GROUPS = 60
 N_PERIODS = 8
 TREATMENT_EFFECT = 12.0
 EFFECT_SD = 1.5
+N_BOOTSTRAP = 999
+NB = "docs/tutorials/19_dcdh_marketing_pulse.ipynb"
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +95,7 @@ def event_study_results(panel):
             message=r"Assumption 7 .* is violated: leavers present",
             category=UserWarning,
         )
-        model = DCDH(twfe_diagnostic=False, placebo=True, n_bootstrap=199, seed=42)
+        model = DCDH(twfe_diagnostic=False, placebo=True, n_bootstrap=N_BOOTSTRAP, seed=42)
         return model.fit(
             panel,
             outcome="sessions",
@@ -153,39 +156,89 @@ def test_event_study_horizons_cover_truth(event_study_results):
 
 
 def test_event_study_ci_endpoints_match_quoted(event_study_results):
-    """Section 4 narrative quotes l=1 CI [11.4, 13.3] and l=2 CI
-    [11.5, 13.6]. These are bootstrap-based CIs and the bootstrap RNG
-    path differs between Rust and pure-Python backends (per the
-    bit-identity-baseline-per-backend convention), so we use a 0.15
-    tolerance band rather than `round(_, 1) ==` exact matching - tight
-    enough to catch real prose drift, loose enough to absorb the
-    documented backend variance."""
+    """The narrative quotes l=1 CI [11.5, 13.3] and l=2 CI [11.6, 13.7].
+    The bootstrap RNG differs between the Rust and pure-Python backends,
+    so the bands are centred on the committed (Rust) output and wide
+    enough for the Python one."""
     es = event_study_results.event_study_effects
-    # l=1 CI [11.4, 13.3]
-    assert abs(es[1]["conf_int"][0] - 11.4) < 0.15, es[1]["conf_int"]
-    assert abs(es[1]["conf_int"][1] - 13.3) < 0.15, es[1]["conf_int"]
-    # l=2 CI [11.5, 13.6]
-    assert abs(es[2]["conf_int"][0] - 11.5) < 0.15, es[2]["conf_int"]
-    assert abs(es[2]["conf_int"][1] - 13.6) < 0.15, es[2]["conf_int"]
+    np.testing.assert_allclose(es[1]["conf_int"], (11.453, 13.328), atol=0.15)
+    np.testing.assert_allclose(es[2]["conf_int"], (11.592, 13.655), atol=0.15)
 
 
-def test_event_study_significance(event_study_results):
-    """Section 5 stakeholder template claims 'bootstrap p < 0.01 at both
-    post-treatment horizons'. Lock that significance threshold."""
+def test_event_study_p_values_at_bootstrap_floor(event_study_results):
+    """The narrative says p = 0.001 at both post-switch horizons is the
+    smallest value 999 draws can give, 1/(999 + 1)."""
     es = event_study_results.event_study_effects
-    assert es[1]["p_value"] < 0.01, es[1]["p_value"]
-    assert es[2]["p_value"] < 0.01, es[2]["p_value"]
+    for l in (1, 2):
+        assert es[l]["p_value"] == pytest.approx(1 / (N_BOOTSTRAP + 1))
 
 
-def test_placebo_horizons_cover_zero(event_study_results):
-    """Section 4 narrative claims pre-treatment placebos sit on zero."""
+def test_placebo_horizons(event_study_results):
+    """The narrative quotes placebos of about 0.3 to 0.4 whose intervals
+    include zero and reach to about 1.4."""
     pl = event_study_results.placebo_event_study
     assert pl is not None
+    assert pl[-1]["effect"] == pytest.approx(0.356, abs=6e-4)
+    assert pl[-2]["effect"] == pytest.approx(0.329, abs=6e-4)
     for l in (-1, -2):
-        eff = pl[l]["effect"]
-        ci = pl[l]["conf_int"]
-        assert abs(eff) < 0.7, (l, eff)
-        assert ci[0] <= 0.0 <= ci[1], (l, ci)
+        low, high = pl[l]["conf_int"]
+        assert low <= 0.0 <= high, (l, low, high)
+        assert high == pytest.approx(1.4, abs=0.15)
+
+
+def test_simultaneous_band_is_wider(event_study_results):
+    """The narrative says the band for the post-switch horizons is wider
+    than the pointwise intervals; the placebos have none."""
+    es = event_study_results.aggregate("event_study").to_dataframe().set_index("event_time")
+    post, pre = es.loc[[1, 2]], es.loc[[-2, -1]]
+    assert np.isfinite(post[["cband_lower", "cband_upper"]].to_numpy()).all()
+    assert (post["cband_lower"] < post["conf_int_lower"]).all()
+    assert (post["cband_upper"] > post["conf_int_upper"]).all()
+    assert pre[["cband_lower", "cband_upper"]].isna().to_numpy().all()
+    assert post["n"].tolist() == [51, 46]
+
+
+def test_thin_comparison_support(panel):
+    """The narrative says the four markets that switch off in week 6 are compared with
+    only two that still have the promo on."""
+    wide = panel.pivot(index="market_id", columns="week", values="promo_on")
+    start = wide[0]
+    switch = wide.ne(start, axis=0).idxmax(axis=1)
+    assert ((start == 1) & (switch == 6)).sum() == 4
+    assert ((start == 1) & (switch > 6)).sum() == 2
+
+
+@pytest.mark.slow
+def test_interval_coverage_on_this_schedule(panel):
+    """The narrative says nominal 95% intervals cover about 88% to 91% of the time on
+    400 panels with this switch schedule. If the variance estimator improves and this
+    fails, the tutorial's caution about the intervals has to be rewritten."""
+    data = panel.copy()
+    market = data["market_id"].astype("category").cat.codes.to_numpy()
+    fit = dict(outcome="sessions", unit="market_id", time="week", treatment="promo_on")
+    covered = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for s in range(400):
+            rng = np.random.default_rng(1000 + s)
+            effect = rng.normal(TREATMENT_EFFECT, EFFECT_SD, len(data))
+            data["sessions"] = (
+                110.0
+                + rng.normal(0, 8.0, N_GROUPS)[market]
+                + 0.5 * data["week"]
+                + data["promo_on"] * effect
+                + rng.normal(0, 2.0, len(data))
+            )
+            headline = DCDH(twfe_diagnostic=False, placebo=False).fit(data, **fit)
+            es = DCDH(twfe_diagnostic=False, placebo=True, n_bootstrap=499, seed=s).fit(
+                data, **fit, L_max=2
+            )
+            intervals = [(headline.conf_int, TREATMENT_EFFECT)]
+            intervals += [(es.event_study_effects[k]["conf_int"], TREATMENT_EFFECT) for k in (1, 2)]
+            intervals += [(es.placebo_event_study[k]["conf_int"], 0.0) for k in (-1, -2)]
+            covered.append([low <= truth <= high for (low, high), truth in intervals])
+    coverage = np.mean(covered, axis=0)
+    assert (coverage > 0.86).all() and (coverage < 0.93).all(), coverage
 
 
 def test_assumption7_warning_fires_as_expected(panel):
@@ -232,7 +285,7 @@ def test_event_study_warning_policy_matches_notebook(panel):
             message=r".*encountered in matmul",
             category=RuntimeWarning,
         )
-        model = DCDH(twfe_diagnostic=False, placebo=True, n_bootstrap=199, seed=42)
+        model = DCDH(twfe_diagnostic=False, placebo=True, n_bootstrap=N_BOOTSTRAP, seed=42)
         model.fit(
             panel,
             outcome="sessions",
@@ -294,3 +347,65 @@ def test_a11_warning_does_not_fire():
         w for w in ws if w.category is UserWarning and "Assumption 11" in str(w.message)
     ]
     assert len(a11_warnings) == 0, [str(w.message)[:80] for w in a11_warnings]
+
+
+def test_notebook_calls():
+    """The notebook builds its data and fits the way these tests do."""
+    assert notebook_calls(NB, "generate_reversible_did_data") == [
+        dict(
+            n_groups=N_GROUPS,
+            n_periods=N_PERIODS,
+            pattern="single_switch",
+            initial_treat_frac=0.4,
+            treatment_effect=TREATMENT_EFFECT,
+            heterogeneous_effects=True,
+            effect_sd=EFFECT_SD,
+            group_fe_sd=8.0,
+            time_trend=0.5,
+            noise_sd=2.0,
+            seed=MAIN_SEED,
+        )
+    ]
+    assert notebook_calls(NB, "ChaisemartinDHaultfoeuille") == [
+        dict(twfe_diagnostic=False, placebo=False, seed=42),
+        dict(twfe_diagnostic=False, placebo=True, n_bootstrap=N_BOOTSTRAP, seed=42),
+    ]
+    headline, event_study = notebook_calls(NB, "fit")
+    assert "L_max" not in headline
+    assert event_study["L_max"] == 2
+    (plot,) = notebook_calls(NB, "plot_event_study")
+    assert plot["use_cband"] is False
+    source = "\n".join("".join(c["source"]) for c in _read_notebook(NB)["cells"])
+    assert "plot_event_study(\n    es,\n" in source
+
+
+def test_quotes_in_notebook():
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "(95% CI: 11.3 to 12.8)",
+            "`DID_+` ≈ 12.1 (38 markets)",
+            "`DID_-` ≈ 11.9 (22 markets)",
+            "**+12.4 sessions** (51 markets), 95% bootstrap interval [11.5, 13.3]",
+            "**+12.6 sessions** (46 markets), interval [11.6, 13.7]",
+            "reaching to about 1.4",
+            "1/(999 + 1)",
+            "51 and 46 of the 60 switches",
+            "about 88% to 91% of the time",
+            "compared with only two that still had it on",
+            "**No spillovers between markets.**",
+            "The 95% intervals are nominal and somewhat too narrow",
+            "12.05 with a 95% interval of [11.33, 12.78]",
+        ],
+        surface="markdown",
+    )
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "joiner (off -> on)    38",
+            "leaver (on -> off)    22",
+            "True effect: 12.0   DID_M: 12.05   95% CI: [11.33, 12.78]",
+            "Assumption 7 (D_{g,t} >= D_{g,1}) is violated: leavers present",
+        ],
+        surface="output",
+    )

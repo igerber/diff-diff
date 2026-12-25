@@ -2604,9 +2604,11 @@ class CallawaySantAnna(
                 "allow_unbalanced_panel=True: routing the unbalanced panel "
                 "through the repeated-cross-section (RC) levels estimator to "
                 "match R `did::att_gt(allow_unbalanced_panel=TRUE)`. The RC "
-                "estimator assumes the population distribution of (Y, X, G) is "
-                "stable across periods (not data-checkable); standard errors "
-                "cluster the per-observation influence function by unit.",
+                "estimator assumes the joint population distribution of "
+                "treatment groups and covariates (G, X) is the same in every "
+                "period, which the fit does not test; standard errors "
+                "cluster the per-observation influence function by unit, or by "
+                "the `cluster` column when one is given.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2665,9 +2667,9 @@ class CallawaySantAnna(
             warnings.warn(
                 "panel=False uses repeated cross-section DRDID estimators "
                 "(Sant'Anna & Zhao 2020, Section 4) which assume stationary "
-                "cross-sectional sampling: the population distribution of "
-                "(Y, X, G) must be stable across periods. This assumption "
-                "is not data-checkable.",
+                "cross-sectional sampling: the joint population distribution "
+                "of treatment groups and covariates (G, X) must be the same in "
+                "every period. Outcomes may change. The fit does not test this.",
                 UserWarning,
                 stacklevel=2,
             )

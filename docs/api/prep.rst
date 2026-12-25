@@ -98,6 +98,32 @@ Generate synthetic continuous treatment DiD data with known dose-response.
 
 .. autofunction:: diff_diff.generate_continuous_did_data
 
+generate_survey_did_data
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Generate synthetic staggered DiD data with a complex survey design (strata, PSUs,
+FPC and sampling weights) and known treatment effects.
+
+.. autofunction:: diff_diff.generate_survey_did_data
+
+Example
+^^^^^^^
+
+.. code-block:: python
+
+   from diff_diff import generate_survey_did_data
+
+   # Whole PSUs adopt together, at random within each stratum
+   data = generate_survey_did_data(
+       n_units=200,
+       n_periods=8,
+       cohort_periods=[3, 5],
+       treatment_assignment="psu",
+       return_true_population_att=True,
+       seed=42,
+   )
+   data.attrs["dgp_truth"]["population_att"]
+
 generate_reversible_did_data
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

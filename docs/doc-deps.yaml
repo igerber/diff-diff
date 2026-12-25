@@ -1926,6 +1926,12 @@ sources:
   diff_diff/prep_dgp.py:
     drift_risk: low
     docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "Survey DGP (`generate_survey_did_data`)"
+        type: methodology
+      - path: docs/tutorials/16_survey_did.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t16_survey_did_drift.py"
       - path: docs/api/prep.rst
         type: api_reference
       - path: docs/practitioner_getting_started.rst
