@@ -751,8 +751,8 @@ class LWDiD(BaseEstimator):
         if self.estimation_method == "psm":
             # Matching without replacement depends on the order of the units: use that of
             # their identifiers (by value, as groupby sorts them), not that of the rows.
-            rank = df.groupby([df[unit].to_numpy(), df[time].to_numpy()]).ngroup().to_numpy()
-            df = df.iloc[np.argsort(rank, kind="stable")]
+            unit_rank = df.groupby(df[unit].to_numpy()).ngroup().to_numpy()
+            df = df.iloc[np.argsort(unit_rank, kind="stable")]
         if cluster is not None:
             from diff_diff.linalg import effective_cluster_count
 

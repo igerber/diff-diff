@@ -20,4 +20,5 @@
   `n_treated` and `n_obs` now count matched treated units only, with one adoption date
   (`treatment=`) as well as with several.
 - **`LWDiD` with several adoption dates:** the overall `n_treated` no longer counts treated units
-  that were in the sample only as controls of an earlier cohort, for every estimation method.
+  that were in the sample only as controls of an earlier cohort or only in pre-treatment cells,
+  for every estimation method. It now equals the sum over the cohorts.

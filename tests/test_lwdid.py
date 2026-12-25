@@ -2676,6 +2676,23 @@ class TestPSMUnmatchedTreated:
         assert (res.att, res.n_treated, res.n_control, res.n_obs) == (2, 4, 15, 23)
         assert res.aggregate("simple").n.tolist() == [4]
 
+    @pytest.mark.parametrize("method", ["psm", "reg", "ipw", "dr"])
+    def test_a_unit_seen_only_before_treatment_is_not_counted_as_treated(self, method):
+        rng = np.random.default_rng(0)
+        cohort = np.repeat([3, 4, 0], [24, 12, 24])
+        df = pd.DataFrame([(u, t, cohort[u]) for u in range(60) for t in (1, 2, 3, 4)])
+        df.columns = ["unit", "time", "g"]
+        df["x"], df["d"] = rng.normal(size=60)[df["unit"]], (df["g"] > 0) & (df["time"] >= df["g"])
+        df = df.assign(d=df["d"].astype(int), y=3.0 * df["d"] + rng.normal(size=len(df)))
+        df = df[(df["unit"] >= 12) | (df["time"] < 3)]
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            res = LWDiD(estimation_method=method).fit(df, covariates=["x"], **kw)
+        assert res.cohort_time_effects[3, 1]["n_treated"] == 24
+        assert [c["n_treated"] for c in res.cohort_effects.values()] == [12, 12]
+        assert res.n_treated == res.aggregate("simple").n[0] == 24
+
     def test_one_adoption_date_counts_alike_on_both_paths(self):
         for staggered in (True, False):
             res = self._fit(self.MATCHED + self.UNMATCHED + self.NEVER, staggered, caliper=0.01)

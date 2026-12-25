@@ -767,11 +767,9 @@ def fit_staggered(
     contributing_ids = [all_units[i] for i in contributing_index]
     never_set = set(never_units)
     n_contrib_control = sum(1 for u in contributing_ids if u in never_set)
-    # A not-yet-treated unit can be in the sample as a control only.
-    treated_units_mask = np.zeros(len(all_units), dtype=bool)
-    for (g, _), member_mask in cell_members.items():
-        treated_units_mask |= member_mask & treated_positions_by_cohort[g]
-    n_contrib_treated = int(treated_units_mask.sum())
+    # Treated units behind the headline ATT: a unit in the sample only as a control, or only
+    # in pre-treatment cells, is not one of them.
+    n_contrib_treated = sum(contributing_sizes.values())
     result = LWDiDResults(
         att=float(overall_effect),
         se=float(overall_se),
