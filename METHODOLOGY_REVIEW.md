@@ -1214,7 +1214,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] Delta^SD: second-difference constraints [1,-2,1] with delta_0=0 boundary handling
 - [x] Delta^SD: T+Tbar-1 constraint rows (bridge constraint at t=0)
 - [x] Delta^RM: constrains first differences (not levels), union of polyhedra per Lemma 2.2
-- [x] Identified set LP: pins delta_pre = beta_pre via equality constraints (Equations 5-6)
+- [x] Identified set: pins delta_pre = beta_pre (Equations 5-6), via LP equality constraints for Delta^SD and in closed form for Delta^RM
 - [x] M=0 for Delta^SD: linear extrapolation gives finite point-identified bounds
 - [x] Mbar=0 for Delta^RM: point identification (all post first-diffs = 0)
 - [x] Optimal FLCI for Delta^SD: folded normal cv_alpha, Nelder-Mead over pre-period weights
@@ -1233,7 +1233,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - Paper review on file: `docs/methodology/papers/rambachan-roth-2023-review.md`
 
 **Corrections Made:**
-1. **DeltaRM: first differences, not levels** (`honest_did.py`, `_construct_constraints_rm_component`):
+1. **DeltaRM: first differences, not levels** (`honest_did.py`, `_solve_rm_bounds_union`):
    The paper's Delta^RM constrains `|delta_{t+1} - delta_t|` (consecutive first differences)
    bounded by Mbar × max pre-treatment first difference. The code constrained `|delta_post|`
    (absolute levels) bounded by Mbar × max `|beta_pre|`. Completely rewritten using

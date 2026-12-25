@@ -5078,8 +5078,6 @@ KNOWN_FAILURES = {
         for method in ("cic", "qdid")
         for kind in ("plus-1e3", "times-1e6", "times-1e-6", "plus-1e7")
     },
-    ("StackedDiD-default+cov", "times-1e6"): ("#1065", _ANY, "Covariate balancing failed"),
-    ("StackedDiD-default+cov", "times-1e-6"): ("#1065", _ANY, None),
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
@@ -5118,13 +5116,9 @@ KNOWN_FAILURES = {
 }
 
 # Known failures that rounding decides, so they happen on some platforms only: whether the
-# entropy solver ends within its absolute tolerance, and whether the rank check of the
-# propensity model drops the intercept, which changes the matches. These may pass; every
-# other known failure must fail.
-PLATFORM_DEPENDENT = {
-    ("StackedDiD-default+cov", "times-1e6"),
-    ("LWDiD-default+cov-psm", "plus-1e7"),
-}
+# rank check of the propensity model drops the intercept, which changes the matches. These
+# may pass; every other known failure must fail.
+PLATFORM_DEPENDENT = {("LWDiD-default+cov-psm", "plus-1e7")}
 
 # The known failures that also drop outputs, resize them or turn finite ones into NaN, and
 # the outputs concerned. Anywhere else that is a new failure.

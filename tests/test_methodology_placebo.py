@@ -126,7 +126,8 @@ class TestPlaceboRandomizationInference:
         dist = np.asarray(res.permutation_distribution)
         b = len(dist)
         assert res.original_effect is not None
-        count = int(np.sum(np.abs(dist) >= np.abs(res.original_effect)))
+        # Redraws of the observed assignment tie with it up to rounding, as in _exact_ri
+        count = int(np.sum(np.abs(dist) >= np.abs(res.original_effect) - 1e-12))
         expected = (1 + count) / (b + 1)
         assert res.p_value == pytest.approx(expected, abs=1e-12)
         # With-replacement Monte Carlo: (1+count)/(B+1) is conservative vs the
