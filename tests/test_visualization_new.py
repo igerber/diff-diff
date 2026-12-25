@@ -509,6 +509,43 @@ class TestPlotDoseResponse:
         ax = plot_dose_response(data=df, show=False)
         assert not self._mpl_marks_and_segments(ax)[0]
 
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_two_intervals_at_one_dose_are_two_bars(self, backend):
+        pytest.importorskip(backend)
+        from diff_diff import plot_dose_response
+
+        nan = np.nan
+        df = pd.DataFrame(
+            {
+                "dose": [1.0, 2.0, 2.0, 3.0],
+                "effect": [0.5, 1.0, 5.0, 2.0],
+                "conf_int_lower": [nan, 0.0, 4.0, nan],
+                "conf_int_upper": [nan, 2.0, 6.0, nan],
+            }
+        )
+        out = plot_dose_response(data=df, backend=backend, show=False)
+        if backend == "plotly":
+            (bars,) = [t for t in out.data if t.name == "CI" and t.mode == "lines"]
+            assert bars.x == (2.0, 2.0, None) * 2
+            assert bars.y == (0.0, 2.0, None, 4.0, 6.0, None)
+        else:
+            drawn = [
+                s.tolist() for c in out.collections for s in getattr(c, "get_segments", list)()
+            ]
+            assert drawn == [[[2.0, 0.0], [2.0, 2.0]], [[2.0, 4.0], [2.0, 6.0]]]
+
+    def test_a_none_bound_leaves_a_gap_plotly(self):
+        pytest.importorskip("plotly")
+        from diff_diff import plot_dose_response
+
+        df = pd.DataFrame({"dose": [1.0, 2.0, 3.0], "effect": [0.5, 1.0, 2.0]})
+        df["conf_int_lower"] = pd.Series([0.0, None, 1.0], dtype=object)
+        df["conf_int_upper"] = [1.0, 2.0, 3.0]
+        out = plot_dose_response(data=df, backend="plotly", show=False)
+        (bars,) = [t for t in out.data if t.name == "CI" and t.mode == "lines"]
+        assert bars.x == (1.0, 1.0, None, 3.0, 3.0, None)
+        assert bars.y == (0.0, 1.0, None, 1.0, 3.0, None)
+
     def test_lone_finite_dose_is_marked_with_its_ci_plotly(self):
         pytest.importorskip("plotly")
         from diff_diff import plot_dose_response

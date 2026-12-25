@@ -2435,6 +2435,11 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   `vcov_type="hc1"` (default) for survey designs; the survey TSL
   machinery computes the design-aware SE on the within-transform path.
 - Delta method for aggregated coefficients
+- **Note (cohort shares held fixed):** the analytical SE of an interaction-weighted effect is
+  conditional on the observed cohort shares, as in R's `fixest::sunab`. The
+  sampling variance of the shares is not included. It matters when effects differ strongly
+  between cohorts (effects of 0 and 10, 30 units per cohort: SE 0.013 at event time 0, against
+  0.667 with the bootstrap, which re-estimates the shares in every draw).
 - Optional: Pairs bootstrap for robustness
 - **Note (bootstrap resampling unit):** `SunAbraham(cluster="c", n_bootstrap=...)` draws
   whole clusters of `c`, with replacement and in label order: as many as the sample has,
@@ -2444,36 +2449,51 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   cluster as the PSU of the Rao-Wu bootstrap; a design with its own `psu=` resamples
   that instead.
   Where the named clusters are resampled, a unit with rows in more than one of them
-  raises `ValueError`, and an estimate (an event time or the overall ATT) that cannot be
-  computed without one of the clusters has NaN inference, with a warning: the draws do not
-  show how that side of the comparison varies between clusters. It is found from the
-  draws: where every draw with an estimate for some cohort at that event time holds the
-  same cluster, the cluster is left out once, and the pooled estimate must survive. A
-  cohort that leaves with the cluster does not count: the pooled estimate then rests on
-  the other cohorts. Examples: one treated
-  and 20 comparison clusters (SE 0.26 against a true spread of 1.26); a single cluster
-  that adopted early enough to reach an event time (SE 0.33 against 1.57); a single
-  comparison cluster observed in the reference period. In the second example the overall
-  ATT keeps its inference: it can be computed without that cluster (SE 0.55 against 0.50;
-  1 early, 9 late and 20 never-treated clusters, 60 panels). Clusters are the PSUs that
-  the survey design resolves, so labels that repeat across strata are separate. A PSU that the
-  design keeps in every draw (a fully enumerated stratum, or a single-PSU stratum under
-  `lonely_psu="remove"` or `"certainty"`) withholds nothing, as with an explicit `psu=`.
-  With an FPC below the population, every PSU keeps a positive weight in every draw, so each
-  resampled cluster that an estimate rests on is left out once.
-  A Rao-Wu fit with an FPC and no named cluster runs the same check over the PSUs the design
-  resolves (an explicit `psu=`, the units, or `cluster` set to the unit column), since its
-  draws keep a PSU that alone supplies one side of an estimate in every draw. Every
-  resampled PSU an estimate needs then gets one leave-out refit, so such fits cost up to one
-  extra regression per PSU.
-  Other fits with an explicit `psu=` and the bootstrap over units (no FPC) are not checked,
-  also when `cluster` names the unit column (`TODO.md`). With `cluster` set to the cohort column, `0` and `inf` are one cluster:
+  raises `ValueError`. With `cluster` set to the cohort column, `0` and `inf` are one cluster:
   both mean never treated.
   Simulated with no effect, 5 units per cluster, shocks shared by cluster and period, and
   99 draws, the bootstrap SE equals the analytical clustered SE on average (0.235 and
   0.236 with 40 + 80 clusters; drawing units gave 0.136). With few clusters the bootstrap
   finds effects that are not there more often than the analytical fit: 9% against 6%
   with 10 + 20 clusters and 11% against 8% with 4 + 12, at a nominal 5% (216 panels each).
+- **Note (estimates that rest on one cluster):** an event time or the overall ATT that
+  cannot be computed without one of the clusters keeps its estimate and has NaN SE, t,
+  p-value and CI, with a warning that names it. One side of that comparison is observed in
+  a single cluster, so nothing in the data shows how it varies between clusters, and the
+  regression fits what only that cluster identifies exactly, which made the SE far too
+  small. This covers the clustered analytical fit (`cluster=`, the default clustering by
+  unit, `"hc2_bm"`, and Conley with `cluster=`), survey fits (over the PSUs the design
+  resolves, so labels that repeat across strata are separate) and every bootstrap (over the
+  units or clusters it resamples). The row and column of a withheld event time in
+  `event_study_vcov` are NaN as well.
+  The rule leaves out each such cluster once and refits: the pooled estimate must survive.
+  A cohort that leaves with the cluster does not count, since the pooled estimate then
+  rests on the other cohorts. Only clusters that alone identify some coefficient are refit.
+  They are found from the design matrix (an eigenvalue of 1 of the cluster's block of the
+  hat matrix, net of unit effects). A balanced panel without covariates needs one refit per
+  cohort (or never-treated group) that is a single cluster.
+  Mean SE before this rule against the true spread, 60 panels with 5 units per cluster and
+  a shock shared by cluster and period: one treated and 20 comparison clusters 0.27
+  against 1.32, 20 and one 0.27 against 0.99, an event time that one of 10 treated
+  clusters reaches 0.35 against 1.69 (single units instead of clusters: 0.45 against
+  1.60). A single comparison cluster observed in the reference period is another example. In the
+  event-time case the overall ATT keeps its inference: it can be computed without that
+  cluster (SE 0.41 against 0.45).
+  Each refit is for point estimates only and leaves redundant dummies out, so a panel
+  that identifies the estimate without the cluster keeps its inference, also when it has
+  fewer rows than unit and period effects (sparse panels with `"hc2_bm"`).
+  A PSU that the design does not treat as sampled (a fully enumerated stratum, or a
+  single-PSU stratum under `lonely_psu="remove"` or `"certainty"`) withholds nothing.
+  Under `"adjust"` a single PSU varies whatever its FPC, except in a bootstrap with only one
+  such stratum, which has nothing to pool it with. The PSU's own stratum decides: a PSU of
+  a fully enumerated stratum of two or more PSUs is exempt, also when a single PSU elsewhere
+  in the design is adjusted. The Taylor fit reads this from the stratum factors of its
+  variance, and the bootstrap from whether a Rao-Wu draw changes the PSU's weights.
+  Not checked: fits without clusters (`cluster=False`, `"hc2"`, `"classical"`, and Conley
+  without `cluster=`, unless they bootstrap, which draws units) and replicate weights, which
+  do not say what a PSU is. The per-cohort SEs in `cohort_effects` are not withheld: that of
+  a cohort in one cluster is too small in the same way, also when every pooled estimate that
+  uses it is fine and no warning is given.
 - **Note (draws without an estimate):** a draw whose refit fails, or that has no treated
   or no never-treated observation with a positive weight, is missing, and so is an event
   time absent from a draw (the overall ATT of that draw is kept: it weights event times by
@@ -2565,7 +2585,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - [x] R comparison: SE matches within 0.3% (well within 1% threshold)
 - [x] R comparison: Event study effects match perfectly (correlation 1.0)
 - [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only).
-- **Note:** With `weight_type="fweight"` and an `fpc`, the bootstrap is not run: Rao-Wu counts the stored units, not the units the frequency weights stand for, so a census in the expanded population can look partially sampled. The fit warns and its bootstrap SE, p-value and CI are NaN (the estimates are unaffected).
+- **Note:** With `weight_type="fweight"` and an `fpc`, the bootstrap is not run: Rao-Wu counts the stored units, not the units the frequency weights stand for, so a census in the expanded population can look partially sampled. The fit warns and its bootstrap SE, p-value and CI are NaN (the estimates are unaffected). Without an `fpc` the draws run: a stored unit is one resampling unit whatever its frequency, as in the analytical survey variance, and the rescaled weights, which are not counts, enter the refits as `pweight` (same coefficients).
 - [x] Replicate weights supported via estimator-level refit (see Replicate Weight Variance section); replicate+bootstrap rejected.
 
 - **Note:** `anticipation` is validated at construction (non-negative integer; `bool` rejected) via the shared `utils.validate_anticipation`, and re-checked on the fit path (direct-mutation defense) — see the family-wide adoption note (ledger row [M-144]) in the TripleDifference staggered-mode section.
@@ -8062,10 +8082,7 @@ should be a deliberate user choice.
   zero-df `StackedDiDResults` plotted directly showed 95% normal-theory intervals for
   estimates whose inference was undefined. The auto-inferred reference row keeps its
   zero-width constraint bar. On the matplotlib backend such a row is a point with no
-  error bar. The plotly backend follows its existing NaN-interval convention (zero-SE
-  Note below): the row is filtered out of the band polygon, so when it sits between rows
-  that do have intervals the fill still passes over its position. Breaking the band
-  there is tracked in `TODO.md`.
+  error bar. On the plotly backend the band stops at such a row (Note on gaps below).
 - **Note (WooldridgeDiD route):** a `WooldridgeDiDResults` passed to `plot_event_study` is
   converted to the unified `EventStudyResults` container at entry
   (`build_event_study_surface`) and takes the container route end to end: its stored
@@ -8096,9 +8113,11 @@ should be a deliberate user choice.
   estimated row with effect exactly 0 and se 0 at the fallback position retains today's
   bar - today's behavior preserved, not a new defect). The dCDH route's synthesized
   reference carries `se = NaN` and keeps its hollow-marker-no-bar rendering, unchanged.
-  Plotly caveat: the plotly renderer filters NaN-CI rows out of the CI band and
-  interpolates the polygon across the gap (pre-existing NaN-SE convention); the matplotlib
-  backend is where the gated interval visibly disappears.
+- **Note (gaps in plotly bands):** the plotly renderers of `plot_event_study`,
+  `plot_honest_event_study`, `plot_sensitivity` and `plot_dose_response` draw one closed
+  band per run of consecutive finite intervals, so a row without an interval is never
+  shaded over. That includes a reference row without one, such as after an explicit
+  `reference_period=`. A run of one row is drawn as a vertical bar.
 - **Note (`plot_dose_response` zero-SE gate and band labeling):** the raw-DataFrame `se` branch adopts the same gate: rows with non-positive or non-finite `se` have their reconstructed band masked to NaN with a `UserWarning` (previously a zero-SE row drew a finite zero-width band); a numeric dose grid is drawn in dose order (stable; a non-numeric axis keeps its order), and the plotly renderer draws one `toself` polygon per run of consecutive finite-CI rows, so a masked row is never shaded over (CI values only - the dose axis may be non-numeric); a finite interval the band cannot draw (a run at a single dose) is drawn as a vertical bar from its stored endpoints and a finite effect the line cannot draw as a marker, on both renderers, in the legend groups of the band and the line; and both renderers suppress an all-masked band entirely (no stray legend entry). Band LABELING states the confidence level only where it is knowable: the requested `alpha` on the DataFrame-`se` branch (validated strictly inside (0, 1)), `results.alpha` on `results=` input, and the level-free "CI" for bare-curve and explicit-CI input. Alpha semantics deliberately DIVERGE from `plot_group_effects`: that surface recomputes `effect +/- z*SE` at a requested alpha, while `plot_dose_response` warns-and-ignores an explicit `alpha` on non-`se` input, because stored/explicit-CI dose-response inputs cannot be recomputed. `plot_honest_event_study`'s raw
   (non-container) routes mirror the container's retained-row semantics: zero/non-finite-SE
   rows are excluded up front (explicitly requesting one raises), the reference row - now
