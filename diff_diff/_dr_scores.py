@@ -229,8 +229,8 @@ def drdid_panel_inf_func(
     inf_cont_1 = dr_cont - w_cont * eta_cont
     # d(odds) = odds X' d(coef), and 0 where clipping changed the probability. One
     # that sits on a bound up to rounding was not changed: it moves with the fit.
-    # Measured on min(p, 1 - p), the scale of the odds: near 1, p barely differs.
-    moves = np.where(np.abs(ps - p_fit) <= 1e-9 * np.minimum(ps, 1 - ps), w_cont, 0.0)
+    # The test is |odds(ps) / odds(p_fit) - 1| <= 1e-9: near 1, p barely differs.
+    moves = np.where(np.abs(ps - p_fit) <= 1e-9 * p_fit * (1 - ps), w_cont, 0.0)
     M2 = (moves[:, np.newaxis] * (dY - out_delta - eta_cont)[:, np.newaxis] * X).mean(axis=0)
     M3 = (w_cont[:, np.newaxis] * X).mean(axis=0)
     inf_control = (inf_cont_1 + asy_ps @ M2 - asy_wols @ M3) / w_cont_mean

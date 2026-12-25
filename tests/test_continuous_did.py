@@ -5760,10 +5760,12 @@ def test_dr_se_with_a_propensity_on_the_clipping_bound():
     kw = dict(treatment_type="discrete", estimation_method="dr")
     se = {
         t: _cid_fit(data, ["x"], pscore_trim=t, **kw).se
-        for t in (0.19, 0.2 - 1e-14, 0.2, 0.2 + 1e-14, 0.2 + 1e-6)
+        for t in (0.19, 0.2 - 1e-14, 0.2, 0.2 + 1e-14, 0.2 + 1.5e-10, 0.2 + 1.9e-10, 0.2 + 1e-6)
     }
-    for t in (0.2 - 1e-14, 0.2, 0.2 + 1e-14):
+    for t in (0.2 - 1e-14, 0.2, 0.2 + 1e-14, 0.2 + 1.5e-10):
         np.testing.assert_allclose(se[t], se[0.19], rtol=1e-8)
+    # 1.9e-10 changes the odds by 1.2e-9 of themselves, past the 1e-9 rule.
+    np.testing.assert_allclose(se[0.2 + 1.9e-10], se[0.2 + 1e-6], rtol=1e-4)
     assert se[0.2 + 1e-6] > 1.25 * se[0.2]
 
 
