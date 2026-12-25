@@ -119,9 +119,14 @@ class LWDiDResults(BaseResults, AggregationMixin):
     n_obs : int
         Total observations used in estimation.
     n_treated : int
-        Number of treated units.
+        Number of treated units used in estimation. With
+        ``estimation_method='psm'``, treated units without a match do not
+        count, here and in the cohort, cohort-time and event-study tables.
+        With several adoption dates, units used only as controls of an
+        earlier cohort, or only before treatment, do not count.
     n_control : int
-        Number of control units.
+        Number of control units (with ``'psm'``, all those available for
+        matching).
     rolling : str
         Transformation method used ('demean', 'detrend', 'demeanq', or 'detrendq').
     estimation_method : str

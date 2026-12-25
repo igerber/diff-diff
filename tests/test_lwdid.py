@@ -2419,6 +2419,323 @@ class TestPSMCaliperContract:
         np.testing.assert_allclose(res.att, 2.0, atol=1e-10)
 
 
+class TestPSMRowOrder:
+    """The matched ATT does not depend on row order (#1085). With replacement, every control
+    tied at the last matched distance is used; without it, units are taken in identifier order.
+    """
+
+    @staticmethod
+    def _atts(timing=None, ids=None, **ctor):
+        """The ATT of rows in unit order and of two shuffles."""
+        # x, treated, units, change in y. Scores: 10/30 at x=0 and 20/40 at x=1.
+        cells = [(0, 1, 10, 15), (0, 0, 10, 0), (0, 0, 10, 12), (1, 1, 20, 15), (1, 0, 20, 0)]
+        x, d, dy = np.array([(x, d, dy) for x, d, n, dy in cells for _ in range(n)]).T
+        units = pd.DataFrame(dict(unit=np.arange(70) if ids is None else ids, x=x * 1.0, g=2 * d))
+        before = units.assign(time=1, d=0, y=0.0)
+        df = pd.concat([before, units.assign(time=2, d=d, y=dy * 1.0)], ignore_index=True)
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"])
+        est = LWDiD(estimation_method="psm", **ctor)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return [
+                est.fit(data, **kw, **(timing or {})).att
+                for data in (df, *(df.sample(frac=1, random_state=seed) for seed in (0, 1)))
+            ]
+
+    @pytest.mark.parametrize("timing", [{}, {"first_treat": "g"}], ids=["common", "staggered"])
+    @pytest.mark.parametrize(
+        "ctor, expected",
+        [
+            # Controls average 6 at x=0 and 0 at x=1: (10 * (15 - 6) + 20 * (15 - 0)) / 30.
+            (dict(n_neighbors=1), 13.0),
+            (dict(n_neighbors=3), 13.0),
+            # 25 matches need the other cell too, so all 40 controls (average 3): 15 - 3.
+            (dict(n_neighbors=25), 12.0),
+            # The other cell is 1/2 - 1/3 away: outside this caliper, and exactly on the next.
+            (dict(n_neighbors=25, caliper=0.1), 13.0),
+            (dict(n_neighbors=25, caliper=1 / 2 - 1 / 3), 12.0),
+        ],
+    )
+    def test_with_replacement(self, ctor, expected, timing):
+        np.testing.assert_allclose(self._atts(timing, **ctor), expected, atol=1e-10)
+
+    @pytest.mark.parametrize("timing", [{}, {"first_treat": "g"}], ids=["common", "staggered"])
+    def test_rounding_at_the_caliper(self, timing):
+        """Rounding decides whether the other cell is within this caliper, so the propensity
+        model must see the units in the same order whatever the order of the rows."""
+        x, d = np.repeat([0.0, 0, 1, 1], [10, 20, 20, 20]), np.repeat(
+            [1, 0, 1, 0], [10, 20, 20, 20]
+        )
+        dy = np.where(d == 1, 15.0, np.where(np.arange(70) % 2, 50.0 * x, 50.0))
+        units = pd.DataFrame(dict(unit=np.arange(70), x=x, g=2 * d))
+        before = units.assign(time=1, d=0, y=0.0)
+        df = pd.concat([before, units.assign(time=2, d=d, y=dy)], ignore_index=True)
+        est = LWDiD(estimation_method="psm", n_neighbors=25, caliper=1 / 6 - 1e-8)
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"], **timing)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            atts = [est.fit(df, **kw).att]
+            atts += [est.fit(df.sample(frac=1, random_state=s), **kw).att for s in range(20)]
+            labels = [np.random.default_rng(s).permutation(70) for s in range(20)]
+            atts += [est.fit(df.assign(unit=ids[df["unit"]]), **kw).att for ids in labels]
+        # A control at x=0 changes by 25 on average, one at x=1 by 50. All 40 controls: 37.5.
+        both, own = 15 - 37.5, 15 - (10 * 25 + 20 * 50) / 30
+        assert np.isclose(atts[0], [both, own], atol=1e-10).any()
+        np.testing.assert_allclose(atts, atts[0], atol=1e-10)
+
+    @pytest.mark.parametrize("with_replacement", [True, False])
+    def test_missing_unit_column(self, with_replacement):
+        df = pd.DataFrame(dict(unit=[1, 1], time=[1, 2], d=[0, 0], y=[0.0, 1.0], x=[0.0, 0.0]))
+        kw = dict(outcome="y", time="time", treatment="d", covariates=["x"])
+        with pytest.raises(ValueError, match="Columns not found in data: .'Unit'"):
+            est = LWDiD(estimation_method="psm", with_replacement=with_replacement)
+            est.fit(df, unit="Unit", **kw)
+
+    @pytest.mark.parametrize("timing", [{}, {"first_treat": "g"}], ids=["common", "staggered"])
+    @pytest.mark.parametrize(
+        "ctor, expected",
+        [
+            # The 10 treated units at x=0 take the first 10 controls there (y=0), not the
+            # other 10 (y=12); at x=1 every control has y=0.
+            (dict(n_neighbors=1), 15.0),
+            (dict(n_neighbors=1, caliper=0.1), 15.0),
+            # Matches at x=0, in unit order: three times (0, 0, 0), then (0, 12, 12), twice
+            # (12, 12, 12), then (12, 12) and one control from x=1, then nine from x=1. The
+            # 10 controls left serve 4 of the units at x=1.
+            (dict(n_neighbors=3), 15 - (8 + 12 + 12 + 8) / 14),
+            # No control from the other cell: the seventh unit keeps (12, 12), the next three
+            # have no match, and the 20 controls at x=1 serve 7 units.
+            (dict(n_neighbors=3, caliper=0.1), 15 - (8 + 12 + 12 + 12) / 14),
+        ],
+    )
+    def test_without_replacement(self, ctor, expected, timing):
+        atts = self._atts(timing, with_replacement=False, **ctor)
+        np.testing.assert_allclose(atts, expected, atol=1e-10)
+
+    @pytest.mark.parametrize(
+        "ids",
+        [
+            [f"u{i:02d}" for i in range(70)],
+            # By value, not by the order of the categories.
+            pd.Categorical(range(70), categories=range(69, -1, -1)),
+            pd.date_range("2020-01-01", periods=70),
+            [i if i < 20 else f"u{i:02d}" for i in range(70)],  # integers before strings
+        ],
+        ids=["string", "categorical", "datetime", "mixed"],
+    )
+    def test_without_replacement_identifier_types(self, ids):
+        atts = self._atts(ids=ids, n_neighbors=3, with_replacement=False)
+        np.testing.assert_allclose(atts, 15 - 40 / 14, atol=1e-10)
+
+    def test_without_replacement_follows_the_labels(self):
+        """The documented convention: with the labels of the two groups of controls at x=0
+        swapped, the 10 treated units there take the controls with y=12."""
+        ids = np.r_[0:10, 20:30, 10:20, 30:70]
+        atts = self._atts(ids=ids, with_replacement=False)
+        np.testing.assert_allclose(atts, (10 * (15 - 12) + 20 * 15) / 30, atol=1e-10)
+
+    @pytest.mark.parametrize(
+        "p_control, n_neighbors, replace, expected",
+        [
+            ([0.4, 0.6, 0.3], 1, True, 10 - (0 + 6) / 2),  # tied on either side
+            ([0.4, 0.6, 0.3], 3, True, 10 - (0 + 6 + 9) / 3),
+            ([0.4, 0.4 + 1e-13, 0.4 - 1e-13], 1, True, 10 - (0 + 6 + 9) / 3),  # rounding
+            ([0.4, 0.4 + 1e-6, 0.3], 1, True, 10 - 6),  # close, not tied
+            # Without replacement: the first of the tied controls, whichever rounds closer.
+            ([0.4, 0.4 + 1e-13, 0.4 - 1e-13], 1, False, 10),
+            ([0.4 - 1e-13, 0.4, 0.4 + 1e-13], 2, False, 10 - (0 + 6) / 2),
+            ([0.4, 0.4 + 1e-13, 0.45], 2, False, 10 - (0 + 9) / 2),
+            ([0.4, 0.4 + 1e-6, 0.3], 1, False, 10 - 6),
+        ],
+    )
+    def test_what_counts_as_tied(self, monkeypatch, p_control, n_neighbors, replace, expected):
+        scores = np.array([0.5, *p_control])
+        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda X, d: (np.zeros(2), X[:, 0]))
+        est = LWDiD(estimation_method="psm", n_neighbors=n_neighbors, with_replacement=replace)
+        y, d = np.array([10.0, 0.0, 6.0, 9.0]), np.array([1, 0, 0, 0])
+        with pytest.warns(UserWarning, match="NaN inference"):
+            att = est._estimate_psm(y, d, scores[:, None], None, 4)[0]
+        np.testing.assert_allclose(att, expected, atol=1e-12)
+
+    @pytest.mark.parametrize("replace", [True, False])
+    def test_caliper_tolerance(self, monkeypatch, replace):
+        """The caliper is applied with a tolerance of 1e-8: 5e-9 beyond it is in, 2e-8 is out."""
+        scores = np.array([0.5, 0.4 - 2e-8, 0.4 - 5e-9])
+        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda X, d: (np.zeros(2), X[:, 0]))
+        est = LWDiD(estimation_method="psm", caliper=0.1, n_neighbors=2, with_replacement=replace)
+        y, d = np.array([10.0, 6.0, 1.0]), np.array([1, 0, 0])
+        with pytest.warns(UserWarning, match="fewer than n_neighbors=2"):
+            att = est._estimate_psm(y, d, scores[:, None], None, 3)[0]
+        np.testing.assert_allclose(att, 10 - 1, atol=1e-12)
+
+
+class TestPSMUnmatchedTreated:
+    """Treated units without a match are in no cell ATT, so they do not count and carry no
+    weight in the aggregates (#1131)."""
+
+    # Units as (cohort, x, {time: outcome}); every other outcome is 0. No control has x=0.5.
+    MATCHED = [(2, 0.0, {2: 2.0, 3: 2.0})] * 4
+    UNMATCHED = [(2, 0.5, {2: 100.0, 3: 100.0})] * 4
+    LATE = [(3, 0.0, {3: 10.0})] * 4 + [(3, 1.0, {3: 10.0})] * 4
+    NEVER = [(0, 0.0, {})] * 10 + [(0, 1.0, {})] * 10
+
+    @staticmethod
+    def _fit(units, staggered=True, covariates=("x",), shuffle=None, **ctor):
+        df = pd.DataFrame(
+            [
+                dict(unit=u, time=t, x=x, g=g, d=int(g > 0 and t >= g), y=y.get(t, 0.0))
+                for u, (g, x, y) in enumerate(units)
+                for t in (1, 2, 3)
+            ]
+        )
+        df["mid"], df["high"] = (df["x"] == 1) * 1.0, (df["x"] == 2) * 1.0
+        if shuffle is not None:
+            df = df.sample(frac=1, random_state=shuffle)
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=[*covariates])
+        if staggered:
+            kw["first_treat"] = "g"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return LWDiD(estimation_method="psm", **ctor).fit(df, **kw)
+
+    @staticmethod
+    def _table(rows, *columns):
+        return {key: tuple(row[c] for c in columns) for key, row in rows.items()}
+
+    def test_caliper(self):
+        res = self._fit(self.MATCHED + self.UNMATCHED + self.LATE + self.NEVER, caliper=0.01)
+        cells = self._table(res.cohort_time_effects, "att", "n_treated")
+        assert cells == {(2, 2): (2, 4), (2, 3): (2, 4), (3, 1): (0, 8), (3, 3): (10, 8)}
+        # Weights 4 and 8. With all 8 treated units of cohort 2 the ATT was (2 + 10) / 2.
+        both = (4 * 2 + 8 * 10) / 12
+        np.testing.assert_allclose(res.att, both, rtol=1e-12)
+        assert (res.n_obs, res.n_treated, res.n_control) == (12 + 20, 12, 20)
+        cohorts = self._table(res.cohort_effects, "att", "n_treated", "weight")
+        np.testing.assert_allclose([cohorts[2], cohorts[3]], [(2, 4, 4 / 12), (10, 8, 8 / 12)])
+        events = self._table(res.event_study_effects, "effect", "n_treated")
+        np.testing.assert_allclose([events[0], events[1]], [(both, 12), (2, 4)])
+        # The tables and the summary read the same counts.
+        assert res.aggregate("simple").n.tolist() == [12]
+        assert res.aggregate("group").n.tolist() == [4, 8]
+        table = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        assert table.loc[[0, 1], "n"].tolist() == [12, 4]
+        assert res.to_dict()["n_treated"] == 12
+        assert "Treated units: 12 " in res.summary()
+
+    def test_controls_run_out(self):
+        """Cohort 2 has 4 units. The late unit is still a control at time 2, so 3 of them are
+        matched there and 2 at time 3."""
+        early = [(2, x, {2: 1.0, 3: 4.0}) for x in (0.0, 1.0, 2.0, 3.0)]
+        units = early + [(3, 1.5, {3: 10.0}), (0, 1.0, {}), (0, 2.0, {})]
+        res = self._fit(units, with_replacement=False)
+        cells = self._table(res.cohort_time_effects, "att", "n_treated")
+        assert cells == {(2, 2): (1, 3), (2, 3): (4, 2), (3, 1): (0, 1), (3, 3): (10, 1)}
+        within = (3 * 1 + 2 * 4) / 5
+        np.testing.assert_allclose(res.cohort_effects[2]["att"], within, rtol=1e-12)
+        assert res.cohort_effects[2]["n_treated"] == 3  # matched at some time
+        np.testing.assert_allclose(res.att, (3 * within + 1 * 10) / 4, rtol=1e-12)
+        events = self._table(res.event_study_effects, "effect", "n_treated")
+        np.testing.assert_allclose([events[0], events[1]], [((3 * 1 + 10) / 4, 4), (4, 2)])
+
+    @pytest.mark.parametrize("shuffle", [None, 0, 1])
+    def test_caliper_and_controls_run_out(self, shuffle):
+        """Scores of the early cohort at low, mid and high are 30/150, 20/50 and 30/70, so low
+        and high are farther apart than the caliper. In identifier order, the 20 mid units take
+        the 30 mid controls and 10 high ones, which leaves 30 high controls for 15 of the 30
+        high units. The 30 low units and, with equal scores of 1/3, all late units are matched.
+        """
+        early, late = {2: 4.0, 3: 4.0}, {3: 1.0}
+        units = [(2, 1, early)] * 20 + [(2, 2, early)] * 30 + [(2, 0, early)] * 30
+        units += [(3, 0, late)] * 60 + [(3, 1, late)] * 15 + [(3, 2, late)] * 20
+        units += [(0, 0, {})] * 120 + [(0, 1, {})] * 30 + [(0, 2, {})] * 40
+        ctor = dict(n_neighbors=2, caliper=0.21, with_replacement=False)
+        ctor["control_group"] = "never_treated"
+        res = self._fit(units, covariates=("mid", "high"), shuffle=shuffle, **ctor)
+        counts = {key: cell["n_treated"] for key, cell in res.cohort_time_effects.items()}
+        assert counts == {(2, 2): 65, (2, 3): 65, (3, 1): 95, (3, 3): 95}
+        expected = (65 * 4 + 95 * 1) / 160
+        assert expected == 2.21875
+        np.testing.assert_allclose(res.att, expected, rtol=1e-12)
+        np.testing.assert_allclose(res.event_study_effects[0]["effect"], expected, rtol=1e-12)
+
+    def test_cohort_without_any_match(self):
+        never = self.NEVER[:15]  # unequal numbers at x=0 and x=1, so the scores differ
+        res = self._fit(self.UNMATCHED + self.LATE + never, caliper=0.01)
+        for t in (2, 3):
+            cell = res.cohort_time_effects[2, t]
+            assert np.isnan(cell["att"]) and cell["n_treated"] == 0
+            assert cell["skip_reason"] == "non_finite_estimate"
+        assert (res.att, res.n_treated, list(res.cohort_effects)) == (10, 8, [3])
+
+    def test_a_unit_used_only_as_a_control_is_not_counted_as_treated(self):
+        """No late unit is matched, but the late units are controls of cohort 2 at time 2."""
+        late = [(3, 0.5, {3: 10.0})] * 4
+        never = self.NEVER[:15]  # unequal numbers at x=0 and x=1, so the scores differ
+        res = self._fit(self.MATCHED + late + never, caliper=0.01)
+        assert list(res.cohort_effects) == [2]
+        assert (res.att, res.n_treated, res.n_control, res.n_obs) == (2, 4, 15, 23)
+        assert res.aggregate("simple").n.tolist() == [4]
+
+    @pytest.mark.parametrize("method", ["psm", "reg", "ipw", "dr"])
+    def test_a_unit_seen_only_before_treatment_is_not_counted_as_treated(self, method):
+        rng = np.random.default_rng(0)
+        cohort = np.repeat([3, 4, 0], [24, 12, 24])
+        df = pd.DataFrame([(u, t, cohort[u]) for u in range(60) for t in (1, 2, 3, 4)])
+        df.columns = ["unit", "time", "g"]
+        df["x"], df["d"] = rng.normal(size=60)[df["unit"]], (df["g"] > 0) & (df["time"] >= df["g"])
+        df = df.assign(d=df["d"].astype(int), y=3.0 * df["d"] + rng.normal(size=len(df)))
+        df = df[(df["unit"] >= 12) | (df["time"] < 3)]
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            res = LWDiD(estimation_method=method).fit(df, covariates=["x"], **kw)
+        assert res.cohort_time_effects[3, 1]["n_treated"] == 24
+        assert [c["n_treated"] for c in res.cohort_effects.values()] == [12, 12]
+        assert res.n_treated == res.aggregate("simple").n[0] == 24
+
+    def test_the_composite_regression_counts_its_own_treated_units(self):
+        # Period 3 has no controls, so three units of cohort 3 without a period 4 are in no
+        # estimable post cell, but their period 3 outcome enters the composite regression.
+        df = pd.DataFrame([(u, t, (3, 4, 0)[u // 6]) for u in range(18) for t in (1, 2, 3, 4)])
+        df.columns = ["unit", "time", "g"]
+        df["d"] = ((df["g"] > 0) & (df["time"] >= df["g"])).astype(int)
+        df["y"] = 3.0 * df["d"] + (df["unit"] * df["time"]) % 5
+        df = df[~((df["g"] == 0) & (df["time"] == 3)) & ~((df["unit"] < 3) & (df["time"] == 4))]
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            res = LWDiD(control_group="never_treated", vcov_type="classical").fit(df, **kw)
+        assert res.att_tau_omega_complete_case is None  # the composite is the headline
+        assert [c["n_treated"] for c in res.cohort_effects.values()] == [3, 6]
+        assert res.n_treated == res.aggregate("simple").n[0] == 12
+        assert (res.n_obs, res.n_control) == (18, 6)
+
+    @pytest.mark.parametrize("vcov_type", ["classical", "hc1"])
+    def test_the_headline_counts_are_one_sample(self, vcov_type):
+        # No control has period 2 and ten of the twelve early adopters lack period 3, so the
+        # cells use 14 of the 24 units that the composite regression uses.
+        df = pd.DataFrame([(u, t, (2, 2, 3, 0)[u // 6]) for u in range(24) for t in (1, 2, 3)])
+        df.columns = ["unit", "time", "g"]
+        df["d"] = ((df["g"] > 0) & (df["time"] >= df["g"])).astype(int)
+        df["y"] = 2.0 * df["d"] + (df["unit"] * df["time"]) % 5
+        df = df[~((df["g"] == 0) & (df["time"] == 2)) & ~((df["unit"] < 10) & (df["time"] == 3))]
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            res = LWDiD(control_group="never_treated", vcov_type=vcov_type).fit(df, **kw)
+        assert res.att_tau_omega_complete_case is None  # the composite is the headline
+        assert (res.n_obs, res.n_treated, res.n_control) == (24, 18, 6)
+        if vcov_type == "classical":
+            assert res.df_inference == res.n_obs - 2
+
+    def test_one_adoption_date_counts_alike_on_both_paths(self):
+        for staggered in (True, False):
+            res = self._fit(self.MATCHED + self.UNMATCHED + self.NEVER, staggered, caliper=0.01)
+            assert (res.att, res.n_obs, res.n_treated, res.n_control) == (2, 24, 4, 20)
+            events = self._table(res.event_study_effects, "effect", "n_treated")
+            assert events == {0: (2, 4), 1: (2, 4)}
+
+
 class TestSilentDataHandling:
     """LWDiD fix-wave WS8 (campaign findings): NaN covariates silently
     dropped units on cell paths while poisoning the common-timing OLS;

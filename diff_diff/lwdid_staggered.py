@@ -413,9 +413,10 @@ def fit_staggered(
                     # a CR1 label; reg raised mid-fit).
                     cell_single_cluster = True
                     cluster_ids = None
+            info: Dict[str, Any] = {}
             try:
                 att, se, _, _, n_params, influence = estimator._dispatch_estimator(
-                    y, treatment, controls_matrix, cluster_ids, len(cell)
+                    y, treatment, controls_matrix, cluster_ids, len(cell), diagnostics_out=info
                 )
             except ValueError as exc:
                 if "Invalid exact-inference design" in str(exc):
@@ -426,6 +427,10 @@ def fit_staggered(
                     skipped.append((g, t, "insufficient_sample"))
                     continue
                 raise
+            # Matching leaves treated units without a match out of the ATT, so they carry
+            # no weight in the aggregates either (#1131).
+            contributing = info.get("contributing", np.ones(len(cell), dtype=bool))
+            n_treated = int(treatment[contributing].sum())
             if not np.isfinite(att):
                 cell_effects[key] = _empty_cell(g, t, "non_finite_estimate", n_treated, n_control)
                 skipped.append((g, t, "non_finite_estimate"))
@@ -464,7 +469,7 @@ def fit_staggered(
                 "inference_status": "ok" if np.isfinite(se) else "degenerate",
             }
             member_mask = np.zeros(len(all_units), dtype=bool)
-            for unit_value in cell[unit].unique():
+            for unit_value in cell.loc[contributing, unit].unique():
                 member_mask[unit_to_index[unit_value]] = True
             cell_members[key] = member_mask
             if influence is not None and np.isfinite(se):
@@ -762,14 +767,23 @@ def fit_staggered(
     contributing_ids = [all_units[i] for i in contributing_index]
     never_set = set(never_units)
     n_contrib_control = sum(1 for u in contributing_ids if u in never_set)
-    n_contrib_treated = int((~never_mask.loc[contributing_ids]).sum())
+    # Treated units behind the headline ATT: a unit in the sample only as a control, or only
+    # in pre-treatment cells, is not one of them.
+    n_contrib_treated = sum(contributing_sizes.values())
+    n_contrib = len(contributing_ids)
+    if composite_is_att:
+        # The composite regression has its own sample, and it is the headline only when it
+        # dropped no unit: every never-treated unit is a control in it.
+        n_contrib_treated = sum(comp_surviving_sizes.values())
+        n_contrib_control = len(never_units)
+        n_contrib = n_contrib_treated + n_contrib_control
     result = LWDiDResults(
         att=float(overall_effect),
         se=float(overall_se),
         t_stat=overall_t,
         p_value=overall_p,
         conf_int=overall_ci,
-        n_obs=int(contributing_units_mask.sum()),
+        n_obs=n_contrib,
         n_treated=n_contrib_treated,
         n_control=n_contrib_control,
         rolling=estimator.rolling,

@@ -42,6 +42,10 @@ _VALID_ESTIMATION_METHODS = ("reg", "ipw", "dr", "psm")
 _VALID_VCOV_TYPES = ("classical", "hc1", "hc2", "hc3")
 _VALID_CONTROL_GROUPS = ("never_treated", "not_yet_treated")
 
+# Propensity-score distances closer than this are tied in matching. The same fit on shuffled
+# rows moves a distance by up to 6e-10 (REGISTRY.md, LWDiD).
+_PSM_TIE_TOL = 1e-8
+
 # Propensity score trimming bounds for numerical stability
 #: Column names written into internal estimation/plotting frames. A user
 #: role column with one of these names would be silently overwritten
@@ -482,12 +486,18 @@ class LWDiD(BaseEstimator):
         ``(0, 0.5)`` and large enough that ``1 - pscore_trim < 1`` in
         float64 (a sub-ulp trim would disable the upper clip).
     n_neighbors : int, default 1
-        Number of nearest neighbors for PSM matching.
+        Number of nearest neighbors for PSM matching. With replacement,
+        every control tied with the last one is used too, so a treated
+        unit can have more matches; they are averaged with equal weights.
     caliper : float or None, default None
-        Maximum allowable distance for PSM matches. Unmatched treated
+        Maximum allowable distance for PSM matches, applied with a
+        tolerance of ``1e-8`` for rounding of the scores. Unmatched treated
         units (no control within caliper) receive NaN.
     with_replacement : bool, default True
-        Whether PSM matching is done with replacement.
+        Whether PSM matching is done with replacement. Without
+        replacement, treated units are matched in the order of their
+        identifiers, and of several tied controls the first identifiers
+        are taken, so the ATT depends on how the units are labelled.
     n_jobs : int, default 1
         Execution parallelism for the common-timing bootstrap
         (ThreadPoolExecutor when > 1; experimental). Purely an execution
@@ -738,6 +748,11 @@ class LWDiD(BaseEstimator):
         # re-init covers most mutations; this closes direct-attribute edits).
         self._validate_vcov_config(self.vcov_type, self.estimation_method, cluster)
         self._validate_inputs(df, outcome, unit, time, treatment, first_treat, cluster, covariates)
+        if self.estimation_method == "psm":
+            # Matching without replacement depends on the order of the units: use that of
+            # their identifiers (by value, as groupby sorts them), not that of the rows.
+            unit_rank = df.groupby(df[unit].to_numpy()).ngroup().to_numpy()
+            df = df.iloc[np.argsort(unit_rank, kind="stable")]
         if cluster is not None:
             from diff_diff.linalg import effective_cluster_count
 
@@ -1558,9 +1573,13 @@ class LWDiD(BaseEstimator):
                 cluster_ids = None  # estimate the POINT unclustered
 
         # Estimate
+        info: Dict[str, Any] = {}
         att, se, coefs, vcov, n_params, _ = self._dispatch_estimator(
-            y, treat, controls_matrix, cluster_ids, n_obs
+            y, treat, controls_matrix, cluster_ids, n_obs, diagnostics_out=info
         )
+        if "contributing" in info:  # matching: treated units without a match do not count
+            n_treated = int(treat[info["contributing"]].sum())
+            n_obs = n_treated + n_control
         if collapsed_single_cluster:
             se = np.nan  # fail-closed (warned above); point retained
 
@@ -1842,9 +1861,15 @@ class LWDiD(BaseEstimator):
                     )
                     single_cluster_period = True
                     cluster_ids = None  # estimate the POINT unclustered
+            info: Dict[str, Any] = {}
             try:
                 att, se, _, _, n_params, influence = self._dispatch_estimator(
-                    y, treatment_vec, controls_matrix, cluster_ids, len(cell)
+                    y,
+                    treatment_vec,
+                    controls_matrix,
+                    cluster_ids,
+                    len(cell),
+                    diagnostics_out=info,
                 )
             except ValueError as exc:
                 if "Invalid exact-inference design" in str(exc):
@@ -1856,6 +1881,9 @@ class LWDiD(BaseEstimator):
             if not np.isfinite(att):
                 skipped.append((relative_time, "non_finite_estimate"))
                 continue
+
+            if "contributing" in info:
+                n_treated = int(treatment_vec[info["contributing"]].sum())
 
             se = _guard_standard_error(att, se, scale=float(np.max(np.abs(y))))
             if single_cluster_period:
@@ -2833,6 +2861,7 @@ class LWDiD(BaseEstimator):
         controls_matrix: Optional[np.ndarray],
         cluster_ids: Optional[np.ndarray],
         n_obs: int,
+        diagnostics_out: Optional[Dict[str, Any]] = None,
     ) -> Tuple[
         float,
         float,
@@ -2867,6 +2896,9 @@ class LWDiD(BaseEstimator):
             None unless the cluster= constructor parameter is set.
         n_obs : int
             Number of cross-sectional observations (units).
+        diagnostics_out : dict, optional
+            If provided, ``estimation_method='psm'`` sets ``"contributing"``:
+            see ``_estimate_psm``. The other methods use every row.
 
         Returns
         -------
@@ -2938,7 +2970,9 @@ class LWDiD(BaseEstimator):
         elif self.estimation_method == "ipw":
             return self._estimate_ipw(y, treatment, controls_matrix, cluster_ids, n_obs)
         elif self.estimation_method == "psm":
-            return self._estimate_psm(y, treatment, controls_matrix, cluster_ids, n_obs)
+            return self._estimate_psm(
+                y, treatment, controls_matrix, cluster_ids, n_obs, diagnostics_out
+            )
         else:  # dr
             return self._estimate_dr(y, treatment, controls_matrix, cluster_ids, n_obs)
 
@@ -3433,6 +3467,7 @@ class LWDiD(BaseEstimator):
         controls_matrix: Optional[np.ndarray],
         cluster_ids: Optional[np.ndarray],
         n_obs: int,
+        diagnostics_out: Optional[Dict[str, Any]] = None,
     ) -> Tuple[
         float,
         float,
@@ -3446,7 +3481,10 @@ class LWDiD(BaseEstimator):
         For each treated unit, find the nearest control unit(s) by
         propensity score (1:n_neighbors nearest-neighbor matching, 1:1 by
         default, with replacement by default), then compute ATT as the
-        average difference between treated and matched controls.
+        average difference between treated and matched controls. With
+        replacement, all controls tied at the last matched distance are
+        used; without it, the first of them. ``fit()`` passes the units in
+        the order of their identifiers.
 
         Parameters
         ----------
@@ -3460,6 +3498,11 @@ class LWDiD(BaseEstimator):
             Cluster identifiers.
         n_obs : int
             Number of observations.
+        diagnostics_out : dict, optional
+            If provided, ``"contributing"`` is set to a boolean mask of the
+            rows: all controls, and the treated units that have a match.
+            It is not set when the point falls back to regression, which
+            uses every row.
 
         Returns
         -------
@@ -3500,8 +3543,12 @@ class LWDiD(BaseEstimator):
             )
             return np.nan, np.nan, None, None, 2, None
 
-        # Step 1: Estimate propensity score via logit
-        coefs_logit, probs = solve_logit(controls_matrix, treatment)
+        # Step 1: Estimate propensity score via logit, on rows sorted by treatment and
+        # covariates: rounding then cannot make the matches depend on the units' labels.
+        order = np.lexsort((*controls_matrix.T, treatment))
+        coefs_logit, sorted_probs = solve_logit(controls_matrix[order], treatment[order])
+        probs = np.empty_like(sorted_probs)
+        probs[order] = sorted_probs
 
         # Rank/convergence handling (round-19 review; mirrors ipw/dr):
         # NaN coefficients with FINITE probabilities are a reduced-rank
@@ -3561,7 +3608,7 @@ class LWDiD(BaseEstimator):
             )
         probs = np.clip(probs, trim_lo, trim_hi)
 
-        # Step 3: Nearest-neighbor matching (with replacement)
+        # Step 3: Nearest-neighbor matching
         p_treated = probs[treat_mask]
         p_control = probs[ctrl_mask]
         y_treated = y[treat_mask]
@@ -3581,15 +3628,22 @@ class LWDiD(BaseEstimator):
             distances = np.abs(p_treated[i] - p_control[valid_control_idx])
 
             if self.caliper is not None:
-                within_caliper = distances <= self.caliper
+                within_caliper = distances <= self.caliper + _PSM_TIE_TOL
                 if not within_caliper.any():
                     matched_y_control[i] = np.nan
                     continue
                 distances = np.where(within_caliper, distances, np.inf)
 
-            nearest_local = np.argsort(distances)[: self.n_neighbors]
+            # Controls closer than the last match, then those tied with it:
+            # all of them with replacement, else the first in unit order.
+            last = np.sort(distances)[: self.n_neighbors][-1]
+            closer = distances < last - _PSM_TIE_TOL
+            tied = np.flatnonzero(~closer & (distances <= last + _PSM_TIE_TOL))
+            if not self.with_replacement:
+                tied = tied[: self.n_neighbors - int(closer.sum())]
+            nearest_local = np.concatenate([np.flatnonzero(closer), tied])
             # Caliper contract: only within-caliper controls may be
-            # averaged. argsort places np.inf (out-of-caliper) LAST but
+            # averaged. The sort places np.inf (out-of-caliper) LAST but
             # still returns it, so a partial shortfall (>=1 but
             # < n_neighbors controls inside the caliper) used to average
             # arbitrarily distant controls into the counterfactual
@@ -3607,6 +3661,10 @@ class LWDiD(BaseEstimator):
         # Step 4: Compute ATT = mean(Y_treated - Y_matched_control)
         # Exclude NaN matches (from caliper)
         valid_matches = np.isfinite(matched_y_control)
+        if diagnostics_out is not None:
+            contributing = ctrl_mask.copy()
+            contributing[treat_mask] = valid_matches
+            diagnostics_out["contributing"] = contributing
         n_unmatched = int(np.isnan(matched_y_control).sum())
         if n_unmatched > 0:
             warnings.warn(
