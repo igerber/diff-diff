@@ -956,6 +956,16 @@ class TestIntervalLevel:
             result = permutation_test(data.assign(y=y + level), **args, n_permutations=99, seed=1)
             assert result.p_value == 0.01
 
+    def test_no_t_statistic_from_rounding_residue(self):
+        """Every assignment has an effect of exactly zero, computed as about 1e-13."""
+        unit, period = np.divmod(np.arange(120), 6)
+        data = pd.DataFrame({"unit": unit, "treated": (unit < 10) * 1, "post": (period >= 3) * 1})
+        data["y"] = 100 + data["treated"] + 0.5 * data["post"]
+        args = dict(outcome="y", treatment="treated", post="post", unit="unit")
+        result = permutation_test(data, **args, n_permutations=99, seed=1)
+        assert result.p_value == 1.0
+        assert np.isnan(result.t_stat)
+
     def test_degenerate_permutation_keeps_its_verdict(self, simple_panel_data):
         result = run_placebo_test(
             simple_panel_data.assign(outcome=0.0),

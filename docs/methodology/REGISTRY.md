@@ -7059,7 +7059,7 @@ where `ATT*_b` are the `B` valid permutation estimates and the `+1` includes the
 *Edge cases:*
 - **Permutation NaN-decoupling (deliberate):** the RI p-value is count-based and stays finite even when the permutation `se` is degenerate (`se == 0` for identical permutations, or `se` NaN at `n_valid == 1`), in which case `t_stat` is NaN. This intentionally departs from the bootstrap-NaN contract (non-finite SE → full NaN tuple), because the RI p-value does not depend on `se` (BDM fn 12: the placebo reference distribution is not standard normal, so the count-based RI p-value — not an `se`-based statistic — is the valid one). **Note:** intentional contract; see `tests/test_methodology_placebo.py::TestPlaceboInferenceContracts`.
 - NaN inference for undefined statistics:
-  - `permutation_test`: t_stat is NaN when the permutation SE is zero/degenerate (the p-value remains valid — see decoupling above).
+  - `permutation_test`: t_stat is NaN when the permutation SE is zero or no larger than the rounding allowance for ties (the p-value remains valid — see decoupling above).
   - `leave_one_out_test`: t_stat, p_value, CI are NaN when the LOO SE is zero (all LOO effects identical) or `< 2` valid effects.
   - **Note**: Defensive enhancement matching CallawaySantAnna NaN convention.
 - Fail-closed: `permutation_test` and `leave_one_out_test` raise `RuntimeError` if **all** refits fail; `permutation_test` emits a `UserWarning` when `> 10%` of permutations fail.

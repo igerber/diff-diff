@@ -883,7 +883,8 @@ def permutation_test(
         ci_upper = np.percentile(valid_effects, (1 - alpha / 2) * 100)
 
         # NOTE: Not using safe_inference — p_value is permutation-based, CI is percentile-based.
-        t_stat = original_att / se if np.isfinite(se) and se > 0 else np.nan
+        # Undefined when the permuted effects differ only by rounding.
+        t_stat = original_att / se if np.isfinite(se) and se > tie_tol else np.nan
 
         return record.returned(
             PlaceboTestResults(
