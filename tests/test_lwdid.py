@@ -2693,6 +2693,22 @@ class TestPSMUnmatchedTreated:
         assert [c["n_treated"] for c in res.cohort_effects.values()] == [12, 12]
         assert res.n_treated == res.aggregate("simple").n[0] == 24
 
+    def test_the_composite_regression_counts_its_own_treated_units(self):
+        # Period 3 has no controls, so three units of cohort 3 without a period 4 are in no
+        # estimable post cell, but their period 3 outcome enters the composite regression.
+        df = pd.DataFrame([(u, t, (3, 4, 0)[u // 6]) for u in range(18) for t in (1, 2, 3, 4)])
+        df.columns = ["unit", "time", "g"]
+        df["d"] = ((df["g"] > 0) & (df["time"] >= df["g"])).astype(int)
+        df["y"] = 3.0 * df["d"] + (df["unit"] * df["time"]) % 5
+        df = df[~((df["g"] == 0) & (df["time"] == 3)) & ~((df["unit"] < 3) & (df["time"] == 4))]
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            res = LWDiD(control_group="never_treated", vcov_type="classical").fit(df, **kw)
+        assert res.att_tau_omega_complete_case is None  # the composite is the headline
+        assert [c["n_treated"] for c in res.cohort_effects.values()] == [3, 6]
+        assert res.n_treated == res.aggregate("simple").n[0] == 12
+
     def test_one_adoption_date_counts_alike_on_both_paths(self):
         for staggered in (True, False):
             res = self._fit(self.MATCHED + self.UNMATCHED + self.NEVER, staggered, caliper=0.01)

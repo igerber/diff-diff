@@ -768,8 +768,10 @@ def fit_staggered(
     never_set = set(never_units)
     n_contrib_control = sum(1 for u in contributing_ids if u in never_set)
     # Treated units behind the headline ATT: a unit in the sample only as a control, or only
-    # in pre-treatment cells, is not one of them.
-    n_contrib_treated = sum(contributing_sizes.values())
+    # in pre-treatment cells, is not one of them. The composite regression has its own sample.
+    n_contrib_treated = sum(
+        (comp_surviving_sizes if composite_is_att else contributing_sizes).values()
+    )
     result = LWDiDResults(
         att=float(overall_effect),
         se=float(overall_se),
