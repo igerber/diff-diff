@@ -3776,6 +3776,9 @@ class TestIC03Survey:
                     rows += [dict(time=t, first_treat=g, x1=a, x2=b, outcome=y)] * n
         df = pd.DataFrame(rows, dtype=float)
         df["psu"] = np.arange(len(df)) % 10
+        # PSU effects that average 0 in every cell: the ATT stays 1, the SE is not 0.
+        noisy = (df["first_treat"] == 0) & (df["time"] == 2)
+        df.loc[noisy, "outcome"] += (df.loc[noisy, "psu"] - 4.5) / 10
         extra = df.iloc[[5]].assign(x1=1e10, x2=1e10, outcome=np.nan)
         fits = []
         for frame in (df, pd.concat([df, extra], ignore_index=True)):
@@ -3793,7 +3796,8 @@ class TestIC03Survey:
             )
         ref, res = fits
         np.testing.assert_allclose(res.att, 1.0, rtol=1e-10)
-        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10, atol=1e-12)
+        assert ref.se > 0.01
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
         assert res.survey_metadata.df_survey == ref.survey_metadata.df_survey
 
     @pytest.mark.parametrize("method", ["ipw", "dr"])

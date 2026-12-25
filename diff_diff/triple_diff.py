@@ -450,7 +450,11 @@ class TripleDifference(
             ``results.aggregate('group')`` (``balance_e`` is a keyword of
             ``aggregate()``), and the paper's
             Eq. 4.14 overall is ``results.aggregate('simple',
-            weights='event_time')``.
+            weights='event_time')``. In the staggered design a standard error
+            at the float64 rounding level of the outcome (at most ``1e-12`` of
+            its largest magnitude) is NaN together with its t-statistic,
+            p-value and confidence interval, with one ``RuntimeWarning``
+            naming the affected estimates; the point estimates are kept.
 
         Raises
         ------

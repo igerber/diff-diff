@@ -58,6 +58,19 @@ from diff_diff.staggered_jackknife import (
     few_treated_group_message,
     loo_effects_frame,
 )
+from diff_diff.utils import RoundingScreen
+
+
+def drop_withheld_horizons(
+    vcov: Optional[np.ndarray], index: Optional[List[Any]], withheld: List[Any]
+) -> Tuple[Optional[np.ndarray], Optional[List[Any]]]:
+    """An event-study covariance without the horizons whose SE was withheld."""
+    if vcov is None or index is None or not withheld:
+        return vcov, index
+    keep = [i for i, e in enumerate(index) if e not in withheld]
+    if not keep:
+        return None, None
+    return vcov[np.ix_(keep, keep)], [index[i] for i in keep]
 
 
 class _KitAggregator(CallawaySantAnnaAggregationMixin):
@@ -330,6 +343,9 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
     # public fields (positional-compat convention).
     reference_event_times: Optional[Tuple[Any, ...]] = None
     _aggregation_kit: Optional[Any] = field(default=None, repr=False, compare=False)
+    # True when fit() withheld the headline SE as rounding residue. No annotation,
+    # so it is not a dataclass field: estimators that never set it have nothing to store.
+    _headline_se_withheld = False
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
@@ -413,6 +429,11 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         # as fit shares one `precomputed` between them.
         precomputed = dict(kit.bookkeeping)
 
+        # Screens the inference this call returns (replay, jackknife or
+        # analytical). Kits without the scale (older pickles, estimators not
+        # covered yet) are not screened.
+        screen = RoundingScreen(kit.bookkeeping.get("outcome_scale"))
+
         # Bootstrap replay: re-run the fit-time multiplier bootstrap from the
         # kit-retained RNG state so the recompute levels carry percentile
         # inference matching a fit-time aggregation (to BLAS reassociation,
@@ -475,9 +496,11 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 precomputed=precomputed,
                 cband=kit.cband,
                 _replay_bitgen_state=spec.bitgen_state,
+                rounding_screen=screen,
             )
 
         agg = _KitAggregator(kit.alpha, kit.anticipation)
+        estimator = type(self).__name__.replace("Results", "")
 
         if level == "group":
             effects = agg._aggregate_by_group(
@@ -506,7 +529,11 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                     alpha=kit.alpha,
                     anticipation=kit.anticipation,
                     groups=self.groups,
+                    screen=screen,
                 )
+            if boot_replay is None and jackknife is None:
+                screen.rows(effects, "group")
+            screen.warn(estimator, ("group",), stacklevel=3)
             return self._group_effects_to_aggregation(effects, kit)
 
         # event_study -> the unified EventStudyResults container (row M-092)
@@ -551,8 +578,14 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 groups=self.groups,
                 time_periods=self.time_periods,
                 balance_e=balance_e,
+                screen=screen,
             )
             es_df = float(jackknife.n_replicates - 1)
+        elif boot_replay is None:
+            es_vcov, es_vcov_index = drop_withheld_horizons(
+                es_vcov, es_vcov_index, screen.rows(es.effects, "event")
+            )
+        screen.warn(estimator, ("event",), stacklevel=3)
         # `build_event_study_surface` reads the surface off a RESULTS object.
         # Under the immutability contract we cannot populate `self`, so a
         # throwaway carrier holds the freshly computed values.
