@@ -4628,7 +4628,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             _few_note = (
                 "A comparison group that is alone in its cohort within its state "
                 "set, or whose cohort there lies mostly in one PSU, is compared "
-                "with that cohort in the other sets and keeps its own variance. "
+                "with that cohort in the other sets; if one PSU also holds most of the "
+                "cohort over all sets, most of its variance is still missing. "
                 if _cohorts.uses_pooled is not None and _cohorts.uses_pooled.any()
                 else ""
             )
