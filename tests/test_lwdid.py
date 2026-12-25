@@ -2708,6 +2708,25 @@ class TestPSMUnmatchedTreated:
         assert res.att_tau_omega_complete_case is None  # the composite is the headline
         assert [c["n_treated"] for c in res.cohort_effects.values()] == [3, 6]
         assert res.n_treated == res.aggregate("simple").n[0] == 12
+        assert (res.n_obs, res.n_control) == (18, 6)
+
+    @pytest.mark.parametrize("vcov_type", ["classical", "hc1"])
+    def test_the_headline_counts_are_one_sample(self, vcov_type):
+        # No control has period 2 and ten of the twelve early adopters lack period 3, so the
+        # cells use 14 of the 24 units that the composite regression uses.
+        df = pd.DataFrame([(u, t, (2, 2, 3, 0)[u // 6]) for u in range(24) for t in (1, 2, 3)])
+        df.columns = ["unit", "time", "g"]
+        df["d"] = ((df["g"] > 0) & (df["time"] >= df["g"])).astype(int)
+        df["y"] = 2.0 * df["d"] + (df["unit"] * df["time"]) % 5
+        df = df[~((df["g"] == 0) & (df["time"] == 2)) & ~((df["unit"] < 10) & (df["time"] == 3))]
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            res = LWDiD(control_group="never_treated", vcov_type=vcov_type).fit(df, **kw)
+        assert res.att_tau_omega_complete_case is None  # the composite is the headline
+        assert (res.n_obs, res.n_treated, res.n_control) == (24, 18, 6)
+        if vcov_type == "classical":
+            assert res.df_inference == res.n_obs - 2
 
     def test_one_adoption_date_counts_alike_on_both_paths(self):
         for staggered in (True, False):

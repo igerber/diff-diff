@@ -22,3 +22,5 @@
 - **`LWDiD` with several adoption dates:** the overall `n_treated` no longer counts treated units
   that were in the sample only as controls of an earlier cohort or only in pre-treatment cells,
   for every estimation method. It is the number of treated units behind the overall ATT.
+  When the overall ATT comes from the composite regression, `n_obs` and `n_control` now describe
+  that regression's sample too; on unbalanced panels they could leave out units it used.
