@@ -182,6 +182,21 @@ Poisson QMLE for non-negative outcomes
     r_pois.aggregate('event_study').aggregate('group').aggregate('simple')
     print(r_pois.summary())
 
+The Poisson fit raises ``ValueError`` when it does not converge. Groups of observations
+with only zero counts can leave some coefficients without a finite estimate. The fit
+raises when a cohort-time cell's counterfactual depends on those coefficients, for
+example when every never-treated unit has only zero counts. It gives a warning when the
+ATTs are identified all the same: a treated cell with no events, or comparison units
+with events before treatment and none after, whose counterfactual mean is zero. It also
+raises when rounding could decide between the two, which can happen when a covariate varies
+much less in the cells that determine its slope than in the cells with only zero counts.
+Such a refusal does not mean that the ATT is unidentified: it also happens for a covariate
+value just inside the edge of the range that the zero counts cover. There is one exception
+to raising: a value that cannot be told apart from the edge is taken to lie on it when the
+estimated rounding error is at most ``1e-10`` (covariates on a common scale). For such a near
+tie the reported ATT can be wrong, because the counterfactual mean on either side of the edge
+can be finite, zero or unbounded.
+
 Logit for binary outcomes
 (follows Stata ``jwdid y, method(logit)``)::
 

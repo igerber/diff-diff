@@ -2312,6 +2312,107 @@ class TestStackedDiDCovariateBalance:
         b = _cb_fit(df, balance="entropy", covariates=["x2"])
         assert abs(a.att - b.att) < 1e-8
 
+    @pytest.mark.parametrize("units", [1e-14, 1e-6, 1e4, 1e12])
+    def test_covariate_units_do_not_matter(self, units):
+        # Large units used to raise and small ones to stop before balancing (#1065).
+        df = _balance_panel(seed=6)
+        expected = _cb_fit(df, balance="entropy", covariates=["x"])
+        res = _cb_fit(df.assign(x=df["x"] * units), balance="entropy", covariates=["x"])
+        assert res.att == pytest.approx(expected.att, abs=1e-8)
+        assert res.se == pytest.approx(expected.se, rel=1e-6)
+        assert abs(res.att - _cb_fit(df, balance="none").att) > 1e-3  # balancing matters here
+        for cohort, d in res.balance_diagnostics.items():
+            # Imbalances are reported in the covariate's units.
+            pre = expected.balance_diagnostics[cohort]["max_imbalance_pre"]
+            assert d["max_imbalance_pre"] == pytest.approx(pre * units)
+            assert d["max_imbalance_post"] < 1e-7 * units
+
+    def test_infeasible_error_names_the_covariate_worst_in_standard_deviations(self):
+        df = _balance_panel(infeasible=True)
+        noise = np.random.default_rng(0).normal(size=df["unit"].max() + 1)
+        df["big"] = 1e9 * noise[df["unit"]]
+        df["x"] *= 1e-6
+        with pytest.raises(ValueError, match="worst covariate 'x'"):
+            _cb_fit(df, balance="entropy", covariates=["big", "x"])
+
+    def test_nearly_equal_covariates_are_balanced_on_their_difference(self):
+        df = _balance_panel(seed=6)
+        sign = np.where(df["unit"] % 2 == 0, 1024.0, -1024.0)
+        near = df.assign(big=sign, sum=sign + 2.0**-18 * df["x"])
+        expected = _cb_fit(near, balance="entropy", covariates=["big", "x"])
+        res = _cb_fit(near, balance="entropy", covariates=["big", "sum"])
+        assert res.att == pytest.approx(expected.att, abs=1e-6)
+        assert res.se == pytest.approx(expected.se, rel=1e-5)
+        alone = _cb_fit(near, balance="entropy", covariates=["big"])
+        assert abs(alone.att - expected.att) > 1e-3  # balancing x matters here
+        # Closer still, rounding would decide the weights.
+        near["sum"] = sign + 2.0**-37 * df["x"].round()
+        with pytest.raises(ValueError, match="cohort a=.*nearly linearly dependent"):
+            _cb_fit(near, balance="entropy", covariates=["big", "sum"])
+        # A combination that differs between the arms but is constant among the controls.
+        near["sum"] = sign + 2.0**-18 * (df["first_treat"] > 0)
+        with pytest.raises(ValueError, match="cohort"):
+            _cb_fit(
+                near, balance="entropy", clean_control="never_treated", covariates=["big", "sum"]
+            )
+
+    def test_covariate_constant_among_the_controls_must_match(self):
+        df = _balance_panel(seed=6)
+        df["flag"] = df["first_treat"].between(1, 100).astype(float) * 1e-10
+        with pytest.raises(ValueError, match="worst covariate 'flag'"):
+            _cb_fit(df, balance="entropy", covariates=["x", "flag"])
+
+    @pytest.mark.parametrize(
+        "constant, values",
+        [
+            (0.0, [0.1, 0.2, -0.1, -0.2]),  # added up in this order, the sum is not zero
+            (0.0, [0.1, -0.1, 0.2, -0.2]),
+            (0.1, [1000.1, -999.9]),  # a mean far smaller than the values
+        ],
+    )
+    def test_covariate_constant_among_the_controls_that_matches_up_to_rounding(
+        self, constant, values
+    ):
+        # Every cohort has 20 units with consecutive labels.
+        df = _balance_panel(seed=6)
+        treated = df["first_treat"] > 0
+        cycled = np.resize(values, df["unit"].max() + 1)[df["unit"]]
+        df["flat"] = np.where(treated, cycled, constant)
+        kw = dict(balance="entropy", clean_control="never_treated")
+        res = _cb_fit(df, covariates=["flat"], **kw)
+        plain = _cb_fit(df, balance="none", clean_control="never_treated")
+        assert res.att == pytest.approx(plain.att, rel=1e-12)
+        assert res.se == pytest.approx(plain.se, rel=1e-12)
+        df.loc[df["unit"] == 1, "flat"] += 1e-9  # a real difference
+        with pytest.raises(ValueError, match="worst covariate 'flat'"):
+            _cb_fit(df, covariates=["flat"], **kw)
+
+    @pytest.mark.parametrize("spread", [5e-16, 1e-13, 1e-3])
+    def test_controls_that_vary_far_less_than_the_treated_are_balanced(self, spread):
+        # Treated x is -1 or 1, control x is -spread or spread; all means are zero, so the
+        # control weights are uniform. The outcome of a control moves by -1 or 1 with its x.
+        noise = 0.05 * np.random.default_rng(0).normal(size=(80, 3))
+        rows = []
+        for unit in range(80):
+            sign, treated = (-1.0 if unit % 40 < 20 else 1.0), unit < 40
+            for t in (1, 2, 3):
+                change = (2.0 if treated else sign) * (t > 1)
+                x = sign * (1.0 if treated else spread)
+                rows.append((unit, t, 2 * treated, x, change + noise[unit, t - 1]))
+        df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
+
+        def fit(data, balance, **covariates):
+            return StackedDiD(kappa_pre=1, kappa_post=1, balance=balance).fit(
+                data, "y", "unit", "time", "first_treat", **covariates
+            )
+
+        plain = fit(df, "none")
+        for data in (df, df.iloc[::-1]):
+            res = fit(data, "entropy", covariates=["x"])
+            assert res.att == pytest.approx(plain.att, abs=1e-6)
+            assert res.se == pytest.approx(plain.se, rel=1e-5)
+        assert plain.att == pytest.approx(2.0, abs=0.05)
+
     def test_balance_on_plain_fit(self):
         # balancing works on a plain fit; since M-024 the surface (and the
         # hc2_bm BM-DOF machinery) no longer branches on fit-time
