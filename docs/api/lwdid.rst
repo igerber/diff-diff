@@ -619,6 +619,16 @@ Restrictions
 - **PSM matching** — when ``estimation_method='psm'``, unmatched treated units
   (no control within ``caliper``) receive NaN and are excluded from the
   ATT. A ``UserWarning`` reports the count of dropped treated units.
+  With replacement (the default), every control tied at the last matched
+  distance is used and the matches are averaged, so a treated unit can have
+  more than ``n_neighbors`` matches. Categorical covariates are a common
+  source of ties. Distances that differ by at most ``1e-8`` are tied, and
+  controls up to ``caliper + 1e-8`` away are within the caliper.
+  With ``with_replacement=False`` treated units are matched one after the
+  other in the order of their identifiers, and of several tied controls the
+  first identifiers are taken. This order is a convention: the ATT does not
+  depend on the order of the rows, but it does depend on how the units are
+  labelled. Strings sort as text, so ``"u10"`` comes before ``"u2"``.
 - **Propensity score trimming** — IPW/DR clip estimated propensity scores
   to ``[pscore_trim, 1 - pscore_trim]`` (default 0.01/0.99) for
   numerical stability. Extreme scores indicate poor overlap (violation of

@@ -42,6 +42,10 @@ _VALID_ESTIMATION_METHODS = ("reg", "ipw", "dr", "psm")
 _VALID_VCOV_TYPES = ("classical", "hc1", "hc2", "hc3")
 _VALID_CONTROL_GROUPS = ("never_treated", "not_yet_treated")
 
+# Propensity-score distances closer than this are tied in matching. The same fit on shuffled
+# rows moves a distance by up to 6e-10 (REGISTRY.md, LWDiD).
+_PSM_TIE_TOL = 1e-8
+
 # Propensity score trimming bounds for numerical stability
 #: Column names written into internal estimation/plotting frames. A user
 #: role column with one of these names would be silently overwritten
@@ -482,12 +486,18 @@ class LWDiD(BaseEstimator):
         ``(0, 0.5)`` and large enough that ``1 - pscore_trim < 1`` in
         float64 (a sub-ulp trim would disable the upper clip).
     n_neighbors : int, default 1
-        Number of nearest neighbors for PSM matching.
+        Number of nearest neighbors for PSM matching. With replacement,
+        every control tied with the last one is used too, so a treated
+        unit can have more matches; they are averaged with equal weights.
     caliper : float or None, default None
-        Maximum allowable distance for PSM matches. Unmatched treated
+        Maximum allowable distance for PSM matches, applied with a
+        tolerance of ``1e-8`` for rounding of the scores. Unmatched treated
         units (no control within caliper) receive NaN.
     with_replacement : bool, default True
-        Whether PSM matching is done with replacement.
+        Whether PSM matching is done with replacement. Without
+        replacement, treated units are matched in the order of their
+        identifiers, and of several tied controls the first identifiers
+        are taken, so the ATT depends on how the units are labelled.
     n_jobs : int, default 1
         Execution parallelism for the common-timing bootstrap
         (ThreadPoolExecutor when > 1; experimental). Purely an execution
@@ -738,6 +748,12 @@ class LWDiD(BaseEstimator):
         # re-init covers most mutations; this closes direct-attribute edits).
         self._validate_vcov_config(self.vcov_type, self.estimation_method, cluster)
         self._validate_inputs(df, outcome, unit, time, treatment, first_treat, cluster, covariates)
+        if self.estimation_method == "psm":
+            # Rounding of the scores, and the order of the units without replacement, can
+            # change the matches: take the units in the order of their identifiers (by
+            # value, as groupby sorts them), not that of the rows.
+            unit_rank = df.groupby(df[unit].to_numpy()).ngroup().to_numpy()
+            df = df.iloc[np.argsort(unit_rank, kind="stable")]
         if cluster is not None:
             from diff_diff.linalg import effective_cluster_count
 
@@ -3446,7 +3462,10 @@ class LWDiD(BaseEstimator):
         For each treated unit, find the nearest control unit(s) by
         propensity score (1:n_neighbors nearest-neighbor matching, 1:1 by
         default, with replacement by default), then compute ATT as the
-        average difference between treated and matched controls.
+        average difference between treated and matched controls. With
+        replacement, all controls tied at the last matched distance are
+        used; without it, the first of them. ``fit()`` passes the units in
+        the order of their identifiers.
 
         Parameters
         ----------
@@ -3561,7 +3580,7 @@ class LWDiD(BaseEstimator):
             )
         probs = np.clip(probs, trim_lo, trim_hi)
 
-        # Step 3: Nearest-neighbor matching (with replacement)
+        # Step 3: Nearest-neighbor matching
         p_treated = probs[treat_mask]
         p_control = probs[ctrl_mask]
         y_treated = y[treat_mask]
@@ -3581,15 +3600,22 @@ class LWDiD(BaseEstimator):
             distances = np.abs(p_treated[i] - p_control[valid_control_idx])
 
             if self.caliper is not None:
-                within_caliper = distances <= self.caliper
+                within_caliper = distances <= self.caliper + _PSM_TIE_TOL
                 if not within_caliper.any():
                     matched_y_control[i] = np.nan
                     continue
                 distances = np.where(within_caliper, distances, np.inf)
 
-            nearest_local = np.argsort(distances)[: self.n_neighbors]
+            # Controls closer than the last match, then those tied with it:
+            # all of them with replacement, else the first in unit order.
+            last = np.sort(distances)[: self.n_neighbors][-1]
+            closer = distances < last - _PSM_TIE_TOL
+            tied = np.flatnonzero(~closer & (distances <= last + _PSM_TIE_TOL))
+            if not self.with_replacement:
+                tied = tied[: self.n_neighbors - int(closer.sum())]
+            nearest_local = np.concatenate([np.flatnonzero(closer), tied])
             # Caliper contract: only within-caliper controls may be
-            # averaged. argsort places np.inf (out-of-caliper) LAST but
+            # averaged. The sort places np.inf (out-of-caliper) LAST but
             # still returns it, so a partial shortfall (>=1 but
             # < n_neighbors controls inside the caliper) used to average
             # arbitrarily distant controls into the counterfactual

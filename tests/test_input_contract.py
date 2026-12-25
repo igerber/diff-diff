@@ -5256,11 +5256,10 @@ def test_ic08_row_order(path, kind):
     _check_unchanged(path, kind, ROW_ORDERS[kind](INVARIANCE_PATHS[path][2]), 1e-8)
 
 
-@pytest.mark.xfail(strict=True, raises=ResultMoved, reason="#1085")
 @pytest.mark.parametrize("timing", [{}, dict(first_treat="g")], ids=["common", "staggered"])
 @pytest.mark.parametrize("replace", [True, False], ids=["tied", "without-replacement"])
 def test_ic08_row_order_of_matching(replace, timing):
-    """Matching depends on row order with tied scores, and without replacement in any case."""
+    """Tied controls are averaged; without replacement, units are matched in identifier order."""
     if replace:  # one binary covariate: controls with the same score and other outcomes
         size, treated = [10, 10, 10, 20, 20], [1, 0, 0, 1, 0]
         x, change = np.repeat([0.0, 0.0, 0.0, 1.0, 1.0], size), [15.0, 0.0, 12.0, 15.0, 0.0]
@@ -5280,8 +5279,7 @@ def test_ic08_row_order_of_matching(replace, timing):
     swapped = data.iloc[np.r_[order, order + n]]
     plain, moved = _fit("LWDiD", ctor, data, kw).att, _fit("LWDiD", ctor, swapped, kw).att
     assert np.isfinite([plain, moved]).all()
-    if abs(plain - moved) > 1e-8:
-        raise ResultMoved(f"{plain} and {moved}")
+    assert abs(plain - moved) <= 1e-8
 
 
 @pytest.mark.parametrize("path, kind", _cases(("ordered",) + PERMUTED, UNIT_LABEL_PATHS))

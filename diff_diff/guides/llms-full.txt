@@ -1327,9 +1327,9 @@ LWDiD(
     n_bootstrap: int = 0,                # 0 = analytical. Common timing: unit/cluster bootstrap for the HEADLINE inference AND a Rademacher multiplier bootstrap with sup-t bands for the post-period event-study surface. Staggered: multiplier bootstrap for the EVENT-STUDY surface only (overall/cohort stay analytical). Rejected (>0) for psm - the standard bootstrap is invalid for matching (Abadie & Imbens 2008).
     seed: int | None = None,
     pscore_trim: float = 0.01,           # Propensity clipping bound (ipw/dr/psm)
-    n_neighbors: int = 1,                # PSM: 1:k nearest-neighbor matching
+    n_neighbors: int = 1,                # PSM: 1:k nearest-neighbor matching; with replacement, controls tied with the k-th are all used
     caliper: float | None = None,        # PSM: max match distance; unmatched treated dropped with warning
-    with_replacement: bool = True,       # PSM matching with replacement
+    with_replacement: bool = True,       # PSM matching with replacement; False matches in unit-identifier order, so the ATT depends on how units are labelled
     n_jobs: int = 1,                     # Execution only; seeded results identical for every n_jobs
 )
 ```

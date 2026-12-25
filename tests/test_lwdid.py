@@ -2419,6 +2419,143 @@ class TestPSMCaliperContract:
         np.testing.assert_allclose(res.att, 2.0, atol=1e-10)
 
 
+class TestPSMRowOrder:
+    """The matched ATT does not depend on row order (#1085). With replacement, every control
+    tied at the last matched distance is used; without it, units are taken in identifier order.
+    """
+
+    @staticmethod
+    def _atts(timing=None, ids=None, **ctor):
+        """The ATT of rows in unit order and of two shuffles."""
+        # x, treated, units, change in y. Scores: 10/30 at x=0 and 20/40 at x=1.
+        cells = [(0, 1, 10, 15), (0, 0, 10, 0), (0, 0, 10, 12), (1, 1, 20, 15), (1, 0, 20, 0)]
+        x, d, dy = np.array([(x, d, dy) for x, d, n, dy in cells for _ in range(n)]).T
+        units = pd.DataFrame(dict(unit=np.arange(70) if ids is None else ids, x=x * 1.0, g=2 * d))
+        before = units.assign(time=1, d=0, y=0.0)
+        df = pd.concat([before, units.assign(time=2, d=d, y=dy * 1.0)], ignore_index=True)
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"])
+        est = LWDiD(estimation_method="psm", **ctor)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            return [
+                est.fit(data, **kw, **(timing or {})).att
+                for data in (df, *(df.sample(frac=1, random_state=seed) for seed in (0, 1)))
+            ]
+
+    @pytest.mark.parametrize("timing", [{}, {"first_treat": "g"}], ids=["common", "staggered"])
+    @pytest.mark.parametrize(
+        "ctor, expected",
+        [
+            # Controls average 6 at x=0 and 0 at x=1: (10 * (15 - 6) + 20 * (15 - 0)) / 30.
+            (dict(n_neighbors=1), 13.0),
+            (dict(n_neighbors=3), 13.0),
+            # 25 matches need the other cell too, so all 40 controls (average 3): 15 - 3.
+            (dict(n_neighbors=25), 12.0),
+            # The other cell is 1/2 - 1/3 away: outside this caliper, and exactly on the next.
+            (dict(n_neighbors=25, caliper=0.1), 13.0),
+            (dict(n_neighbors=25, caliper=1 / 2 - 1 / 3), 12.0),
+        ],
+    )
+    def test_with_replacement(self, ctor, expected, timing):
+        np.testing.assert_allclose(self._atts(timing, **ctor), expected, atol=1e-10)
+
+    @pytest.mark.parametrize("timing", [{}, {"first_treat": "g"}], ids=["common", "staggered"])
+    def test_rounding_at_the_caliper(self, timing):
+        """Rounding decides whether the other cell is within this caliper, so the propensity
+        model must see the units in the same order whatever the order of the rows."""
+        x, d = np.repeat([0.0, 0, 1, 1], [10, 20, 20, 20]), np.repeat(
+            [1, 0, 1, 0], [10, 20, 20, 20]
+        )
+        dy = np.where(d == 1, 15.0, np.where(np.arange(70) % 2, 50.0 * x, 50.0))
+        units = pd.DataFrame(dict(unit=np.arange(70), x=x, g=2 * d))
+        before = units.assign(time=1, d=0, y=0.0)
+        df = pd.concat([before, units.assign(time=2, d=d, y=dy)], ignore_index=True)
+        est = LWDiD(estimation_method="psm", n_neighbors=25, caliper=1 / 6 - 1e-8)
+        kw = dict(outcome="y", unit="unit", time="time", treatment="d", covariates=["x"], **timing)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            atts = [est.fit(df, **kw).att]
+            atts += [est.fit(df.sample(frac=1, random_state=s), **kw).att for s in range(20)]
+        # A control at x=0 changes by 25 on average, one at x=1 by 50. All 40 controls: 37.5.
+        both, own = 15 - 37.5, 15 - (10 * 25 + 20 * 50) / 30
+        assert np.isclose(atts[0], [both, own], atol=1e-10).any()
+        np.testing.assert_allclose(atts, atts[0], atol=1e-10)
+
+    @pytest.mark.parametrize("with_replacement", [True, False])
+    def test_missing_unit_column(self, with_replacement):
+        df = pd.DataFrame(dict(unit=[1, 1], time=[1, 2], d=[0, 0], y=[0.0, 1.0], x=[0.0, 0.0]))
+        kw = dict(outcome="y", time="time", treatment="d", covariates=["x"])
+        with pytest.raises(ValueError, match="Columns not found in data: .'Unit'"):
+            est = LWDiD(estimation_method="psm", with_replacement=with_replacement)
+            est.fit(df, unit="Unit", **kw)
+
+    @pytest.mark.parametrize("timing", [{}, {"first_treat": "g"}], ids=["common", "staggered"])
+    @pytest.mark.parametrize(
+        "ctor, expected",
+        [
+            # The 10 treated units at x=0 take the first 10 controls there (y=0), not the
+            # other 10 (y=12); at x=1 every control has y=0.
+            (dict(n_neighbors=1), 15.0),
+            (dict(n_neighbors=1, caliper=0.1), 15.0),
+            # Matches at x=0, in unit order: three times (0, 0, 0), then (0, 12, 12), twice
+            # (12, 12, 12), then (12, 12) and one control from x=1, then nine from x=1. The
+            # 10 controls left serve 4 of the units at x=1.
+            (dict(n_neighbors=3), 15 - (8 + 12 + 12 + 8) / 14),
+            # No control from the other cell: the seventh unit keeps (12, 12), the next three
+            # have no match, and the 20 controls at x=1 serve 7 units.
+            (dict(n_neighbors=3, caliper=0.1), 15 - (8 + 12 + 12 + 12) / 14),
+        ],
+    )
+    def test_without_replacement(self, ctor, expected, timing):
+        atts = self._atts(timing, with_replacement=False, **ctor)
+        np.testing.assert_allclose(atts, expected, atol=1e-10)
+
+    @pytest.mark.parametrize(
+        "ids",
+        [
+            [f"u{i:02d}" for i in range(70)],
+            # By value, not by the order of the categories.
+            pd.Categorical(range(70), categories=range(69, -1, -1)),
+            pd.date_range("2020-01-01", periods=70),
+            [i if i < 20 else f"u{i:02d}" for i in range(70)],  # integers before strings
+        ],
+        ids=["string", "categorical", "datetime", "mixed"],
+    )
+    def test_without_replacement_identifier_types(self, ids):
+        atts = self._atts(ids=ids, n_neighbors=3, with_replacement=False)
+        np.testing.assert_allclose(atts, 15 - 40 / 14, atol=1e-10)
+
+    def test_without_replacement_follows_the_labels(self):
+        """The documented convention: with the labels of the two groups of controls at x=0
+        swapped, the 10 treated units there take the controls with y=12."""
+        ids = np.r_[0:10, 20:30, 10:20, 30:70]
+        atts = self._atts(ids=ids, with_replacement=False)
+        np.testing.assert_allclose(atts, (10 * (15 - 12) + 20 * 15) / 30, atol=1e-10)
+
+    @pytest.mark.parametrize(
+        "p_control, n_neighbors, replace, expected",
+        [
+            ([0.4, 0.6, 0.3], 1, True, 10 - (0 + 6) / 2),  # tied on either side
+            ([0.4, 0.6, 0.3], 3, True, 10 - (0 + 6 + 9) / 3),
+            ([0.4, 0.4 + 1e-13, 0.4 - 1e-13], 1, True, 10 - (0 + 6 + 9) / 3),  # rounding
+            ([0.4, 0.4 + 1e-6, 0.3], 1, True, 10 - 6),  # close, not tied
+            # Without replacement: the first of the tied controls, whichever rounds closer.
+            ([0.4, 0.4 + 1e-13, 0.4 - 1e-13], 1, False, 10),
+            ([0.4 - 1e-13, 0.4, 0.4 + 1e-13], 2, False, 10 - (0 + 6) / 2),
+            ([0.4, 0.4 + 1e-13, 0.45], 2, False, 10 - (0 + 9) / 2),
+            ([0.4, 0.4 + 1e-6, 0.3], 1, False, 10 - 6),
+        ],
+    )
+    def test_what_counts_as_tied(self, monkeypatch, p_control, n_neighbors, replace, expected):
+        scores = np.array([0.5, *p_control])
+        monkeypatch.setattr("diff_diff.lwdid.solve_logit", lambda *a, **k: (np.zeros(2), scores))
+        est = LWDiD(estimation_method="psm", n_neighbors=n_neighbors, with_replacement=replace)
+        y, d = np.array([10.0, 0.0, 6.0, 9.0]), np.array([1, 0, 0, 0])
+        with pytest.warns(UserWarning, match="NaN inference"):
+            att = est._estimate_psm(y, d, np.zeros((4, 1)), None, 4)[0]
+        np.testing.assert_allclose(att, expected, atol=1e-12)
+
+
 class TestSilentDataHandling:
     """LWDiD fix-wave WS8 (campaign findings): NaN covariates silently
     dropped units on cell paths while poisoning the common-timing OLS;
