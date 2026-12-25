@@ -378,6 +378,15 @@ def _absorbed_fe_vcov_scale(n_eff: float, k_eff: int, df_adjustment: int) -> flo
     return denom_visible / denom_full
 
 
+class _PoissonNotConverged(ValueError):
+    """``solve_poisson`` did not converge; ``kept_cols`` are the columns it fitted."""
+
+    # The default lets pickle rebuild the exception, for example in a process pool.
+    def __init__(self, message: str, kept_cols: Optional[np.ndarray] = None):
+        super().__init__(message)
+        self.kept_cols = kept_cols
+
+
 class InvalidClusterKAdjustment(ValueError):
     """Raised when ``cluster_k_adjustment`` is passed where it cannot apply.
 
@@ -5521,8 +5530,11 @@ def solve_poisson(
     rank_deficient_action: str = "warn",
     weights: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Poisson IRLS (Newton-Raphson with log link).
+    """Poisson quasi-maximum likelihood (Newton-Raphson with log link).
 
+    The fitted means depend on ``X`` only through its column space, so rescaling a column
+    changes nothing, and neither does adding a constant to one when the design spans a
+    constant. In that case they also scale with ``y``. The scale of the weights does not matter.
     Does NOT prepend an intercept — caller must include one if needed.
     Returns (beta, W_final) where W_final = mu_hat (used for sandwich vcov).
 
@@ -5530,11 +5542,14 @@ def solve_poisson(
     ----------
     X : (n, k) design matrix (caller provides intercept / group FE dummies)
     y : (n,) non-negative count outcomes
-    max_iter : maximum IRLS iterations
-    tol : convergence threshold on sup-norm of coefficient change
-    init_beta : optional starting coefficient vector; if None, zeros are used
-        with the first column treated as the intercept and initialized to
-        log(mean(y)) to improve convergence for large-scale outcomes.
+    max_iter : maximum Newton iterations
+    tol : convergence threshold. The fit stops when the squared Newton decrement
+        ``score' H^-1 score`` is at most ``tol**2`` times the (weighted) sum of the
+        fitted means, and no row with a positive outcome still moves by more than
+        ``10 * tol`` in the linear predictor.
+    init_beta : optional starting coefficient vector; if None, the fit starts from the
+        design's closest approximation to the constant log(mean(y)), which is the
+        intercept-only fit when the design spans a constant.
     rank_deficient_action : {"warn", "error", "silent"}
         How to handle rank-deficient design matrices. Mirrors solve_ols/solve_logit.
     weights : (n,) optional observation weights (e.g. survey sampling weights).
@@ -5545,6 +5560,19 @@ def solve_poisson(
     -------
     beta : (k,) coefficient vector (NaN for dropped columns if rank-deficient)
     W : (n,) final fitted means mu_hat (weights for sandwich vcov)
+
+    Raises
+    ------
+    ValueError
+        If the fit does not converge, or if the outcome is zero in every row with
+        positive weight, where no finite fit exists.
+
+    Notes
+    -----
+    Rows with a zero outcome can have no finite best linear predictor (for example, all
+    rows of a dummy). The fit then converges with their fitted means numerically zero,
+    and the coefficients concerned are large and arbitrary. The caller must check that
+    what it reports does not depend on them.
     """
     n, k_orig = X.shape
 
@@ -5642,61 +5670,84 @@ def solve_poisson(
                 f"Cannot identify Poisson model."
             )
 
-    if init_beta is not None:
-        beta = init_beta[kept_cols].copy() if len(dropped_cols) > 0 else init_beta.copy()
-    else:
-        beta = np.zeros(k)
-        # Initialise the intercept to log(mean(y)) so the first IRLS step
-        # starts near the unconditional mean rather than exp(0)=1, which
-        # causes overflow when y is large (e.g. employment levels).
-        mean_y = float(np.mean(y))
-        if mean_y > 0:
-            beta[0] = np.log(mean_y)
-
-    def _loglik(index: np.ndarray) -> float:
-        index = np.clip(index, -500, 500)
-        terms = y * index - np.exp(index)
-        return float(np.sum(terms if weights is None else weights * terms))
-
-    for _ in range(max_iter):
-        eta = np.clip(X @ beta, -500, 500)
-        mu = np.exp(eta)
-        if weights is not None:
-            score = X.T @ (weights * (y - mu))
-            hess = X.T @ ((weights * mu)[:, None] * X)
-        else:
-            score = X.T @ (y - mu)
-            hess = X.T @ (mu[:, None] * X)
-        try:
-            delta = np.linalg.solve(hess + 1e-12 * np.eye(k), score)
-        except np.linalg.LinAlgError:
-            warnings.warn(
-                "solve_poisson: Hessian is singular at iteration. "
-                "Design matrix may be rank-deficient.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-            break
-        # Newton can overshoot, so the step is halved until the likelihood does not
-        # fall. A cap on the coefficients would depend on the units of the columns: it
-        # stopped the solver early when a column is small and its coefficient large.
-        base = _loglik(X @ beta)
-        for _halving in range(60):
-            if _loglik(X @ (beta + delta)) >= base - 1e-12 * abs(base):
-                break
-            delta = delta / 2
-        beta_new = beta + delta
-        if np.max(np.abs(beta_new - beta)) < tol:
-            beta = beta_new
-            break
-        beta = beta_new
-    else:
-        warnings.warn(
-            "solve_poisson did not converge in {} iterations".format(max_iter),
-            RuntimeWarning,
-            stacklevel=2,
+    # Fit on the rows with positive weight; the others only get a prediction.
+    w_all = np.ones(n) if weights is None else weights
+    fitted = w_all > 0
+    X_fit, y_fit, w_fit = X[fitted], np.asarray(y, dtype=np.float64)[fitted], w_all[fitted]
+    positive = y_fit > 0
+    if not positive.any():
+        raise ValueError(
+            "The Poisson outcome is zero in every row with positive weight, so there is no "
+            "finite fit."
         )
-    mu_final = np.exp(np.clip(X @ beta, -500, 500))
+
+    # Iterate in an orthonormal basis of the design. It is the same for any units or level
+    # of the columns, and carrying eta along avoids the cancellation of X @ beta.
+    col_norms = np.sqrt(np.einsum("ij,ij->j", X_fit, X_fit))
+    Q, R = np.linalg.qr(X_fit / col_norms)
+    if init_beta is not None:
+        start = np.asarray(init_beta, dtype=np.float64)
+        gamma = R @ ((start[kept_cols] if len(dropped_cols) > 0 else start) * col_norms)
+    else:
+        gamma = Q.T @ np.full(len(y_fit), np.log(np.average(y_fit, weights=w_fit)))
+    eta = Q @ gamma
+    converged = False
+    iteration = 0
+    for iteration in range(1, max_iter + 1):
+        mu = np.exp(eta)
+        w_mu = w_fit * mu
+        hess = Q.T @ (w_mu[:, None] * Q)
+        if not np.all(np.isfinite(hess)):
+            break
+        d = np.sqrt(np.diag(hess))
+        d = np.where(d > 0, d, 1.0)
+        score = (Q.T @ (w_fit * (y_fit - mu))) / d
+        # Small eigenvalues are floored, not discarded: a direction with little information
+        # but a nonzero score must not count as solved.
+        eigval, eigvec = np.linalg.eigh(hess / np.outer(d, d))
+        eigval = np.maximum(eigval, 8 * k * np.finfo(np.float64).eps * eigval[-1])
+        step = eigvec @ ((eigvec.T @ score) / eigval)
+        decrement = float(score @ step)
+        d_gamma = step / d
+        d_eta = Q @ d_gamma
+        # The first condition is on the whole sample; the second keeps a group with large
+        # fitted means from hiding one with small ones. Rows with a zero outcome are left
+        # out of it, because their linear predictor may have no finite limit.
+        if (
+            decrement <= tol**2 * float(np.sum(w_mu))
+            and float(np.max(np.abs(d_eta[positive]))) <= 10 * tol
+        ):
+            gamma = gamma + d_gamma
+            eta = eta + d_eta
+            converged = True
+            break
+        # Halve the step until the log-likelihood gains enough. The gain is summed row by
+        # row: the difference of two total log-likelihoods rounds to zero near the solution.
+        scale = 1.0
+        for _ in range(200):
+            with np.errstate(over="ignore", invalid="ignore"):
+                gain = float(
+                    np.sum(w_fit * (y_fit * (scale * d_eta) - mu * np.expm1(scale * d_eta)))
+                )
+            if np.isfinite(gain) and gain >= 1e-4 * scale * decrement:
+                break
+            scale *= 0.5
+        else:
+            break
+        gamma = gamma + scale * d_gamma
+        eta = eta + scale * d_eta
+    if not converged:
+        raise _PoissonNotConverged(
+            f"The Poisson fit did not converge (stopped after {iteration} iterations), so it "
+            "has no usable estimate. Likely causes: weights or outcomes that differ by many "
+            "orders of magnitude between groups, or nearly collinear columns.",
+            kept_cols,
+        )
+    beta = np.linalg.solve(R, gamma) / col_norms
+    mu_final = np.empty(n)
+    mu_final[fitted] = np.exp(eta)
+    if not fitted.all():
+        mu_final[~fitted] = np.exp(np.clip(X[~fitted] @ beta, -500, 500))
 
     # Expand back to full size if columns were dropped
     if len(dropped_cols) > 0:

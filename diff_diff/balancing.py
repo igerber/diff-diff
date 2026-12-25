@@ -36,15 +36,24 @@ __all__ = ["entropy_balance", "BalanceError"]
 class BalanceError(ValueError):
     """Raised when entropy balancing fails to achieve first-moment balance.
 
-    Carries the achieved ``max_residual`` and the per-covariate residual vector so
-    callers (e.g. ``StackedDiD``) can attach cohort context and report the worst-
-    balanced covariate.
+    Carries the achieved ``max_residual`` and the per-covariate residual vector, both in
+    the units of the covariates, and ``worst_index``: the column that failed, judged in
+    standard deviations, so that it does not depend on those units. Callers (e.g.
+    ``StackedDiD``) use it to name the covariate and add cohort context.
     """
 
-    def __init__(self, message: str, *, max_residual: float, residuals: np.ndarray):
+    def __init__(
+        self,
+        message: str,
+        *,
+        max_residual: float,
+        residuals: np.ndarray,
+        worst_index: int,
+    ):
         super().__init__(message)
         self.max_residual = max_residual
         self.residuals = residuals
+        self.worst_index = worst_index
 
 
 def entropy_balance(
@@ -54,6 +63,7 @@ def entropy_balance(
     *,
     max_iter: int = 200,
     tol: float = 1e-8,
+    target_magnitude: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """Solve entropy balancing for control weights matching ``target_means``.
 
@@ -70,25 +80,32 @@ def entropy_balance(
     max_iter : int
         Maximum damped-Newton iterations (then a scipy L-BFGS fallback is attempted).
     tol : float
-        Convergence tolerance on the maximum absolute (raw-scale) moment residual
-        ``max_r |Σ_i w_i X_{i,r} − target_r|``.
+        Convergence tolerance on the maximum absolute moment residual, each measured in
+        standard deviations of the covariate among the rows of ``X``:
+        ``max_r |Σ_i w_i X_{i,r} − target_r| / sd(X_r)``. It does not depend on a
+        covariate's units. A column that is constant up to rounding has no standard
+        deviation and no weights can move its mean, so its target must equal that constant
+        up to rounding.
+    target_magnitude : np.ndarray, shape (k,), optional
+        Largest absolute value that entered each target mean. It sets how precisely the target
+        is known when it is compared with a constant column, and has no effect on the others.
 
     Returns
     -------
     weights : np.ndarray, shape (n,)
         Nonnegative weights summing to one with ``Σ_i w_i X_i ≈ target_means``.
     info : dict
-        ``converged`` (bool), ``max_residual`` (float), ``n_iter`` (int),
+        ``converged`` (bool), ``max_residual`` (float, in the covariates' units), ``n_iter`` (int),
         ``ess`` (effective sample size ``1 / Σ_i w_i²``), ``solver`` (str).
 
     Raises
     ------
     BalanceError
         If neither the damped-Newton nor the L-BFGS fallback drives the maximum moment
-        residual below ``tol`` (the target is outside the control covariate hull, i.e.
-        infeasible).
+        residual below ``tol``, or a constant column differs from its target (the target is
+        outside the control covariate hull, i.e. infeasible).
     ValueError
-        On malformed inputs (shape mismatch, non-finite, negative base weights).
+        On malformed inputs (shape mismatch, non-finite, negative base weights or magnitudes).
     """
     X = np.asarray(X, dtype=np.float64)
     if X.ndim != 2:
@@ -101,6 +118,9 @@ def entropy_balance(
         raise ValueError("X and target_means must be finite")
     if n == 0:
         raise ValueError("X has no control rows")
+    entered = np.zeros(k) if target_magnitude is None else np.asarray(target_magnitude, float)
+    if entered.shape != (k,) or not np.all(np.isfinite(entered)) or np.any(entered < 0):
+        raise ValueError("target_magnitude must hold one finite, nonnegative value per covariate")
 
     if base_weights is None:
         q = np.full(n, 1.0 / n)
@@ -115,12 +135,43 @@ def entropy_balance(
             raise ValueError("base_weights sum to zero")
         q = q / s
 
-    # Centered moments; standardize columns for conditioning (balance set is invariant
-    # to the linear rescaling — it is absorbed into the dual variable λ).
-    Z = X - target
-    scale = Z.std(axis=0)
-    scale[scale < 1e-12] = 1.0
-    Zs = Z / scale
+    def raw_residuals(w: np.ndarray) -> np.ndarray:
+        return w @ (X - target)
+
+    # Columns that are constant up to rounding are settled first: no weights move their mean.
+    # Whether a column is constant depends on the column alone.
+    unit = 8 * np.finfo(np.float64).eps
+    magnitude = np.abs(X).max(axis=0, initial=0.0)
+    constant = np.ptp(X, axis=0) <= unit * magnitude
+    rounding = unit * np.maximum(np.maximum(magnitude, np.abs(target)), entered)
+    gap = np.abs(X - target).max(axis=0)
+    mismatched = np.flatnonzero(constant & (gap > rounding))
+    if mismatched.size:
+        worst = int(mismatched[0])
+        raise BalanceError(
+            f"entropy balancing is infeasible: covariate index {worst} is constant "
+            f"({X[0, worst]:.6g}) among the controls, so no weights can match its target "
+            f"mean {target[worst]:.6g}.",
+            max_residual=float(np.max(np.abs(raw_residuals(q)))),
+            residuals=raw_residuals(q),
+            worst_index=worst,
+        )
+    varying = np.flatnonzero(~constant)
+    k = varying.size
+    if k == 0:
+        return q, {
+            "converged": True,
+            "max_residual": float(np.max(np.abs(raw_residuals(q)), initial=0.0)),
+            "n_iter": 0,
+            "ess": float(1.0 / np.sum(q**2)),
+            "solver": "newton",
+        }
+
+    # Centered moments, in standard deviations of each column. The set of balancing weights
+    # does not depend on the rescaling (it is absorbed into the dual variable λ), and the
+    # tolerance then means the same in any units.
+    Z = X[:, varying] - target[varying]
+    Zs = Z / Z.std(axis=0)
 
     def weights_at(lam: np.ndarray) -> np.ndarray:
         logits = Zs @ lam
@@ -133,17 +184,14 @@ def entropy_balance(
         m = logits.max()
         return float(m + np.log(np.sum(q * np.exp(logits - m))))
 
-    def raw_residual(w: np.ndarray) -> np.ndarray:
-        return w @ X - target
-
     lam = np.zeros(k)
     solver = "newton"
     n_iter = 0
     for n_iter in range(1, max_iter + 1):
         w = weights_at(lam)
-        if np.max(np.abs(raw_residual(w))) < tol:
+        g = w @ Zs  # standardized moment residual = gradient of the dual loss
+        if np.max(np.abs(g)) < tol:
             break
-        g = w @ Zs  # gradient of the dual loss (standardized scale)
         Zc = Zs - g
         H = (w[:, None] * Zc).T @ Zc  # weighted covariance (PSD)
         ridge = 1e-10 * (np.trace(H) / k + 1e-12)
@@ -164,7 +212,7 @@ def entropy_balance(
         w = weights_at(lam)
 
     w = weights_at(lam)
-    resid = raw_residual(w)
+    resid = w @ Zs
     max_resid = float(np.max(np.abs(resid)))
 
     if max_resid >= tol:
@@ -180,7 +228,7 @@ def entropy_balance(
                 options={"maxiter": 500, "gtol": 1e-12},
             )
             w_lbfgs = weights_at(res.x)
-            resid_lbfgs = raw_residual(w_lbfgs)
+            resid_lbfgs = w_lbfgs @ Zs
             if np.max(np.abs(resid_lbfgs)) < max_resid:
                 lam, w, resid = res.x, w_lbfgs, resid_lbfgs
                 max_resid = float(np.max(np.abs(resid)))
@@ -191,19 +239,20 @@ def entropy_balance(
     converged = max_resid < tol
     info: Dict[str, Any] = {
         "converged": converged,
-        "max_residual": max_resid,
+        "max_residual": float(np.max(np.abs(raw_residuals(w)))),
         "n_iter": n_iter,
         "ess": float(1.0 / np.sum(w**2)),
         "solver": solver,
     }
     if not converged:
-        worst = int(np.argmax(np.abs(resid)))
+        worst = int(varying[np.argmax(np.abs(resid))])
         raise BalanceError(
             "entropy balancing did not converge to first-moment balance "
-            f"(max moment residual {max_resid:.3e} >= tol {tol:.1e}; worst covariate "
-            f"index {worst}). The target mean is likely outside the convex hull of the "
-            "control covariates (infeasible).",
-            max_residual=max_resid,
-            residuals=resid,
+            f"(max moment residual {max_resid:.3e} >= tol {tol:.1e} standard deviations; "
+            f"worst covariate index {worst}). The target mean is likely outside the convex "
+            "hull of the control covariates (infeasible).",
+            max_residual=info["max_residual"],
+            residuals=raw_residuals(w),
+            worst_index=worst,
         )
     return w, info
