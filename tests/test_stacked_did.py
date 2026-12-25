@@ -2382,7 +2382,8 @@ class TestStackedDiDCovariateBalance:
         res = _cb_fit(df, covariates=["flat"], **kw)
         plain = _cb_fit(df, balance="none", clean_control="never_treated")
         assert res.att == pytest.approx(plain.att, rel=1e-12)
-        assert res.se == pytest.approx(plain.se, rel=1e-12)
+        # The weights of the two fits differ in scale, so rounding differs by processor.
+        assert res.se == pytest.approx(plain.se, rel=1e-9)
         df.loc[df["unit"] == 1, "flat"] += 1e-9  # a real difference
         with pytest.raises(ValueError, match="worst covariate 'flat'"):
             _cb_fit(df, covariates=["flat"], **kw)
