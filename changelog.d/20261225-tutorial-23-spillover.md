@@ -9,7 +9,8 @@
   DOI belongs to a different paper. The refit in each bootstrap draw now cites de Chaisemartin et al.
   (2026; arXiv v6, Appendix D), and the joint test cites Appendix B of arXiv v8, which sums the
   per-period statistics and shares the draws across periods as the library does. The code is
-  unchanged. The AI guide now shows the full `stute_joint_pretest` signature.
+  unchanged. The AI guide now shows all four required
+  `stute_joint_pretest` arguments.
 - The references page and the survey roadmap no longer say that the joint Stute tests have no size
   study; the Methodology Registry reports one.
 - The real-data survey benchmark instructions no longer point to download scripts that do not exist.

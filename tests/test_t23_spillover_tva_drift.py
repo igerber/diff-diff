@@ -367,7 +367,7 @@ def _numbers(text):
 
 
 def _saved_output(cell):
-    return "".join("".join(o.get("text", "")) for o in cell["outputs"])
+    return "".join("".join(o.get("text", "")) for o in cell["outputs"] if o.get("name") == "stdout")
 
 
 def _run_cell(src, namespace):
