@@ -103,7 +103,8 @@ def entropy_balance(
     BalanceError
         If neither the damped-Newton nor the L-BFGS fallback drives the maximum moment
         residual below ``tol``, or a constant column or combination of columns differs from
-        its target (the target is outside the control covariate hull, i.e. infeasible).
+        its target, or columns are so nearly dependent that rounding hides their balance
+        (otherwise the target is outside the control covariate hull, i.e. infeasible).
     ValueError
         On malformed inputs (shape mismatch, non-finite, negative base weights or magnitudes).
     """
@@ -181,6 +182,20 @@ def entropy_balance(
             "entropy balancing is infeasible: a linear combination of the covariates "
             f"(largest term: covariate index {worst}) is constant among the controls, and "
             "the target means do not satisfy it.",
+            max_residual=float(np.max(np.abs(raw_residuals(q)))),
+            residuals=raw_residuals(q),
+            worst_index=worst,
+        )
+    # Close to that limit the difference of nearly equal columns is known too poorly to be
+    # balanced: rounding would decide the weights. A single column has no such difference.
+    blurred = np.ptp(combos, axis=0) < 1e4 * unit * (np.abs(D).max(axis=0) @ np.abs(V))
+    refused = np.flatnonzero(blurred & ~tied) if varying.size > 1 else np.array([], dtype=int)
+    if refused.size:
+        worst = int(varying[np.argmax(np.abs(V[:, refused[0]]))])
+        raise BalanceError(
+            "some covariates are so nearly linearly dependent among the controls (largest "
+            f"term: covariate index {worst}) that rounding hides whether they are balanced. "
+            "Replace nearly equal covariates by one of them and their difference.",
             max_residual=float(np.max(np.abs(raw_residuals(q)))),
             residuals=raw_residuals(q),
             worst_index=worst,

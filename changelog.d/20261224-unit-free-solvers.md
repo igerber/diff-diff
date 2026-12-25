@@ -15,4 +15,5 @@
   were balanced only partly or not at all, without a warning. A covariate that is constant
   among the controls must now equal the treated mean up to rounding, and so must a linear
   combination of covariates. Two nearly equal covariates, which used to raise or could be left
-  unbalanced on their difference, are balanced.
+  unbalanced on their difference, are balanced; if they agree to about 11 digits or more, but
+  not exactly, the fit raises.

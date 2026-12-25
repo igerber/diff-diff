@@ -153,8 +153,9 @@ class TestEntropyBalance:
         # The bound is 8 machine epsilons of each column's largest value.
         x = np.tile([-1024.0, 1024.0], 40)
         z = np.repeat([1.0, 0.0], [20, 60])
-        w, _ = entropy_balance(np.column_stack([x, x + 2.0**-36 * z]), [0.0, 0.75 * 2.0**-36])
-        assert w @ z == pytest.approx(0.75, abs=0.02)  # x + 2**-36 * z is itself rounded
+        for small in (2.0**-28, 2.0**-32, 2.0**-36, 2.0**-37):
+            with pytest.raises(BalanceError, match="nearly linearly dependent"):
+                entropy_balance(np.column_stack([x, x + small * z]), [0.0, 0.75 * small])
         with pytest.raises(BalanceError, match="linear combination"):
             entropy_balance(np.column_stack([x, x]), [0.0, 2.0**-37])
         shifted = 2.0**48 + z

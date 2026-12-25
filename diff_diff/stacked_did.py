@@ -2084,8 +2084,9 @@ class StackedDiD(BaseEstimator):
                 raise ValueError(
                     f"Covariate balancing failed for cohort a={a}: could not match the "
                     f"treated covariate means (worst covariate '{worst}', residual "
-                    f"{abs(exc.residuals[exc.worst_index]):.3e}). The treated cohort's covariate profile lies "
-                    "outside the clean-control support (infeasible). Remove this cohort, "
+                    f"{abs(exc.residuals[exc.worst_index]):.3e}). Either the treated cohort's covariate "
+                    "profile lies outside the clean-control support (infeasible), or the "
+                    f"covariates are nearly dependent. Reason: {exc} Remove this cohort, "
                     "reduce the covariate set, or use balance='none'."
                 ) from exc
 

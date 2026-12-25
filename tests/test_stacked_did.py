@@ -2345,6 +2345,10 @@ class TestStackedDiDCovariateBalance:
         assert res.se == pytest.approx(expected.se, rel=1e-5)
         alone = _cb_fit(near, balance="entropy", covariates=["big"])
         assert abs(alone.att - expected.att) > 1e-3  # balancing x matters here
+        # Closer still, rounding would decide the weights.
+        near["sum"] = sign + 2.0**-37 * df["x"].round()
+        with pytest.raises(ValueError, match="cohort a=.*nearly linearly dependent"):
+            _cb_fit(near, balance="entropy", covariates=["big", "sum"])
         # A combination that differs between the arms but is constant among the controls.
         near["sum"] = sign + 2.0**-18 * (df["first_treat"] > 0)
         with pytest.raises(ValueError, match="cohort"):
