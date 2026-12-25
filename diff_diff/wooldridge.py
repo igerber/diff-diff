@@ -62,6 +62,13 @@ def _logistic_deriv(x: np.ndarray) -> np.ndarray:
     return p * (1.0 - p)
 
 
+def _cell_weight_total(cell_mask: Any, survey_weights: Optional[np.ndarray]) -> float:
+    """Aggregation weight of a cohort-time cell: its rows, or their survey-weight total."""
+    if survey_weights is None:
+        return int(cell_mask.sum())
+    return float(survey_weights[np.asarray(cell_mask)].sum())
+
+
 def _compute_weighted_agg(
     gt_effects: Dict,
     gt_weights: Dict,
@@ -2229,6 +2236,9 @@ class WooldridgeDiD(BaseEstimator):
         }
 
         results.unsupported_period_action = self.unsupported_period_action
+        results._survey_cell_weights = (
+            survey_design is not None and survey_design.weights is not None
+        )
         self._results = results
         self.is_fitted_ = True
         return results
@@ -2673,7 +2683,7 @@ class WooldridgeDiD(BaseEstimator):
         # so per-cell inference fields use the Satterthwaite DOF rather than
         # df_inf=None (normal-theory).
         gt_effects: Dict[Tuple, Dict] = {}
-        gt_weights: Dict[Tuple, int] = {}
+        gt_weights: Dict[Tuple, float] = {}
         gt_coef_index_map: Dict[Tuple, int] = {}  # (g, t) -> full-coef-space index
         for idx, (g, t) in enumerate(gt_keys):
             coef_idx = idx + coef_offset
@@ -2695,7 +2705,9 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": float("nan"),
                 "conf_int": (float("nan"), float("nan")),
             }
-            gt_weights[(g, t)] = int(((sample[cohort] == g) & (sample[time] == t)).sum())
+            gt_weights[(g, t)] = _cell_weight_total(
+                (sample[cohort] == g) & (sample[time] == t), survey_weights
+            )
             gt_coef_index_map[(g, t)] = coef_idx
 
         # Extract vcov submatrix for identified β_{g,t} only (skip NaN/dropped).
@@ -3203,7 +3215,7 @@ class WooldridgeDiD(BaseEstimator):
 
         # ASF ATT(g,t) for treated units in each cell
         gt_effects: Dict[Tuple, Dict] = {}
-        gt_weights: Dict[Tuple, int] = {}
+        gt_weights: Dict[Tuple, float] = {}
         gt_grads: Dict[Tuple, np.ndarray] = {}  # store per-cell gradients for aggregate SE
         for idx, (g, t) in enumerate(gt_keys):
             if idx >= n_int:
@@ -3256,7 +3268,7 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": p_value,
                 "conf_int": conf_int,
             }
-            gt_weights[(g, t)] = int(cell_mask.sum())
+            gt_weights[(g, t)] = _cell_weight_total(cell_mask, survey_weights)
             # Store gradient in reduced space for aggregate SE
             gt_grads[(g, t)] = grad[kept_beta] if np.any(nan_mask) else grad
 
@@ -3486,7 +3498,7 @@ class WooldridgeDiD(BaseEstimator):
         # Counterfactual: eta_0 = eta_base - delta  (treatment switched off).
         # ATT = E[exp(η_1)] - E[exp(η_0)] = E[exp(η_base)] - E[exp(η_base - δ)]
         gt_effects: Dict[Tuple, Dict] = {}
-        gt_weights: Dict[Tuple, int] = {}
+        gt_weights: Dict[Tuple, float] = {}
         gt_grads: Dict[Tuple, np.ndarray] = {}  # per-cell gradients for aggregate SE
         for idx, (g, t) in enumerate(gt_keys):
             if idx >= n_int:
@@ -3506,7 +3518,6 @@ class WooldridgeDiD(BaseEstimator):
                 continue
             # Predict only for rows that carry weight, and from the index itself: one
             # that is clipped would shift the counterfactual index by the same amount.
-            cell_size = int(cell_mask.sum())
             if survey_weights is not None:
                 cell_mask = cell_mask & (survey_weights > 0)
             eta_base = X_full[cell_mask] @ beta
@@ -3547,7 +3558,7 @@ class WooldridgeDiD(BaseEstimator):
                 "p_value": p_value,
                 "conf_int": conf_int,
             }
-            gt_weights[(g, t)] = cell_size
+            gt_weights[(g, t)] = _cell_weight_total(cell_mask, survey_weights)
             gt_grads[(g, t)] = grad[kept_beta] if np.any(nan_mask) else grad
 
         gt_keys_ordered = [k for k in gt_keys if k in gt_effects]
