@@ -6059,8 +6059,20 @@ class TestPoissonUnitsAndZeroCounts:
         expected = 4 - level * (np.exp(-slope) + 1 + np.exp(slope)) / 3
         assert res.att == pytest.approx(expected, rel=1e-6)  # -329.667
 
-    def test_many_distinct_covariate_values_among_all_zero_controls(self):
-        n = 3000
+    def test_rounding_in_the_separation_check_does_not_grow_with_the_rows(self):
+        from diff_diff.wooldridge import _row_space_svd
+
+        m = 90_000
+        x, group = np.linspace(0, 1, m), np.random.default_rng(0).integers(0, 5, m)
+        rows = np.column_stack([np.eye(5)[group], x, np.ones(m), 0.5 * x + (group == 0)])
+        rows /= np.linalg.norm(rows, axis=1)[:, None]
+        sv, vt = _row_space_svd(rows)  # the last two columns depend on the others
+        assert np.all(sv[-2:] <= 10 * np.finfo(float).eps * sv[0])
+        np.testing.assert_allclose(sv[:-2] ** 2, np.linalg.eigvalsh(rows.T @ rows)[:1:-1])
+        np.testing.assert_allclose(rows @ vt[:-2].T @ vt[:-2], rows, atol=1e-13)
+
+    @pytest.mark.parametrize("n", [3000, 30_000])
+    def test_many_distinct_covariate_values_among_all_zero_controls(self, n):
         x = np.linspace(0, 1, n)
         df = self._two_period_panel([(1, 0), (2, 0)] * (n // 2), [(1, 2), (2, 4)] * (n // 2))
         with pytest.warns(UserWarning, match="only zero outcomes"):

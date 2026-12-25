@@ -152,6 +152,22 @@ def _reject_zero_weight_groups(
             )
 
 
+def _row_space_svd(rows: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Singular values and right singular vectors of a matrix with many rows.
+
+    The rounding error of a direct SVD grows with the number of rows, by how much depends on
+    the BLAS. QR on small batches of rows first, repeated until few are left, keeps it at a
+    few machine epsilons.
+    """
+    k = rows.shape[1]
+    batch = max(64, 4 * k)
+    while len(rows) > batch:
+        padded = np.vstack([rows, np.zeros((-len(rows) % batch, k))])
+        rows = np.asarray(np.linalg.qr(padded.reshape(-1, batch, k), mode="r")).reshape(-1, k)
+    _, sv, vt = np.linalg.svd(rows, full_matrices=False)
+    return sv, vt
+
+
 def _poisson_separation(
     X: np.ndarray,
     y: np.ndarray,
@@ -253,7 +269,7 @@ def _poisson_separation(
         """Basis of the row space, how strongly the rows determine it, and their error."""
         coords, errors, _ = unit_rows(rows)
         error = float(errors.max())
-        _, sv, vt = np.linalg.svd(coords, full_matrices=False)
+        sv, vt = _row_space_svd(coords)
         keep = nonzero(sv / sv[0], error)
         return vt[keep], sv[keep] / sv[0], error
 
@@ -276,7 +292,7 @@ def _poisson_separation(
         Without it, a direction that is short next to the rest of the design would hide
         differences that are large within that direction.
         """
-        _, sv, vt = np.linalg.svd(rest, full_matrices=False)
+        sv, vt = _row_space_svd(rest)
         per_row = np.sqrt(len(rest))  # so that ``limit`` applies to one row, not to their sum
         keep = nonzero(sv / per_row, float(np.linalg.norm(error)) / per_row)
         return vt[keep].T / sv[keep]
@@ -320,7 +336,7 @@ def _poisson_separation(
             stay = G[~moving] * (even / noise[~moving])[:, None]
             extra, gap = combine(stay, -stay.mean(axis=0))
             slack = m * (gap + even * (1 + float(extra.sum())))
-            _, sv, vt = np.linalg.svd(stay, full_matrices=False)
+            sv, vt = _row_space_svd(stay)
             keep = nonzero(sv / np.sqrt(m), even)
             if not slack <= 0.1 * sv[keep][-1]:
                 raise ValueError(undecided)
