@@ -5054,7 +5054,6 @@ _ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical
 _CS_METHODS = [f"CallawaySantAnna-{p}+cov-{m}" for p in ("default", "rcs") for m in ("ipw", "dr")]
 KNOWN_FAILURES = {
     **{("SyntheticControl-tied-donors", kind): (_TIES, _ANY, None) for kind in PERMUTED},
-    **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
     **{
         (f"ChangesInChanges-panel-{method}+cov", kind): ("#1066", _ANY, None)
         for method in ("cic", "qdid")
@@ -5111,7 +5110,6 @@ PLATFORM_DEPENDENT = {
 # The known failures that also drop outputs, resize them or turn finite ones into NaN, and
 # the outputs concerned. Anywhere else that is a new failure.
 RESHAPED = {
-    **{("RDPlot-tied-running", kind): r"\[rdplot_(?!x|y)" for kind in ROW_ORDERS},
     **{(path, "plus-1e7"): r"\[epv\]$" for path in _CS_METHODS},
     ("TripleDifference-staggered+cov-ipw", "plus-1e7"): r"\[epv\]$",
     ("TripleDifference-staggered+cov-dr", "plus-1e7"): r"\[epv\]$",

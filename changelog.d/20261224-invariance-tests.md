@@ -8,7 +8,7 @@
   problem.
 - **Input contract, unit labels and row order (IC-07, IC-08)**: the page now names the
   exceptions: seeded draws and `DMLDiD` folds, `SyntheticControl` when its donor weights are
-  not unique, the default bin count of `RDPlot` with tied running values (#1067),
+  not unique, `RDPlot` with tied running values and explicit `ties="input"`,
   `LWDiD` matching with tied propensity scores or without replacement (#1085), and
   `ChangesInChanges` with covariates and tied outcomes.
 

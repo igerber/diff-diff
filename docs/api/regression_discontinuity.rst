@@ -59,6 +59,9 @@ mimicking-variance, spacings or polynomial-regression variance estimators),
 implied-scale/WIMSE-weight reporting, optional covariate adjustment, and an
 optional matplotlib rendering via ``RDPlotResult.plot()`` (matplotlib is
 not a dependency; the numbers are the parity surface).
+For spacings selectors, ``RDPlot`` sorts tied running values by ascending
+outcome. R keeps the input order within ties, which can yield different
+bin counts on rounded data. Pass ``ties="input"`` to match R.
 
 RegressionDiscontinuity
 -----------------------
