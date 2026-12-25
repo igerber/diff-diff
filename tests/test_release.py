@@ -65,7 +65,8 @@ class World:
         _git(tmp_path, "init", "-q", "--bare", str(self.origin))
         _git(tmp_path, "init", "-q", "-b", "main", str(self.repo))
         _git(self.repo, "remote", "add", "origin", str(self.origin))
-        self.base = self.commit({"diff_diff/__init__.py": '__version__ = "4.3.0"\n'}, "base")
+        before = {"diff_diff/__init__.py": '__version__ = "4.3.0"\n'}
+        self.base = self.commit({**before, ".claude/scripts/release.py": "\n"}, "base")
         _git(self.repo, "push", "-q", "origin", "main")
         _git(self.repo, "switch", "-q", "-c", BRANCH)
         self.head = self.commit(FILES, "release")
@@ -85,6 +86,7 @@ class World:
         }
         self.checks = {"CI Gate": "pass", "Lint Gate": "pass", "Tests": "pass", "x": "skipping"}
         self.create = "ok"
+        self.released = False
         self.calls, self.said, self.notes = [], [], None
         self.now = 0.0
         self.on_sleep = lambda: None
@@ -155,16 +157,19 @@ class World:
         if argv[:3] == ["gh", "pr", "checks"]:
             checks = [{"name": n, "bucket": b} for n, b in self.checks.items()]
             return result(0 if set(self.checks.values()) <= {"pass"} else 8, json.dumps(checks), "")
+        if "/releases/tags/" in line:
+            return result(0, "{}", "") if self.released else result(1, "", "gh: (HTTP 404)")
+        if argv[2:3] == ["repos/{owner}/{repo}/git/refs"]:
+            ref, sha = argv[4].split("=")[1], argv[6].split("=")[1]
+            if self.create == "race":
+                sha = self.base
+            _git(self.repo, "push", "-q", "origin", f"{sha}:{ref}")
+            return result(1, "", "HTTP 422") if self.create == "race" else result(0, "", "")
         if argv[:3] == ["gh", "release", "create"]:
             path = argv[argv.index("--notes-file") + 1]
             self.notes = pathlib.Path(path).read_text(encoding="utf-8")
-            target = argv[argv.index("--target") + 1]
-            if self.create == "elsewhere":
-                target = self.base
-            if self.create != "error":
-                _git(self.repo, "push", "-q", "origin", f"{target}:refs/tags/{argv[3]}")
-            code = 0 if self.create in ("ok", "elsewhere") else 1
-            return result(code, "https://example.test/release\n", "HTTP 502")
+            self.released = self.create != "error"
+            return result(0 if self.create == "ok" else 1, "https://example.test/r\n", "HTTP 502")
         if argv[:3] in (["gh", "workflow", "run"], ["gh", "run", "cancel"], ["gh", "pr", "merge"]):
             return result(0, "", "")
         raise AssertionError(f"unexpected call: {line}")
@@ -189,8 +194,7 @@ class TestPublish:
         assert self.publish(world) == 0
         (call,) = world.did("release", "create")
         assert call[3] == "v4.4.0"
-        assert call[call.index("--target") + 1] == world.head
-        assert "--generate-notes" in call
+        assert "--verify-tag" in call and "--generate-notes" in call
         # This version's notes only: no header, no older section, no links.
         assert world.notes == "### Fixed\n- **A fix**: text.\n"
         assert _git(world.origin, "rev-parse", "v4.4.0") == world.head
@@ -263,17 +267,34 @@ class TestPublish:
         with pytest.raises(mod.Refused, match="0 open PRs"):
             self.publish(world)
         world.pr["baseRefName"] = "main"
-        world.tag()
-        with pytest.raises(mod.Refused, match="the tag v4.4.0 exists"):
+        world.released = True
+        with pytest.raises(mod.Refused, match="the release v4.4.0 exists"):
+            self.publish(world)
+        world.released = False
+        _git(world.repo, "push", "-q", "origin", f"{world.base}:refs/tags/v{VERSION}")
+        with pytest.raises(mod.Refused, match="the tag v4.4.0 exists at"):
             self.publish(world)
         assert not world.did("release")
 
-    @pytest.mark.parametrize("answer", ["error", "error after creating", "elsewhere"])
-    def test_an_unclear_result_is_not_called_a_refusal(self, world, mod, answer, capsys):
+    def test_a_tag_made_meanwhile_publishes_nothing(self, world, mod):
+        world.create = "race"
+        with pytest.raises(mod.CommandError, match="422"):
+            self.publish(world)
+        assert not world.did("release")
+
+    @pytest.mark.parametrize("answer", ["error", "error after creating"])
+    def test_after_an_unclear_result_the_command_can_be_repeated(self, world, mod, answer, capsys):
         world.create = answer
         argv = ["publish", "--version", VERSION, "--commit", world.head]
         assert mod.main(argv, world.release) == 2
         assert "result unknown" in capsys.readouterr().err
+        world.create = "ok"
+        if answer == "error":  # it goes on from the tag
+            assert mod.main(argv, world.release) == 0
+            assert len(world.did("release", "create")) == 2
+        else:
+            assert mod.main(argv, world.release) == 1
+            assert "the release v4.4.0 exists" in capsys.readouterr().err
 
     def test_long_notes_become_a_link(self, world, mod, monkeypatch):
         monkeypatch.setattr(mod, "MAX_NOTES", 5)
@@ -370,6 +391,24 @@ class TestBase:
         green.runs["docs-tests.yml"] = [green.a_run(sha=green.base, conclusion=conclusion)]
         assert green.release.base(None) == 1
 
+    def test_a_commit_without_runs_of_its_own_is_not_green(self, green):
+        # Right after a merge GitHub may still list only the runs of the commit before.
+        _git(green.repo, "switch", "-q", "main")
+        later = green.commit({"diff_diff/new.py": "x = 1\n"}, "later")
+        _git(green.repo, "push", "-q", "origin", "main")
+        assert green.release.base(None) == 1
+        # Its lint run is there, so a workflow without a run had nothing to test.
+        green.runs["lint.yml"].append(green.a_run(sha=later, run_id=9))
+        assert green.release.base(None) == 0
+
+    def test_a_commit_from_before_the_script_is_refused(self, green, mod):
+        _git(green.repo, "switch", "-q", "main")
+        _git(green.repo, "rm", "-q", ".claude/scripts/release.py")
+        green.commit({}, "without it")
+        _git(green.repo, "push", "-q", "origin", "main")
+        with pytest.raises(mod.Refused, match="too old"):
+            green.release.base(None)
+
     def test_only_runs_at_or_before_the_commit_count(self, green, mod):
         _git(green.repo, "switch", "-q", "main")
         later = green.commit({"x": "y"}, "later")
@@ -381,23 +420,24 @@ class TestBase:
             green.release.base(green.head)
 
 
-class TestVerify:
-    @pytest.fixture
-    def uploaded(self, world):
-        world.tag()
-        world.runs["publish.yml"] = [world.a_run()]
-        world.pypi = {"diff_diff-4.4.0.tar.gz"} | {
-            f"diff_diff-4.4.0-cp{py}-cp{py}-{platform}.whl"
-            for py in ("311", "312")
-            for platform in (
-                "manylinux_2_28_x86_64",
-                "manylinux_2_28_aarch64",
-                "macosx_11_0_arm64",
-                "win_amd64",
-            )
-        }
-        return world
+def _upload(world):
+    world.tag()
+    world.runs["publish.yml"] = [world.a_run()]
+    platforms = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_11_0_arm64")
+    world.pypi = {"diff_diff-4.4.0.tar.gz"} | {
+        f"diff_diff-4.4.0-cp{py}-cp{py}-{platform}.whl"
+        for py in ("311", "312")
+        for platform in (*platforms, "win_amd64")
+    }
+    return world
 
+
+@pytest.fixture
+def uploaded(world):
+    return _upload(world)
+
+
+class TestVerify:
     def test_complete(self, uploaded):
         assert uploaded.release.verify(VERSION) == 0
         assert "files: 9 of 9" in uploaded.said
@@ -416,33 +456,41 @@ class TestVerify:
 
 
 class TestMergeBack:
-    def test_merges_with_a_merge_commit(self, world):
-        world.tag()
-        assert world.release.merge_back(VERSION) == 0
-        (call,) = world.did("pr", "merge")
-        assert call[3:] == ["9", "--merge", "--match-head-commit", world.head]
+    def test_merges_with_a_merge_commit(self, uploaded):
+        # A later label event starts runs that skip everything.
+        uploaded.runs["notebooks.yml"].append(uploaded.a_run(conclusion="skipped", run_id=9))
+        assert uploaded.release.merge_back(VERSION, 9, uploaded.head) == 0
+        (call,) = uploaded.did("pr", "merge")
+        assert call[3:] == ["9", "--merge", "--match-head-commit", uploaded.head]
 
     def test_not_before_the_release(self, world, mod):
         with pytest.raises(mod.Refused, match="not published"):
-            world.release.merge_back(VERSION)
+            world.release.merge_back(VERSION, 9, world.head)
 
     @pytest.mark.parametrize(
         "change, message",
         [
+            (lambda w: w.pypi.clear(), "PyPI lacks 9 files"),
             (lambda w: w.checks.update(Tests="pending"), "Tests is pending"),
             (lambda w: w.checks.update(Tests="fail"), "Tests is fail"),
             (lambda w: w.checks.pop("CI Gate"), "CI Gate is missing"),
+            (lambda w: w.runs.update({"rust-test.yml": []}), "rust-test.yml is missing"),
             (lambda w: w.pr.update(mergeable="CONFLICTING"), "CONFLICTING"),
             (lambda w: w.pr.update(labels=[]), "no label"),
-            (lambda w: w.pr.update(headRefOid=w.base), "does not contain the released commit"),
+            (lambda w: w.pr.update(number=10), "the release PR is #10"),
+            (lambda w: w.pr.update(headRefOid=w.base), "the release PR is #9 at"),
         ],
     )
-    def test_refusals(self, world, mod, change, message):
-        world.tag()
-        change(world)
+    def test_refusals(self, uploaded, mod, change, message):
+        change(uploaded)
         with pytest.raises(mod.Refused, match=message):
-            world.release.merge_back(VERSION)
-        assert not world.did("pr", "merge")
+            uploaded.release.merge_back(VERSION, 9, uploaded.head)
+        assert not uploaded.did("pr", "merge")
+
+    def test_an_approved_newer_head_must_contain_the_release(self, uploaded, mod):
+        uploaded.pr["headRefOid"] = uploaded.base
+        with pytest.raises(mod.Refused, match="does not contain the released commit"):
+            uploaded.release.merge_back(VERSION, 9, uploaded.base)
 
 
 class TestAgainstTheRepository:

@@ -98,6 +98,10 @@ Start the wait with Bash `run_in_background: true`:
 python3 .claude/scripts/release.py watch --version VERSION
 ```
 
+**Never rebase this branch or merge `main` into it before the release**, also when `/submit-pr` or
+`/address-ci-review` offers it: that would ship work that came after the cut. Being behind `main` is
+normal here. If the PR has a conflict, stop and ask.
+
 Handle the AI review with `/address-ci-review`. Every push makes a new commit, so run `start` and `watch`
 again after it; `start` cancels the runs of the older commit.
 
@@ -136,7 +140,8 @@ python3 .claude/scripts/release.py publish --version VERSION --commit COMMIT
 It repeats every check, then creates the tag and the GitHub release together. That starts the upload.
 
 - `refused`: nothing was published. Report why.
-- `result unknown`: look at the release and the tag on GitHub first. Never run it again blindly.
+- `result unknown`: the tag exists, the release may not. Running the same command again is safe: it
+  goes on from the tag, and refuses when the release exists.
 
 Then, in the background, wait for PyPI:
 
@@ -144,15 +149,19 @@ Then, in the background, wait for PyPI:
 python3 .claude/scripts/release.py verify --version VERSION
 ```
 
-If the upload failed, report the run. Its failed jobs can be run again; the tag stays as it is.
+If the upload failed, report the run and rerun **only its failed jobs** (`gh run rerun RUN --failed`). They
+upload the same files, and PyPI accepts an identical file again. Running all jobs would build new files,
+which PyPI refuses.
 
 ### 10. Merge back
 
 When `verify` prints `complete` and the PR's tests are done:
 
 ```bash
-python3 .claude/scripts/release.py merge-back --version VERSION
+python3 .claude/scripts/release.py merge-back --version VERSION --pr PR --commit COMMIT
 ```
+
+`PR` and `COMMIT` are the ones that the user approved in step 8.
 
 It merges with a merge commit, so that `main` contains the tag. When a check is red, or there is a
 conflict, report it: the release itself is out, and `main` can wait. Then:

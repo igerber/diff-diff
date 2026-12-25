@@ -304,6 +304,8 @@ class Release:
         commit = commit or main
         if not is_ancestor(self.run, commit, main):
             raise Refused(f"{commit} is not on origin/main")
+        if self.run(["git", "cat-file", "-e", f"{commit}:.claude/scripts/release.py"], 60)[0]:
+            raise Refused(f"{commit} is too old to be released with this script")
 
         def newest(workflow: str, **query: str) -> Optional[Dict[str, Any]]:
             for r in workflow_runs(self.run, workflow, branch="main", **query):
@@ -317,7 +319,12 @@ class Release:
         states = {f"{w} (merge)": newest(w, event="push") for w in MAIN_WORKFLOWS}
         states["rust-test.yml (nightly)"] = newest("rust-test.yml", event="schedule")
         self.say(f"commit: {commit}\nmain: {main}")
-        ok = True
+        # Lint runs for every push, and GitHub creates the runs of a push together. So once lint
+        # ran for this very commit, no other run of it can still be to come.
+        lint = states["lint.yml (merge)"]
+        ok = lint is not None and lint["head_sha"] == commit
+        if not ok:
+            self.say("GitHub lists no runs of this commit (yet)")
         for name, r in states.items():
             state = outcome(r)
             ok = ok and state == "success"
@@ -403,6 +410,13 @@ class Release:
 
         return self._until(look, DEADLINE_S)
 
+    def _release_exists(self, tag: str) -> bool:
+        argv = ["gh", "api", f"repos/{{owner}}/{{repo}}/releases/tags/{tag}"]
+        result = self.run(argv, 60)
+        if result.returncode != 0 and "HTTP 404" not in result.stderr:
+            raise CommandError(f"the release {tag} cannot be looked up")
+        return result.returncode == 0
+
     def publish(self, version: str, commit: str, dry_run: bool) -> int:
         tag = f"v{version}"
         _out(self.run, ["git", "fetch", "--quiet", "--no-tags", "origin", branch_of(version)])
@@ -410,8 +424,11 @@ class Release:
         if head != commit:
             raise Refused(f"{branch_of(version)} is at {head}, not at {commit}")
         problems = []
-        if remote_sha(self.run, f"refs/tags/{tag}") is not None:
-            problems.append(f"the tag {tag} exists")
+        tagged = remote_sha(self.run, f"refs/tags/{tag}")
+        if tagged not in (None, commit):
+            problems.append(f"the tag {tag} exists at {tagged}")
+        if self._release_exists(tag):
+            problems.append(f"the release {tag} exists")
         if self.pypi(version):
             problems.append(f"PyPI already has {version}")
         problems += content_problems(self.run, version, commit, self.today().isoformat())
@@ -432,22 +449,24 @@ class Release:
             )
             return 0
 
+        # The tag first: with a tag that someone else just made, GitHub would ignore `--target`
+        # and publish that one. Creating a ref fails when it exists, and `v*` tags cannot move.
+        if tagged is None:
+            ref = ["-f", f"ref=refs/tags/{tag}", "-f", f"sha={commit}"]
+            _out(self.run, ["gh", "api", "repos/{owner}/{repo}/git/refs", *ref])
+        tagged = remote_sha(self.run, f"refs/tags/{tag}")
+        if tagged != commit:
+            raise Refused(f"the tag {tag} is at {tagged}, not at {commit}")
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "notes.md")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
-            argv = ["gh", "release", "create", tag, "--target", commit, "--title", tag]
+            argv = ["gh", "release", "create", tag, "--verify-tag", "--title", tag]
             argv += ["--generate-notes", "--notes-file", path]
             try:
                 url = _out(self.run, argv, PUBLISH_TIMEOUT_S).strip()
             except CommandError as exc:
-                raise Unknown(f"{exc}. Look for {tag} on GitHub before anything else.") from None
-        try:
-            tagged = remote_sha(self.run, f"refs/tags/{tag}")
-        except CommandError as exc:
-            raise Unknown(f"the release was created, but {tag} cannot be read: {exc}") from None
-        if tagged != commit:
-            raise Unknown(f"the release was created, but {tag} is at {tagged}, not {commit}")
+                raise Unknown(f"the tag {tag} exists, the release may not: {exc}") from None
         self.say(f"published: {url}\ncommit: {commit}")
         return 0
 
@@ -482,12 +501,17 @@ class Release:
 
         return self._until(look, DEADLINE_S)
 
-    def merge_back(self, version: str) -> int:
+    def merge_back(self, version: str, approved_pr: int, head: str) -> int:
         tagged = remote_sha(self.run, f"refs/tags/v{version}")
         if tagged is None:
             raise Refused(f"v{version} is not published")
+        missing = expected_files(self.run, version) - self.pypi(version)
+        if missing:
+            raise Refused(f"PyPI lacks {len(missing)} files of {version}")
         pr = release_pr(self.run, version)
-        number, head = str(pr["number"]), pr["headRefOid"]
+        number = str(pr["number"])
+        if (pr["number"], pr["headRefOid"]) != (approved_pr, head):
+            raise Refused(f"the release PR is #{number} at {pr['headRefOid']}")
         _out(
             self.run, ["git", "fetch", "--quiet", "--no-tags", "origin", branch_of(version), tagged]
         )
@@ -498,6 +522,13 @@ class Release:
             problems.append(f"PR #{number} has no label {FREEZE_LABEL}")
         if pr["mergeable"] != "MERGEABLE":
             problems.append(f"GitHub says PR #{number} is {pr['mergeable']}")
+        # `CI Gate` only looks at the label, so the test runs are looked up by name. A run that a
+        # missing or unrelated label skipped is not a result.
+        for check in CHECKS:
+            runs = workflow_runs(self.run, check.workflow, event="pull_request", head_sha=head)
+            state = outcome(next((r for r in runs if r["conclusion"] != "skipped"), None))
+            if state != "success":
+                problems.append(f"{check.workflow} is {state} on PR #{number}")
         # Exits non-zero for red or pending checks, but prints them all the same.
         argv = ["gh", "pr", "checks", number, "--json", "name,bucket"]
         try:
@@ -548,8 +579,11 @@ def main(argv: Optional[List[str]] = None, release: Optional[Release] = None) ->
     ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--version", type=_version, required=True)
+        if name in ("publish", "merge-back"):
+            p.add_argument("--commit", type=_commit, required=True, help="what the user approved")
+        if name == "merge-back":
+            p.add_argument("--pr", type=int, required=True)
         if name == "publish":
-            p.add_argument("--commit", type=_commit, required=True)
             p.add_argument("--dry-run", action="store_true", help="check only")
     args = parser.parse_args(argv)
     release = release or Release()
@@ -558,12 +592,15 @@ def main(argv: Optional[List[str]] = None, release: Optional[Release] = None) ->
             return release.base(args.commit)
         if args.command == "publish":
             return release.publish(args.version, args.commit, args.dry_run)
+        if args.command == "merge-back":
+            return release.merge_back(args.version, args.pr, args.commit)
         return {
             "start": release.start,
             "watch": release.watch,
             "verify": release.verify,
-            "merge-back": release.merge_back,
-        }[args.command](args.version)
+        }[
+            args.command
+        ](args.version)
     except (Refused, CommandError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
