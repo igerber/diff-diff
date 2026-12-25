@@ -2470,7 +2470,8 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   A cohort that leaves with the cluster does not count, since the pooled estimate then
   rests on the other cohorts. Only clusters that alone identify some coefficient are refit.
   They are found from the design matrix (an eigenvalue of 1 of the cluster's block of the
-  hat matrix, net of unit effects). A balanced panel without covariates needs one refit per
+  hat matrix, net of unit effects), plus a cluster that holds every never-treated or every
+  treated unit. A balanced panel without covariates needs one refit per
   cohort (or never-treated group) that is a single cluster.
   Mean SE before this rule against the true spread, 60 panels with 5 units per cluster and
   a shock shared by cluster and period: one treated and 20 comparison clusters 0.27
@@ -8117,7 +8118,8 @@ should be a deliberate user choice.
   `plot_honest_event_study`, `plot_sensitivity` and `plot_dose_response` draw one closed
   band per run of consecutive finite intervals, so a row without an interval is never
   shaded over. That includes a reference row without one, such as after an explicit
-  `reference_period=`. A run of one row is drawn as a vertical bar.
+  `reference_period=`. `plot_event_study` also interrupts the band where it leaves out a
+  period because its estimate is NaN. A run of one row is drawn as a vertical bar.
 - **Note (`plot_dose_response` zero-SE gate and band labeling):** the raw-DataFrame `se` branch adopts the same gate: rows with non-positive or non-finite `se` have their reconstructed band masked to NaN with a `UserWarning` (previously a zero-SE row drew a finite zero-width band); a numeric dose grid is drawn in dose order (stable; a non-numeric axis keeps its order), and the plotly renderer draws one `toself` polygon per run of consecutive finite-CI rows, so a masked row is never shaded over (CI values only - the dose axis may be non-numeric); a finite interval the band cannot draw (a run at a single dose) is drawn as a vertical bar from its stored endpoints and a finite effect the line cannot draw as a marker, on both renderers, in the legend groups of the band and the line; and both renderers suppress an all-masked band entirely (no stray legend entry). Band LABELING states the confidence level only where it is knowable: the requested `alpha` on the DataFrame-`se` branch (validated strictly inside (0, 1)), `results.alpha` on `results=` input, and the level-free "CI" for bare-curve and explicit-CI input. Alpha semantics deliberately DIVERGE from `plot_group_effects`: that surface recomputes `effect +/- z*SE` at a requested alpha, while `plot_dose_response` warns-and-ignores an explicit `alpha` on non-`se` input, because stored/explicit-CI dose-response inputs cannot be recomputed. `plot_honest_event_study`'s raw
   (non-container) routes mirror the container's retained-row semantics: zero/non-finite-SE
   rows are excluded up front (explicitly requesting one raises), the reference row - now

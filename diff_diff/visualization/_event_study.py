@@ -384,12 +384,14 @@ def plot_event_study(
                 )
 
     plot_data = []
+    skipped = False  # a period without an estimate since the last plotted one
     for period in periods:
         effect = effects.get(period, np.nan)
         std_err = se.get(period, np.nan)
 
         # Skip entries with NaN effect, but allow NaN SE (will plot without error bars)
         if np.isnan(effect):
+            skipped = True
             continue
 
         # Use cband CI overrides when available, otherwise compute pointwise
@@ -434,8 +436,10 @@ def plot_event_study(
                 # single-reference routes.
                 "is_reference": period == reference_period
                 or (reference_marks is not None and period in reference_marks),
+                "after_gap": skipped,
             }
         )
+        skipped = False
 
     if not plot_data:
         raise ValueError("No valid data to plot")
@@ -689,8 +693,14 @@ def _render_event_study_plotly(
             x=period_to_x[reference_period], line_dash="dot", line_color="gray", line_width=1
         )
 
-    # CI band (filled area), with a gap at a row that has no interval
-    _add_plotly_intervals(fig, x_vals, ci_lower, ci_upper, color=color)
+    # CI band (filled area), with a gap at a row that has no interval and between two rows
+    # with a period left out because it has no estimate
+    band = []
+    for x, lower, upper, after_gap in zip(x_vals, ci_lower, ci_upper, df["after_gap"]):
+        if after_gap:
+            band.append((x, np.nan, np.nan))
+        band.append((x, lower, upper))
+    _add_plotly_intervals(fig, *zip(*band), color=color)
 
     # Point estimates — separate reference vs non-reference.
     # Attach original period labels via customdata + hovertemplate so hover

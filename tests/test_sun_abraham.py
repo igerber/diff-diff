@@ -3194,6 +3194,27 @@ class TestClusterBootstrap:
         )
         assert res.se > 0 and not any("Without one of the" in t for t in texts)
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 30])
+    def test_all_never_treated_units_in_one_cluster(self, n_bootstrap):
+        # The never-treated cluster has one period, so the regression keeps its coefficients
+        # without it (from the later cohort), but there is no fit without never-treated units.
+        for n_never, withheld in ((1, True), (2, False)):
+            rows = [(u, t, 3 + u // 8, u) for u in range(16) for t in (2, 3)]
+            rows += [(u, 2, 0, 16 + u % n_never) for u in range(16, 20)]
+            data = pd.DataFrame(rows, columns=["unit", "time", "g", "c"])
+            data["y"] = np.random.default_rng(0).normal(size=len(data))
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = SunAbraham(cluster="c", n_bootstrap=n_bootstrap, seed=1).fit(
+                    data, outcome="y", unit="unit", time="time", first_treat="g"
+                )
+            told = [str(w.message) for w in caught if "Without one of the 'c'" in str(w.message)]
+            assert len(told) == withheld
+            assert np.isfinite(res.att) and np.isnan(res.se) == withheld
+            assert np.isnan(res.event_study_effects[0]["se"]) == withheld
+            if withheld:
+                _all_nan(res)
+
     @pytest.mark.parametrize("design", ["plain", "weights", "strata"])
     def test_an_event_time_on_one_cluster_has_no_inference(self, design):
         from diff_diff.survey import SurveyDesign

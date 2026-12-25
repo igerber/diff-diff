@@ -3204,6 +3204,13 @@ class SunAbraham(BaseEstimator):
             clusters[used],
             rows[covariates].to_numpy(dtype=float) if covariates else None,
         )
+        # Without never-treated (or treated) units there is no estimate, even where
+        # untreated rows of later cohorts would keep every coefficient.
+        treated = rows[first_treat].to_numpy() > 0
+        for arm in (treated, ~treated):
+            alone = np.unique(clusters[used][arm])
+            if len(alone) == 1:
+                needed = sorted({*needed, int(alone[0])})
         wt_name = None
         if weights is not None:
             wt_name = _unused_name("_weight", df)

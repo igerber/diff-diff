@@ -15,7 +15,7 @@
   when a pre-period is affected. Analytical fits without clusters
   (`cluster=False`, `"hc2"`, `"classical"`, Conley without `cluster=`) are
   unchanged. With `n_bootstrap > 0` the first three resample units, and the rule
-  applies to the units. Replicate weights and the standard errors in `cohort_effects` are
+  applies to the units (to the PSUs if a `SurveyDesign` names them). Replicate weights and the standard errors in `cohort_effects` are
   unchanged.
 
 ### Fixed
@@ -24,7 +24,7 @@
   `backend="plotly"` shaded across a row without an interval, as if it had one.
   They now draw one band per run of consecutive intervals, and a vertical bar for
   a run of one row. This also leaves a gap at a reference period without an
-  interval. `plot_sensitivity` draws that bar on matplotlib too.
+  interval, and in `plot_event_study` where a period without an estimate is left out. `plot_sensitivity` draws that bar on matplotlib too.
   `plot_dose_response` draws every interval of an isolated dose that has several;
   it drew only the first, on both backends.
 - **`SunAbraham` bootstrap with `vcov_type="hc2"`, `"hc2_bm"` or `"classical"`**:

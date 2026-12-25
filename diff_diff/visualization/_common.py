@@ -94,8 +94,9 @@ def _add_plotly_intervals(
     drawn. ``x`` may be non-numeric.
     """
     go = _require_plotly()
-    # An array conversion reads None as a missing bound; float(None) would raise.
-    x, (lower, upper) = list(x), (np.asarray(v, dtype=float).tolist() for v in (lower, upper))
+    # None and masked entries are missing bounds.
+    x = list(x)
+    lower, upper = (np.ma.asarray(v, dtype=float).filled(np.nan).tolist() for v in (lower, upper))
     band_x, band_y, bar_x, bar_y = [], [], [], []
     finite = [math.isfinite(lo) and math.isfinite(hi) for lo, hi in zip(lower, upper)]
     for i, j in _finite_runs(finite):
