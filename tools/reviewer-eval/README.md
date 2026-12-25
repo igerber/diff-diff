@@ -45,6 +45,8 @@ tools/reviewer-eval/
 ├── run_eval.py          # CLI: verify-corpus · smoke · run · compare · audit · verdict
 ├── reviewer_verdict.py  # mechanical gates + binding/protocol guards (DECISION_RULE.md as code)
 ├── reviewer_audit.py    # session-log audit: the ONE leak-marker list (LEAK_RULES) + coverage classes
+├── run_cross_lab.py     # CLI of the cross-lab harness (last section)
+├── cross_lab/           # its sandbox, clones, local prompt, runners, preflight and estimates
 ├── adapters/            # diff-diff bindings: ci_prompt, codex_reviewer (+ isolated CODEX_HOME), corpus_loader, worktree (+ git_provenance)
 ├── config/configs.json  # the arms (one role=control) + declared treatment_fields
 ├── DECISION_RULE.md     # pre-registered gates (grader rubric is separate)
@@ -188,15 +190,15 @@ each arm in a clean single-field contrast.
 
 ## Known limitations
 
-- **Only the CI prompt is measured.** Every arm runs `ci_prompt.build_ci_prompt`.
+- **`run_eval.py` measures the CI prompt only.** Every arm runs `ci_prompt.build_ci_prompt`.
   The local `/ai-review-local` path compiles a different prompt
   (`openai_review.compile_prompt`), and a model can use its tools differently
   under it: in the 2026-11 pre-registration probes gpt-6.2-sol ran no shell
   command at all under the local prompt (3 of 3 off-corpus reviews) while
   reading the checkout normally under the CI prompt. The cause was a sentence
   the local adaptation added for the api backend ("no shell access in this
-  path") that also reached the codex backend; it is api-only now. A
-  local-prompt arm is a TODO.md row.
+  path") that also reached the codex backend; it is api-only now. The
+  cross-lab harness (below) runs the local prompt.
 - **Tutorial-notebook cases are supported with CI-equivalent context.** CI
   special-cases only `docs/tutorials/*.ipynb`: it excludes them from the diff *and*
   appends a sanitized `<notebook-prose>` block extracted via
@@ -219,3 +221,72 @@ each arm in a clean single-field contrast.
   clean blind), and the sanitizer can't catch every conceivable self-reference.
   Graders are instructed to grade on content, never on guessed identity (see
   `GRADING_RUBRIC.md`).
+
+## Cross-lab harness
+
+`run_cross_lab.py` runs the *local* review prompt on models of several labs, each with its own program.
+[CROSS_LAB_DESIGN.md](CROSS_LAB_DESIGN.md) says why and how the results will be used. It needs a Mac.
+Nothing has been scored with it.
+
+```bash
+python run_cross_lab.py setup          # copies the installed programs to /Users/Shared/ddr/tools
+python run_cross_lab.py login-agy      # once, in your own terminal: signs in to agy for reviews
+python run_cross_lab.py check-cases    # builds all cases; no model
+python run_cross_lab.py preflight      # stage A: does the sandbox hold? no model
+python run_cross_lab.py estimate preflight-b     # cost and time, and an id that the maintainer approves
+python run_cross_lab.py preflight-b --approved ID   # stage B: one short session per arm
+python run_cross_lab.py estimate trial && python run_cross_lab.py trial --approved ID
+python run_cross_lab.py estimate run && python run_cross_lab.py run --approved ID
+python run_cross_lab.py costs          # all attempts, failed ones included
+```
+
+- **A review can reach only the hosts of its own vendor** that `cross_lab/arms.json` lists: for the model, the
+  login and the account. Everything else is refused, GitHub included. Stage A tries a push to GitHub and a call of its
+  API outside the sandbox, where they must work, and inside, where they must be refused. Commands that
+  call a model refuse to start unless stage A passed with exactly the same files, programs, tools and rules.
+- **An approved id works once,** and only for the sessions that the estimate listed, with the same case
+  files and programs. Every commit of a case has to be on `origin/main`, and the files
+  of the corpus have to be as they are there. A resume needs a new
+  estimate.
+- **Every attempt is kept** in `/Users/Shared/ddr/results/attempts`: the transcript with login values
+  replaced, the tokens, the cost at API prices and the hosts it asked for. A review counts only with the
+  right model and effort, a final answer and no web call. The folder of a review, which holds a copy of
+  the login, is deleted however it ends.
+- **Changing a harness file** makes the preflight and all saved reviews out of date, on purpose.
+- **Logins:** Codex uses the login of this account, without the token that renews it, so a review can neither
+  end nor replace the real login. A run does not start if the login would end before it. Claude Code needs `claude setup-token`, saved in
+  `~/.claude-eval-token` with mode 600. `login-agy` signs in to `agy` inside the sandbox and saves that
+  login in `~/.agy-eval-login`, so the keychain stays closed. Turn "Enable Telemetry" off in the `/config`
+  of `agy`: that choice is stored with the Google account, and the harness cannot check it.
+
+**Trial of 2026-12-25:** one review per arm of merged pull request 841, which is not a corpus case. It says what
+a review costs, not how good it is.
+
+| Arm | Cost at API prices | Minutes | New input | Cached input read | Output |
+|---|---|---|---|---|---|
+| control | $0.53 | 5 | 118K | 1.7M | 12K |
+| opus | $2.36 | 17 | 161K | 1.9M | 35K |
+| neon | $3.34 | 19 | 303K | 7.2M | 91K |
+| carbon | $4.32 | 19 | 288K | 7.7M | 82K |
+
+The trial ran on commits before the final one and found three faults, all fixed since. A record of a refused
+command stopped the reading of the first Opus review, which was lost. `agy` was refused its own tool for
+reading files, so neon and carbon read them with shell commands. Of an Opus review with two results, only
+the second was kept; its figures above are computed from the saved transcript. The 11 public cases have
+not been run yet.
+
+Limits:
+
+- A reviewer's shell commands can reach the vendor's own model host and read the login copy of that review.
+- For `agy` that includes `www.googleapis.com`, which it needs for a check of the account and which serves
+  other Google services too. The proxy sees the name of a host, not what is asked of it.
+- `agy` may wait for connections on local ports, because it does not start otherwise. It cannot connect to
+  any local port but the proxy's.
+- `agy` may open terminals of its own, because it runs every shell command in one. The other terminals of
+  the account stay closed.
+- `agy` always loads `AGENTS.md`, `GEMINI.md` and `.agents/`. A case with one of them is refused.
+- The leak search finds the key's own words and not a paraphrase. The two synthetic public cases delete a
+  comment that explains their bug, and the base version of `s1-cs-dr-plugin-se` describes it in
+  `CHANGELOG.md` and a test. The public cases only test the runners, so that is accepted. Scored cases need
+  the check by two models in section 4 of the design.
+- `--corpus` reads cases outside git, for `check-cases` only.

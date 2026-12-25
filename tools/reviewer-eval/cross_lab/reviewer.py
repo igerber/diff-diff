@@ -1,0 +1,217 @@
+"""Runs one review and keeps the evidence, whether it worked or not.
+
+``CrossLabReviewer`` is what ``eval_core.runner`` calls. Every attempt gets its own folder in
+``results`` with the masked transcript and ``evidence.json``. The engine keeps the tokens of a
+success only, so cost is added up from these files.
+"""
+
+import json
+import os
+import re
+import secrets
+import tempfile
+import threading
+import time
+
+from adapters import worktree
+from eval_core.models import Config, ReviewOutput
+
+from cross_lab import clone, contain, identity, logins, prompt, runners, toolbox, usage
+
+TIMEOUT = 3600  # seconds, for every arm
+
+
+class Failed(RuntimeError):
+    """This review does not count."""
+
+
+def attempts():
+    return contain.folder("results", "attempts")
+
+
+def evidence():
+    """The saved facts of every attempt so far."""
+    found = []
+    for name in sorted(os.listdir(attempts())):
+        path = os.path.join(attempts(), name, "evidence.json")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                found.append(json.load(fh))
+    return found
+
+
+def _tokens(arm, found):
+    """``{tokens, cost_usd, cost_upper}``; the cost is None when it is not known."""
+    known = found.complete and found.requests
+    dollars, upper = usage.cost(arm["model"], found.requests) if known else (None, True)
+    return {"tokens": usage.total(found.requests), "requests": len(found.requests),
+            "cost_usd": dollars, "cost_upper": upper}  # fmt: skip
+
+
+def _judge(arm, found, reason, code, hits, said):
+    """Why this review does not count, or None."""
+    if hits:
+        return "a login value was in the output"
+    if reason:
+        return reason
+    if found.limit:
+        return "usage limit"
+    if code != 0 or found.errors:
+        return f"exit {code}: {('; '.join(found.errors) or said)[-300:]}"
+    if not found.complete or not found.text:
+        return "no final answer"
+    if found.models != {arm["model"]}:
+        return f"ran on {sorted(map(str, found.models))} and not on {arm['model']}"
+    if found.efforts != {arm["effort"]}:
+        return f"ran at effort {sorted(map(str, found.efforts))} and not at {arm['effort']}"
+    return None
+
+
+def session(arm, prepare, facts, timeout=TIMEOUT, stopped=None):
+    """One session of an arm. ``prepare(base)`` fills ``repo`` and returns the prompt.
+
+    Returns ``(found, evidence, proxy log)`` or raises ``Failed``; the evidence is saved first.
+    """
+    runner = runners.RUNNERS[arm["mode"]]
+    target = os.path.join(attempts(), time.strftime("%Y%m%dT%H%M%S-") + secrets.token_hex(3))
+    os.mkdir(target, 0o700)
+    record = {**facts, "arm": arm["id"], "model": arm["model"], "effort": arm["effort"],
+              "program": toolbox.checked(arm["mode"]), "harness": identity.harness_sha(),
+              "attempt": os.path.basename(target), "started": False, "seconds": 0,
+              "failure": "the harness stopped", "cost_usd": 0.0, "cost_upper": False}  # fmt: skip
+    found, proxy_log = None, []
+    try:
+        with contain.review_folder() as base:
+            text = prepare(base)
+            record["prompt_sha"] = identity.text_sha(text)
+            login, values = logins.place(arm["mode"], base)
+            mask = contain.Mask(values, logins.names(arm["mode"]))
+            if hasattr(runner, "setup"):
+                runner.setup(base)
+            if hasattr(runner, "message"):
+                text = runner.message(text)
+            with contain.Proxy(identity.hosts(arm["mode"])) as proxy:
+                record.update(started=True, cost_usd=None, cost_upper=True)
+                began = time.monotonic()
+                try:
+                    code, reason, stdout, stderr = contain.run(
+                        runner.argv(arm, base), base, toolbox.tools(), proxy, text,
+                        {**runner.env, **login}, timeout, runner.watch, stopped, identity.allowed(arm["mode"]),
+                    )  # fmt: skip
+                finally:
+                    record["seconds"] = round(time.monotonic() - began, 1)
+                    proxy_log = record["proxy"] = list(proxy.log)
+            # The program may have renewed its login. If that cannot be read, no transcript is saved.
+            mask.values += [v for v in logins.after(arm["mode"], base, values) if len(v) >= 16]
+            stdout, stderr = mask(stdout), mask(stderr)
+            for name, content in (("stdout.txt", stdout), ("stderr.txt", stderr)):
+                with open(os.path.join(target, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            sessions = {n: mask(t or "") for n, t in runner.sessions(base).items()}
+            with open(os.path.join(target, "sessions.jsonl"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(sessions.values()))
+            last = mask(contain.collect(base, "out/last.txt") or "")
+        found = runner.read(stdout, sessions, last)
+        record.update(_tokens(arm, found), refused=found.refused, exit=code,
+                      failure=_judge(arm, found, reason, code, mask.hits, stderr.strip()))  # fmt: skip
+        with open(os.path.join(target, "review.md"), "w", encoding="utf-8") as fh:
+            fh.write(found.text)
+    except (contain.Refused, OSError) as exc:
+        record["failure"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        with open(os.path.join(target, "evidence.json"), "w", encoding="utf-8") as fh:
+            json.dump(record, fh, indent=1)
+    if record["failure"]:
+        raise Failed(f"{record['failure']} (see {target})")
+    return found, record, proxy_log
+
+
+class CrossLabReviewer:
+    def __init__(self, timeout=TIMEOUT):
+        self.timeout = timeout
+        self._arms = {a["id"]: a for a in identity.arms()}
+        self._stopped = set()  # arms that start nothing more
+        self._ended = threading.Event()  # and running reviews end too
+        self._prompts = {}
+        self.approved = None  # ({case id: its tag}, jobs) of the estimate that got the yes
+
+    def ended(self):
+        return self._ended.is_set()
+
+    def stop_all(self):
+        self._stopped |= set(self._arms)
+        self._ended.set()
+
+    def configs(self, only=None):
+        version = self.cli_version()
+        return [Config(id=a["id"], model=a["model"], effort=a["effort"], mode=a["mode"],
+                       sandbox="cross_lab", cli_version=version)
+                for a in self._arms.values() if not only or a["id"] in only]  # fmt: skip
+
+    def cli_version(self):
+        modes = sorted({a["mode"] for a in self._arms.values()})
+        return "; ".join(f"{m}: {toolbox.checked(m)['version']}" for m in modes)
+
+    def experiment_tag(self, config):
+        arm = self._arms[config.id]
+        return identity.text_sha({"arm": arm, **identity.of_mode(arm["mode"])})
+
+    def case_tag(self, case):
+        """What the case holds: its files name full commits, so they fix every byte sent."""
+        folder = case.fixture["_case_dir"]
+        for name in ("base_sha", "head_sha"):
+            if not re.fullmatch(r"[0-9a-f]{40}", case.fixture.get(name) or "0" * 40):
+                raise contain.Refused(f"{case.id}: {name} is not a full commit id")
+        parts = {"case": toolbox.sha(os.path.join(folder, "case.json"))}
+        if case.fixture["kind"] == "stored_patch":
+            patch = worktree._resolve_patch_path(case.id, folder, case.fixture.get("patch"))
+            parts["patch"] = toolbox.sha(patch)
+        return identity.text_sha(parts)
+
+    def check(self, case, arm, repeat):
+        """Refuse what the approval does not cover. Asked after the case's files have been read."""
+        tags, jobs = self.approved
+        if (case.id, arm, repeat) not in jobs:
+            raise contain.Refused(f"{case.id} on {arm} is not in the approved estimate")
+        if self.case_tag(case) != tags[case.id]:
+            raise contain.Refused(f"{case.id} changed after the approval")
+
+    def prompt_sha_for(self, case):
+        if case.id not in self._prompts:
+            with tempfile.TemporaryDirectory(prefix="ddr-") as place:
+                self._prompts[case.id] = identity.text_sha(prepare(case, place))
+        return self._prompts[case.id]
+
+    def review(self, case, config, repeat):
+        arm = self._arms[config.id]
+        if config.id in self._stopped:
+            raise Failed("not started: this arm was stopped before")
+
+        def fill(base):
+            text = prepare(case, os.path.join(base, "repo"))
+            self.check(case, config.id, repeat)
+            return text
+
+        try:
+            found, record, _ = session(
+                arm, fill,
+                {"kind": "review", "case": case.id, "repeat": repeat}, self.timeout,
+                self.ended,
+            )  # fmt: skip
+        except Failed as exc:
+            if str(exc).startswith("usage limit"):
+                self._stopped.add(config.id)
+            raise
+        kept = ("prompt_sha", "tokens", "cost_usd", "cost_upper", "attempt", "refused")
+        return ReviewOutput(found.text, self.cli_version(), record["seconds"],
+                            {k: record[k] for k in kept})  # fmt: skip
+
+
+def prepare(case, target):
+    """Fill ``target`` with the case's repository; returns the prompt. Refuses on a leak."""
+    made = clone.build(case, target)
+    text = prompt.build(made)
+    found = clone.leaks(case, made, text)
+    if found:
+        raise contain.Refused(f"{case.id}: the answer key's words are in {found[0][0]}")
+    return text

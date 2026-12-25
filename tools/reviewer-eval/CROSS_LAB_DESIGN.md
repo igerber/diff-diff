@@ -1,7 +1,7 @@
 # Cross-lab reviewer evaluation: design
 
-Status: agreed design, 2026-12-24. Nothing described here is built yet. The harness facts are from this
-repository. Prices and vendor terms were read from the vendors' pages on the same date.
+Status: agreed design, 2026-12-24. The harness exists (`cross_lab/`, see the README). No case has been
+written and nothing has been scored. The harness facts are from this repository. Prices and vendor terms were read from the vendors' pages on the same date.
 
 ## 1. The question
 
@@ -38,9 +38,8 @@ more than one lab.
 
 Every arm gets:
 
-- **The same prompt:** the one the local review sends today. The harness currently measures only the
-  CI prompt, so this needs the local-prompt variant already listed in `TODO.md`. Only wording that
-  names a tool may differ, and each difference is recorded. The prompt was developed with OpenAI
+- **The same prompt:** the one the local review sends today, built by the same code. It is identical for
+  every arm, and its hash is stored with each review. The prompt was developed with OpenAI
   models, which favors them. That is accepted, because it is what a switch would start from, and it
   is stated in the verdict.
 - **The same files:** a new repository without diff-diff's history. Its first commit is the base version
@@ -51,7 +50,11 @@ Every arm gets:
 - **The same backlog text:** the production prompt includes the open backlog issues, and a current list
   could name the very bug a case contains. Every arm gets the prompt's `UNAVAILABLE` form instead.
 - **The same limits:** read-only access, no reads outside the clone, no outside writes, a clean home
-  folder with no personal settings, memory, MCP servers or app connectors, and the same time limit.
+  folder with no personal settings, memory, MCP servers or app connectors, no subagents, and the same
+  time limit.
+- **The same sandbox:** one macOS sandbox of ours around the whole program. macOS does not allow a second
+  one inside it, so the vendors' own sandboxes are off. The network is closed except for a local proxy,
+  which lets through only the hosts of that vendor's models and login, and logs every host asked for.
 - **No web access,** for any arm. The fixes for the real bugs are public, and blocking diff-diff's own
   pages would not stop search snippets and copies. Production reviews do use the web, so this is a
   difference from real use and is stated in the verdict.
@@ -64,6 +67,9 @@ in the removed corpus must be impossible to find from inside the review, Git obj
 
 `agy` reports a refused tool call on stderr and still exits 0, so its runner captures both output
 streams and never relies on the exit status alone.
+
+What the sandbox does not cover: a reviewer's shell commands can reach the vendor's own model host, and
+can read the copy of the login that this review uses. Section 11 has one more, for `agy`.
 
 ## 4. Cases
 
@@ -148,9 +154,12 @@ cases, and adds newly written ones to refill it.
   and does it warrant blocking? Code findings are checked by running code; findings about text or method
   can be settled by the diff or a cited source. If either answer is no, it is a false blocker, so a real
   but minor defect reported as P0 counts against the reviewer, as it does for defects in the key. Real
-  defects are also reported separately. No case is withdrawn after the reviews have started: a clean
-  case that turns out to have a real defect leaves the clean-case summary, but every other finding on it
-  still counts as usual.
+  defects are also reported separately.
+- **Clean cases:** graders pass on every finding that may be a real defect, whatever severity the review
+  gave it, and it is checked without the model's name. If the defect is real, the case leaves the
+  clean-case summary for every arm. The severity plays no part in that. It matters only for the separate
+  question of whether a P0 or P1 on that defect was a false blocker. No case is withdrawn after the
+  reviews have started, and every other finding on it still counts as usual.
 - **Disagreements** within the panel go to the maintainer, who sees the review without the model's name.
 - **Blinding:** model, lab and tool names are masked. Style can still give a model away, so each grader
   also guesses the lab. The verdict reports how often the guesses were right.
@@ -278,6 +287,9 @@ No past run recorded token use, so these are planning figures. They assume 1.2M 
 - One off-corpus review per arm replaces these figures with measured ones, with cache reads, cache
   writes and reasoning tokens recorded separately. The updated estimate goes to the maintainer before
   the pilot starts.
+- That trial ran on 2026-12-25 (`README.md`, "Cross-lab harness"): $0.53 for the control, $2.36 for opus, $3.34
+  for neon and $4.32 for carbon, in 5 to 19 minutes. At those figures the pilot reviews cost about $190 and take
+  about 4.5 hours, four at a time. One review per arm is a rough basis.
 
 ## 9. Data and accounts
 
@@ -302,8 +314,14 @@ Otherwise it works only on public ones.
     products. But with a key there is no signed-in account, so the telemetry setting may not apply to
     what `agy` itself collects. Until that is confirmed, this route handles public cases only.
   - *Spending.* The limit is $75 for the pilot. Google's own cap can be overshot, because billing lags.
-    So the key belongs to a separate project, and the harness sets aside a high estimate for every
-    review before starting it. It starts no review that the remaining budget cannot cover.
+    So the key belongs to a separate project, and the harness keeps its own account. The key stays with
+    a small local program that every model call has to pass; the reviewer never holds it. Before it
+    passes a call on, it sets aside the most that this call can cost: the counted input at the full
+    price, plus the output limit that it sets on the call. A call that does not fit in what is left of
+    the $75 is refused, and that stops the review. When the answer arrives, the real cost replaces the
+    amount set aside. If the cost is unknown, the full amount stays charged. A review already running
+    can therefore not pass the limit. A review also starts only if a high estimate for it still fits.
+    The API-key route stays closed until this is built and tested.
 - **What is sent:** the repository at a public commit, the case's change and the review prompt. Keys go
   only to the checkers and graders. Session transcripts, memory files and personal details go to
   nobody.
@@ -313,12 +331,15 @@ Otherwise it works only on public ones.
 ## 10. Work plan
 
 1. **Harness PR:** runners for Claude Code and `agy`, the local-prompt variant, isolated clones, the
-   preflight check, token recording, and support for private cases. Tested on the 11 public cases.
+   preflight check and token recording. Tested on the 11 public cases. Cases outside git can be loaded
+   and checked; reviewing them stays refused until a later PR.
 2. **Cases:** the brief, then 9 pilot cases, written and checked outside git.
-3. **Pilot,** on a frozen local commit.
-4. **Decision point:** the maintainer decides whether to go on, and sets the rule's numbers.
-5. **Full campaign,** then one PR with the record and the verdict.
-6. **Switch PR,** if the result calls for one: a new backend for the local review.
+3. **Grading code:** section 5 as code, with the lowest acceptable severity for a catch, false blockers
+   on every case and three graders, and the switch that allows reviews of private cases.
+4. **Pilot,** on a frozen local commit.
+5. **Decision point:** the maintainer decides whether to go on, and sets the rule's numbers.
+6. **Full campaign,** then one PR with the record and the verdict.
+7. **Switch PR,** if the result calls for one: a new backend for the local review.
 
 Reused: the run matrix, result store, resume, sealed blinding and campaign ledger here and in
 `tools/eval_core`; the sandbox, Claude runner, outside-write block and preflight pattern in
@@ -332,6 +353,10 @@ Issue #1084 lists gaps in that preflight; the parts reused here are fixed first.
 - Reviews run without web access and without the backlog list, unlike in production.
 - All cases come from one Python statistics library.
 - Two repeats show large instability, not small.
+- `agy` has no setting that turns web search off, only a hook that refuses each call. If the hook fails,
+  one search query can reach Google before the runner stops the review. That review does not count.
+- `agy` needs `www.googleapis.com` for a check of the account. That host serves other Google services too,
+  so a shell command of its reviews could reach those.
 - Masking cannot fully hide a model's style.
 - Vendors change models and tools, so a result holds for the versions it records.
 
@@ -341,6 +366,6 @@ Made by the maintainer on 2026-12-24:
 
 1. **Second reviewer:** only for changes to estimators and inference, if the pair catches clearly more.
 2. **Arms:** the control, Neon, Carbon and Opus. Astra is left out.
-3. **Web access:** off for every arm.
+3. **Web access:** off for every arm, with the limit for `agy` in section 11.
 4. **Google:** paid access is approved, by subscription if possible and otherwise by API key with a limit of
    $75 for the pilot.

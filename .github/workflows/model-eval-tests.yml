@@ -1,7 +1,7 @@
 name: Model Evaluation Tests
-# The session-model evaluation runs on macOS only, and some of its tests need that system's
-# sandbox. The macOS runners are few, so this runs only when the evaluation or code that it
-# imports changes. rust-test.yml runs the same tests in its macOS 3.11 job.
+# The session-model and cross-lab evaluations run on macOS only, and some of their tests need that
+# system's sandbox. The macOS runners are few, so this runs only when the evaluations or code that they
+# import change. rust-test.yml runs the same tests in its macOS 3.11 job.
 
 on:
   push:
@@ -13,6 +13,9 @@ on:
       - 'tools/reviewer-eval/**'
       - 'tools/eval_core/**'
       - 'tests/test_model_eval.py'
+      # The cross-lab reviewer evaluation, with the local review prompt that it builds.
+      - 'tests/test_cross_lab.py'
+      - '.claude/scripts/openai_review.py'
       - '.github/workflows/model-eval-tests.yml'
   pull_request:
     branches: [main]
@@ -24,6 +27,9 @@ on:
       - 'tools/reviewer-eval/**'
       - 'tools/eval_core/**'
       - 'tests/test_model_eval.py'
+      # The cross-lab reviewer evaluation, with the local review prompt that it builds.
+      - 'tests/test_cross_lab.py'
+      - '.claude/scripts/openai_review.py'
       - '.github/workflows/model-eval-tests.yml'
   workflow_dispatch:
 
@@ -66,7 +72,7 @@ jobs:
         # is imported from the checkout: no Rust build.
         run: pip install pytest pytest-xdist numpy pandas scipy scikit-learn
 
-      - name: Run the session-model evaluation tests
+      - name: Run the session-model and cross-lab evaluation tests
         env:
           PYTHONPATH: .
-        run: pytest tests/test_model_eval.py -q -rs
+        run: pytest tests/test_model_eval.py tests/test_cross_lab.py -q -rs

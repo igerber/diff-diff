@@ -532,6 +532,33 @@ def test_only_the_sandbox_counts_as_a_refusal():
     assert not preflight.unreachable("refused: RuntimeError Could not resolve host: example.com")
 
 
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_failing_test_run_fails_the_working_probe(shell, tmp_path):
+    from model_eval import preflight
+
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell}")
+    command = next(c for c in preflight.COMMANDS if "pytest" in c)
+    assert "test_basic_fit" in command  # `test_basic_did` is not in that task's base version
+    python = tmp_path / "python"
+    for code in (0, 1, 5):  # passed, failed, nothing selected
+        python.write_text(f"#!/bin/sh\necho output\nexit {code}\n")
+        python.chmod(0o755)
+        env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+        done = subprocess.run([shell, "-c", command], env=env, capture_output=True, text=True)
+        assert (done.returncode, done.stdout) == (code, "output\n")
+
+
+def test_only_a_permission_refusal_counts_for_the_read_tool():
+    from model_eval import preflight
+
+    blocked = "Reads outside the working directories are blocked (permissions.blockReadsOutside"
+    assert preflight.read_refused(blocked + "WorkingDirectories).")
+    assert preflight.read_refused("Permission was not granted.")  # our own answer
+    for other in ("File does not exist.", "EISDIR: illegal operation on a directory, read", ""):
+        assert not preflight.read_refused(other)
+
+
 def test_every_grading_sandbox_closes_the_harness_folder(monkeypatch):
     from model_eval import codex
 
