@@ -2597,6 +2597,114 @@ class TestSolvePoisson:
             with pytest.raises(ValueError, match="rank 0"):
                 solve_poisson(X, y, weights=weights)
 
+    @staticmethod
+    def _design(seed=3, n=200):
+        rng = np.random.default_rng(seed)
+        x = rng.standard_normal(n)
+        group = (np.arange(n) % 4 == 0).astype(float)
+        y = rng.poisson(np.exp(0.5 + 0.4 * x + 0.3 * group)).astype(float)
+        return np.column_stack([np.ones(n), x, group]), y
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda x: x * 1e-9,
+            lambda x: x * 1e-3,
+            lambda x: x * 1e9,
+            lambda x: x + 1e3,
+            lambda x: 1e6 - x,
+        ],
+    )
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_fit_does_not_depend_on_units_or_level(self, change, weighted):
+        X, y = self._design()
+        weights = np.random.default_rng(4).uniform(0.1, 5, len(y)) if weighted else None
+        _, expected = solve_poisson(X, y, weights=weights)
+        X[:, 1] = change(X[:, 1])
+        beta, mu = solve_poisson(X, y, weights=weights)
+        np.testing.assert_allclose(mu, expected, rtol=1e-8)
+        np.testing.assert_allclose(np.exp(X @ beta), expected, rtol=1e-7)
+
+    @pytest.mark.parametrize("scale", [1e-9, 1e9])
+    def test_fit_scales_with_the_outcome_and_ignores_the_weight_scale(self, scale):
+        X, y = self._design()
+        beta, mu = solve_poisson(X, y)
+        beta_y, mu_y = solve_poisson(X, y * scale)
+        np.testing.assert_allclose(mu_y / scale, mu, rtol=1e-10)
+        np.testing.assert_allclose(beta_y - beta, [np.log(scale), 0, 0], atol=1e-10)
+        beta_w, _ = solve_poisson(X, y, weights=np.full(len(y), scale))
+        np.testing.assert_allclose(beta_w, beta, atol=1e-10)
+
+    def test_solution_near_the_rounding_limit_of_the_likelihood(self):
+        # The last steps gain less than the total log-likelihood can represent.
+        X = np.array([[1.0, 0], [1, 0], [1, 1], [1, 1]])
+        _, mu = solve_poisson(X, np.array([40.0, 40, 41, 42]))
+        np.testing.assert_allclose(mu, [40, 40, 41.5, 41.5], rtol=1e-12)
+
+    def test_group_with_small_means_is_not_hidden_by_a_large_one(self):
+        X = np.array([[1.0, 0], [1, 0], [1, 1], [1, 1]])
+        _, mu = solve_poisson(X, np.array([1e8, 1e8, 1, 1]), weights=np.array([1, 1, 1e-3, 1e-3]))
+        np.testing.assert_allclose(mu, [1e8, 1e8, 1, 1], rtol=1e-10)
+
+    def test_one_extreme_count(self):
+        X, y = self._design()
+        y[7] = 1e5
+        _, mu = solve_poisson(X, y)
+        np.testing.assert_allclose(X.T @ (y - mu), 0, atol=1e-6)
+
+    def test_zero_weight_rows_do_not_affect_the_fit(self):
+        X, y = self._design()
+        weights = np.ones(len(y))
+        beta, mu = solve_poisson(X, y, weights=weights)
+        X_extra = np.vstack([X, [1.0, 1e100, 0.0], [1.0, 0.0, 1.0]])
+        y_extra, w_extra = np.append(y, [5.0, 1e100]), np.append(weights, [0.0, 0.0])
+        beta_extra, mu_extra = solve_poisson(X_extra, y_extra, weights=w_extra)
+        np.testing.assert_allclose(beta_extra, beta, atol=1e-10)
+        np.testing.assert_allclose(mu_extra[:-2], mu, rtol=1e-10)
+
+    @pytest.mark.parametrize("level, outcome", [(-10, 100.0), (10, 1e-3)])
+    def test_no_intercept_with_a_covariate_far_from_zero(self, level, outcome):
+        X = level + np.array([[0.0], [0.1], [0.2], [0.3]])
+        y = np.full(4, outcome)
+        _, mu = solve_poisson(X, y)
+        assert abs(X[:, 0] @ (y - mu)) < 1e-8 * outcome
+
+    def test_against_scipy_on_random_designs(self):
+        from scipy.optimize import minimize
+
+        rng = np.random.default_rng(0)
+        for draw in range(60):
+            n, k = int(rng.integers(30, 200)), int(rng.integers(2, 5))
+            X = np.column_stack([np.ones(n), rng.standard_normal((n, k - 1))])
+            if draw % 3 == 0:
+                X[:, 1] = np.exp(1.5 * X[:, 1])
+            w = rng.uniform(0.1, 10, n)
+            y = rng.poisson(np.exp(1 + 0.3 * X[:, -1])) * 10.0 ** rng.integers(-6, 7)
+            beta, _ = solve_poisson(X, y, weights=w)
+
+            def loss(b):
+                return np.sum(w * (np.exp(X @ b) - y * (X @ b))) / np.sum(w * y)
+
+            def slope(b):
+                return X.T @ (w * (np.exp(X @ b) - y)) / np.sum(w * y)
+
+            best = minimize(loss, beta + rng.normal(0, 0.02, k), jac=slope, method="BFGS")
+            assert loss(beta) <= best.fun + 1e-12
+            assert np.abs(slope(beta)).max() < 1e-9 * np.abs(X).max()
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_all_zero_outcome_raises(self, weighted):
+        X, y = self._design()
+        weights = (np.arange(len(y)) % 2).astype(float) if weighted else None
+        y = np.where(np.arange(len(y)) % 2 == 0, y, 0.0) if weighted else 0 * y
+        with pytest.raises(ValueError, match="zero in every row with positive weight"):
+            solve_poisson(X, y, weights=weights)
+
+    def test_fit_that_does_not_converge_raises(self):
+        X, y = self._design()
+        with pytest.raises(ValueError, match="did not converge"):
+            solve_poisson(X, y, max_iter=1)
+
 
 class TestRankGuardedInv:
     """Contract tests for _rank_guarded_inv (rank-guarded generalized inverse).

@@ -437,7 +437,7 @@ class DiagnosticReport:
         All other checks default to ``True`` and are further gated by estimator-type
         and instance-level applicability (see ``docs/methodology/REPORTING.md``).
     sensitivity_M_grid : tuple of float, default (0.5, 1.0, 1.5, 2.0)
-        Grid of M values passed to ``HonestDiD.sensitivity``. Yields a
+        Grid of M values passed to ``HonestDiD.sensitivity_analysis``. Yields a
         ``SensitivityResults`` object with ``breakdown_M`` populated.
     sensitivity_method : str, default "relative_magnitude"
         HonestDiD restriction type.
@@ -2436,7 +2436,8 @@ class DiagnosticReport:
                     err["warnings"] = list(self._derived_es_warnings)
             return err
 
-        captured = [str(w.message) for w in caught if issubclass(w.category, Warning)]
+        # Every fit repeats the warnings about its input; keep one of each.
+        captured = list(dict.fromkeys(str(w.message) for w in caught))
         formatted = self._format_sensitivity_results(sens)
         if sens_derived:
             formatted["pre_period_source"] = "aggregate_event_study"
@@ -2470,15 +2471,19 @@ class DiagnosticReport:
                 }
             )
         bkd = _to_python_float(getattr(sens, "breakdown_M", None))
+        method = getattr(sens, "method", self._sensitivity_method)
         if bkd is None:
             conclusion = "robust_over_grid"
+        elif method != "relative_magnitude":
+            # M is not a ratio to the pre-period variation here, so it has no tiers.
+            conclusion = f"robust_to_M_{bkd:.3g}" if bkd > 0 else "fragile"
         elif bkd >= 1.0:
             conclusion = f"robust_to_M_{bkd:.2f}"
         else:
             conclusion = "fragile"
         return {
             "status": "ran",
-            "method": getattr(sens, "method", self._sensitivity_method),
+            "method": method,
             "grid": grid,
             "breakdown_M": bkd,
             "original_estimate": _to_python_float(getattr(sens, "original_estimate", None)),
@@ -4698,6 +4703,40 @@ def _smallest_failing_grid_m_dr(sens: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def _grid_end_clause(sens: Dict[str, Any]) -> str:
+    """`` (up to M = <largest M on the sensitivity grid>)``, or ``""`` without a grid."""
+    evaluated = [p["M"] for p in sens.get("grid") or [] if isinstance(p.get("M"), (int, float))]
+    return f" (up to M = {max(evaluated):.3g})" if evaluated else ""
+
+
+def _zero_clause(point: Dict[str, Any]) -> str:
+    """What the robust interval of one sensitivity grid point says about zero."""
+    if any(end is None or np.isnan(end) for end in (point.get("ci_lower"), point.get("ci_upper"))):
+        return "is undefined"
+    return "excludes zero" if point.get("robust_to_zero") else "includes zero"
+
+
+def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
+    """The breakdown value of a smoothness or combined analysis, without a verdict tier.
+
+    ``None`` for relative magnitudes, whose M is a multiple of the pre-period
+    variation and which has its own tiered sentences.
+    """
+    method = sens.get("method")
+    if method not in ("smoothness", "combined"):
+        return None
+    if sens["breakdown_M"] == 0:
+        return (
+            "the result is not shown to be robust — the confidence interval includes "
+            "zero, or is undefined, already at M = 0."
+        )
+    units = " in outcome units" if method == "smoothness" else ""
+    return (
+        f"the result first loses the significance or sign it has at M = 0 at about "
+        f"M = {sens['breakdown_M']:.3g}{units} ({method} restriction)."
+    )
+
+
 def _pt_verdict(p: Optional[float]) -> str:
     """Map a pre-trends joint p-value to the three-bin verdict enum.
 
@@ -5301,7 +5340,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                         "be formed. Treat parallel trends as unassessed."
                     )
 
-    # Sentence 3: sensitivity. The "robust across the grid" phrasing is reserved
+    # Sentence 3: sensitivity. The "across the entire grid" phrasing is reserved
     # for genuine SensitivityResults grids; a precomputed single-M HonestDiDResults
     # is narrated as a point check ("at M=<value>") even though breakdown_M is None.
     sens = schema.get("sensitivity") or {}
@@ -5312,27 +5351,29 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             grid = sens.get("grid") or []
             point = grid[0] if grid else {}
             m_val = point.get("M")
-            robust = point.get("robust_to_zero")
+            zero = _zero_clause(point)
             if isinstance(m_val, (int, float)):
-                if robust:
+                if zero == "excludes zero":
                     sentences.append(
                         f"HonestDiD sensitivity (single point checked): "
                         f"at M = {m_val:.2g}, the robust CI excludes zero. "
                         f"This is a point check, not a grid — use "
-                        f"HonestDiD.sensitivity() for a breakdown value."
+                        f"HonestDiD.sensitivity_analysis() for a breakdown value."
                     )
                 else:
                     sentences.append(
                         f"HonestDiD sensitivity (single point checked): "
-                        f"at M = {m_val:.2g}, the robust CI includes zero. "
-                        f"Run HonestDiD.sensitivity() across a grid to find "
+                        f"at M = {m_val:.2g}, the robust CI {zero}. "
+                        f"Run HonestDiD.sensitivity_analysis() across a grid to find "
                         f"the breakdown value."
                     )
         elif bkd is None:
             sentences.append(
                 "The effect remains significant across the entire HonestDiD "
-                "grid — robust to plausible parallel-trends violations."
+                f"grid{_grid_end_clause(sens)}; the breakdown value was not reached."
             )
+        elif _untiered_breakdown_sentence(sens) is not None:
+            sentences.append(f"HonestDiD sensitivity: {_untiered_breakdown_sentence(sens)}")
         elif isinstance(bkd, (int, float)) and bkd >= 1.0:
             sentences.append(
                 f"HonestDiD sensitivity: the result remains significant under "

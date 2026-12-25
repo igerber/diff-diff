@@ -62,9 +62,12 @@ The estimator:
 9. Inference uses the cohort-recentered analytical plug-in variance from
    Web Appendix Section 3.7.3 of the dynamic paper, optionally
    complemented by a multiplier bootstrap clustered at the group level
-   (with sup-t simultaneous confidence bands when ``L_max >= 2``). A group
-   alone in its comparison cohort (such as a lone never-treated control)
-   contributes no variance, nor does a cohort whose groups all share one
+   (with sup-t simultaneous confidence bands when ``L_max >= 2``). With
+   ``trends_nonparam`` the variance cohorts include the state set, and a group
+   alone in its set cohort (or a set cohort that lies mostly in one survey
+   PSU) is centered on the same cohort in all sets, if there is one. A group
+   that is still alone in its comparison cohort (such as a lone never-treated
+   control) contributes no variance, nor does a cohort whose groups all share one
    survey PSU (its recentered scores sum to zero inside that PSU), so the
    fit warns when such groups carry most of the variance of a horizon, of the
    cost-benefit ``delta`` or of ``DID_M`` (and its joiner and leaver parts).

@@ -1781,6 +1781,26 @@ class TestSingleMSensitivityPrecomputed:
         assert "full grid" not in summary
         assert "single point checked" in summary
 
+    @pytest.mark.parametrize(
+        "ends, text",
+        [
+            ((1.0, 3.0), "excludes zero"),
+            ((-1.0, 3.0), "includes zero"),
+            ((-np.inf, np.inf), "includes zero"),
+            ((np.nan, np.nan), "is undefined"),
+        ],
+    )
+    def test_texts_match_the_interval(self, cs_fit, ends, text):
+        from diff_diff import BusinessReport
+
+        fit, _ = cs_fit
+        single = self._fake_single_m(M=0.0, ci_lb=ends[0], ci_ub=ends[1])
+        dr = DiagnosticReport(fit, precomputed={"sensitivity": single}).summary()
+        assert f"at M = 0, the robust CI {text}." in dr
+        br = BusinessReport(fit, honest_did_results=single)
+        assert f"at M = 0, the robust confidence interval {text}." in br.summary()
+        assert f"- Robust CI at M = 0: {text}\n" in br.full_report()
+
 
 class TestEPVDictBacked:
     """EPV diagnostics on fits that use the dict-of-dicts convention.
@@ -2696,6 +2716,15 @@ class TestDRFragilePhrasingIsGridAware:
             "next_steps": [],
         }
         return _render_overall_interpretation(schema, {})
+
+    def test_dr_grid_that_ends_before_the_breakdown_value(self):
+        """``breakdown_M=None`` means not reached on the grid, not "robust"."""
+        rows = [{"M": 0.5, "robust_to_zero": True}, {"M": 2.0, "robust_to_zero": True}]
+        prose = self._render(self._grid(breakdown_m=None, grid_rows=rows))
+        assert (
+            "across the entire HonestDiD grid (up to M = 2); the breakdown value was not reached."
+        ) in prose
+        assert "robust to plausible" not in prose
 
     def test_dr_smallest_grid_m_fails_uses_smallest_m_wording(self):
         """Castle Doctrine pattern: grid ``[0.5, 1.0, ...]`` with M=0.5
@@ -5351,3 +5380,78 @@ class TestPretrendsPowerTierBenchmark:
         assert "every cohort shares one reference event time" in block["tier_reason"]
         assert "every cohort shares one reference event time" in full
         assert block_u["status"] != "ran"
+
+
+class TestSensitivityUnits:
+    """A smoothness M is in outcome units: no tier, no multiple of the pre-period variation."""
+
+    GRID = (0.0, 0.1, 1.0)
+
+    @staticmethod
+    def _fit(scale):
+        rng = np.random.default_rng(0)
+        rows = [
+            (u, t, 3 if u < 30 else 0, scale * (rng.normal() + 2 * (u < 30) * (t >= 3)))
+            for u in range(60)
+            for t in range(6)
+        ]
+        data = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "y"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return CallawaySantAnna(base_period="universal").fit(
+                data, outcome="y", unit="unit", time="period", first_treat="first_treat"
+            )
+
+    def test_smoothness_verdict_does_not_depend_on_the_outcome_scale(self):
+        from diff_diff import BusinessReport
+
+        values = []
+        for scale in (1, 100):
+            report = DiagnosticReport(
+                self._fit(scale),
+                sensitivity_method="smoothness",
+                sensitivity_M_grid=[M * scale for M in self.GRID],
+            )
+            section = report.to_dict()["sensitivity"]
+            values.append(section["breakdown_M"] / scale)
+            assert section["conclusion"] == f"robust_to_M_{section['breakdown_M']:.3g}"
+            sentence = f"loses the significance or sign it has at M = 0 at about M = {section['breakdown_M']:.3g} in outcome units"
+            business = BusinessReport(self._fit(scale), diagnostics=report)
+            for text in (report.summary(), business.summary()):
+                assert sentence in text
+                assert "pre-period variation" not in text and "fragile" not in text
+            assert "sensitivity_fragility" not in [c["topic"] for c in business.caveats()]
+        assert values[0] == pytest.approx(values[1], rel=1e-3)
+
+    @pytest.mark.parametrize("method", ["smoothness", "combined"])
+    def test_zero_is_fragile(self, method):
+        from types import SimpleNamespace
+
+        from diff_diff import BusinessReport
+
+        sens = SimpleNamespace(
+            M_values=[0.0, 1.0],
+            robust_cis=[(-1.0, 1.0), (-2.0, 2.0)],
+            bounds=[(0.0, 0.0), (-1.0, 1.0)],
+            breakdown_M=0.0,
+            method=method,
+            original_estimate=0.1,
+            original_se=0.5,
+        )
+        report = DiagnosticReport(self._fit(1), precomputed={"sensitivity": sens})
+        assert report.to_dict()["sensitivity"]["conclusion"] == "fragile"
+        assert "already at M = 0" in report.summary()
+        business = BusinessReport(self._fit(1), diagnostics=report)
+        assert "already at M = 0" in business.summary()
+        (caveat,) = [c for c in business.caveats() if c["topic"] == "sensitivity_fragility"]
+        assert "pre-period variation" not in caveat["message"]
+
+    def test_combined_value_has_no_units(self):
+        from diff_diff.diagnostic_report import _untiered_breakdown_sentence
+
+        text = _untiered_breakdown_sentence({"method": "combined", "breakdown_M": 0.3})
+        assert "M = 0.3 (combined restriction)" in text
+        assert (
+            _untiered_breakdown_sentence({"method": "relative_magnitude", "breakdown_M": 0.3})
+            is None
+        )

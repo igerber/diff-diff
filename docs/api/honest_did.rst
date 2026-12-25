@@ -184,7 +184,7 @@ Complete Example
        M_grid=np.linspace(0, 2, 21).tolist()
    )
 
-   # Find breakdown value
+   # Find breakdown value (None, with a warning: not reached by the largest M searched)
    breakdown = honest_rm.breakdown_value(results)
    print(f"Breakdown M̄: {breakdown}")
 

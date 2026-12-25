@@ -21,7 +21,7 @@ import contextlib
 import contextvars
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -41,11 +41,31 @@ _SMALL_SMOOTHNESS = "HonestDiD smoothness interval at M=0: only"
 #: do not overlap (the bounds fall back to the original estimate).
 _COMBINED_FALLBACK = "HonestDiD method='combined' at M="
 
-#: False while an internal fit runs (see ``HonestDiD._quiet_combined_fallback``).
-#: A context variable, so overlapping calls in other threads or tasks keep warning.
+#: Whether ``method="combined"`` fits issue the fallback warning, and the warning
+#: that their interval has no coverage guarantee (see ``_silenced``).
 _WARN_COMBINED_FALLBACK: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_WARN_COMBINED_FALLBACK", default=True
 )
+_WARN_COMBINED_COVERAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_WARN_COMBINED_COVERAGE", default=True
+)
+
+
+@contextlib.contextmanager
+def _silenced(*flags: contextvars.ContextVar[bool]) -> Iterator[None]:
+    """Turn the given warnings off for internal fits, at M values the user did
+    not request, and for repeats of a warning the same call has issued.
+
+    Context variables, not a warning filter, so other warnings keep their usual
+    once-per-location delivery, and calls in other threads or tasks are unaffected.
+    """
+    tokens = [(flag, flag.set(False)) for flag in flags]
+    try:
+        yield
+    finally:
+        for flag, token in tokens:
+            flag.reset(token)
+
 
 # =============================================================================
 # Delta Restriction Classes
@@ -409,8 +429,13 @@ class SensitivityResults(Diagnostic):
         List of (lb, ub) identified set bounds for each M.
     robust_cis : List[Tuple[float, float]]
         List of (ci_lb, ci_ub) robust CIs for each M.
-    breakdown_M : float
-        Smallest M where robust CI includes zero.
+    breakdown_M : float or None
+        Smallest M found where the robust CI loses the significance or sign
+        it has at M = 0. ``0.0`` when it includes zero already at M = 0 (or is
+        undefined there). ``None`` when it was not
+        reached by the largest M in the grid, which does not mean the effect
+        is always significant. ``HonestDiD.breakdown_value`` searches beyond
+        the grid, and describes the limits of the smoothness search.
     method : str
         Type of restriction used.
     original_estimate : float
@@ -431,12 +456,12 @@ class SensitivityResults(Diagnostic):
     alpha: float = 0.05
 
     def __repr__(self) -> str:
-        breakdown_str = f"{self.breakdown_M:.4f}" if self.breakdown_M else "None"
+        breakdown_str = f"{self.breakdown_M:.4f}" if self.breakdown_M is not None else "None"
         return f"SensitivityResults(n_M={len(self.M_values)}, " f"breakdown_M={breakdown_str})"
 
     @property
     def has_breakdown(self) -> bool:
-        """Check if there is a finite breakdown value."""
+        """Whether the breakdown value was reached on the grid."""
         return self.breakdown_M is not None
 
     def summary(self) -> str:
@@ -456,9 +481,20 @@ class SensitivityResults(Diagnostic):
         if self.breakdown_M is not None:
             lines.append(f"{'Breakdown value:':<30} {self.breakdown_M:.4f}")
             lines.append("")
-            lines.append(f"Result is robust to violations up to M = {self.breakdown_M:.4f}")
+            if self.breakdown_M == 0:
+                lines.append("Robust CI includes zero, or is undefined, already at M = 0")
+            elif self.method != "relative_magnitude":
+                lines.append(
+                    "Loses the significance or sign it has at M = 0 at about "
+                    f"M = {self.breakdown_M:.4f}"
+                )
+            else:
+                lines.append(f"Result is robust to violations up to M = {self.breakdown_M:.4f}")
         else:
-            lines.append(f"{'Breakdown value:':<30} None (always significant)")
+            lines.append(
+                f"{'Breakdown value:':<30} not reached by M = {np.max(self.M_values):.4f} "
+                "(largest M tested)"
+            )
 
         lines.extend(
             [
@@ -1748,75 +1784,6 @@ def _construct_constraints_sd(
     return A_ineq, b_ineq
 
 
-def _construct_constraints_rm_component(
-    num_pre_periods: int,
-    num_post_periods: int,
-    Mbar: float,
-    max_pre_first_diff: float,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Construct constraint matrices for one component of Delta^RM.
-
-    Delta^RM constrains post-treatment FIRST DIFFERENCES (not levels):
-        |delta_{t+1} - delta_t| <= Mbar * max_pre_first_diff, for all t >= 0
-
-    With delta_0 = 0 normalization:
-        |delta_1| <= bound                         (t=0)
-        |delta_{t+1} - delta_t| <= bound           (t=1, ..., Tbar-1)
-
-    Parameters
-    ----------
-    num_pre_periods : int
-        Number of pre-treatment periods.
-    num_post_periods : int
-        Number of post-treatment periods.
-    Mbar : float
-        Relative magnitude scaling factor.
-    max_pre_first_diff : float
-        The pre-period first difference for this union component.
-
-    Returns
-    -------
-    A_ineq : np.ndarray
-        Inequality constraint matrix.
-    b_ineq : np.ndarray
-        Inequality constraint vector.
-    """
-    T = num_pre_periods
-    Tbar = num_post_periods
-    total = T + Tbar
-    bound = Mbar * max_pre_first_diff
-
-    rows = []
-
-    # t=0: |delta_1 - delta_0| = |delta_1| <= bound (delta_0 = 0)
-    if Tbar >= 1:
-        row_pos = np.zeros(total)
-        row_pos[T] = 1  # delta_1 <= bound
-        rows.append(row_pos)
-        row_neg = np.zeros(total)
-        row_neg[T] = -1  # -delta_1 <= bound
-        rows.append(row_neg)
-
-    # t=1, ..., Tbar-1: |delta_{t+1} - delta_t| <= bound
-    for t in range(1, Tbar):
-        row_pos = np.zeros(total)
-        row_pos[T + t] = 1  # delta_{t+1}
-        row_pos[T + t - 1] = -1  # -delta_t
-        rows.append(row_pos)
-        row_neg = np.zeros(total)
-        row_neg[T + t] = -1  # -delta_{t+1}
-        row_neg[T + t - 1] = 1  # delta_t
-        rows.append(row_neg)
-
-    if not rows:
-        return np.zeros((0, total)), np.zeros(0)
-
-    A_ineq = np.array(rows)
-    b_ineq = np.full(len(rows), bound)
-    return A_ineq, b_ineq
-
-
 def _compute_pre_first_differences(beta_pre: np.ndarray) -> np.ndarray:
     """
     Compute pre-period first differences for Delta^RM.
@@ -1854,23 +1821,20 @@ def _compute_pre_first_differences(beta_pre: np.ndarray) -> np.ndarray:
 
 
 def _solve_rm_bounds_union(
-    beta_pre: np.ndarray,
-    beta_post: np.ndarray,
-    l_vec: np.ndarray,
-    num_pre_periods: int,
-    Mbar: float,
-    lp_method: str = "highs",
+    beta_pre: np.ndarray, beta_post: np.ndarray, l_vec: np.ndarray, Mbar: float
 ) -> Tuple[float, float]:
     """
-    Solve identified set bounds for Delta^RM via union of polyhedra.
+    Identified set bounds for Delta^RM.
 
-    Delta^RM is a union of polyhedra (one per location of the max pre-period
-    first difference). Per Lemma 2.2 of Rambachan & Roth (2023), the
-    identified set is the union of component identified sets.
-
-    With delta_pre = beta_pre pinned, each pre-period first difference is
-    a known scalar, so each component LP has simple box constraints on
-    post-treatment first differences.
+    Delta^RM is a union of polyhedra, one per location of the largest pre-period
+    first difference. Per Lemma 2.2 of Rambachan & Roth (2023) the identified set
+    is the union of the component sets; with ``delta_pre = beta_pre`` pinned these
+    are nested, so the largest first difference gives the union. There each
+    post-period first difference of delta, starting from ``delta_0 = 0``, lies
+    freely in ``[-bound, bound]`` with ``bound = Mbar * max_pre_first_diff``. The
+    step into period t moves every later delta, so ``l'delta_post`` weights it by
+    ``sum(l_vec[t:])`` and its maximum is ``bound`` times the sum of the absolute
+    weights.
 
     Parameters
     ----------
@@ -1880,36 +1844,25 @@ def _solve_rm_bounds_union(
         Post-period coefficients.
     l_vec : np.ndarray
         Weighting vector.
-    num_pre_periods : int
-        Number of pre-periods.
     Mbar : float
         Relative magnitudes scaling factor.
-    lp_method : str
-        LP solver method.
 
     Returns
     -------
     lb : float
-        Lower bound (min over all components).
+        Lower bound.
     ub : float
-        Upper bound (max over all components).
+        Upper bound.
     """
     pre_diffs = _compute_pre_first_differences(beta_pre)
-    num_post = len(beta_post)
+    theta = float(np.dot(l_vec, beta_post))
 
     if len(pre_diffs) == 0 or np.max(pre_diffs) == 0:
-        theta = np.dot(l_vec, beta_post)
         return theta, theta
 
-    # After pinning delta_pre = beta_pre, the RM bound is determined by
-    # max(pre_diffs). Smaller components give tighter constraints and thus
-    # narrower bounds that are nested inside the max-component bounds.
-    # One LP call suffices (Lemma 2.2 union simplifies to max component).
-    max_pre_fd = float(np.max(pre_diffs))
-    A_ineq, b_ineq = _construct_constraints_rm_component(
-        num_pre_periods, num_post, Mbar, max_pre_fd
-    )
-    return _solve_bounds_lp(beta_pre, beta_post, l_vec, A_ineq, b_ineq, num_pre_periods, lp_method)
+    step_weights = np.cumsum(l_vec[::-1])
+    half_width = Mbar * float(np.max(pre_diffs)) * float(np.sum(np.abs(step_weights)))
+    return theta - half_width, theta + half_width
 
 
 def _solve_bounds_lp(
@@ -1974,20 +1927,25 @@ def _solve_bounds_lp(
     if A_ineq.shape[0] == 0 and num_pre_periods == 0:
         return -np.inf, np.inf
 
+    # The solver's feasibility tolerance and its limit for infinite bounds are absolute,
+    # so solve in units where the largest input is between 1/2 and 1 (a power of two)
+    unit = np.ldexp(1.0, np.frexp(np.max(np.abs(np.concatenate([b_eq, b_ineq]))))[1])
+
     lp_kwargs = dict(
         A_ub=A_ineq if A_ineq.shape[0] > 0 else None,
-        b_ub=b_ineq if A_ineq.shape[0] > 0 else None,
+        b_ub=b_ineq / unit if A_ineq.shape[0] > 0 else None,
         A_eq=A_eq,
-        b_eq=b_eq,
+        b_eq=b_eq / unit,
         bounds=(None, None),
         method=lp_method,
+        options={"primal_feasibility_tolerance": 1e-10},  # the smallest HiGHS accepts
     )
 
     # Solve for min(-l'@delta_post) → gives upper bound of theta
     try:
         result_min = optimize.linprog(c, **lp_kwargs)
         if result_min.success:
-            min_val = result_min.fun
+            min_val = result_min.fun * unit
         elif result_min.status == 2:
             # Infeasible: beta_pre inconsistent with Delta at this M
             return np.nan, np.nan
@@ -2000,7 +1958,7 @@ def _solve_bounds_lp(
     try:
         result_max = optimize.linprog(-c, **lp_kwargs)
         if result_max.success:
-            max_val = -result_max.fun
+            max_val = -result_max.fun * unit
         elif result_max.status == 2:
             return np.nan, np.nan
         else:
@@ -2558,7 +2516,14 @@ def _flci_solve(
             chi = _cv_alpha(0.0, alpha, df=df) * hstar
         else:
             hmin, h0, _ = _flci_h_bounds(P)
-            hstar = _flci_optimal_h(P, hmin, h0, M, alpha, df)
+            # The solver's tolerances are absolute, so an estimator SD in the
+            # hundreds (an outcome in dollars) fails them and loses the interval.
+            # Solve in units where the SD is at most 1; a power of two keeps the
+            # rescaling exact, and an SD already below 1 is left as it is.
+            unit = 2.0 ** np.ceil(np.log2(h0)) if np.isfinite(h0) and h0 > 1.0 else 1.0
+            P.update({name: P[name] / unit**2 for name in ("Q", "q", "c0")})
+            M = M / unit
+            hstar = _flci_optimal_h(P, hmin / unit, h0 / unit, M, alpha, df)
             # hstar<=0 (zero SD, e.g. degenerate covariance) would divide by zero in
             # M*bias/hstar; NaN the inference per the zero-SE convention.
             if not np.isfinite(hstar) or hstar <= 0.0:
@@ -2566,7 +2531,7 @@ def _flci_solve(
             w_opt, bias_unit, feasible = _flci_min_bias_given_h(P, hstar)
             if not feasible:
                 return np.nan, np.nan, None
-            chi = _cv_alpha(M * bias_unit / hstar, alpha, df=df) * hstar
+            chi = _cv_alpha(M * bias_unit / hstar, alpha, df=df) * hstar * unit
 
     v_opt = _w_to_v(w_opt, l_vec, num_pre)
     theta_hat = float(v_opt @ beta_full)
@@ -3326,7 +3291,7 @@ class HonestDiD(BaseEstimator):
         inequality transformation.
         """
         # Solve identified set via union of polyhedra
-        lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, num_pre, Mbar)
+        lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, Mbar)
 
         # CI construction for Delta^RM.
         # The paper recommends ARP conditional/hybrid confidence sets
@@ -3345,22 +3310,6 @@ class HonestDiD(BaseEstimator):
 
         return lb, ub, ci_lb, ci_ub
 
-    @contextlib.contextmanager
-    def _quiet_combined_fallback(self) -> Iterator[None]:
-        """Silence the ``method="combined"`` fallback warning for internal fits.
-
-        The estimate read in ``sensitivity_analysis`` and the breakdown searches
-        fit at M values the user did not request; the requested ones still warn.
-        A context variable, not a warning filter, so other warnings keep their
-        usual once-per-location delivery, and calls in other threads or tasks
-        are unaffected.
-        """
-        token = _WARN_COMBINED_FALLBACK.set(False)
-        try:
-            yield
-        finally:
-            _WARN_COMBINED_FALLBACK.reset(token)
-
     def _compute_combined_bounds(
         self,
         beta_pre: np.ndarray,
@@ -3378,16 +3327,17 @@ class HonestDiD(BaseEstimator):
         """Compute bounds under combined smoothness + RM restriction."""
         import warnings
 
-        warnings.warn(
-            "HonestDiD method='combined' intersects the smoothness and "
-            "relative-magnitudes bounds, each computed separately at the same M, "
-            "and widens the intersection by a naive FLCI. This is a library "
-            "construction, not the paper's Delta^SDRM restriction, and its "
-            "interval has no coverage guarantee. Consider method='smoothness' "
-            "or method='relative_magnitude' separately.",
-            UserWarning,
-            stacklevel=3,
-        )
+        if _WARN_COMBINED_COVERAGE.get():
+            warnings.warn(
+                "HonestDiD method='combined' intersects the smoothness and "
+                "relative-magnitudes bounds, each computed separately at the same M, "
+                "and widens the intersection by a naive FLCI. This is a library "
+                "construction, not the paper's Delta^SDRM restriction, and its "
+                "interval has no coverage guarantee. Consider method='smoothness' "
+                "or method='relative_magnitude' separately.",
+                UserWarning,
+                stacklevel=3,
+            )
         # Get smoothness bounds
         lb_sd, ub_sd, _, _ = self._compute_smoothness_bounds(
             beta_pre,
@@ -3496,37 +3446,47 @@ class HonestDiD(BaseEstimator):
             containers require ``kappa_pre >= 2``).
         M_grid : list of float, optional
             Grid of M values to evaluate. If None, uses default grid
-            based on method.
+            based on method. An empty grid raises ``ValueError``.
 
         Returns
         -------
         SensitivityResults
-            Results containing bounds and CIs for each M value.
+            Results containing bounds and CIs for each M value. The breakdown
+            value is searched for between M = 0 and the largest M in the grid.
         """
         with _user_helper("HonestDiD.sensitivity_analysis", locals()) as record:
             if M_grid is None:
                 M_grid = _default_M_grid(self.method)
 
             M_values = np.array(M_grid)
+            if M_values.size == 0:
+                raise ValueError("M_grid is empty; pass at least one value of M")
+            if not np.all(np.isfinite(M_values)):
+                raise ValueError(f"M must be finite; M_grid has a NaN or infinite value: {M_grid}")
             if np.any(M_values < 0):
                 raise ValueError(f"M must be non-negative; M_grid has a negative value: {M_grid}")
             bounds_list = []
             ci_list = []
+            # The original estimate, and the M=0 interval the breakdown search starts from
+            first_result = None
 
             for M in M_values:
-                result = self.fit(results, M=M)
+                # The coverage warning is the same at every M: issue it once
+                with _silenced(*([_WARN_COMBINED_COVERAGE] if ci_list else [])):
+                    result = self.fit(results, M=M)
                 bounds_list.append((result.lb, result.ub))
                 ci_list.append((result.ci_lb, result.ci_ub))
+                if M == 0:
+                    first_result = result
+
+            if first_result is None:
+                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE):
+                    first_result = self.fit(results, M=0)
 
             # Find breakdown value
-            breakdown_M = self._find_breakdown(results, M_values, ci_list)
-
-            # Get original estimate info
-            with warnings.catch_warnings():
-                # Read for the estimate only; a grid that holds M=0 has warned above.
-                warnings.filterwarnings("ignore", message=_SMALL_SMOOTHNESS, category=UserWarning)
-                with self._quiet_combined_fallback():
-                    first_result = self.fit(results, M=0)
+            breakdown_M = self._first_loss(
+                results, first_result, upper=float(max(M_values)), grid=zip(M_values, ci_list)
+            )
 
             return record.returned(
                 SensitivityResults(
@@ -3817,61 +3777,99 @@ class HonestDiD(BaseEstimator):
             ]
             return record.returned(pd.DataFrame(rows)[columns])
 
-    def _find_breakdown(
-        self, results: Any, M_values: np.ndarray, ci_list: List[Tuple[float, float]]
+    def _first_loss(
+        self,
+        results: Any,
+        at_zero: HonestDiDResults,
+        upper: Optional[float] = None,
+        tol: Optional[float] = None,
+        grid: Iterable[Tuple[float, Tuple[float, float]]] = (),
     ) -> Optional[float]:
+        """The M in ``[0, upper]`` where the interval first loses the verdict of M=0.
+
+        0.0 when that verdict (``at_zero``) is already "not significant" or
+        undefined, None when the search ends without a loss. Without ``upper``
+        it ends after a fixed number of steps, with a warning. The search steps
+        up from M=0 by a constant factor and bisects the first step that ends
+        without the M=0 verdict. A change of sign is a loss: a smoothness
+        interval crossed zero in between, and a combined one jumped over it
+        where the fallback for non-overlapping sets ends. Smoothness takes
+        smaller steps, because its interval's center moves with M and
+        significance can come back. ``grid`` holds ``(M, interval)`` pairs
+        already fitted.
         """
-        Find the breakdown value where CI first includes zero.
 
-        Uses binary search for precision.
-        """
+        def side(ci: Tuple[float, float]) -> int:
+            """1 above zero, -1 below, 0 if the interval includes zero or is undefined."""
+            return int(ci[0] > 0) - int(ci[1] < 0) if np.all(np.isfinite(ci)) else 0
 
-        # Check if any CI includes zero (NaN CIs are treated as undefined, not significant)
-        def _ci_includes_zero(ci_lb, ci_ub):
-            if not (np.isfinite(ci_lb) and np.isfinite(ci_ub)):
-                return True  # Undefined CIs are not "significant"
-            return ci_lb <= 0 <= ci_ub
+        def keeps(M: float) -> bool:
+            if M not in known:
+                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE):
+                    fitted = self.fit(results, M=M)
+                known[M] = side((fitted.ci_lb, fitted.ci_ub))
+            return known[M] == start
 
-        includes_zero = [_ci_includes_zero(ci_lb, ci_ub) for ci_lb, ci_ub in ci_list]
-
-        if not any(includes_zero):
-            # Always significant - no breakdown
-            return None
-
-        if all(includes_zero):
-            # Never significant - breakdown at 0
+        start = side((at_zero.ci_lb, at_zero.ci_ub))
+        if start == 0:
             return 0.0
+        known = {float(M): side(ci) for M, ci in grid}
+        if self.method == "smoothness":  # M is in the outcome's units
+            # An interval narrower than rounding has equal endpoints. The interval
+            # scales with the target weights, M does not.
+            weight = 1.0 if self.l_vec is None else np.sum(np.abs(self.l_vec))
+            step = 0.05 * (at_zero.ci_width or at_zero.original_se) / weight
+            factor, n_steps = 1.5, 150
+        else:  # M is a multiple of the largest pre-treatment change
+            step, factor, n_steps = 0.05, 4.0, 25
+        capped = upper is None
+        end = step * factor**n_steps if upper is None else upper
+        end = min([end, *(M for M in known if not keeps(M))])
 
-        # Find first transition point
-        for i, (inc, M) in enumerate(zip(includes_zero, M_values)):
-            if inc and (i == 0 or not includes_zero[i - 1]):
-                # Binary search between M_values[i-1] and M_values[i]
-                if i == 0:
-                    return 0.0
-
-                lo, hi = M_values[i - 1], M_values[i]
-
-                for _ in range(20):  # 20 iterations for precision
+        lo = 0.0
+        while lo < end:
+            hi = min(step, end)
+            hi = max((M for M in known if lo < M <= hi), default=hi)  # reuse a grid fit
+            if not keeps(hi):
+                if tol is None:
+                    tol = (hi - lo) / 2**20
+                while hi - lo > tol:
                     mid = (lo + hi) / 2
-                    # Internal search point: the requested grid has already
-                    # warned for each M the user asked for.
-                    with self._quiet_combined_fallback():
-                        result = self.fit(results, M=mid)
-                    if _ci_includes_zero(result.ci_lb, result.ci_ub):
-                        hi = mid
-                    else:
+                    if not lo < mid < hi:
+                        break  # tol is below floating-point resolution
+                    if keeps(mid):
                         lo = mid
-
-                return (lo + hi) / 2
-
+                    else:
+                        hi = mid
+                return float((lo + hi) / 2)
+            lo, step = hi, factor * hi
+        if capped:
+            warnings.warn(
+                "HonestDiD.breakdown_value: the breakdown value was not reached. The "
+                f"robust confidence interval still excludes zero at M={end:.4g}, the "
+                "largest M searched, so None means 'not reached by this M', not "
+                "'always significant'.",
+                UserWarning,
+                stacklevel=3,
+            )
         return None
 
-    def breakdown_value(self, results: Any, tol: float = 0.01) -> Optional[float]:
+    def breakdown_value(self, results: Any, tol: Optional[float] = None) -> Optional[float]:
         """
         Find the breakdown value directly using binary search.
 
-        The breakdown value is the smallest M where the robust
-        confidence interval includes zero.
+        The breakdown value is the smallest M where the robust confidence
+        interval loses the significance or sign it has at M = 0. It then
+        includes zero, except that a ``method="combined"`` interval can jump
+        from one side of zero to the other. For ``method="smoothness"`` M is
+        in the outcome's units, so rescaling the outcome rescales it.
+
+        The search steps up from M = 0 and bisects the first step that ends
+        without that significance or sign. A smoothness interval's
+        center moves with M, so significance can be lost, regained and lost
+        again; there each step is 1.5 times the last M. A loss that is
+        regained within one step, with the same sign, can be missed, so the
+        value is not a guarantee for every smaller M.
 
         Parameters
         ----------
@@ -3882,47 +3880,31 @@ class HonestDiD(BaseEstimator):
             ``DMLDiDResults.aggregate('event_study')``, or
             ``StackedDiDResults.aggregate('event_study')`` (Stacked
             containers require ``kappa_pre >= 2``).
-        tol : float
-            Tolerance for binary search.
+        tol : float, optional
+            Tolerance for binary search, in the units of M. Default 0.01. For
+            ``method="smoothness"``, where M is in the outcome's units, the
+            default is 1% of the standard error of the original estimate (per
+            unit of ``sum(|l_vec|)``), so it does not depend on those units.
 
         Returns
         -------
         float or None
-            Breakdown value, or None if effect is always significant.
+            Breakdown value. ``0.0`` if the interval already includes zero (or
+            is undefined) at M = 0. ``None``, with a ``UserWarning`` that
+            names the largest M searched, if the breakdown value was not
+            reached. That includes an interval that does not widen with M,
+            as when every estimated pre-treatment change is exactly zero
+            under a relative-magnitudes restriction.
         """
-
         with _user_helper("HonestDiD.breakdown_value", locals()) as record:
-
-            def _ci_covers_zero(r):
-                if not (np.isfinite(r.ci_lb) and np.isfinite(r.ci_ub)):
-                    return True  # Undefined CIs are not "significant"
-                return r.ci_lb <= 0 <= r.ci_ub
-
-            # Check at M=0
-            with self._quiet_combined_fallback():
-                result_0 = self.fit(results, M=0)
-            if _ci_covers_zero(result_0):
-                return record.returned(0.0)
-
-            # Check if significant even for large M
-            with self._quiet_combined_fallback():
-                result_large = self.fit(results, M=10)
-            if not _ci_covers_zero(result_large):
-                return record.returned(None)  # Always significant
-
-            # Binary search
-            lo, hi = 0.0, 10.0
-
-            while hi - lo > tol:
-                mid = (lo + hi) / 2
-                with self._quiet_combined_fallback():
-                    result = self.fit(results, M=mid)
-                if _ci_covers_zero(result):
-                    hi = mid
-                else:
-                    lo = mid
-
-            return record.returned((lo + hi) / 2)
+            with _silenced(_WARN_COMBINED_FALLBACK):
+                at_zero = self.fit(results, M=0)
+            if tol is None:
+                tol = 0.01
+                if self.method == "smoothness":  # M is in the outcome's units
+                    weight = 1.0 if self.l_vec is None else np.sum(np.abs(self.l_vec))
+                    tol = 0.01 * at_zero.original_se / weight
+            return record.returned(self._first_loss(results, at_zero, tol=tol))
 
 
 # =============================================================================
