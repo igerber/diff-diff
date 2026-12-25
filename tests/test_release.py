@@ -1,0 +1,488 @@
+"""Tests for .claude/scripts/release.py, the mechanical steps of a release.
+
+The git side is real: a temporary repository with a local bare remote. Only the ``gh`` calls,
+PyPI and the clock are canned. Skipped when the script is absent (installed distribution, or
+CI's copy of ``tests/`` alone).
+"""
+
+import datetime
+import importlib.util
+import json
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+_ROOT = pathlib.Path(__file__).resolve().parent.parent
+_SCRIPT = _ROOT / ".claude" / "scripts" / "release.py"
+pytestmark = pytest.mark.skipif(not _SCRIPT.exists(), reason="release.py not found")
+
+VERSION = "4.4.0"
+BRANCH = "release-4.4.0"
+TODAY = datetime.date(2026, 12, 30)
+FILES = {
+    "diff_diff/__init__.py": f'__version__ = "{VERSION}"\n',
+    "pyproject.toml": (
+        f'version = "{VERSION}"\n'
+        '    "Programming Language :: Python :: 3",\n'
+        '    "Programming Language :: Python :: 3.11",\n'
+        '    "Programming Language :: Python :: 3.12",\n'
+    ),
+    "rust/Cargo.toml": f'[package]\nversion = "{VERSION}"\n',
+    "diff_diff/guides/llms-full.txt": f"- Version: {VERSION}\n",
+    "CITATION.cff": f'version: "{VERSION}"\ndate-released: "2026-12-30"\n',
+    "CHANGELOG.md": (
+        "# Changelog\n\n## [Unreleased]\n\npointer\n\n"
+        f"## [{VERSION}] - 2026-12-30\n\n### Fixed\n- **A fix**: text.\n\n"
+        "## [4.3.0] - 2026-12-25\n\n### Fixed\n- old\n\n"
+        f"[{VERSION}]: https://example.test/compare/v4.3.0...v{VERSION}\n"
+    ),
+    "changelog.d/README.md": "how to\n",
+}
+
+
+@pytest.fixture(scope="module")
+def mod():
+    spec = importlib.util.spec_from_file_location("release", _SCRIPT)
+    m = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(m)  # type: ignore[union-attr]
+    return m
+
+
+def _git(cwd, *args):
+    config = ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"]
+    argv = ["git", *config, *args]
+    return subprocess.run(argv, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class World:
+    """A repository with a release branch, and canned answers for everything else."""
+
+    def __init__(self, mod, tmp_path):
+        self.mod = mod
+        self.origin, self.repo = tmp_path / "origin.git", tmp_path / "repo"
+        _git(tmp_path, "init", "-q", "--bare", str(self.origin))
+        _git(tmp_path, "init", "-q", "-b", "main", str(self.repo))
+        _git(self.repo, "remote", "add", "origin", str(self.origin))
+        self.base = self.commit({"diff_diff/__init__.py": '__version__ = "4.3.0"\n'}, "base")
+        _git(self.repo, "push", "-q", "origin", "main")
+        _git(self.repo, "switch", "-q", "-c", BRANCH)
+        self.head = self.commit(FILES, "release")
+        _git(self.repo, "push", "-q", "origin", BRANCH)
+        self.runs = {c.workflow: [self.a_run(title=c.title)] for c in mod.CHECKS}
+        self.jobs = []
+        self.reviewed = [self.head]
+        self.pypi = set()
+        self.pr = {
+            "number": 9,
+            "url": "https://example.test/pr/9",
+            "headRefOid": self.head,
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "mergeable": "MERGEABLE",
+            "labels": [{"name": "ready-for-ci"}],
+        }
+        self.checks = {"CI Gate": "pass", "Lint Gate": "pass", "Tests": "pass", "x": "skipping"}
+        self.create = "ok"
+        self.calls, self.said, self.notes = [], [], None
+        self.now = 0.0
+        self.on_sleep = lambda: None
+        self.release = mod.Release(
+            run=self.run,
+            pypi=lambda version: self.pypi,
+            clock=lambda: self.now,
+            sleep=self.sleep,
+            today=lambda: TODAY,
+            say=self.said.append,
+        )
+
+    def commit(self, files, message):
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", message)
+        return _git(self.repo, "rev-parse", "HEAD")
+
+    def push(self, files):
+        """A new commit on the release branch, with everything about it green."""
+        self.head = self.commit(files, "change")
+        _git(self.repo, "push", "-q", "origin", BRANCH)
+        self.runs = {c.workflow: [self.a_run(title=c.title)] for c in self.mod.CHECKS}
+        self.reviewed = [self.head]
+        self.pr["headRefOid"] = self.head
+
+    def a_run(self, sha=None, conclusion="success", run_id=1, title=None):
+        return {
+            "id": run_id,
+            "head_sha": sha or self.head,
+            "status": "completed" if conclusion else "in_progress",
+            "conclusion": conclusion,
+            "display_title": title or "a title",
+            "html_url": f"https://example.test/run/{run_id}",
+        }
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.on_sleep()
+
+    def run(self, argv, timeout):
+        result = sys.modules["pr_review_watch"].Result
+        if argv[0] == "git":
+            p = subprocess.run(argv, cwd=self.repo, capture_output=True, text=True)
+            return result(p.returncode, p.stdout, p.stderr)
+        self.calls.append(argv)
+        line = " ".join(argv)
+        if "/jobs?" in line:
+            return result(0, json.dumps({"jobs": self.jobs}), "")
+        if "/actions/workflows/" in line:
+            workflow = line.split("/actions/workflows/")[1].split("/")[0]
+            return result(0, json.dumps({"workflow_runs": self.runs.get(workflow, [])}), "")
+        if "/comments?" in line:
+            bodies = [
+                f"<!-- ai-pr-review:codex:auto -->\n<!-- ai-pr-review:head:{sha} -->\nfine"
+                for sha in self.reviewed
+            ]
+            comments = [
+                {"id": i, "user": {"login": "github-actions[bot]"}, "updated_at": "", "body": b}
+                for i, b in enumerate(bodies)
+            ]
+            return result(0, json.dumps(comments), "")
+        if argv[:3] == ["gh", "pr", "list"]:
+            return result(0, json.dumps([self.pr] if self.pr else []), "")
+        if argv[:3] == ["gh", "pr", "checks"]:
+            checks = [{"name": n, "bucket": b} for n, b in self.checks.items()]
+            return result(0 if set(self.checks.values()) <= {"pass"} else 8, json.dumps(checks), "")
+        if argv[:3] == ["gh", "release", "create"]:
+            path = argv[argv.index("--notes-file") + 1]
+            self.notes = pathlib.Path(path).read_text(encoding="utf-8")
+            target = argv[argv.index("--target") + 1]
+            if self.create == "elsewhere":
+                target = self.base
+            if self.create != "error":
+                _git(self.repo, "push", "-q", "origin", f"{target}:refs/tags/{argv[3]}")
+            code = 0 if self.create in ("ok", "elsewhere") else 1
+            return result(code, "https://example.test/release\n", "HTTP 502")
+        if argv[:3] in (["gh", "workflow", "run"], ["gh", "run", "cancel"], ["gh", "pr", "merge"]):
+            return result(0, "", "")
+        raise AssertionError(f"unexpected call: {line}")
+
+    def did(self, *words):
+        return [c for c in self.calls if c[1 : 1 + len(words)] == list(words)]
+
+    def tag(self):
+        _git(self.repo, "push", "-q", "origin", f"{self.head}:refs/tags/v{VERSION}")
+
+
+@pytest.fixture
+def world(mod, tmp_path):
+    return World(mod, tmp_path)
+
+
+class TestPublish:
+    def publish(self, world, commit=None, dry_run=False):
+        return world.release.publish(VERSION, commit or world.head, dry_run)
+
+    def test_creates_tag_and_release_on_the_tested_commit(self, world):
+        assert self.publish(world) == 0
+        (call,) = world.did("release", "create")
+        assert call[3] == "v4.4.0"
+        assert call[call.index("--target") + 1] == world.head
+        assert "--generate-notes" in call
+        # This version's notes only: no header, no older section, no links.
+        assert world.notes == "### Fixed\n- **A fix**: text.\n"
+        assert _git(world.origin, "rev-parse", "v4.4.0") == world.head
+
+    def test_main_may_move_on(self, world):
+        _git(world.repo, "switch", "-q", "main")
+        world.commit({"changelog.d/20261231-new.md": "### Fixed\n- new\n"}, "new work")
+        _git(world.repo, "push", "-q", "origin", "main")
+        assert self.publish(world) == 0
+        assert "new" not in world.notes
+
+    def test_dry_run_publishes_nothing(self, world):
+        assert self.publish(world, dry_run=True) == 0
+        assert not world.did("release")
+
+    @pytest.mark.parametrize("workflow", range(5))
+    @pytest.mark.parametrize("state", ["failure", None, "missing", "older commit"])
+    def test_every_check_must_pass_on_this_commit(self, world, mod, workflow, state):
+        check = mod.CHECKS[workflow]
+        if state == "missing":
+            runs = []
+        elif state == "older commit":
+            runs = [world.a_run(sha=world.base, title=check.title)]
+        else:
+            runs = [
+                world.a_run(conclusion=state, run_id=2, title=check.title),
+                world.a_run(title=check.title),
+            ]
+        world.runs[check.workflow] = runs
+        with pytest.raises(mod.Refused, match=check.workflow):
+            self.publish(world)
+        assert not world.did("release")
+
+    def test_a_run_of_the_small_lane_does_not_count(self, world, mod):
+        world.runs["rust-test.yml"] = [world.a_run(title="Rust Backend Tests (lane pr)")]
+        with pytest.raises(mod.Refused, match="rust-test.yml is missing"):
+            self.publish(world)
+
+    @pytest.mark.parametrize(
+        "name, text, message",
+        [
+            ("diff_diff/__init__.py", '__version__ = "4.3.0"\n', "__init__"),
+            ("pyproject.toml", 'version = "4x4.0"\n', "pyproject"),
+            ("rust/Cargo.toml", 'version = "4.3.0"\n', "Cargo"),
+            ("diff_diff/guides/llms-full.txt", "- Version: 4.3.0\n", "llms-full"),
+            ("CITATION.cff", f'version: "{VERSION}"\ndate-released: "2026-12-29"\n', "CITATION"),
+            ("CHANGELOG.md", FILES["CHANGELOG.md"].replace("12-30", "12-29"), "2026-12-29, today"),
+            ("CHANGELOG.md", "# Changelog\n", "no notes"),
+            ("changelog.d/20261230-late.md", "### Fixed\n- late\n", "20261230-late.md"),
+        ],
+    )
+    def test_the_commit_must_hold_the_release(self, world, mod, name, text, message):
+        world.push({name: text})
+        with pytest.raises(mod.Refused, match=message):
+            self.publish(world)
+        assert not world.did("release")
+
+    def test_other_refusals(self, world, mod):
+        with pytest.raises(mod.Refused, match="not at"):
+            self.publish(world, commit=world.base)
+        world.reviewed = [world.base]
+        with pytest.raises(mod.Refused, match="no AI review"):
+            self.publish(world)
+        world.reviewed = [world.head]
+        world.pypi = {"diff_diff-4.4.0.tar.gz"}
+        with pytest.raises(mod.Refused, match="PyPI already has"):
+            self.publish(world)
+        world.pypi = set()
+        world.pr["baseRefName"] = "other"
+        with pytest.raises(mod.Refused, match="0 open PRs"):
+            self.publish(world)
+        world.pr["baseRefName"] = "main"
+        world.tag()
+        with pytest.raises(mod.Refused, match="the tag v4.4.0 exists"):
+            self.publish(world)
+        assert not world.did("release")
+
+    @pytest.mark.parametrize("answer", ["error", "error after creating", "elsewhere"])
+    def test_an_unclear_result_is_not_called_a_refusal(self, world, mod, answer, capsys):
+        world.create = answer
+        argv = ["publish", "--version", VERSION, "--commit", world.head]
+        assert mod.main(argv, world.release) == 2
+        assert "result unknown" in capsys.readouterr().err
+
+    def test_long_notes_become_a_link(self, world, mod, monkeypatch):
+        monkeypatch.setattr(mod, "MAX_NOTES", 5)
+        real = world.run
+
+        def run(argv, timeout):
+            if argv == ["gh", "api", "repos/{owner}/{repo}"]:
+                return sys.modules["pr_review_watch"].Result(0, '{"html_url": "https://h"}', "")
+            return real(argv, timeout)
+
+        world.release.run = run
+        assert self.publish(world) == 0
+        assert world.notes == "See the [release notes](https://h/blob/v4.4.0/CHANGELOG.md).\n"
+
+
+class TestStartAndWatch:
+    def test_start_runs_what_is_missing_and_cancels_older_commits(self, world):
+        title = "Rust Backend Tests (lane full)"
+        world.runs["rust-test.yml"] = [
+            world.a_run(sha=world.base, conclusion=None, run_id=5, title=title)
+        ]
+        world.runs["docs-tests.yml"] = [world.a_run(conclusion="failure", run_id=6)]
+        world.runs["notebooks.yml"] = [world.a_run(conclusion=None, run_id=7)]
+
+        def listed():
+            world.runs["rust-test.yml"].append(world.a_run(conclusion=None, run_id=20, title=title))
+            world.runs["docs-tests.yml"].append(world.a_run(conclusion=None, run_id=21))
+
+        world.on_sleep = listed
+        assert world.release.start(VERSION) == 0
+        assert world.now > 0  # it waited until GitHub listed them
+        assert [c[3] for c in world.did("run", "cancel")] == ["5"]
+        started = world.did("workflow", "run")
+        assert [c[3] for c in started] == ["rust-test.yml", "docs-tests.yml"]
+        assert started[0][4:] == ["--ref", BRANCH, "-f", "lane=full"]
+
+    def test_start_refuses_an_unpushed_or_wrong_commit(self, world, mod):
+        world.push({"CITATION.cff": "nothing\n"})
+        with pytest.raises(mod.Refused, match="CITATION"):
+            world.release.start(VERSION)
+        world.commit({"a": "b"}, "not pushed")
+        with pytest.raises(mod.Refused, match="HEAD is"):
+            world.release.start(VERSION)
+        assert not world.did("workflow")
+
+    def test_watch_waits_and_passes(self, world):
+        run = world.a_run(conclusion=None)
+        world.runs["notebooks.yml"] = [run]
+        world.jobs = [{"name": "Fallback balance", "conclusion": "failure", "html_url": "u"}]
+        world.on_sleep = lambda: run.update(status="completed", conclusion="success")
+        assert world.release.watch(VERSION) == 0
+        assert world.now > 0 and world.said[-1] == "outcome: passed"
+
+    def test_watch_stops_at_the_first_failed_job(self, world):
+        world.runs["notebooks.yml"] = [world.a_run(conclusion=None)]
+        world.jobs = [{"name": "Execute", "conclusion": "failure", "html_url": "u"}]
+        assert world.release.watch(VERSION) == 1
+        assert world.now == 0 and world.said[-1] == "outcome: failed"
+        assert "failed: notebooks.yml: Execute (failure) u" in world.said
+
+    def test_watch_reports_a_run_that_never_appears(self, world):
+        world.runs["notebooks.yml"] = []
+        assert world.release.watch(VERSION) == 1
+        assert world.said[-1] == "outcome: missing"
+
+    def test_a_few_failed_reads_are_ridden_out(self, world, mod):
+        real, failures = world.run, [3]
+
+        def run(argv, timeout):
+            if argv[0] == "gh" and failures[0]:
+                failures[0] -= 1
+                raise mod.CommandError("timed out")
+            return real(argv, timeout)
+
+        world.release.run = run
+        assert world.release.watch(VERSION) == 0
+        failures[0] = 1000
+        with pytest.raises(mod.CommandError, match="10 failed reads"):
+            world.release.watch(VERSION)
+
+
+class TestBase:
+    @pytest.fixture
+    def green(self, world, mod):
+        world.runs = {w: [world.a_run(sha=world.base)] for w in mod.MAIN_WORKFLOWS}
+        return world
+
+    def test_green(self, green):
+        assert green.release.base(None) == 0
+        assert green.said[0].startswith(f"commit: {green.base}\n")
+
+    @pytest.mark.parametrize("conclusion", ["failure", None])
+    def test_a_red_or_unfinished_run_is_not_green(self, green, conclusion):
+        green.runs["docs-tests.yml"] = [green.a_run(sha=green.base, conclusion=conclusion)]
+        assert green.release.base(None) == 1
+
+    def test_only_runs_at_or_before_the_commit_count(self, green, mod):
+        _git(green.repo, "switch", "-q", "main")
+        later = green.commit({"x": "y"}, "later")
+        _git(green.repo, "push", "-q", "origin", "main")
+        green.runs["rust-test.yml"].append(green.a_run(sha=later, conclusion="failure", run_id=9))
+        assert green.release.base(None) == 1
+        assert green.release.base(green.base) == 0
+        with pytest.raises(mod.Refused, match="not on origin/main"):
+            green.release.base(green.head)
+
+
+class TestVerify:
+    @pytest.fixture
+    def uploaded(self, world):
+        world.tag()
+        world.runs["publish.yml"] = [world.a_run()]
+        world.pypi = {"diff_diff-4.4.0.tar.gz"} | {
+            f"diff_diff-4.4.0-cp{py}-cp{py}-{platform}.whl"
+            for py in ("311", "312")
+            for platform in (
+                "manylinux_2_28_x86_64",
+                "manylinux_2_28_aarch64",
+                "macosx_11_0_arm64",
+                "win_amd64",
+            )
+        }
+        return world
+
+    def test_complete(self, uploaded):
+        assert uploaded.release.verify(VERSION) == 0
+        assert "files: 9 of 9" in uploaded.said
+
+    def test_waits_for_pypi_then_names_what_is_missing(self, uploaded):
+        wheel = "diff_diff-4.4.0-cp312-cp312-win_amd64.whl"
+        uploaded.pypi.remove(wheel)
+        assert uploaded.release.verify(VERSION) == 1
+        assert uploaded.now >= 15 * 60
+        assert f"missing on PyPI: {wheel}" in uploaded.said
+
+    def test_failed_upload(self, uploaded):
+        uploaded.runs["publish.yml"] = [uploaded.a_run(conclusion="failure")]
+        assert uploaded.release.verify(VERSION) == 1
+        assert uploaded.said[-1] == "outcome: failed"
+
+
+class TestMergeBack:
+    def test_merges_with_a_merge_commit(self, world):
+        world.tag()
+        assert world.release.merge_back(VERSION) == 0
+        (call,) = world.did("pr", "merge")
+        assert call[3:] == ["9", "--merge", "--match-head-commit", world.head]
+
+    def test_not_before_the_release(self, world, mod):
+        with pytest.raises(mod.Refused, match="not published"):
+            world.release.merge_back(VERSION)
+
+    @pytest.mark.parametrize(
+        "change, message",
+        [
+            (lambda w: w.checks.update(Tests="pending"), "Tests is pending"),
+            (lambda w: w.checks.update(Tests="fail"), "Tests is fail"),
+            (lambda w: w.checks.pop("CI Gate"), "CI Gate is missing"),
+            (lambda w: w.pr.update(mergeable="CONFLICTING"), "CONFLICTING"),
+            (lambda w: w.pr.update(labels=[]), "no label"),
+            (lambda w: w.pr.update(headRefOid=w.base), "does not contain the released commit"),
+        ],
+    )
+    def test_refusals(self, world, mod, change, message):
+        world.tag()
+        change(world)
+        with pytest.raises(mod.Refused, match=message):
+            world.release.merge_back(VERSION)
+        assert not world.did("pr", "merge")
+
+
+class TestAgainstTheRepository:
+    def test_every_check_can_be_started_by_hand(self, mod):
+        for check in mod.CHECKS:
+            text = (_ROOT / ".github" / "workflows" / check.workflow).read_text(encoding="utf-8")
+            triggers = text.split("\non:\n", 1)[1].split("\njobs:\n", 1)[0]
+            assert "\n  workflow_dispatch:" in triggers, check.workflow
+
+    def test_the_last_release_would_pass(self, mod):
+        """The patterns match the real files, at the version and date they hold now."""
+        shown = {}
+
+        def run(argv, timeout):
+            result = sys.modules["pr_review_watch"].Result
+            if argv[1] == "ls-tree":
+                return result(0, "changelog.d/README.md\n", "")
+            path = argv[2].split(":", 1)[1]
+            shown[path] = (_ROOT / path).read_text(encoding="utf-8")
+            return result(0, shown[path], "")
+
+        text = (_ROOT / "CITATION.cff").read_text(encoding="utf-8")
+        version = text.split('\nversion: "')[1].split('"')[0]
+        date = text.split('\ndate-released: "')[1].split('"')[0]
+        assert mod.content_problems(run, version, "HEAD", date) == []
+        assert len(mod.release_body(run, version, "HEAD")) > 100
+
+    def test_wheel_platforms_match_the_build(self, mod):
+        text = (_ROOT / ".github" / "workflows" / "build-wheels.yml").read_text(encoding="utf-8")
+        for name in ("manylinux_2_28", "x86_64", "aarch64", "macos", "windows"):
+            assert name in text
+        assert len(set(mod.WHEEL_PLATFORMS)) == 4
+
+    def test_the_command_publishes_only_through_the_script(self):
+        text = (_ROOT / ".claude" / "commands" / "bump-version.md").read_text(encoding="utf-8")
+        for step in ("base", "start", "watch", "publish", "verify", "merge-back"):
+            assert f"python3 .claude/scripts/release.py {step}" in text
+        for direct in ("gh release create", "gh pr merge", "git tag"):
+            assert direct not in text
+        ask, publish = text.index("### 8. Ask"), text.index("### 9. Publish")
+        assert ask < text.index("**End the turn.**") < publish
+        real = "release.py publish --version VERSION --commit COMMIT\n"
+        assert text.index(real) > publish

@@ -1,5 +1,5 @@
 name: Rust Backend Tests
-# Runs started by hand show their lane in the title; /bump-version's release check reads it.
+# Runs started by hand show their lane in the title; .claude/scripts/release.py reads it.
 # Only whitespace keeps GitHub's usual title (commit message, PR title) for other events.
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('Rust Backend Tests (lane {0})', inputs.lane) || ' ' }}
 

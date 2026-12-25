@@ -248,6 +248,8 @@ When adding new functionality, the source of truth is:
   for what git cannot tell you: a durable lesson learned and how to apply it; why an approach
   was rejected; external state (e.g. a paper submitted, awaiting response); or a decision
   pending on the user.
+- Releases: `/bump-version X.Y.Z` does all of it from a release branch. Main stays open meanwhile, so do
+  not hold other PRs. Only there may Claude label, tag, publish and merge, and only as that command says.
 - For non-trivial tasks, use `EnterPlanMode`. Consult `docs/methodology/REGISTRY.md` for methodology changes.
 - When modifying source files in `diff_diff/`, consult `docs/doc-deps.yaml` to identify impacted documentation. Run `/docs-impact` to see the full list.
 - For bug fixes, grep for the pattern across all files before fixing, and fix every

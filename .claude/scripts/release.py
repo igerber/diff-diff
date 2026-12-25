@@ -1,0 +1,576 @@
+#!/usr/bin/env python3
+"""The mechanical steps of a release from a branch.
+
+Why this exists
+---------------
+A release is cut on the branch ``release-X.Y.Z``, so ``main`` stays open while the tests run.
+``/bump-version`` (``.claude/commands/bump-version.md``) has the steps and says when the user is
+asked. The checks that are easy to get wrong live here: that a green result belongs to exactly
+the commit being tagged, that the notes and versions in that commit are the released ones, and
+that nothing is published twice. A ``v*`` tag cannot be moved or deleted, and PyPI never takes
+a second upload of a version.
+
+Subcommands, in order::
+
+    base        are main's own test runs green at the commit to release from?
+    start       run the full checks on the release branch's head
+    watch       wait until they pass, or until one fails
+    publish     check everything, then create the tag and the GitHub release (starts the upload)
+    verify      wait for the upload, and compare PyPI's files with the expected ones
+    merge-back  merge the release PR into main with a merge commit
+
+``publish`` cannot know that the user agreed or that every P0/P1 finding has a ruling. Those
+are rules of the command. ``publish --dry-run`` makes every check and publishes nothing.
+
+All ``gh`` and ``git`` calls are argv lists with a time limit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from pr_review_watch import (  # noqa: E402
+    FREEZE_LABEL,
+    CommandError,
+    Runner,
+    _json,
+    _out,
+    fetch_comments,
+    find_review,
+    is_ancestor,
+    run_command,
+)
+
+
+class Check(NamedTuple):
+    workflow: str
+    inputs: List[str]
+    title: Optional[str]  # what the run's title must be, when the title says what it tested
+
+
+# What must pass on the exact commit that is tagged.
+CHECKS = (
+    Check("rust-test.yml", ["-f", "lane=full"], "Rust Backend Tests (lane full)"),
+    Check("release-build-check.yml", [], None),
+    Check("docs-tests.yml", [], None),
+    Check("notebooks.yml", [], None),
+    Check("tooling-tests.yml", [], None),
+)
+# What runs when something merges to main.
+MAIN_WORKFLOWS = (
+    "rust-test.yml",
+    "docs-tests.yml",
+    "notebooks.yml",
+    "tooling-tests.yml",
+    "mmm-interop.yml",
+    "lint.yml",
+)
+# Reports an uneven split of the fallback tests. `continue-on-error` keeps its run green.
+ADVISORY_JOBS = {"Fallback balance"}
+WHEEL_PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "macosx_11_0_arm64")
+WHEEL_PLATFORMS += ("win_amd64",)
+
+POLL_S = 120
+LISTED_S = 5 * 60
+APPEAR_S = 10 * 60
+DEADLINE_S = 5 * 60 * 60
+PYPI_S = 15 * 60
+MAX_CONSECUTIVE_FAILURES = 10
+PUBLISH_TIMEOUT_S = 120
+# GitHub takes 125,000 characters, and its own list of pull requests is added to ours.
+MAX_NOTES = 90_000
+
+_ACTIVE = "active"
+_BAD = {"failure", "cancelled", "timed_out", "startup_failure", "action_required", "stale"}
+
+
+class Refused(RuntimeError):
+    """A check does not hold; the message says which."""
+
+
+class Unknown(RuntimeError):
+    """The release may or may not exist now."""
+
+
+# ---------------------------------------------------------------------------
+# Reads
+# ---------------------------------------------------------------------------
+
+
+def branch_of(version: str) -> str:
+    return f"release-{version}"
+
+
+def remote_sha(run: Runner, ref: str) -> Optional[str]:
+    """What ``origin`` has at the full ref ``ref`` now; None when it does not exist."""
+    # For an annotated tag, the `^{}` line names the commit.
+    lines = _out(run, ["git", "ls-remote", "origin", ref, f"{ref}^{{}}"]).splitlines()
+    found = {name: sha for sha, name in (line.split("\t") for line in lines)}
+    return found.get(f"{ref}^{{}}", found.get(ref))
+
+
+def workflow_runs(run: Runner, workflow: str, **query: str) -> List[Dict[str, Any]]:
+    """Newest first."""
+    params = "&".join(f"{key}={value}" for key, value in query.items())
+    path = f"repos/{{owner}}/{{repo}}/actions/workflows/{workflow}/runs?{params}&per_page=50"
+    return sorted(_json(run, ["gh", "api", path])["workflow_runs"], key=lambda r: -r["id"])
+
+
+def outcome(workflow_run: Optional[Dict[str, Any]]) -> str:
+    if workflow_run is None:
+        return "missing"
+    if workflow_run["status"] != "completed":
+        return _ACTIVE
+    return workflow_run["conclusion"] or "unknown"
+
+
+def check_runs(run: Runner, version: str, commit: str) -> Dict[str, Optional[Dict[str, Any]]]:
+    """For each required check, its newest run on exactly ``commit``."""
+    found: Dict[str, Optional[Dict[str, Any]]] = {}
+    for check in CHECKS:
+        runs = workflow_runs(
+            run, check.workflow, event="workflow_dispatch", branch=branch_of(version)
+        )
+        found[check.workflow] = next(
+            (
+                r
+                for r in runs
+                if r["head_sha"] == commit and check.title in (None, r["display_title"])
+            ),
+            None,
+        )
+    return found
+
+
+def failed_jobs(run: Runner, run_id: int) -> List[str]:
+    path = f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs?per_page=100"
+    jobs = _json(run, ["gh", "api", path])["jobs"]
+    return [
+        f"{job['name']} ({job['conclusion']}) {job['html_url']}"
+        for job in jobs
+        if job["conclusion"] in _BAD and job["name"] not in ADVISORY_JOBS
+    ]
+
+
+def release_pr(run: Runner, version: str, state: str = "open") -> Dict[str, Any]:
+    fields = "number,url,headRefOid,baseRefName,isCrossRepository,mergeable,labels"
+    argv = ["gh", "pr", "list", "--head", branch_of(version), "--state", state, "--json", fields]
+    prs = [p for p in _json(run, argv) if not p["isCrossRepository"] and p["baseRefName"] == "main"]
+    if len(prs) != 1:
+        raise Refused(f"{len(prs)} {state} PRs from {branch_of(version)} to main, expected one")
+    return prs[0]
+
+
+# ---------------------------------------------------------------------------
+# The content of the release commit
+# ---------------------------------------------------------------------------
+
+
+def notes_section(changelog: str, version: str) -> Optional[re.Match[str]]:
+    """The version's section of the changelog: its date and its text."""
+    header = rf"^## \[{re.escape(version)}\] - (?P<date>\d{{4}}-\d\d-\d\d)[ ]*\n"
+    return re.search(rf"{header}(?P<text>.*?)(?=^## \[|^\[|\Z)", changelog, re.M | re.S)
+
+
+def content_problems(run: Runner, version: str, commit: str, today: str) -> List[str]:
+    """What is wrong with the versions, dates and notes in ``commit``."""
+
+    def show(path: str) -> str:
+        return _out(run, ["git", "show", f"{commit}:{path}"])
+
+    problems = []
+    quoted = re.escape(version)
+    for path, line in (
+        ("diff_diff/__init__.py", rf'__version__ = "{quoted}"'),
+        ("pyproject.toml", rf'version = "{quoted}"'),
+        ("rust/Cargo.toml", rf'version = "{quoted}"'),
+        ("diff_diff/guides/llms-full.txt", rf"- Version: {quoted}"),
+        ("CITATION.cff", rf'version: "{quoted}"'),
+        ("CITATION.cff", rf'date-released: "{today}"'),
+    ):
+        if not re.search(rf"^{line}$", show(path), re.MULTILINE):
+            problems.append(f"{path} has no line {line.replace(chr(92), '')!r}")
+    changelog = show("CHANGELOG.md")
+    section = notes_section(changelog, version)
+    if section is None or not section["text"].strip():
+        problems.append(f"CHANGELOG.md has no notes for {version}")
+    elif section["date"] != today:
+        problems.append(f"CHANGELOG.md dates {version} {section['date']}, today is {today}")
+    if not re.search(rf"^\[{quoted}\]: \S+$", changelog, re.MULTILINE):
+        problems.append(f"CHANGELOG.md has no comparison link for {version}")
+    names = _out(run, ["git", "ls-tree", "--name-only", commit, "changelog.d/"]).split()
+    left = [n for n in names if n != "changelog.d/README.md"]
+    if left:
+        problems.append(f"uncompiled release notes: {', '.join(left)}")
+    return problems
+
+
+def release_body(run: Runner, version: str, commit: str) -> str:
+    changelog = _out(run, ["git", "show", f"{commit}:CHANGELOG.md"])
+    section = notes_section(changelog, version)
+    assert section is not None  # content_problems() came first
+    text = section["text"].strip()
+    if len(text) <= MAX_NOTES:
+        return text + "\n"
+    repo = _json(run, ["gh", "api", "repos/{owner}/{repo}"])
+    return f"See the [release notes]({repo['html_url']}/blob/v{version}/CHANGELOG.md).\n"
+
+
+def expected_files(run: Runner, version: str) -> Set[str]:
+    """The files PyPI must have: a wheel per Python and platform, and the source package."""
+    project = _out(
+        run, ["git", "show", f"{remote_sha(run, f'refs/tags/v{version}')}:pyproject.toml"]
+    )
+    pythons = re.findall(r'"Programming Language :: Python :: 3\.(\d+)"', project)
+    if not pythons:
+        raise Refused("pyproject.toml names no Python versions")
+    files = {
+        f"diff_diff-{version}-cp3{py}-cp3{py}-{platform}.whl"
+        for py in pythons
+        for platform in WHEEL_PLATFORMS
+    }
+    return files | {f"diff_diff-{version}.tar.gz"}
+
+
+def pypi_files(version: str) -> Set[str]:
+    """The files PyPI has for this version; empty when it does not know the version."""
+    url = f"https://pypi.org/pypi/diff-diff/{version}/json"
+    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return {entry["filename"] for entry in json.load(response)["urls"]}
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return set()
+        raise CommandError(f"PyPI answered {exc.code}") from None
+    except (OSError, ValueError, KeyError) as exc:
+        raise CommandError(f"PyPI cannot be read: {exc}") from None
+
+
+# ---------------------------------------------------------------------------
+# Subcommands
+# ---------------------------------------------------------------------------
+
+
+class Release:
+    def __init__(
+        self,
+        run: Runner = run_command,
+        pypi: Callable[[str], Set[str]] = pypi_files,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        today: Callable[[], datetime.date] = datetime.date.today,
+        say: Callable[[str], None] = print,
+    ):
+        self.run, self.pypi, self.clock, self.sleep = run, pypi, clock, sleep
+        self.today, self.say = today, say
+
+    def _until(
+        self, look: Callable[[], Optional[int]], deadline_s: float, poll_s: float = POLL_S
+    ) -> int:
+        """Repeat ``look`` until it returns an exit code. A few failed reads are ridden out."""
+        end = self.clock() + deadline_s
+        failures = 0
+        while True:
+            try:
+                code = look()
+                failures = 0
+            except CommandError as exc:
+                code, failures = None, failures + 1
+                if failures >= MAX_CONSECUTIVE_FAILURES:
+                    raise CommandError(f"{failures} failed reads in a row, last: {exc}") from None
+            if code is not None:
+                return code
+            if self.clock() >= end:
+                self.say("outcome: timeout")
+                return 1
+            self.sleep(poll_s)
+
+    def base(self, commit: Optional[str]) -> int:
+        _out(self.run, ["git", "fetch", "--quiet", "origin", "main"])
+        main = _out(self.run, ["git", "rev-parse", "refs/remotes/origin/main"]).strip()
+        commit = commit or main
+        if not is_ancestor(self.run, commit, main):
+            raise Refused(f"{commit} is not on origin/main")
+
+        def newest(workflow: str, **query: str) -> Optional[Dict[str, Any]]:
+            for r in workflow_runs(self.run, workflow, branch="main", **query):
+                known = self.run(["git", "cat-file", "-e", r["head_sha"]], 60).returncode == 0
+                if known and is_ancestor(self.run, r["head_sha"], commit):
+                    return r
+            return None
+
+        # A workflow runs only when its paths change, so its newest run at or before the commit
+        # is its verdict on the commit.
+        states = {f"{w} (merge)": newest(w, event="push") for w in MAIN_WORKFLOWS}
+        states["rust-test.yml (nightly)"] = newest("rust-test.yml", event="schedule")
+        self.say(f"commit: {commit}\nmain: {main}")
+        ok = True
+        for name, r in states.items():
+            state = outcome(r)
+            ok = ok and state == "success"
+            self.say(f"{name}: {state}" + (f" at {r['head_sha'][:8]} {r['html_url']}" if r else ""))
+        self.say(f"outcome: {'green' if ok else 'not green'}")
+        return 0 if ok else 1
+
+    def _head(self, version: str) -> str:
+        sha = remote_sha(self.run, f"refs/heads/{branch_of(version)}")
+        if sha is None:
+            raise Refused(f"origin has no branch {branch_of(version)}")
+        return sha
+
+    def start(self, version: str) -> int:
+        commit = self._head(version)
+        local = _out(self.run, ["git", "rev-parse", "HEAD"]).strip()
+        if local != commit:
+            raise Refused(f"HEAD is {local}, but {branch_of(version)} on origin is {commit}")
+        problems = content_problems(self.run, version, commit, self.today().isoformat())
+        if problems:
+            raise Refused("; ".join(problems))
+        current = check_runs(self.run, version, commit)
+        started: Dict[str, int] = {}
+        for check in CHECKS:
+            # Runs of an earlier commit prove nothing any more and hold runners.
+            old = workflow_runs(
+                self.run, check.workflow, event="workflow_dispatch", branch=branch_of(version)
+            )
+            for r in old:
+                if r["head_sha"] != commit and outcome(r) == _ACTIVE:
+                    # It may have finished meanwhile, so a failure here does not matter.
+                    self.run(["gh", "run", "cancel", str(r["id"])], 60)
+                    self.say(f"{check.workflow}: cancelled the run of {r['head_sha'][:8]}")
+            state = outcome(current[check.workflow])
+            if state in (_ACTIVE, "success"):
+                self.say(f"{check.workflow}: already {state}")
+                continue
+            argv = ["gh", "workflow", "run", check.workflow, "--ref", branch_of(version)]
+            _out(self.run, [*argv, *check.inputs])
+            before = current[check.workflow]
+            started[check.workflow] = before["id"] if before else 0
+            self.say(f"{check.workflow}: started")
+        self.say(f"commit: {commit}")
+
+        # GitHub lists a new run only after some seconds. Without this wait, `watch` could
+        # report the failed run that the new one replaces.
+        def listed() -> Optional[int]:
+            runs = check_runs(self.run, version, commit)
+            newest = {name: (runs[name] or {"id": 0})["id"] for name in started}
+            return 0 if all(newest[name] > old for name, old in started.items()) else None
+
+        return self._until(listed, LISTED_S, poll_s=5)
+
+    def watch(self, version: str) -> int:
+        commit = self._head(version)
+        begin = self.clock()
+
+        def look() -> Optional[int]:
+            runs = check_runs(self.run, version, commit)
+            states = {name: outcome(r) for name, r in runs.items()}
+            failed = []
+            for name, r in runs.items():
+                if r is None:
+                    continue
+                if states[name] != "success":
+                    jobs = failed_jobs(self.run, r["id"])
+                    if states[name] != _ACTIVE and not jobs:
+                        jobs = [f"run {states[name]} {r['html_url']}"]
+                    failed += [f"{name}: {job}" for job in jobs]
+            waiting = [n for n, s in states.items() if s in (_ACTIVE, "missing")]
+            # GitHub lists a new run only after a while.
+            lost = "missing" in states.values() and self.clock() - begin >= APPEAR_S
+            if not failed and not lost and waiting:
+                return None
+            self.say(f"commit: {commit}")
+            for name, state in states.items():
+                self.say(f"{name}: {state}")
+            for line in failed:
+                self.say(f"failed: {line}")
+            good = not failed and not waiting
+            self.say(f"outcome: {'passed' if good else 'failed' if failed else 'missing'}")
+            return 0 if good else 1
+
+        return self._until(look, DEADLINE_S)
+
+    def publish(self, version: str, commit: str, dry_run: bool) -> int:
+        tag = f"v{version}"
+        _out(self.run, ["git", "fetch", "--quiet", "--no-tags", "origin", branch_of(version)])
+        head = self._head(version)
+        if head != commit:
+            raise Refused(f"{branch_of(version)} is at {head}, not at {commit}")
+        problems = []
+        if remote_sha(self.run, f"refs/tags/{tag}") is not None:
+            problems.append(f"the tag {tag} exists")
+        if self.pypi(version):
+            problems.append(f"PyPI already has {version}")
+        problems += content_problems(self.run, version, commit, self.today().isoformat())
+        for name, r in check_runs(self.run, version, commit).items():
+            if outcome(r) != "success":
+                problems.append(f"{name} is {outcome(r)} on {commit}")
+        pr = release_pr(self.run, version)
+        if pr["headRefOid"] != commit:
+            problems.append(f"PR #{pr['number']} is at {pr['headRefOid']}")
+        if find_review(fetch_comments(self.run, pr["number"]), commit) is None:
+            problems.append(f"PR #{pr['number']} has no AI review of {commit}")
+        if problems:
+            raise Refused("; ".join(problems))
+        body = release_body(self.run, version, commit)
+        if dry_run:
+            self.say(
+                f"ready: {tag}\ncommit: {commit}\npr: {pr['url']}\nnotes: {len(body)} characters"
+            )
+            return 0
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "notes.md")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+            argv = ["gh", "release", "create", tag, "--target", commit, "--title", tag]
+            argv += ["--generate-notes", "--notes-file", path]
+            try:
+                url = _out(self.run, argv, PUBLISH_TIMEOUT_S).strip()
+            except CommandError as exc:
+                raise Unknown(f"{exc}. Look for {tag} on GitHub before anything else.") from None
+        try:
+            tagged = remote_sha(self.run, f"refs/tags/{tag}")
+        except CommandError as exc:
+            raise Unknown(f"the release was created, but {tag} cannot be read: {exc}") from None
+        if tagged != commit:
+            raise Unknown(f"the release was created, but {tag} is at {tagged}, not {commit}")
+        self.say(f"published: {url}\ncommit: {commit}")
+        return 0
+
+    def verify(self, version: str) -> int:
+        expected = expected_files(self.run, version)
+        begin = self.clock()
+        uploaded_at: List[float] = []
+
+        def look() -> Optional[int]:
+            runs = workflow_runs(self.run, "publish.yml", event="release", branch=f"v{version}")
+            state = outcome(runs[0] if runs else None)
+            if state == _ACTIVE or (state == "missing" and self.clock() - begin < APPEAR_S):
+                return None
+            if state != "success":
+                self.say(f"publish.yml: {state}" + (f" {runs[0]['html_url']}" if runs else ""))
+                self.say("outcome: failed")
+                return 1
+            uploaded_at.append(self.clock())  # the first entry counts
+            files = self.pypi(version)
+            missing = sorted(expected - files)
+            # PyPI's answer can lag a few minutes behind the upload.
+            if missing and self.clock() - uploaded_at[0] < PYPI_S:
+                return None
+            for name in missing:
+                self.say(f"missing on PyPI: {name}")
+            for name in sorted(files - expected):
+                self.say(f"unexpected on PyPI: {name}")
+            good = files == expected
+            self.say(f"files: {len(files)} of {len(expected)}")
+            self.say(f"outcome: {'complete' if good else 'different'}")
+            return 0 if good else 1
+
+        return self._until(look, DEADLINE_S)
+
+    def merge_back(self, version: str) -> int:
+        tagged = remote_sha(self.run, f"refs/tags/v{version}")
+        if tagged is None:
+            raise Refused(f"v{version} is not published")
+        pr = release_pr(self.run, version)
+        number, head = str(pr["number"]), pr["headRefOid"]
+        _out(
+            self.run, ["git", "fetch", "--quiet", "--no-tags", "origin", branch_of(version), tagged]
+        )
+        problems = []
+        if not is_ancestor(self.run, tagged, head):
+            problems.append(f"PR #{number} does not contain the released commit {tagged}")
+        if FREEZE_LABEL not in [label["name"] for label in pr["labels"]]:
+            problems.append(f"PR #{number} has no label {FREEZE_LABEL}")
+        if pr["mergeable"] != "MERGEABLE":
+            problems.append(f"GitHub says PR #{number} is {pr['mergeable']}")
+        # Exits non-zero for red or pending checks, but prints them all the same.
+        argv = ["gh", "pr", "checks", number, "--json", "name,bucket"]
+        try:
+            checks = json.loads(self.run(argv, 60).stdout)
+        except ValueError:
+            raise CommandError(f"the checks of PR #{number} cannot be read") from None
+        buckets = {c["name"]: c["bucket"] for c in checks}
+        for gate in ("CI Gate", "Lint Gate"):
+            if buckets.get(gate) != "pass":
+                problems.append(f"{gate} is {buckets.get(gate, 'missing')}")
+        for c in checks:
+            if c["bucket"] not in ("pass", "skipping") and c["name"] not in (
+                "CI Gate",
+                "Lint Gate",
+            ):
+                problems.append(f"{c['name']} is {c['bucket']}")
+        if problems:
+            raise Refused("; ".join(problems))
+        # A merge commit, so that main's history contains the tag.
+        _out(self.run, ["gh", "pr", "merge", number, "--merge", "--match-head-commit", head], 120)
+        self.say(f"merged: {pr['url']}")
+        return 0
+
+
+def _version(text: str) -> str:
+    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", text):
+        raise argparse.ArgumentTypeError("must be X.Y.Z")
+    return text
+
+
+def _commit(text: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", text):
+        raise argparse.ArgumentTypeError("must be a full 40-character commit SHA")
+    return text
+
+
+def main(argv: Optional[List[str]] = None, release: Optional[Release] = None) -> int:
+    parser = argparse.ArgumentParser(description="The mechanical steps of a release.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    base = sub.add_parser("base", help="is main green at the commit to release from?")
+    base.add_argument("--commit", type=_commit, help="default: origin/main")
+    for name, text in (
+        ("start", "run the full checks on the release branch"),
+        ("watch", "wait for them"),
+        ("publish", "create the tag and the GitHub release"),
+        ("verify", "wait for the upload and check PyPI's files"),
+        ("merge-back", "merge the release PR into main"),
+    ):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--version", type=_version, required=True)
+        if name == "publish":
+            p.add_argument("--commit", type=_commit, required=True)
+            p.add_argument("--dry-run", action="store_true", help="check only")
+    args = parser.parse_args(argv)
+    release = release or Release()
+    try:
+        if args.command == "base":
+            return release.base(args.commit)
+        if args.command == "publish":
+            return release.publish(args.version, args.commit, args.dry_run)
+        return {
+            "start": release.start,
+            "watch": release.watch,
+            "verify": release.verify,
+            "merge-back": release.merge_back,
+        }[args.command](args.version)
+    except (Refused, CommandError) as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    except Unknown as exc:
+        print(f"result unknown: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

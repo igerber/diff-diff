@@ -214,6 +214,21 @@ in `tests/test_fit_ledger.py`). In CI an ordinary PR runs the monitoring path on
 only (Linux x64, Linux ARM, Windows and macOS); a PR on the full matrix and the nightly run
 it on 3.12-3.15.
 
+## Releases are cut on a branch
+
+`/bump-version` releases from a branch `release-X.Y.Z`, so pull requests keep merging to main
+while the release is tested. Until 4.3.0 the version bump merged to main first and the full
+checks ran on the merge commit. Main was held for the whole release: 6.5 hours for 4.3.0, of
+which about 4.5 were three test runs one after another.
+
+- The tag points at the tested commit of the branch. The branch then merges into main with a
+  merge commit (not a squash), so that main's history contains the tag. Until that merge,
+  main has the previous version number.
+- What merges to main after the cut, and its note in `changelog.d/`, belongs to the next
+  release. The merge back brings the compiled notes and leaves newer fragments alone.
+- `docs-tests.yml` and `notebooks.yml` have a manual trigger so that they can run on the
+  release branch. `.claude/scripts/release.py` names every workflow that must pass there.
+
 ## What the test workflow runs, and when
 
 `rust-test.yml` picks its jobs per event. The list is one table in its `select` job:
@@ -229,7 +244,7 @@ it on 3.12-3.15.
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
 
 A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
-the release check in `/bump-version` reads it.
+`.claude/scripts/release.py` reads it when it checks a release.
 
 - Tooling means the files that never ship: `.claude/`, `tools/`, `.github/`, `CLAUDE.md` and
   the tests that cover only those, listed in `.github/tooling-tests.txt`. `tooling-tests.yml`
