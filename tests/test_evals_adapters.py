@@ -113,11 +113,14 @@ def test_diff_excludes_match_workflow():
     from adapters.ci_prompt import DIFF_EXCLUDES
 
     wf = _WORKFLOW.read_text(encoding="utf-8")
-    for excl in DIFF_EXCLUDES:
-        if excl == ".":
-            continue
-        token = excl.split("*")[0].replace(":!", "")  # stable prefix
-        assert token in wf, f"exclusion {excl!r} not found in workflow"
+    diff_block = re.search(r"git --no-pager diff --unified=5.*?\n\s*\}", wf, re.DOTALL)
+    assert diff_block is not None, "diff command block not found in workflow"
+    wf_excludes = re.findall(r"':![^']+'", diff_block.group(0))
+    wf_set = {tok.strip("'") for tok in wf_excludes}
+    assert wf_set == set(DIFF_EXCLUDES) - {"."}, (
+        f"DIFF_EXCLUDES out of sync with workflow: "
+        f"missing={wf_set - set(DIFF_EXCLUDES)}, extra={set(DIFF_EXCLUDES) - {'.'} - wf_set}"
+    )
     assert "--name-status" in wf
     assert "--unified=5" in wf
 

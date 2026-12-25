@@ -43,6 +43,7 @@ DIFF_EXCLUDES = (
     ".",
     ":!benchmarks/data/real/*.json",
     ":!benchmarks/data/real/*.csv",
+    ":!benchmarks/data/qte_golden.json",
     ":!docs/tutorials/*.ipynb",
 )
 
