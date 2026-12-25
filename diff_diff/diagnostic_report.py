@@ -3731,6 +3731,9 @@ class DiagnosticReport:
                     alpha=self._alpha,
                     **hausman_kwargs,
                 )
+            # The report keeps them, and they still reach the user (few clusters, say)
+            for w in caught:
+                _warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
         except Exception as exc:  # noqa: BLE001
             return {
                 "status": "error",

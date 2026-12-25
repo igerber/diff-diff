@@ -2211,6 +2211,28 @@ class TestEfficientDiDHausman:
         assert "- Cohorts compared: `none`" in br_full
         assert "- Cohorts left out: `3`" in br_full
 
+    def test_hausman_warning_about_few_clusters_reaches_the_user(self):
+        """The report keeps the pretest's warnings and does not swallow them."""
+        from diff_diff import BusinessReport
+
+        rng = np.random.default_rng(3)
+        data = pd.DataFrame(
+            [(u, t, (3, 4, 0)[u % 3], u % 10) for u in range(90) for t in range(1, 7)],
+            columns=["unit", "time", "ft", "cl"],
+        )
+        treated = (data["ft"] > 0) & (data["time"] >= data["ft"])
+        data["y"] = 2.0 * treated + rng.normal(size=90)[data["unit"]] + rng.normal(size=len(data))
+        cols = dict(outcome="y", unit="unit", time="time", first_treat="ft")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = EfficientDiD(cluster="cl").fit(data, **cols)
+        for report in (DiagnosticReport, BusinessReport):
+            with pytest.warns(UserWarning, match="Only 10 clusters"):
+                schema = report(fit, data=data, **cols).to_dict()
+            if report is DiagnosticReport:
+                assert schema["parallel_trends"]["cohorts_excluded"] == []
+                assert any("Only 10 clusters" in m for m in schema["parallel_trends"]["warnings"])
+
     def test_hausman_precomputed_ignores_malformed_cohorts_compared(self, edid_fit):
         from types import SimpleNamespace
 
