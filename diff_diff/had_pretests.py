@@ -463,9 +463,9 @@ class StuteJointResult(Diagnostic):
     specification test: ``S_joint = sum_k S_k``, where ``S_k`` is the
     single-horizon CvM on residuals ``eps_{g,k}``. Inference is via
     Mammen (1993) wild bootstrap with a **shared** multiplier ``eta_g``
-    across horizons per unit (Delgado-Manteiga 2001; Hlavka-Huskova 2020)
-    to preserve the unit-level dependence structure of the vector-valued
-    empirical process.
+    across horizons per unit, a library choice that keeps the horizons of a
+    unit dependent. The refit in each draw follows de Chaisemartin et al.
+    (2026), Appendix D.
 
     Two nulls are supported via the thin wrappers
     :func:`joint_pretrends_test` (mean-independence: ``E[Y_t - Y_base | D]

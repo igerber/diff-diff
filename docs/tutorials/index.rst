@@ -59,12 +59,12 @@ Practitioner walkthroughs built around marketing and policy scenarios.
       Estimate a population effect from a stratified sample when the effect
       differs across strata.
 
-   .. grid-item-card:: Spillover DiD (TVA)
+   .. grid-item-card:: Spillover DiD (Place-Based Policy)
       :link: 23_spillover_tva
       :link-type: doc
 
-      Handle treatment that spills over onto nearby control units in a
-      TVA-style worked example.
+      Estimate a place-based program's effect when it also affects nearby
+      control units, and choose standard errors when neighbors share shocks.
 
    .. grid-item-card:: Composition Drift & Calibration
       :link: 26_composition_drift_calibration
@@ -104,7 +104,7 @@ Practitioner walkthroughs built around marketing and policy scenarios.
    HAD Brand Campaign <20_had_brand_campaign>
    HAD Pre-test Workflow <21_had_pretest_workflow>
    Survey-Weighted HAD <22_had_survey_design>
-   Spillover DiD (TVA) <23_spillover_tva>
+   Spillover DiD (Place-Based Policy) <23_spillover_tva>
    Composition Drift & Calibration <26_composition_drift_calibration>
    Distributional Effects (CiC) <27_cic_distributional_effects>
    MMM Calibration: PyMC-Marketing <29_mmm_calibration_pymc>

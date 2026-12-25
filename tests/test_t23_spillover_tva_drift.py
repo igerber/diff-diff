@@ -1,824 +1,401 @@
 """Drift detection for Tutorial 23 (``docs/tutorials/23_spillover_tva.ipynb``).
 
-The tutorial narrative quotes seed-specific numbers (naive vs.
-SpilloverDiD comparison, sensitivity-grid endpoints, HC1 vs. Conley
-SE). If library numerics drift (estimator changes, RNG path changes,
-BLAS path changes), the prose can go stale silently while
-``pytest --nbmake`` still passes — it only checks that the cells
-execute without error.
-
-These asserts re-derive the same numbers using the locked T23 DGP
-duplicated below (verbatim from the notebook §2 code cell), then check
-them against the values quoted in the tutorial markdown. If a future
-change moves any number outside its tolerance band, this test fails
-and a maintainer is forced to either update the prose or investigate
-the methodology shift before merge.
-
-T23 is the first SpilloverDiD tutorial. It demonstrates the
-``SpilloverDiD`` estimator on a TVA-style synthetic panel reproducing
-the Butts (2021) §4 Table 1 Panel A ~40% understatement direction
-(a naive TWFE event study significantly understates the total effect
-on treated units when near-controls absorb spillover). The DGP-builder constants below
-MUST stay in sync with the corresponding constants in the notebook §2
-code cell; the ``test_dgp_true_parameters_match_quoted`` test catches
-silent drift on those values. The ``naive_fit`` fixture mirrors the
-notebook's naive-headline cell: a ``TwoWayFixedEffects`` event-study fit
-(unit + period fixed effects, unit-clustered SEs) whose headline ATT is
-the equal-weight average of the post-period coefficients.
+The tutorial quotes seed-specific numbers. These tests rebuild its panel,
+refit every model it shows and check the quoted values, so that a change in the
+library cannot leave the text stale. The constants and functions below are
+copies of the notebook's; the sync tests compare them with the notebook.
 """
 
 from __future__ import annotations
 
-import types
+import ast
+import inspect
 import warnings
-from typing import Any, Dict
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from diff_diff import SpilloverDiD, TwoWayFixedEffects
-from diff_diff.results_base import EventStudyResults
+from tests._spillover_panel import _silence_spillover_matmul_warnings
+from tests._tutorial_drift import _read_notebook, assert_quotes_in_rendered, notebook_calls
 
-# Locked DGP parameters — must stay in sync with the notebook §2 cell.
-MAIN_SEED = 23
-N_TREATED = 25
-N_NEAR = 120
-N_FAR = 55
+NB = "docs/tutorials/23_spillover_tva.ipynb"
+
+# Copied from the notebook's data cell.
+SEED = 23
+N_AREAS = 20
+N_TREATED, N_NEAR, N_FAR = 8, 12, 8  # units per area
 T_PERIODS = 4
 FIRST_TREAT = 3
-TAU_TOTAL = -7.4
-DELTA_1 = -4.5
-D_BAR_KM = 100.0
-NOISE_SD = 0.5
+TAU_TOTAL = -7.4  # true total effect on treated units
+DELTA_1 = -4.5  # true spillover on untreated units near a program area
+D_BAR_KM = 100.0  # spillovers end within this distance
+SHARED = 0.5  # share of the noise variance that nearby units have in common
+RANGE_KM = 20.0  # how fast that common part fades with distance
 
 
-def _build_t23_panel(seed: int = MAIN_SEED) -> pd.DataFrame:
-    """Duplicated verbatim from the notebook §2 code cell. Keep in sync."""
+def build_layout(n_areas, n_treated, n_near, n_far, seed):
+    """One row per unit: its area, its band and its coordinates."""
     rng = np.random.default_rng(seed)
-    n_units = N_TREATED + N_NEAR + N_FAR
-    units = [f"u{i:04d}" for i in range(n_units)]
-    alpha = rng.normal(0.0, 1.0, size=n_units)
-    lambda_t = np.array([0.0, 0.5, 1.0, 1.5])[:T_PERIODS]
-
-    coords = np.empty((n_units, 2))
-    is_treated_unit = np.zeros(n_units, dtype=bool)
-    is_near_unit = np.zeros(n_units, dtype=bool)
-    for i in range(N_TREATED):
-        coords[i] = (rng.normal(0, 0.05), rng.normal(0, 0.05))
-        is_treated_unit[i] = True
-    for i in range(N_TREATED, N_TREATED + N_NEAR):
-        coords[i] = (rng.uniform(0.1, 0.7), rng.uniform(-0.3, 0.3))
-        is_near_unit[i] = True
-    for i in range(N_TREATED + N_NEAR, n_units):
-        coords[i] = (rng.uniform(2.0, 3.0), rng.uniform(-0.5, 0.5))
-
+    centers = [(28 + 7 * i, -120 + 10 * j) for i in range(4) for j in range(5)][:n_areas]
+    bands = [("treated", n_treated, 0, 12), ("near", n_near, 15, 85), ("far", n_far, 115, 300)]
     rows = []
-    for i, u in enumerate(units):
-        for t in range(1, T_PERIODS + 1):
-            D_it = int(is_treated_unit[i] and t >= FIRST_TREAT)
-            Ring1_it = int(is_near_unit[i] and t >= FIRST_TREAT)
-            y = (
-                alpha[i]
-                + lambda_t[t - 1]
-                + TAU_TOTAL * D_it
-                + DELTA_1 * Ring1_it * (1 - D_it)
-                + rng.normal(0, NOISE_SD)
-            )
-            rows.append(
-                {
-                    "unit": u,
-                    "time": t,
-                    "lat": coords[i, 0],
-                    "lon": coords[i, 1],
-                    "ever_treated": int(is_treated_unit[i]),
-                    "D": D_it,
-                    "y": y,
-                }
-            )
-    return pd.DataFrame(rows)
+    for area, (lat0, lon0) in enumerate(centers):
+        for band, n, r_min, r_max in bands:
+            radius = rng.uniform(r_min, r_max, n)  # km from the center of the area
+            angle = rng.uniform(0, 2 * np.pi, n)
+            lat = lat0 + radius * np.sin(angle) / 111
+            lon = lon0 + radius * np.cos(angle) / (111 * np.cos(np.radians(lat0)))
+            rows += [(area, band, la, lo) for la, lo in zip(lat, lon)]
+    layout = pd.DataFrame(rows, columns=["area", "band", "lat", "lon"])
+    layout.insert(0, "unit", range(len(layout)))
+    return layout
 
 
-@pytest.fixture(scope="module")
-def panel() -> pd.DataFrame:
-    return _build_t23_panel()
+def distances_km(layout):
+    """Great-circle distance between every pair of units."""
+    lat, lon = np.radians(layout["lat"].to_numpy()), np.radians(layout["lon"].to_numpy())
+    h = (
+        np.sin((lat[:, None] - lat) / 2) ** 2
+        + np.cos(lat[:, None]) * np.cos(lat) * np.sin((lon[:, None] - lon) / 2) ** 2
+    )
+    return 2 * 6371 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
 
 
-NAIVE_FIT_KWARGS: Dict[str, Any] = dict(
-    outcome="y",
-    treatment="ever_treated",
-    unit="unit",
-    time="time",
-    event_study=True,
-    post_periods=[3, 4],
-    reference_period=2,  # last pre-period
-)
+def draw_outcomes(layout, rng):
+    """A panel on the given layout, with new unit effects and new noise."""
+    n = len(layout)
+    treated = (layout["band"] == "treated").to_numpy()
+    near = (layout["band"] == "near").to_numpy()
+    post = np.arange(1, T_PERIODS + 1) >= FIRST_TREAT
+    covariance = SHARED * np.exp(-distances_km(layout) / RANGE_KM) + (1 - SHARED) * np.eye(n)
+    unit_effects = rng.normal(size=n)
+    # Correlated across nearby units, drawn afresh in every period
+    noise = np.linalg.cholesky(covariance) @ rng.normal(size=(n, T_PERIODS))
+    y = (
+        unit_effects[:, None]
+        + 0.5 * np.arange(T_PERIODS)
+        + TAU_TOTAL * np.outer(treated, post)
+        + DELTA_1 * np.outer(near, post)
+        + noise
+    )
+    panel = layout.loc[layout.index.repeat(T_PERIODS)].reset_index(drop=True)
+    panel["time"] = np.tile(np.arange(1, T_PERIODS + 1), n)
+    panel["ever_treated"] = np.repeat(treated, T_PERIODS).astype(int)
+    panel["D"] = np.outer(treated, post).ravel().astype(int)
+    panel["y"] = y.ravel()
+    return panel
 
 
-def _naive_headline(surface):
-    """Verbatim copy of the notebook's naive-headline arithmetic: the
-    equal-weight average of the post-period coefficients, with its SE from
-    the matching block of the event-study vcov."""
-    post_rows = np.isin(surface.event_time, surface.post_periods)
-    post_cols = np.isin(surface.vcov_index, surface.post_periods)
-    att = float(surface.att[post_rows].mean())
-    se = float(np.sqrt(surface.vcov[np.ix_(post_cols, post_cols)].sum()) / post_cols.sum())
-    return att, se
+FIT_COLUMNS = dict(outcome="y", unit="unit", time="time", treatment="D")
+CONSTANTS = (
+    "SEED N_AREAS N_TREATED N_NEAR N_FAR T_PERIODS FIRST_TREAT TAU_TOTAL DELTA_1 "
+    "D_BAR_KM SHARED RANGE_KM"
+).split()
 
 
-@pytest.fixture(scope="module")
-def naive_fit(panel):
-    """Mirror of the notebook's naive-headline cell (TWFE event study, unit +
-    period FE, unit-clustered SEs). The fit is run with warnings escalated to
-    errors: the former MultiPeriodDiD+absorb specification needed a
-    'Rank-deficient design matrix' filter, the event-study mode must not
-    (only the documented M4 matmul RuntimeWarning noise is tolerated)."""
+def _fit(panel, outer_km=D_BAR_KM, **se_options):
+    """Any warning other than the documented matmul noise fails the test."""
+    est = SpilloverDiD(rings=[0.0, outer_km], conley_coords=("lat", "lon"), **se_options)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _silence_spillover_matmul_warnings()
-        surface = TwoWayFixedEffects().fit(panel, **NAIVE_FIT_KWARGS)
-    assert isinstance(surface, EventStudyResults)
-    att, se = _naive_headline(surface)
-    return types.SimpleNamespace(att=att, se=se, surface=surface)
+        return est.fit(panel, **FIT_COLUMNS)
 
 
-def _silence_spillover_matmul_warnings():
-    """Apply the notebook's narrow ``.*encountered in matmul``
-    ``RuntimeWarning`` filter. The three matmul warnings ("divide by
-    zero" / "overflow" / "invalid value") are an Apple Silicon M4 +
-    macOS Sequoia + numpy<2.3 Accelerate BLAS artifact documented at
-    ``docs/dev-status.md`` under "RuntimeWarnings — Apple Silicon M4 BLAS
-    bug"
-    (root cause: Apple BLAS SME kernels corrupt the FP status register;
-    tracked as numpy#28687, fixed in numpy>=2.3). They DO NOT fire on
-    M3 / Intel / Linux or numpy>=2.3 — so this filter is a no-op there,
-    and any platform-specific noise it does silence does not affect
-    result correctness.
+def _conley(cutoff_km):
+    return dict(vcov_type="conley", conley_cutoff_km=cutoff_km, conley_lag_cutoff=0)
 
-    The post-filter warning surface (zero remaining warnings on the
-    T23 DGP) is pinned by ``test_spillover_fit_warning_policy_post_filter_clean``
-    and ``test_spillover_conley_fit_warning_policy_post_filter_clean``.
-    A new RuntimeWarning with a different message, or any UserWarning /
-    FutureWarning, fails those tests."""
-    warnings.filterwarnings("ignore", category=RuntimeWarning, message=r".*encountered in matmul")
+
+def _delta(result):
+    return float(result.spillover_effects.iloc[0]["coef"])
 
 
 @pytest.fixture(scope="module")
-def spillover_fit(panel):
-    est = SpilloverDiD(rings=[0.0, D_BAR_KM], conley_coords=("lat", "lon"))
-    with warnings.catch_warnings():
-        _silence_spillover_matmul_warnings()
-        return est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
+def layout():
+    return build_layout(N_AREAS, N_TREATED, N_NEAR, N_FAR, seed=SEED)
 
 
 @pytest.fixture(scope="module")
-def spillover_hc1_fit(panel):
-    """The observation-level HC1 lane (the 3.x default): ``cluster=False`` is the
-    4.0 off-switch; the module's ``spillover_fit`` is the default (CR1 at unit)."""
-    est = SpilloverDiD(rings=[0.0, D_BAR_KM], conley_coords=("lat", "lon"), cluster=False)
-    with warnings.catch_warnings():
-        _silence_spillover_matmul_warnings()
-        return est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
+def panel(layout):
+    return draw_outcomes(layout, np.random.default_rng(SEED))
 
 
 @pytest.fixture(scope="module")
-def spillover_conley_lag0_fit(panel):
-    est = SpilloverDiD(
-        rings=[0.0, D_BAR_KM],
-        conley_coords=("lat", "lon"),
-        vcov_type="conley",
-        conley_cutoff_km=D_BAR_KM,
-        conley_lag_cutoff=0,
-    )
-    with warnings.catch_warnings():
-        _silence_spillover_matmul_warnings()
-        return est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
+def main_fit(panel):
+    return _fit(panel, **_conley(100.0))
 
 
 @pytest.fixture(scope="module")
-def spillover_conley_lag1_fit(panel):
-    est = SpilloverDiD(
-        rings=[0.0, D_BAR_KM],
-        conley_coords=("lat", "lon"),
-        vcov_type="conley",
-        conley_cutoff_km=D_BAR_KM,
-        conley_lag_cutoff=1,
-    )
-    with warnings.catch_warnings():
-        _silence_spillover_matmul_warnings()
-        return est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
+def ring_fits(panel):
+    return {km: _fit(panel, outer_km=km, **_conley(100.0)) for km in (50.0, 100.0, 150.0, 200.0)}
 
 
-# ----------------------------------------------------------------------------
-# Tests
-# ----------------------------------------------------------------------------
-
-
-def test_panel_composition(panel):
-    """800 rows = 200 units × 4 periods; 25 treated, 120 near, 55 far."""
-    assert len(panel) == (N_TREATED + N_NEAR + N_FAR) * T_PERIODS == 800
-    assert panel["unit"].nunique() == N_TREATED + N_NEAR + N_FAR == 200
-    assert panel["time"].nunique() == T_PERIODS == 4
-    treated_units = panel.loc[panel["ever_treated"] == 1, "unit"].nunique()
-    assert treated_units == N_TREATED == 25
-
-
-def test_panel_geographic_bands(panel):
-    """Treated cluster within ~10 km of origin (5 sigma * 2 lat/lon),
-    near-controls in [0.1, 0.7] lat degrees, far-controls in [2.0, 3.0]."""
-    units = panel.drop_duplicates("unit")
-    treated = units[units["ever_treated"] == 1]
-    untreated = units[units["ever_treated"] == 0]
-    near = untreated[untreated["lat"] <= 1.0]
-    far = untreated[untreated["lat"] > 1.0]
-
-    assert len(near) == N_NEAR == 120
-    assert len(far) == N_FAR == 55
-
-    # Treated cluster geometry
-    assert treated["lat"].abs().max() < 0.3
-    assert treated["lon"].abs().max() < 0.3
-    # Near-control band geometry
-    assert near["lat"].min() >= 0.1
-    assert near["lat"].max() <= 0.7
-    # Far-control band geometry
-    assert far["lat"].min() >= 2.0
-    assert far["lat"].max() <= 3.0
-
-
-def test_dgp_true_parameters_match_quoted():
-    """True parameters quoted in the tutorial narrative (§2)."""
-    assert TAU_TOTAL == -7.4
-    assert DELTA_1 == -4.5
-    assert D_BAR_KM == 100.0
-    assert NOISE_SD == 0.5
-    assert MAIN_SEED == 23
-
-
-def test_estimator_construction_matches_quoted():
-    """The §5 fit instantiation parameters must match the docstring narrative."""
-    est = SpilloverDiD(rings=[0.0, D_BAR_KM], conley_coords=("lat", "lon"))
-    params = est.get_params()
-    assert params["rings"] == [0.0, 100.0]
-    assert params["d_bar"] is None  # auto-default to max(rings)
-    assert params["conley_coords"] == ("lat", "lon")
-    assert params["vcov_type"] == "hc1"
-
-
-def test_naive_twfe_understates_tau_total(naive_fit):
-    """§3 quoted: naive ATT ≈ -4.29, ~58% of true tau_total (~42% understatement)."""
-    ratio = naive_fit.att / TAU_TOTAL
-    assert 0.55 <= ratio <= 0.62, f"naive ratio={ratio:.3f} outside [0.55, 0.62] band"
-
-
-def test_naive_att_endpoint_matches_quoted(naive_fit):
-    """§3 quoted endpoint: 2-decimal pin matching the `-4.29` quoted in the
-    notebook prose. The well-conditioned naive TWFE event-study fit (unit +
-    period FE) is stable across BLAS paths to better than 0.005, so
-    2-decimal pinning is safe (in contrast to the borderline-rank-deficient
-    `rings=[0,50]` sensitivity point, which we keep at round-to-1)."""
-    assert round(naive_fit.att, 2) == -4.29
-
-
-def test_naive_headline_averages_exactly_the_post_periods(naive_fit):
-    """The headline is the equal-weight mean over the POST rows only: the
-    reference period (2) and the pre-period coefficient (1) must be excluded,
-    and the surface must expose exactly the two post periods the notebook
-    names."""
-    surface = naive_fit.surface
-    assert tuple(surface.post_periods) == (3, 4)
-    assert surface.event_time.tolist() == [1, 2, 3, 4]
-    assert surface.vcov_index.tolist() == [1, 3, 4]
-    post_rows = np.isin(surface.event_time, surface.post_periods)
-    assert surface.event_time[post_rows].tolist() == [3, 4]
-    assert naive_fit.att == float(surface.att[post_rows].mean())
-    # the two post coefficients bracket the headline (neither is the headline)
-    lo, hi = sorted(surface.att[post_rows].tolist())
-    assert lo < naive_fit.att < hi
-
-
-def test_naive_headline_se_is_unit_clustered_post_block(naive_fit, panel):
-    """The headline SE comes from the unit-clustered event-study vcov (the
-    within spec auto-clusters at unit): an explicit cluster='unit' refit has
-    the same vcov, and the hand-computed 2x2 post block
-    sqrt(v33 + v44 + 2 v34) / 2 reproduces the fixture's SE. The 3-decimal
-    pin is BLAS-safe (the ATT pin is 2-decimal by precedent)."""
-    with warnings.catch_warnings():
-        _silence_spillover_matmul_warnings()
-        explicit = TwoWayFixedEffects(cluster="unit").fit(panel, **NAIVE_FIT_KWARGS)
-    assert isinstance(explicit, EventStudyResults)
-    assert explicit.vcov is not None and explicit.vcov_index is not None
-    np.testing.assert_allclose(explicit.vcov, naive_fit.surface.vcov, rtol=1e-12, atol=0)
-    idx = {int(t): i for i, t in enumerate(explicit.vcov_index)}
-    v = explicit.vcov
-    se_hand = np.sqrt(v[idx[3], idx[3]] + v[idx[4], idx[4]] + 2 * v[idx[3], idx[4]]) / 2
-    np.testing.assert_allclose(naive_fit.se, se_hand, rtol=1e-12, atol=0)
-    assert round(naive_fit.se, 3) == 0.194
-
-
-def test_spillover_did_recovers_tau_total(spillover_fit):
-    """§5 quoted: SpilloverDiD tau_total = -7.34, recovers true -7.4
-    (within 0.5 tolerance bound). Endpoint pinned to 2 decimals
-    matching the published `-7.34` in the notebook, README, and
-    CHANGELOG — well-conditioned fit, BLAS-stable at 2 decimals."""
-    assert abs(spillover_fit.att - TAU_TOTAL) < 0.5
-    assert round(spillover_fit.att, 2) == -7.34
-
-
-def test_spillover_did_recovers_delta_1(spillover_fit):
-    """§5 quoted: SpilloverDiD delta_1 = -4.53, recovers true -4.5
-    (within 0.5 tolerance bound). Endpoint pinned to 2 decimals
-    matching the published `-4.53` in the notebook, README, and
-    CHANGELOG — well-conditioned fit, BLAS-stable at 2 decimals."""
-    delta_1 = float(spillover_fit.spillover_effects.iloc[0]["coef"])
-    assert abs(delta_1 - DELTA_1) < 0.5
-    assert round(delta_1, 2) == -4.53
-
-
-def test_rings_sensitivity_grid_endpoints(panel):
-    """§4 quoted: d_bar=50 → tau=-5.4, others (100/150/200) → tau=-7.3.
-
-    Per the plan and reviewer guidance, round-to-1 tolerance is safer
-    than round-to-2 against BLAS divergence on the borderline-rank-deficient
-    smallest grid point.
-    """
-    expected_tau = {50.0: -5.4, 100.0: -7.3, 150.0: -7.3, 200.0: -7.3}
-    expected_delta = {50.0: -2.6, 100.0: -4.5, 150.0: -4.5, 200.0: -4.5}
-    for outer in (50.0, 100.0, 150.0, 200.0):
-        est = SpilloverDiD(rings=[0.0, outer], conley_coords=("lat", "lon"))
-        with warnings.catch_warnings():
-            _silence_spillover_matmul_warnings()
-            res = est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
-        assert res.spillover_effects is not None
-        delta_1 = float(res.spillover_effects.iloc[0]["coef"])
-        assert round(res.att, 1) == expected_tau[outer], (
-            f"d_bar={outer}: tau={res.att:.4f} (rounded {round(res.att, 1)}) "
-            f"vs expected {expected_tau[outer]}"
-        )
-        assert round(delta_1, 1) == expected_delta[outer], (
-            f"d_bar={outer}: delta_1={delta_1:.4f} (rounded {round(delta_1, 1)}) "
-            f"vs expected {expected_delta[outer]}"
-        )
-
-
-def test_rings_grid_d_bar_100_to_200_identical_delta_1(panel):
-    """§4 narrative claim covers BOTH coefficients: `d_bar in {100, 150,
-    200}` produces identical tau_total AND delta_1 (the test of
-    tau_total identity lives in `test_rings_grid_d_bar_100_to_200_identical`;
-    this companion test pins the delta_1 identity so a future drift
-    that affects only the spillover coefficient can't leave the
-    'identical' notebook claim stale)."""
-    deltas = []
-    for outer in (100.0, 150.0, 200.0):
-        est = SpilloverDiD(rings=[0.0, outer], conley_coords=("lat", "lon"))
-        with warnings.catch_warnings():
-            _silence_spillover_matmul_warnings()
-            res = est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
-        assert res.spillover_effects is not None
-        deltas.append(float(res.spillover_effects.iloc[0]["coef"]))
-    np.testing.assert_allclose(deltas, deltas[0] * np.ones(3), atol=1e-10)
-
-
-def test_rings_grid_d_bar_100_to_200_identical(panel):
-    """§4 narrative claim: once d_bar covers the true spillover horizon
-    (which here ends at ~78 km), widening past 100 km adds zero
-    observations to the ring and the estimates are identical."""
-    results = []
-    for outer in (100.0, 150.0, 200.0):
-        est = SpilloverDiD(rings=[0.0, outer], conley_coords=("lat", "lon"))
-        with warnings.catch_warnings():
-            _silence_spillover_matmul_warnings()
-            res = est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
-        results.append(res.att)
-    np.testing.assert_allclose(results, results[0] * np.ones(3), atol=1e-10)
-
-
-def test_conley_se_differs_from_default(
-    spillover_fit, spillover_hc1_fit, spillover_conley_lag0_fit
-):
-    """§6 sanity: Conley vcov produces a different SE than both the default
-    (CR1 at unit, 4.0) and the HC1 lane by more than floating-point noise."""
-    assert abs(spillover_conley_lag0_fit.se - spillover_fit.se) > 1e-6
-    assert abs(spillover_conley_lag0_fit.se - spillover_hc1_fit.se) > 1e-6
-
-
-def test_conley_se_less_than_default_cr1(
-    spillover_fit, spillover_hc1_fit, spillover_conley_lag0_fit
-):
-    """§6 prose claim: 'on this DGP, the Conley spatial-HAC SE comes in
-    *lower* than both HC1 and the unit-clustered default'. Pin the direction
-    so the narrative doesn't go stale if a future library change flips the
-    sign of the per-pair score covariance and reverses the inequality."""
-    assert spillover_conley_lag0_fit.se < spillover_hc1_fit.se
-    assert spillover_conley_lag0_fit.se < spillover_fit.se
-
-
-def test_cr1_unit_default_exceeds_hc1(spillover_fit, spillover_hc1_fit):
-    """§6 table ordering: on this DGP the default (CR1 at unit) is wider
-    than the observation-level HC1 lane; point estimates identical."""
-    assert spillover_fit.att == spillover_hc1_fit.att
-    assert spillover_fit.se > spillover_hc1_fit.se
-
-
-def test_default_reports_unit_cluster(spillover_fit, spillover_hc1_fit, panel):
-    """4.0 (M-080): the default fit is CR1 at unit and says so; the HC1 lane
-    carries no cluster metadata."""
-    assert spillover_fit.cluster_name == "unit"
-    assert spillover_fit.n_clusters == panel["unit"].nunique() == N_TREATED + N_NEAR + N_FAR
-    assert spillover_hc1_fit.cluster_name is None and spillover_hc1_fit.n_clusters is None
-
-
-def test_notebook_section6_source_pins():
-    """The §6 comparison cell must build the four-row table (CR1 at unit = the 4.0
-    default, HC1 via ``cluster=False``, Conley lag 0, Conley lag 1) - source-level
-    pins so a notebook-only edit cannot silently drop the off-switch row. Skips
-    without source-tree access (see the DGP-constants guard below)."""
-    import json
-    from pathlib import Path
-
-    nb_path = Path(__file__).resolve().parents[1] / "docs" / "tutorials" / "23_spillover_tva.ipynb"
-    if not nb_path.exists():
-        pytest.skip("Notebook source not found; meaningful only in local dev.")
-    with nb_path.open() as f:
-        nb = json.load(f)
-    cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
-    matches = [c for c in cells if "def fit_with(" in c]
-    assert len(matches) == 1, "exactly one §6 comparison cell expected"
-    src = matches[0]
-    assert "cluster=None" in src and "cluster=cluster" in src
-    assert 'fit_with("hc1", cluster=False)' in src
-    for label in (
-        "CR1 at unit (default)",
-        "HC1 (cluster=False)",
-        "Conley (lag=0, spatial only)",
-        "Conley (lag=1, spatial + serial)",
-    ):
-        assert label in src, label
-
-
-def test_conley_se_point_estimates_invariant(
-    spillover_fit, spillover_conley_lag0_fit, spillover_conley_lag1_fit
-):
-    """§6 narrative claim: variance-type choice doesn't move the point
-    estimates. tau_total is bit-identical across HC1 / Conley lag=0 /
-    Conley lag=1 (all paths use the same OLS solve; only the meat
-    differs)."""
-    np.testing.assert_allclose(
-        [spillover_conley_lag0_fit.att, spillover_conley_lag1_fit.att],
-        spillover_fit.att,
-        atol=1e-10,
-    )
-
-
-def test_conley_lag_cutoff_changes_se_vs_lag_zero(
-    spillover_conley_lag0_fit, spillover_conley_lag1_fit
-):
-    """§6 sanity: adding the serial term (lag=1) changes the SE relative
-    to spatial-only (lag=0). Direction-agnostic — on this DGP it
-    shrinks, on others it can grow."""
-    assert abs(spillover_conley_lag1_fit.se - spillover_conley_lag0_fit.se) > 1e-6
-
-
-def test_summary_renders_without_warning(spillover_fit):
-    """§5 smoke: the summary() call runs clean on the headline fit."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        out = spillover_fit.summary()
-    assert isinstance(out, str)
-    assert len(out) > 0
-
-
-def test_notebook_dgp_constants_match_test_module_constants():
-    """P2 sync guard: codex R6 caught that `test_notebook_dgp_ast_matches_test_fixture`
-    only compares the function body, and `test_dgp_true_parameters_match_quoted`
-    only reasserts the test module's own constants. A notebook-only edit
-    to `MAIN_SEED`, `N_TREATED`, `N_NEAR`, `N_FAR`, `T_PERIODS`,
-    `FIRST_TREAT`, `TAU_TOTAL`, `DELTA_1`, `D_BAR_KM`, or `NOISE_SD`
-    would change tutorial behavior without failing either of those
-    tests.
-
-    Parses the notebook §2 cell, walks the top-level
-    ``Assign`` nodes, and asserts the value of each expected constant
-    matches the test module's value. Any notebook-only constant edit
-    now fails this guard.
-
-    **CI isolation note:** the project's pure-Python and Rust CI jobs
-    copy ``tests/`` to an isolated location WITHOUT the ``docs/``
-    tree (to verify the installed package doesn't depend on the
-    source tree). When the notebook source isn't reachable, this
-    test skips gracefully — the sync-guard contract is meaningful
-    in local dev (where edits happen) and the nbmake job separately
-    verifies the notebook executes end-to-end."""
-    import ast
-    import json
-    from pathlib import Path
-
-    nb_path = Path(__file__).resolve().parents[1] / "docs" / "tutorials" / "23_spillover_tva.ipynb"
-    if not nb_path.exists():
-        pytest.skip(
-            f"Notebook source not found at {nb_path}; this drift guard "
-            f"requires source-tree access and is meaningful only in local "
-            f"dev. The nbmake CI job separately verifies the notebook "
-            f"executes end-to-end."
-        )
-    with nb_path.open() as f:
-        nb = json.load(f)
-
-    matches = [
-        c
-        for c in nb["cells"]
-        if c["cell_type"] == "code" and any("def build_t23_panel" in s for s in c["source"])
-    ]
-    assert len(matches) == 1, (
-        f"Expected exactly one notebook code cell defining `build_t23_panel`; "
-        f"found {len(matches)}."
-    )
-    nb_cell_src = "".join(matches[0]["source"])
-
-    # Walk top-level Assigns in the cell and collect a constant -> value dict.
-    nb_consts: dict = {}
-    tree = ast.parse(nb_cell_src)
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name):
-                try:
-                    nb_consts[target.id] = ast.literal_eval(node.value)
-                except (ValueError, SyntaxError):
-                    pass  # non-literal RHS; skip
-
-    expected = {
-        "MAIN_SEED": MAIN_SEED,
-        "N_TREATED": N_TREATED,
-        "N_NEAR": N_NEAR,
-        "N_FAR": N_FAR,
-        "T_PERIODS": T_PERIODS,
-        "FIRST_TREAT": FIRST_TREAT,
-        "TAU_TOTAL": TAU_TOTAL,
-        "DELTA_1": DELTA_1,
-        "D_BAR_KM": D_BAR_KM,
-        "NOISE_SD": NOISE_SD,
+@pytest.fixture(scope="module")
+def se_by_choice(panel):
+    return {
+        "hc1": _fit(panel, cluster=False).se,
+        "unit": _fit(panel).se,
+        50: _fit(panel, **_conley(50.0)).se,
+        100: _fit(panel, **_conley(100.0)).se,
+        200: _fit(panel, **_conley(200.0)).se,
+        "area": _fit(panel, cluster="area").se,
     }
-    missing = [k for k in expected if k not in nb_consts]
-    assert not missing, (
-        f"Notebook §2 cell missing expected constant assignments: {missing}. "
-        f"If a constant was renamed or moved, update both notebook and test."
-    )
-    mismatched = {k: (nb_consts[k], expected[k]) for k in expected if nb_consts[k] != expected[k]}
-    assert not mismatched, (
-        f"Notebook §2 constants drifted from test module constants: {mismatched}. "
-        f"Each entry is (notebook_value, test_value). Update both to match."
-    )
 
 
-def test_notebook_dgp_ast_matches_test_fixture():
-    """P2 sync guard: enforces the "verbatim" duplication claim by
-    parsing the notebook's §2 ``build_t23_panel`` definition and
-    asserting that, modulo function name (notebook: ``build_t23_panel``;
-    test: ``_build_t23_panel``) and docstring, its AST matches the test
-    fixture's. Catches silent drift in non-constant DGP logic (coordinate
-    ranges, lambda_t, row construction) that the numerical-value pins
-    don't see — codex R4 P2 flagged this gap.
+def test_layout_matches_the_printed_table(layout, panel):
+    assert len(layout) == 560 and len(panel) == 2240
+    nearest = distances_km(layout)[:, layout["band"] == "treated"].min(axis=1)
+    km = pd.Series(nearest).groupby(layout["band"].to_numpy())
+    assert km.size().to_dict() == {"treated": 160, "near": 240, "far": 160}
+    assert km.min().round().to_dict() == {"treated": 0, "near": 5, "far": 109}
+    assert km.max().round().to_dict() == {"treated": 0, "near": 80, "far": 292}
 
-    Uses ``ast.dump`` for a whitespace-/comment-agnostic comparison:
-    semantically identical code matches, cosmetic edits don't trigger
-    spurious failures.
 
-    **CI isolation note:** like
-    ``test_notebook_dgp_constants_match_test_module_constants``, this
-    test skips gracefully when CI's isolated-tests-copy step strips
-    the ``docs/`` tree. The sync-guard contract is meaningful in
-    local dev where edits happen."""
-    import ast
-    import inspect
-    import json
-    from pathlib import Path
-
-    nb_path = Path(__file__).resolve().parents[1] / "docs" / "tutorials" / "23_spillover_tva.ipynb"
-    if not nb_path.exists():
-        pytest.skip(
-            f"Notebook source not found at {nb_path}; this drift guard "
-            f"requires source-tree access and is meaningful only in local "
-            f"dev. The nbmake CI job separately verifies the notebook "
-            f"executes end-to-end."
+def test_naive_estimate_and_its_bias(panel):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _silence_spillover_matmul_warnings()
+        naive = TwoWayFixedEffects().fit(
+            panel,
+            outcome="y",
+            treatment="ever_treated",
+            unit="unit",
+            time="time",
+            event_study=True,
+            post_periods=[3, 4],
+            reference_period=2,
         )
-    with nb_path.open() as f:
-        nb = json.load(f)
+    post = np.isin(naive.event_time, naive.post_periods)
+    assert naive.event_time[post].tolist() == [3, 4]
+    att = float(naive.att[post].mean())
+    assert round(att, 2) == -4.55
+    # "Near controls make up 60% ... fell by about 2.7 points": that explains the gap up to noise
+    bias = -N_NEAR / (N_NEAR + N_FAR) * DELTA_1
+    assert round(bias, 2) == 2.70
+    assert abs((att - TAU_TOTAL) - bias) < 0.3
 
-    matches = [
-        c
-        for c in nb["cells"]
-        if c["cell_type"] == "code" and any("def build_t23_panel" in s for s in c["source"])
-    ]
-    assert len(matches) == 1, (
-        f"Expected exactly one notebook code cell defining `build_t23_panel`; "
-        f"found {len(matches)}. If you renamed or split the §2 DGP cell, "
-        f"update this test's cell-locator."
+
+def test_main_fit_matches_quotes(main_fit):
+    ring = main_fit.spillover_effects.iloc[0]
+    assert round(main_fit.att, 3) == -7.278
+    assert round(main_fit.se, 3) == 0.142
+    assert [round(x, 3) for x in main_fit.conf_int] == [-7.557, -6.999]
+    assert round(ring["coef"], 3) == -4.390
+    assert round(ring["se"], 3) == 0.097
+    assert [round(ring[c], 3) for c in ("ci_low", "ci_high")] == [-4.580, -4.201]
+    # "Both intervals contain the truth"
+    assert main_fit.conf_int[0] <= TAU_TOTAL <= main_fit.conf_int[1]
+    assert ring["ci_low"] <= DELTA_1 <= ring["ci_high"]
+
+
+def test_ring_grid_matches_quotes(ring_fits):
+    got = {km: (round(r.att, 2), round(_delta(r), 2)) for km, r in ring_fits.items()}
+    assert got == {
+        50.0: (-5.55, -2.64),
+        100.0: (-7.28, -4.39),
+        150.0: (-7.29, -3.81),
+        200.0: (-7.36, -3.50),
+    }
+
+
+def test_ring_grid_pattern(ring_fits):
+    # Too narrow: both estimates are far off
+    assert ring_fits[50.0].att - TAU_TOTAL > 1.5
+    assert _delta(ring_fits[50.0]) - DELTA_1 > 1.5
+    # Wide enough: the total effect barely moves while the spillover shrinks
+    wide = [ring_fits[km] for km in (100.0, 150.0, 200.0)]
+    assert max(r.att for r in wide) - min(r.att for r in wide) < 0.1
+    deltas = [_delta(r) for r in wide]
+    assert deltas == sorted(deltas) and deltas[-1] - deltas[0] > 0.8
+
+
+def test_ring_that_covers_every_control_is_refused(panel):
+    """ "If no untreated town is left outside it, the model cannot be estimated." """
+    with pytest.raises(ValueError):
+        _fit(panel, outer_km=400.0)
+
+
+def test_standard_errors_match_quotes(panel, main_fit, se_by_choice):
+    assert {k: round(v, 3) for k, v in se_by_choice.items()} == {
+        "hc1": 0.101,
+        "unit": 0.105,
+        50: 0.140,
+        100: 0.142,
+        200: 0.143,
+        "area": 0.122,
+    }
+    # "about a third larger than the default", whatever the cutoff
+    assert all(1.3 < se_by_choice[km] / se_by_choice["unit"] < 1.4 for km in (50, 100, 200))
+    # "The estimate is the same in every row"
+    assert _fit(panel).att == pytest.approx(main_fit.att, abs=1e-10)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "size, unit_quote, conley_quote, wide_quote",
+    [
+        ((N_AREAS, N_TREATED, N_NEAR, N_FAR), 0.830, 0.935, 0.935),
+        ((1, 40, 60, 40), 0.450, 0.650, 0.640),
+    ],
+)
+def test_coverage_simulation(size, unit_quote, conley_quote, wide_quote):
+    sim_layout = build_layout(*size, seed=SEED)
+    rng = np.random.default_rng(1)
+    options = [{}, _conley(100.0), _conley(200.0)]
+    if size[0] > 1:
+        options.append(dict(cluster="area"))
+    draws = []
+    for _ in range(200):
+        sim_panel = draw_outcomes(sim_layout, rng)
+        fits = [_fit(sim_panel, **o) for o in options]
+        draws.append([(f.att, f.se, f.conf_int[0] <= TAU_TOTAL <= f.conf_int[1]) for f in fits])
+    att, se, covered = np.moveaxis(np.array(draws, dtype=float), 2, 0)
+    unit, conley, wide, *by_area = covered.mean(axis=0)
+    assert unit == pytest.approx(unit_quote, abs=0.05)
+    assert conley == pytest.approx(conley_quote, abs=0.05)
+    assert wide == pytest.approx(wide_quote, abs=0.05)
+    assert conley - unit > 0.05
+    # Clustering by unit understates the actual spread; one area is far worse
+    ratio = se.mean(axis=0) / att.std(axis=0, ddof=1)
+    if size[0] == 1:
+        assert ratio[1] < 0.65 and abs(wide - conley) < 0.05
+    else:
+        assert ratio[0] == pytest.approx(0.69, abs=0.05) and ratio[1] > 0.9
+        assert by_area == [pytest.approx(0.940, abs=0.05)]
+
+
+@pytest.mark.slow
+def test_persistent_shocks_need_area_clustering(layout):
+    """Shocks with AR(1) persistence 0.8: Conley is too small at lags 0 and 3, area clusters are not."""
+    n, rho = len(layout), 0.8
+    space = np.linalg.cholesky(
+        SHARED * np.exp(-distances_km(layout) / RANGE_KM) + (1 - SHARED) * np.eye(n)
     )
-    nb_cell_src = "".join(matches[0]["source"])
+    time = np.linalg.cholesky(rho ** np.abs(np.subtract.outer(np.arange(4), np.arange(4))))
+    rng = np.random.default_rng(1)
+    effect = draw_outcomes(layout, rng)
+    treated = np.repeat((layout["band"] == "treated").to_numpy(), T_PERIODS)
+    near = np.repeat((layout["band"] == "near").to_numpy(), T_PERIODS)
+    post = effect["time"].to_numpy() >= FIRST_TREAT
+    mean = TAU_TOTAL * (treated & post) + DELTA_1 * (near & post)
+    options = [_conley(100.0), {**_conley(100.0), "conley_lag_cutoff": 3}, dict(cluster="area")]
+    draws = []
+    for _ in range(200):
+        noise = space @ rng.normal(size=(n, T_PERIODS)) @ time.T
+        fits = [_fit(effect.assign(y=mean + noise.ravel()), **o) for o in options]
+        draws.append([(f.att, f.se) for f in fits])
+    att, se = np.moveaxis(np.array(draws), 2, 0)
+    ratio = se.mean(axis=0) / att.std(axis=0, ddof=1)
+    assert ratio[0] < 0.85 and ratio[1] < 0.9
+    assert ratio[2] == pytest.approx(0.95, abs=0.1)
 
-    def _extract_normalized_fn(src: str, fn_name: str) -> str:
-        """Parse `src`, find FunctionDef `fn_name`, strip its docstring,
-        rename it to the canonical `build_t23_panel`, and return the
-        normalized AST dump."""
-        tree = ast.parse(src)
-        fn = next(
-            (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == fn_name),
-            None,
-        )
-        assert fn is not None, f"Could not find FunctionDef `{fn_name}` in source"
-        if (
-            fn.body
-            and isinstance(fn.body[0], ast.Expr)
-            and isinstance(fn.body[0].value, ast.Constant)
-            and isinstance(fn.body[0].value.value, str)
-        ):
-            fn.body = fn.body[1:]
-        fn.name = "build_t23_panel"
-        return ast.dump(fn, annotate_fields=True, include_attributes=False)
 
-    nb_norm = _extract_normalized_fn(nb_cell_src, "build_t23_panel")
-    test_norm = _extract_normalized_fn(inspect.getsource(_build_t23_panel), "_build_t23_panel")
-
-    assert nb_norm == test_norm, (
-        f"Notebook §2 DGP cell drifted from test fixture `_build_t23_panel`.\n"
-        f"--- notebook AST ---\n{nb_norm[:400]}...\n"
-        f"--- test AST ---\n{test_norm[:400]}...\n"
-        f"Update one or both so the function bodies match modulo name + docstring."
+def test_quoted_values_are_rendered():
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "560 units in 20 areas, 4 periods, 2240 rows",
+            "Naive estimate:                  -4.55",
+            "Bias from spillovers alone:      +2.70",
+            "Total effect on treated    -7.278  0.142   -7.557    -6.999   -7.4",
+            "Spillover within 100 km    -4.390  0.097   -4.580    -4.201   -4.5",
+            "            50         -5.55      -2.64",
+            "           100         -7.28      -4.39",
+            "           150         -7.29      -3.81",
+            "           200         -7.36      -3.50",
+            "Not clustered (HC1)          0.101",
+            "Clustered by unit (default)  0.105",
+            "Conley, 50 km                0.140",
+            "Conley, 100 km               0.142",
+            "Conley, 200 km               0.143",
+            "Clustered by unit         0.161      0.111    83.0%",
+            "Conley, 100 km            0.161      0.153    93.5%",
+            "Conley, 200 km            0.161      0.155    93.5%",
+            "Clustered by area            0.122",
+            "Clustered by area         0.161      0.161    94.0%",
+            "Clustered by unit         0.672      0.204    45.0%",
+            "Conley, 100 km            0.672      0.346    65.0%",
+            "Conley, 200 km            0.672      0.353    64.0%",
+        ],
+        surface="output",
     )
-
-
-def test_seed_specific_geometry_pins_match_quoted(panel):
-    """P3 sync guard: the §2 panel-layout table and §6 within-cutoff
-    enumeration quote seed-specific geometry numbers (max distance from
-    origin, cluster diameter, band extents, far×far / near×near
-    pair-within-100km percentages). The drift test pins all the values
-    quoted in the notebook so prose can't go stale even if the headline
-    estimates remain within tolerance — codex R4 P3 flagged this gap."""
-    treated = panel[panel["ever_treated"] == 1].drop_duplicates("unit")
-    near = panel[(panel["ever_treated"] == 0) & (panel["lat"] <= 1.0)].drop_duplicates("unit")
-    far = panel[(panel["ever_treated"] == 0) & (panel["lat"] > 1.0)].drop_duplicates("unit")
-    deg_to_km = 111.0
-
-    def _max_dist_from_origin_km(d):
-        return float(np.sqrt(d["lat"] ** 2 + d["lon"] ** 2).max() * deg_to_km)
-
-    def _min_dist_from_origin_km(d):
-        return float(np.sqrt(d["lat"] ** 2 + d["lon"] ** 2).min() * deg_to_km)
-
-    def _band_diameter_km(d):
-        lats = d["lat"].values
-        lons = d["lon"].values
-        diffs = np.sqrt((lats[:, None] - lats[None, :]) ** 2 + (lons[:, None] - lons[None, :]) ** 2)
-        return float(diffs.max() * deg_to_km)
-
-    def _pct_pairs_within_100km(d):
-        lats = d["lat"].values
-        lons = d["lon"].values
-        n = len(lats)
-        dist = (
-            np.sqrt((lats[:, None] - lats[None, :]) ** 2 + (lons[:, None] - lons[None, :]) ** 2)
-            * deg_to_km
-        )
-        triu = np.triu(np.ones((n, n), dtype=bool), k=1)
-        pair_d = dist[triu]
-        return float((pair_d <= 100.0).sum() / len(pair_d) * 100.0)
-
-    def _cross_band_max_pair_km(d1, d2):
-        lats1, lons1 = d1["lat"].values, d1["lon"].values
-        lats2, lons2 = d2["lat"].values, d2["lon"].values
-        cross = (
-            np.sqrt((lats1[:, None] - lats2[None, :]) ** 2 + (lons1[:, None] - lons2[None, :]) ** 2)
-            * deg_to_km
-        )
-        return float(cross.max())
-
-    def _within_band_median_pair_km(d):
-        lats = d["lat"].values
-        lons = d["lon"].values
-        n = len(lats)
-        dist = (
-            np.sqrt((lats[:, None] - lats[None, :]) ** 2 + (lons[:, None] - lons[None, :]) ** 2)
-            * deg_to_km
-        )
-        triu = np.triu(np.ones((n, n), dtype=bool), k=1)
-        return float(np.median(dist[triu]))
-
-    # §2 quoted: "clustered around (0,0); max ~12 km from origin, cluster diameter ~22 km at seed 23"
-    assert round(_max_dist_from_origin_km(treated)) == 12, _max_dist_from_origin_km(treated)
-    assert round(_band_diameter_km(treated)) == 22, _band_diameter_km(treated)
-    # §2 quoted: "~12-82 km north"
-    assert round(_min_dist_from_origin_km(near)) == 12, _min_dist_from_origin_km(near)
-    assert round(_max_dist_from_origin_km(near)) == 82, _max_dist_from_origin_km(near)
-    # §2 quoted: "~224-331 km north"
-    assert round(_min_dist_from_origin_km(far)) == 224, _min_dist_from_origin_km(far)
-    assert round(_max_dist_from_origin_km(far)) == 331, _max_dist_from_origin_km(far)
-    # §6 quoted: "max within-band pairwise distance is ~131 km" for far band
-    # (NOT "lat extent" — geometrically the lat extent is ~111 km; 131 km is
-    # the pairwise band diameter accounting for lon dispersion too)
-    assert round(_band_diameter_km(far)) == 131, _band_diameter_km(far)
-    # §6 quoted: "100% of within-band pairs are within 100 km" for near band
-    assert round(_pct_pairs_within_100km(near)) == 100, _pct_pairs_within_100km(near)
-    # §6 quoted: "~95% of within-band pair distances are within 100 km" for far band
-    assert round(_pct_pairs_within_100km(far)) == 95, _pct_pairs_within_100km(far)
-    # §6 quoted: "treated × near-control pairs (max pairwise separation ~90 km)"
-    assert round(_cross_band_max_pair_km(treated, near)) == 90, _cross_band_max_pair_km(
-        treated, near
-    )
-    # §6 quoted: "median far/far pairwise distance is ~56 km"
-    assert round(_within_band_median_pair_km(far)) == 56, _within_band_median_pair_km(far)
-
-
-def _assert_post_filter_warning_surface_is_clean(captured) -> None:
-    """Shared T19-style platform-agnostic warning-policy assertion.
-
-    The notebook's narrow ``.*encountered in matmul`` filter (see
-    `_silence_spillover_matmul_warnings`) silences three Apple Silicon
-    M4 + numpy<2.3 Accelerate BLAS warnings that are emitted on the
-    affected platform but DO NOT fire on M3 / Intel / Linux or
-    numpy>=2.3 (per ``docs/dev-status.md`` "RuntimeWarnings — Apple
-    Silicon M4 BLAS bug"). The drift contract this assertion locks is
-    platform-agnostic:
-
-    - on platforms where the matmul warnings fire, they get filtered
-      and never reach the captured list;
-    - on platforms where they don't fire, the filter is a no-op;
-
-    EITHER WAY the post-filter captured list must be empty. Any
-    UserWarning, FutureWarning, DeprecationWarning, or RuntimeWarning
-    with a non-matmul message will fail this assertion and force the
-    maintainer to either update the notebook narrative or fix the
-    underlying cause."""
-    if not captured:
-        return
-    details = [(msg.category.__name__, str(msg.message)) for msg in captured]
-    assert False, (
-        f"Unexpected post-filter warnings on the T23 DGP: {details}. "
-        f"If a new warning is genuinely expected, broaden "
-        f"`_silence_spillover_matmul_warnings()` and update the §5/§6 "
-        f"notebook narrative accordingly."
-    )
-
-
-def test_spillover_fit_warning_policy_post_filter_clean(panel):
-    """§5 warning-policy guard (T19-pattern, platform-agnostic).
-
-    Mirrors the notebook's narrow ``.*encountered in matmul`` filter
-    inside the capture block, then asserts the post-filter warning
-    surface is empty on the T23 DGP. On Apple Silicon M4 + numpy<2.3
-    the three known BLAS matmul warnings fire and are filtered; on
-    M3 / Intel / Linux or numpy>=2.3 the filter is a no-op. EITHER
-    WAY a fresh ``UserWarning`` / ``FutureWarning`` or any non-matmul
-    ``RuntimeWarning`` will fail this guard."""
-    est = SpilloverDiD(rings=[0.0, D_BAR_KM], conley_coords=("lat", "lon"))
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        _silence_spillover_matmul_warnings()  # mirror notebook §5 filter
-        est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
-    _assert_post_filter_warning_surface_is_clean(w)
-
-
-def test_spillover_conley_fit_warning_policy_post_filter_clean(panel):
-    """§6 warning-policy guard, parallel to §5 but on the Conley path
-    (vcov_type="conley", conley_cutoff_km=d_bar, conley_lag_cutoff in {0, 1}).
-    Same T19-style platform-agnostic contract: mirror the notebook
-    filter inside the capture, assert no remaining warning escaped."""
-    for lag in (0, 1):
-        est = SpilloverDiD(
-            rings=[0.0, D_BAR_KM],
-            conley_coords=("lat", "lon"),
-            vcov_type="conley",
-            conley_cutoff_km=D_BAR_KM,
-            conley_lag_cutoff=lag,
-        )
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            _silence_spillover_matmul_warnings()  # mirror notebook §6 filter
-            est.fit(panel, outcome="y", unit="unit", time="time", treatment="D")
-        _assert_post_filter_warning_surface_is_clean(w)
-
-
-# ----------------------------------------------------------------------------
-# 7c ([M-154]): the df_convention knob on the tutorial's fits
-# ----------------------------------------------------------------------------
-
-
-def test_default_inference_is_t_g_minus_1(spillover_fit, panel):
-    """The default (CR1 at unit) lane runs t(G-1) since 4.0: G = 200 units."""
-    from scipy import stats
-
-    G = panel["unit"].nunique()
-    assert spillover_fit.df_convention == "cluster"
-    assert spillover_fit.inference_df == G - 1 == spillover_fit.n_clusters - 1 == 199
-    np.testing.assert_allclose(
-        spillover_fit.p_value,
-        2 * stats.t.sf(abs(spillover_fit.t_stat), G - 1),
-        rtol=1e-12,
+    assert_quotes_in_rendered(
+        NB,
+        [
+            "The naive estimate is -4.55",
+            "-7.28, with a 95% interval of [-7.56, -7.00]",
+            "lost 4.39 points, with a 95% interval of [-4.58, -4.20]",
+            "about a third larger than the default",
+            "93.5% of the time, against 83.0%",
+            "45.0% when clustering by unit and 65.0% with Conley",
+            "falls in between, at 0.122",
+            "Its coverage is 94.0%",
+        ],
+        surface="markdown",
     )
 
 
-def test_hc1_and_conley_lanes_keep_residual_df(spillover_hc1_fit, spillover_conley_lag0_fit, panel):
-    """cluster=False and every Conley fit are knob-inert: residual df n - k (k = 2)."""
-    n_obs = len(panel)
-    assert spillover_hc1_fit.inference_df == n_obs - 2
-    assert spillover_conley_lag0_fit.inference_df == n_obs - 2
+def _notebook_data_cell():
+    cells = ["".join(c["source"]) for c in _read_notebook(NB)["cells"] if c["cell_type"] == "code"]
+    matches = [c for c in cells if "def build_layout(" in c]
+    assert len(matches) == 1, "expected exactly one notebook cell that defines build_layout"
+    return ast.parse(matches[0])
+
+
+def test_notebook_constants_match():
+    found = {}
+    for node in _notebook_data_cell().body:
+        if isinstance(node, ast.Assign):
+            target = node.targets[0]
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+            if isinstance(target, ast.Tuple):
+                found.update(zip((name.id for name in target.elts), value))
+            elif isinstance(target, ast.Name):
+                found[target.id] = value
+    assert {k: found.get(k) for k in CONSTANTS} == {k: globals()[k] for k in CONSTANTS}
+
+
+@pytest.mark.parametrize("func", [build_layout, distances_km, draw_outcomes])
+def test_notebook_functions_match(func):
+    defs = {n.name: n for n in _notebook_data_cell().body if isinstance(n, ast.FunctionDef)}
+    ours = ast.parse(inspect.getsource(func)).body[0]
+    assert ast.dump(defs[func.__name__]) == ast.dump(ours)
+
+
+def test_notebook_calls():
+    [estimator] = notebook_calls(NB, "SpilloverDiD")
+    assert estimator["conley_coords"] == ("lat", "lon")
+    [options] = [c for c in notebook_calls(NB, "dict") if "vcov_type" in c]
+    assert options["vcov_type"] == "conley" and options["conley_lag_cutoff"] == 0
+    [naive] = [c for c in notebook_calls(NB, "fit") if c.get("treatment") == "ever_treated"]
+    assert naive["event_study"] is True
+    assert naive["post_periods"] == [3, 4] and naive["reference_period"] == 2
+
+
+def test_notebook_simulation_settings_match():
+    """The slow test repeats the notebook's simulation; these are the settings it copies."""
+    cells = ["".join(c["source"]) for c in _read_notebook(NB)["cells"] if c["cell_type"] == "code"]
+    [src] = [c for c in cells if "def coverage(" in c]
+    for line in (
+        "N_SIM = 200\n",
+        "def coverage(sim_layout, seed=1):",
+        "rng = np.random.default_rng(seed)",
+        "for _ in range(N_SIM):",
+        "panel = draw_outcomes(sim_layout, rng)",
+        "one_area = build_layout(1, 40, 60, 40, seed=SEED)",
+        "print(coverage(layout).",
+        "print(coverage(one_area).",
+        '"Clustered by unit": {},',
+        '"Conley, 100 km": conley(100.0),',
+        '"Conley, 200 km": conley(200.0),',
+        'if sim_layout["area"].nunique() > 1:',
+        "for name, se_options in options.items():",
+        "fit = fit_spillover(panel, **se_options)",
+        'options["Clustered by area"] = dict(cluster="area")',
+    ):
+        assert line in src, line
