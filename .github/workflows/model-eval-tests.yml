@@ -1,0 +1,72 @@
+name: Model Evaluation Tests
+# The session-model evaluation runs on macOS only, and some of its tests need that system's
+# sandbox. The macOS runners are few, so this runs only when the evaluation or code that it
+# imports changes. rust-test.yml runs the same tests in its macOS 3.11 job.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/model-eval/**'
+      # Imported by the evaluation.
+      - 'tools/ledger-eval/**'
+      - 'tools/reviewer-eval/**'
+      - 'tools/eval_core/**'
+      - 'tests/test_model_eval.py'
+      - '.github/workflows/model-eval-tests.yml'
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - 'tools/model-eval/**'
+      # Imported by the evaluation.
+      - 'tools/ledger-eval/**'
+      - 'tools/reviewer-eval/**'
+      - 'tools/eval_core/**'
+      - 'tests/test_model_eval.py'
+      - '.github/workflows/model-eval-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in rust-test.yml, whose comment explains the condition. Groups are shared by all
+# workflows, so each needs its own prefix.
+concurrency:
+  group: >-
+    model-eval-tests-${{
+    github.event_name == 'pull_request' && github.run_attempt == 1
+    && contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
+    && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
+    || github.event.label.name == 'ready-for-ci')
+    && github.event.pull_request.number
+    || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  model-eval-tests:
+    name: Model Evaluation Tests (macOS)
+    # Skip unrelated label churn: a non-ready-for-ci label add/remove won't run this job.
+    if: >-
+      github.event_name != 'pull_request'
+      || (contains(github.event.pull_request.labels.*.name, 'ready-for-ci')
+      && (github.event.action != 'labeled' && github.event.action != 'unlabeled'
+      || github.event.label.name == 'ready-for-ci'))
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install test dependencies
+        # tests/conftest.py imports diff_diff, so the library's dependencies are needed. It
+        # is imported from the checkout: no Rust build.
+        run: pip install pytest pytest-xdist numpy pandas scipy scikit-learn
+
+      - name: Run the session-model evaluation tests
+        env:
+          PYTHONPATH: .
+        run: pytest tests/test_model_eval.py -q -rs

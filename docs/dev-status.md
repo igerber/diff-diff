@@ -223,6 +223,7 @@ it on 3.12-3.15.
 | Merge to main | Linux x64 3.15 | in that job | 2 halves | none |
 | PR labeled `ready-for-ci` | Linux x64 3.11 + 3.15, Linux ARM, Windows and macOS 3.11 + 3.15 | 2 extra jobs, Linux x64 3.15 and macOS 3.15 | 2 halves | 4 |
 | PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 17 | in every job | 2 halves | 4 |
+| PR that changes tooling only | none (see `tooling-tests.yml` below) | none | none | none |
 | Nightly | all 17 | in every job | 2 halves, balance check | 4 |
 | By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 17 | in every job | 2 halves, balance check (reports only) | 4 |
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
@@ -230,6 +231,22 @@ it on 3.12-3.15.
 A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
 the release check in `/bump-version` reads it.
 
+- Tooling means the files that never ship: `.claude/`, `tools/`, `.github/`, `CLAUDE.md` and
+  the tests that cover only those, listed in `.github/tooling-tests.txt`. `tooling-tests.yml`
+  runs that list in one Linux job on the floor Python, a few minutes in all. Before this, on
+  2026-12-24, five PRs without library changes used about 106 of the day's 228 job-hours of
+  PR tests while library PRs waited up to 93 minutes for a macOS runner.
+- A PR that changes tooling files outside `tests/` does not start `rust-test.yml` at all. One
+  that also changes tests starts it, and `select` skips the jobs when every changed file is on
+  the list or is a known tooling or docs path. Anything else keeps the PR's jobs, and so does
+  a failed lookup of the list. Changes to `rust-test.yml`, `pyproject.toml` and the two
+  scripts its jobs run (`tools/min_deps_smoke.py`, `tools/ci_fallback_balance.py`) still
+  start the matrix.
+- The cost: on such a PR the tooling suites run on Linux 3.11 only. The fallback also runs
+  them on Linux 3.15 for library PRs, for merges that touch `tests/` or the library, and in
+  the nightly. The macOS-only tests of the session-model evaluation run in
+  `model-eval-tests.yml` when the evaluation changes, and in the macOS 3.11 job of
+  `rust-test.yml`.
 - Every job installs the latest numpy, pandas and scipy. The Linux x64 3.11 job then also
   installs the minimums from `pyproject.toml` and runs `tools/min_deps_smoke.py` (Rust
   backend loaded, a known-effect fit, no warning).
