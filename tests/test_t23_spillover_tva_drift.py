@@ -98,11 +98,11 @@ CONSTANTS = (
 ).split()
 
 
-def _fit(panel, outer_km=D_BAR_KM, *, strict=True, **se_options):
-    """When strict, any warning other than the documented matmul noise fails the test."""
+def _fit(panel, outer_km=D_BAR_KM, **se_options):
+    """Any warning other than the documented matmul noise fails the test."""
     est = SpilloverDiD(rings=[0.0, outer_km], conley_coords=("lat", "lon"), **se_options)
     with warnings.catch_warnings():
-        warnings.simplefilter("error" if strict else "ignore")
+        warnings.simplefilter("error")
         _silence_spillover_matmul_warnings()
         return est.fit(panel, **FIT_COLUMNS)
 
@@ -235,13 +235,13 @@ def test_standard_errors_match_quotes(panel, main_fit, se_by_choice):
     assert _fit(panel).att == pytest.approx(main_fit.att, abs=1e-10)
 
 
-def _simulate(sim_layout, options, strict=True):
+def _simulate(sim_layout, options):
     """The notebook's coverage(): actual spread, average SE and coverage per option."""
     rng = np.random.default_rng(1)
     draws = []
     for _ in range(200):
         sim_panel = draw_outcomes(sim_layout, rng)
-        fits = [_fit(sim_panel, strict=strict, **o) for o in options]
+        fits = [_fit(sim_panel, **o) for o in options]
         draws.append([(f.att, f.se, f.conf_int[0] <= TAU_TOTAL <= f.conf_int[1]) for f in fits])
     att, se, covered = np.moveaxis(np.array(draws, dtype=float), 2, 0)
     return att.std(axis=0, ddof=1), se.mean(axis=0), covered.mean(axis=0)
@@ -255,22 +255,6 @@ def test_coverage_with_many_areas(layout):
     # Clustering by unit gives a standard error "about 30% too small"; the others are close
     assert se[0] / spread[0] == pytest.approx(0.69, abs=0.05)
     assert np.all(se[1:] / spread[1:] > 0.9)
-
-
-@pytest.mark.slow
-def test_one_area_table_is_current():
-    """The one-area intervals miss the truth too often, a limitation the notebook
-    describes. This only checks that its saved table is up to date: it sets no
-    target for the coverage, and a warning from the fit about such a design is fine."""
-    [cell] = [c for c in _read_notebook(NB)["cells"] if "def coverage(" in "".join(c["source"])]
-    saved = _saved_output(cell).split("1 program area")[1]
-    rows = [r for r in saved.splitlines() if r.endswith("%")]
-    table = np.array([[float(x.rstrip("%")) for x in r.split()[-3:]] for r in rows])
-    one_area = build_layout(1, 40, 60, 40, seed=SEED)
-    got = _simulate(one_area, [{}, _conley(100.0), _conley(200.0)], strict=False)
-    np.testing.assert_allclose(got[0], table[:, 0], atol=0.02)
-    np.testing.assert_allclose(got[1], table[:, 1], atol=0.02)
-    np.testing.assert_allclose(got[2], table[:, 2] / 100, atol=0.05)
 
 
 @pytest.mark.slow
@@ -386,23 +370,50 @@ def _saved_output(cell):
     return "".join("".join(o.get("text", "")) for o in cell["outputs"])
 
 
-def test_notebook_code_reproduces_its_saved_output():
-    """Runs the notebook's own cells, except the map and the simulation."""
+def _run_cell(src, namespace):
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        exec(compile(src, NB, "exec"), namespace)
+    return printed.getvalue()
+
+
+def _run_notebook_code():
+    """Runs the notebook's own cells, except the map; the simulation comes back unrun."""
     pytest.importorskip("matplotlib")
     namespace: dict = {}
-    checked = 0
+    results, simulation = [], None
     for cell in _read_notebook(NB)["cells"]:
         src = "".join(cell["source"])
-        if cell["cell_type"] != "code" or "plt.show()" in src or "def coverage(" in src:
+        if cell["cell_type"] != "code" or "plt.show()" in src:
             continue
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            exec(compile(src, NB, "exec"), namespace)
-        saved = _saved_output(cell)
-        assert _words(printed.getvalue()) == _words(saved)
-        np.testing.assert_allclose(_numbers(printed.getvalue()), _numbers(saved), atol=0.011)
-        checked += 1
-    assert checked == 5
+        if "def coverage(" in src:
+            simulation = cell
+            continue
+        results.append((_run_cell(src, namespace), _saved_output(cell)))
+    return namespace, results, simulation
+
+
+def test_notebook_code_reproduces_its_saved_output():
+    _, results, _ = _run_notebook_code()
+    assert len(results) == 5
+    for printed, saved in results:
+        assert _words(printed) == _words(saved)
+        np.testing.assert_allclose(_numbers(printed), _numbers(saved), atol=0.011)
+
+
+@pytest.mark.slow
+def test_notebook_simulation_reproduces_its_saved_output():
+    """Checks that both saved coverage tables are current. It sets no target for the
+    coverage with one area, which the notebook describes as a limitation."""
+    namespace, _, cell = _run_notebook_code()
+    printed, saved = _run_cell("".join(cell["source"]), namespace), _saved_output(cell)
+    assert _words(printed) == _words(saved)
+    for new, old in zip(printed.splitlines(), saved.splitlines(), strict=True):
+        # Coverage is in percent: two of the 200 panels may flip across platforms
+        np.testing.assert_allclose(
+            _numbers(new), _numbers(old), atol=1.01 if old.endswith("%") else 0
+        )
+        np.testing.assert_allclose(_numbers(new)[:-1], _numbers(old)[:-1], atol=0.005)
 
 
 def test_notebook_simulation_settings_match():
