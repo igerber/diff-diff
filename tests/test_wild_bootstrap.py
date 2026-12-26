@@ -1956,6 +1956,18 @@ class TestAbsorbedEffects:
             assert scaled.p_value == unscaled.p_value
             np.testing.assert_allclose(scaled.se, unscaled.se * 1e-12, rtol=1e-6)
 
+    @pytest.mark.parametrize("clusters", [1, 2])
+    def test_many_levels_in_blocks_of_clusters(self, monkeypatch, clusters):
+        """Five clusters: the last block holds a single one."""
+        import diff_diff.utils as du
+
+        f = _absorbed_panel(13, units=5, drop=0.1)
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
+        one = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        assert len(f) <= 33  # the sample and all 32 sign vectors
+        monkeypatch.setattr(du, "_WILD_PRECOMPUTE_CHUNK_BYTES", clusters * 8 * 8 * 33)
+        _assert_same_inference(_quiet_fit(_wild(), f, absorb=["unit", "t"]), one)
+
     def test_more_levels_than_the_limit(self):
         """2,001 cells of one row each push the fit over the real limit and carry no information."""
         f = _absorbed_panel(1, units=8, periods=7, drop=0.4)

@@ -1382,7 +1382,8 @@ class _AbsorbedProjection:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             frame, _ = demean_by_groups(frame, names, effects, inplace=True, rescaled_pass=True)
-        return frame[names].to_numpy(), not caught
+        # A copy: pandas 3 hands out a single column as a read-only view.
+        return frame[names].to_numpy(copy=True), not caught
 
 
 def _wild_absorbed_projection(

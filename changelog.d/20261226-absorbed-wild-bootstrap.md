@@ -15,7 +15,8 @@
   when one effect is redundant given the others (state besides unit), it is too high, which raises
   the standard error, or withholds all inference (NaN) when it reaches the number of observations.
   Effects whose levels each lie inside one cluster (unit effects with unit clusters) are not affected.
-  `wild_bootstrap_se` is unchanged and now says that `X` must hold every regressor (#1164).
+  `wild_bootstrap_se` keeps its signature and results, and now says that `X` must hold every
+  regressor (#1164).
 
 ### Performance
 - **Wild cluster bootstrap**: the draws are computed from one projection per cluster instead of one
