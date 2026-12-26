@@ -867,7 +867,8 @@ class SurveyMetadata:
     effective_n : float
         Kish effective sample size: (sum(w))^2 / sum(w^2).
     design_effect : float
-        DEFF: n * sum(w^2) / (sum(w))^2.
+        Kish DEFF: n * sum(w^2) / (sum(w))^2, where n counts the rows with
+        positive weight. Equals n / effective_n.
     sum_weights : float
         Sum of original (pre-normalization) weights.
     n_strata : int or None
@@ -912,11 +913,17 @@ def compute_survey_metadata(
     SurveyMetadata
     """
     sum_w = float(np.sum(raw_weights))
-    sum_w2 = float(np.sum(raw_weights**2))
-    n = len(raw_weights)
-
-    effective_n = sum_w**2 / sum_w2 if sum_w2 > 0 else float(n)
-    design_effect = n * sum_w2 / (sum_w**2) if sum_w > 0 else 1.0
+    # Relative to the largest weight, so that squares of extreme weights stay finite
+    w_max = float(np.max(raw_weights))
+    relative = raw_weights / w_max if w_max > 0 else raw_weights
+    sum_rel2 = float(np.sum(relative**2))
+    effective_n = (
+        float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
+    )
+    # Zero-weight rows (outside a subpopulation, or without an outcome) are not
+    # part of the sample whose weights vary, so they do not count here.
+    n_positive = int(np.count_nonzero(raw_weights > 0))
+    design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
 
     n_strata = resolved.n_strata if resolved.strata is not None else None
     if resolved.uses_replicate_variance:

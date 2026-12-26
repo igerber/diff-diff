@@ -3235,7 +3235,7 @@ results = cs.fit(data, outcome='y', unit='id', time='t',
                  first_treat='ft', survey_design=sd)
 
 # Survey metadata on results
-print(results.survey_metadata.design_effect)  # Design effect
+print(results.survey_metadata.design_effect)  # Kish design effect (rows with positive weight)
 print(results.survey_metadata.effective_n)  # Effective sample size
 print(results.survey_metadata.df_survey)    # Survey degrees of freedom
 ```
