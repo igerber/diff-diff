@@ -2458,6 +2458,12 @@ def _weighted_sum_of_squares(diffs: np.ndarray, factors: List[np.ndarray]):
     return float(V[0, 0]) if one_d else V
 
 
+_FAILED_REPLICATE_CAUTION = (
+    " The standard error can be far too small if a failed replicate left out the only "
+    "PSU (or unit) on one side of the comparison: that side's variation is then missing."
+)
+
+
 def _replicate_center(
     est_valid: np.ndarray,
     resolved: "ResolvedSurveyDesign",
@@ -2554,7 +2560,8 @@ def compute_replicate_vcov(
     if n_invalid > 0:
         warnings.warn(
             f"{n_invalid} of {R} replicate solves failed (singular or degenerate). "
-            f"Variance computed from {int(np.sum(valid))} valid replicates.",
+            f"Variance computed from {int(np.sum(valid))} valid replicates."
+            + (_FAILED_REPLICATE_CAUTION if np.sum(valid) >= 2 else ""),
             UserWarning,
             stacklevel=2,
         )
@@ -2823,7 +2830,8 @@ def _variance_from_replicate_estimates(
     if n_invalid > 0:
         warnings.warn(
             f"{n_invalid} of {R} replicate refits failed. "
-            f"Variance computed from {int(np.sum(valid))} valid replicates.",
+            f"Variance computed from {int(np.sum(valid))} valid replicates."
+            + (_FAILED_REPLICATE_CAUTION if np.sum(valid) >= 2 else ""),
             UserWarning,
             stacklevel=2,
         )

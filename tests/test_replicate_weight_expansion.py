@@ -1220,3 +1220,32 @@ class TestSunAbrahamConfoundedReplicate:
         assert res.se == pytest.approx(expected, rel=1e-8)
         assert res.event_study_effects[0]["se"] == pytest.approx(expected, rel=1e-8)
         assert res.cohort_effects[(2, 0)]["se"] == pytest.approx(expected, rel=1e-8)
+
+
+class TestFailedReplicateCaution:
+    """The replicate without the only PSU of one side fails, so the SE misses that side (#1133)."""
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "fweight"])
+    @pytest.mark.parametrize("lone_side", ["treated", "comparison"])
+    @pytest.mark.parametrize("name", ["did", "twfe", "sun_abraham"])
+    def test_warning_says_that_the_se_can_be_too_small(self, name, lone_side, weight_type):
+        d = pd.DataFrame([(u, t) for u in range(16) for t in (1, 2)], columns=["unit", "time"])
+        psu = d["unit"] // 4
+        d["treated"] = ((psu == 0) == (lone_side == "treated")).astype(int)
+        d["post"] = (d["time"] == 2).astype(int)
+        d["g"] = np.where(d["treated"] == 1, 2, 0)
+        d["y"] = np.array([5.0, -1.0, 0.0, 1.0])[psu] * d["post"]
+        d["w"] = 1.0
+        reps = [f"r{p}" for p in range(4)]
+        for p, col in enumerate(reps):
+            d[col] = np.where(psu == p, 0.0, 4 / 3)
+        design = SurveyDesign(
+            weights="w", weight_type=weight_type, replicate_weights=reps, replicate_method="JK1"
+        )
+        with pytest.warns(
+            UserWarning,
+            match="1 of 4 replicate .* far too small if a failed replicate left out the only PSU",
+        ):
+            res = TestFrequencyWeightReplicates.FITS[name](d, design)
+        # Only the other side's PSUs move the estimate: +-0.5 around it
+        assert res.se == pytest.approx(np.sqrt(0.75 * 0.5), rel=1e-8)

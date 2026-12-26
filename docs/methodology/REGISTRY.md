@@ -9302,7 +9302,9 @@ variance from the distribution of replicate estimates.
   not the valid count — matching R's `survey` package convention where the
   design structure is fixed and dropped replicates contribute zero to the
   sum without changing the scale. Dropped replicates cap the inference df
-  (next Note).
+  (next Note). A replicate that leaves out the only treated or the only
+  comparison PSU fails, and the reported SE then misses that side's variation;
+  the warning says so (#1133 tracks withholding the inference).
 - **Note:** Replicate inference df. The design df is the QR rank of the
   analysis-weight matrix minus 1 (R's `survey::degf()`), undefined when the
   rank is <= 1. A dropped replicate (`n_valid < R`: an all-zero replicate

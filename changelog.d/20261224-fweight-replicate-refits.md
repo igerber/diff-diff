@@ -11,3 +11,6 @@
 - **`SunAbraham(cluster=...)` with replicate weights** no longer discards a
   replicate that holds only one of the clusters. The replicate standard error does
   not use the clusters, and the discarded replicate made it too small.
+- **Replicate-weight fits**: the warning about failed replicates now says that the
+  standard error can be far too small when a failed replicate left out the only PSU
+  on one side of the comparison (#1133).
