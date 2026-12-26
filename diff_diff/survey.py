@@ -2992,12 +2992,14 @@ def varying_clusters(
 
 
 def replicates_show_one_cluster(resolved: ResolvedSurveyDesign, rows: np.ndarray) -> bool:
-    """Whether the replicate weights move all these rows together.
+    """Whether the replicate weights show that these rows are one sampled cluster.
 
     A replicate design does not name its clusters, but it multiplies the weights of a
     cluster by one factor in each replicate. Factors within 0.1% count as equal, for
-    rounded weight files. Replicates with scale 0 add no variance and are left out. False
-    when no replicate that counts moves the rows (a fully sampled stratum).
+    rounded weight files. Replicates with scale 0 add no variance and are left out.
+    JK1, JKn and BRR delete a sampled cluster in some replicate, which a rescaled column
+    keeps visible; under Fay and SDR its factor changes across replicates. A cluster that
+    no replicate moves (a fully sampled stratum) does not count.
     """
     assert resolved.replicate_weights is not None
     R = resolved.n_replicates
@@ -3007,10 +3009,14 @@ def replicates_show_one_cluster(resolved: ResolvedSurveyDesign, rows: np.ndarray
     factors = np.asarray(resolved.replicate_weights, dtype=np.float64)[rows][:, counts]
     if resolved.combined_weights:
         factors = factors / np.asarray(resolved.weights, dtype=np.float64)[rows, np.newaxis]
-    top = factors.max(axis=0, initial=0.0)
-    if np.any(top - factors.min(axis=0) > 1e-3 * top):
+    # Fay factors are rho and 2 - rho: their differences shrink with 1 - rho.
+    tol = 1e-3 * (1.0 - resolved.fay_rho if resolved.replicate_method == "Fay" else 1.0)
+    top, bottom = factors.max(axis=0, initial=0.0), factors.min(axis=0)
+    if np.any(top - bottom > tol * top):
         return False
-    return bool(top.size and top.max() - top.min() > 1e-3 * top.max())
+    if resolved.replicate_method in ("JK1", "JKn", "BRR"):
+        return bool(np.any(top == 0))
+    return bool(top.max() - top.min() > tol * top.max())
 
 
 def aggregate_to_psu(

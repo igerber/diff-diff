@@ -4015,3 +4015,40 @@ class TestStackedDiDSurveyOneClusterArm:
         d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=range(21))
         res, messages = self._fit(d, replicate_weights=columns, replicate_method="JK1")
         assert res.se > 0 and not any(self.WARNING in m for m in messages)
+
+    def test_jackknife_columns_rescaled_to_the_weight_total(self):
+        """The scale of a replicate column changes no estimate and no decision."""
+        for certain, withheld in ((range(21), False), ((), True)):
+            d = self._panel()
+            d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=certain)
+            design = dict(replicate_weights=columns, replicate_method="JK1")
+            plain, _ = self._fit(d, **design)
+            d[columns] = d[columns] * (d["w"].sum() / d[columns].sum())
+            scaled, messages = self._fit(d, **design)
+            assert any(self.WARNING in m for m in messages) == withheld
+            assert np.isnan(scaled.se) == withheld
+            np.testing.assert_allclose(scaled.se, plain.se, rtol=1e-9)
+
+    @pytest.mark.parametrize("rho", [0.0, 0.5, 0.9995])
+    def test_balanced_half_sample_weights(self, rho):
+        """Four strata of two PSUs, a stratum with the treated PSU included."""
+        signs = np.array(
+            [[1, 1, 1, 1], [1, -1, 1, -1], [1, 1, -1, -1], [1, -1, -1, 1]], dtype=float
+        )
+        signs = np.vstack([signs, -signs])
+        method = dict(replicate_method="Fay", fay_rho=rho) if rho else dict(replicate_method="BRR")
+        for n_treated_psu in (1, 2):
+            d = self._panel(complete=21)
+            unit = d["unit"].to_numpy()
+            # PSUs 0-7, two per stratum: PSU 0 (and 2) treated, the others comparison
+            other = np.setdiff1d(np.arange(8), [0, 2][:n_treated_psu])
+            psu = np.where(unit < 21, (unit % n_treated_psu) * 2, other[unit % len(other)])
+            half = np.where(psu % 2 == 0, 1.0, -1.0)
+            columns = [f"r{i}" for i in range(8)]
+            for column, row in zip(columns, signs):
+                d[column] = 1.0 + (1.0 - rho) * half * row[psu // 2]
+            res, messages = self._fit(d, replicate_weights=columns, **method)
+            if n_treated_psu == 1:
+                self._assert_withheld(res, messages, "treated")
+            else:
+                assert res.se > 0 and not any(self.WARNING in m for m in messages)

@@ -1334,8 +1334,10 @@ class StackedDiD(BaseEstimator):
             for _arm, _name in ((1, "treated"), (0, "clean-control")):
                 _arm_rows = np.flatnonzero((composed_weights > 0) & (d_vals == _arm))
                 if _uses_replicate_sd:
-                    assert resolved_stacked is not None
-                    _lone = replicates_show_one_cluster(resolved_stacked, _arm_rows)
+                    assert _stack_design_rows is not None
+                    _lone = replicates_show_one_cluster(
+                        resolved_survey, np.unique(_stack_design_rows[_arm_rows])
+                    )
                 else:
                     _psu_codes = pd.factorize(resolved_domain.psu)[0]
                     _arm_psus = np.unique(_psu_codes[_arm_rows])
