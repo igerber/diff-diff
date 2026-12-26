@@ -2870,7 +2870,8 @@ class TestToolingWorkflowPathFilter:
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",
         ".claude/commands/submit-pr.md",
-        # The release check's lane title (TestRustTestLanes).
+        # Releases (test_release.py; the lane title in TestRustTestLanes).
+        ".claude/scripts/release.py",
         ".claude/commands/bump-version.md",
         # Python support metadata (tests/test_command_contract.py).
         ".github/workflows/build-wheels.yml",
@@ -3933,13 +3934,11 @@ class TestRustTestLanes:
         assert re.search(rf"^{re.escape(self.RUN_NAME)}$", head, re.MULTILINE)
 
     def test_release_check_reads_the_lane(self):
-        # /bump-version step 5 must reject a hand-started `lane=pr` run on the release branch.
+        # The release must reject a hand-started `lane=pr` run on the release branch.
         assert _SCRIPT_PATH is not None
-        root = _SCRIPT_PATH.parent.parent.parent
-        steps = (root / ".claude" / "commands" / "bump-version.md").read_text(encoding="utf-8")
-        assert "gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full" in steps
-        assert "--json workflowName,displayTitle,headSha,status,conclusion" in steps
-        assert "the title `Rust Backend Tests (lane full)`" in steps
+        script = (_SCRIPT_PATH.parent / "release.py").read_text(encoding="utf-8")
+        check = '("rust-test.yml", ["-f", "lane=full"], "Rust Backend Tests (lane full)")'
+        assert check in script
         assert "format('Rust Backend Tests (lane {0})'" in self.RUN_NAME
 
     @pytest.mark.parametrize(

@@ -27,6 +27,7 @@ tests/test_plan_snapshot.py
 tests/test_pr_prepare.py
 tests/test_pr_review_watch.py
 tests/test_premerge_scan.py
+tests/test_release.py
 tests/test_reviewer_audit.py
 tests/test_reviewer_verdict.py
 

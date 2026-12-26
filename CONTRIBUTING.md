@@ -229,7 +229,8 @@ PRs never conflict on `CHANGELOG.md`:
 3. At release, `/bump-version` runs
    `.claude/scripts/changelog_compile.py compile`, which merges the fragments
    into the new version section (oldest-first within each category) and
-   deletes them.
+   deletes them. It does so on a release branch, so main stays open: a fragment
+   that merges after the branch was cut belongs to the next release.
 
 ### For Bug Fixes or Minor Enhancements
 
