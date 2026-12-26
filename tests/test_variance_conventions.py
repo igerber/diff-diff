@@ -988,7 +988,7 @@ class TestClusterKIncrement:
         the true dummy-space rank is 5 + 4 - 1 = 8 (c adds nothing), so the
         true increment is 8 - 5 = 3; the formula returns
         (5 + 4 + 4) - 3 + 1 = 11 -> increment 6. Pinned so the day the exact
-        N-way rank ships (TODO.md N-way row; REGISTRY absorbed-FE note) this
+        N-way rank ships (issue #1219; REGISTRY absorbed-FE note) this
         test fails loudly and flips to the exact value. One- and two-dim
         increments are exact (the tests above)."""
         from diff_diff.utils import absorbed_fe_cr1_k_increment
@@ -1101,7 +1101,7 @@ class TestAbsorbedFeRank:
     def test_three_way_duplicated_dim_is_a_known_over_count(self):
         """Pinned LIMITATION, not correct behavior: for N>=3 the helper keeps
         sum(levels-1), which over-counts when dimensions are duplicated/nested
-        (true rank beyond intercept here is 7). Tracked in TODO.md."""
+        (true rank beyond intercept here is 7). Tracked in issue #1219."""
         from diff_diff.utils import absorbed_fe_rank
 
         rng = np.random.default_rng(0)

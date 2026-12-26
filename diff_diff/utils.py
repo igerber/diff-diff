@@ -3831,7 +3831,7 @@ def absorbed_fe_rank(
     mutually independent, connected dimensions and over-states rank otherwise
     (a duplicated third dimension is the simplest counterexample). Computing the
     general N-way rank is a hypergraph problem and is deliberately not attempted
-    here; see the TODO backlog row.
+    here (issue #1219).
 
     Parameters
     ----------
