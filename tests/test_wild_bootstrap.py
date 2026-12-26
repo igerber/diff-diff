@@ -1811,6 +1811,14 @@ class TestAbsorbedEffects:
         assert a.vcov is not None
         np.testing.assert_allclose(a.se, np.sqrt(a.vcov[1, 1]), rtol=1e-12)
 
+    @pytest.mark.parametrize("column", ["unit", "post"])
+    def test_missing_key_is_refused_by_name(self, column):
+        f = _absorbed_panel(4, units=11)
+        f[column] = f[column].astype(object)
+        f.loc[f.index[5], column] = np.nan
+        with pytest.raises(ValueError, match=f"'{column}' contains NaN"):
+            _quiet_fit(_wild(TwoWayFixedEffects, cluster="crossing"), f, unit="unit")
+
     @pytest.mark.parametrize("seed", [446, 1214])
     def test_ties_on_an_unbalanced_binary_outcome(self, seed):
         """Exact ties must survive.

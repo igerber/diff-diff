@@ -1397,6 +1397,8 @@ def _wild_absorbed_projection(
     # Positional names: two effects can be the same column.
     names = [str(i) for i in range(len(columns))]
     frame = pd.DataFrame({k: pd.factorize(np.asarray(c))[0] for k, c in zip(names, columns)})
+    if (frame < 0).to_numpy().any():
+        return None  # A missing key: the fit's own demeaning refuses it, naming the column.
     if len(cluster_nested_fe_dims(frame, names, cluster_ids)) == len(names):
         return None
     return _AbsorbedProjection(columns)
