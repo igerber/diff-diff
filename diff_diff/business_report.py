@@ -1136,6 +1136,7 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "method": pt.get("method"),
         "joint_p_value": pt.get("joint_p_value"),
         "verdict": pt.get("verdict"),
+        "pt_assumption": pt.get("pt_assumption"),
         "n_pre_periods": pt.get("n_pre_periods"),
         # Preserve DR's inconclusive-PT provenance on the BR schema so
         # downstream consumers (and BR's own summary renderer) see the
@@ -2562,7 +2563,31 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             else ""
         )
         sens_tail_see_reliable = " See the sensitivity analysis below." if sens_ran else ""
-        if verdict == "clear_violation":
+        if method == "hausman" and verdict in ("clear_violation", "some_evidence_against"):
+            # The Hausman pretest questions PT-All only, not PT-Post.
+            found = (
+                "rejects PT-All"
+                if verdict == "clear_violation"
+                else "shows some evidence against PT-All"
+            )
+            if pt.get("pt_assumption") == "post":
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}. This fit assumes only PT-Post, "
+                    "which the test does not question."
+                )
+            elif verdict == "clear_violation":
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}, the assumption this fit uses; the "
+                    "headline should be treated as tentative" + sens_tail_major + "."
+                )
+            else:
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}, the assumption this fit uses; "
+                    "interpret the headline"
+                    + (sens_tail_alongside if sens_ran else " with caution")
+                    + "."
+                )
+        elif verdict == "clear_violation":
             sentences.append(
                 f"{subject} clearly reject parallel trends{jp_phrase}; the "
                 "headline should be treated as tentative" + sens_tail_major + "."

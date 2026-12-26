@@ -1436,6 +1436,10 @@ class DiagnosticReport:
         # that replaces the placeholder above.
         if "parallel_trends" in applicable:
             sections["parallel_trends"] = self._check_parallel_trends()
+            if sections["parallel_trends"].get("method") == "hausman":
+                sections["parallel_trends"]["pt_assumption"] = getattr(
+                    self._results, "pt_assumption", "all"
+                )
         if "pretrends_power" in applicable:
             sections["pretrends_power"] = self._check_pretrends_power()
         if "sensitivity" in applicable:
@@ -5025,7 +5029,30 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             if sens_ran
             else ""
         )
-        if verdict == "clear_violation":
+        if method == "hausman" and verdict in ("clear_violation", "some_evidence_against"):
+            # The Hausman pretest questions PT-All only, not PT-Post.
+            found = (
+                "rejects PT-All"
+                if verdict == "clear_violation"
+                else "shows some evidence against PT-All"
+            )
+            if pt.get("pt_assumption") == "post":
+                sentences.append(
+                    f"{subject} {found}{jp_str}. This fit assumes only PT-Post, "
+                    "which the test does not question."
+                )
+            else:
+                sentences.append(
+                    f"{subject} {found}{jp_str}, the assumption this fit uses."
+                    + (
+                        " The headline estimate should be treated as tentative"
+                        + sens_tail_pending
+                        + "."
+                        if verdict == "clear_violation"
+                        else sens_tail_alongside
+                    )
+                )
+        elif verdict == "clear_violation":
             sentences.append(
                 f"{subject} clearly reject parallel trends{jp_str}. The "
                 "headline estimate should be treated as tentative" + sens_tail_pending + "."
