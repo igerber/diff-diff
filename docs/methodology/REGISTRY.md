@@ -3880,7 +3880,7 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   `cluster=` name stays `ValueError`).
 - **Note:** PSU-cohesive cross-fitting (survey/cluster designs) — when the
   effective design's PSU is strictly coarser than the sampling unit AND
-  there are at least `n_folds` PSUs globally, fold assignment switches
+  there are at least 2 PSUs globally, fold assignment switches
   from D (panel) / D×T (RCS) stratification to cluster-cohesive folds
   (`assign_folds(cluster_ids=psu)`): unit-level folds with within-PSU
   dependence would leak information across the train/test split,
@@ -3894,8 +3894,17 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   is impossible there and the variance layer NaNs out either way
   (per-cell CR1 returns NaN below 2 PSUs; the bootstrap emits the <2-PSU
   warning and NaNs every bootstrap surface — remediation is a coarser
-  design or more PSUs). Under a globally-eligible design a
-  CELL with fewer in-cell PSUs than folds skips as `cross_fit_degenerate`;
+  design or more PSUs). A PSU whose units all have zero weight (for
+  example no observed outcome, or outside a `SurveyDesign.subpopulation()`)
+  counts for the coarser-than-unit decision but not for the folds: `n_psu`
+  above is the number of PSUs with a positive-weight unit, and in a cell the
+  units of a zero-weight PSU join the fold of another PSU, where they carry
+  no weight in training or in the score. If only one PSU of a
+  coarser-than-unit design has a positive weight, `fit()` raises a
+  `ValueError` that says so, since the fold that holds it would have no
+  weight left to train on. Under a globally-eligible design a CELL with
+  fewer in-cell PSUs than folds (zero-weight PSUs not counted) skips as
+  `cross_fit_degenerate`;
   if EVERY cell does, the existing all-degenerate check aborts with the
   generic "Could not estimate any group-time effects" ValueError (raised
   before the consolidated skip warning; no skip detail in the message) —
@@ -3973,10 +3982,8 @@ the finite-dimensional `p_0` is handled by the variance correction below.
     folds and unit folds, and pweights are normalized over all rows, which
     moves weight-scale-sensitive learners (for example a ridge penalty). With
     the default learners and an unchanged fold assignment, the two fits are
-    equal. A PSU that holds only unobserved units still counts toward the
-    PSU fold cap: when `n_folds` reaches the design's PSU count, the fit
-    raises "Could not estimate any group-time effects" while the absent-row
-    fit runs (issue #1022).
+    equal. A PSU that holds only unobserved units does not count toward the
+    PSU folds (see the PSU-cohesive cross-fitting Note).
 
 **Reference implementation(s):**
 - Python (2-period anchor): `doubleml.DoubleMLDID` via

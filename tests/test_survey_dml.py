@@ -637,6 +637,76 @@ class TestFolds:
         assert "Effective folds (PSU-reduced):" not in res.summary()
         assert "effective" not in repr(res)
 
+    @staticmethod
+    def _last_psu_out(df, how, n_psu):
+        """``df`` with PSUs in blocks of units, the last one out of the domain."""
+        n = df["unit"].nunique()
+        df = df.assign(psu_b=df["unit"] * n_psu // n)
+        inside = df["psu_b"] < n_psu - 1
+        absent = df[inside].reset_index(drop=True)
+        design = SurveyDesign(weights="w", psu="psu_b")
+        if how == "missing":
+            return df.assign(y=df["y"].where(inside)), design, absent
+        sub_design, sub = design.subpopulation(df, inside.to_numpy())
+        return sub, sub_design, absent
+
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("how", ["missing", "subpopulation"])
+    @pytest.mark.parametrize("n_folds", [2, 3, 4, 6])
+    def test_zero_weight_psu_does_not_count_for_the_folds(
+        self, panel, how, n_folds, panel_df, rcs_df
+    ):
+        # 4 PSUs, the last with zero weight: the folds, and so the ATTs, are
+        # those of the fit without its rows.
+        df, design, absent = self._last_psu_out(panel_df if panel else rcs_df, how, 4)
+        res = _fit(df, panel=panel, survey=design, n_folds=n_folds)
+        ref = _fit(
+            absent, panel=panel, survey=SurveyDesign(weights="w", psu="psu_b"), n_folds=n_folds
+        )
+        assert res.effective_n_folds == ref.effective_n_folds == (3 if n_folds > 3 else None)
+        assert res.group_time_effects.keys() == ref.group_time_effects.keys()
+        for k, v in res.group_time_effects.items():
+            np.testing.assert_allclose(v["effect"], ref.group_time_effects[k]["effect"], rtol=1e-8)
+        np.testing.assert_allclose(res.att, ref.att, rtol=1e-8)
+        # The PSU stays in the design.
+        assert res.survey_metadata.n_psu == ref.survey_metadata.n_psu + 1
+
+    def test_cell_with_fewer_positive_weight_psus_than_folds_skips(self, panel_df):
+        # 10 PSUs, PSU 9 with zero weight. PSUs 3 to 8 hold cohort 4 only, so the
+        # cohort 3 cells have PSUs 0, 1 and 2 for 4 folds; PSU 9 does not make 4.
+        df = panel_df.assign(psu_b=panel_df["unit"] % 10)
+        df = df[~df["psu_b"].between(3, 8) | (df["g"] == 4)].reset_index(drop=True)
+        inside = df["psu_b"] < 9
+        design, sub = SurveyDesign(weights="w", psu="psu_b").subpopulation(df, inside.to_numpy())
+        ref_design = SurveyDesign(weights="w", psu="psu_b")
+        res = _fit(sub, survey=design, n_folds=4)
+        ref = _fit(df[inside].reset_index(drop=True), survey=ref_design, n_folds=4)
+        for r in (res, ref):
+            reasons = {(g, v.get("skip_reason")) for (g, _), v in r.group_time_effects.items()}
+            assert reasons == {(3, "cross_fit_degenerate"), (4, None)}
+
+    def test_zero_weight_psu_is_named_in_the_reduction_warning(self, panel_df):
+        df, design, _ = self._last_psu_out(panel_df, "missing", 4)
+        with pytest.warns(UserWarning, match=r"only 3 PSU\(s\) with a positive weight"):
+            _fit(df, survey=design, n_folds=5, ignore_warnings=False)
+
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("how", ["missing", "subpopulation"])
+    @pytest.mark.parametrize("n_folds", [2, 5])
+    def test_one_positive_weight_psu_is_refused(self, panel, how, n_folds, panel_df, rcs_df):
+        df, design, _ = self._last_psu_out(panel_df if panel else rcs_df, how, 2)
+        with pytest.raises(ValueError, match="only one of the 2 PSUs .* positive weight"):
+            _fit(df, panel=panel, survey=design, n_folds=n_folds)
+
+    @pytest.mark.parametrize("panel", [True, False])
+    def test_zero_weights_leave_identity_psu_on_stratified_folds(self, panel, panel_df, rcs_df):
+        df = (panel_df if panel else rcs_df).copy()
+        df.loc[df["unit"] % 10 == 0, "w"] = 0.0
+        res = _fit(df, panel=panel, survey=SurveyDesign(weights="w", psu="unit"))
+        diags = [d for d in res.cross_fit_diagnostics.values() if "psu_folds" in d]
+        assert diags and all(d["psu_folds"] is False for d in diags)
+        assert res.effective_n_folds is None
+
     def test_rcs_composition_guard_skips_cell(self):
         # Coarse PSU folds on the RCS lane where whole periods live inside
         # single PSUs: some training complement loses one period's controls
