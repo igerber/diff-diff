@@ -108,12 +108,12 @@ class StackedDiDResults(BaseResults, AggregationMixin):
         (analytical hc1/hc2_bm sandwich, survey replicate refit, and survey
         TSL all produce the coefficient covariance the SEs are read from).
         The reference period is synthesized, never a regression column, so
-        it is absent from the index. Always populated on a fresh fit (the
-        event-study surface is always materialized); None
-        only on results pickled by older releases.
+        it is absent from the index, and so is an event time whose standard
+        error was withheld as rounding-level. None when every event time was
+        withheld, and on results pickled by older releases.
     event_study_vcov_index : list of int, optional
         Event-time labels ordering ``event_study_vcov``'s rows/columns
-        (the estimated event times, reference excluded).
+        (the estimated event times, without the reference and withheld ones).
     event_study_df : dict, optional
         Per-event-time inference degrees of freedom PROVENANCE: maps each
         estimated event time to the df actually passed to

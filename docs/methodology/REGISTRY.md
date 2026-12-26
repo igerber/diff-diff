@@ -176,7 +176,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - An estimate whose inference is already NaN for another reason (undefined survey degrees
     of freedom) keeps its standard error, whatever its size, without this warning. `PreTrendsPower` still reads such a standard error (#1086).
   - A standard error of exactly 0 is not withheld, because a zero variance can be genuine
-    (a full census). It gives NaN inference without this warning, so the same noiseless
+    (a full census). It gives NaN inference without this warning (the wild bootstrap returns
+    NaN for the standard error too), so the same noiseless
     data can warn on one backend and not on the other.
 - **Known limitation (tracked in `TODO.md` and issues #1078 to #1082): standard errors at
   rounding level, other estimators.** On an
@@ -314,7 +315,8 @@ inference through 3.x.)
      the same algebra: `ũ(r) = û − (r − τ̂)·M₋ⱼ xⱼ`. Expanding `se*²` in `r` itself lost the draw
      variances when the noise was below about `1e-7` of the outcome's level, with p-values and
      intervals far too small. `t₀` goes through the same arithmetic as the draws, so that the
-     draws that reproduce it tie with it.
+     draws that reproduce it tie with it. A draw with `se* = 0` and a nonzero numerator has
+     `t* = ±∞` and counts as more extreme; one with neither has no statistic and is left out.
 4. **p-value:** two-tailed `mean(|t*| > |t₀|)` or equal-tailed `2·min(mean(t*<t₀), mean(t*>t₀))`
    — strict `>`, matching boottest (the all-(+1)/all-(−1) enumerated draws reproduce ±t₀ and are
    excluded as boundary ties). Floored at `1/(n_valid+1)` (see Deviation below).

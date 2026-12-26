@@ -1197,6 +1197,38 @@ def test_result_follows_the_units_of_the_outcome(scale):
     )
 
 
+def test_exactly_zero_variance_by_route(monkeypatch):
+    """One cluster per arm, solved without rounding: analytical SE 0, bootstrap SE NaN."""
+    import diff_diff.linalg as linalg
+
+    monkeypatch.setattr(linalg, "_SOLVE_OLS_FASTPATH", True)
+    data = pd.DataFrame({"d": np.repeat([0, 1], 4), "post": np.tile([0, 0, 1, 1], 2)})
+    data["y"] = np.tile([1.0, -1.0], 4)
+    data["unit"] = data["d"]
+    fit = {
+        inference: DifferenceInDifferences(
+            cluster="unit", inference=inference, n_bootstrap=99, seed=1
+        ).fit(data, outcome="y", treatment="d", post="post")
+        for inference in ("analytical", "wild_bootstrap")
+    }
+    for result in fit.values():
+        assert result.att == pytest.approx(0, abs=1e-12)
+        assert np.isnan([result.t_stat, result.p_value, *result.conf_int]).all()
+    # Without the Rust kernel the analytical SE can be residue, which is withheld.
+    assert fit["analytical"].se == 0 or np.isnan(fit["analytical"].se)
+    assert np.isnan(fit["wild_bootstrap"].se)
+
+
+def test_draws_with_exactly_no_variance_count():
+    """Their denominator is an exact 0 on some solver paths and residue on others."""
+    cluster = np.repeat(np.arange(5), [3, 4, 3, 3, 3])
+    y = np.where(cluster == 0, 1.0, -1.0)
+    result = wild_bootstrap_se(np.ones((16, 1)), y, y, cluster, 0, 32, return_distribution=True)
+    assert len(result.bootstrap_distribution) == 32
+    assert result.p_value == 2 / 32
+    assert result.ci_lower < 0 < result.ci_upper
+
+
 @pytest.mark.parametrize("shift", [0.0, 1e-10])
 def test_draws_whose_variance_cancels_are_kept(shift):
     """Two of the 32 sign vectors leave (almost) no variance at the null.

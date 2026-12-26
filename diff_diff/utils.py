@@ -1049,7 +1049,7 @@ class WildBootstrapResults:
         Test shape used ("two-tailed" or "equal-tailed").
     bootstrap_distribution : np.ndarray, optional
         Bootstrap distribution of the studentized statistic ``t*`` evaluated at
-        the null (if requested).
+        the null (if requested). A draw without variance has an infinite one.
 
     References
     ----------
@@ -1601,16 +1601,21 @@ def _wild_bootstrap(
         low[blk] = np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
 
     root_low, root_q1 = np.sqrt(low), np.sqrt(q1)
+    size0, size1 = np.abs(a_vec) @ np.abs(resid), np.abs(a_vec) @ np.abs(m_xj)
 
     def _t_star(r: float) -> Tuple[float, np.ndarray]:
         """Observed statistic and defined draws t*(r) under H0: beta_j = r."""
         d = r - original_coef
         # Norms, not squares: the square of a very large outcome overflows.
         se_star = np.sqrt(corr) * np.hypot(root_low, root_q1 * (d - vertex))  # (B,)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t = (n0 - d * n1) / se_star
-        t[~(se_star > 0)] = np.nan
-        return float(t[0]), t[1:][np.isfinite(t[1:])]
+        num = n0 - d * n1
+        # A draw without variance has an infinite statistic: more extreme than any
+        # other. Without a numerator as well (up to rounding) it has none.
+        tiny = 1e-14 * (size0 + abs(d) * size1)
+        num[(np.abs(num) <= tiny) & (se_star <= tiny)] = np.nan
+        with np.errstate(divide="ignore"):
+            t = num / se_star
+        return float(t[0]), t[1:][~np.isnan(t[1:])]
 
     t0, t_star_valid = _t_star(null_hypothesis)
     n_valid = len(t_star_valid)
