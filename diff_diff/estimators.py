@@ -34,13 +34,16 @@ from diff_diff.results import DiDResults
 from diff_diff.results_base import _EventStudyCorePayload
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
     WildBootstrapResults,
+    _wild_bootstrap,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
     cluster_nested_fe_dims,
     demean_by_groups,
     fe_dummy_names,
+    outcome_scale,
     pre_demean_norms,
     safe_inference,
     snap_absorbed_regressors,
@@ -50,7 +53,6 @@ from diff_diff.utils import (
     validate_design_term_names,
     validate_df_convention,
     validate_n_bootstrap,
-    wild_bootstrap_se,
 )
 
 # Accepted values for the `inference` selector (M-096). Exposed by exactly
@@ -429,7 +431,11 @@ class DifferenceInDifferences(BaseEstimator):
         Returns
         -------
         DiDResults
-            Object containing estimation results.
+            Object containing estimation results. A standard
+            error at the float64 rounding level of the outcome (at most ``1e-12``
+            of its largest magnitude) is NaN together with its t-statistic,
+            p-value and confidence interval, with one ``RuntimeWarning``; the
+            point estimate is kept.
 
         Raises
         ------
@@ -883,6 +889,11 @@ class DifferenceInDifferences(BaseEstimator):
         assert coefficients is not None
         att = coefficients[att_idx]
 
+        screen = RoundingScreen(
+            outcome_scale(
+                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
+            )
+        )
         # Get inference - replicate absorb override, bootstrap, or analytical
         if _uses_replicate and absorbed_vars:
             # Estimator-level replicate variance: re-demean + re-solve per replicate
@@ -997,13 +1008,13 @@ class DifferenceInDifferences(BaseEstimator):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, cluster_k_adjustment=_wcb_k_adj
+                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj
             )
         else:
             # Use analytical inference from LinearRegression
             # (handles replicate vcov for no-absorb path automatically)
             vcov = reg.vcov_
-            inference = reg.get_inference(att_idx)
+            inference = reg._computed_inference(att_idx)
             se = inference.se
             t_stat = inference.t_stat
             p_value = inference.p_value
@@ -1022,6 +1033,11 @@ class DifferenceInDifferences(BaseEstimator):
                 and survey_metadata.df_survey != reg.survey_df_
             ):
                 survey_metadata.df_survey = reg.survey_df_
+
+        se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
+        if screen.withheld:
+            _inference_df_used = None
+            screen.warn(type(self).__name__, ("overall",))
 
         r_squared = compute_r_squared(y, residuals)
 
@@ -1050,7 +1066,7 @@ class DifferenceInDifferences(BaseEstimator):
             n_clusters_used = reg.n_clusters_
 
         # Store results
-        self.results_ = DiDResults(
+        results = DiDResults(
             att=att,
             se=se,
             t_stat=t_stat,
@@ -1079,6 +1095,8 @@ class DifferenceInDifferences(BaseEstimator):
             df_convention=self.df_convention,
             inference_df=_inference_df_used,
         )
+        results._headline_se_withheld = bool(screen.withheld)
+        self.results_ = results
 
         self._coefficients = coefficients
         self._vcov = vcov
@@ -1120,6 +1138,7 @@ class DifferenceInDifferences(BaseEstimator):
         residuals: np.ndarray,
         cluster_ids: np.ndarray,
         coefficient_index: int,
+        screen: RoundingScreen,
         cluster_k_adjustment: int = 0,
     ) -> Tuple[float, float, Tuple[float, float], float, np.ndarray, WildBootstrapResults]:
         """
@@ -1137,6 +1156,9 @@ class DifferenceInDifferences(BaseEstimator):
             Cluster identifiers for each observation.
         coefficient_index : int
             Index of the coefficient to compute inference for.
+        screen : RoundingScreen
+            The fit's rounding screen, on the original outcome's scale; ``fit()``
+            warns from it.
         cluster_k_adjustment : int, default 0
             Signed K_reference adjustment for the bootstrap's CR1 factors
             (nestedness computed by the caller against THESE raw cluster
@@ -1149,14 +1171,17 @@ class DifferenceInDifferences(BaseEstimator):
         tuple
             (se, p_value, conf_int, t_stat, vcov, bootstrap_results)
         """
-        bootstrap_results = wild_bootstrap_se(
+        bootstrap_results = _wild_bootstrap(
             X,
             y,
-            residuals,
             cluster_ids,
             coefficient_index=coefficient_index,
+            screen=screen,
+            label=("overall", None),
+            units=1.0,
             n_bootstrap=self.n_bootstrap,
             weight_type=self.bootstrap_weights,
+            null_hypothesis=0.0,
             alpha=self.alpha,
             seed=self.seed,
             return_distribution=False,
@@ -1179,7 +1204,7 @@ class DifferenceInDifferences(BaseEstimator):
         # On a saturated design (degenerate bootstrap, NaN se) store a NaN vcov
         # to keep the all-or-nothing NaN contract. (On a full-rank design this
         # vcov is bit-identical to the prior compute_robust_vcov result.)
-        if np.isnan(se):
+        if np.isnan(se) and not screen.withheld:
             vcov = np.full((X.shape[1], X.shape[1]), np.nan)
         else:
             _, _, vcov = solve_ols(
@@ -2395,14 +2420,7 @@ class DifferenceInDifferences(BaseEstimator):
                 _bm_dof_per_coef[_kept] = _dof_all[:n_kept]
 
         # Extract period-specific treatment effects for ALL non-reference periods
-        # (index-aligned lists over non_ref_periods; the TWFE surface builder
-        # reads them as arrays).
-        pe_att: List[float] = []
-        pe_se: List[float] = []
-        pe_t: List[float] = []
-        pe_p: List[float] = []
-        pe_lo: List[float] = []
-        pe_hi: List[float] = []
+        rows: Dict[Any, Dict[str, Any]] = {}
         # Per-period df PROVENANCE for the unified event-study surface
         # (row M-092): the df actually handed to each period's
         # safe_inference below.
@@ -2430,28 +2448,40 @@ class DifferenceInDifferences(BaseEstimator):
                 else float("nan")
             )
 
-            pe_att.append(effect)
-            pe_se.append(se)
-            pe_t.append(t_stat)
-            pe_p.append(p_value)
-            pe_lo.append(conf_int[0])
-            pe_hi.append(conf_int[1])
+            rows[period] = {
+                "effect": effect,
+                "se": se,
+                "t_stat": t_stat,
+                "p_value": p_value,
+                "conf_int": conf_int,
+            }
+
+        # The outcome as given: working_data may hold the demeaned one.
+        screen = RoundingScreen(
+            outcome_scale(
+                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
+            )
+        )
+        withheld = screen.rows(rows, "period")
+        es_df_used.update({p: float("nan") for p in withheld})
+        screen.warn(estimator_name, ("period",))
 
         # Hand off to the surface builder (results_base._from_event_study_payload).
         return _EventStudyCorePayload(
             periods=list(non_ref_periods),
-            att=np.asarray(pe_att, dtype=float),
-            se=np.asarray(pe_se, dtype=float),
-            t_stat=np.asarray(pe_t, dtype=float),
-            p_value=np.asarray(pe_p, dtype=float),
-            ci_lower=np.asarray(pe_lo, dtype=float),
-            ci_upper=np.asarray(pe_hi, dtype=float),
+            att=np.array([row["effect"] for row in rows.values()], dtype=float),
+            se=np.array([row["se"] for row in rows.values()], dtype=float),
+            t_stat=np.array([row["t_stat"] for row in rows.values()], dtype=float),
+            p_value=np.array([row["p_value"] for row in rows.values()], dtype=float),
+            ci_lower=np.array([row["conf_int"][0] for row in rows.values()], dtype=float),
+            ci_upper=np.array([row["conf_int"][1] for row in rows.values()], dtype=float),
             df_by_period=es_df_used,
             reference_period=reference_period,
             post_periods=post_periods,
             alpha=self.alpha,
             vcov=vcov,
-            interaction_indices=interaction_indices,
+            # The surface's covariance covers the periods listed here.
+            interaction_indices={p: i for p, i in interaction_indices.items() if p not in withheld},
             survey_metadata=survey_metadata,
         )
 

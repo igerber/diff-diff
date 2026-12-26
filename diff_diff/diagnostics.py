@@ -22,7 +22,7 @@ from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
 from diff_diff.results import _get_significance_stars
 from diff_diff.results_base import Diagnostic, _coverage_pct
-from diff_diff.utils import safe_inference, validate_binary
+from diff_diff.utils import rounding_screen_off, safe_inference, validate_binary
 
 
 @dataclass
@@ -807,7 +807,8 @@ def permutation_test(
         y = data[outcome].to_numpy(dtype=float)
         centered = data.copy()
         centered[outcome] = y - y.mean()
-        observed = did.fit(centered, outcome=outcome, treatment=treatment, post=time).att
+        with rounding_screen_off():  # only the ATT is used
+            observed = did.fit(centered, outcome=outcome, treatment=treatment, post=time).att
 
         # Get unit-level treatment assignment
         unit_treatment = data.groupby(unit)[treatment].first().reset_index()
@@ -829,9 +830,10 @@ def permutation_test(
             # Fit DiD
             try:
                 perm_did = DifferenceInDifferences(**estimator_kwargs)
-                perm_results = perm_did.fit(
-                    perm_data, outcome=outcome, treatment=perm_col, post=time
-                )
+                with rounding_screen_off():
+                    perm_results = perm_did.fit(
+                        perm_data, outcome=outcome, treatment=perm_col, post=time
+                    )
                 permuted_effects[i] = perm_results.att
             except (ValueError, KeyError, np.linalg.LinAlgError):
                 # Handle edge cases where fitting fails
@@ -974,7 +976,10 @@ def leave_one_out_test(
 
             try:
                 loo_did = DifferenceInDifferences(**estimator_kwargs)
-                loo_results = loo_did.fit(loo_data, outcome=outcome, treatment=treatment, post=time)
+                with rounding_screen_off():  # only the ATT is used
+                    loo_results = loo_did.fit(
+                        loo_data, outcome=outcome, treatment=treatment, post=time
+                    )
                 loo_effects[u] = loo_results.att
             except (ValueError, KeyError, np.linalg.LinAlgError):
                 # Skip units that cause fitting issues

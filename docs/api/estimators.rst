@@ -37,6 +37,14 @@ discoverability, but out-of-sample prediction is not currently supported. Use
 ``results_.fitted_values`` for fitted training-data predictions until a broader
 post-estimation result-object contract is designed.
 
+A standard error at the rounding level of the outcome (positive, but at most
+``1e-12`` of its largest magnitude, as on data without noise) is reported as NaN
+with its t-statistic, p-value and confidence interval, and one
+``RuntimeWarning`` names the affected estimates. The point estimates are kept.
+This covers ``DifferenceInDifferences`` and ``TwoWayFixedEffects`` (static and
+event-study mode). With ``survey_design=``, data without noise can still give
+finite inference.
+
 .. autoclass:: diff_diff.DifferenceInDifferences
    :no-index:
    :members:

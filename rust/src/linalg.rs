@@ -409,17 +409,18 @@ fn compute_robust_vcov_internal(
                     .zip_mut_with(&scores.row(i), |a, b| *a += *b);
             }
 
-            // Compute meat: Σ_g (X_g' e_g)(X_g' e_g)'
-            let meat = cluster_scores.t().dot(&cluster_scores);
+            // Each cluster's influence on the coefficients. The parts of its
+            // score that cancel do so here, before squaring; forming the meat
+            // first loses half the digits when clusters differ much more than
+            // the noise.
+            let influence = cluster_scores.dot(&xtx_inv);
 
             // Adjustment factors
             // G/(G-1) * (n-1)/(n-k) - matches NumPy implementation
             let g = n_clusters as f64;
             let adjustment = (g / (g - 1.0)) * ((n_obs - 1) as f64 / (n_obs - k) as f64);
 
-            // Sandwich estimator
-            let temp = xtx_inv.dot(&meat);
-            let vcov = temp.dot(&xtx_inv) * adjustment;
+            let vcov = influence.t().dot(&influence) * adjustment;
 
             Ok(vcov)
         }
@@ -593,7 +594,8 @@ pub(crate) struct CholSolveOutput {
 ///
 /// Memory discipline: ONE owned n x k buffer (the equilibrated copy),
 /// reused in place for the vcov scores; unlike the SVD path there is no
-/// U-factor transient, so the allocator high-water is strictly lower.
+/// U-factor transient, so the allocator high-water is lower. A clustered vcov
+/// adds two G x k buffers (scores and influences).
 ///
 /// vcov (hc1 / CR1 only, matching the SVD kernel's scope) fuses the bread
 /// from the certification byproduct: the rcond computation solves
@@ -738,11 +740,16 @@ pub(crate) fn solve_ols_chol_core(
             }
         }
 
-        let (meat, adjustment) = match cluster_ids {
+        // Bread on the raw scale from the certification byproduct:
+        // (X'X)^{-1} = D^{-1} G_eq^{-1} D^{-1}.
+        let bread = faer::Mat::<f64>::from_fn(k, k, |i, j| z[(i, j)] / (norms[i] * norms[j]));
+
+        let (sandwich, adjustment) = match cluster_ids {
             None => {
                 // HC1 meat: S'S with S = diag(u) X.
-                let m = x_eq.as_ref().transpose() * x_eq.as_ref();
-                (m, n as f64 / (n - k) as f64)
+                let meat = x_eq.as_ref().transpose() * x_eq.as_ref();
+                let half = bread.as_ref() * meat.as_ref();
+                (half.as_ref() * bread.as_ref(), n as f64 / (n - k) as f64)
             }
             Some(clusters) => {
                 let (cluster_index, n_clusters) = cluster_first_appearance_index(clusters, n);
@@ -760,16 +767,17 @@ pub(crate) fn solve_ols_chol_core(
                 }
                 let g = n_clusters as f64;
                 let adjustment = (g / (g - 1.0)) * ((n - 1) as f64 / (n - k) as f64);
-                let m = cluster_scores.as_ref().transpose() * cluster_scores.as_ref();
-                (m, adjustment)
+                // Cancel within each cluster before squaring, as in
+                // compute_robust_vcov_internal.
+                let influence = cluster_scores.as_ref() * bread.as_ref();
+                drop(cluster_scores);
+                (
+                    influence.as_ref().transpose() * influence.as_ref(),
+                    adjustment,
+                )
             }
         };
 
-        // Bread on the raw scale from the certification byproduct:
-        // (X'X)^{-1} = D^{-1} G_eq^{-1} D^{-1}.
-        let bread = faer::Mat::<f64>::from_fn(k, k, |i, j| z[(i, j)] / (norms[i] * norms[j]));
-        let half = bread.as_ref() * meat.as_ref();
-        let sandwich = half.as_ref() * bread.as_ref();
         let mut vcov_arr = Array2::<f64>::zeros((k, k));
         for i in 0..k {
             for j in 0..k {
@@ -1125,6 +1133,40 @@ mod tests {
                     oracle[[i, j]]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_clustered_vcov_with_large_cluster_levels() {
+        // Two rows per cluster (d = 0, 1) share a level, which cancels from the
+        // slope: cluster g's influence on it is e_g / G, so its CR1 variance is
+        // adj * sum(e_g^2) / G^2 exactly. Levels reach 1e2, e_g is 1e-6.
+        let g = 40usize;
+        let n = 2 * g;
+        let mut x = Array2::<f64>::ones((n, 2));
+        let mut y = Array1::<f64>::zeros(n);
+        let mut clusters = Array1::<i64>::zeros(n);
+        for c in 0..g {
+            let level = 5.0 * (c as f64 - g as f64 / 2.0);
+            let e = if c % 2 == 0 { 1e-6 } else { -1e-6 };
+            x[[2 * c, 1]] = 0.0;
+            y[2 * c] = level;
+            y[2 * c + 1] = level + e;
+            clusters[2 * c] = c as i64;
+            clusters[2 * c + 1] = c as i64;
+        }
+        let gf = g as f64;
+        let exact = gf / (gf - 1.0) * (n - 1) as f64 / (n - 2) as f64 * 1e-12 / gf;
+
+        let out = solve_ols_chol_core(&x.view(), &y.view(), Some(&clusters), true)
+            .ok()
+            .flatten()
+            .expect("well-conditioned design must certify");
+        let lu =
+            compute_robust_vcov_internal(&x.view(), &out.residuals.view(), Some(&clusters), n, 2)
+                .expect("lu vcov");
+        for v in [out.vcov.expect("vcov requested")[[1, 1]], lu[[1, 1]]] {
+            assert!((v / exact - 1.0).abs() < 1e-4, "{} vs exact {}", v, exact);
         }
     }
 

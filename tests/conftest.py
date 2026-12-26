@@ -325,3 +325,27 @@ def assert_nan_inference(inference_dict):
 def require_lwdid():
     """Skip test if lwdid package not installed (optional for equivalence tests)."""
     pytest.importorskip("lwdid", reason="lwdid package required for equivalence tests")
+
+
+def paired_clusters(noise, weighted=False, n_clusters=40):
+    """Clusters whose levels differ by far more than the noise, with exact SEs.
+
+    Two rows per cluster, d = 0 and d = 1, share a level, so the levels cancel
+    from the slope on d: a cluster's influence on it is w_g * e_g / sum(w), with
+    e_g its own d-effect. Returns X, y, cluster ids, weights (None if not
+    ``weighted``) and the exact CR1 and CR2 standard errors of the slope.
+    """
+    g = np.arange(n_clusters)
+    w = np.where(g % 2, 1.0, 2.0) if weighted else np.ones(n_clusters)
+    share = w / w.sum()
+    e = noise * np.random.default_rng(0).normal(size=n_clusters)
+    e -= share @ e
+    X = np.tile([[1.0, 0.0], [1.0, 1.0]], (n_clusters, 1))
+    level = 5.0 * (g - n_clusters / 2)
+    y = np.column_stack([level, level + 2.0 + e]).ravel()
+    n = 2 * n_clusters
+    cr1 = n_clusters / (n_clusters - 1) * (n - 1) / (n - 2) * np.sum((share * e) ** 2)
+    # Each cluster's leverage block is share_g times the identity.
+    cr2 = np.sum((share * e) ** 2 / (1 - 2 * share + np.sum(share**2)))
+    weights = np.repeat(w, 2) if weighted else None
+    return X, y, np.repeat(g, 2), weights, np.sqrt(cr1), np.sqrt(cr2)
