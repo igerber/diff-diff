@@ -116,6 +116,17 @@ Pre-trend test::
     pt = results.pretrend_test(n_leads=3)
     print(f"F-stat: {pt['f_stat']:.3f}, p-value: {pt['p_value']:.4f}")
 
+The leads are measured from the last event time before the treatment (and its
+anticipation window) that occurs in the data: -1 on yearly data, -2 on two-year
+waves. When some cohorts share no event time with the others, such as two-year
+waves with cohorts treated in odd and in even years, each such group of cohorts
+has its own reference period and a warning names them. Compare leads within a
+group only; the joint test covers the leads of all groups.
+
+The joint test needs more clusters (or survey PSUs) than leads. When the
+covariance of the leads is singular, ``f_stat`` and ``p_value`` are NaN with a
+warning; test fewer leads with ``n_leads``.
+
 Comparison with other estimators::
 
     from diff_diff import ImputationDiD, CallawaySantAnna, SunAbraham

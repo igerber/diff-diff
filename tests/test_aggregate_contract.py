@@ -3452,7 +3452,7 @@ class TestEfficientInternalCallers:
 
 # --------------------------------------------------------------------------- #
 # ImputationDiD (rows M-021/M-118): fit(aggregate=/balance_e=) removal pins + the
-# PANEL-BACKED recompute aggregate() (kit refs = the _fit_data objects) on
+# PANEL-BACKED recompute aggregate() (kit refs = the per-fit objects) on
 # analytic fits; bootstrapped fits RELAY the fit-time percentile surfaces
 # --------------------------------------------------------------------------- #
 
@@ -3528,7 +3528,7 @@ def imputation_panel():
 
 @pytest.fixture(scope="module")
 def imputation_fitted(imputation_panel):
-    """Plain fit - the kit (refs to _fit_data) powers aggregate()."""
+    """Plain fit - the kit (refs to the fit's own panel) powers aggregate()."""
     return _fit_imputation(imputation_panel)
 
 
@@ -6328,7 +6328,7 @@ class TestTotalImputation:
                 res.aggregate("total")
 
     def test_live_frame_mutation_immunity(self):
-        """The kit's 'df' is a live _fit_data reference; the mass must come
+        """The kit's 'df' is a live reference to the fit's frame; the mass must come
         from the fit-time total_support stash, not a frame recompute."""
         res = self._fit(_imputation_panel())
         n_before = res.aggregate("total").n[0]

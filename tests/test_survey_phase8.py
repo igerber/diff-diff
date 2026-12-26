@@ -1272,7 +1272,7 @@ class TestImputationPretrendsSurvey:
         data = staggered_data
         sd = SurveyDesign(weights="weight", strata="stratum", psu="psu")
         est = ImputationDiD(pretrends=True, horizon_max=3)
-        est.fit(
+        result = est.fit(
             data,
             outcome="outcome",
             unit="unit",
@@ -1280,7 +1280,7 @@ class TestImputationPretrendsSurvey:
             first_treat="first_treat",
             survey_design=sd,
         )
-        pt = est._pretrend_test()
+        pt = result.pretrend_test()
         assert "f_stat" in pt
         assert "p_value" in pt
         if pt["n_leads"] > 0:
@@ -1454,7 +1454,7 @@ class TestImputationPretrendsSurvey:
         )
         # fit() without pretrends succeeds
         est = ImputationDiD(horizon_max=3)
-        est.fit(
+        result = est.fit(
             data,
             outcome="outcome",
             unit="unit",
@@ -1464,7 +1464,7 @@ class TestImputationPretrendsSurvey:
         )
         # But pretrend_test() should reject replicate designs
         with pytest.raises(NotImplementedError, match="replicate"):
-            est._pretrend_test()
+            result.pretrend_test()
 
 
 # ===========================================================================

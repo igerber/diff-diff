@@ -473,6 +473,7 @@ class _TwoStageAggregationMixin:
         warn_nan: bool = True,
         count_support: bool = True,
         working_cols: Optional[Mapping[str, str]] = None,
+        balance_weights: Optional[np.ndarray] = None,
     ) -> Tuple[
         Dict[int, Dict[str, Any]],
         Optional[np.ndarray],
@@ -488,7 +489,9 @@ class _TwoStageAggregationMixin:
         never regression columns, so they appear in ``effects`` but not in
         ``vcov_index``; all-filtered horizons (n_obs == 0) ARE columns,
         with NaN-filled rows/columns from the rank guard. ``support`` counts
-        the units behind each coefficient. ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
+        the units behind each coefficient. ``balance_weights`` are the weights that
+        decide which rows count for ``balance_e`` (default ``survey_weights``; a
+        replicate refit passes the full-sample weights). ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
         regression.
         """
         wc = working_cols or _TS_WORKING_COLS
@@ -511,10 +514,16 @@ class _TwoStageAggregationMixin:
 
         # Apply balance_e filter
         if balance_e is not None:
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+            cohort_rel_times = self._build_cohort_rel_times(
+                df,
+                first_treat,
+                wc,
+                survey_weights if balance_weights is None else balance_weights,
+            )
             balanced_cohorts = set()
-            if all_horizons:
-                max_h = max(all_horizons)
+            observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
+            if observed:
+                max_h = max(observed)
                 required_range = set(range(-balance_e, max_h + 1))
                 for g, horizons in cohort_rel_times.items():
                     if required_range.issubset(horizons):
@@ -1472,10 +1481,16 @@ class _TwoStageAggregationMixin:
         df: pd.DataFrame,
         first_treat: str,
         working_cols: Optional[Mapping[str, str]] = None,
+        survey_weights: Optional[np.ndarray] = None,
     ) -> Dict[Any, Set[int]]:
-        """Build mapping of cohort -> set of observed relative times."""
+        """Build mapping of cohort -> set of observed relative times.
+
+        Rows of survey weight zero are outside the estimation domain and do not count.
+        """
         wc = working_cols or _TS_WORKING_COLS
-        treated_mask = ~df[wc["never_treated"]]
+        treated_mask = ~df[wc["never_treated"]].values.astype(bool)
+        if survey_weights is not None:
+            treated_mask = treated_mask & (survey_weights > 0)
         treated_df = df.loc[treated_mask]
         result: Dict[Any, Set[int]] = {}
         ft_vals = treated_df[first_treat].values
@@ -1652,6 +1667,7 @@ class _TwoStageAggregationMixin:
                     warn_nan=False,
                     count_support=False,
                     working_cols=wc,
+                    balance_weights=resolved_survey.weights[keep_mask.values],
                 )
                 for e in _sorted_es_periods_ts:
                     results.append(es_r[e]["effect"] if e in es_r else np.nan)

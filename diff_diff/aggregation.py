@@ -514,9 +514,8 @@ class AggregationKit:
     which observations enter each estimand and re-solves the variance from
     the panel + FE model - so no compact influence payload can replace the
     frame, and their kits' ``bookkeeping`` DOES retain panel objects.
-    ImputationDiD references the SAME per-fit objects ``_fit_data`` already
-    retains for ``pretrend_test()`` (zero marginal memory; pickles unchanged
-    via memoization). TwoStageDiD retains a column-subset copy of its
+    ImputationDiD references the working frame of the fit itself, which
+    ``pretrend_test()`` reads too. TwoStageDiD retains a column-subset copy of its
     working frame - a panel retention of O(n_obs), documented in the
     Methodology Registry. For those two, ``influence`` is empty
     by design and the exclusion above applies to everything OUTSIDE the

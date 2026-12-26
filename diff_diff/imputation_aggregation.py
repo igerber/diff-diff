@@ -13,8 +13,8 @@ Contents:
   ``_LSMRUnconvergedError`` and ``_lsmr_minnorm_normal_solve``;
 - :class:`_ImputationAggregationMixin` -- the event-study / group
   aggregators, the Theorem-3 conservative-variance stack they recompute
-  through, the pretrends lead regression, and the replicate-weight
-  inference override replay. Inherited by ``ImputationDiD`` and hosted
+  through, the pretrends lead regression, the pre-trend test, and the
+  replicate-weight inference override replay. Inherited by ``ImputationDiD`` and hosted
   post-fit by the throwaway ``_ImputationKitAggregator``
   (``imputation_results.py``).
 """
@@ -24,11 +24,12 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set
 
 import numpy as np
 import pandas as pd
-from scipy import sparse
+from scipy import sparse, stats
 from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import solve_ols
+from diff_diff.pretrends import _wald_refusal_reason
 from diff_diff.utils import (
     _identified_fe_levels,
     _iterative_fe_solve,
@@ -37,6 +38,7 @@ from diff_diff.utils import (
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     demean_by_groups,
+    last_pre_event_time,
     pre_demean_norms,
     resolve_tail_df,
     safe_inference,
@@ -283,30 +285,47 @@ class _ImputationAggregationMixin:
         if not all_horizons:
             return np.ones(len(df_treated), dtype=bool)
 
-        max_h = max(all_horizons)
-        required_range = set(range(-balance_e, max_h + 1))
-
-        balanced_cohorts = set()
-        for g, horizons in cohort_rel_times.items():
-            if required_range.issubset(horizons):
-                balanced_cohorts.add(g)
-
+        balanced_cohorts = _ImputationAggregationMixin._balanced_cohorts(
+            all_horizons, balance_e, cohort_rel_times
+        )
         return df_treated[first_treat].isin(balanced_cohorts).values
+
+    @staticmethod
+    def _balanced_cohorts(
+        all_horizons: List[int],
+        balance_e: int,
+        cohort_rel_times: Dict[Any, Set[int]],
+    ) -> Set[Any]:
+        """Cohorts observed at every relative time in [-balance_e, last horizon].
+
+        The last horizon is the largest of ``all_horizons`` that some cohort in
+        ``cohort_rel_times`` has.
+        """
+        observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
+        if not observed:
+            return set()
+        required_range = set(range(-balance_e, max(observed) + 1))
+        return {g for g, times in cohort_rel_times.items() if required_range.issubset(times)}
 
     @staticmethod
     def _build_cohort_rel_times(
         df: pd.DataFrame,
         first_treat: str,
         working_cols: Optional[Mapping[str, str]] = None,
+        survey_weights: Optional[np.ndarray] = None,
     ) -> Dict[Any, Set[int]]:
         """Build mapping of cohort -> set of observed relative times from full panel.
+
+        Rows of survey weight zero are outside the estimation domain and do not count.
 
         Precondition: df must have the never-treated and relative-time working
         columns named in ``working_cols`` (set by fit() before any aggregation
         calls).
         """
         wc = working_cols or _IMP_WORKING_COLS
-        treated_mask = ~df[wc["never_treated"]]
+        treated_mask = ~df[wc["never_treated"]].values.astype(bool)
+        if survey_weights is not None:
+            treated_mask = treated_mask & (survey_weights > 0)
         treated_df = df.loc[treated_mask]
         result: Dict[Any, Set[int]] = {}
         ft_vals = treated_df[first_treat].values
@@ -1092,8 +1111,10 @@ class _ImputationAggregationMixin:
             all_horizons = [h for h in all_horizons if abs(h) <= self.horizon_max]
 
         # Apply balance_e filter
+        balanced_cohorts: Optional[Set[Any]] = None
         if balance_e is not None:
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
+            balanced_cohorts = self._balanced_cohorts(all_horizons, balance_e, cohort_rel_times)
             balanced_mask = pd.Series(
                 self._compute_balanced_cohort_mask(
                     df_1, first_treat, all_horizons, balance_e, cohort_rel_times
@@ -1109,22 +1130,32 @@ class _ImputationAggregationMixin:
         if not has_never_treated and len(treatment_groups) > 1:
             h_bar = max(treatment_groups) - min(treatment_groups)
 
-        # Reference period
-        ref_period = -1 - self.anticipation
+        # Reference period of each group of cohorts, among the cohorts that get
+        # leads (all cohorts when balance_e leaves none).
+        references, pre_rel_times = self._reference_and_leads(
+            df,
+            time,
+            first_treat,
+            omega_0_mask,
+            wc,
+            cohorts=balanced_cohorts or None,
+            survey_weights=survey_weights,
+        )
 
         event_study_effects: Dict[int, Dict[str, Any]] = {}
 
-        # Add the reference period row: the normalization anchor, marked
+        # Add the reference period rows: the normalization anchors, marked
         # EXPLICITLY (4.0, ledger row M-093 item 8a) - no count key; the 3.x
         # ``n_obs == 0`` sentinel is retired.
-        event_study_effects[ref_period] = {
-            "effect": 0.0,
-            "se": 0.0,
-            "t_stat": np.nan,
-            "p_value": np.nan,
-            "conf_int": (0.0, 0.0),
-            "is_reference": True,
-        }
+        for ref_period in references:
+            event_study_effects[ref_period] = {
+                "effect": 0.0,
+                "se": 0.0,
+                "t_stat": np.nan,
+                "p_value": np.nan,
+                "conf_int": (0.0, 0.0),
+                "is_reference": True,
+            }
 
         # Pre-period coefficients via BJS Test 1 lead regression
         if self.pretrends:
@@ -1134,45 +1165,12 @@ class _ImputationAggregationMixin:
             # balance_e restricts which cohorts contribute lead dummies,
             # but the full Omega_0 sample (including never-treated controls)
             # is kept for the within-transformed OLS (BJS Test 1, Equation 9).
-            balanced_cohorts = None
-            skip_preperiods = False
-            if balance_e is not None:
-                cohort_rel_times_0 = self._build_cohort_rel_times(df, first_treat, wc)
-                balanced_cohorts = set()
-                if all_horizons:
-                    max_h = max(all_horizons)
-                    required_range = set(range(-balance_e, max_h + 1))
-                    for g, horizons in cohort_rel_times_0.items():
-                        if required_range.issubset(horizons):
-                            balanced_cohorts.add(g)
-                if not balanced_cohorts:
-                    skip_preperiods = True  # No cohorts qualify — skip entirely
-
-            if not skip_preperiods:
-                rel_time_0 = np.where(
-                    ~df_0[wc["never_treated"]],
-                    df_0[time] - df_0[first_treat],
-                    np.nan,
-                )
-
-                # When balance_e is set, only include leads from balanced cohorts
-                if balanced_cohorts is not None:
-                    is_balanced = df_0[first_treat].isin(balanced_cohorts).values
-                    rel_time_for_leads = np.where(is_balanced, rel_time_0, np.nan)
-                else:
-                    rel_time_for_leads = rel_time_0
-
-                pre_rel_times = sorted(
-                    set(
-                        int(h)
-                        for h in rel_time_for_leads
-                        if np.isfinite(h) and h < -self.anticipation
-                    )
-                )
-                pre_rel_times = [h for h in pre_rel_times if h != ref_period]
+            # No leads at all when no cohort qualifies.
+            if balanced_cohorts is None or balanced_cohorts:
                 if self.horizon_max is not None:
                     pre_rel_times = [h for h in pre_rel_times if abs(h) <= self.horizon_max]
                 if pre_rel_times:
+                    self._warn_several_references(references)
                     # Survey pretrends: pass full design (subpopulation approach)
                     _sw_0_pre = None
                     _rs_full_pre = None
@@ -1210,7 +1208,7 @@ class _ImputationAggregationMixin:
         prop5_horizons = []
 
         for h in all_horizons:
-            if h == ref_period:
+            if h in references:
                 continue
 
             # Select treated obs at this horizon from balanced cohorts
@@ -1319,7 +1317,9 @@ class _ImputationAggregationMixin:
 
         # Check for empty result set after filtering
         real_effects = [
-            h for h, v in event_study_effects.items() if h != ref_period and v.get("n_obs", 0) > 0
+            h
+            for h, v in event_study_effects.items()
+            if h not in references and v.get("n_obs", 0) > 0
         ]
         if len(real_effects) == 0:
             filter_info = []
@@ -1455,6 +1455,265 @@ class _ImputationAggregationMixin:
             }
 
         return group_effects
+
+    def _reference_and_leads(
+        self,
+        df: pd.DataFrame,
+        time: str,
+        first_treat: str,
+        omega_0_mask: pd.Series,
+        working_cols: Mapping[str, str],
+        *,
+        cohorts: Optional[Set[Any]] = None,
+        survey_weights: Optional[np.ndarray] = None,
+    ) -> Tuple[Dict[int, List[Any]], List[int]]:
+        """Reference event times and the other pre-treatment event times (Equation 9).
+
+        Cohorts linked through common pre-treatment event times form a group. The
+        leads of a group sum to unit effects, so each group needs one omitted
+        event time: its last one before the treatment and the anticipation window
+        that occurs in the data (``utils.last_pre_event_time``). ``cohorts``
+        restricts the rows to the cohorts that get lead indicators
+        (``balance_e``).
+
+        Returns
+        -------
+        references : dict
+            Reference event time -> cohorts of the group, latest reference first.
+            One entry unless some cohorts share no event time with the others.
+        leads : list of int
+            The other pre-treatment event times, ascending.
+        """
+        rows = omega_0_mask.values & ~df[working_cols["never_treated"]].values.astype(bool)
+        if cohorts is not None:
+            rows = rows & df[first_treat].isin(cohorts).values
+        if survey_weights is not None:
+            # Rows of weight zero are outside the estimation domain.
+            rows = rows & (survey_weights > 0)
+        cells = pd.DataFrame(
+            {
+                "cohort": df[first_treat].values[rows],
+                "event_time": (df[time] - df[first_treat]).values[rows],
+            }
+        ).drop_duplicates()
+        times_by_cohort = {
+            g: {int(h) for h in times} for g, times in cells.groupby("cohort")["event_time"]
+        }
+        groups: List[Tuple[List[Any], Set[int]]] = []
+        for g, times in times_by_cohort.items():
+            linked = [group for group in groups if group[1] & times]
+            groups = [group for group in groups if not group[1] & times]
+            groups.append(
+                (
+                    sorted([g, *(c for members, _ in linked for c in members)]),
+                    times.union(*(t for _, t in linked)),
+                )
+            )
+        if not groups:
+            return {last_pre_event_time([], self.anticipation): []}, []
+        by_reference = {last_pre_event_time(list(t), self.anticipation): c for c, t in groups}
+        references = {ref: by_reference[ref] for ref in sorted(by_reference, reverse=True)}
+        all_times = set().union(*times_by_cohort.values())
+        return references, sorted(all_times - set(references))
+
+    @staticmethod
+    def _warn_several_references(references: Dict[int, List[Any]]) -> None:
+        """Name the groups of cohorts whose leads have different references."""
+        if len(references) < 2:
+            return
+        described = "; ".join(
+            f"cohort{'s' if len(cohorts) > 1 else ''} "
+            f"{', '.join(f'{g:g}' for g in cohorts[:5])}{', ...' if len(cohorts) > 5 else ''}: "
+            f"event time {ref}"
+            for ref, cohorts in references.items()
+        )
+        warnings.warn(
+            f"ImputationDiD: the treated cohorts form {len(references)} groups that have no "
+            "pre-treatment event time in common, so each group has its own reference period "
+            f"({described}). Leads of different groups are measured from different periods: "
+            "compare leads within a group only. The joint pre-trend test covers the "
+            "leads of all groups.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+    # =========================================================================
+    # Pre-trend test (Equation 9) & pre-period lead coefficients
+    # =========================================================================
+
+    def _pretrend_test(
+        self, fit_data: Mapping[str, Any], n_leads: Optional[int] = None
+    ) -> Dict[str, Any]:
+        """
+        Run pre-trend test (Equation 9).
+
+        Adds pre-treatment lead indicators to the Step 1 OLS on Omega_0
+        and tests their joint significance via Wald F-test (cluster-robust
+        or design-based survey VCV when survey_design is present).
+        ``fit_data`` is the bookkeeping of the result's own aggregation kit.
+        """
+        fd = fit_data
+        resolved_survey = fd.get("resolved_survey")
+        if resolved_survey is not None and resolved_survey.uses_replicate_variance:
+            raise NotImplementedError(
+                "pretrend_test() is not yet supported for replicate-weight "
+                "survey designs. Per-replicate Equation 9 lead regression "
+                "refits are not implemented. Use analytical survey designs "
+                "(strata/PSU/FPC) or call pretrend_test() without survey."
+            )
+
+        df = fd["df"]
+        outcome = fd["outcome"]
+        unit = fd["unit"]
+        time = fd["time"]
+        first_treat = fd["first_treat"]
+        covariates = fd["covariates"]
+        omega_0_mask = fd["omega_0_mask"]
+        cluster_var = fd["cluster_var"]
+        resolved_survey = fd.get("resolved_survey")
+        survey_weights = fd.get("survey_weights")
+
+        df_0 = df.loc[omega_0_mask].copy()
+
+        # Older pickled fits predate stored names: they used the defaults.
+        working_cols = fd.get("working_cols")
+        references, pre_rel_times = self._reference_and_leads(
+            df,
+            time,
+            first_treat,
+            omega_0_mask,
+            working_cols or _IMP_WORKING_COLS,
+            survey_weights=survey_weights,
+        )
+
+        if n_leads is not None:
+            pre_rel_times = sorted(pre_rel_times, reverse=True)[:n_leads]
+            pre_rel_times = sorted(pre_rel_times)
+
+        if len(pre_rel_times) == 0:
+            return {
+                "f_stat": np.nan,
+                "p_value": np.nan,
+                "df": 0,
+                "n_leads": 0,
+                "lead_coefficients": {},
+            }
+        self._warn_several_references(references)
+
+        # Survey pretrends: pass full design (subpopulation approach)
+        _sw_0_pt = None
+        _rs_full_pt = None
+        _n_full_pt = None
+        _o0_idx_pt = None
+        if survey_weights is not None and resolved_survey is not None:
+            _sw_0_pt = survey_weights[omega_0_mask.values]
+            _rs_full_pt = resolved_survey
+            _n_full_pt = len(fd["df"])
+            _o0_idx_pt = np.where(omega_0_mask.values)[0]
+
+        # Use shared lead coefficient computation
+        effects, gamma, V_gamma = self._compute_lead_coefficients(
+            df_0,
+            outcome,
+            unit,
+            time,
+            first_treat,
+            covariates,
+            cluster_var,
+            pre_rel_times,
+            alpha=self.alpha,
+            survey_weights_0=_sw_0_pt,
+            resolved_survey_full=_rs_full_pt,
+            n_obs_full=_n_full_pt,
+            omega_0_indices=_o0_idx_pt,
+            survey_df=(resolved_survey.df_survey if resolved_survey is not None else None),
+            working_cols=working_cols,
+        )
+
+        n_leads_actual = len(pre_rel_times)
+
+        # Wald F-test: F = (gamma' V^{-1} gamma) / n_leads
+        cluster_ids = df_0[cluster_var].values
+        try:
+            if np.isfinite(V_gamma).all():
+                self._require_full_rank_leads(
+                    V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
+                )
+            V_inv_gamma = np.linalg.solve(V_gamma, gamma)
+            wald_stat = float(gamma @ V_inv_gamma)
+            f_stat = wald_stat / n_leads_actual
+        except np.linalg.LinAlgError:
+            f_stat = np.nan
+
+        # P-value from F distribution (survey df when available)
+        if np.isfinite(f_stat) and f_stat >= 0:
+            if resolved_survey is not None and resolved_survey.df_survey is not None:
+                df_denom = resolved_survey.df_survey
+            else:
+                n_clusters = len(np.unique(cluster_ids))
+                df_denom = max(n_clusters - 1, 1)
+            if df_denom <= 0:
+                p_value = np.nan
+            else:
+                p_value = float(stats.f.sf(f_stat, n_leads_actual, df_denom))
+        else:
+            p_value = np.nan
+
+        lead_coefficients = {h: effects[h]["effect"] for h in pre_rel_times}
+
+        return {
+            "f_stat": f_stat,
+            "p_value": p_value,
+            "df": n_leads_actual,
+            "n_leads": n_leads_actual,
+            "lead_coefficients": lead_coefficients,
+        }
+
+    @staticmethod
+    def _require_full_rank_leads(
+        V_gamma: np.ndarray,
+        cluster_var: str,
+        cluster_ids: np.ndarray,
+        survey_weights_0: Optional[np.ndarray],
+        resolved_survey: Any,
+        omega_0_indices: Optional[np.ndarray],
+    ) -> None:
+        """Warn and raise LinAlgError when the joint test of the leads is undefined."""
+        from diff_diff.linalg import effective_cluster_count
+        from diff_diff.survey import _design_variance_rank
+
+        k = len(V_gamma)
+        if resolved_survey is None:
+            n_groups = effective_cluster_count(cluster_ids, survey_weights_0)
+            max_rank = n_groups - 1  # the scores sum to zero over the clusters
+            level = f"{n_groups} clusters in '{cluster_var}'"
+        else:
+            rows = np.asarray(omega_0_indices)[np.asarray(survey_weights_0) > 0]
+            max_rank = _design_variance_rank(resolved_survey, rows)
+            level = "a survey design without PSUs"
+            if resolved_survey.psu is not None:
+                level = f"{resolved_survey.n_psu} PSUs"
+                if resolved_survey.strata is not None:
+                    level += f" in {resolved_survey.n_strata} strata"
+
+        reason = _wald_refusal_reason(V_gamma)
+        if reason is None and k > max_rank:
+            # Variances that are rounding error themselves can hide the singularity.
+            reason = (
+                f"the covariance of the {k} tested pre-period coefficients is singular "
+                f"(rank {max_rank} at most)"
+            )
+        if reason is None:
+            return
+        warnings.warn(
+            f"ImputationDiD: the joint pre-trend test is undefined: {reason}. The variance "
+            f"is based on {level}. f_stat and p_value are NaN; the coefficients of the "
+            "single leads are still reported. Test fewer leads (n_leads=) or use more "
+            "clusters or PSUs.",
+            UserWarning,
+            stacklevel=4,
+        )
+        raise np.linalg.LinAlgError(reason)
 
     def _compute_lead_coefficients(
         self,
@@ -1832,7 +2091,10 @@ class _ImputationAggregationMixin:
             all_horizons_full = sorted(set(int(h) for h in rel_times_all if np.isfinite(h)))
             if self.horizon_max is not None:
                 all_horizons_full = [h for h in all_horizons_full if abs(h) <= self.horizon_max]
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+            # Balance is a property of the full sample, not of a replicate.
+            cohort_rel_times = self._build_cohort_rel_times(
+                df, first_treat, wc, resolved_survey.weights
+            )
             _balanced_mask_treated = self._compute_balanced_cohort_mask(
                 df_1, first_treat, all_horizons_full, balance_e, cohort_rel_times
             )

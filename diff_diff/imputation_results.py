@@ -65,6 +65,21 @@ class _ImputationKitAggregator(_ImputationAggregationMixin):
         self.rank_deficient_action = rank_deficient_action
         self.df_convention = df_convention
 
+    @classmethod
+    def from_kit(cls, kit: Any) -> "_ImputationKitAggregator":
+        """Host with the settings of the fit that made ``kit``."""
+        bk = kit.bookkeeping
+        return cls(
+            alpha=kit.alpha,
+            anticipation=kit.anticipation,
+            horizon_max=bk["horizon_max"],
+            pretrends=bk["pretrends"],
+            aux_partition=bk["aux_partition"],
+            leave_one_out=bk["leave_one_out"],
+            rank_deficient_action=bk["rank_deficient_action"],
+            df_convention=bk["df_convention"],
+        )
+
 
 __all__ = [
     "ImputationBootstrapResults",
@@ -203,7 +218,9 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
     anticipation: int = 0
     pretrend_results: Optional[Dict[str, Any]] = field(default=None, repr=False)
     bootstrap_results: Optional[ImputationBootstrapResults] = field(default=None, repr=False)
-    # Internal: stores data needed for pretrend_test()
+    # Unused, always None on a new fit: a result reads its own fit data from
+    # ``_aggregation_kit``. Kept so the positional ``__init__`` order and older
+    # pickles stay valid.
     _estimator_ref: Optional[Any] = field(default=None, repr=False)
     # Survey design metadata (SurveyMetadata instance from diff_diff.survey)
     survey_metadata: Optional[Any] = field(default=None, repr=False)
@@ -331,16 +348,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         # (estimator/config mutation after fit() must not leak in), and a
         # call-local projection cache (the id()-keyed cache keys are the
         # kit's own mask objects, so reuse within the call is exact).
-        agg = _ImputationKitAggregator(
-            alpha=kit.alpha,
-            anticipation=kit.anticipation,
-            horizon_max=bk["horizon_max"],
-            pretrends=bk["pretrends"],
-            aux_partition=bk["aux_partition"],
-            leave_one_out=bk["leave_one_out"],
-            rank_deficient_action=bk["rank_deficient_action"],
-            df_convention=bk["df_convention"],
-        )
+        agg = _ImputationKitAggregator.from_kit(kit)
         proj_cache: Dict[Any, Any] = {}
         common: Dict[str, Any] = dict(
             df=bk["df"],
@@ -916,25 +924,40 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         Adds pre-treatment lead indicators to the Step 1 OLS and tests
         their joint significance via a Wald F-test (cluster-robust, or
         design-based survey VCV when survey_design was provided at fit).
+        The test uses the data and settings of the fit that made this result,
+        whatever the estimator is used for afterwards.
+
+        The leads are measured from the reference period: the last event time
+        before the treatment and its anticipation window that occurs in the
+        data (-1 on periods one apart, -2 when they are two apart). Cohorts
+        that share no such event time with the others have their own reference,
+        and a warning names the groups; the test covers all their leads.
 
         Parameters
         ----------
         n_leads : int, optional
             Number of pre-treatment leads to include. If None, uses all
-            available pre-treatment periods minus one (for the reference period).
+            pre-treatment event times except the reference period. Otherwise
+            the ``n_leads`` latest of them, over all cohorts.
 
         Returns
         -------
         dict
             Dictionary with keys: 'f_stat', 'p_value', 'df', 'n_leads',
-            'lead_coefficients'.
+            'lead_coefficients'. 'f_stat' and 'p_value' are NaN, with a
+            warning, when the covariance of the leads is singular, as with
+            fewer clusters or PSUs than leads; use a smaller ``n_leads``.
         """
-        if self._estimator_ref is None:
+        kit = self._aggregation_kit
+        if kit is None:
             raise RuntimeError(
-                "Pre-trend test requires internal estimator reference. "
-                "Re-fit the model to use this method."
+                "This ImputationDiDResults does not carry its fit data (it was "
+                "built by hand or unpickled from a release before 3.9). "
+                "Re-fit the model to run the pre-trend test."
             )
-        result = self._estimator_ref._pretrend_test(n_leads=n_leads)
+        result = _ImputationKitAggregator.from_kit(kit)._pretrend_test(
+            kit.bookkeeping, n_leads=n_leads
+        )
         self.pretrend_results = result
         return result
 

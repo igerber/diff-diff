@@ -87,6 +87,7 @@ class TwoStageDiDBootstrapMixin:
             df: pd.DataFrame,
             first_treat: str,
             working_cols: Optional[Mapping[str, str]] = None,
+            survey_weights: Optional[np.ndarray] = None,
         ) -> Dict[Any, Set[int]]: ...
 
     def _compute_cluster_S_scores(
@@ -529,10 +530,11 @@ class TwoStageDiDBootstrapMixin:
                 all_horizons = [h for h in all_horizons if abs(h) <= self.horizon_max]
 
             if balance_e is not None:
-                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
                 balanced_cohorts = set()
-                if all_horizons:
-                    max_h = max(all_horizons)
+                observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
+                if observed:
+                    max_h = max(observed)
                     required_range = set(range(-balance_e, max_h + 1))
                     for g, horizons in cohort_rel_times.items():
                         if required_range.issubset(horizons):

@@ -897,6 +897,20 @@ def staggered_ddd_ctor_offenders(estimator: Any) -> List[str]:
     ]
 
 
+def last_pre_event_time(event_times: Any, anticipation: int) -> int:
+    """Last event time before the treatment and its anticipation window.
+
+    ``event_times`` are the event times that occur in the data (NaN for
+    never-treated rows). The result is ``-1 - anticipation`` on periods one
+    apart, and earlier when that event time does not occur, for example ``-2``
+    when periods are two apart. ``-1 - anticipation`` is also the label when
+    no event time lies before the window.
+    """
+    times = np.asarray(event_times, dtype=float)
+    pre = times[np.isfinite(times) & (times < -anticipation)]
+    return int(pre.max()) if pre.size else -1 - anticipation
+
+
 def validate_anticipation(anticipation: Any) -> int:
     """Validate ``anticipation`` and return it as a normalized Python ``int``.
 
