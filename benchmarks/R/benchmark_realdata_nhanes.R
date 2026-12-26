@@ -14,8 +14,10 @@
 #          covariates, subpopulation, and CallawaySantAnna RC-DiD.
 #
 # Usage:
-#   python benchmarks/scripts/download_nhanes.py  # first: download data
-#   Rscript benchmark_realdata_nhanes.R
+#   Rscript benchmarks/R/benchmark_realdata_nhanes.R
+#
+# Data: CDC NHANES 2007-2008 and 2015-2016; the extract ships with the
+#   repository in benchmarks/data/real/nhanes_aca_subset.csv
 #
 # References:
 #   Sommers, B.D. (2012). "Number of Young Adults Gaining Insurance Due to
@@ -34,7 +36,7 @@ if (!file.exists(data_file)) {
   data_file <- file.path(dirname(dirname(getwd())), data_file)
 }
 if (!file.exists(data_file)) {
-  stop("NHANES CSV not found. Run: python benchmarks/scripts/download_nhanes.py")
+  stop("NHANES CSV not found. It ships with the repository in benchmarks/data/real/nhanes_aca_subset.csv")
 }
 
 output_dir <- dirname(data_file)

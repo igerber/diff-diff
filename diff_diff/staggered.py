@@ -3694,7 +3694,7 @@ class CallawaySantAnna(
             ):
                 warnings.warn(_message, UserWarning, stacklevel=2)
 
-        _screen.warn(type(self).__name__, ("overall", "cell"), stacklevel=2)
+        _screen.warn(type(self).__name__, ("overall", "cell"))
 
         # No fit-time event-study surface -> the bootstrap never builds
         # ``event_study_info`` and no simultaneous band is computed at fit;

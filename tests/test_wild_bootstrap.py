@@ -4,8 +4,10 @@ Tests for Wild Cluster Bootstrap functionality.
 Tests the wild_bootstrap_se() function and its integration with DiD estimators.
 """
 
+import itertools
 import json
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -627,7 +629,11 @@ class TestFewClustersEdgeCases:
         assert results.n_clusters == 3
 
     def test_two_clusters_minimum(self, ci_params):
-        """Test wild bootstrap works with exactly 2 clusters (absolute minimum)."""
+        """One cluster per arm: the ATT is returned, its variance is not identified.
+
+        The clustered variance is zero by construction, so the SE is rounding
+        residue and is withheld with the rest of the inference.
+        """
         np.random.seed(42)
         n_boot = ci_params.bootstrap(99)
 
@@ -671,10 +677,10 @@ class TestFewClustersEdgeCases:
 
         # Should warn about few clusters
         with pytest.warns(UserWarning, match="Only 2 clusters"):
-            results = did.fit(df, outcome="outcome", treatment="treated", post="post")
+            with pytest.warns(RuntimeWarning, match="zero by construction"):
+                results = did.fit(df, outcome="outcome", treatment="treated", post="post")
 
-        # Results should still be valid (though may have high variance)
-        assert results.se > 0
+        assert np.isnan([results.se, results.t_stat, results.p_value, *results.conf_int]).all()
         assert np.isfinite(results.att)
         assert results.n_clusters == 2
 
@@ -1133,6 +1139,124 @@ def test_wcr_matches_independent_bruteforce():
 _WCB_GOLDEN = Path(__file__).parent.parent / "benchmarks" / "data" / "wild_cluster_boot_golden.json"
 _WCB_DATA = Path(__file__).parent.parent / "benchmarks" / "data" / "wild_cluster_boot_test_data.csv"
 _WCB_AVAILABLE = _WCB_GOLDEN.is_file() and _WCB_DATA.is_file()
+
+
+@pytest.mark.parametrize("p_val_type", ["two-tailed", "equal-tailed"])
+@pytest.mark.parametrize("noise", [1.0, 1e-7, 1e-9, 3e-10])
+def test_result_is_proportional_to_the_noise(noise, p_val_type):
+    """Exact enumeration on a balanced 2x2 whose noise is tiny next to its level.
+
+    Each of 8 clusters holds the four cells, so cluster g carries the effect
+    estimate 1 + noise * z_g and the ATT is their mean. In units of the noise,
+    every draw is a sign flip of z_g - r, independent of the level.
+    """
+    z = np.array([-4.0, -2, -2, -1, 0, 1, 2, 2])
+    G = len(z)
+    d, post = np.tile([0.0, 0, 1, 1], G), np.tile([0.0, 1, 0, 1], G)
+    X = np.column_stack([np.ones(4 * G), d, post, d * post])
+    y = d * post * (1 + noise * np.repeat(z, 4))
+    cluster = np.repeat(np.arange(G), 4)
+    adjust = np.sqrt(G / (G - 1) * 31 / 28) / G
+    se = adjust * np.sqrt(np.sum((z - z.mean()) ** 2))
+    signs = np.array(list(itertools.product((1.0, -1.0), repeat=G)))
+
+    def exact_p(r):
+        u = signs * (z - r)
+        spread = np.sqrt(np.sum((u - u.mean(axis=1, keepdims=True)) ** 2, axis=1))
+        t, t0 = u.mean(axis=1) / (adjust * spread), (z.mean() - r) / se
+        above, below = np.mean(t > t0 + 1e-9), np.mean(t < t0 - 1e-9)
+        if p_val_type == "equal-tailed":
+            return 2 * min(above, below)
+        return np.mean(np.abs(t) > abs(t0) + 1e-9)
+
+    r = z.mean() + 1.5 * se
+    result = wild_bootstrap_se(
+        X, y, y, cluster, 3, 256, null_hypothesis=1 + noise * r, p_val_type=p_val_type, alpha=0.1
+    )
+    assert result.se == pytest.approx(noise * se, rel=1e-5)
+    assert result.p_value == pytest.approx(exact_p(r), abs=1e-12)
+    # Each endpoint separates rejected from accepted nulls of the exact test.
+    for bound, side in ((result.ci_lower, -1), (result.ci_upper, 1)):
+        end = (bound - 1) / noise
+        assert exact_p(end + side * 1e-3) < 0.1 <= exact_p(end - side * 1e-3)
+
+
+@pytest.mark.parametrize("scale", [1e-145, 1e145])
+def test_result_follows_the_units_of_the_outcome(scale):
+    rng = np.random.default_rng(0)
+    cluster = np.repeat(np.arange(8), 8)
+    d, post = (cluster < 4) * 1.0, np.tile([0.0, 1], 32)
+    X = np.column_stack([np.ones(64), d, post, d * post, rng.normal(size=64)])
+    y = 2.5 * d * post + 0.5 * rng.normal(size=8)[cluster] + 0.5 * rng.normal(size=64)
+    base = wild_bootstrap_se(X, y, y, cluster, 3, 256)
+    scaled = wild_bootstrap_se(X, y * scale, y, cluster, 3, 256)
+    assert scaled.p_value == base.p_value
+    np.testing.assert_allclose(
+        np.array([scaled.se, scaled.ci_lower, scaled.ci_upper]) / scale,
+        [base.se, base.ci_lower, base.ci_upper],
+        rtol=1e-5,
+    )
+
+
+def test_exactly_zero_variance_by_route(monkeypatch):
+    """One cluster per arm, solved without rounding: analytical SE 0, bootstrap SE NaN."""
+    import diff_diff.linalg as linalg
+
+    monkeypatch.setattr(linalg, "_SOLVE_OLS_FASTPATH", True)
+    data = pd.DataFrame({"d": np.repeat([0, 1], 4), "post": np.tile([0, 0, 1, 1], 2)})
+    data["y"] = np.tile([1.0, -1.0], 4)
+    data["unit"] = data["d"]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        fit = {
+            inference: DifferenceInDifferences(
+                cluster="unit", inference=inference, n_bootstrap=99, seed=1
+            ).fit(data, outcome="y", treatment="d", post="post")
+            for inference in ("analytical", "wild_bootstrap")
+        }
+    for result in fit.values():
+        assert result.att == pytest.approx(0, abs=1e-12)
+        assert np.isnan([result.t_stat, result.p_value, *result.conf_int]).all()
+    X = np.column_stack([np.ones(8), data["d"], data["post"], data["d"] * data["post"]])
+    route: dict = {}
+    linalg.solve_ols(
+        X, data["y"].to_numpy(), cluster_ids=data["unit"].to_numpy(), diagnostics_out=route
+    )
+    if route["solve_ols_fastpath"] == "chol_rust":
+        assert fit["analytical"].se == 0
+        assert not any("rounding level" in str(w.message) for w in record)
+    else:  # the SE can be residue, which is withheld
+        assert fit["analytical"].se == 0 or np.isnan(fit["analytical"].se)
+    assert np.isnan(fit["wild_bootstrap"].se)
+
+
+def test_draws_with_exactly_no_variance_count():
+    """Their denominator is an exact 0 on some solver paths and residue on others."""
+    cluster = np.repeat(np.arange(5), [3, 4, 3, 3, 3])
+    y = np.where(cluster == 0, 1.0, -1.0)
+    result = wild_bootstrap_se(np.ones((16, 1)), y, y, cluster, 0, 32, return_distribution=True)
+    assert np.isinf(result.bootstrap_distribution).sum() == 2
+    assert len(result.bootstrap_distribution) == 32
+    assert result.p_value == 2 / 32
+    assert result.ci_lower < 0 < result.ci_upper
+
+
+@pytest.mark.parametrize("shift", [0.0, 1e-10])
+def test_draws_whose_variance_cancels_are_kept(shift):
+    """Two of the 32 sign vectors leave (almost) no variance at the null.
+
+    Their statistic is (almost) infinite, so they count as more extreme, and the
+    p-value agrees with the interval.
+    """
+    effect = np.array([1.0, -1, -1, -1, -1]) + shift * np.arange(5)
+    d, post = np.tile([0.0, 0, 1, 1], 5), np.tile([0.0, 1, 0, 1], 5)
+    X = np.column_stack([np.ones(20), d, post, d * post])
+    y = d * post * np.repeat(effect, 4)
+    result = wild_bootstrap_se(X, y, y, np.repeat(np.arange(5), 4), 3, 32, return_distribution=True)
+    assert np.isinf(result.bootstrap_distribution).sum() == (2 if shift == 0 else 0)
+    assert len(result.bootstrap_distribution) == 32
+    assert result.p_value == 2 / 32
+    assert result.ci_lower < 0 < result.ci_upper
 
 
 @pytest.mark.skipif(not _WCB_AVAILABLE, reason="fwildclusterboot golden fixture not present")

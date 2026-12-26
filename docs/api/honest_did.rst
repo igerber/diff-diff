@@ -192,7 +192,7 @@ Complete Example
    ax1 = plot_sensitivity(sensitivity_rm)
    ax1.figure.savefig('sensitivity_rm.png')
 
-   # Event study with honest CIs
+   # Event study with standard CIs, and beside it the honest CI of the average effect
    bounds = honest_rm.fit(results)
    ax2 = plot_honest_event_study(bounds)
    ax2.figure.savefig('honest_event_study.png')

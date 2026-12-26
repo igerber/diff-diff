@@ -17,6 +17,7 @@ from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats,
     compute_effect_bootstrap_stats_batch,
 )
+from diff_diff.linalg import LinearRegression, _coefficient_units, solve_ols
 from diff_diff.staggered_jackknife import _override_rows
 from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.utils import (
@@ -24,6 +25,7 @@ from diff_diff.utils import (
     RoundingScreen,
     outcome_scale,
     rounding_screen_off,
+    wild_bootstrap_se,
 )
 from tests.conftest import assert_nan_inference
 
@@ -536,8 +538,9 @@ class TestDiagnoseDesign:
         assert np.isnan(fit(dd.CallawaySantAnna(), make_panel())[0].se)
 
     @staticmethod
-    def diagnose(data, **kwargs):
-        name = "CallawaySantAnna"
+    def diagnose(data, estimator=None, n_warnings=1, **kwargs):
+        estimator = estimator or dd.CallawaySantAnna(base_period="universal")
+        name = type(estimator).__name__
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
             diagnosis = dd.diagnose_design(
@@ -545,18 +548,19 @@ class TestDiagnoseDesign:
                 outcome="y",
                 unit="unit",
                 time="period",
-                estimators=[dd.CallawaySantAnna(base_period="universal")],
+                estimators=[estimator],
                 n_simulations=100,
                 seed=1,
                 progress=False,
                 event_study=True,
                 **kwargs,
             )
-        assert len([w for w in record if TEXT in str(w.message)]) == 1
+        assert len([w for w in record if TEXT in str(w.message)]) == n_warnings
         return diagnosis.event_study_results[name]
 
-    def test_planned_power_leaves_out_a_withheld_lead(self):
-        """Declared units: an exact two-period season makes lead -3 noiseless."""
+    @staticmethod
+    def seasonal():
+        """An exact two-period season makes lead -3 of 20 declared units noiseless."""
         rng = np.random.default_rng(0)
         level, season = rng.normal(0, 2, 80), rng.normal(0, 1, (80, 2))
         shock = np.cumsum(rng.normal(0, 0.01, 49))
@@ -565,7 +569,23 @@ class TestDiagnoseDesign:
             for u in range(80)
             for t in range(1, 49)
         ]
-        data = pd.DataFrame(rows, columns=["unit", "period", "y"])
+        return pd.DataFrame(rows, columns=["unit", "period", "y"])
+
+    def test_planned_power_leaves_out_a_withheld_lead_stacked(self):
+        """Its aggregate() relays stored rows, so the fit screens them itself."""
+        surface = self.diagnose(
+            self.seasonal(),
+            dd.StackedDiD(kappa_pre=3, kappa_post=0),
+            n_warnings=0,
+            cohort_periods=[46],
+            treated_units=list(range(20)),
+            n_pre=3,
+        )
+        assert -3 not in list(surface.event_time) and -2 in list(surface.event_time)
+        assert dd.PreTrendsPower().fit(surface).mdv > 0.1
+
+    def test_planned_power_leaves_out_a_withheld_lead(self):
+        data = self.seasonal()
         surface = self.diagnose(data, cohort_periods=[46], treated_units=list(range(20)), n_pre=3)
         assert -3 not in list(surface.event_time) and -2 in list(surface.event_time)
         assert dd.PreTrendsPower().fit(surface).mdv > 0.1
@@ -584,6 +604,449 @@ class TestDiagnoseDesign:
         assert -3 not in times and {-5, -4, -2} <= set(times)
         kept = [i for i, e in enumerate(surface.vcov_index) if e < 0]
         assert np.linalg.matrix_rank(surface.vcov[np.ix_(kept, kept)]) == len(kept)
+
+
+def did_panel(data):
+    """make_panel output with the columns of the common-timing estimators."""
+    period = data["period"]
+    return data.assign(
+        treated=(data["g"] > 0).astype(int),
+        post=(period >= 5).astype(int),
+        z=np.sin(1.7 * data["unit"]) * (period >= 5),
+    )
+
+
+def did(estimator, **fit_kwargs):
+    return lambda data, covariates=None: estimator.fit(
+        data, outcome="y", treatment="treated", post="post", covariates=covariates, **fit_kwargs
+    )
+
+
+def event_study(spec, survey_design=None, **config):
+    return lambda data, covariates=None: dd.TwoWayFixedEffects(**config).fit(
+        data,
+        outcome="y",
+        treatment="treated",
+        time="period",
+        unit="unit",
+        event_study=True,
+        post_periods=[5, 6, 7, 8],
+        spec=spec,
+        covariates=covariates,
+        survey_design=survey_design,
+    )
+
+
+def stacked(survey_design=None, **config):
+    return lambda data, covariates=None: dd.StackedDiD(**config).fit(
+        data, **STAG, survey_design=survey_design
+    )
+
+
+DID, TWFE = dd.DifferenceInDifferences, dd.TwoWayFixedEffects
+WILD = {"inference": "wild_bootstrap", "n_bootstrap": 99, "seed": 1}
+ROUTES = {
+    "did": did(DID(cluster="unit")),
+    "did-cr2": did(DID(cluster="unit", vcov_type="hc2_bm")),
+    "did-absorb": did(DID(cluster="unit"), absorb=["unit"]),
+    "did-wild": did(DID(cluster="unit", **WILD)),
+    "twfe": did(TWFE(), unit="unit"),
+    "twfe-cr2": did(TWFE(vcov_type="hc2_bm"), unit="unit"),
+    "twfe-wild": did(TWFE(cluster="unit", **WILD), unit="unit"),
+    "event-within": event_study("within"),
+    "event-within-hc1": event_study("within", cluster=False),
+    "event-within-cr2": event_study("within", vcov_type="hc2_bm"),
+    "event-pooled": event_study("pooled"),
+    "stacked": stacked(),
+    "stacked-cr2": stacked(vcov_type="hc2_bm"),
+    "stacked-subexp": stacked(cluster="unit_subexp"),
+}
+
+
+def tables(result):
+    """The inference tables a fit returns (the scalar first, if it has one)."""
+    if isinstance(result, dd.EventStudyResults):
+        return [result]
+    if isinstance(result, dd.StackedDiDResults):
+        return [result.aggregate("simple"), result.aggregate("event_study")]
+    return [result]
+
+
+def assert_withheld(table):
+    if hasattr(table, "conf_int_lower"):
+        assert_table_withheld(table)
+        assert np.isnan(np.asarray(table.df, dtype=float)).all()
+    else:
+        assert_nan_inference(
+            {k: getattr(table, k) for k in ("se", "t_stat", "p_value", "conf_int")}
+        )
+        assert table.inference_df is None
+
+
+@pytest.mark.parametrize("route", ROUTES)
+class TestRegressionEstimators:
+    """DiD, both TWFE modes and StackedDiD."""
+
+    @pytest.mark.parametrize("covariate", [False, True], ids=["plain", "covariate"])
+    @pytest.mark.parametrize("kind", ["effect", "no_effect"])
+    def test_noiseless(self, route, kind, covariate):
+        if covariate and route.startswith("stacked"):
+            pytest.skip("StackedDiD has no regression covariates")
+        # x is constant within unit, so the unit effects would absorb it; without
+        # them, a covariate that varies within unit picks up the unit levels.
+        absorbs_units = route.startswith(("twfe", "did-absorb", "event-within"))
+        covariates = (["z"] if absorbs_units else ["x"]) if covariate else None
+        cohorts = (0, 4, 6) if route.startswith("stacked") else (0, 5)
+        data = did_panel(make_panel(kind, cohorts=cohorts))
+        result, record = caught(lambda: ROUTES[route](data, covariates))
+        for table in tables(result):
+            assert_withheld(table)
+        att = np.asarray(tables(result)[-1].att, dtype=float)
+        expected = 2.0 if kind == "effect" else 0.0
+        assert np.all(np.isclose(att, expected, atol=1e-9) | np.isclose(att, 0, atol=1e-9))
+        assert np.any(np.isclose(att, expected, atol=1e-9))
+        assert len(record) == 1 and record[0].filename == __file__
+
+        # The fit did compute a positive SE, so the rule is what withheld it.
+        with rounding_screen_off():
+            computed, record = caught(lambda: ROUTES[route](data, covariates))
+        se = np.asarray(tables(computed)[0].se, dtype=float)
+        assert np.nanmax(se) > 0 and not record
+        assert np.isfinite(np.asarray(tables(computed)[0].p_value, dtype=float)).any()
+
+    @pytest.mark.parametrize("factor", [1e-6, 1.0, 1e6])
+    @pytest.mark.parametrize("noise", [1e-8, 1.0])
+    def test_genuine_standard_errors_are_kept(self, route, noise, factor):
+        cohorts = (0, 4, 6) if route.startswith("stacked") else (0, 5)
+        data = did_panel(make_panel(noise=noise, cohorts=cohorts))
+        data["y"] *= factor
+        result, record = caught(lambda: ROUTES[route](data))
+        assert not record
+        for table in tables(result):
+            keep = ~np.atleast_1d(getattr(table, "is_reference", False))
+            for name in ("se", "p_value"):
+                assert np.isfinite(np.atleast_1d(getattr(table, name))[keep]).all()
+
+    def test_a_huge_outcome_with_zero_weight_does_not_raise_the_cutoff(self, route):
+        cohorts = (0, 4, 6) if route.startswith("stacked") else (0, 5)
+        data = did_panel(make_panel(noise=1.0, cohorts=cohorts)).assign(w=1.0)
+        data.loc[data["unit"] == 0, ["y", "w"]] = 1e15, 0.0
+        design = dd.SurveyDesign(weights="w")
+        fits = {
+            "did": did(DID(), survey_design=design),
+            "did-absorb": did(DID(), absorb=["unit"], survey_design=design),
+            "twfe": did(TWFE(), unit="unit", survey_design=design),
+            "event-within": event_study("within", survey_design=design),
+            "event-pooled": event_study("pooled", survey_design=design),
+            "stacked": stacked(survey_design=design),
+        }
+        if route not in fits:
+            pytest.skip("this configuration takes no survey design")
+        result, record = caught(lambda: fits[route](data))
+        assert not record
+        assert np.isfinite(np.asarray(tables(result)[0].se, dtype=float)).any()
+
+
+class TestRegressionDetails:
+    def test_large_level_with_absorbed_effects(self):
+        """The cutoff follows the outcome as given, not the demeaned one."""
+        data = did_panel(make_panel(cohorts=(0, 5)))
+        data["y"] += 1e8
+        for route in ("did-absorb", "twfe", "event-within"):
+            result, record = caught(lambda: ROUTES[route](data))
+            assert_withheld(tables(result)[0])
+            assert len(record) <= 1
+
+    def test_trimmed_cohort_does_not_raise_the_stacked_cutoff(self):
+        data = make_panel(noise=1.0, cohorts=(0, 4, 6, 8))
+        data.loc[data["g"] == 8, "y"] += 1e15
+        # Strict controls are never treated within the window: cohort 8 is neither
+        # stacked nor a control.
+        result, record = caught(
+            lambda: dd.StackedDiD(kappa_pre=2, kappa_post=1, control_group="never_treated").fit(
+                data[data["period"] <= 8], **STAG
+            )
+        )
+        assert 8 in result.trimmed_groups and not record and np.isfinite(result.se)
+
+    @pytest.mark.parametrize("route", ["event-within", "event-pooled", "stacked"])
+    def test_only_the_noiseless_period_is_withheld(self, route):
+        """The rest keeps a full-rank covariance that the consumers accept."""
+        is_stacked = route == "stacked"
+        data = did_panel(make_panel(noise=1.0, cohorts=(0, 5), noiseless_periods=(1, 4), n=80))
+        fit_route = stacked(kappa_pre=4, kappa_post=3) if is_stacked else ROUTES[route]
+        result, record = caught(lambda: fit_route(data))
+        table = tables(result)[-1]
+        first = -4 if is_stacked else 1
+        assert len(record) == 1 and f"{first}" in str(record[0].message)
+        i = list(table.event_time).index(first)
+        assert np.isnan([table.se[i], table.p_value[i], table.df[i]]).all()
+        assert np.isfinite(table.att[i])
+        kept = ~table.is_reference & (np.arange(len(table.se)) != i)
+        assert np.isfinite(table.se[kept]).all() and np.isfinite(table.p_value[kept]).all()
+        assert first not in list(table.vcov_index)
+        assert len(table.vcov) == len(table.vcov_index) == kept.sum()
+        assert np.linalg.matrix_rank(table.vcov) == kept.sum()
+        if is_stacked:
+            assert np.isfinite(result.se) and result.inference_df is not None
+        assert np.isfinite(dd.PreTrendsPower().fit(table).mdv)
+        assert np.isfinite(dd.HonestDiD(M=0.5).fit(table).ci_lb)
+
+    @pytest.mark.parametrize("inference", ["analytical", "wild_bootstrap"])
+    def test_one_cluster_per_arm(self, inference):
+        """Noisy data whose clustered variance is zero by construction."""
+        data = did_panel(make_panel(noise=1.0, cohorts=(0, 5)))
+        estimator = DID(cluster="treated", inference=inference, n_bootstrap=99, seed=1)
+        result, record = caught(lambda: did(estimator)(data))
+        assert_withheld(result)
+        assert np.isfinite(result.att) and len(record) == 1
+        assert "one cluster per arm" in str(record[0].message)
+
+    def test_full_census_keeps_its_zero(self):
+        data = did_panel(make_panel(noise=1.0, cohorts=(0, 5))).assign(w=1.0, fpc=60.0)
+        design = dd.SurveyDesign(weights="w", psu="unit", fpc="fpc")
+        result, record = caught(lambda: did_survey(data, design))
+        assert result.se == 0 and np.isnan(result.p_value) and not record
+
+    def test_survey_residue_can_exceed_the_cutoff(self):
+        """Known limitation (#1078): the survey variance squares before it cancels."""
+        seen = []
+        for step in (0.1, 0.3, 0.7, 1.1, 1.9, 2.3):
+            data = did_panel(make_panel(cohorts=(0, 5))).assign(w=1.0)
+            data["y"] += step * data["unit"]
+            result, _ = caught(lambda: did_survey(data, dd.SurveyDesign(weights="w", psu="unit")))
+            seen.append(result.se / data["y"].abs().max())
+        assert np.nanmax(seen) > ROUNDING_SE_RTOL
+
+    def test_diagnostics_refits_do_not_warn(self):
+        data = did_panel(make_panel(cohorts=(0, 5), n=12))
+        kwargs = {"outcome": "y", "treatment": "treated", "post": "post", "unit": "unit"}
+        loo, record = caught(lambda: dd.leave_one_out_test(data, cluster="unit", **kwargs))
+        # The one warning is about the fit whose SE is reported.
+        assert np.isnan(loo.original_se) and len(record) == 1
+        assert record[0].filename == __file__
+        assert all(v == pytest.approx(2.0) for v in loo.leave_one_out_effects.values())
+        _, record = caught(
+            lambda: dd.permutation_test(data, cluster="unit", n_permutations=20, seed=1, **kwargs)
+        )
+        assert len(record) == 1
+
+    def test_placebo_tests_report_the_withheld_fields(self):
+        data = did_panel(make_panel(cohorts=(0, 5)))
+        result, record = caught(
+            lambda: dd.placebo_timing_test(
+                data,
+                outcome="y",
+                treatment="treated",
+                time="period",
+                fake_treatment_period=3,
+                post_periods=[5, 6, 7, 8],
+                cluster="unit",
+            )
+        )
+        assert_nan_inference(
+            {k: getattr(result, k) for k in ("se", "t_stat", "p_value", "conf_int")}
+        )
+        assert result.is_significant is False
+        assert record and {w.filename for w in record} == {__file__}
+
+
+def did_survey(data, design):
+    return DID().fit(data, outcome="y", treatment="treated", post="post", survey_design=design)
+
+
+class TestWildBootstrapFunction:
+    """The public ``wild_bootstrap_se``, which no estimator screens for the caller."""
+
+    @staticmethod
+    def run(noise, unit=1.0, **kwargs):
+        d = np.repeat(np.arange(60) < 30, 8).astype(float) * unit
+        post = np.tile(np.arange(8) >= 4, 60).astype(float)
+        cluster = np.repeat(np.arange(60), 8)
+        X = np.column_stack([np.ones(480), d, post, d * post])
+        z = np.random.default_rng(0).normal(size=480)
+        y = 100 + cluster + 3 * post + 2 * d * post / unit + noise * z
+        return caught(
+            lambda: wild_bootstrap_se(
+                X, y, y, cluster, 3, n_bootstrap=199, seed=1, return_distribution=True, **kwargs
+            )
+        )
+
+    @pytest.mark.parametrize("p_val_type", ["two-tailed", "equal-tailed"])
+    @pytest.mark.parametrize("unit", [1.0, 1e6, 1e-6])
+    def test_noiseless(self, unit, p_val_type):
+        r, record = self.run(0.0, unit, p_val_type=p_val_type)
+        inference = [r.se, r.t_stat_original, r.p_value, r.ci_lower, r.ci_upper]
+        assert np.isnan(inference).all() and r.bootstrap_distribution is None
+        assert len(record) == 1 and "wild_bootstrap_se" in str(record[0].message)
+        assert record[0].filename == __file__
+
+    def test_draws_that_fail_do_not_hide_the_reason(self):
+        """The sample's variance is residue, that of its all-ones draw exactly 0.
+
+        Where the residue itself comes out as exactly 0, no warning is due.
+        """
+        y, cluster = np.full(32, 1.75), np.repeat(np.arange(8), 4)
+        r, record = caught(lambda: wild_bootstrap_se(np.ones((32, 1)), y, y, cluster, 0, 256))
+        assert np.isnan([r.se, r.p_value, r.ci_lower, r.ci_upper]).all()
+        vcov = solve_ols(np.ones((32, 1)), y, cluster_ids=cluster)[2]
+        assert sum("rounding level" in str(w.message) for w in record) == (vcov[0, 0] > 0)
+
+        cell = pd.DataFrame({"unit": cluster, "time": np.tile(np.arange(4), 8)})
+        cell["treated"], cell["post"] = (cell.unit < 4) * 1, (cell.time >= 2) * 1
+        cell["y"] = -1.75 * cell.treated * cell.post
+        fit = {"outcome": "y", "treatment": "treated", "post": "post"}
+        wild = {**WILD, "n_bootstrap": 256}
+        for estimator, extra in (
+            (TWFE(**wild), {"unit": "unit"}),
+            (DID(cluster="unit", **wild), {"absorb": ["unit", "post"]}),
+        ):
+            r, record = caught(lambda: estimator.fit(cell, **fit, **extra))
+            assert r.att == pytest.approx(-1.75)
+            assert np.isnan([r.t_stat, r.p_value, *r.conf_int]).all()
+            analytical = type(estimator)(cluster="unit")
+            with rounding_screen_off():
+                residue = analytical.fit(cell, **fit, **extra).se > 0
+            assert sum("rounding level" in str(w.message) for w in record) == residue
+            assert r._headline_se_withheld == residue
+
+    @pytest.mark.parametrize("unit", [1.0, 1e6, 1e-6])
+    @pytest.mark.parametrize("noise", [1.0, 1e-6])
+    def test_noisy_data_is_kept(self, noise, unit):
+        r, record = self.run(noise, unit)
+        assert np.isfinite([r.se, r.t_stat_original, r.p_value, r.ci_lower, r.ci_upper]).all()
+        assert not record and len(r.bootstrap_distribution) == 199
+
+    def test_integer_design_gives_the_float_result(self):
+        """X'X of an int8 design used to overflow in the bootstrap projection."""
+        d = np.repeat(np.arange(60) < 30, 8)
+        post = np.tile(np.arange(8) >= 4, 60)
+        cluster = np.repeat(np.arange(60), 8)
+        X = np.column_stack([np.ones(480), d, post, -100 + 200 * (d & post)]).astype(np.int8)
+        y = np.random.default_rng(0).normal(size=480)
+        a, b = (
+            wild_bootstrap_se(design, y, y, cluster, 3, n_bootstrap=199, seed=1)
+            for design in (X, X.astype(float))
+        )
+        assert (a.se, a.p_value, a.ci_lower, a.ci_upper) == (
+            b.se,
+            b.p_value,
+            b.ci_lower,
+            b.ci_upper,
+        )
+
+    def test_units_of_an_integer_design(self):
+        X = np.array([[1, -100], [1, 100]], dtype=np.int8)
+        np.testing.assert_array_equal(_coefficient_units(X), [1.0, 1 / 200])
+
+
+class TestLinearRegression:
+    def test_indices_from_an_iterator(self):
+        X = np.column_stack([np.ones(50), np.arange(50.0), np.arange(50.0) ** 2])
+        reg = LinearRegression(include_intercept=False)
+        reg.fit(X, np.random.default_rng(0).normal(size=50))
+        assert list(reg.get_inference_batch(iter([1, 2]))) == [1, 2]
+
+    def test_scales_follow_a_refit(self):
+        """The cutoff is computed once per fit, never carried over to the next one."""
+        x = np.linspace(0, 1, 50)
+        X = np.column_stack([np.ones(50), x])
+        z = np.random.default_rng(0).normal(size=50)
+        reg = LinearRegression(include_intercept=False).fit(X, 1e6 + z)
+        assert np.isfinite(reg.get_se(1))
+        reg.fit(X, 1e-8 * z)
+        assert np.isfinite(reg.get_se(1))
+        reg.fit(X, 1e6 + 1e-8 * z)
+        assert np.isnan(reg.get_se(1))
+
+    @staticmethod
+    def design(n=200):
+        rng = np.random.default_rng(0)
+        x = rng.uniform(0, 1, n)
+        return x, rng.normal(size=n)
+
+    def test_noiseless(self):
+        x, _ = self.design()
+        reg = LinearRegression().fit(x[:, None], 1.0 + 2.0 * x)
+        result, record = caught(lambda: reg.get_inference(1))
+        assert result.coefficient == pytest.approx(2.0)
+        assert result.df is None
+        assert_nan_inference(
+            {k: getattr(result, k) for k in ("se", "t_stat", "p_value", "conf_int")}
+        )
+        assert len(record) == 1 and record[0].filename == __file__
+        assert reg.vcov_[1, 1] > 0
+        se, record = caught(lambda: reg.get_se(1))
+        assert np.isnan(se) and not record
+        for call in (reg.get_all_inference, lambda: reg.get_inference_batch([0, 1]).values()):
+            results, record = caught(call)
+            assert all(np.isnan(r.se) for r in results)
+            assert len(record) == 1 and record[0].filename == __file__
+            assert "2 estimate(s)" in str(record[0].message)
+
+    @pytest.mark.parametrize("noise", [3e-12, 1e-9])
+    def test_a_constant_added_to_a_regressor_changes_nothing(self, noise):
+        x, z = self.design()
+        y = 1.0 + 2.0 * x + noise * z
+        ses = []
+        for shift in (0.0, 10.0):
+            reg = LinearRegression().fit((x + shift)[:, None], y)
+            ses.append(reg.get_se(1))
+            assert np.isnan(caught(lambda: reg.get_inference(1))[0].se) == np.isnan(ses[-1])
+        assert np.isnan(ses).all() if noise == 3e-12 else np.allclose(ses[0], ses[1], rtol=1e-3)
+
+    def test_the_cutoff_follows_the_units_of_the_regressor(self):
+        """A covariate near 1e14 has a tiny coefficient and SE, both genuine."""
+        x, z = self.design()
+        y = 1.0 + 2.0 * x + z
+        plain = LinearRegression().fit(x[:, None], y).get_inference(1)
+        for unit in (1e-14, 1e14):
+            scaled, record = caught(
+                lambda: LinearRegression().fit((x * unit)[:, None], y).get_inference(1)
+            )
+            assert not record
+            assert scaled.se * unit == pytest.approx(plain.se, rel=1e-6)
+
+    def test_nearly_constant_regressor_without_an_intercept(self):
+        """Nothing else in the design absorbs its level, so its size sets the scale."""
+        x, z = self.design()
+        X = (100.0 + 1e-6 * x)[:, None]
+        reg = LinearRegression(include_intercept=False).fit(X, X[:, 0] * 2.0 + 1e-6 * z)
+        result, record = caught(lambda: reg.get_inference(0))
+        assert not record and result.se > 0 and np.isfinite(result.p_value)
+
+    def test_zero_by_construction_on_noisy_data(self):
+        """Unit dummies in a fit clustered by unit; the treatment row is kept."""
+        data = did_panel(make_panel(noise=1.0, cohorts=(0, 5), n=20))
+        dummies = pd.get_dummies(data["unit"]).to_numpy(dtype=float)[:, 1:]
+        effect = (data["treated"] * data["post"]).to_numpy(dtype=float)
+        X = np.column_stack([np.ones(len(data)), effect, data["post"], dummies])
+        reg = LinearRegression(
+            include_intercept=False, vcov_type="hc1", cluster_ids=data["unit"].to_numpy()
+        ).fit(X, data["y"].to_numpy())
+        results, record = caught(reg.get_all_inference)
+        assert np.isfinite(results[1].p_value) and np.isfinite(results[1].se)
+        assert any(np.isnan(r.se) for r in results[3:])
+        assert len(record) == 1 and "zero by construction" in str(record[0].message)
+
+    def test_undefined_df_keeps_the_se_and_warns_at_the_caller(self):
+        x, z = self.design()
+        w = np.r_[np.ones(100), np.zeros(100)]
+        reg = LinearRegression(vcov_type="hc1", weights=w, weight_type="pweight")
+        reg.fit(x[:, None], x + z)
+        reg.n_clusters_ = 1  # one effective cluster: G - 1 is undefined
+        with pytest.warns(UserWarning, match="at least 2 effective clusters") as record:
+            result = reg.get_inference(1)
+        assert result.se == reg.get_se(1) > 0 and np.isnan(result.p_value)
+        assert [r.filename for r in record] == [__file__]
+
+    def test_screen_off(self):
+        x, _ = self.design()
+        reg = LinearRegression().fit(x[:, None], 1.0 + 2.0 * x)
+        with rounding_screen_off():
+            result, record = caught(lambda: reg.get_inference(1))
+            assert result.se == reg.get_se(1) > 0 and np.isfinite(result.p_value)
+        assert not record
 
 
 class TestSimulatePower:
@@ -611,6 +1074,38 @@ class TestSimulatePower:
             )
         assert result.n_simulation_failures == 2
         assert np.isfinite(result.mean_se)
+
+    @pytest.mark.parametrize(
+        "estimator",
+        [
+            DID(cluster="unit"),
+            TWFE(),
+            dd.StackedDiD(),
+            DID(cluster="unit", **WILD),
+            TWFE(cluster="unit", **WILD),
+        ],
+        ids=["did", "twfe", "stacked", "did-wild", "twfe-wild"],
+    )
+    def test_regression_estimators(self, estimator):
+        """Withheld replicates are failures, not non-rejections."""
+
+        def panels(noises):
+            stream = iter(noises)
+
+            def generator(**_):
+                data = did_panel(make_panel(noise=next(stream), cohorts=(0, 5)))
+                return data.rename(columns={"g": "first_treat", "y": "outcome"})
+
+            return generator
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(RuntimeError, match="All simulations failed"):
+                dd.simulate_power(estimator, data_generator=panels([0.0] * 5), **self.kwargs)
+            result = dd.simulate_power(
+                estimator, data_generator=panels([1.0, 0.0, 1.0, 0.0, 1.0]), **self.kwargs
+            )
+        assert result.n_simulation_failures == 2 and np.isfinite(result.mean_se)
 
     @pytest.mark.parametrize("name", ["simulate_power", "simulate_mde", "simulate_sample_size"])
     def test_an_extractor_takes_precedence_over_the_profile(self, name):

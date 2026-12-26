@@ -245,26 +245,19 @@ def plot_dose_response(
 
 
 def _single_dose_runs(dose_grid, finite):
-    """First row of each run of consecutive ``finite`` rows that sits at one dose.
+    """The rows of each run of consecutive ``finite`` rows that sits at one dose.
 
     A line or a band needs two finite rows at distinct doses; such a run - one
     row between non-finite ones, or several grid copies of one dose when cohort
     dose ranges touch at a point (REGISTRY ContinuousDiD Deviation #16) - draws
     nothing.
     """
+    from diff_diff.visualization._common import _finite_runs
+
     doses = list(dose_grid)
     out = np.zeros(len(finite), dtype=bool)
-    i = 0
-    while i < len(finite):
-        if not finite[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < len(finite) and finite[j + 1]:
-            j += 1
-        if all(doses[k] == doses[i] for k in range(i, j + 1)):
-            out[i] = True
-        i = j + 1
+    for i, j in _finite_runs(finite):
+        out[i : j + 1] = all(doses[k] == doses[i] for k in range(i, j + 1))
     return out
 
 
@@ -385,7 +378,7 @@ def _render_dose_response_plotly(
 ):
     """Render dose-response curve with plotly."""
     from diff_diff.visualization._common import (
-        _color_to_rgba,
+        _add_plotly_intervals,
         _plotly_default_layout,
         _require_plotly,
     )
@@ -398,48 +391,11 @@ def _render_dose_response_plotly(
     if show_zero_line:
         fig.add_hline(y=0, line_dash="dash", line_color="gray", line_width=1, opacity=0.5)
 
-    # Confidence band: one closed polygon per run of consecutive rows with a
-    # finite interval, so a missing interval is never shaded over. A None
-    # vertex splits a fill="toself" trace into independently closed
-    # sub-polygons, which keeps one legend entry (CI VALUES are tested, never
-    # the dose, which may be non-numeric). No trace when nothing survives
-    # (else an empty stray legend entry).
+    # Confidence band, with a gap at a row that has no interval
     if ci_lower is not None and ci_upper is not None:
-        lo = np.asarray(ci_lower, dtype=float)
-        hi = np.asarray(ci_upper, dtype=float)
-        keep = np.isfinite(lo) & np.isfinite(hi)
-        if keep.any():
-            band_color = ci_color or color
-            doses = list(dose_grid)
-            band_x: list = []
-            band_y: list = []
-            i = 0
-            while i < len(keep):
-                if not keep[i]:
-                    i += 1
-                    continue
-                j = i
-                while j + 1 < len(keep) and keep[j + 1]:
-                    j += 1
-                run = range(i, j + 1)
-                if band_x:
-                    band_x.append(None)
-                    band_y.append(None)
-                band_x += [doses[k] for k in run] + [doses[k] for k in reversed(run)]
-                band_y += [float(hi[k]) for k in run] + [float(lo[k]) for k in reversed(run)]
-                i = j + 1
-            fig.add_trace(
-                go.Scatter(
-                    x=band_x,
-                    y=band_y,
-                    fill="toself",
-                    fillcolor=_color_to_rgba(band_color, 0.15),
-                    line=dict(color="rgba(0,0,0,0)"),
-                    name=ci_label,
-                    legendgroup="interval",
-                    hoverinfo="skip",
-                )
-            )
+        _add_plotly_intervals(
+            fig, dose_grid, ci_lower, ci_upper, color=ci_color or color, name=ci_label
+        )
 
     # Effect line
     fig.add_trace(
@@ -453,28 +409,9 @@ def _render_dose_response_plotly(
         )
     )
 
-    # A point the effect line cannot draw gets a marker; an interval the band
-    # cannot draw gets a bar from its stored endpoints.
-    marks, bars, lo, hi = _isolated_points(dose_grid, effects, ci_lower, ci_upper)
+    # A point the effect line cannot draw gets a marker.
+    marks = _isolated_points(dose_grid, effects, ci_lower, ci_upper)[0]
     x_all = list(dose_grid)
-    if bars.any():
-        seg_x: list = []
-        seg_y: list = []
-        for i in np.flatnonzero(bars):
-            seg_x += [x_all[i], x_all[i], None]
-            seg_y += [float(lo[i]), float(hi[i]), None]
-        fig.add_trace(
-            go.Scatter(
-                x=seg_x,
-                y=seg_y,
-                mode="lines",
-                line=dict(color=ci_color or color, width=2),
-                name=ci_label,
-                legendgroup="interval",
-                showlegend=False,
-                hoverinfo="skip",
-            )
-        )
     if marks.any():
         rows_m = np.flatnonzero(marks)
         y_all = np.asarray(effects, dtype=float)

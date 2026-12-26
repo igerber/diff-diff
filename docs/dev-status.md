@@ -214,6 +214,21 @@ in `tests/test_fit_ledger.py`). In CI an ordinary PR runs the monitoring path on
 only (Linux x64, Linux ARM, Windows and macOS); a PR on the full matrix and the nightly run
 it on 3.12-3.15.
 
+## Releases are cut on a branch
+
+`/bump-version` releases from a branch `release-X.Y.Z`, so pull requests keep merging to main
+while the release is tested. Until 4.3.0 the version bump merged to main first and the full
+checks ran on the merge commit. Main was held for the whole release: 6.5 hours for 4.3.0, of
+which about 4.5 were three test runs one after another.
+
+- The tag points at the tested commit of the branch. The branch then merges into main with a
+  merge commit (not a squash), so that main's history contains the tag. Until that merge,
+  main has the previous version number.
+- What merges to main after the cut, and its note in `changelog.d/`, belongs to the next
+  release. The merge back brings the compiled notes and leaves newer fragments alone.
+- `docs-tests.yml` and `notebooks.yml` have a manual trigger so that they can run on the
+  release branch. `.claude/scripts/release.py` names every workflow that must pass there.
+
 ## What the test workflow runs, and when
 
 `rust-test.yml` picks its jobs per event. The list is one table in its `select` job:
@@ -221,7 +236,7 @@ it on 3.12-3.15.
 | Run | Python test jobs | Slow-marked tests | Fallback | Rust unit tests |
 |---|---|---|---|---|
 | Merge to main | Linux x64 3.15 | in that job | 2 halves | none |
-| PR labeled `ready-for-ci` | Linux x64 3.11 + 3.15, Linux ARM, Windows and macOS 3.11 + 3.15 | 2 extra jobs, Linux x64 3.15 and macOS 3.15 | 2 halves | 4 |
+| PR labeled `ready-for-ci` | Linux x64, Linux ARM and Windows 3.11 + 3.15, macOS 3.15 | 1 extra job, Linux x64 3.15 | 2 halves | 4 |
 | PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 17 | in every job | 2 halves | 4 |
 | PR that changes tooling only | none (see `tooling-tests.yml` below) | none | none | none |
 | Nightly | all 17 | in every job | 2 halves, balance check | 4 |
@@ -229,7 +244,7 @@ it on 3.12-3.15.
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
 
 A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
-the release check in `/bump-version` reads it.
+`.claude/scripts/release.py` reads it when it checks a release.
 
 - Tooling means the files that never ship: `.claude/`, `tools/`, `.github/`, `CLAUDE.md` and
   the tests that cover only those, listed in `.github/tooling-tests.txt`. `tooling-tests.yml`
@@ -246,16 +261,24 @@ the release check in `/bump-version` reads it.
   them on Linux 3.15 for library PRs, for merges that touch `tests/` or the library, and in
   the nightly. The macOS-only tests of the session-model evaluation run in
   `model-eval-tests.yml` when the evaluation changes, and in the macOS 3.11 job of
-  `rust-test.yml`.
+  `rust-test.yml`, which runs in full runs only.
 - Every job installs the latest numpy, pandas and scipy. The Linux x64 3.11 job then also
   installs the minimums from `pyproject.toml` and runs `tools/min_deps_smoke.py` (Rust
   backend loaded, a known-effect fit, no warning).
-- A labeled PR runs the oldest and newest Python on each OS. Over the 90 days before
-  2026-12-22 that set would have missed 3 of 40 failed runs, all of them runner setup
-  problems; when an OS broke, every Python version on it broke together. The versions in
-  between run in the nightly.
+- A labeled PR runs the oldest and newest Python on each OS except macOS (next item). Over
+  the 90 days before 2026-12-22 the oldest and newest on every OS would have missed 3 of 40
+  failed runs, all of them runner setup problems; when an OS broke, every Python version on
+  it broke together. The versions in between run in the nightly.
+- On macOS a labeled PR runs only the newest Python, without the slow-marked tests. GitHub
+  runs at most 5 macOS jobs at once, and at three Python jobs of about 30 minutes per PR those five
+  cleared about three PRs an hour: on 2026-12-26, with seven PRs labeled, 16 macOS jobs were
+  waiting, the oldest for an hour. Of the 26 failed runs between 2026-12-05 and 2026-12-26
+  whose jobs GitHub still listed, none failed on macOS alone. The cost: a problem that shows
+  only on macOS with an older Python, or only in a slow test there (except those in
+  `tests/test_rust_backend.py`, see below), surfaces in the nightly, after the merge. A PR that changes `rust/`, `pyproject.toml` or
+  `rust-test.yml` still runs every macOS job.
 - On a PR the regular jobs skip the slow-marked tests (1.3% of the tests, about half of the
-  test time) and two extra jobs run only those. `tests/test_rust_backend.py` is the
+  test time) and one extra job runs only those. `tests/test_rust_backend.py` is the
   exception: its own step runs the whole file, slow tests included, in every regular job.
 - A PR that changes the Rust code, the build settings (any `pyproject.toml` change,
   Dependabot's included) or this workflow gets the full matrix. The files come from the
@@ -327,8 +350,8 @@ date every `macos-14` job is rejected before it starts (`The configuration
   release build unannounced. When GitHub announces the macOS 15 retirement, move the pin
   and re-run the full-matrix rehearsal, checking that the wheels keep the
   `macosx_11_0_arm64` platform tag.
-- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.11 and
-  3.15 there, plus the slow-marked tests on 3.15; 3.13 and 3.14 run nightly.
+- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.15
+  there; 3.11, 3.13, 3.14 and most slow-marked tests run nightly.
 
 ## maturin pinned to 1.16.0
 

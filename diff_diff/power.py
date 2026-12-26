@@ -2066,7 +2066,10 @@ def simulate_power(
     data_generator_kwargs : dict, optional
         Additional keyword arguments for data generator.
     estimator_kwargs : dict, optional
-        Additional keyword arguments for estimator.fit().
+        Additional keyword arguments for estimator.fit(). A static
+        ``DifferenceInDifferences`` or ``TwoWayFixedEffects`` fit with
+        ``vcov_type="conley"`` whose units have several rows with one ``post`` value
+        needs the generator's calendar column here, for example ``{"time": "period"}``.
     result_extractor : callable, optional
         Custom function to extract results from the estimator output.
         Takes the estimator result object and returns a tuple of
@@ -2409,6 +2412,7 @@ def simulate_power(
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
         n_failures = 0
+        last_error = "no simulation was run"
 
         for sim in range(n_simulations):
             if progress and sim % 100 == 0 and sim > 0:
@@ -2555,6 +2559,7 @@ def simulate_power(
                 ZeroDivisionError,
             ) as e:
                 n_failures += 1
+                last_error = f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
@@ -2570,7 +2575,10 @@ def simulate_power(
             )
 
         if len(estimates) == 0:
-            raise RuntimeError("All simulations failed. Check estimator and data generator.")
+            raise RuntimeError(
+                "All simulations failed. Check estimator and data generator. "
+                f"Last error: {last_error}"
+            )
 
         power_val = np.mean(rejections)
         all_powers.append(power_val)

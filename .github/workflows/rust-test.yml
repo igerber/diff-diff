@@ -1,5 +1,5 @@
 name: Rust Backend Tests
-# Runs started by hand show their lane in the title; /bump-version's release check reads it.
+# Runs started by hand show their lane in the title; .claude/scripts/release.py reads it.
 # Only whitespace keeps GitHub's usual title (commit message, PR title) for other events.
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('Rust Backend Tests (lane {0})', inputs.lane) || ' ' }}
 
@@ -111,16 +111,17 @@ jobs:
           # The only list of Python test jobs: runner, Python version, and the smallest run
           # that includes the job. Each run includes the ones before it:
           #   main = merge to main, pr = labeled PR, full = nightly and by hand.
-          # PRs run the oldest and newest Python on each OS; the versions in between run in
-          # the nightly. Linux x64 3.11, the library floor, also runs the smoke test at the
-          # minimum numpy, pandas and scipy.
+          # PRs run the oldest and newest Python on each OS, but only the newest on macOS:
+          # GitHub runs at most 5 macOS jobs at once. The other versions run in the nightly.
+          # Linux x64 3.11, the library floor, also runs the smoke test at the minimum numpy,
+          # pandas and scipy.
           JOBS: |
             ubuntu-24.04      3.15  main
             ubuntu-24.04      3.11  pr
             ubuntu-24.04      3.12  full
             ubuntu-24.04      3.13  full
             ubuntu-24.04      3.14  full
-            macos-latest      3.11  pr
+            macos-latest      3.11  full
             macos-latest      3.13  full
             macos-latest      3.14  full
             macos-latest      3.15  pr
@@ -132,12 +133,10 @@ jobs:
             ubuntu-24.04-arm  3.13  full
             ubuntu-24.04-arm  3.14  full
             ubuntu-24.04-arm  3.15  pr
-          # On a PR the jobs above skip the slow-marked tests, and these two jobs run only
-          # those (Linux for coverage, macOS for the Rust-vs-Python comparisons on
-          # Accelerate). Other runs include the slow tests in every job.
+          # On a PR the jobs above skip the slow-marked tests, and this job runs only those.
+          # Other runs include the slow tests in every job.
           SLOW_JOBS: |
             ubuntu-24.04      3.15
-            macos-latest      3.15
         run: |
           case "$EVENT" in
             push)         lane='main' ;;
@@ -341,12 +340,12 @@ jobs:
           python -c "import diff_diff; print('Location:', diff_diff.__file__)"
           python -c "from diff_diff import HAS_RUST_BACKEND; print('HAS_RUST_BACKEND:', HAS_RUST_BACKEND); assert HAS_RUST_BACKEND, 'Rust backend not available'"
 
-      - name: Run the session-model evaluation tests in the checkout (macOS)
-        # The harness runs on macOS only, and some of its tests need that system's sandbox.
+      - name: Run the session-model and cross-lab evaluation tests in the checkout (macOS)
+        # These harnesses run on macOS only, and some of their tests need that system's sandbox.
         if: runner.os == 'macOS' && matrix.python-version == '3.11'
         env:
           PYTHONPATH: .
-        run: pytest tests/test_model_eval.py -q -rs
+        run: pytest tests/test_model_eval.py tests/test_cross_lab.py -q -rs
 
       - name: Copy tests to isolated location (Unix)
         if: runner.os != 'Windows'
@@ -357,7 +356,7 @@ jobs:
         run: Copy-Item -Recurse tests $env:RUNNER_TEMP\tests
         shell: pwsh
 
-      # The whole file, slow tests included, in every job but the slow-tests ones: the job
+      # The whole file, slow tests included, in every job but the slow-tests one: the job
       # on the same runner and version already runs it. The test steps below skip it.
       - name: Run Rust backend tests (Unix)
         if: runner.os != 'Windows' && matrix.markers != 'slow'

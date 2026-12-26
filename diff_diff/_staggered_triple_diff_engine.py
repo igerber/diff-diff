@@ -728,7 +728,7 @@ class _StaggeredTripleDiffEngineMixin:
                                 )
                                 group_time_effects[gt_key]["t_stat"] = t_val
 
-            screen.warn(estimator_name, ("overall", "cell"), stacklevel=2 + _frame_offset)
+            screen.warn(estimator_name, ("overall", "cell"))
 
             n_treated_units = int(np.sum((unit_cohorts > 0) & (eligibility_per_unit == 1)))
             n_control_units = n_units - n_treated_units

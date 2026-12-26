@@ -71,6 +71,21 @@ def validate_raw_weights(raw_weights: np.ndarray, weight_type: Optional[str] = N
                 )
 
 
+def _nested_label_codes(strata_codes: np.ndarray, labels: Any) -> np.ndarray:
+    """Code ``(stratum, label)`` pairs, numbering labels by value first.
+
+    Joining the raw labels into strings would split labels that are equal
+    but print differently, such as the float PSU labels ``0.0`` and
+    ``-0.0``, into two PSUs. Factorizing by value first and combining the
+    integer codes keeps one code per pair.
+    """
+    label_codes = _factorize_cluster_ids(np.asarray(labels))
+    if label_codes.size == 0:
+        return label_codes
+    combined = strata_codes.astype(np.int64) * (int(label_codes.max()) + 1) + label_codes
+    return _factorize_cluster_ids(combined)
+
+
 @dataclass
 class SurveyDesign:
     """
@@ -324,9 +339,9 @@ class SurveyDesign:
                 )
 
             if self.nest and strata_arr is not None:
-                # Make PSU IDs unique within strata by combining
-                combined = np.array([f"{s}_{p}" for s, p in zip(strata_arr, psu_raw)])
-                psu_arr = _factorize_cluster_ids(combined)
+                # Make PSU IDs unique within strata, numbering labels by
+                # value so 0.0 and -0.0 stay one PSU (see _nested_label_codes).
+                psu_arr = _nested_label_codes(strata_arr, psu_raw)
             else:
                 psu_arr = _factorize_cluster_ids(psu_raw)
                 # Validate PSU labels are globally unique when nest=False
@@ -852,7 +867,8 @@ class SurveyMetadata:
     effective_n : float
         Kish effective sample size: (sum(w))^2 / sum(w^2).
     design_effect : float
-        DEFF: n * sum(w^2) / (sum(w))^2.
+        Kish DEFF: n * sum(w^2) / (sum(w))^2, where n counts the rows with
+        positive weight. Equals n / effective_n.
     sum_weights : float
         Sum of original (pre-normalization) weights.
     n_strata : int or None
@@ -897,11 +913,17 @@ def compute_survey_metadata(
     SurveyMetadata
     """
     sum_w = float(np.sum(raw_weights))
-    sum_w2 = float(np.sum(raw_weights**2))
-    n = len(raw_weights)
-
-    effective_n = sum_w**2 / sum_w2 if sum_w2 > 0 else float(n)
-    design_effect = n * sum_w2 / (sum_w**2) if sum_w > 0 else 1.0
+    # Relative to the largest weight, so that squares of extreme weights stay finite
+    w_max = float(np.max(raw_weights))
+    relative = raw_weights / w_max if w_max > 0 else raw_weights
+    sum_rel2 = float(np.sum(relative**2))
+    effective_n = (
+        float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
+    )
+    # Zero-weight rows (outside a subpopulation, or without an outcome) are not
+    # part of the sample whose weights vary, so they do not count here.
+    n_positive = int(np.count_nonzero(raw_weights > 0))
+    design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
 
     n_strata = resolved.n_strata if resolved.strata is not None else None
     if resolved.uses_replicate_variance:
@@ -1427,10 +1449,10 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
     inject cluster_ids as the effective PSU for TSL variance estimation.
 
     Honors ``resolved.nest`` matching the explicit-PSU resolver at
-    ``SurveyDesign.resolve()`` (L299-L318):
-      - ``nest=True`` (or no strata): nest cluster IDs within strata via
-        ``f"{s}_{c}"`` so repeated cluster labels across strata become
-        distinct PSUs.
+    ``SurveyDesign.resolve()``:
+      - ``nest=True`` (or no strata): nest cluster IDs within strata by
+        numbering labels by value (see ``_nested_label_codes``), so
+        repeated cluster labels across strata become distinct PSUs.
       - ``nest=False`` AND strata present: cluster labels must be
         globally unique (no overlap across strata); raise if they
         repeat, mirroring the explicit-PSU `nest=False` contract.
@@ -1453,12 +1475,12 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
     if resolved.strata is not None:
         if resolved.nest:
             # Nest cluster IDs within strata: combined `(stratum, cluster)`
-            # labels are globally unique by construction.
-            combined = np.array([f"{s}_{c}" for s, c in zip(resolved.strata, cluster_ids)])
-            codes, uniques = pd.factorize(combined)
+            # codes are globally unique by construction, and labels are
+            # numbered by value so 0.0 and -0.0 stay one PSU.
+            codes = _nested_label_codes(resolved.strata, cluster_ids)
         else:
             # nest=False contract: cluster labels must be globally unique
-            # across strata (same gate as `SurveyDesign.resolve()` L305-L316).
+            # across strata (same gate as `SurveyDesign.resolve()`).
             # Validate by checking that each cluster label appears in
             # exactly one stratum.
             df_check = pd.DataFrame({"stratum": resolved.strata, "cluster": cluster_ids})
@@ -1474,10 +1496,10 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
                     f"unique within strata, or pass an explicit unique "
                     f"`psu=<col>` to SurveyDesign."
                 )
-            codes, uniques = pd.factorize(cluster_ids)
+            codes, _ = pd.factorize(cluster_ids)
     else:
-        codes, uniques = pd.factorize(cluster_ids)
-    n_clusters = len(uniques)
+        codes, _ = pd.factorize(cluster_ids)
+    n_clusters = len(np.unique(codes))
 
     return replace(resolved, psu=codes, n_psu=n_clusters)
 
@@ -2458,6 +2480,12 @@ def _weighted_sum_of_squares(diffs: np.ndarray, factors: List[np.ndarray]):
     return float(V[0, 0]) if one_d else V
 
 
+_FAILED_REPLICATE_CAUTION = (
+    " The standard error can be far too small if a failed replicate left out the only "
+    "PSU (or unit) on one side of the comparison: that side's variation is then missing."
+)
+
+
 def _replicate_center(
     est_valid: np.ndarray,
     resolved: "ResolvedSurveyDesign",
@@ -2505,6 +2533,8 @@ def compute_replicate_vcov(
         Must have ``uses_replicate_variance == True``.
     weight_type : str, default "pweight"
         Weight type for per-replicate WLS.
+        "fweight" is solved as "pweight": replicate weights are rescaled, so
+        they are not frequency counts. The coefficients are the same.
 
     Returns
     -------
@@ -2513,6 +2543,8 @@ def compute_replicate_vcov(
     """
     from diff_diff.linalg import solve_ols
 
+    if weight_type == "fweight":
+        weight_type = "pweight"
     rep_weights = resolved.replicate_weights
     # Replicate-variance entry points are only reached on replicate designs.
     assert rep_weights is not None
@@ -2550,7 +2582,8 @@ def compute_replicate_vcov(
     if n_invalid > 0:
         warnings.warn(
             f"{n_invalid} of {R} replicate solves failed (singular or degenerate). "
-            f"Variance computed from {int(np.sum(valid))} valid replicates.",
+            f"Variance computed from {int(np.sum(valid))} valid replicates."
+            + (_FAILED_REPLICATE_CAUTION if np.sum(valid) >= 2 else ""),
             UserWarning,
             stacklevel=2,
         )
@@ -2819,7 +2852,8 @@ def _variance_from_replicate_estimates(
     if n_invalid > 0:
         warnings.warn(
             f"{n_invalid} of {R} replicate refits failed. "
-            f"Variance computed from {int(np.sum(valid))} valid replicates.",
+            f"Variance computed from {int(np.sum(valid))} valid replicates."
+            + (_FAILED_REPLICATE_CAUTION if np.sum(valid) >= 2 else ""),
             UserWarning,
             stacklevel=2,
         )
@@ -2953,6 +2987,42 @@ def compute_replicate_refit_variance_by_row(
         est_reps[:, kept], full[kept], resolved
     )
     return vcov, min(n_valid, int(n_est[kept].min())), n_lost, n_partial
+
+
+def varying_clusters(
+    resolved_survey: ResolvedSurveyDesign,
+    clusters: np.ndarray,
+    needed: List[int],
+    bootstrap: bool,
+) -> List[int]:
+    """The clusters in ``needed`` that the survey variance treats as sampled.
+
+    The design fixes the others (a fully enumerated stratum, for example). A cluster's own
+    stratum decides, with the factors of the Taylor variance or the draws of the
+    bootstrap. ``clusters`` are codes 0, 1, ... by row.
+    """
+    from diff_diff.bootstrap_utils import generate_rao_wu_weights
+
+    design = resolved_survey
+    if design.psu is None:  # the draws resample units
+        design = replace(design, psu=clusters)
+    if bootstrap:
+        # Every draw changes the weights of every PSU that it resamples.
+        design = replace(design, weights=np.ones(len(clusters)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            drawn = generate_rao_wu_weights(design, np.random.default_rng(0))
+        moved = np.bincount(clusters, weights=drawn != 1.0) > 0
+        return [k for k in needed if moved[k]]
+    layout = _precompute_psu_scaffolding(design)
+    if layout.psu_stratum is None:  # no strata
+        return needed if layout.adjustment_only else []
+    assert layout.psu_codes is not None and layout.adjustment_h is not None
+    varies = layout.adjustment_h > 0
+    if design.lonely_psu == "adjust" and layout.singleton_strata is not None:  # whatever the FPC
+        varies = varies | layout.singleton_strata
+    first = np.unique(clusters, return_index=True)[1]
+    return [k for k in needed if varies[layout.psu_stratum[layout.psu_codes[first[k]]]]]
 
 
 def aggregate_to_psu(

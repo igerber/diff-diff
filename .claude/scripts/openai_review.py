@@ -2109,6 +2109,34 @@ def _read_file(path: str, label: str) -> str:
         sys.exit(1)
 
 
+def read_registry(path: str, repo_root: str) -> str:
+    """The methodology registry; a link that leads out of the repository stops the review."""
+    if _registry_leaves_repo(path, repo_root):
+        print("Error: the methodology registry is a link out of the repository.", file=sys.stderr)
+        sys.exit(1)
+    return _read_file(path, "methodology registry")
+
+
+def select_registry(registry_text: str, changed_files_text: str, full: bool = False) -> str:
+    """The registry sections for the changed files, or all of it.
+
+    The library-wide "Numerical conventions" section, which the criteria cite, is always in.
+    Also used by ``tools/reviewer-eval/cross_lab``, so that both build the same prompt.
+    """
+    if full:
+        return registry_text
+    needed = _needed_sections(changed_files_text)
+    content = extract_registry_sections(registry_text, needed | {"Numerical conventions"})
+    if needed:
+        return content
+    # No methodology files changed — include a minimal note
+    note = (
+        "(No methodology-specific sections matched the changed files. "
+        "Use --full-registry for complete reference.)\n"
+    )
+    return content.rstrip("\n") + "\n\n" + note if content.strip() else note
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
@@ -2335,10 +2363,7 @@ def main() -> None:
 
     # Read input files
     criteria_text = _read_file(args.review_criteria, "review criteria")
-    if _registry_leaves_repo(args.registry, args.repo_root or os.getcwd()):
-        print("Error: the methodology registry is a link out of the repository.", file=sys.stderr)
-        sys.exit(1)
-    registry_text = _read_file(args.registry, "methodology registry")
+    registry_text = read_registry(args.registry, args.repo_root or os.getcwd())
     diff_text = _read_file(args.diff, "diff")
     changed_files_text = _read_file(args.changed_files, "changed files")
 
@@ -2347,24 +2372,7 @@ def main() -> None:
         print("No changes to review.", file=sys.stderr)
         sys.exit(0)
 
-    # Extract relevant registry sections (or use full). The library-wide
-    # "Numerical conventions" section, which the criteria cite, is always in.
-    if args.full_registry:
-        registry_content = registry_text
-    else:
-        needed = _needed_sections(changed_files_text)
-        registry_content = extract_registry_sections(
-            registry_text, needed | {"Numerical conventions"}
-        )
-        if not needed:
-            # No methodology files changed — include a minimal note
-            note = (
-                "(No methodology-specific sections matched the changed files. "
-                "Use --full-registry for complete reference.)\n"
-            )
-            registry_content = (
-                registry_content.rstrip("\n") + "\n\n" + note if registry_content.strip() else note
-            )
+    registry_content = select_registry(registry_text, changed_files_text, args.full_registry)
 
     # The input contract, which the criteria cite: the api backend cannot open it.
     input_contract_text = None

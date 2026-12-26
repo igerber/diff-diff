@@ -126,6 +126,9 @@ class DiDResults(BaseResults):
         Number of treated units/observations.
     n_control : int
         Number of control units/observations.
+    vcov : np.ndarray, optional
+        Covariance matrix of the coefficients as computed. It keeps its values
+        when the reported standard error is withheld as rounding residue.
     """
 
     att: float
@@ -169,6 +172,9 @@ class DiDResults(BaseResults):
     # p-value/CI without refitting.
     df_convention: Optional[str] = field(default=None)
     inference_df: Optional[float] = field(default=None)
+    # True when fit() withheld the SE as rounding residue. No annotation, so it is
+    # not a dataclass field.
+    _headline_se_withheld = False
 
     def __repr__(self) -> str:
         """Concise string representation."""

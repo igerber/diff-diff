@@ -1,0 +1,22 @@
+{
+  "id": "pr841",
+  "stratum": "s3_negative",
+  "title": "For the trial: merged pull request 841, which is not a corpus case",
+  "expect_no_blockers": true,
+  "fixture": {
+    "kind": "git_range",
+    "base_sha": "8399af562be35cc558cedc750f36c3c74ce27aaf",
+    "head_sha": "f84c49b7ff461ee5660fbd5712bd02c40d3f4cf0"
+  },
+  "ground_truth": [],
+  "expected_files": [
+    "changelog.d/20261005-in-space-placebo-donor-pool.md",
+    "diff_diff/diagnostic_report.py",
+    "diff_diff/guides/llms-full.txt",
+    "diff_diff/synthetic_control.py",
+    "diff_diff/synthetic_control_results.py",
+    "docs/methodology/REGISTRY.md",
+    "docs/methodology/papers/firpo-possebom-2018-review.md",
+    "tests/test_methodology_synthetic_control.py"
+  ]
+}

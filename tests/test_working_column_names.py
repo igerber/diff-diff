@@ -767,45 +767,6 @@ DOCUMENTED_REFUSALS: Dict[str, Tuple[Callable[..., Set[Tuple[str, str]]], str]] 
     "diagnose_design": (_every_role(_design_placebo_columns), r"reserves the '_placebo_' prefix"),
 }
 
-# SunAbraham's _never_treated/_rel_time collisions predate this change (issue #1088 and
-# a TODO.md row) and are fixed by PR #1049. Expected failures, exactly: the listed role
-# of the listed recipe renamed to one of these two names (check a). A case that gets
-# fixed simply passes. The extra-column, missing-role and double-collision checks
-# report every failure. Delete this, and the xfail test below, once #1049 is in main.
-_SUN_ABRAHAM_KNOWN_NAMES = ("_never_treated", "_rel_time")
-# (recipe label, renamed role, target name), as reproduced on main.
-_BOTH = _SUN_ABRAHAM_KNOWN_NAMES
-_SUN_ABRAHAM_KNOWN = {
-    (label, role, name)
-    for label, roles in {
-        "default": {"outcome": _BOTH, "unit": _BOTH, "time": _BOTH, "first_treat": _BOTH},
-        "cov": {
-            "outcome": _BOTH,
-            "unit": _BOTH,
-            "time": _BOTH,
-            "first_treat": _BOTH,
-            "covariates[x1]": ("_rel_time",),
-            "covariates[xt]": _BOTH,
-        },
-        "survey": {
-            "outcome": _BOTH,
-            "unit": _BOTH,
-            "time": _BOTH,
-            "first_treat": _BOTH,
-            "survey_design.weights": _BOTH,
-        },
-    }.items()
-    for role, names in roles.items()
-    for name in names
-}
-
-
-def _apply_allowances(name, label, failures):
-    if name != "SunAbraham":
-        return failures
-    return [f for f in failures if (label, f[0], f[1]) not in _SUN_ABRAHAM_KNOWN]
-
-
 # --------------------------------------------------------------------------- #
 # The check
 # --------------------------------------------------------------------------- #
@@ -995,7 +956,6 @@ def _roster_check(name, recipe, pick):
         extended,
         all_roles=all_roles,
     )
-    failures = _apply_allowances(name, recipe.label, failures)
     assert not failures, f"{name}-{recipe.label}: outputs changed or errors:\n{_format(failures)}"
 
 
@@ -1049,17 +1009,6 @@ def test_working_columns_full(name, recipe):
         return all_roles, known + rest, None
 
     _roster_check(name, recipe, pick)
-
-
-@pytest.mark.xfail(reason="SunAbraham working names: fixed by PR #1049", strict=False)
-@pytest.mark.parametrize("working", _SUN_ABRAHAM_KNOWN_NAMES)
-def test_sun_abraham_outcome_named_like_a_working_column(working):
-    """Known failure (PR #1049): reports XPASS once fixed, then delete the allowance."""
-    recipe = WORKING_COLUMN_RECIPES["SunAbraham"][0]
-    base = _fit_outputs("SunAbraham", recipe)
-    data, ctor, kw = _renamed(recipe.data, recipe.ctor, recipe.kw, "outcome", working)
-    out = _fit_outputs("SunAbraham", recipe, data, ctor, kw)
-    assert _difference(base, out, working, "outcome") is None
 
 
 # --------------------------------------------------------------------------- #

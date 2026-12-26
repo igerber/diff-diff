@@ -34,7 +34,7 @@ This is controlled by the `rank_deficient_action` parameter:
 
 import os
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, overload
 
 import numpy as np
@@ -65,6 +65,7 @@ from diff_diff.conley import (
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
+    from diff_diff.utils import RoundingScreen
 
 
 # =============================================================================
@@ -2675,8 +2676,9 @@ def _compute_cr2_bm_vcov_and_dof(
             A_g_Xbi[g] = B_g + UQ @ (gamma[:, np.newaxis] * (UQ.T @ B_g))
         if residuals is not None:
             assert cluster_scores is not None
-            meat = cluster_scores.T @ cluster_scores
-            vcov = M_U @ meat @ M_U
+            # Each cluster's influence first, then the square (see the CR1 kernel).
+            influence = cluster_scores @ M_U
+            vcov = influence.T @ influence
         else:
             vcov = None
         dof_vec = _cr2_bm_dof_inner(X, A_g_Xbi, cluster_idx, M_U, contrasts)
@@ -2714,8 +2716,8 @@ def _compute_cr2_bm_vcov_and_dof(
             A_g = A_g_matrices[g]
             adjusted = A_g @ u_g
             cluster_scores[gi] = X[idx_g].T @ (W_norm[idx_g] * adjusted)
-        meat = cluster_scores.T @ cluster_scores
-        vcov = M_U @ meat @ M_U
+        influence = cluster_scores @ M_U
+        vcov = influence.T @ influence
     else:
         vcov = None
 
@@ -3782,14 +3784,19 @@ def _compute_robust_vcov_numpy(
         # Sum scores within each cluster using pandas groupby (vectorized)
         cluster_scores = pd.DataFrame(scores).groupby(cluster_ids).sum().values
 
-        # Meat is the outer product sum: sum_g (score_g)(score_g)'
-        meat = cluster_scores.T @ cluster_scores
-
-    # Sandwich estimator: bread^{-1} meat bread^{-1}
-    # Solve bread * temp = meat, then solve bread * vcov' = temp'
     try:
-        temp = np.linalg.solve(bread_matrix, meat)
-        vcov = adjustment * np.linalg.solve(bread_matrix, temp.T).T
+        if cluster_ids is None:
+            # Sandwich estimator: bread^{-1} meat bread^{-1}
+            # Solve bread * temp = meat, then solve bread * vcov' = temp'
+            temp = np.linalg.solve(bread_matrix, meat)
+            vcov = adjustment * np.linalg.solve(bread_matrix, temp.T).T
+        else:
+            # Each cluster's influence on the coefficients (k x G), then its outer
+            # product. Same algebra as the sandwich, but the parts of a cluster's
+            # score that cancel do so before squaring: forming the meat first loses
+            # half the digits when clusters differ much more than the noise.
+            influence = np.linalg.solve(bread_matrix, cluster_scores.T)
+            vcov = adjustment * (influence @ influence.T)
     except np.linalg.LinAlgError as e:
         if "Singular" in str(e):
             raise ValueError(
@@ -3830,6 +3837,7 @@ def solve_logit(
     context_label: str = "",
     diagnostics_out: Optional[dict] = None,
     epv_remedy: Optional[str] = None,
+    emit_fit_warnings: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -3876,7 +3884,13 @@ def solve_logit(
         ``{"epv": float, "n_events": int, "k": int, "is_low": bool}``, plus
         ``"irls_chol_fallback_iters"`` - the number of IRLS iterations whose
         normal-equations Cholesky fast path fell back to the legacy lstsq
-        solve (0 on well-conditioned fits).
+        solve (0 on well-conditioned fits), ``"converged"``, and
+        ``"fit_warnings"`` - the texts of the warnings about convergence and
+        separation.
+    emit_fit_warnings : bool, default True
+        Whether to emit the warnings about convergence and separation. With
+        False they are only in ``diagnostics_out``, for a caller that decides
+        later whether they apply.
 
     Returns
     -------
@@ -4120,23 +4134,20 @@ def solve_logit(
     eta_final = np.clip(eta_final, -500, 500)
     probs = 1.0 / (1.0 + np.exp(-eta_final))
 
-    # Warnings
+    # Warnings about the fit itself
+    fit_warnings = []
     if not converged:
-        warnings.warn(
+        fit_warnings.append(
             f"Logistic regression did not converge in {max_iter} iterations. "
-            f"Propensity score estimates may be unreliable.",
-            UserWarning,
-            stacklevel=2,
+            f"Propensity score estimates may be unreliable."
         )
 
     if check_separation:
         if np.max(np.abs(beta_solve)) > _LOGIT_SEPARATION_COEF_THRESHOLD:
-            warnings.warn(
+            fit_warnings.append(
                 "Large coefficients detected in propensity score model "
                 f"(max|beta| > {_LOGIT_SEPARATION_COEF_THRESHOLD}), "
-                "suggesting potential separation.",
-                UserWarning,
-                stacklevel=2,
+                "suggesting potential separation."
             )
         # Zero-weight rows (outside the estimation domain) are not counted.
         probs_in = probs if weights is None else probs[weights > 0]
@@ -4147,14 +4158,19 @@ def solve_logit(
             )
         )
         if n_extreme > 0:
-            warnings.warn(
+            fit_warnings.append(
                 f"Near-separation detected in propensity score model: "
                 f"{n_extreme} of {len(probs_in)} observations have predicted probabilities "
                 f"within {_LOGIT_SEPARATION_PROB_THRESHOLD} of 0 or 1. ATT estimates may be sensitive to "
-                f"model specification.",
-                UserWarning,
-                stacklevel=2,
+                f"model specification."
             )
+
+    if diagnostics_out is not None:
+        diagnostics_out["converged"] = converged
+        diagnostics_out["fit_warnings"] = fit_warnings
+    if emit_fit_warnings:
+        for message in fit_warnings:
+            warnings.warn(message, UserWarning, stacklevel=2)
 
     # Expand beta back to original column count, accounting for columns
     # dropped in both the effective-sample check and the full-sample check
@@ -4341,6 +4357,23 @@ class InferenceResult:
             "df": self.df,
             "alpha": self.alpha,
         }
+
+
+def _coefficient_units(X: np.ndarray) -> np.ndarray:
+    """Size of one unit of each coefficient relative to one unit of the outcome.
+
+    A coefficient is in units of ``y / x``. With a constant in the design,
+    ``x`` is measured by its range, so adding a constant to a regressor
+    changes nothing; otherwise by its largest magnitude.
+    """
+    X = np.asarray(X, dtype=np.float64)  # a small integer range would overflow
+    low, high = X.min(axis=0), X.max(axis=0)
+    size = np.maximum(np.abs(low), np.abs(high))
+    constant = low == high
+    if np.any(constant & (size > 0)):
+        size = np.where(constant, size, high - low)
+    with np.errstate(divide="ignore"):
+        return 1.0 / size
 
 
 class LinearRegression:
@@ -4576,6 +4609,8 @@ class LinearRegression:
         self.fitted_values_: Optional[np.ndarray] = None
         self._y: Optional[np.ndarray] = None
         self._X: Optional[np.ndarray] = None
+        # (outcome scale, unit of each coefficient), computed on first use
+        self._rounding_scales: Optional[Tuple[float, np.ndarray]] = None
         self.n_obs_: Optional[int] = None
         self.n_params_: Optional[int] = None
         self.n_params_effective_: Optional[int] = None
@@ -4955,6 +4990,7 @@ class LinearRegression:
         self.fitted_values_ = fitted
         self._y = y
         self._X = X
+        self._rounding_scales = None
         self.n_obs_ = X.shape[0]
         self.n_params_ = X.shape[1]
         # Preserve the effective fit-time weights / weight_type / vcov_type
@@ -5146,9 +5182,21 @@ class LinearRegression:
         Returns
         -------
         float
-            Standard error.
+            Standard error. NaN when it is only rounding residue, by the rule of
+            :meth:`get_inference` but without a warning. The two differ only where
+            the p-value is undefined for another reason: ``get_inference`` then
+            keeps the computed SE.
         """
         self._check_fitted()
+        se = self._computed_se(index)
+        return float(
+            self._rounding_screen().se([se], [("coefficient", index)], self._scales()[1][[index]])[
+                0
+            ]
+        )
+
+    def _computed_se(self, index: int) -> float:
+        """The standard error in ``vcov_``, whatever its size."""
         assert self.vcov_ is not None
         # Clamp a tiny-negative variance artifact at 0 before sqrt. A high-leverage
         # / degenerate coefficient (e.g. an absorbed-FE dummy near-collinear with the
@@ -5169,6 +5217,14 @@ class LinearRegression:
 
         This is the primary method for extracting coefficient-level inference,
         returning all statistics in a single call.
+
+        A positive SE that is only rounding residue (at most 1e-12 of the
+        outcome's largest magnitude, per unit of the regressor's range) is
+        withheld with a ``RuntimeWarning``: the coefficient is kept, and SE,
+        t-statistic, p-value, interval and df are undefined. This happens when
+        the model explains the outcome exactly, and for a coefficient whose
+        variance is zero by construction (a unit dummy in a fit clustered by
+        unit). ``vcov_`` keeps the computed values.
 
         Parameters
         ----------
@@ -5196,13 +5252,64 @@ class LinearRegression:
         >>> if result.is_significant():
         ...     print("Statistically significant!")
         """
+        return self._screened_inference([index], alpha, df, stacklevel=3)[0]
+
+    def _rounding_screen(self) -> "RoundingScreen":
+        # utils imports this module at load time
+        from diff_diff.utils import RoundingScreen
+
+        return RoundingScreen(self._scales()[0])
+
+    def _scales(self) -> Tuple[float, np.ndarray]:
+        """The outcome's scale and the unit of each coefficient, kept for the fit."""
+        if self._rounding_scales is None:
+            from diff_diff.utils import outcome_scale
+
+            assert self._X is not None and self._y is not None
+            X, y = self._X, self._y
+            if self._fit_weights_ is not None:
+                used = self._fit_weights_ > 0
+                if not used.all():  # no copy of the design otherwise
+                    X, y = X[used], y[used]
+            self._rounding_scales = (outcome_scale([y]), _coefficient_units(X))
+        return self._rounding_scales
+
+    def _screened_inference(
+        self, indices: List[int], alpha: Optional[float], df: Optional[int], stacklevel: int
+    ) -> List[InferenceResult]:
+        """Inference for several coefficients, rounding-level SEs withheld, one warning."""
+        results = []
+        for index in indices:
+            results.append(self._computed_inference(index, alpha, df, stacklevel + 1))
+        screen = self._rounding_screen()
+        defined = [i for i, r in enumerate(results) if np.isfinite(r.p_value)]
+        ses = screen.se(
+            [results[i].se for i in defined],
+            [("coefficient", indices[i]) for i in defined],
+            self._scales()[1][[indices[i] for i in defined]],
+        )
+        for i, se in zip(defined, ses):
+            if np.isnan(se):
+                nan = float("nan")
+                results[i] = replace(
+                    results[i], se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan), df=None
+                )
+        screen.warn("LinearRegression", ("coefficient",))
+        return results
+
+    def _computed_inference(
+        self,
+        index: int,
+        alpha: Optional[float] = None,
+        df: Optional[int] = None,
+        stacklevel: int = 2,
+    ) -> InferenceResult:
+        """:meth:`get_inference` before the rounding rule, for estimators with their own."""
         self._check_fitted()
         assert self.coefficients_ is not None
-        assert self.vcov_ is not None
 
         coef = float(self.coefficients_[index])
-        # See get_se: clamp a tiny-negative variance artifact at 0 so SE is finite, not NaN.
-        se = float(np.sqrt(max(float(self.vcov_[index, index]), 0.0)))
+        se = self._computed_se(index)
 
         # Use instance alpha if not provided
         effective_alpha = alpha if alpha is not None else self.alpha
@@ -5242,7 +5349,7 @@ class LinearRegression:
                 "Replicate design has undefined survey d.f. (rank <= 1). "
                 "Inference fields will be NaN.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=stacklevel,
             )
             effective_df = 0  # Forces NaN from t-distribution
         elif (
@@ -5270,7 +5377,7 @@ class LinearRegression:
                     f"clusters; got {self.n_clusters_}. Inference fields "
                     "will be NaN.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=stacklevel,
                 )
                 return InferenceResult(
                     coefficient=coef,
@@ -5357,7 +5464,8 @@ class LinearRegression:
         ...     print(f"Coef {idx}: {inf.coefficient:.3f} {inf.significance_stars()}")
         """
         self._check_fitted()
-        return {idx: self.get_inference(idx, alpha=alpha, df=df) for idx in indices}
+        indices = list(indices)
+        return dict(zip(indices, self._screened_inference(indices, alpha, df, stacklevel=3)))
 
     def get_all_inference(
         self,
@@ -5382,7 +5490,10 @@ class LinearRegression:
             Inference results for each coefficient in order.
         """
         self._check_fitted()
-        return [self.get_inference(i, alpha=alpha, df=df) for i in range(len(self.coefficients_))]
+        assert self.coefficients_ is not None
+        return self._screened_inference(
+            list(range(len(self.coefficients_))), alpha, df, stacklevel=3
+        )
 
     def r_squared(self, adjusted: bool = False) -> float:
         """

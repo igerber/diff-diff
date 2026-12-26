@@ -159,9 +159,9 @@ ingredients (Cameron-Gelbach-Miller 2008 cluster-level multipliers;
 Davidson-Flachaire 2008 wild-bootstrap centering; Wu 1986 / Liu 1988
 Bessel small-sample correction; Djogbenou-MacKinnon-Nielsen 2019
 cluster wild bootstrap theory for studentized regression contrasts,
-which motivates but does not cover the CvM statistic; the only size and
-power check is a single-horizon `stute_test` Monte Carlo on one stratified
-design, and the joint tests are not yet validated): within-stratum
+which motivates but does not cover the CvM statistic; the size evidence is
+a Monte Carlo study of `stute_test` and both joint wrappers over several
+designs, reported in REGISTRY.md): within-stratum
 demean + `sqrt(n_h/(n_h-1))` rescale on the PSU multipliers BEFORE
 the per-obs broadcast in the wild-residual loop. The survey multiplier
 generator itself now applies this correction

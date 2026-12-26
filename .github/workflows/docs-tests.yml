@@ -107,6 +107,8 @@ on:
     # Weekly Sunday 6am UTC - smoke test that snippets still execute
     # against current upstream deps (mirrors notebooks.yml schedule).
     - cron: '0 6 * * 0'
+  # By hand on a release branch (.claude/scripts/release.py).
+  workflow_dispatch:
 
 permissions:
   contents: read

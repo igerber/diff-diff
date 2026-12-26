@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import warnings
 
+import numpy as np
 import pytest
 
 from diff_diff import (
@@ -348,10 +349,20 @@ class TestCastleDoctrineCrossEstimatorConsistency:
         # Direction must agree: both positive (homicides up).
         assert br_cs.to_dict()["headline"]["sign"] == br_sa.to_dict()["headline"]["sign"]
         assert br_cs.to_dict()["headline"]["sign"] == "positive"
-        # Both count one state behind the thinnest pre-period. The verdicts may
-        # differ: the check is unreliable here, and both reports say so.
-        for report in (br_cs.to_dict(), br_sa.to_dict()):
-            pt = report["pre_trends"]
-            assert (pt["method"], pt["n_smallest_group"]) == ("bonferroni", 1)
-            assert pt["verdict"] in ("some_evidence_against", "clear_violation")
-            assert any(c["topic"] == "pretrends_small_sample" for c in report["caveats"])
+        # One state stands behind the thinnest pre-period. CS keeps its standard
+        # error, and the report says that the check is unreliable. SA withholds it,
+        # so there is no joint check.
+        report = br_cs.to_dict()
+        pt = report["pre_trends"]
+        assert (pt["method"], pt["n_smallest_group"]) == ("bonferroni", 1)
+        assert pt["verdict"] in ("some_evidence_against", "clear_violation")
+        assert any(c["topic"] == "pretrends_small_sample" for c in report["caveats"])
+        rows = sa.event_study_effects
+        treated = castle_panel[castle_panel["first_treat"] > 0]
+        states = treated.groupby(treated["year"] - treated["first_treat"])["state"].nunique()
+        withheld = {e for e, row in rows.items() if np.isnan(row["se"])}
+        assert withheld == {e for e in rows if states[e] == 1}
+        assert len([e for e in withheld if e < 0]) == 1
+        assert np.isfinite(sa.se)
+        pt = br_sa.to_dict()["pre_trends"]
+        assert (pt["verdict"], pt["n_dropped_undefined"]) == ("inconclusive", 1)

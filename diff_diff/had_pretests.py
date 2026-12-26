@@ -463,9 +463,9 @@ class StuteJointResult(Diagnostic):
     specification test: ``S_joint = sum_k S_k``, where ``S_k`` is the
     single-horizon CvM on residuals ``eps_{g,k}``. Inference is via
     Mammen (1993) wild bootstrap with a **shared** multiplier ``eta_g``
-    across horizons per unit (Delgado-Manteiga 2001; Hlavka-Huskova 2020)
-    to preserve the unit-level dependence structure of the vector-valued
-    empirical process.
+    across horizons per unit, which keeps the horizons of a unit dependent.
+    The sum and the shared multiplier are those of de Chaisemartin et al.
+    (2026; arXiv v8, Appendix B).
 
     Two nulls are supported via the thin wrappers
     :func:`joint_pretrends_test` (mean-independence: ``E[Y_t - Y_base | D]
@@ -2842,12 +2842,12 @@ def stute_joint_pretest(
     dependence.
 
     **Note:** sum-of-CvMs aggregation follows the standard joint
-    specification-test construction (Delgado 1993; Escanciano 2006). The
-    paper does not prescribe an aggregation; sum-of-CvMs balances power
+    specification-test construction (Delgado 1993; Escanciano 2006) and
+    de Chaisemartin et al. (2026; arXiv v8, Appendix B). It balances power
     across diffuse vs concentrated alternatives and bootstraps cleanly
     with the shared-eta structure.
 
-    Bootstrap uses the literal per-iteration OLS refit form (paper
+    Bootstrap uses the literal per-iteration OLS refit form (arXiv v6,
     Appendix D) for consistency with :func:`stute_test`.
     ``XtX_inv_Xt`` is precomputed once (same design matrix each
     iteration), so the refit cost is O(Gp) per bootstrap draw and the

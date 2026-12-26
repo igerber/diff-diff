@@ -175,7 +175,7 @@ def _render_sensitivity_mpl(
     show,
 ):
     """Render sensitivity plot with matplotlib."""
-    from diff_diff.visualization._common import _require_matplotlib
+    from diff_diff.visualization._common import _finite_runs, _require_matplotlib
 
     plt = _require_matplotlib()
 
@@ -207,6 +207,10 @@ def _render_sensitivity_mpl(
             color=bounds_color,
             label="Identified set",
         )
+        # The shading cannot show a set with no finite neighbor
+        for i, j in _finite_runs(np.isfinite(bounds_arr).all(axis=1)):
+            if i == j:
+                ax.vlines(M[i], *bounds_arr[i], color=bounds_color, linewidth=2)
 
     # Plot confidence intervals
     if show_ci:
@@ -260,7 +264,7 @@ def _render_sensitivity_plotly(
 ):
     """Render sensitivity plot with plotly."""
     from diff_diff.visualization._common import (
-        _color_to_rgba,
+        _add_plotly_intervals,
         _plotly_default_layout,
         _require_plotly,
     )
@@ -285,15 +289,14 @@ def _render_sensitivity_plotly(
 
     # Identified set bounds
     if show_bounds:
-        fig.add_trace(
-            go.Scatter(
-                x=M_list + M_list[::-1],
-                y=list(bounds_arr[:, 1]) + list(bounds_arr[:, 0])[::-1],
-                fill="toself",
-                fillcolor=_color_to_rgba(bounds_color, bounds_alpha),
-                line=dict(color="rgba(0,0,0,0)"),
-                name="Identified set",
-            )
+        _add_plotly_intervals(
+            fig,
+            M_list,
+            bounds_arr[:, 0],
+            bounds_arr[:, 1],
+            color=bounds_color,
+            opacity=bounds_alpha,
+            name="Identified set",
         )
 
     # Confidence intervals

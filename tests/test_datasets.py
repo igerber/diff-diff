@@ -707,6 +707,8 @@ class TestLegacyLoaderProvenance:
         ck = self._valid_card_source_frame()
         assert ck["emp_pre"].isna().sum() == 12
         assert ck["emp_post"].isna().sum() == 14
+        # The fixture is constant within each period; a standard error needs variation.
+        ck["emp_pre"] += np.arange(len(ck)) % 7
 
         ck_long = ck.melt(
             id_vars=["store_id", "state", "treated"],

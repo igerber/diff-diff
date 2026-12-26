@@ -62,10 +62,10 @@ from diff_diff._base import BaseEstimator
 from diff_diff.linalg import LinearRegression
 from diff_diff.lwdid_sensitivity import robustness_pre_periods, sensitivity_no_anticipation
 from diff_diff.utils import ClusterArg, validate_cluster
+from tests._spillover_panel import D_BAR_KM, _build_t23_panel
 from tests.test_dml_did import FIT_KW as DML_FIT_KW
 from tests.test_dml_did import make_staggered_dml_data
 from tests.test_lwdid import _make_common_timing_panel
-from tests.test_t23_spillover_tva_drift import D_BAR_KM, _build_t23_panel
 from tests.test_v4_matrix import ROWS as LEDGER_ROWS
 
 THIS_TEST_REF = "tests/test_v4_cluster_policy.py"
@@ -515,8 +515,8 @@ class TestTWFEOffSwitch:
             conley_cutoff_km=20.0,
             conley_lag_cutoff=0,
         )
-        a = TwoWayFixedEffects(**kw).fit(panel, **TW_KW)
-        b = TwoWayFixedEffects(cluster=False, **kw).fit(panel, **TW_KW)
+        a = TwoWayFixedEffects(**kw).fit(panel, time="time", **TW_KW)
+        b = TwoWayFixedEffects(cluster=False, **kw).fit(panel, time="time", **TW_KW)
         assert _quintet(a) == _quintet(b)
         assert a.cluster_name is None and b.cluster_name is None
         assert a.n_clusters is None and b.n_clusters is None
@@ -841,10 +841,10 @@ class TestClusterMetadata:
             conley_cutoff_km=20.0,
             conley_lag_cutoff=0,
         )
-        c_auto = TwoWayFixedEffects(**kw).fit(panel, **TW_KW)
+        c_auto = TwoWayFixedEffects(**kw).fit(panel, time="time", **TW_KW)
         assert (c_auto.cluster_name, c_auto.n_clusters) == (None, None)
         panel2 = panel.assign(region=panel["unit"] % 5)
-        c_exp = TwoWayFixedEffects(cluster="region", **kw).fit(panel2, **TW_KW)
+        c_exp = TwoWayFixedEffects(cluster="region", **kw).fit(panel2, time="time", **TW_KW)
         assert (c_exp.cluster_name, c_exp.n_clusters) == ("region", 5)
         one_way = TwoWayFixedEffects(vcov_type="hc2").fit(panel, **TW_KW)
         assert (one_way.cluster_name, one_way.n_clusters) == (None, None)

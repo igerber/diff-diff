@@ -10,7 +10,7 @@ content-hash key in ``eval_core.store``.
 
 The runner ASSERTS the Codex CLI version is identical across arms, and that the
 arms differ ONLY in the declared ``treatment_fields`` (default: model), each in
-single-field contrasts — any other drift would confound the comparison and must
+single-field contrasts unless ``whole_arms`` is set — any other drift would confound the comparison and must
 abort the run.
 """
 
@@ -95,6 +95,7 @@ def run_matrix(
     on_dispatch: Optional[Callable[[], None]] = None,
     on_plan: Optional[Callable[[list[str]], None]] = None,
     order: Optional[Callable[[Case, Config, int], object]] = None,
+    whole_arms: bool = False,
 ) -> list[RunResult]:
     """Execute the full matrix, resuming completed runs, returning all results.
 
@@ -114,6 +115,11 @@ def run_matrix(
     the order in which runs are submitted. With ``max_parallel`` above 1, runs
     submitted together can start in another order. Default: case by case, configs
     as given.
+
+    ``whole_arms`` is for arms that are compared as a whole, such as a model with
+    the only program that runs it. It skips the rule that every arm needs a
+    partner that differs in exactly one treatment field. The result then says
+    which arm did better, not which of its fields was the cause.
 
     ``treatment_fields`` declares which Config fields are the experimental
     treatment (default: model only — the classic A/B); everything else in
@@ -165,7 +171,8 @@ def run_matrix(
     #   3. every arm must differ from at least one other selected arm in EXACTLY
     #      one treatment field — so the selection decomposes into clean
     #      single-factor contrasts, and a jointly-confounded pair (e.g. model AND
-    #      effort both changed, with no bridging arm) is refused.
+    #      effort both changed, with no bridging arm) is refused. ``whole_arms``
+    #      skips this one.
     if len(configs) >= 2:
         for field in CONFOUND_FIELDS:
             if field in treatment_fields:
@@ -187,7 +194,7 @@ def run_matrix(
         def _n_diffs(a: Config, b: Config) -> int:
             return sum(1 for f in treatment_fields if getattr(a, f) != getattr(b, f))
 
-        for c in configs:
+        for c in () if whole_arms else configs:
             if not any(_n_diffs(c, other) == 1 for other in configs if other.id != c.id):
                 raise ConfoundMismatch(
                     f"config {c.id} differs from every other selected arm in more than "

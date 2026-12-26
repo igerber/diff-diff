@@ -10,6 +10,7 @@ from diff_diff import HAS_RUST_BACKEND
 from diff_diff.linalg import (
     InferenceResult,
     LinearRegression,
+    _compute_robust_vcov_numpy,
     _rank_guarded_inv,
     compute_r_squared,
     compute_robust_vcov,
@@ -18,6 +19,7 @@ from diff_diff.linalg import (
     solve_poisson,
     solve_ridge,
 )
+from tests.conftest import paired_clusters
 
 
 class TestSolveOLS:
@@ -4033,3 +4035,27 @@ class TestSolveRidge:
         w[:2] = 1.0
         with pytest.raises(ValueError, match="at least 3 positive-weight"):
             solve_ridge(X, y, alpha="loocv", weights=w)
+
+
+class TestClusteredVarianceAccuracy:
+    """Clusters that differ much more than the noise do not swamp the variance.
+
+    Forming the meat before applying the bread loses the noise's share of it: at
+    noise 1e-8 that SE is 0 or several times too large.
+    """
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("vcov_type", ["hc1", "hc2_bm"])
+    @pytest.mark.parametrize("noise", [1.0, 1e-4, 1e-6, 1e-8])
+    def test_numpy_kernels_against_the_exact_value(self, noise, vcov_type, weighted):
+        X, y, clusters, weights, cr1, cr2 = paired_clusters(noise, weighted)
+        w = np.ones(len(y)) if weights is None else weights
+        root = np.sqrt(w)
+        beta = np.linalg.lstsq(X * root[:, None], y * root, rcond=None)[0]
+        vcov = _compute_robust_vcov_numpy(
+            X, y - X @ beta, clusters, weights=weights, vcov_type=vcov_type
+        )
+        exact = cr1 if vcov_type == "hc1" else cr2
+        assert np.sqrt(vcov[1, 1]) == pytest.approx(exact, rel=1e-4)
+        np.testing.assert_allclose(vcov, vcov.T, rtol=1e-12)
+        assert np.all(np.diag(vcov) >= 0)

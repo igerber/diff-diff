@@ -11,7 +11,8 @@ This module implements the methodology from de Chaisemartin & D'Haultfœuille
 (2020/2022). The estimator ships the contemporaneous-switch path ``DID_M``
 (the default); the full multi-horizon event study ``DID_l`` for ``l = 1..L_max`` via the ``L_max`` parameter, with normalized
 estimator ``DID^n_l``, cost-benefit aggregate ``delta``, dynamic placebos
-``DID^{pl}_l``, and sup-t simultaneous confidence bands; residualization-style
+``DID^{pl}_l``, and simultaneous confidence bands (sup-t; Bonferroni with
+``survey_design``); residualization-style
 covariate adjustment (``covariates``); group-specific linear trends
 (``trends_linear``); state-set-specific trends (``trends_nonparam``);
 heterogeneity testing; non-binary treatment; HonestDiD sensitivity
@@ -62,25 +63,34 @@ The estimator:
 9. Inference uses the cohort-recentered analytical plug-in variance from
    Web Appendix Section 3.7.3 of the dynamic paper, optionally
    complemented by a multiplier bootstrap clustered at the group level
-   (with sup-t simultaneous confidence bands when ``L_max >= 2``). With
+   (with sup-t simultaneous confidence bands when ``L_max >= 2``; with
+   ``survey_design`` these are Bonferroni bands, see 10). With
    ``trends_nonparam`` the variance cohorts include the state set, and a group
-   alone in its set cohort (or a set cohort that lies mostly in one survey
-   PSU) is centered on the same cohort in all sets, if there is one. A group
+   alone in its set cohort (or a set cohort that lies in one survey PSU) is
+   centered on the same cohort in all sets, if there is one. A group
    that is still alone in its comparison cohort (such as a lone never-treated
-   control) contributes no variance, nor does a cohort whose groups all share one
-   survey PSU (its recentered scores sum to zero inside that PSU), so the
+   control) contributes no variance, so without a survey design the
    fit warns when such groups carry most of the variance of a horizon, of the
    cost-benefit ``delta`` or of ``DID_M`` (and its joiner and leaver parts).
    That share treats groups as equally variable, so the warning can stay
    silent when a comparison group is much noisier than the others. A second
    warning ("Few comparison groups") names the effects whose switchers have
-   only one to three comparison groups, or comparison groups that lie all or
-   mostly in one to three survey PSUs: 95% intervals then cover far less
+   only one to three comparison groups: 95% intervals then cover far less
    often (about 15%, 55% and 73% of the time with one, two and three
-   controls for 100 switchers). When one PSU holds a whole cohort with most of
-   the comparison groups of a placebo lag or a path, but not of a horizon,
-   neither warning fires and that placebo's or path's standard error can be
-   far too small
+   controls for 100 switchers)
+10. With ``survey_design``, the variance of each effect (horizons, placebos,
+    ``delta``, paths, ``DID_M``) is corrected for cohort means that are
+    estimated from few or unequal PSUs, and p-values and intervals use the t
+    distribution with the Satterthwaite degrees of freedom of that effect
+    (``results.event_study_df``), also with ``n_bootstrap > 0``. When cohorts
+    whose groups all lie in one PSU carry more than 20% of the variance of an
+    effect, its standard error, p-value and interval are NaN and the fit
+    warns, because this part of the variance cannot be estimated. The
+    simultaneous band over the horizons (``n_bootstrap > 0``) uses the
+    Bonferroni critical value: the t quantile at ``alpha / (2 m)`` for the
+    ``m`` horizons in the band, with the smallest of their degrees of freedom.
+    The band is as reliable as the pointwise intervals; a band from the
+    bootstrap maximum covers too rarely when there are few PSUs
 
 **When to use ChaisemartinDHaultfoeuille:**
 

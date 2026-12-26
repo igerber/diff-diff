@@ -145,6 +145,38 @@ class TestNeededSections:
 # ---------------------------------------------------------------------------
 
 
+class TestSelectRegistry:
+    """The registry part of the prompt; `tools/reviewer-eval/cross_lab` uses it too."""
+
+    REGISTRY = (
+        "# Registry\n\n## Numerical conventions (all estimators)\nNC-BODY\n\n"
+        "## SunAbraham\nSA-BODY\n\n## TROP\nTROP-BODY\n"
+    )
+
+    def test_sections_of_the_changed_files_and_the_conventions(self, review_mod):
+        text = review_mod.select_registry(self.REGISTRY, "M\tdiff_diff/sun_abraham.py")
+        assert "SA-BODY" in text and "NC-BODY" in text and "TROP-BODY" not in text
+        assert "--full-registry" not in text
+
+    def test_no_matching_section(self, review_mod):
+        text = review_mod.select_registry(self.REGISTRY, "M\tREADME.md")
+        assert "NC-BODY" in text and "SA-BODY" not in text
+        assert text.endswith("Use --full-registry for complete reference.)\n")
+
+    def test_full(self, review_mod):
+        assert review_mod.select_registry(self.REGISTRY, "M\tREADME.md", True) == self.REGISTRY
+
+    def test_a_link_out_of_the_repository_stops_the_review(self, review_mod, tmp_path, capsys):
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (tmp_path / "secret.md").write_text("SECRET")
+        (repo / "REGISTRY.md").symlink_to(tmp_path / "secret.md")
+        with pytest.raises(SystemExit) as exc:
+            review_mod.read_registry(str(repo / "REGISTRY.md"), str(repo))
+        assert exc.value.code == 1
+        assert "link out of the repository" in capsys.readouterr().err
+
+
 class TestExtractRegistrySections:
     SAMPLE_REGISTRY = (
         "# Registry\n\n"
@@ -2838,7 +2870,8 @@ class TestToolingWorkflowPathFilter:
         ".claude/commands/pre-merge-check.md",
         ".claude/commands/push-pr-update.md",
         ".claude/commands/submit-pr.md",
-        # The release check's lane title (TestRustTestLanes).
+        # Releases (test_release.py; the lane title in TestRustTestLanes).
+        ".claude/scripts/release.py",
         ".claude/commands/bump-version.md",
         # Python support metadata (tests/test_command_contract.py).
         ".github/workflows/build-wheels.yml",
@@ -3528,21 +3561,19 @@ class TestRustTestLanes:
     PR_ROWS = (
         MAIN_ROWS
         | {("ubuntu-24.04", "3.11")}
-        | {
-            (o, v)
-            for o in ("macos-latest", "windows-latest", "ubuntu-24.04-arm")
-            for v in ("3.11", "3.15")
-        }
+        # GitHub runs at most 5 macOS jobs at once, so a PR gets one Python job.
+        | {("macos-latest", "3.15")}
+        | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.11", "3.15")}
     )
     FULL_ROWS = (
         PR_ROWS
         | {("ubuntu-24.04", v) for v in ("3.12", "3.13", "3.14")}
-        | {("macos-latest", v) for v in ("3.13", "3.14")}
+        | {("macos-latest", v) for v in ("3.11", "3.13", "3.14")}
         | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.13", "3.14")}
     )
     MAIN = _entries(MAIN_ROWS, _EVERY_TEST)
     PR = _entries(PR_ROWS, "not slow") | _entries(
-        {("ubuntu-24.04", "3.15"), ("macos-latest", "3.15")}, "slow", ", slow tests"
+        {("ubuntu-24.04", "3.15")}, "slow", ", slow tests"
     )
     FULL = _entries(FULL_ROWS, _EVERY_TEST)
     # One page: later pages of a comparison list only commits, not files.
@@ -3901,13 +3932,11 @@ class TestRustTestLanes:
         assert re.search(rf"^{re.escape(self.RUN_NAME)}$", head, re.MULTILINE)
 
     def test_release_check_reads_the_lane(self):
-        # /bump-version step 5 must reject a hand-started `lane=pr` run on the release branch.
+        # The release must reject a hand-started `lane=pr` run on the release branch.
         assert _SCRIPT_PATH is not None
-        root = _SCRIPT_PATH.parent.parent.parent
-        steps = (root / ".claude" / "commands" / "bump-version.md").read_text(encoding="utf-8")
-        assert "gh workflow run rust-test.yml --ref release-check-SHORTSHA -f lane=full" in steps
-        assert "--json workflowName,displayTitle,headSha,status,conclusion" in steps
-        assert "the title `Rust Backend Tests (lane full)`" in steps
+        script = (_SCRIPT_PATH.parent / "release.py").read_text(encoding="utf-8")
+        check = '("rust-test.yml", ["-f", "lane=full"], "Rust Backend Tests (lane full)")'
+        assert check in script
         assert "format('Rust Backend Tests (lane {0})'" in self.RUN_NAME
 
     @pytest.mark.parametrize(
