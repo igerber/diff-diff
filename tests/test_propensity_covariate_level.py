@@ -131,3 +131,26 @@ def test_smaller_spread_keeps_the_att_and_warns_about_the_se(fit, method):
         warnings.simplefilter("ignore")
         expected = fit(data, "near_zero", method)
     assert raw.att == pytest.approx(expected.att, abs=1e-6)
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("sds", [1e5, 3e5, 1e6])
+def test_lwdid_se_with_an_outcome_that_follows_the_covariate(method, sds):
+    """The covariate moves the outcome 10,000 times more than the noise does, so any error in
+    the correction for the estimated propensity shows in the SE."""
+    z = np.repeat([-1.0, 1.0], 300)
+    treated = np.concatenate([np.arange(300) < 75, np.arange(300) < 225]).astype(int)
+    change = 1e4 * z + 0.5 * treated + np.random.default_rng(0).standard_normal(600)
+    data = pd.DataFrame(
+        {
+            "unit": np.tile(np.arange(600), 2),
+            "time": np.repeat([1, 2], 600),
+            "y": np.concatenate([np.zeros(600), change]),
+            "on": np.concatenate([np.zeros(600, int), treated]),
+            "z": np.tile(z, 2),
+            "seen": np.tile(1.7e9 + 1.7e9 / sds * z, 2),
+        }
+    )
+    raw, expected = _lwdid(data, "seen", method), _lwdid(data, "z", method)
+    assert raw.att == pytest.approx(expected.att, abs=1e-6)
+    assert raw.se == pytest.approx(expected.se, rel=1e-4)

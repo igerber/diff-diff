@@ -65,6 +65,18 @@ _RESERVED_INTERNAL_COLUMNS = frozenset(
 )
 
 
+def _influence_design(controls: np.ndarray, kept: np.ndarray) -> np.ndarray:
+    """``[1, controls]`` on the ``kept`` columns, for the influence functions.
+
+    The covariates are centered when the intercept is kept. That changes only the
+    intercept of the nuisance fit, so the influence function is the same, but its raw
+    cross-product cannot be inverted accurately at a large covariate level.
+    """
+    if kept[0]:
+        controls = controls - controls.mean(axis=0)
+    return np.column_stack([np.ones(len(controls)), controls])[:, kept]
+
+
 def _normalize_cohorts(
     cohort_series: pd.Series,
     *,
@@ -3396,7 +3408,7 @@ class LWDiD(BaseEstimator):
         # Design matrix with intercept (solve_logit adds intercept internally,
         # so we reconstruct it here for the IF computation), restricted to
         # the KEPT (identified) propensity columns under rank deficiency.
-        X_ps = np.column_stack([np.ones(n_obs), controls_matrix])[:, kept_ps]
+        X_ps = _influence_design(controls_matrix, kept_ps)
 
         # Logit score: S_i = (D_i - p_i) * X_i, at the RAW fitted
         # probabilities (the score of the actual MLE; clipped probabilities
@@ -3936,7 +3948,7 @@ class LWDiD(BaseEstimator):
         # H_gamma = -(1/n) * X' diag(p*(1-p)) X (logit Hessian)
         # dATT/dgamma = -sum_C[dw/dgamma * (resid - B)] / sum_C(w)
         # ================================================================
-        X_ps = np.column_stack([np.ones(n_obs), controls_matrix])[:, kept_ps]
+        X_ps = _influence_design(controls_matrix, kept_ps)
 
         # Logit score (RAW fitted probabilities - the actual MLE's
         # estimating equation; clipping is a weighting choice)
@@ -3969,7 +3981,7 @@ class LWDiD(BaseEstimator):
         # H_beta = -(1/n) * X_ctrl' diag(w) X_ctrl (WLS Hessian)
         # dATT/dbeta = -mean_T(X_i) + sum_C(w_i*X_i) / sum_C(w)
         # ================================================================
-        X_om = np.column_stack([np.ones(n_obs), controls_matrix])[:, kept_om]
+        X_om = _influence_design(controls_matrix, kept_om)
         X_ctrl_om = X_om[ctrl_mask]
 
         # WLS score (nonzero only for control units)

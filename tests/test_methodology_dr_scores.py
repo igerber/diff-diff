@@ -528,3 +528,23 @@ class TestCCPSScore:
             ccps_panel_score(d["dY"], d["D"], d["m"][:-1], d["nu"], ps, d["omega"], 0.5)
         with pytest.raises(ValueError, match="p_hat must satisfy"):
             ccps_panel_score(d["dY"], d["D"], d["m"], d["nu"], ps, d["omega"], 1.0)
+
+
+def test_propensity_score_keeps_the_directions_of_the_logit_fit():
+    """Two nearly equal columns: the logit solver keeps their difference, and so must the
+    influence function. In sums and differences the same design is well conditioned."""
+    from diff_diff._dr_scores import drdid_panel_inf_func
+
+    n = 40000
+    rng = np.random.default_rng(0)
+    s, diff = rng.standard_normal(n), rng.choice([-1.0, 1.0], n) * 5e-12
+    ps = 1.0 / (1.0 + np.exp(-0.5 * np.sign(diff)))
+    D = (rng.random(n) < ps).astype(float)
+    dY = np.sign(diff) + D + rng.standard_normal(n)
+    one = np.ones(n)
+    near = np.column_stack([one, 1e0 * s, s + diff])
+    apart = np.column_stack([one, s, diff / 5e-12])
+    kw = dict(or_kept=np.array([True, True, False]))
+    got = drdid_panel_inf_func(dY, D, near, np.zeros(3), ps, **kw)
+    expected = drdid_panel_inf_func(dY, D, apart, np.zeros(3), ps, **kw)
+    assert np.std(got) == pytest.approx(np.std(expected), rel=1e-3)

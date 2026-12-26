@@ -80,10 +80,10 @@ def _normal_equation_score(
 
     ``kept`` marks the columns the fit kept; among them, directions whose
     singular value is at or below ``rcond`` times the largest one are dropped,
-    as in the fit's own solve: of the unit-norm design, with its rows then
-    weighted (not normalized again). A
+    as in the fit's own solve: of the design with its rows weighted and its
+    columns then scaled to unit norm. A
     nuisance influence function built from it is therefore that of the fit the
-    point estimate used (issue #1006). With ``W^{1/2} (X_kept / norm) = U S V'``
+    point estimate used (issue #1006). With ``W^{1/2} X_kept / norm = U S V'``
     it is ``n W^{-1/2} U S^{-1} V' / norm``, formed without the Gram matrix,
     which squares the condition number and overflows for covariates of tiny
     magnitude. Dropped columns get zeros. ``sqrt_w`` must be positive.
@@ -92,11 +92,11 @@ def _normal_equation_score(
     Xk = X[:, kept]
     if Xk.size == 0:
         return out
+    if sqrt_w is not None:
+        Xk = Xk * sqrt_w[:, np.newaxis]
     norm = np.linalg.norm(Xk, axis=0)
     norm[norm == 0] = 1.0
     Xk = Xk / norm
-    if sqrt_w is not None:
-        Xk = Xk * sqrt_w[:, np.newaxis]
     u, sv, vt = np.linalg.svd(Xk, full_matrices=False)
     keep = sv > rcond * sv[0]
     score = n * ((u[:, keep] / sv[keep]) @ vt[keep]) / norm
@@ -217,11 +217,11 @@ def drdid_panel_inf_func(
     )
     # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the
     # fitted p, bounded away from 0 and 1 as in solve_logit's own weights.
-    # Beyond the columns it drops, solve_logit truncates only at lstsq's
-    # machine-precision cutoff.
+    # Beyond the columns it drops, solve_logit truncates only at machine
+    # precision.
     p_w = np.clip(p_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
     asy_ps = (D - p_fit)[:, np.newaxis] * _normal_equation_score(
-        X, masks[1], n, max(X.shape) * np.finfo(np.float64).eps, np.sqrt(p_w * (1 - p_w))
+        X, masks[1], n, np.finfo(np.float64).eps, np.sqrt(p_w * (1 - p_w))
     )
     inf_treat_1 = dr_treat - w_treat * eta_treat
     M1 = (w_treat[:, np.newaxis] * X).mean(axis=0)

@@ -6,6 +6,11 @@
   `CallawaySantAnna` with `ipw` covered the true effect in 1% of the fits; it now covers it in 95%, as
   when the covariate is centered. Fits on covariates and weights of ordinary
   level and scale are unchanged up to rounding.
+- **`LWDiD` `ipw` and `dr` standard errors with such a covariate**: the correction for the estimated
+  propensity inverted a cross-product of the raw covariates and lost its accuracy. It now centers them. On a
+  panel whose outcome follows the covariate closely, the SE was 1.60 instead of 0.10.
+- **`ContinuousDiD` `dr` with nearly collinear covariates and near-separation**: the propensity fit now keeps
+  a direction it used to drop to rounding, and the standard error follows it.
 - **Logit fits with a covariate in very large units** (a centered timestamp in nanoseconds) could stop
   after one iteration with no warning. The solver now also waits for the fitted values to settle.
 - **False propensity warnings for covariates far from zero, such as a year**: "Large coefficients detected"

@@ -5568,12 +5568,12 @@ def test_dr_se_with_clipped_propensities_matches_refitting(trim, before):
         assert res.se > 1.05 * before
 
 
-def test_dr_score_cuts_the_weighted_design_the_logit_solved(monkeypatch):
+def test_dr_score_keeps_the_directions_the_logit_solved(monkeypatch):
     """s separates 500 of 4,500 units, so the logit's last solves give them
-    weights near zero and drop the direction u adds to x2 (about 1e-12 of x2
-    on the others). The score keeps the same directions: SE 0.0228, the value
-    of refitting with perturbed unit weights, not 0.0185. Guard off: with it,
-    the outcome solve's own truncated direction withholds the cell."""
+    weights near zero, and the direction u adds to x2 is about 1e-12 of x2 on
+    the others. The solves keep it and so must the score: the fit is that of
+    the same model with x2 - x1 as the covariate. Guard off: with it, the
+    outcome solve's own truncated direction withholds the cell."""
     monkeypatch.setattr(ContinuousDiD, "_covariate_guard", False)
     rows, uid = [], 0
     for s, n_t, n_c in ((0.0, 1000, 1000), (-1.0, 0, 250), (1.0, 250, 0)):
@@ -5591,8 +5591,11 @@ def test_dr_score_cuts_the_weighted_design_the_logit_solved(monkeypatch):
                         uid += 1
     cols = ["unit", "period", "first_treat", "dose", "outcome", "s", "x1", "x2"]
     kw = dict(treatment_type="discrete", estimation_method="dr")
-    res = _cid_fit(pd.DataFrame(rows, columns=cols), ["s", "x1", "x2"], **kw)
-    np.testing.assert_allclose([res.att, res.se], [0.042, 0.02281], rtol=2e-3)
+    data = pd.DataFrame(rows, columns=cols)
+    data["u"] = (data["x2"] - data["x1"]) * 2.0**23
+    res = _cid_fit(data, ["s", "x1", "x2"], **kw)
+    want = _cid_fit(data, ["s", "x1", "u"], **kw)
+    np.testing.assert_allclose([res.att, res.se], [want.att, want.se], rtol=1e-4)
 
 
 def _truncated_panel(gap, cohorts=(2,), periods=(1, 2)):

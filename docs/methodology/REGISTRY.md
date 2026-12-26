@@ -1585,10 +1585,9 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
     1e-6 abs is unaffected). The per-fit fallback count is exposed via
     `diagnostics_out["irls_chol_fallback_iters"]` (0 on well-conditioned fits).
   - Near-separation detection: Warns when predicted probabilities are within 1e-5
-    of 0 or 1, when a coefficient is above 10 in absolute value, or when IRLS fails to
-    converge
+    of 0 or 1, when coefficients are large (next Note), or when IRLS fails to converge
   - **Note (warnings of the propensity fit):** the warnings about large coefficients and
-    about convergence do not depend on the level of a covariate. The intercept is judged at the mean of the covariates, and a slope
+    about convergence do not depend on the level of a covariate. The threshold is 10: the intercept is judged at the mean of the covariates, and a slope
     by the larger of its size per unit and per standard deviation. A fit that uses all 25
     iterations is reported as not converged only if its last step moved the linear predictor
     of some row by `1e-6` or more, or lost a direction in the `lstsq` fallback (weights
