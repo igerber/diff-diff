@@ -5615,7 +5615,7 @@ def _truncated_panel(gap, cohorts=(2,), periods=(1, 2)):
     )
 
 
-_TRUNCATED = "dropped a direction its rank check had kept"
+_TRUNCATED = "dropped a direction in which they differ"
 
 
 class TestTruncatedCovariateDirection:
@@ -5681,6 +5681,187 @@ class TestTruncatedCovariateDirection:
         es = _es(res)
         assert es.loc[-1, "att"] == 0.0
         assert np.isnan(es.loc[[-2, 0], "att"]).all()
+
+
+class TestDroppedNearlyCollinearCovariate:
+    """The rank check drops a nearly collinear column: the cell is withheld
+    whole unless the column is a duplicate up to rounding (Note #17)."""
+
+    @staticmethod
+    def _msgs(data, covariates, **kw):
+        msgs: list = []
+        kw.setdefault("treatment_type", "discrete")
+        return _cid_fit(data, covariates, record=msgs, **kw), _note17(msgs)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("gap", [2.0**-26, 2.0**-34])
+    def test_a_real_difference_is_withheld(self, gap, method, n_boot):
+        for order in (["x1", "x2"], ["x2", "x1"]):
+            res, (msg,) = self._msgs(
+                _truncated_panel(gap), order, estimation_method=method, n_boot=n_boot
+            )
+            assert _TRUNCATED in msg and "(2, 2)" in msg and "(x1, x2)" in msg
+            assert np.isnan([res.att, res.overall_acrt]).all()
+            _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+            for curve in (res.dose_response_att, res.dose_response_acrt):
+                assert np.isnan(curve.effects).all()
+                _assert_curve_nan_inference(curve)
+            assert np.isnan(_es(res).loc[0, "att"])
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_a_common_shift_does_not_hide_a_difference(self, method, n_boot):
+        data = _truncated_panel(2.0**-34)
+        for c in ("x1", "x2"):
+            shifted = data[c] + 1024.0
+            assert ((shifted - 1024.0) == data[c]).all()
+            data[c] = shifted
+        res, (msg,) = self._msgs(data, ["x1", "x2"], estimation_method=method, n_boot=n_boot)
+        assert _TRUNCATED in msg and np.isnan([res.att, res.overall_acrt]).all()
+        _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_cancelling_offsets_do_not_hide_a_difference(self, method):
+        """x9 = sum(x1..x8) + 2**-31 u; offsets of +-32768 on x1..x8 cancel in
+        the sum and keep every value exactly."""
+        rng = np.random.default_rng(0)
+        X = rng.choice([-1.0, 1.0], size=(240, 8))
+        u = rng.choice([-1.0, 1.0], size=240)
+        names = tuple(f"x{k}" for k in range(1, 10))
+        for offset in (0.0, 32768.0):
+            Z = X + offset * np.tile([1.0, -1.0], 4)
+            Z = np.column_stack([Z, X.sum(axis=1) + 2.0**-31 * u])
+            cov = [dict(zip(names, Z[rows].T)) for rows in (slice(0, 120), slice(120, 240))]
+            data = _cid_panel(
+                [(2, [1.0, 2.0] * 60, cov[0]), (0, [0.0] * 120, cov[1])], cov_names=names
+            )
+            res, (msg,) = self._msgs(data, list(names), estimation_method=method)
+            assert _TRUNCATED in msg and np.isnan(res.att)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("treated_gap, far", [(0.1, 0.0), (2.0**-20, 1e8)])
+    def test_a_rounded_sum_of_nearly_collinear_covariates(self, treated_gap, far, method, n_boot):
+        """x3 = x1 + x2 with x1, x2 nearly collinear among the controls. Treated
+        units that spread more (the controls pin the relation down poorly), or
+        two far-out ones (they swamp a fit on all units): still a duplicate."""
+        x, u = np.random.default_rng(5).normal(size=(2, 152))
+        treated = np.arange(152) >= 80
+        if far:
+            x[[80, 81]], u[[80, 81]] = (far, -far), 0.0
+        x2 = x + np.where(treated, treated_gap, 2.0**-20) * u
+        cov = {"x1": x, "x2": x2, "x3": x + x2}
+        data = _cid_panel(
+            [
+                (2, [1.0, 2.0] * 36, {k: v[treated] for k, v in cov.items()}),
+                (0, [0.0] * 80, {k: v[~treated] for k, v in cov.items()}),
+            ],
+            cov_names=("x1", "x2", "x3"),
+        )
+        kw = dict(estimation_method=method, n_boot=n_boot)
+        three, msgs = self._msgs(data, ["x1", "x2", "x3"], **kw)
+        two, _ = self._msgs(data, ["x1", "x2"], **kw)
+        assert not msgs
+        assert np.isfinite([two.att, two.se]).all()
+        np.testing.assert_allclose([three.att, three.se], [two.att, two.se], rtol=1e-5)
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize(
+        "copy",
+        [
+            lambda x: 3 * x / 7,
+            lambda x: (x - x.mean()) / x.std(),
+            lambda x: ((x * 1.8 + 32) - 32) / 1.8,
+            lambda x: 1 - x / 1e3,
+        ],
+    )
+    @pytest.mark.parametrize("sparse", [False, True])
+    def test_a_duplicate_changes_nothing(self, copy, method, sparse):
+        data = _covid_golden_panel()
+        if sparse:
+            data["x"] = data["x"].where(data["unit"] % 4 == 0, 0.0)
+        data["x2"] = copy(data["x"])
+        kw = dict(estimation_method=method, treatment_type="continuous")
+        res, msgs = self._msgs(data, ["x", "x2"], **kw)
+        one, _ = self._msgs(data, ["x"], **kw)
+        assert not msgs
+        np.testing.assert_allclose(
+            [res.att, res.se, res.overall_acrt, res.overall_acrt_se],
+            [one.att, one.se, one.overall_acrt, one.overall_acrt_se],
+            rtol=1e-8,
+        )
+
+    def test_a_float32_copy_is_withheld(self):
+        data = _covid_golden_panel()
+        data["x2"] = data["x"].astype(np.float32).astype(float)
+        res, (msg,) = self._msgs(data, ["x", "x2"], treatment_type="continuous")
+        assert _TRUNCATED in msg and np.isnan(res.att)
+
+    def test_an_outlier_does_not_hide_a_difference(self):
+        data = _truncated_panel(2.0**-26)
+        for c in ("x1", "x2"):
+            data.loc[data["unit"] < 2, c] = 1e4
+        res, (msg,) = self._msgs(data, ["x1", "x2"])
+        assert _TRUNCATED in msg and np.isnan(res.att)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_outliers_do_not_hide_a_float32_copy(self, method, n_boot):
+        """Two control and two treated profiles at +-1e6: the rounding allowed
+        for them is not allowed for the others."""
+        data = _truncated_panel(2.0**-26)
+        data.loc[data["unit"].isin([0, 80]), "x2"] = 1e6
+        data.loc[data["unit"].isin([1, 81]), "x2"] = -1e6
+        data["x3"] = data["x2"].astype(np.float32).astype(float)
+        res, (msg,) = self._msgs(
+            data,
+            ["x2", "x3"],
+            estimation_method=method,
+            n_boot=n_boot,
+            rank_deficient_action="silent",
+        )
+        assert _TRUNCATED in msg and np.isnan([res.att, res.overall_acrt]).all()
+        _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("one_side", [False, True])
+    def test_many_large_values_do_not_hide_a_float32_copy(self, method, n_boot, one_side):
+        """Every sixth unit at +-2**14 or at 2**17, exact in float32; the
+        others at 1 +- 2**-26, which float32 does not resolve."""
+        data = _truncated_panel(2.0**-26)
+        u = np.sign(data["x2"] - data["x1"])
+        far = data["unit"] % 6 == 0
+        data["x"] = np.where(far, 2.0**17 if one_side else 2.0**14 * data["x1"], 1 + 2.0**-26 * u)
+        data["copy"] = data["x"].astype(np.float32).astype(float)
+        assert (data.loc[far, "copy"] == data.loc[far, "x"]).all()
+        kw = dict(estimation_method=method, n_boot=n_boot, rank_deficient_action="silent")
+        res, (msg,) = self._msgs(data, ["x", "copy"], **kw)
+        assert _TRUNCATED in msg and np.isnan([res.att, res.overall_acrt]).all()
+        _nan_inf(res.se, res.t_stat, res.p_value, res.conf_int)
+        data["u"] = (data["x"] - data["copy"]) * 2.0**26
+        coded, msgs = self._msgs(data, ["copy", "u"], **kw)
+        assert not msgs and np.isfinite([coded.att, coded.se]).all()
+
+    def test_treated_units_off_a_rounded_dependency(self):
+        """x2 = 3 x1 / 7 among the controls (a duplicate up to rounding, not
+        an exact dependency) and unrelated among the treated."""
+        data = _truncated_panel(1.0)
+        data["x1"] = data["x1"] + 0.1 * (data["unit"] % 10)
+        treated = data["first_treat"] == 2
+        data["x2"] = np.where(treated, data["x2"], 3 * data["x1"] / 7)
+        res, (msg,) = self._msgs(data, ["x1", "x2"])
+        assert _TRUNCATED in msg and np.isnan(res.att)
+
+    def test_an_exact_dependency_keeps_the_rules_by_target(self):
+        """The same panel with x2 = 2 x1 among the controls: exact, so the
+        cell is not withheld as nearly collinear."""
+        data = _truncated_panel(1.0)
+        treated = data["first_treat"] == 2
+        data["x2"] = np.where(treated, data["x2"], 2 * data["x1"])
+        res, (msg,) = self._msgs(data, ["x1", "x2"])
+        assert _TRUNCATED not in msg and "outside the span" in msg
 
 
 def test_dr_warns_when_propensities_reach_the_solver_floor():
@@ -6358,10 +6539,10 @@ class TestCovariateIdentification:
         )
         np.testing.assert_allclose(got, _COVID_ANALYTICAL["reg"], rtol=1e-8)
 
-    def test_near_identified_covariate_is_not_flagged(self):
+    def test_rounding_sized_noise_is_not_flagged(self):
         data = _covid_golden_panel()
         rng = np.random.default_rng(2)
-        data["x2"] = data["x"] + 1e-12 * rng.normal(size=len(data))
+        data["x2"] = data["x"] + 1e-14 * rng.normal(size=len(data))
         msgs: list = []
         res = _cid_fit(data, ["x", "x2"], record=msgs)
         assert not _note17(msgs)
