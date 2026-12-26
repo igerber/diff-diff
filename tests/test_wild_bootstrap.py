@@ -1140,7 +1140,6 @@ _WCB_DATA = Path(__file__).parent.parent / "benchmarks" / "data" / "wild_cluster
 _WCB_AVAILABLE = _WCB_GOLDEN.is_file() and _WCB_DATA.is_file()
 
 
-@pytest.mark.skipif(not _WCB_AVAILABLE, reason="fwildclusterboot golden fixture not present")
 @pytest.mark.parametrize("p_val_type", ["two-tailed", "equal-tailed"])
 @pytest.mark.parametrize("noise", [1.0, 1e-7, 1e-9, 3e-10])
 def test_result_is_proportional_to_the_noise(noise, p_val_type):
@@ -1181,6 +1180,19 @@ def test_result_is_proportional_to_the_noise(noise, p_val_type):
         assert exact_p(end + side * 1e-3) < 0.1 <= exact_p(end - side * 1e-3)
 
 
+def test_draws_whose_variance_nearly_cancels_are_kept():
+    """Two of the 32 sign vectors leave a variance of about 1e-20 at the null."""
+    effect = np.array([1.0, -1, -1, -1, -1]) + 1e-10 * np.arange(5)
+    d, post = np.tile([0.0, 0, 1, 1], 5), np.tile([0.0, 1, 0, 1], 5)
+    X = np.column_stack([np.ones(20), d, post, d * post])
+    y = d * post * np.repeat(effect, 4)
+    result = wild_bootstrap_se(X, y, y, np.repeat(np.arange(5), 4), 3, 32, return_distribution=True)
+    assert len(result.bootstrap_distribution) == 32
+    assert result.p_value == 2 / 32
+    assert result.ci_lower < 0 < result.ci_upper
+
+
+@pytest.mark.skipif(not _WCB_AVAILABLE, reason="fwildclusterboot golden fixture not present")
 class TestWildBootstrapParityR:
     """Cross-language parity with R fwildclusterboot::boottest (WCR defaults)."""
 

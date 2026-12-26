@@ -1559,7 +1559,9 @@ def _wild_bootstrap(
     # maker of X and a = a_vec,
     #     beta_j*(r) - r  = a . (w * u(r))              = n0 - d * n1
     #     scores(r)       = sums by cluster of a * M(w * u(r)) = S0 - d * S1
-    #     se*(r)^2 / corr = q0 - d * q1 + d^2 * q2      ((B,) each).
+    #     se*(r)^2 / corr = |S0 - d * S1|^2 = low + q1 * (d - vertex)^2.
+    # The last form is a sum of two squares, so a draw's variance keeps its digits
+    # even where S0 and d * S1 nearly offset each other.
     # Everything is measured from beta_hat, so each term is of the size of the
     # noise: neither the outcome's level nor the effect enters, and nothing
     # large has to cancel after squaring. The CI inversion calls _t_star
@@ -1569,8 +1571,7 @@ def _wild_bootstrap(
     # (B, n) array is ever materialized.
     # Row 0 is the sample itself (all weights 1), so that the observed statistic and
     # the draws that reproduce it come out of the same arithmetic and tie.
-    draws = np.vstack([np.ones(n_clusters), weights])
-    n0, n1, q0, q1, q2 = np.empty((5, len(draws)), dtype=np.float64)
+    n0, n1, low, q1, vertex = np.empty((5, n_boot_eff + 1), dtype=np.float64)
     # Conservative sizing: up to ~8 (Bc, n) float64 arrays/temporaries can
     # be live around the residual + score construction (w_blk, Z0, Z1, R0,
     # R1, plus elementwise/GEMM temporaries), so the divisor uses that peak
@@ -1578,9 +1579,12 @@ def _wild_bootstrap(
     # (module constant, read at call time so tests can monkeypatch it to
     # force the multi-chunk branch).
     _rows_per_chunk = max(1, int(_WILD_PRECOMPUTE_CHUNK_BYTES // (8 * 8 * max(n, 1))))
-    for _cs in range(0, len(draws), _rows_per_chunk):
-        blk = slice(_cs, min(_cs + _rows_per_chunk, len(draws)))
-        w_blk = draws[blk][:, cl_idx]  # (Bc, n)
+    for _cs in range(0, n_boot_eff + 1, _rows_per_chunk):
+        blk = slice(_cs, min(_cs + _rows_per_chunk, n_boot_eff + 1))
+        w_g = weights[max(_cs - 1, 0) : blk.stop - 1]
+        if _cs == 0:
+            w_g = np.vstack([np.ones(n_clusters), w_g])
+        w_blk = w_g[:, cl_idx]  # (Bc, n)
         Z0 = w_blk * resid
         Z1 = w_blk * m_xj
         n0[blk] = Z0 @ a_vec
@@ -1590,17 +1594,16 @@ def _wild_bootstrap(
         R1 = Z1 - (Z1 @ proj.T) @ X_eff.T
         S0 = (a_vec * R0) @ cluster_indicator.T  # (Bc, G)
         S1 = (a_vec * R1) @ cluster_indicator.T
-        q0[blk] = np.sum(S0 * S0, axis=1)
-        q1[blk] = 2.0 * np.sum(S0 * S1, axis=1)
-        q2[blk] = np.sum(S1 * S1, axis=1)
+        q1[blk] = np.sum(S1 * S1, axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            v = np.sum(S0 * S1, axis=1) / q1[blk]
+        vertex[blk] = v = np.where(np.isfinite(v), v, 0.0)
+        low[blk] = np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
 
     def _t_star(r: float) -> Tuple[float, np.ndarray]:
         """Observed statistic and defined draws t*(r) under H0: beta_j = r."""
         d = r - original_coef
-        # PSD quadratic form; roundoff can dip microscopically negative at an
-        # interior root — clamp so sqrt is defined, then the se>0 guard NaNs
-        # the degenerate draws.
-        se_star = np.sqrt(corr * np.maximum(q0 - d * q1 + d * d * q2, 0.0))  # (B,)
+        se_star = np.sqrt(corr * (low + q1 * (d - vertex) ** 2))  # (B,)
         with np.errstate(divide="ignore", invalid="ignore"):
             t = (n0 - d * n1) / se_star
         t[~(se_star > 0)] = np.nan
