@@ -9,7 +9,7 @@ import sys
 import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import (
     Any,
     Collection,
@@ -1374,11 +1374,15 @@ def wild_bootstrap_se(
     few (treated) clusters. The Econometrics Journal, 21(2), 114-135.
     """
     X = np.asarray(X, dtype=np.float64)  # X'X of a small integer type would overflow
+    screen = RoundingScreen(outcome_scale([y]))
     results = _wild_bootstrap(
         X,
         y,
         cluster_ids,
         coefficient_index,
+        screen,
+        ("coefficient", coefficient_index),
+        _coefficient_units(X)[[coefficient_index]],
         n_bootstrap=n_bootstrap,
         weight_type=weight_type,
         null_hypothesis=null_hypothesis,
@@ -1388,27 +1392,8 @@ def wild_bootstrap_se(
         p_val_type=p_val_type,
         cluster_k_adjustment=cluster_k_adjustment,
     )
-    if not np.isfinite(results.se):
-        return results
-    screen = RoundingScreen(outcome_scale([y]))
-    screen.se(
-        [results.se],
-        [("coefficient", coefficient_index)],
-        _coefficient_units(X)[[coefficient_index]],
-    )
-    if not screen.withheld:
-        return results
     screen.warn("wild_bootstrap_se", ("coefficient",))
-    nan = float("nan")
-    return replace(
-        results,
-        se=nan,
-        p_value=nan,
-        t_stat_original=nan,
-        ci_lower=nan,
-        ci_upper=nan,
-        bootstrap_distribution=None,
-    )
+    return results
 
 
 def _wild_bootstrap(
@@ -1416,6 +1401,9 @@ def _wild_bootstrap(
     y: np.ndarray,
     cluster_ids: np.ndarray,
     coefficient_index: int,
+    screen: RoundingScreen,
+    label: ScreenLabel,
+    units: Union[float, np.ndarray],
     n_bootstrap: int,
     weight_type: str,
     null_hypothesis: float,
@@ -1425,7 +1413,7 @@ def _wild_bootstrap(
     p_val_type: str,
     cluster_k_adjustment: int,
 ) -> WildBootstrapResults:
-    """:func:`wild_bootstrap_se` before the rounding rule, for estimators with their own."""
+    """:func:`wild_bootstrap_se` with the caller's rounding screen, which the caller warns from."""
     # Validate inputs. The adjustment TYPE is checked at entry — before the
     # dropped-coefficient / saturation early returns below — so a non-int
     # cannot be silently absorbed into a degenerate NaN result on those
@@ -1514,6 +1502,9 @@ def _wild_bootstrap(
         return _degenerate()
     se_a = float(np.sqrt(vcov_original[coefficient_index, coefficient_index]))
     if not np.isfinite(se_a) or se_a <= 0:
+        return _degenerate()
+    # Before any draw: those of a rounding-level sample can fail in other ways.
+    if np.isnan(screen.se([se_a], [label], units)[0]):
         return _degenerate()
 
     # Projections on the (full-rank) effective design.
@@ -1610,9 +1601,9 @@ def _wild_bootstrap(
         se_star = np.sqrt(corr) * np.hypot(root_low, root_q1 * (d - vertex))  # (B,)
         num = n0 - d * n1
         # A draw without variance (up to rounding) has an infinite statistic: more
-        # extreme than any other. Without a numerator as well it has none. Where the
-        # sample itself is only rounding, nothing is reclassified: the caller judges
-        # its SE and reports it.
+        # extreme than any other. Without a numerator as well it has none. Not where
+        # the sample itself is only rounding, which is past the screen only inside
+        # rounding_screen_off(): the caller there judges the SE.
         tiny = 1e-14 * (size0 + abs(d) * size1)
         if se_star[0] > tiny:
             se_star[se_star <= tiny] = 0.0

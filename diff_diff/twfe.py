@@ -854,6 +854,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                         stacklevel=2,
                     )
 
+        screen = RoundingScreen(
+            outcome_scale(
+                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
+            )
+        )
         # Get inference - replicate, bootstrap, or analytical
         if _uses_replicate_twfe:
             # Estimator-level replicate variance: re-do within-transform per replicate
@@ -964,7 +969,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, cluster_k_adjustment=_wcb_k_adj_twfe
+                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj_twfe
             )
         else:
             # Use analytical inference from LinearRegression
@@ -978,11 +983,6 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 float(inference.df) if inference.df is not None and inference.df > 0 else None
             )
 
-        screen = RoundingScreen(
-            outcome_scale(
-                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
-            )
-        )
         se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
         if screen.withheld:
             _inference_df_used = None

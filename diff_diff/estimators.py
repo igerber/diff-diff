@@ -889,6 +889,11 @@ class DifferenceInDifferences(BaseEstimator):
         assert coefficients is not None
         att = coefficients[att_idx]
 
+        screen = RoundingScreen(
+            outcome_scale(
+                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
+            )
+        )
         # Get inference - replicate absorb override, bootstrap, or analytical
         if _uses_replicate and absorbed_vars:
             # Estimator-level replicate variance: re-demean + re-solve per replicate
@@ -1003,7 +1008,7 @@ class DifferenceInDifferences(BaseEstimator):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, cluster_k_adjustment=_wcb_k_adj
+                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj
             )
         else:
             # Use analytical inference from LinearRegression
@@ -1029,11 +1034,6 @@ class DifferenceInDifferences(BaseEstimator):
             ):
                 survey_metadata.df_survey = reg.survey_df_
 
-        screen = RoundingScreen(
-            outcome_scale(
-                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
-            )
-        )
         se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
         if screen.withheld:
             _inference_df_used = None
@@ -1138,6 +1138,7 @@ class DifferenceInDifferences(BaseEstimator):
         residuals: np.ndarray,
         cluster_ids: np.ndarray,
         coefficient_index: int,
+        screen: RoundingScreen,
         cluster_k_adjustment: int = 0,
     ) -> Tuple[float, float, Tuple[float, float], float, np.ndarray, WildBootstrapResults]:
         """
@@ -1155,6 +1156,9 @@ class DifferenceInDifferences(BaseEstimator):
             Cluster identifiers for each observation.
         coefficient_index : int
             Index of the coefficient to compute inference for.
+        screen : RoundingScreen
+            The fit's rounding screen, on the original outcome's scale; ``fit()``
+            warns from it.
         cluster_k_adjustment : int, default 0
             Signed K_reference adjustment for the bootstrap's CR1 factors
             (nestedness computed by the caller against THESE raw cluster
@@ -1167,12 +1171,14 @@ class DifferenceInDifferences(BaseEstimator):
         tuple
             (se, p_value, conf_int, t_stat, vcov, bootstrap_results)
         """
-        # Unscreened: fit() applies the rounding rule on the original outcome's scale.
         bootstrap_results = _wild_bootstrap(
             X,
             y,
             cluster_ids,
             coefficient_index=coefficient_index,
+            screen=screen,
+            label=("overall", None),
+            units=1.0,
             n_bootstrap=self.n_bootstrap,
             weight_type=self.bootstrap_weights,
             null_hypothesis=0.0,
@@ -1198,7 +1204,7 @@ class DifferenceInDifferences(BaseEstimator):
         # On a saturated design (degenerate bootstrap, NaN se) store a NaN vcov
         # to keep the all-or-nothing NaN contract. (On a full-rank design this
         # vcov is bit-identical to the prior compute_robust_vcov result.)
-        if np.isnan(se):
+        if np.isnan(se) and not screen.withheld:
             vcov = np.full((X.shape[1], X.shape[1]), np.nan)
         else:
             _, _, vcov = solve_ols(

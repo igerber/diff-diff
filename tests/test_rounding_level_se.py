@@ -17,7 +17,7 @@ from diff_diff.bootstrap_utils import (
     compute_effect_bootstrap_stats,
     compute_effect_bootstrap_stats_batch,
 )
-from diff_diff.linalg import LinearRegression, _coefficient_units
+from diff_diff.linalg import LinearRegression, _coefficient_units, solve_ols
 from diff_diff.staggered_jackknife import _override_rows
 from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.utils import (
@@ -880,6 +880,35 @@ class TestWildBootstrapFunction:
         assert np.isnan(inference).all() and r.bootstrap_distribution is None
         assert len(record) == 1 and "wild_bootstrap_se" in str(record[0].message)
         assert record[0].filename == __file__
+
+    def test_draws_that_fail_do_not_hide_the_reason(self):
+        """The sample's variance is residue, that of its all-ones draw exactly 0.
+
+        Where the residue itself comes out as exactly 0, no warning is due.
+        """
+        y, cluster = np.full(32, 1.75), np.repeat(np.arange(8), 4)
+        r, record = caught(lambda: wild_bootstrap_se(np.ones((32, 1)), y, y, cluster, 0, 256))
+        assert np.isnan([r.se, r.p_value, r.ci_lower, r.ci_upper]).all()
+        vcov = solve_ols(np.ones((32, 1)), y, cluster_ids=cluster)[2]
+        assert sum("rounding level" in str(w.message) for w in record) == (vcov[0, 0] > 0)
+
+        cell = pd.DataFrame({"unit": cluster, "time": np.tile(np.arange(4), 8)})
+        cell["treated"], cell["post"] = (cell.unit < 4) * 1, (cell.time >= 2) * 1
+        cell["y"] = -1.75 * cell.treated * cell.post
+        fit = {"outcome": "y", "treatment": "treated", "post": "post"}
+        wild = {**WILD, "n_bootstrap": 256}
+        for estimator, extra in (
+            (TWFE(**wild), {"unit": "unit"}),
+            (DID(cluster="unit", **wild), {"absorb": ["unit", "post"]}),
+        ):
+            r, record = caught(lambda: estimator.fit(cell, **fit, **extra))
+            assert r.att == pytest.approx(-1.75)
+            assert np.isnan([r.t_stat, r.p_value, *r.conf_int]).all()
+            analytical = type(estimator)(cluster="unit")
+            with rounding_screen_off():
+                residue = analytical.fit(cell, **fit, **extra).se > 0
+            assert sum("rounding level" in str(w.message) for w in record) == residue
+            assert r._headline_se_withheld == residue
 
     @pytest.mark.parametrize("unit", [1.0, 1e6, 1e-6])
     @pytest.mark.parametrize("noise", [1.0, 1e-6])
