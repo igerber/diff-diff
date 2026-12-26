@@ -158,7 +158,8 @@ print(es.summary())
 Periods are ordered by value, which sets the default reference (the last pre-period) and the
 row order. Strings and unordered categoricals sort alphabetically: number the periods, or pass
 an ordered categorical (`pd.Categorical(months, categories=["Jan", "Feb", ...], ordered=True)`),
-whose declared order is used.
+whose declared order is used. The same holds for `ChaisemartinDHaultfoeuille`, `SyntheticDiD`,
+`SyntheticControl` and `TROP`.
 
 **Note:** TWFE can be biased with staggered treatment timing and heterogeneous effects. Consider CallawaySantAnna, SunAbraham, or ImputationDiD for staggered designs.
 

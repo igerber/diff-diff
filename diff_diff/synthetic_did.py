@@ -23,6 +23,7 @@ from diff_diff.utils import (
     compute_time_weights,
     compute_time_weights_survey,
     safe_inference,
+    sorted_periods,
     validate_binary,
     validate_n_bootstrap,
 )
@@ -302,7 +303,8 @@ class SyntheticDiD(DifferenceInDifferences):
         unit : str
             Name of the unit identifier column.
         time : str
-            Name of the time period column.
+            Name of the time period column. Periods are ordered by value; an ordered
+            categorical states the order itself (names sort alphabetically).
         post_periods : list, optional
             List of time period values that are post-treatment.
             If None, uses the last half of periods.
@@ -484,7 +486,7 @@ class SyntheticDiD(DifferenceInDifferences):
         validate_binary(data[treatment].values, "treatment")
 
         # Get all unique time periods
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
 
         if len(all_periods) < 2:
             raise ValueError("Need at least 2 time periods")
@@ -1454,7 +1456,10 @@ class SyntheticDiD(DifferenceInDifferences):
 
         # Add unit and time dummies
         unit_dummies = pd.get_dummies(data[unit], prefix="u", drop_first=True)
-        time_dummies = pd.get_dummies(data[time], prefix="t", drop_first=True)
+        times = data[time]
+        if isinstance(times.dtype, pd.CategoricalDtype):  # no zero column for an unused category
+            times = times.cat.remove_unused_categories()
+        time_dummies = pd.get_dummies(times, prefix="t", drop_first=True)
 
         X_full = np.column_stack([np.ones(len(data)), X, unit_dummies.values, time_dummies.values])
 

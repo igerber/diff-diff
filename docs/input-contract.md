@@ -80,6 +80,11 @@ declared category order when the time column is an ordered categorical (categori
 rows are left out of the fit; `HonestDiD` refuses periods that are then unevenly spaced
 among the categories, see REGISTRY.md). Strings and unordered categoricals therefore sort alphabetically.
 
+`ChaisemartinDHaultfoeuille`, `twowayfeweights`, `SyntheticDiD`, `SyntheticControl`, `TROP`,
+`profile_panel`, `balance_panel`, `rank_control_units`, `summarize_did_data` and the placebo and
+parallel-trends checks order periods the same way. `check_parallel_trends` fits slopes, so it needs
+numeric periods or an ordered categorical, whose declared steps are the time scale.
+
 `LWDiD` documents its own cohort and time-label convention in REGISTRY.md (dates, ordered
 categoricals, and a missing cohort as a never-treated marker); IC-12, IC-13 and IC-15 do
 not apply to it. Its label columns of a numeric dtype follow IC-11, IC-14 and IC-19; it checks

@@ -22,7 +22,13 @@ from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
 from diff_diff.results import _get_significance_stars
 from diff_diff.results_base import Diagnostic, _coverage_pct
-from diff_diff.utils import rounding_screen_off, safe_inference, validate_binary
+from diff_diff.utils import (
+    rounding_screen_off,
+    safe_inference,
+    sorted_periods,
+    validate_binary,
+    without_unordered_categories,
+)
 
 
 @dataclass
@@ -529,7 +535,8 @@ def placebo_timing_test(
         _require_placebo_columns(
             data, estimator_kwargs, outcome=outcome, treatment=treatment, time=time
         )
-        all_periods = sorted(data[time].unique())
+        data = without_unordered_categories(data, time)
+        all_periods = sorted_periods(data[time])
 
         # Infer post periods if not provided
         if post_periods is None:
@@ -675,7 +682,7 @@ def placebo_group_test(
                 )
             fake_data = fake_data[~fake_data[unit].isin(ever_treated_units)].copy()
 
-        all_periods = sorted(fake_data[time].unique())
+        all_periods = sorted_periods(fake_data[time])
 
         # Infer post periods if not provided
         if post_periods is None:
