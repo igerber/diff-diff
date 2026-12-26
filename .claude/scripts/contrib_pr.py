@@ -76,8 +76,8 @@ _READ_CLOSELY = re.compile(
     r"|tox\.ini|Makefile|\.gitmodules)$|(^|/)\.cargo/|\.pth$|^[^/]+\.py$",
     re.IGNORECASE,
 )
-# Prose that may change after the last local review. Not the methodology: its text is a claim.
-_PROSE = re.compile(r"^(changelog\.d/[^/]+\.md|docs/(?!methodology/).+\.(md|rst)|[A-Z_]+\.md)$")
+# May change after the last local review. Not `docs/`: CI runs the code in some of its pages.
+_FRAGMENT = re.compile(r"^changelog\.d/(?!README)[^/]+\.md$")
 # Files that say whether two PRs, or a PR and a newer ``main``, can affect each other.
 _LIBRARY = re.compile(r"^(diff_diff/.+\.py|rust/.+)$")
 _TESTED = re.compile(r"^(diff_diff/.+\.py|rust/.+|tests/.+|pyproject\.toml)$")
@@ -537,9 +537,9 @@ def same_files(run: Runner, number: int, files: List[Change]) -> List[str]:
 
 
 def tested_main(run: Runner, number: int, sha: str, main: str) -> str:
-    """Which ``main`` CI tests the PR with.
+    """Which ``main`` a new CI run would test the PR with. An earlier run can have had another one.
 
-    GitHub makes a test merge when the PR gets a commit, and a label or a re-run can use that old one.
+    GitHub makes a test merge when the PR gets a commit, and a label can start a run with that old one.
     """
     ref = f"refs/pull/{number}/merge"
     found = _out(run, ["git", "ls-remote", "origin", ref]).split()
@@ -589,6 +589,15 @@ def triage(run: Runner, number: int) -> str:
         re.fullmatch(r"changelog\.d/(?!README)[^/]+\.md", change.path) and change.status != "D"
         for change in files
     )
+    # Both are only hints: a failed lookup must not hide the rest.
+    try:
+        tested = tested_main(run, number, sha, main)
+    except CommandError:
+        tested = "unknown, the lookup failed"
+    try:
+        shared = same_files(run, number, files)
+    except CommandError:
+        shared = ["unknown, the lookup failed"]
     lines = [
         f"pr: {number} ({pr['state']}) {_plain(pr['title'])}",
         f"author: @{login}, {'first PR here' if not earlier else f'{len(earlier)} other PRs here'}",
@@ -613,9 +622,9 @@ def triage(run: Runner, number: int) -> str:
         f"{FREEZE_LABEL}: {'yes' if _frozen(pr) else 'no'}",
         f"changelog fragment: {'yes' if fragment else 'no'}",
         f"suggested tier: {suggest_tier(files, diff)}",
-        f"{main} that CI tests with: {tested_main(run, number, sha, main)}",
+        f"{main} that a new CI run tests with: {tested}",
         *(f"issue: {line}" for line in issue_lines(run, pr, repo["full_name"])),
-        *(f"same library files: {line}" for line in same_files(run, number, files)),
+        *(f"same library files: {line}" for line in shared),
         *(f"STOP: {reason}" for reason in stop),
         *(f"read closely: {reason}" for reason in closely),
     ]
@@ -670,17 +679,14 @@ def mark_read(run: Runner, number: int, sha: str, unseen_inspected: bool = False
 # ---------------------------------------------------------------------------
 
 
-def only_prose_since_review(run: Runner, head: str) -> bool:
-    """Whether HEAD differs from the last commit local review saw in prose only."""
+def only_changelog_since_review(run: Runner, head: str) -> bool:
+    """Whether HEAD differs from the last commit local review saw in changelog fragments only."""
     reviewed = last_reviewed_commit(run)
     if not reviewed or not is_ancestor(run, reviewed, head):
         return False
     files, binary = changes(run, reviewed, head)
     return not binary and all(
-        _PROSE.search(change.path)
-        and not _AGENT_FILE.search(change.path)
-        and change.mode in ("100644", "000000")
-        for change in files
+        _FRAGMENT.search(change.path) and change.mode in ("100644", "000000") for change in files
     )
 
 
@@ -714,7 +720,7 @@ def outgoing(run: Runner, number: int) -> str:
     if head == theirs:
         raise Refused("there is nothing to push")
     unreviewed = last_reviewed_commit(run) != head
-    if unreviewed and not only_prose_since_review(run, head):
+    if unreviewed and not only_changelog_since_review(run, head):
         raise Refused("local review has not seen this commit")
 
     ours = [head, "--not", theirs, published]
@@ -725,7 +731,7 @@ def outgoing(run: Runner, number: int) -> str:
     lines = [f"commits to push to {name}, branch {branch}:"]
     lines += [f"  {_plain(line)}" for line in log.splitlines()]
     if unreviewed:
-        lines.append("since the last local review, only prose changed")
+        lines.append("since the last local review, only changelog fragments changed")
     lines += [f"POSSIBLE SECRET, the maintainer must look: {_plain(hit)}" for hit in hits]
     ref = f"refs/heads/{branch}"
     # HEAD contains the leased commit, so the lease rewrites nothing. It makes git refuse when the

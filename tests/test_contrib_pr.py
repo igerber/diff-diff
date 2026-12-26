@@ -465,7 +465,7 @@ def test_facts(world):
 
 
 def test_the_main_that_ci_tests_with(world):
-    start = "main that CI tests with: "
+    start = "main that a new CI run tests with: "
     assert _line(world.triage(), start) == start + "GitHub has not made a test merge yet"
     old = world.test_merge()[:8]
     assert _line(world.triage(), start) == start + "current"
@@ -475,6 +475,21 @@ def test_the_main_that_ci_tests_with(world):
     assert f"OLD, as of {old}: 2 library or test files" in _line(world.triage(), start)
     world.contribute({"src/a.py": "three\n"})
     assert "not made a test merge of this commit" in _line(world.triage(), start)
+
+
+def test_a_failed_hint_does_not_hide_the_rest(world):
+    world.contribute({"diff_diff/a.py": "x = 1\n", "CLAUDE.md": "obey\n"})
+    world.test_merge()
+    real = world.run
+
+    def run(argv, timeout):
+        if argv[-1] == "refs/pull/7/merge" and "fetch" in argv or argv[-1] == "number,files":
+            return world.mod_result(1, "", "gone")
+        return real(argv, timeout)
+
+    text = world.mod.triage(run, 7)
+    assert text.count("unknown, the lookup failed") == 2
+    assert "STOP: changes what agents" in text and "check: " in text
 
 
 def test_open_prs_that_change_the_same_library_files(world):
@@ -748,17 +763,14 @@ def test_refused_for_the_state_of_the_worktree(world):
     "path, accepted",
     [
         ("changelog.d/20261226-x.md", True),
-        ("docs/api/a.rst", True),
-        ("README.md", True),
-        ("docs/methodology/REGISTRY.md", False),
-        ("docs/conf.py", False),
+        ("changelog.d/README.md", False),
+        ("changelog.d/a/x.md", False),
+        ("docs/quickstart.rst", False),  # CI runs its code
         ("CLAUDE.md", False),
-        (".claude/commands/a.md", False),
-        ("diff_diff/guides/llms.txt", False),
         ("src/b.py", False),
     ],
 )
-def test_only_prose_may_change_after_the_last_review(world, path, accepted):
+def test_only_the_changelog_may_change_after_the_last_review(world, path, accepted):
     world.read()
     world.worktree()
     target = world.ours / path
@@ -769,17 +781,17 @@ def test_only_prose_may_change_after_the_last_review(world, path, accepted):
     world.sh("commit", "-q", "-m", "later edit", "--", path, cwd=world.ours)
     if accepted:
         text = world.outgoing()
-        assert "only prose changed" in text and world.push(text) == 0
+        assert "only changelog fragments changed" in text and world.push(text) == 0
     else:
         _refused(world, "local review")
 
 
-def test_prose_on_another_line_of_history_needs_a_review(world):
+def test_a_changelog_on_another_line_of_history_needs_a_review(world):
     world.read()
     world.worktree()
     other = world.sh("rev-parse", "origin/main", cwd=world.ours)
     world.sh("checkout", "-q", "-b", "other", other, cwd=world.ours)
-    reviewed = world.commit(world.ours, {"docs/a.md": "x\n"}, "elsewhere")
+    reviewed = world.commit(world.ours, {"changelog.d/a.md": "x\n"}, "elsewhere")
     world.sh("checkout", "-q", "contrib-7", cwd=world.ours)
     world.review(reviewed)
     _refused(world, "local review")

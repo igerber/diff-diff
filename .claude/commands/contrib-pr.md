@@ -79,7 +79,8 @@ python3 -I <script> triage --pr "$PR"
 - **`same library files`**: other open PRs that change them. Report one that does the same thing.
 - "the PR's head moved": run it again.
 
-Then draft the opener from the template below and show it. The maintainer posts it before any automated review appears on the PR, so that the contributor knows not to act on that. Not for a PR with a STOP line.
+Then draft the opener from the template below and show it. The maintainer posts it before any automated review appears on the PR, so that the contributor knows not to act on that. Not for a PR with a STOP line, and not when
+the maintainer has written on the PR already.
 
 ### 2. Read the diff
 
@@ -173,10 +174,10 @@ In the worktree:
    SCRATCH="$(git rev-parse --git-path premerge-scan)"; mkdir -p "$SCRATCH"
    python3 -I .claude/scripts/premerge_scan.py --scratch "$SCRATCH" --range origin/main..HEAD
    ```
-3. Repeat until every P0 and P1 has a ruling and nothing is left to fix. A later edit of prose alone (changelog, `docs/`
-   outside `docs/methodology/`) needs no new review: `outgoing` accepts it. When a review keeps finding exceptions to a
+3. Repeat until every P0 and P1 has a ruling and nothing is left to fix. A later edit of nothing but the
+   changelog fragment needs no new review: `outgoing` accepts it. When a review keeps finding exceptions to a
    sentence, remove the claim instead of adding conditions.
-4. **Push** when there is a fix of ours, or when triage says that CI tests with an `OLD` main: the worktree's merge of
+4. **Push** when there is a fix of ours, or when triage says that a new CI run tests with an `OLD` main: the worktree's merge of
    `origin/main` is then pushed too, before CI's review. Run in the worktree:
    ```bash
    PR=123
@@ -219,7 +220,7 @@ In the worktree:
 6. Wait for the checks by running triage every 4 minutes or so. It lists runs that wait for approval as
    they appear: report them. It lists every run of the commit, oldest first: a newer one that skipped or was
    cancelled does not replace an older result. When CI's AI review of the `head` that triage prints leaves nothing to fix, Lint is green and triage shows no conflict,
-   report "ready for your label", with the rulings. If CI tests with an `OLD` main by then, say so: a new push would need a
+   report "ready for your label", with the rulings. If a new run would test with an `OLD` main by then, say so: a new push would need a
    new review, so propose it only when something on `main` since then matters to this PR or fixes a failing test. Adding the label
    again or re-running does not bring a newer `main`. After
    the label, wait in the same way until all checks are done, look at **every** failed job, not only the required ones, and report. A
