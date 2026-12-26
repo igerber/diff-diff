@@ -1,5 +1,6 @@
 """Event study visualization functions."""
 
+import textwrap
 import warnings
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
 
@@ -371,7 +372,7 @@ def plot_event_study(
 
         if isinstance(results, EventStudyResults):
             stored_alpha = getattr(results, "alpha", None)
-            if stored_alpha is not None and not np.isclose(float(stored_alpha), alpha):
+            if stored_alpha is not None and not np.isclose(float(stored_alpha), alpha, atol=0):
                 warnings.warn(
                     f"plot_event_study(alpha={alpha}) does not apply to an "
                     "EventStudyResults container: the stored intervals "
@@ -1260,6 +1261,32 @@ def _honest_raw_route_periods(
     return retained
 
 
+def _m_text(m: float) -> str:
+    """``M`` with two decimals, or more when rounding would change it (0.004 is not 0.00)."""
+    return f"{m:.2f}" if float(f"{m:.2f}") == m else repr(float(m))
+
+
+def _honest_target(honest_results: Any, n_periods: int) -> Dict[str, Any]:
+    """The one robust interval of a HonestDiD fit, placed to the right of the periods."""
+    name = str(getattr(honest_results, "target_label", None) or "Average effect")
+    # A custom weight vector can be long: then only the hover text lists it.
+    short = name if len(name) <= 40 else name.split(" (")[0][:40]
+    lower, upper = float(honest_results.ci_lb), float(honest_results.ci_ub)
+    legend = f"Honest CI, {short} (M={_m_text(honest_results.M)})"
+    drawn = bool(np.isfinite(lower) and np.isfinite(upper))
+    if not drawn:
+        legend += f": [{lower:.4g}, {upper:.4g}], not drawn"
+    return {
+        # The label is wider than a period label, so the gap grows with their number.
+        "x": n_periods + 0.1 * n_periods,
+        "name": name,
+        "tick": textwrap.wrap(short, 15, break_on_hyphens=False),
+        "legend": legend,
+        "estimate": float(getattr(honest_results, "original_estimate", np.nan)),
+        "interval": (lower, upper) if drawn else None,
+    }
+
+
 def plot_honest_event_study(
     honest_results: "HonestDiDResults",
     *,
@@ -1279,19 +1306,21 @@ def plot_honest_event_study(
     backend: str = "matplotlib",
 ) -> Any:
     """
-    Create event study plot with Honest DiD confidence intervals.
+    Create event study plot with the Honest DiD confidence interval.
 
-    Shows both the original confidence intervals (assuming parallel trends)
-    and the robust confidence intervals that allow for bounded violations.
+    Shows the standard confidence interval of each period (assuming parallel
+    trends) and, to the right of the periods, the robust confidence interval of
+    the target of the ``HonestDiD`` fit, which allows for bounded violations.
 
     Parameters
     ----------
     honest_results : HonestDiDResults
-        Results from HonestDiD.fit() that include event_study_bounds.
+        Results from ``HonestDiD.fit()``.
     periods : list, optional
         Periods to plot. If None, uses all periods with defined inference
-        (non-container routes exclude zero/non-finite-SE rows, which carry
-        no honest interval; explicitly requesting one raises ValueError).
+        (non-container routes exclude zero/non-finite-SE rows, which are not
+        part of the sensitivity analysis; explicitly requesting one raises
+        ValueError). The selection does not change the target.
     reference_period : any, optional
         Reference period to show as hollow marker. If None, inferred from
         the results object where possible (a ``reference_period``
@@ -1306,9 +1335,10 @@ def plot_honest_event_study(
     ylabel : str
         Y-axis label.
     original_color : str
-        Color for original (standard) confidence intervals.
+        Color for original (standard) confidence intervals, and for the period
+        estimates when the robust interval is drawn at its target.
     honest_color : str
-        Color for honest (robust) confidence intervals.
+        Color for honest (robust) confidence intervals and their estimates.
     marker : str
         Marker style.
     markersize : int
@@ -1329,9 +1359,22 @@ def plot_honest_event_study(
 
     Notes
     -----
-    This function requires the HonestDiDResults to have been computed
-    with event_study_bounds. If only a scalar bound was computed,
-    use plot_sensitivity() instead.
+    ``HonestDiD.fit()`` returns one robust interval, for one target: by default
+    the average effect over the post-treatment periods, or the combination of
+    them that ``l_vec`` gives. It is not an interval of any single period, so it is
+    drawn once, behind a dotted line and labeled with ``target_label``, with the
+    estimate of that target (``original_estimate``). The periods have only the standard
+    intervals stored by the estimator, at its own ``alpha`` (a ``UserWarning`` names a
+    level that differs from the one of ``HonestDiD``); a withheld one is not drawn. For a robust interval of one period, fit ``HonestDiD`` with
+    an ``l_vec`` that selects it. An interval that is not finite is not drawn, and
+    the legend says so.
+
+    If ``honest_results.event_study_bounds`` is set (``HonestDiD.fit()`` leaves it
+    empty), it maps periods to ``{"ci_lb": ..., "ci_ub": ...}``: these intervals
+    are drawn at their periods, and the target is not drawn.
+
+    With the target, both backends place the periods at equal distances, in calendar
+    order or in the order of ``periods``.
     """
     from scipy import stats as scipy_stats
 
@@ -1342,6 +1385,7 @@ def plot_honest_event_study(
 
     # Extract data from original results
     from diff_diff.results_base import EventStudyResults as _ESR
+    from diff_diff.results_base import _calendar_order
 
     stored_ci_lower: Optional[Dict[Any, float]] = None
     stored_ci_upper: Optional[Dict[Any, float]] = None
@@ -1381,7 +1425,7 @@ def plot_honest_event_study(
         # the caller's label.
         _anchor_period = reference_period if reference_period in _ref_labels else None
         if periods is None:
-            periods = sorted(effects_dict.keys())
+            periods = [k for k in _calendar_order(original_results) if k in effects_dict]
         else:
             _missing = [p for p in periods if p not in effects_dict]
             if _missing:
@@ -1432,23 +1476,38 @@ def plot_honest_event_study(
         ):
             _anchor_period = reference_period
         periods = _honest_raw_route_periods(periods, effects_dict, se_dict, _anchor_period)
+        # The producer's own intervals (bootstrap, survey-t; NaN where it withheld them).
+        stored = {
+            t: data["conf_int"]
+            for t, data in original_results.event_study_effects.items()
+            if data.get("conf_int") is not None
+        }
+        if stored:
+            stored_ci_lower = {t: float(ci[0]) for t, ci in stored.items()}
+            stored_ci_upper = {t: float(ci[1]) for t, ci in stored.items()}
     else:
         raise TypeError("Cannot extract event study data from original_results")
 
-    # Original CIs: the container's STORED intervals where available
-    # (NaN preserved); z-reconstruction from the SE only for input routes
-    # that carry no stored intervals (fit-time CS dict surfaces).
+    # Original CIs: the STORED intervals (NaN preserved); z-reconstruction from the SE
+    # only for a row that stores none (a hand-built dict surface).
     alpha_val = honest_results.alpha
     if stored_ci_lower is not None:
         container_alpha = getattr(original_results, "alpha", None)
-        if container_alpha is not None and not np.isclose(float(container_alpha), alpha_val):
+        if container_alpha is not None and not np.isclose(
+            float(container_alpha), alpha_val, atol=0
+        ):
             # Stored intervals cannot be re-leveled from the SE; label the
             # mismatch instead of silently mixing coverage levels.
+            owner, remedy = (
+                ("container's", "Re-aggregate the container")
+                if isinstance(original_results, _ESR)
+                else ("fit's", "Fit the estimator")
+            )
             warnings.warn(
                 "plot_honest_event_study: the original confidence intervals "
-                "drawn are the container's stored intervals at "
+                f"drawn are the {owner} stored intervals at "
                 f"alpha={container_alpha}, while the HonestDiD intervals "
-                f"are at alpha={alpha_val}. Re-aggregate the container at "
+                f"are at alpha={alpha_val}. {remedy} at "
                 "the HonestDiD level for matching coverage.",
                 UserWarning,
                 stacklevel=2,
@@ -1456,45 +1515,51 @@ def plot_honest_event_study(
     z = scipy_stats.norm.ppf(1 - alpha_val / 2)
 
     effects = [effects_dict[p] for p in periods]
-    if stored_ci_lower is not None and stored_ci_upper is not None:
-        original_ci_lower = [stored_ci_lower[p] for p in periods]
-        original_ci_upper = [stored_ci_upper[p] for p in periods]
-    else:
-        original_ci_lower = [effects_dict[p] - z * se_dict[p] for p in periods]
-        original_ci_upper = [effects_dict[p] + z * se_dict[p] for p in periods]
+    original_ci_lower, original_ci_upper = [], []
+    for p in periods:
+        if stored_ci_lower is not None and stored_ci_upper is not None and p in stored_ci_lower:
+            lower, upper = stored_ci_lower[p], stored_ci_upper[p]
+            if not (np.isfinite(lower) and np.isfinite(upper)):
+                lower = upper = np.nan
+        else:
+            lower, upper = effects_dict[p] - z * se_dict[p], effects_dict[p] + z * se_dict[p]
+        original_ci_lower.append(lower)
+        original_ci_upper.append(upper)
 
-    # Get honest bounds if available for each period. Suppression is keyed
-    # on the VERIFIED anchor, not the caller's reference_period label - a
-    # mislabeled estimated row keeps its computed honest interval.
-    _nan_bounds = {"ci_lb": np.nan, "ci_ub": np.nan}
+    # Robust intervals: per period where the caller supplied them, else the one
+    # interval of the fit at its own target - never repeated over the periods.
+    honest_ci_lower = [np.nan] * len(periods)
+    honest_ci_upper = [np.nan] * len(periods)
+    honest_note = None
+    target = None
     if honest_results.event_study_bounds:
-        # The reference row is a normalization constraint with no honest
-        # interval: tolerate its absence from per-period bounds (other
-        # rows stay strict - a missing real row is a caller error).
-        honest_ci_lower = [
-            (
-                honest_results.event_study_bounds.get(p, _nan_bounds)
-                if p == _anchor_period
-                else honest_results.event_study_bounds[p]
-            )["ci_lb"]
-            for p in periods
-        ]
-        honest_ci_upper = [
-            (
-                honest_results.event_study_bounds.get(p, _nan_bounds)
-                if p == _anchor_period
-                else honest_results.event_study_bounds[p]
-            )["ci_ub"]
-            for p in periods
-        ]
+        undrawn = 0
+        for i, p in enumerate(periods):
+            if p not in honest_results.event_study_bounds:
+                continue
+            row = honest_results.event_study_bounds[p]
+            if np.isfinite(row["ci_lb"]) and np.isfinite(row["ci_ub"]):
+                honest_ci_lower[i], honest_ci_upper[i] = row["ci_lb"], row["ci_ub"]
+            elif p != _anchor_period:
+                undrawn += 1
+        if undrawn:
+            honest_note = f"Honest CI not finite at {undrawn} period(s), not drawn"
+        elif not np.isfinite(honest_ci_lower).any():
+            honest_note = "No honest CI for the plotted periods"
     else:
-        # Scalar bounds apply to every ESTIMATED period; the reference is
-        # a constraint, never painted with the aggregate honest interval.
-        honest_ci_lower = [np.nan if p == _anchor_period else honest_results.ci_lb for p in periods]
-        honest_ci_upper = [np.nan if p == _anchor_period else honest_results.ci_ub for p in periods]
+        target = _honest_target(honest_results, len(periods))
 
     if backend == "plotly":
+        labels = None
+        if target is not None or getattr(original_results, "_declared_categories", None):
+            # Drawn at positions, as matplotlib does: the target has no place among the
+            # labels, and plotly would sort them again.
+            labels, periods = list(periods), list(range(len(periods)))
+            reference_period = (
+                labels.index(reference_period) if reference_period in labels else None
+            )
         return _render_honest_event_study_plotly(
+            labels=labels,
             periods=periods,
             effects=effects,
             original_ci_lower=original_ci_lower,
@@ -1502,6 +1567,8 @@ def plot_honest_event_study(
             honest_ci_lower=honest_ci_lower,
             honest_ci_upper=honest_ci_upper,
             honest_M=honest_results.M,
+            honest_note=honest_note,
+            target=target,
             reference_period=reference_period,
             title=title,
             xlabel=xlabel,
@@ -1521,6 +1588,8 @@ def plot_honest_event_study(
         honest_ci_lower=honest_ci_lower,
         honest_ci_upper=honest_ci_upper,
         honest_M=honest_results.M,
+        honest_note=honest_note,
+        target=target,
         reference_period=reference_period,
         figsize=figsize,
         title=title,
@@ -1545,6 +1614,8 @@ def _render_honest_event_study_mpl(
     honest_ci_lower,
     honest_ci_upper,
     honest_M,
+    honest_note,
+    target,
     reference_period,
     figsize,
     title,
@@ -1580,33 +1651,58 @@ def _render_honest_event_study_mpl(
     # estimate, and estimate-centered yerr goes negative there.
 
     # Plot original CIs (thinner, background)
-    mid_orig = [(lo + hi) / 2.0 for lo, hi in zip(original_ci_lower, original_ci_upper)]
-    half_orig = [abs(hi - lo) / 2.0 for lo, hi in zip(original_ci_lower, original_ci_upper)]
-    ax.errorbar(
-        x_vals,
-        mid_orig,
-        yerr=half_orig,
-        fmt="none",
-        color=original_color,
-        capsize=capsize - 1,
-        linewidth=1,
-        alpha=0.6,
-        label="Standard CI",
-    )
+    if np.isfinite(original_ci_lower).any():
+        mid_orig = [(lo + hi) / 2.0 for lo, hi in zip(original_ci_lower, original_ci_upper)]
+        half_orig = [abs(hi - lo) / 2.0 for lo, hi in zip(original_ci_lower, original_ci_upper)]
+        ax.errorbar(
+            x_vals,
+            mid_orig,
+            yerr=half_orig,
+            fmt="none",
+            color=original_color,
+            capsize=capsize - 1,
+            linewidth=1,
+            alpha=0.6,
+            label="Standard CI",
+        )
 
-    # Plot honest CIs (thicker, foreground)
-    mid_honest = [(lo + hi) / 2.0 for lo, hi in zip(honest_ci_lower, honest_ci_upper)]
-    half_honest = [abs(hi - lo) / 2.0 for lo, hi in zip(honest_ci_lower, honest_ci_upper)]
-    ax.errorbar(
-        x_vals,
-        mid_honest,
-        yerr=half_honest,
-        fmt="none",
-        color=honest_color,
-        capsize=capsize,
-        linewidth=2,
-        label=f"Honest CI (M={honest_M:.2f})",
-    )
+    # Plot honest CIs (thicker, foreground): per period, or once at the target
+    honest_label = f"Honest CI (M={_m_text(honest_M)})"
+    honest_x = x_vals
+    if target is not None:
+        honest_label = target["legend"]
+        honest_x = [target["x"]]
+        lower, upper = target["interval"] or (np.nan, np.nan)
+        honest_ci_lower, honest_ci_upper = [lower], [upper]
+        ax.axvline((len(periods) - 1 + target["x"]) / 2, color="gray", linestyle=":", linewidth=1)
+        if np.isfinite(target["estimate"]):
+            ax.plot(
+                target["x"],
+                target["estimate"],
+                marker=marker,
+                markersize=markersize,
+                color=honest_color,
+                zorder=3,
+            )
+    if np.isfinite(honest_ci_lower).any():
+        mid_honest = [(lo + hi) / 2.0 for lo, hi in zip(honest_ci_lower, honest_ci_upper)]
+        half_honest = [abs(hi - lo) / 2.0 for lo, hi in zip(honest_ci_lower, honest_ci_upper)]
+        ax.errorbar(
+            honest_x,
+            mid_honest,
+            yerr=half_honest,
+            fmt="none",
+            color=honest_color,
+            capsize=capsize,
+            linewidth=2,
+            label=honest_label,
+        )
+    elif target is not None:
+        honest_note = honest_label
+    if honest_note:
+        # legend text only
+        ax.errorbar([], [], yerr=[], fmt="none", ecolor="none", label=honest_note)
+    point_color = honest_color if target is None else original_color
 
     # Plot point estimates
     for i, (x, effect, period) in enumerate(zip(x_vals, effects, periods)):
@@ -1618,18 +1714,25 @@ def _render_honest_event_study_mpl(
                 marker=marker,
                 markersize=markersize,
                 markerfacecolor="white",
-                markeredgecolor=honest_color,
+                markeredgecolor=point_color,
                 markeredgewidth=2,
                 zorder=3,
             )
         else:
-            ax.plot(x, effect, marker=marker, markersize=markersize, color=honest_color, zorder=3)
+            ax.plot(x, effect, marker=marker, markersize=markersize, color=point_color, zorder=3)
 
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.set_title(title)
-    ax.set_xticks(x_vals)
-    ax.set_xticklabels([str(p) for p in periods])
+    ticks, tick_labels = x_vals, [str(p) for p in periods]
+    if target is not None:
+        ticks, tick_labels = ticks + [target["x"]], tick_labels + ["\n".join(target["tick"])]
+    ax.set_xticks(ticks)
+    tick_texts = ax.set_xticklabels(tick_labels)
+    # About 8 characters fit side by side per inch of figure width
+    if sum(len(str(p)) + 1 for p in periods) > 8 * fig.get_figwidth():
+        for text in tick_texts[: len(periods)]:
+            text.set(rotation=45, ha="right", rotation_mode="anchor")
     ax.legend(loc="best")
     ax.grid(True, alpha=0.3, axis="y")
 
@@ -1643,6 +1746,7 @@ def _render_honest_event_study_mpl(
 
 def _render_honest_event_study_plotly(
     *,
+    labels,
     periods,
     effects,
     original_ci_lower,
@@ -1650,6 +1754,8 @@ def _render_honest_event_study_plotly(
     honest_ci_lower,
     honest_ci_upper,
     honest_M,
+    honest_note,
+    target,
     reference_period,
     title,
     xlabel,
@@ -1691,11 +1797,12 @@ def _render_honest_event_study_plotly(
         honest_ci_lower,
         honest_ci_upper,
         color=honest_color,
-        name=f"Honest CI (M={honest_M:.2f})",
+        name=f"Honest CI (M={_m_text(honest_M)})",
         group="honest",
     )
 
     # Point estimates
+    point_color = honest_color if target is None else original_color
     is_ref = [p == reference_period for p in periods]
     non_ref_p = [p for p, r in zip(periods, is_ref) if not r]
     non_ref_e = [e for e, r in zip(effects, is_ref) if not r]
@@ -1710,7 +1817,7 @@ def _render_honest_event_study_plotly(
                 x=non_ref_p,
                 y=non_ref_e,
                 mode="markers",
-                marker=dict(color=honest_color, size=markersize, symbol=symbol),
+                marker=dict(color=point_color, size=markersize, symbol=symbol),
                 name="Effect",
             )
         )
@@ -1725,13 +1832,73 @@ def _render_honest_event_study_plotly(
                     color="white",
                     size=markersize,
                     symbol=symbol,
-                    line=dict(color=honest_color, width=2),
+                    line=dict(color=point_color, width=2),
                 ),
                 name="Reference",
             )
         )
 
     _plotly_default_layout(fig, title=title, xlabel=xlabel, ylabel=ylabel)
+    ticks, tick_labels = list(periods), []
+    if labels is not None:
+        # ``periods`` are positions: show the labels on the ticks and on hover.
+        tick_labels = [str(p) for p in labels]
+        fig.for_each_trace(
+            lambda t: t.update(
+                customdata=[str(labels[x]) for x in t.x],
+                hovertemplate="Period: %{customdata}<br>Effect: %{y:.4f}<extra></extra>",
+            ),
+            selector=dict(mode="markers"),
+        )
+    if target is not None:
+        x = target["x"]
+        ticks.append(x)
+        tick_labels.append("<br>".join(target["tick"]))
+        fig.add_vline(
+            x=(len(periods) - 1 + x) / 2, line_dash="dot", line_color="gray", line_width=1
+        )
+        if target["interval"] is None:
+            honest_note = target["legend"]
+        else:
+            fig.add_trace(
+                go.Scatter(
+                    x=[x, x],
+                    y=list(target["interval"]),
+                    mode="lines+markers",
+                    line=dict(color=honest_color, width=2),
+                    marker=dict(
+                        symbol="line-ew", size=markersize, line=dict(color=honest_color, width=2)
+                    ),
+                    name="<br>".join(textwrap.wrap(target["legend"], 32)),
+                    text=[target["name"]] * 2,
+                    hovertemplate="%{text}<br>Honest CI bound: %{y:.4f}<extra></extra>",
+                )
+            )
+        if np.isfinite(target["estimate"]):
+            fig.add_trace(
+                go.Scatter(
+                    x=[x],
+                    y=[target["estimate"]],
+                    mode="markers",
+                    marker=dict(color=honest_color, size=markersize, symbol=symbol),
+                    name="Target estimate",
+                    text=[target["name"]],
+                    hovertemplate="%{text}<br>Estimate: %{y:.4f}<extra></extra>",
+                )
+            )
+    if honest_note:
+        # legend text only
+        fig.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="lines",
+                line=dict(color="rgba(0,0,0,0)"),
+                name="<br>".join(textwrap.wrap(honest_note, 32)),
+            )
+        )
+    if labels is not None:
+        fig.update_xaxes(tickmode="array", tickvals=ticks, ticktext=tick_labels)
 
     if show:
         fig.show()

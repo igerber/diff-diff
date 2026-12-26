@@ -104,7 +104,8 @@ def etwfe_result():
 
 
 # ---------------------------------------------------------------------------
-# M-030 (removed): DiD.fit time= -> post=; M-031 (shimmed, name kept for the
+# M-030 (shimmed, name kept for the Conley calendar column): DiD.fit time= -> post=,
+# with M-158 (done): time= without Conley raises; M-031 (shimmed, name kept for the
 # staggered calendar column) + M-085 (done): TripleDifference.fit time= raises in 2x2x2
 # ---------------------------------------------------------------------------
 
@@ -121,14 +122,19 @@ class TestTimeToPost:
         _assert_no_future_warning(record)
         assert r_kw.att == r_pos.att == r_form.att
 
-    def test_did_time_raises_typeerror(self, did_2x2):
-        """M-030 removal pin: ``time=`` is no longer a ``DiD.fit`` parameter."""
+    def test_did_time_raises_naming_post(self, did_2x2):
+        """M-030 / M-158: ``time=`` is the calendar of a Conley fit, never the post dummy."""
         from diff_diff import DifferenceInDifferences as DiD
 
-        with pytest.raises(TypeError, match=_unexpected("time")):
-            DiD().fit(did_2x2, outcome="y", treatment="d", time="p")
-        with pytest.raises(TypeError, match=_unexpected("time")):
-            DiD().fit(did_2x2, outcome="y", treatment="d", post="p", time="p")
+        conley = dict(
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=100.0,
+            conley_lag_cutoff=0,
+        )
+        for est, kw in ((DiD(), {}), (DiD(), {"post": "p"}), (DiD(**conley), {})):
+            with pytest.raises(ValueError, match=r"calendar period column.*as\s+post="):
+                est.fit(did_2x2, outcome="y", treatment="d", time="p", **kw)
 
     def test_ddd_time_raises_naming_post(self, ddd_2x2x2):
         """M-085: in 2x2x2 mode ``time=`` is the staggered calendar column only."""

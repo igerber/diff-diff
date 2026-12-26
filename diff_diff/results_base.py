@@ -435,6 +435,12 @@ class EventStudyResults(BaseResults):
     #: must be recoverable from the container. None from every builder
     #: (only the TwoWayFixedEffects event-study producer sets it).
     estimation_spec: Optional[str] = None
+    # Internal: every category of an ordered categorical time column, in the
+    # declared order, and whether it has a row; None for other columns. The
+    # rows then follow that order, which the labels alone do not show
+    # ("Apr" sorts before "Jan"). Consumers that need the calendar order read
+    # it with ``_calendar_order``.
+    _declared_categories: Optional[Tuple[Tuple[Any, bool], ...]] = field(default=None, repr=False)
 
     _ARRAY_FIELDS = (
         "att",
@@ -1187,14 +1193,14 @@ class _EventStudyCorePayload:
     event-study mode, which builds the unified :class:`EventStudyResults`
     surface from it (:func:`_from_event_study_payload`). Carries exactly what
     the surface builder reads: per-period arrays index-aligned to ``periods``
-    (the core's SORTED non-reference iteration order), the partition and
+    (the core's non-reference iteration order, which is calendar order), the partition and
     alpha, the full-design vcov with the interaction column map (for the
     event-study vcov sub-block) and the survey metadata (for the scalar
     ``df_survey``). ``eq=False``: the generated ``__eq__``/``__hash__`` would
     raise on the ndarray fields.
     """
 
-    # Per-period inference (one entry per non-reference period, sorted).
+    # Per-period inference (one entry per non-reference period, in calendar order).
     periods: List[Any]
     att: np.ndarray
     se: np.ndarray
@@ -1213,6 +1219,11 @@ class _EventStudyCorePayload:
     interaction_indices: Dict[Any, int]
     # Shared provenance (the survey df is resolved from it).
     survey_metadata: Optional[Any]
+    # All periods in the order an ordered categorical time column declares;
+    # None when the labels sort into calendar order.
+    declared_calendar: Optional[List[Any]] = None
+    # The column's categories, the ones without rows included.
+    declared_categories: Optional[List[Any]] = None
 
 
 # Ticks per nanosecond for numpy units finer than a nanosecond.
@@ -1330,10 +1341,23 @@ def _calendar_match_key(label: Any) -> Any:
     return c
 
 
+def _calendar_order(surface: EventStudyResults) -> List[Any]:
+    """The surface's period labels in calendar order.
+
+    That is the row order when the time column declared its order (an ordered
+    categorical), else the sorted labels: a hand-built container may hold its
+    rows in any order.
+    """
+    labels = surface.event_time.tolist()
+    return labels if surface._declared_categories is not None else sorted(labels)
+
+
 def _calendar_label_array(labels: List[Any]) -> np.ndarray:
     """Label array that keeps pandas temporal scalars as objects (``np.asarray``
-    would coerce them to ``datetime64`` / ``timedelta64`` on some versions)."""
-    if any(isinstance(x, (pd.Timestamp, pd.Timedelta)) for x in labels):
+    would coerce them to ``datetime64`` / ``timedelta64`` on some versions), and
+    strings mixed with other labels (it would turn them all into strings)."""
+    n_str = sum(isinstance(x, str) for x in labels)
+    if 0 < n_str < len(labels) or any(isinstance(x, (pd.Timestamp, pd.Timedelta)) for x in labels):
         out = np.empty(len(labels), dtype=object)
         out[:] = labels
         return out
@@ -1361,6 +1385,8 @@ def _calendar_surface_from_arrays(
     base_period: Any = None,
     anticipation: Any = None,
     reference_event_times: Any = None,
+    declared_calendar: Optional[List[Any]] = None,
+    declared_categories: Optional[List[Any]] = None,
 ) -> EventStudyResults:
     """Build the calendar-keyed surface from index-aligned per-period arrays.
 
@@ -1370,7 +1396,10 @@ def _calendar_surface_from_arrays(
     already be SORTED (the caller supplies the
     non-reference labels in sorted order and the arrays aligned to them);
     an explicit raise guards that contract - a silent re-sort of the labels
-    alone would pair labels with the wrong values. The reference row is
+    alone would pair labels with the wrong values. ``declared_calendar`` holds
+    all periods, the reference included, in the order an ordered categorical
+    declares, and replaces the sorted order; ``declared_categories`` also has
+    the categories without rows. The reference row is
     inserted (``is_reference``, NaN inference); the event-study vcov is the
     sub-block of ``full_vcov`` selected by ``interaction_indices`` - pure
     indexing of stored entries, no recomputation; per-period ``df`` comes
@@ -1388,12 +1417,20 @@ def _calendar_surface_from_arrays(
         interaction_indices = {_c(k): v for k, v in interaction_indices.items()}
     if isinstance(df_map, dict):
         df_map = {_c(k): v for k, v in df_map.items()}
-    if periods != sorted(periods):
+    if declared_calendar is not None:
+        all_periods = [_c(p) for p in declared_calendar]
+        if periods != [p for p in all_periods if p != ref]:
+            raise ValueError(
+                "_calendar_surface_from_arrays requires `periods` in the declared order "
+                f"{all_periods!r} (got {periods!r})."
+            )
+    elif periods != sorted(periods):
         raise ValueError(
             "_calendar_surface_from_arrays requires `periods` in sorted order "
             f"(got {periods!r}); the per-period arrays are index-aligned to it."
         )
-    all_periods = sorted(periods + [ref]) if ref is not None else periods
+    else:
+        all_periods = sorted(periods + [ref]) if ref is not None else periods
     pos = {p: i for i, p in enumerate(periods)}
 
     n_rows = len(all_periods)
@@ -1459,6 +1496,11 @@ def _calendar_surface_from_arrays(
         reference_event_times=(
             tuple(reference_event_times) if reference_event_times is not None else None
         ),
+        _declared_categories=(
+            tuple((c, c in all_periods) for c in map(_c, declared_categories or all_periods))
+            if declared_calendar is not None
+            else None
+        ),
     )
 
 
@@ -1491,6 +1533,8 @@ def _from_event_study_payload(
         source=source,
         estimation_spec=estimation_spec,
         df_survey=_scalar_df_survey_from_metadata(payload.survey_metadata),
+        declared_calendar=payload.declared_calendar,
+        declared_categories=payload.declared_categories,
     )
 
 

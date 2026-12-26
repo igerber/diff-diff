@@ -150,8 +150,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
     block-decomposed panel sandwich (matches R ``conleyreg`` with
     ``lag_cutoff > 0``).** Pass ``conley_coords=(lat_col, lon_col)``,
     ``conley_cutoff_km=<float>``, and ``conley_lag_cutoff=<int>`` on the
-    constructor; the ``time`` / ``unit`` arrays are auto-derived from the
-    estimator's ``time`` and ``unit`` column-name arguments at fit-time.
+    constructor; the period and unit arrays come from the ``time`` and
+    ``unit`` column names passed to ``fit`` (a static fit with one row per unit and
+    ``post`` value may leave ``time`` out).
     The sandwich sums within-period spatial pairs plus within-unit
     Bartlett serial pairs (lag=0 excluded to avoid double-counting); this
     is NOT a multiplicative product kernel. FWL composability: the
@@ -203,7 +204,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             Name of treatment indicator column.
         post : str
             Static mode: name of the 0/1 post-treatment indicator column
-            (passing ``time=`` in static mode raises - see ``time``). Not
+            (``time=`` never stands in for it - see ``time``). Not
             accepted in event-study mode (which takes the calendar ``time=``
             instead).
         unit : str
@@ -237,7 +238,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             see the class Notes.
         reference_period : any, optional
             Event-study mode: the omitted (reference) period. Defaults to
-            the last pre-treatment period (e=-1 convention).
+            the last pre-treatment period (e=-1 convention). Periods are
+            ordered by value (strings alphabetically), an ordered categorical
+            ``time`` column by its categories.
         post_periods : list
             Event-study mode: the post-treatment period values. REQUIRED
             (non-empty) when ``event_study=True``: the treatment boundary
@@ -247,9 +250,21 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         time : str
             Event-study mode: the calendar time column (keyword-only in
             practice - positional slot 4 belongs to ``post``). In static
-            mode ``time=`` is not accepted: it means the calendar
-            column only, and passing it raises ``ValueError`` naming
+            mode it is used only with ``vcov_type="conley"``, next to
+            ``post=``: the Conley sandwich sums spatial pairs within a calendar
+            period and counts ``conley_lag_cutoff`` in periods; the estimate does
+            not use it. Pass it there whenever the panel spans more than two
+            dates: without it ``post`` is taken as the period. Leaving it out raises
+            ``ValueError`` when a unit has several rows with the same ``post``
+            value; a panel in which no unit has is not detected. A label with more than
+            one ``post`` value raises ``ValueError``: use labels that do not repeat, and
+            a staggered estimator such as :class:`CallawaySantAnna` when groups are
+            treated at different dates. Periods are ordered by value (strings
+            alphabetically), an ordered categorical by its categories. Any other static fit raises ``ValueError`` naming
             ``post=``.
+
+            .. versionchanged:: 4.4
+               Accepted in static mode with ``vcov_type="conley"``.
 
             .. versionchanged:: 4.0
                ``time=`` is no longer an alias for ``post``; use ``post=``
@@ -271,7 +286,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             If a covariate name collides with a reserved structural term name
             or duplicates another covariate; if event-study-only parameters
             are passed with ``event_study=False``; if ``time=`` is passed in
-            static mode; if ``post=`` is passed in
+            static mode without ``vcov_type="conley"``; if ``post=`` is passed in
             event-study mode; if ``spec="within"`` lacks ``unit=``; or if
             ``inference="wild_bootstrap"`` is combined with event-study mode
             (the wild cluster bootstrap covers the static ATT only).
@@ -341,20 +356,25 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         # 3.x it was the deprecated alias for `post`, row M-082): both supplied
         # keeps the both-supplied error; time= alone raises rather than being
         # reinterpreted as the post dummy (the TripleDifference M-085 pattern).
-        if post is not NOT_SUPPLIED and time is not NOT_SUPPLIED:
+        # Conley also needs the calendar in static mode, next to post= (row M-158).
+        conley = self.vcov_type == "conley"
+        if post is not NOT_SUPPLIED and time is not NOT_SUPPLIED and not conley:
             raise ValueError(
                 "TwoWayFixedEffects.fit: got both post= and time=; in static mode "
-                "pass only post= (time= is the event-study calendar column)."
+                "pass only post= (time= is the calendar column, used there only with "
+                "vcov_type='conley')."
             )
-        if time is not NOT_SUPPLIED:
+        if time is not NOT_SUPPLIED and post is NOT_SUPPLIED:
             raise ValueError(
                 "TwoWayFixedEffects.fit: in static mode (event_study=False) time= is "
-                "the event-study calendar column only; pass the 0/1 "
+                "the calendar column only; pass the 0/1 "
                 "post-treatment indicator as post=."
             )
         require_arg("TwoWayFixedEffects.fit", "post", post)
         require_arg("TwoWayFixedEffects.fit", "unit", unit)
-        # Body-local name; the public static parameter is post (M-082).
+        # Body-local names: `time` is the public static post= (M-082), `calendar` the
+        # period column of the Conley sums.
+        calendar = None if time is NOT_SUPPLIED else time
         time = post
 
         # Validate unit column exists
@@ -390,7 +410,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         # with the original (un-demeaned) time / unit vectors and coords
         # yields the correct block-decomposed sandwich.
         if self.vcov_type == "conley":
-            from diff_diff.conley import _validate_conley_estimator_inputs
+            from diff_diff.conley import (
+                _conley_periods,
+                _static_conley_time,
+                _validate_conley_estimator_inputs,
+            )
 
             _validate_conley_estimator_inputs(
                 estimator_name="TwoWayFixedEffects",
@@ -402,6 +426,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 survey_design=survey_design,
                 inference=self.inference,
                 cluster=user_cluster,
+            )
+            calendar = _static_conley_time(
+                "TwoWayFixedEffects", data, unit=unit, post=time, time=calendar
             )
 
         # Check for staggered treatment timing and warn if detected
@@ -723,11 +750,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     data[self.conley_coords[1]].values.astype(np.float64),
                 ]
             )
-            # Preserve the original time-label dtype (int, datetime64, pd.Period,
-            # string). `_compute_conley_vcov` normalizes to dense 0..T-1 codes
+            # Not coerced to float: labels can be datetime64, pd.Period or
+            # strings. `_compute_conley_vcov` normalizes to dense 0..T-1 codes
             # internally; float coercion here would break datetime64 / Period /
             # string encodings before the normalizer runs.
-            _conley_time_arr: Optional[np.ndarray] = np.asarray(data[time].values)
+            _conley_time_arr: Optional[np.ndarray] = _conley_periods(data[calendar])
             _conley_unit_arr: Optional[np.ndarray] = data[unit].values
             # Combined spatial + cluster product kernel: thread the user's
             # EXPLICIT cluster=<col> through when set. TWFE's default auto-

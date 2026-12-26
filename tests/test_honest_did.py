@@ -1407,6 +1407,51 @@ class TestDCDHIntegration:
             with pytest.raises(ValueError, match="No placebo horizons with finite SEs"):
                 compute_honest_did(results)
 
+    @pytest.mark.parametrize("route", ["container", "native"])
+    @pytest.mark.parametrize("base_period", ["universal", "varying"])
+    def test_label_names_the_selected_event_time(self, route, base_period):
+        """With anticipation the first weight is event time -1, not the onset."""
+        from diff_diff import CallawaySantAnna, generate_staggered_data
+
+        df = generate_staggered_data(n_units=120, n_periods=9, cohort_periods=[5, 7], seed=1)
+        fit = CallawaySantAnna(base_period=base_period, anticipation=1).fit(
+            df, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        surface = fit.aggregate("event_study")
+        effect = dict(zip(surface.event_time.tolist(), surface.att))
+        if route == "native":
+            surface = legacy_standin(fit)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            n = len(compute_honest_did(surface).post_periods_used)
+            first, onset = (compute_honest_did(surface, l_vec=np.eye(n)[k]) for k in (0, 1))
+        assert first.target_label == "Effect at event time -1"
+        assert first.original_estimate == pytest.approx(effect[-1])
+        assert "on-impact" not in first.summary()
+        assert onset.target_label == "Effect at event time 0 (on-impact)"
+        assert onset.original_estimate == pytest.approx(effect[0])
+
+    def test_dcdh_label_names_the_horizon(self):
+        results = self._fit_dcdh()
+        labels = [compute_honest_did(results, l_vec=v).target_label for v in np.eye(2)]
+        assert labels == ["Effect at horizon 1 (on-impact)", "Effect at horizon 2"]
+
+    def test_calendar_label_names_the_period(self):
+        surface = calendar_surface(
+            {1: (0.05, 0.1), 2: (0.0, 0.1), 4: (0.5, 0.12), 5: (0.6, 0.13)},
+            reference=3,
+            post_periods=[4, 5],
+        )
+        labels = [compute_honest_did(surface, l_vec=v).target_label for v in np.eye(2)]
+        assert labels == ["Effect at period 4 (on-impact)", "Effect at period 5"]
+        # A small second weight is another target.
+        both = compute_honest_did(surface, l_vec=np.array([1.0, 1e-8])).target_label
+        assert both == "Custom l_vec ([1.0, 1e-08])"
+        even = [[0.5, 0.5], [0.5000000000004, 0.4999999999996]]
+        labels = [compute_honest_did(surface, l_vec=np.array(v)).target_label for v in even]
+        assert labels[0] == "Equal-weight avg over post horizons"
+        assert labels[1].startswith("Custom l_vec")
+
     def test_dcdh_standalone_surfaces_target_metadata(self):
         """Standalone HonestDiDResults summary/to_dict include target metadata."""
         results = self._fit_dcdh()

@@ -80,10 +80,14 @@ did.fit(
     covariates: list[str] = None,          # Linear control variables
     fixed_effects: list[str] = None,       # Low-dimensional FE (dummy variables)
     absorb: list[str] = None,             # High-dimensional FE (within-transformation)
+    survey_design: SurveyDesign = None,    # Design-based inference
+    unit: str = None,                      # Unit column; required with vcov_type="conley"
+    *,
+    time: str = None,                      # Calendar period column, with vcov_type="conley" only; pass it there whenever the panel spans more than two dates
 ) -> DiDResults
 ```
 
-The `time=` alias for `post=` and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
+The `time=` alias for `post=` (`time=` is now the calendar column of a Conley fit) and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
 
 **Usage:**
 
@@ -123,14 +127,14 @@ twfe.fit(
     data: pd.DataFrame,
     outcome: str,
     treatment: str,
-    post: str,                    # the static 0/1 post dummy; passing time= in static mode raises (use post=)
+    post: str,                    # the static 0/1 post dummy; time= is never a substitute for it
     unit: str,
     covariates: list[str] = None,
     event_study: bool = False,    # per-period event study returning EventStudyResults
     spec: str = "within",         # "within" (unit-FE event study) | "pooled" (the pooled design of the former MultiPeriodDiD class)
     reference_period: Any = None, # ES mode: omitted period (default: last pre-period, e=-1)
     post_periods: list = None,    # ES mode: post-treatment period values
-    time: str = ...,              # ES mode: the CALENDAR column (keyword); static mode: raises - pass post=
+    time: str = ...,              # the CALENDAR column (keyword): ES mode, and static mode with vcov_type="conley" (next to post=); other static fits raise
 ) -> DiDResults | EventStudyResults
 ```
 
@@ -150,6 +154,11 @@ es = twfe.fit(data, outcome='y', treatment='treated', unit='unit_id',
               event_study=True, time='period', post_periods=[4, 5, 6, 7])
 print(es.summary())
 ```
+
+Periods are ordered by value, which sets the default reference (the last pre-period) and the
+row order. Strings and unordered categoricals sort alphabetically: number the periods, or pass
+an ordered categorical (`pd.Categorical(months, categories=["Jan", "Feb", ...], ordered=True)`),
+whose declared order is used.
 
 **Note:** TWFE can be biased with staggered treatment timing and heterogeneous effects. Consider CallawaySantAnna, SunAbraham, or ImputationDiD for staggered designs.
 
@@ -2614,7 +2623,8 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 | `original_estimate` | `float` | Original point estimate |
 | `original_se` | `float` | Original SE |
 | `ci_method` | `str` | "FLCI" or "C-LF" |
-| `event_study_bounds` | `dict` | Per-period bounds (optional) |
+| `target_label` | `str` | What the bounds and CI are for: the average post-treatment effect, or the `l_vec` combination |
+| `event_study_bounds` | `dict` | Per-period bounds set by the caller, for `plot_honest_event_study`; `fit()` leaves it `None` |
 
 **Properties:** `is_significant` (CI excludes zero)
 
@@ -2981,7 +2991,7 @@ plot_sensitivity(
 from diff_diff import plot_honest_event_study
 
 plot_honest_event_study(
-    honest_results,                    # HonestDiDResults with event_study_bounds
+    honest_results,                    # HonestDiDResults from HonestDiD.fit()
     periods=None,
     reference_period=None,
     figsize=(10, 6),
@@ -2990,6 +3000,11 @@ plot_honest_event_study(
     show=True,
 )
 ```
+
+The periods have standard intervals. The robust interval of the fit is drawn once,
+beside them, at its target (`target_label`, by default the average post-treatment
+effect): it is not an interval of any single period. For one period, fit `HonestDiD`
+with an `l_vec` that selects it.
 
 ### plot_bacon
 
@@ -3293,7 +3308,15 @@ modes:
 `DifferenceInDifferences(vcov_type="conley").fit(..., unit="<col>")` is
 supported. `unit` is a fit-time kwarg (NOT on `__init__`;
 unused unless Conley is set; not part of `get_params()` / `set_params()`)
-mirroring `TwoWayFixedEffects.fit(unit=...)`.
+mirroring `TwoWayFixedEffects.fit(unit=...)`. On a panel that spans more than
+two dates, static fits of both classes also need `time="<calendar col>"`: the
+0/1 `post` column does not say which rows belong to the same period.
+Leaving it out raises `ValueError` when a unit has several rows with one
+`post` value; an unbalanced panel in which no unit has is not detected. Each
+`time` label must have one `post` value in the whole sample (`ValueError`
+otherwise): use labels that do not repeat (a date, not a month name), and a
+staggered estimator such as `CallawaySantAnna` when groups are treated at
+different dates.
 
 ```python
 import numpy as np
@@ -3313,17 +3336,15 @@ se = np.sqrt(np.diag(reg.vcov_))
 
 # Panel design: TWFE with within-unit Bartlett serial HAC.
 # Static TWFE's `post` column is a binary post indicator (treatment * post
-# interaction; passing `time=` in static mode raises - use `post`); only
-# numeric encodings are supported on this surface. `conley_lag_cutoff=1`
-# includes the cross-period pair under the Bartlett taper. For multi-period
-# panels, use the TWFE event-study mode (`event_study=True, time=<calendar
-# col>`; `MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`).
+# interaction). `time` is the calendar column of the Conley sums (any
+# orderable encoding); it can be left out on a two-period panel.
+# `conley_lag_cutoff=1` includes adjacent periods under the Bartlett taper.
 res = TwoWayFixedEffects(
     vcov_type="conley",
     conley_coords=("lat", "lon"),        # column names on `data`
     conley_cutoff_km=500.0,
     conley_lag_cutoff=1,                 # within-unit Bartlett, lag 1 panel period
-).fit(data, outcome="y", treatment="treated", post="post", unit="unit_id")
+).fit(data, outcome="y", treatment="treated", post="post", unit="unit_id", time="period")
 
 # Panel design: multi-period event study (TWFE event-study mode; the same
 # shared core that ran the removed MultiPeriodDiD class).
@@ -3371,12 +3392,11 @@ raw-label differences. Internally, time labels are normalized to dense codes
 `0..T-1` via `np.unique(return_inverse=True)`. For example, the TWFE
 event-study mode with `time` values `(2020, 2021, 2022)` and `(202012, 202101,
 202102)` both
-produce the same codes `(0, 1, 2)` and the same lag matrix. **TWFE caveat:**
-the time-label normalization runs inside `_compute_conley_vcov`, but TWFE's
-own design step `_treatment_post = treated * time` requires numeric `time`;
-non-numeric labels (datetime64, pd.Period, strings) are TWFE-incompatible
-end-to-end. Use the TWFE event-study mode (`event_study=True,
-time=<calendar col>`) if you need datetime/Period/string time labels. **Deviation from R `conleyreg`:** R uses raw `time` values directly
+produce the same codes `(0, 1, 2)` and the same lag matrix. **Labels:**
+the `time` column of a Conley fit, static or event-study, can hold numbers,
+datetime64, pd.Period or strings. Periods are ordered by value, so strings
+(also in an unordered categorical) sort alphabetically: `"Apr"` comes before `"Jan"`.
+Use an ordered categorical to state the order of month names. **Deviation from R `conleyreg`:** R uses raw `time` values directly
 in the lag computation, which silently mishandles non-dense encodings.
 diff-diff is the more robust default; for bit-exact R parity, pass `time`
 as a dense integer index.

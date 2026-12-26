@@ -1217,7 +1217,8 @@ Some estimators expose diagnostics as methods on the result object:
 - `plot_staircase(results, ...)`
 - `plot_honest_event_study(honest_results, ...)` - takes a
   `HonestDiDResults` returned by `compute_honest_did`, not a fit
-  result directly.
+  result directly. Draws its one robust interval beside the periods, at
+  its target (by default the average post-treatment effect).
 - `plot_sensitivity(sensitivity_results, ...)` - takes a
   `SensitivityResults` object (the result of honest-DiD sensitivity
   analysis), not a fit result directly.

@@ -31,7 +31,12 @@ from diff_diff._base import BaseEstimator
 from diff_diff._treated_support import SUPPORT_ATTR, UNITS_PER_PRE_PERIOD, too_few_for
 from diff_diff.aggregation import resolve_inference_df
 from diff_diff.fit_ledger import _user_helper
-from diff_diff.results_base import Diagnostic, _coverage_pct, _validate_vcov_subblock
+from diff_diff.results_base import (
+    Diagnostic,
+    _calendar_order,
+    _coverage_pct,
+    _validate_vcov_subblock,
+)
 from diff_diff.utils import _get_critical_value
 
 #: Opening words of the small-sample warning for smoothness intervals at M = 0.
@@ -698,7 +703,7 @@ def _extract_calendar_container_params(
 
     # Registry geometry scoping: chronological boundary only.
     post_set = set(surface.post_periods)
-    sorted_labels = sorted(_all_labels)
+    sorted_labels = _calendar_order(surface)
     n_post = len(post_set)
     is_suffix = set(sorted_labels[-n_post:]) == post_set
     pre_labels = [p for p in sorted_labels if p not in post_set]
@@ -708,7 +713,7 @@ def _extract_calendar_container_params(
             "HonestDiD requires Registry-valid chronological geometry on "
             "a calendar-scale container: post_periods must be the suffix "
             "of the sorted period grid and the reference must be the last "
-            f"pre-period (got post_periods={sorted(post_set)}, "
+            f"pre-period (got post_periods={[p for p in sorted_labels if p in post_set]}, "
             f"reference={ref_period!r}, periods={sorted_labels}). The "
             "Rambachan-Roth restrictions are built positionally over "
             "consecutive differences around a single pre/post boundary; "
@@ -716,7 +721,8 @@ def _extract_calendar_container_params(
             "that system (see the Methodology Registry HonestDiD Note)."
         )
 
-    # String calendar labels: chronology is unverifiable, and every
+    # String calendar labels (an ordered categorical states its order and is
+    # exempt): chronology is unverifiable, and every
     # ordering step here (and in the FIT that produced a first-party
     # surface - the estimator sorts its calendar the same way) assumes
     # sorted() order. The Rambachan-Roth restrictions are positional over
@@ -725,7 +731,7 @@ def _extract_calendar_container_params(
     # silently shift the l_vec sensitivity target - warn loudly (the
     # pretrends string-label degradation convention; stacklevel=5 as for
     # the vcov-less warning below).
-    if any(isinstance(t, str) for t in _all_labels):
+    if surface._declared_categories is None and any(isinstance(t, str) for t in _all_labels):
         warnings.warn(
             "The event-study container carries STRING calendar labels; "
             "chronological order cannot be verified and is assumed to be "
@@ -797,6 +803,24 @@ def _extract_calendar_container_params(
             "HonestDiD requires at least one identified post-treatment "
             "coefficient (the sensitivity target)."
         )
+
+    # A declared calendar shows periods that no row has. Restrictions built by
+    # position need equal steps between the periods they use.
+    if surface._declared_categories is not None:
+        # The rows are the categories that have one, in the same order.
+        rows = [i for i, (_, has_row) in enumerate(surface._declared_categories) if has_row]
+        used = [rows[_by_label[t]] for t in pre_estimated + [ref_period] + post_estimated]
+        steps = np.diff(used)
+        if np.any(steps != steps[0]):
+            between = surface._declared_categories[used[0] : used[-1]]
+            missing_periods = [t for t, has_row in between if not has_row]
+            raise ValueError(
+                "HonestDiD needs evenly spaced periods, because the Rambachan-Roth "
+                "restrictions compare consecutive periods. The time column declares "
+                f"periods between the ones used that have no rows: {missing_periods}. If they "
+                "are not periods of this calendar, drop them with "
+                "`.cat.remove_unused_categories()` and fit again."
+            )
 
     beta_hat = np.array([float(surface.att[_by_label[t]]) for t in all_estimated])
     ses = [float(surface.se[_by_label[t]]) for t in all_estimated]
@@ -1189,6 +1213,25 @@ def _extract_container_params(
         post_times,
         surface.df_survey,
     )
+
+
+def _single_period_label(results: Any, period: Any) -> str:
+    """Name the one period an ``l_vec`` selects; on-impact only where treatment starts.
+
+    The first tested effect is not always the onset: with ``anticipation=k`` it is event
+    time ``-k``, and a horizon without a standard error is left out.
+    """
+    from diff_diff.chaisemartin_dhaultfoeuille_results import ChaisemartinDHaultfoeuilleResults
+    from diff_diff.results_base import EventStudyResults, _calendar_order
+
+    unit, onset = "event time", 0
+    if isinstance(results, ChaisemartinDHaultfoeuilleResults):
+        unit, onset = "horizon", 1  # dCDH counts the first period of the switch as 1
+    elif isinstance(results, EventStudyResults) and results.time_scale == "calendar":
+        unit = "period"
+        declared = set(results.post_periods or ())
+        onset = next((p for p in _calendar_order(results) if p in declared), None)
+    return f"Effect at {unit} {period}" + (" (on-impact)" if period == onset else "")
 
 
 def _extract_event_study_params(
@@ -3105,11 +3148,10 @@ class HonestDiD(BaseEstimator):
             if len(l_vec) != num_post:
                 raise ValueError(f"l_vec must have length {num_post}, got {len(l_vec)}")
             # Detect common patterns for a human-readable label
-            basis = np.zeros(num_post)
-            basis[0] = 1.0
-            if np.allclose(l_vec, basis):
-                target_label = "First post-treatment effect (on-impact)"
-            elif np.allclose(l_vec, np.ones(num_post) / num_post):
+            selected = int(np.argmax(l_vec))
+            if l_vec[selected] == 1 and np.count_nonzero(l_vec) == 1:
+                target_label = _single_period_label(results, post_periods[selected])
+            elif np.array_equal(l_vec, np.ones(num_post) / num_post):
                 target_label = "Equal-weight avg over post horizons"
             else:
                 target_label = f"Custom l_vec ({l_vec.tolist()})"
