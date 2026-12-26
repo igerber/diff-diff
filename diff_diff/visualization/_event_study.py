@@ -396,7 +396,11 @@ def plot_event_study(
             continue
 
         # Use cband CI overrides when available, otherwise compute pointwise
-        if ci_lower_override is not None and period in ci_lower_override:
+        if reference_marks is not None and period in reference_marks:
+            # Several reference rows: each is a constraint, never an interval.
+            ci_lower = np.nan
+            ci_upper = np.nan
+        elif ci_lower_override is not None and period in ci_lower_override:
             ci_lower = ci_lower_override[period]
             assert ci_upper_override is not None
             ci_upper = ci_upper_override[period]
@@ -788,6 +792,24 @@ def _stored_inference_undefined(entry: Dict[str, Any]) -> bool:
     return bool(_finite(stored_se) and stored_se > 0 and not (_finite(lower) and _finite(upper)))
 
 
+def _several_reference_marks(ref_rows: List[Any], reference_period: Optional[Any]) -> Set[Any]:
+    """Labels of the reference rows of a table that has more than one.
+
+    Such a table cannot be measured from a period that is not one of them.
+    """
+    if reference_period is not None and reference_period not in ref_rows:
+        raise ValueError(
+            "Cannot renormalize an event study with "
+            f"multiple reference rows ({sorted(ref_rows)}) around "
+            f"reference_period={reference_period!r}: each reference "
+            "row is a normalization constraint under its own base, "
+            "so re-basing to a different period is not defined. "
+            "Plot without reference_period=, or re-estimate with a "
+            "single common reference."
+        )
+    return set(ref_rows)
+
+
 def _extract_plot_data(
     results: PlottableResults,
     periods: Optional[List[Any]],
@@ -914,17 +936,7 @@ def _extract_plot_data(
         reference_marks: Optional[Set[Any]] = None
         ref_rows = surface.event_time[surface.is_reference].tolist()
         if len(ref_rows) > 1:
-            if reference_period is not None and reference_period not in ref_rows:
-                raise ValueError(
-                    "Cannot renormalize an event-study container with "
-                    f"multiple reference rows ({sorted(ref_rows)}) around "
-                    f"reference_period={reference_period!r}: each reference "
-                    "row is a normalization constraint under its own base, "
-                    "so re-basing to a different period is not defined. "
-                    "Plot without reference_period=, or re-estimate with a "
-                    "single common reference."
-                )
-            reference_marks = set(ref_rows)
+            reference_marks = _several_reference_marks(ref_rows, reference_period)
         elif reference_period is None and len(ref_rows) == 1:
             reference_period = ref_rows[0]
             reference_inferred = True
@@ -1145,8 +1157,17 @@ def _extract_plot_data(
         # Track if reference_period was explicitly provided vs auto-inferred
         reference_inferred = False
 
+        # Several rows marked ``is_reference`` (ImputationDiD cohorts without a
+        # common event time): mark each of them, as on the container route.
+        ref_rows = [
+            p for p, row in results.event_study_effects.items() if row.get("is_reference", False)
+        ]
+        reference_marks = None
+        if len(ref_rows) > 1:
+            reference_marks = _several_reference_marks(ref_rows, reference_period)
+
         # Reference period is typically -1 for event study.
-        if reference_period is None:
+        if reference_period is None and reference_marks is None:
             reference_inferred = True  # We're about to infer it
             # Prefer an explicit `reference_period` attribute on the result
             # (Wave C ``SpilloverDiDResults`` sets this directly), else the
@@ -1190,7 +1211,7 @@ def _extract_plot_data(
             ci_upper_override if has_cband else None,
             undefined_lower or None,
             undefined_upper or None,
-            None,
+            reference_marks,
         )
 
     raise TypeError(

@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -153,6 +152,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         pre-trends assessment. Pre-period effects should be ~0 under
         parallel trends. Only affects event_study aggregation; overall
         ATT and group aggregation are unchanged.
+        The reference period is the last event time before the treatment
+        (and its anticipation window) that occurs in the data: -1 on periods
+        one apart, -2 when they are two apart. Cohorts that share no
+        pre-treatment event time with the others (two-year waves, treated in
+        odd and in even years) get their own reference period, with a warning.
     leave_one_out : bool, default=False
         If True, apply the Borusyak-Jaravel-Spiess (2024) Supplementary
         Appendix A.9 leave-one-out finite-sample refinement to the
@@ -284,9 +288,6 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
 
         self.is_fitted_ = False
         self.results_: Optional[ImputationDiDResults] = None
-
-        # Internal state preserved for pretrend_test()
-        self._fit_data: Optional[Dict[str, Any]] = None
 
     def fit(
         self,
@@ -888,8 +889,10 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         else:
             treated_df[te_w] = 0.0
 
-        # Store fit data for pretrend_test
-        self._fit_data = {
+        # The panel objects the post-fit methods of this result read (aggregate(),
+        # pretrend_test()). They go on the result, not on the estimator: a later
+        # fit or set_params() must not reach an earlier result.
+        fit_data: Dict[str, Any] = {
             "df": df,
             "outcome": outcome,
             "unit": unit,
@@ -904,7 +907,6 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             "grand_mean": grand_mean,
             "delta_hat": delta_hat,
             "kept_cov_mask": kept_cov_mask,
-            "survey_design": survey_design,
             "resolved_survey": resolved_survey,
             "survey_weights": survey_weights,
             "working_cols": working_cols,
@@ -1123,7 +1125,6 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             alpha=self.alpha,
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,
-            _estimator_ref=self,
             survey_metadata=survey_metadata,
             vcov_type=self.vcov_type,
             cluster_name=_cluster_name_for_results,
@@ -1138,7 +1139,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         # (a FAILED bootstrap leaves bootstrap_results=None and the fit
         # aggregates normally from the kit).
         self.results_._aggregation_kit = _build_imputation_aggregation_kit(
-            fit_data=self._fit_data,
+            fit_data=fit_data,
             treatment_groups=treatment_groups,
             overall_att=overall_att,
             n_treated_obs=n_omega_1,
@@ -1174,150 +1175,6 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
     # =========================================================================
     # Aggregation
     # =========================================================================
-
-    # =========================================================================
-    # Pre-trend test (Equation 9) & pre-period lead coefficients
-    # =========================================================================
-
-    def _pretrend_test(self, n_leads: Optional[int] = None) -> Dict[str, Any]:
-        """
-        Run pre-trend test (Equation 9).
-
-        Adds pre-treatment lead indicators to the Step 1 OLS on Omega_0
-        and tests their joint significance via Wald F-test (cluster-robust
-        or design-based survey VCV when survey_design is present).
-        """
-        if self._fit_data is None:
-            raise RuntimeError("Must call fit() before pretrend_test().")
-
-        fd = self._fit_data
-        resolved_survey = fd.get("resolved_survey")
-        if resolved_survey is not None and resolved_survey.uses_replicate_variance:
-            raise NotImplementedError(
-                "pretrend_test() is not yet supported for replicate-weight "
-                "survey designs. Per-replicate Equation 9 lead regression "
-                "refits are not implemented. Use analytical survey designs "
-                "(strata/PSU/FPC) or call pretrend_test() without survey."
-            )
-
-        df = fd["df"]
-        outcome = fd["outcome"]
-        unit = fd["unit"]
-        time = fd["time"]
-        first_treat = fd["first_treat"]
-        covariates = fd["covariates"]
-        omega_0_mask = fd["omega_0_mask"]
-        cluster_var = fd["cluster_var"]
-        resolved_survey = fd.get("resolved_survey")
-        survey_weights = fd.get("survey_weights")
-
-        df_0 = df.loc[omega_0_mask].copy()
-
-        # Compute relative time for untreated obs
-        # Older pickled fits predate stored names: they used the defaults.
-        working_cols = fd.get("working_cols")
-        nt_col = (working_cols or _IMP_WORKING_COLS)["never_treated"]
-        rel_time_0 = np.where(
-            ~df_0[nt_col],
-            df_0[time] - df_0[first_treat],
-            np.nan,
-        )
-
-        # Get available pre-treatment relative times (negative values)
-        pre_rel_times = sorted(
-            set(int(h) for h in rel_time_0 if np.isfinite(h) and h < -self.anticipation)
-        )
-
-        if len(pre_rel_times) == 0:
-            return {
-                "f_stat": np.nan,
-                "p_value": np.nan,
-                "df": 0,
-                "n_leads": 0,
-                "lead_coefficients": {},
-            }
-
-        # Exclude the reference period (last pre-treatment period)
-        ref = -1 - self.anticipation
-        pre_rel_times = [h for h in pre_rel_times if h != ref]
-
-        if n_leads is not None:
-            pre_rel_times = sorted(pre_rel_times, reverse=True)[:n_leads]
-            pre_rel_times = sorted(pre_rel_times)
-
-        if len(pre_rel_times) == 0:
-            return {
-                "f_stat": np.nan,
-                "p_value": np.nan,
-                "df": 0,
-                "n_leads": 0,
-                "lead_coefficients": {},
-            }
-
-        # Survey pretrends: pass full design (subpopulation approach)
-        _sw_0_pt = None
-        _rs_full_pt = None
-        _n_full_pt = None
-        _o0_idx_pt = None
-        if survey_weights is not None and resolved_survey is not None:
-            _sw_0_pt = survey_weights[omega_0_mask.values]
-            _rs_full_pt = resolved_survey
-            _n_full_pt = len(fd["df"])
-            _o0_idx_pt = np.where(omega_0_mask.values)[0]
-
-        # Use shared lead coefficient computation
-        effects, gamma, V_gamma = self._compute_lead_coefficients(
-            df_0,
-            outcome,
-            unit,
-            time,
-            first_treat,
-            covariates,
-            cluster_var,
-            pre_rel_times,
-            alpha=self.alpha,
-            survey_weights_0=_sw_0_pt,
-            resolved_survey_full=_rs_full_pt,
-            n_obs_full=_n_full_pt,
-            omega_0_indices=_o0_idx_pt,
-            survey_df=(resolved_survey.df_survey if resolved_survey is not None else None),
-            working_cols=working_cols,
-        )
-
-        n_leads_actual = len(pre_rel_times)
-
-        # Wald F-test: F = (gamma' V^{-1} gamma) / n_leads
-        try:
-            V_inv_gamma = np.linalg.solve(V_gamma, gamma)
-            wald_stat = float(gamma @ V_inv_gamma)
-            f_stat = wald_stat / n_leads_actual
-        except np.linalg.LinAlgError:
-            f_stat = np.nan
-
-        # P-value from F distribution (survey df when available)
-        if np.isfinite(f_stat) and f_stat >= 0:
-            if resolved_survey is not None and resolved_survey.df_survey is not None:
-                df_denom = resolved_survey.df_survey
-            else:
-                cluster_ids = df_0[cluster_var].values
-                n_clusters = len(np.unique(cluster_ids))
-                df_denom = max(n_clusters - 1, 1)
-            if df_denom <= 0:
-                p_value = np.nan
-            else:
-                p_value = float(stats.f.sf(f_stat, n_leads_actual, df_denom))
-        else:
-            p_value = np.nan
-
-        lead_coefficients = {h: effects[h]["effect"] for h in pre_rel_times}
-
-        return {
-            "f_stat": f_stat,
-            "p_value": p_value,
-            "df": n_leads_actual,
-            "n_leads": n_leads_actual,
-            "lead_coefficients": lead_coefficients,
-        }
 
     # =========================================================================
     # sklearn-compatible interface
@@ -1422,12 +1279,12 @@ def _build_imputation_aggregation_kit(
     ImputationDiD's event-study/group aggregation is a target-specific
     Theorem-3 recompute from the working panel + untreated FE model — no
     compact influence payload can honor a different ``balance_e`` post-fit
-    — so ``bookkeeping`` holds REFERENCES to the SAME per-fit objects
-    ``self._fit_data`` already retains for ``pretrend_test()`` (passed in
-    as ``fit_data``; zero marginal memory, and pickles are unchanged via
-    memoization — ``_estimator_ref`` already ships these objects). fit()
-    rebinds a fresh ``_fit_data`` dict + a fresh working frame per call,
-    so kits from different fits never alias.
+    — so ``bookkeeping`` holds references to the per-fit objects passed in
+    as ``fit_data``: the working panel, the masks and the untreated FE
+    model. ``aggregate()`` and ``pretrend_test()`` both read them. The
+    result keeps no reference to the estimator. fit() builds a fresh dict
+    and a fresh working frame per call, so kits from different fits never
+    alias.
 
     Value SNAPSHOTS (not refs) isolate recompute from public-field
     mutation: ``treatment_groups`` is copied (fit hands the same list
@@ -1447,7 +1304,7 @@ def _build_imputation_aggregation_kit(
     call-local ``proj_cache``.
     """
     bookkeeping: Dict[str, Any] = {
-        # Panel-backed refs (the _fit_data objects)
+        # Panel-backed refs (the per-fit objects)
         "df": fit_data["df"],
         "outcome": fit_data["outcome"],
         "unit": fit_data["unit"],
@@ -1471,7 +1328,7 @@ def _build_imputation_aggregation_kit(
         "overall_att": float(overall_att),
         "n_treated_obs": int(n_treated_obs),
         # 'total' mass: the finite-tau complete-case support, SNAPSHOT at kit
-        # build - the kit's "df" above is a live reference to the _fit_data
+        # build - the kit's "df" above is a live reference to the working
         # frame, so a post-fit frame edit must not be able to move the total
         # (the snapshot-discipline rule; missing on legacy kits -> the total
         # route fails closed with the refit message).
