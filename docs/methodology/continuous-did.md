@@ -490,7 +490,12 @@ default cubic), a target its doses do not identify - an ATT(d) between them, an 
 overall ACRT - would depend on which basis columns the solver drops; it is NaN with NaN inference
 and a warning, in the aggregate and in that cohort's `group_time_effects`. When the average slope is
 identified but the slope at each dose is not, overall ACRT keeps its estimate and its inference is
-NaN, because its standard error uses each unit's slope. The overall ATT and the event study are not
+NaN, because its standard error uses each unit's slope. When a contributing cohort's doses cover so
+small a share of the pooled range (about 1% or less under the default cubic) that the solver can fit
+only a lower-order curve, ATT(d), ACRT(d) and overall ACRT are all NaN with NaN inference and a
+warning. The check covers curves that vary on the scale of the cohort's dose range: one with a much
+narrower spike at a knot, or with outcome noise millions of times smaller than the curve, can still
+be reported from the reduced fit with a wrong estimate and interval. The overall ATT and the event study are not
 affected, except that on a replicate-weight design a withheld dose column no longer reduces the
 fit's survey degrees of freedom, which the overall targets and the event study use. The full rule is REGISTRY § ContinuousDiD Deviation #16.
 
