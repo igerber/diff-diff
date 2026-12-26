@@ -940,7 +940,8 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             pre-treatment event times except the reference period. Otherwise
             the ``n_leads`` latest of them, over all cohorts. The event times
             left out then join the baseline: the leads are measured from the
-            reference period and those event times together.
+            reference period and those event times, pooled by the regression.
+            ``horizon_max`` applies to the event study only, not to this test.
 
         Returns
         -------

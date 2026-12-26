@@ -812,6 +812,7 @@ class TestJointTestNeedsAFullRankCovariance:
         result = ImputationDiD().fit(_mixed((2011, 2008, 2014, 2013)), *COLS)
         with warnings.catch_warnings():
             warnings.filterwarnings("error", message="ImputationDiD: the joint pre-trend test")
+            warnings.filterwarnings("error", message="pretrend_test: no variance")
             with pytest.warns(UserWarning, match="Rank-deficient"):
                 assert np.isnan(result.pretrend_test()["f_stat"])
 
@@ -874,6 +875,27 @@ class TestBalanceUsesRowsOfPositiveWeight:
         data = data[zero | ~gap]
         est = cls(pretrends=pretrends, horizon_max=2)
         fit = est.fit(data, *COLS, survey_design=self.DESIGN)
+        with pytest.warns(UserWarning, match="balance_e=1"):
+            table = _table(fit, balance_e=1)
+        assert table.is_reference.tolist() == [True]
+
+    @pytest.mark.parametrize("survey", [None, "JK1"])
+    @pytest.mark.parametrize("cls", [ImputationDiD, TwoStageDiD])
+    def test_a_window_that_ends_before_balance_e_balances_no_cohort(self, cls, survey):
+        """The treated are seen at -2 (anticipation) and long after, but not from -1 to 5."""
+        data = _mixed((2006, 2005, 0), step=1, n_waves=13)
+        rel = data.year - data.cohort
+        gone = rel.between(-1, 5) | ((data.cohort == 2005) & (rel == -2))
+        data = data[~((data.cohort > 0) & gone)].reset_index(drop=True)
+        kwargs = {}
+        if survey:
+            names = [f"rep{r}" for r in range(10)]
+            for r, name in enumerate(names):
+                data[name] = np.where(data.unit // 3 % 10 == r, 0.0, data.wt * 10 / 9)
+            kwargs["survey_design"] = SurveyDesign(
+                weights="wt", replicate_weights=names, replicate_method="JK1"
+            )
+        fit = cls(anticipation=2, horizon_max=5).fit(data, *COLS, **kwargs)
         with pytest.warns(UserWarning, match="balance_e=1"):
             table = _table(fit, balance_e=1)
         assert table.is_reference.tolist() == [True]
@@ -984,15 +1006,23 @@ class TestLeadsWithoutInference:
         assert np.isfinite(list(test["lead_coefficients"].values())).all()
 
 
-def test_event_times_without_a_lead_join_the_baseline():
-    """One cohort, balanced: a lead is a difference in differences from the pooled baseline."""
-    data = _panel(cohorts=(5, 0), slope=0.4)
-    result = ImputationDiD().fit(data, *COLS)
-    means = data.assign(treated=data.cohort > 0, e=data.year - 2005)
-    gap = means.groupby(["treated", "e"]).y.mean().unstack(0)
-    gap = (gap[True] - gap[False]).loc[-5:-1]
-    every = result.pretrend_test()["lead_coefficients"]
-    assert every[-2] == pytest.approx(gap[-2] - gap[-1], rel=1e-8)
+@pytest.mark.parametrize("drop", [0.0, 0.3])
+def test_event_times_without_a_lead_join_the_baseline(drop):
+    """A lead is measured from the omitted event times, pooled by the regression."""
+    data = _panel(cohorts=(5, 0), slope=0.4, drop=drop)
+    result = ImputationDiD(pretrends=True, horizon_max=2).fit(data, *COLS)
+    before = data[(data.cohort == 0) | (data.year < data.cohort)]
+    event = np.where(before.cohort > 0, before.year - before.cohort, 0)
+
+    def regression(leads):
+        dummies = [pd.get_dummies(before[c], dtype=float).to_numpy() for c in ("unit", "year")]
+        X = np.column_stack([*[(event == h).astype(float) for h in leads], *dummies])
+        beta = np.linalg.lstsq(X, before.y.to_numpy(), rcond=None)[0]
+        return dict(zip(leads, beta))
+
+    every = result.pretrend_test()["lead_coefficients"]  # horizon_max does not apply
+    assert every == pytest.approx(regression([-5, -4, -3, -2]), rel=1e-8)
     one = result.pretrend_test(n_leads=1)["lead_coefficients"]
-    assert one[-2] == pytest.approx(gap[-2] - gap.drop(-2).mean(), rel=1e-8)
+    assert one == pytest.approx(regression([-2]), rel=1e-8)
+    assert _table(result).att[-2] == pytest.approx(one[-2], rel=1e-8)
     assert every[-2] < 0 < one[-2]

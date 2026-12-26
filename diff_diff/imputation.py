@@ -137,7 +137,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max. With ``pretrends=True``, the
         pre-treatment event times outside it join the baseline of the leads,
-        together with the reference period.
+        pooled with the reference period by the regression. ``pretrend_test()``
+        does not use it; its ``n_leads`` selects the leads there.
     aux_partition : str, default="cohort_horizon"
         Controls the auxiliary model partition for Theorem 3 variance:
         - "cohort_horizon": Groups by cohort x relative time (finest)

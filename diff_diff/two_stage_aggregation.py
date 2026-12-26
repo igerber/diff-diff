@@ -1512,15 +1512,16 @@ class _TwoStageAggregationMixin:
         """Cohorts observed at every event time from ``-balance_e`` to the last horizon.
 
         The last horizon comes from the treatment window (``treated`` rows of positive
-        weight). Without one there is nothing to balance on, and no cohort qualifies.
+        weight). Without one, or when it is before ``-balance_e`` (a window of
+        anticipation only), there is nothing to balance on and no cohort qualifies.
         """
         rows = treated & np.isfinite(rel_times)
         if survey_weights is not None:
             rows = rows & (survey_weights > 0)
         observed = set(rel_times[rows].astype(int)).intersection(horizons)
-        if not observed:
+        required = set(range(-balance_e, max(observed) + 1)) if observed else set()
+        if not required:
             return set()
-        required = set(range(-balance_e, max(observed) + 1))
         return {g for g, seen in cohort_rel_times.items() if required.issubset(seen)}
 
     @staticmethod

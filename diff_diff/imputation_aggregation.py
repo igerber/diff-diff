@@ -301,12 +301,13 @@ class _ImputationAggregationMixin:
         """Cohorts observed at every relative time in [-balance_e, last horizon].
 
         The last horizon is the largest of ``all_horizons`` that some cohort in
-        ``cohort_rel_times`` has.
+        ``cohort_rel_times`` has. When it is before ``-balance_e`` (a window of
+        anticipation only), there is nothing to balance on and no cohort qualifies.
         """
         observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
-        if not observed:
+        required_range = set(range(-balance_e, max(observed) + 1)) if observed else set()
+        if not required_range:
             return set()
-        required_range = set(range(-balance_e, max(observed) + 1))
         return {g for g, times in cohort_rel_times.items() if required_range.issubset(times)}
 
     @staticmethod
@@ -1638,13 +1639,16 @@ class _ImputationAggregationMixin:
         cluster_ids = df_0[cluster_var].values
         try:
             if not np.isfinite(V_gamma).all():
-                missing = [h for h, v in zip(pre_rel_times, np.diag(V_gamma)) if not np.isfinite(v)]
-                warnings.warn(
-                    f"pretrend_test: no variance is available for the lead(s) {missing}, "
-                    "so the joint test is undefined and f_stat and p_value are NaN.",
-                    UserWarning,
-                    stacklevel=3,
-                )
+                # A lead without a coefficient has had the rank warning.
+                no_variance = np.isfinite(gamma) & ~np.isfinite(np.diag(V_gamma))
+                missing = [h for h, m in zip(pre_rel_times, no_variance) if m]
+                if missing:
+                    warnings.warn(
+                        f"pretrend_test: no variance is available for the lead(s) {missing}, "
+                        "so the joint test is undefined and f_stat and p_value are NaN.",
+                        UserWarning,
+                        stacklevel=3,
+                    )
                 raise np.linalg.LinAlgError("the covariance of the leads is not finite")
             self._require_full_rank_leads(
                 V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
