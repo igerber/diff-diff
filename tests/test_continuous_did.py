@@ -5873,6 +5873,24 @@ class TestDroppedNearlyCollinearCovariate:
                 assert not msgs
                 np.testing.assert_allclose([three.att, three.se], [two.att, two.se], rtol=1e-4)
 
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_an_affine_copy_that_least_squares_misses(self, method, n_boot):
+        """copy = 2 + 0.0015 x with one far unit per group: a relation within
+        every unit's rounding exists, but no least-squares fit finds it."""
+        x = np.r_[np.full(1800, 0.005), np.full(1800, 0.035), 1.0]
+        cov = {"x": x, "copy": 2 + 0.0015 * x}
+        both = {k: np.tile(v, 2) for k, v in cov.items()}
+        data = _cid_panel(
+            [(2, np.repeat([1.0, 2.0], len(x)), both), (0, np.zeros(len(x)), cov)],
+            cov_names=("x", "copy"),
+        )
+        kw = dict(estimation_method=method, n_boot=n_boot)
+        one, _ = self._msgs(data, ["x"], **kw)
+        two, msgs = self._msgs(data, ["x", "copy"], **kw)
+        assert not msgs and np.isfinite([one.att, one.se]).all()
+        np.testing.assert_allclose([two.att, two.se], [one.att, one.se], rtol=1e-8)
+
     def test_treated_units_off_a_rounded_dependency(self):
         """x2 = 3 x1 / 7 among the controls (a duplicate up to rounding, not
         an exact dependency) and unrelated among the treated."""

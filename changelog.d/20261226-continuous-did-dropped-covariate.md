@@ -6,6 +6,6 @@
   (SE 0.03) with `z` and `u`. Such a cell is now withheld whole under `reg` and `dr`, with a warning
   naming the cell and the covariates. A covariate that duplicates others up to rounding (the same
   variable in other units, standardized, or a sum of the others) is still dropped without effect; a
-  copy stored at float32 counts as different. A difference near the rounding of the covariates' own
+  copy that float32 storage has changed counts as different. A difference near the rounding of the covariates' own
   values, or a small one on a covariate that mixes very different magnitudes, can pass as a duplicate and
   is then still reported (REGISTRY ContinuousDiD Note 17). Part of #1004.

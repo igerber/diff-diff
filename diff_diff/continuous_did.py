@@ -587,6 +587,7 @@ def _dropped_column_differs(
     Returns the names involved, empty when nothing but duplicates was dropped.
     """
     import scipy.linalg
+    import scipy.optimize
 
     eps = np.finfo(np.float64).eps
     n_c = Xc_raw.shape[0]
@@ -599,41 +600,72 @@ def _dropped_column_differs(
     keep, drop = np.flatnonzero(kept), np.flatnonzero(~kept)
     Xk, Xd = X[:, keep], X[:, drop]
 
-    def _reproduced(
-        rows: slice, cols: np.ndarray, scale: Optional[np.ndarray] = None
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Dropped columns ``cols`` on the kept ones, fitted over ``rows`` with
-        the units divided by ``scale``: the coefficients, the units (all of
-        them) each relation reproduces, and the rounding allowed for each."""
-        w = np.ones(len(X)) if scale is None else 1.0 / scale
-        A, target = Xk * w[:, np.newaxis], Xd[:, cols]
-        norm = np.linalg.norm(A[rows], axis=0)
-        norm[norm == 0] = 1.0
-        pinv = np.linalg.pinv(A[rows] / norm, rcond=eps * max(A[rows].shape))
-        resid, coef = target, np.zeros((len(keep), target.shape[1]))
-        for _ in range(3):  # the later passes remove the solve's own rounding
-            coef = coef + (pinv @ (resid * w[:, np.newaxis])[rows]) / norm[:, np.newaxis]
-            resid = target - Xk @ coef
+    def _judge(coef: np.ndarray, cols: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Residuals of the dropped columns ``cols`` on the kept ones at
+        ``coef``, and the rounding allowed for each unit."""
+        target = Xd[:, cols]
         size = np.abs(target) + np.abs(Xk) @ np.abs(coef)
-        given = level[:, drop[cols]] + level[:, keep] @ np.abs(coef)
         size = np.maximum(size, np.median(size, axis=0))
-        allowed = np.maximum(_DUPLICATE_TOL * size, 2 * eps * given)
-        return coef, np.abs(resid) <= allowed, allowed
+        given = level[:, drop[cols]] + level[:, keep] @ np.abs(coef)
+        return target - Xk @ coef, np.maximum(_DUPLICATE_TOL * size, 2 * eps * given)
 
-    # One relation for everyone, as the controls give it or fitted on all
-    # units: nearly collinear controls pin it down poorly where treated units
-    # vary more, and far-out treated units can swamp the controls. Where both
-    # miss, units weighted by the rounding allowed for each.
-    everyone = slice(None)
-    coef, close, _ = _reproduced(slice(0, n_c), np.arange(len(drop)))
+    def _fit(rows: slice, cols: np.ndarray, scale: np.ndarray) -> np.ndarray:
+        """Least squares over ``rows``, each unit divided by ``scale``."""
+        A = Xk[rows] / scale[rows, np.newaxis]
+        norm = np.linalg.norm(A, axis=0)
+        norm[norm == 0] = 1.0
+        pinv = np.linalg.pinv(A / norm, rcond=eps * max(A.shape))
+        coef = np.zeros((len(keep), len(cols)))
+        for _ in range(3):  # the later passes remove the solve's own rounding
+            resid = Xd[:, cols] - Xk @ coef
+            coef = coef + (pinv @ (resid[rows] / scale[rows, np.newaxis])) / norm[:, np.newaxis]
+        return coef
+
+    def _some_relation(k: int, scale: np.ndarray) -> bool:
+        """Whether any combination of the kept columns reproduces dropped
+        column ``k`` within ``scale`` at every unit (then checked against the
+        rounding allowed at that combination)."""
+        cols = np.array([k])
+        coef = _fit(slice(None), cols, scale)
+        resid, allowed = _judge(coef, cols)
+        if (np.abs(resid) <= allowed).all():
+            return True
+        ratio = resid[:, 0] / scale
+        # This fit has the smallest sum of squares: above n, no combination
+        # keeps every ratio within 1.
+        if ratio @ ratio > len(ratio) * (1 + 1e-6):
+            return False
+        # Otherwise the smallest largest ratio decides (a linear program).
+        A = Xk / scale[:, np.newaxis]
+        norm = np.max(np.abs(A), axis=0)
+        norm[norm == 0] = 1.0
+        A = A / norm
+        ones = np.ones((len(A), 1))
+        best = scipy.optimize.linprog(
+            np.r_[np.zeros(A.shape[1]), 1.0],
+            A_ub=np.block([[A, -ones], [-A, -ones]]),
+            b_ub=np.r_[ratio, -ratio],
+            bounds=[(None, None)] * A.shape[1] + [(0, None)],
+            method="highs",
+        )
+        if best.x is None:
+            return False
+        resid, allowed = _judge(coef + (best.x[:-1] / norm)[:, np.newaxis], cols)
+        return bool((np.abs(resid) <= allowed).all())
+
+    # One relation for everyone, as the controls give it. Nearly collinear
+    # controls pin it down poorly where treated units vary more, so where it
+    # misses, look for any relation that holds.
+    every = np.arange(len(drop))
+    coef = _fit(slice(0, n_c), every, np.ones(len(X)))
+    resid, allowed = _judge(coef, every)
+    close = np.abs(resid) <= allowed
     duplicate: np.ndarray = np.asarray(close.all(axis=0))
     left = np.flatnonzero(~duplicate)
     if left.size:
-        _, ok, allowed = _reproduced(everyone, left)
-        duplicate[left] = ok.all(axis=0)
-        for k, scale in zip(left, allowed.T):
-            if not duplicate[k] and (scale > 0).all():
-                duplicate[k] = _reproduced(everyone, np.array([k]), scale)[1].all()
+        scales = _judge(_fit(slice(None), left, np.ones(len(X))), left)[1]
+        for k, scale in zip(left, scales.T):
+            duplicate[k] = bool((scale > 0).all()) and _some_relation(int(k), scale)
     size_c = np.linalg.norm(X[:n_c], axis=0)
     involved = np.zeros(raw.shape[1], dtype=bool)
     treated_only = []
@@ -1607,8 +1639,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             With ``covariates=``, when covariates are so nearly collinear among
             the controls that the outcome regression drops a direction
             (singular-value ratio at or below about ``1e-7``) in which they
-            differ by more than rounding (a relative ``1e-12``; a float32 copy
-            of a covariate differs by more): every target of the cell is NaN
+            differ by more than rounding (a relative ``1e-12``; a copy of a
+            covariate that float32 storage has changed differs by more): every target of the cell is NaN
             with NaN inference, under ``reg`` and ``dr``. Under
             ``rank_deficient_action="error"`` a column dropped by the rank
             check raises first; a direction dropped inside the solve is
