@@ -5569,7 +5569,7 @@ def test_dr_se_with_clipped_propensities_matches_refitting(trim, before):
 
 
 def test_dr_score_keeps_the_directions_the_logit_solved(monkeypatch):
-    """s separates 500 of 4,500 units, so the logit's last solves give them
+    """s separates 2,000 of 10,000 units, so the logit's last solves give them
     weights near zero, and the direction u adds to x2 is about 1e-12 of x2 on
     the others. The solves keep it and so must the score: the fit is that of
     the same model with x2 - x1 as the covariate. Guard off: with it, the
