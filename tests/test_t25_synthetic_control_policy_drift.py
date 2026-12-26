@@ -160,11 +160,14 @@ def test_in_space_placebo(fit):
     assert bool(pl.loc[pl["is_treated"], "rmspe_ratio"].iloc[0] >= pl["rmspe_ratio"].max())
 
 
-def test_constant_confidence_set_wide_and_positive(fit):
-    """§4 quoted: the constant-effect set is wide and lopsided (rigid family vs a ramp)."""
+def test_constant_confidence_set_excludes_ends_of_ramp(fit):
+    """§4 quoted: 90% constant-effect set ≈ [5.7, 7.7]; it contains the ATT but not the
+    first (5) or the last two (8, 9) true quarterly effects."""
     in_set = fit["cs"][fit["cs"]["in_set"]]
     lo, hi = in_set["param"].min(), in_set["param"].max()
-    assert lo < 6.0 and hi > 12.0, f"constant set [{lo:.2f}, {hi:.2f}] not wide/positive"
+    assert 5.3 <= lo <= 6.0, f"constant set lower end {lo:.2f} outside [5.3, 6.0]"
+    assert 7.4 <= hi <= 7.99, f"constant set upper end {hi:.2f} outside [7.4, 7.99]"
+    assert lo < fit["res"].att < hi
 
 
 def test_leave_one_out_robust(fit):

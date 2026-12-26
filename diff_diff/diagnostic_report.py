@@ -3369,8 +3369,9 @@ class DiagnosticReport:
             if ecs_status == "unbounded":
                 block["reason"] = (
                     "confidence_set() ran but the set is unbounded (gamma below the "
-                    "1/(J+1) permutation granularity, or the treated unit lacks the best "
-                    "pre-treatment fit); endpoint(s) are +/-inf."
+                    "1/(J+1) permutation granularity, or enough placebos keep an RMSPE "
+                    "ratio at least as large as the treated unit's however large the "
+                    "effect); endpoint(s) are +/-inf."
                 )
             elif ecs_status == "empty":
                 block["reason"] = (

@@ -614,8 +614,8 @@ class SyntheticControlResults(BaseResults):
                     else ""
                 )
                 lines.append(
-                    "  Unbounded (gamma below the 1/(J+1) granularity, or the treated "
-                    f"unit is not the best pre-fit){tail}."
+                    "  Unbounded (gamma below the 1/(J+1) granularity, or p stays above "
+                    f"gamma however large the effect){tail}."
                 )
             else:  # "empty"
                 lines.append(
@@ -2365,14 +2365,16 @@ class SyntheticControlResults(BaseResults):
     ) -> pd.Series:
         """Test a sharp null hypothesis on the treatment-effect path (Firpo & Possebom 2018, §4.1).
 
-        Tests ``H_0^f: α_{1,t} = f(t)`` for every post period (Eq 11) by subtracting the
-        hypothesized effect path ``f(t)`` from the treated unit's post-period gaps and
-        ``(1 − w_j1)·f(t)`` from each placebo ``j``'s, then re-ranking the treated unit's
-        modified RMSPE ratio against the placebo distribution (Eqs 12–13 at ``φ = 0``,
-        ``v = (1,…,1)`` — the equal-weights benchmark). ``w_j1`` is the weight placebo
-        ``j``'s synthetic control puts on the treated unit, whose untreated outcome under
-        the null is ``Y_1t − f(t)`` (Firpo & Possebom fn 10). The
-        synthetic controls are NOT refit: this reuses the gap paths and per-unit
+        Tests ``H_0^f``: whichever unit is treated, its post-period effect is ``f(t)``
+        (Eq 11). The treated unit's post-period residual is its gap minus ``f(t)``. The
+        residual of placebo ``j`` is its gap plus ``w_j1·f(t)``, where ``w_j1`` is the weight
+        its synthetic control puts on the treated unit: had ``j`` been the treated one, the
+        treated unit would have had ``Y_1t − f(t)`` and ``j`` itself ``Y_jt + f(t)``, and the
+        statistic subtracts ``f(t)`` again. The treated unit's modified RMSPE ratio is then
+        ranked against the placebos' (Eqs 12–13 at ``φ = 0``, ``v = (1,…,1)`` — the
+        equal-weights benchmark). The
+        synthetic controls are NOT refit: the weights use pre-period data only, so this
+        reuses the gap paths and per-unit
         denominators :meth:`in_space_placebo` already computed (run lazily here if needed).
         At ``effect = 0`` the p-value is identically the benchmark ``placebo_p_value``
         (Eq 5 = Eq 13 with ``f ≡ 0``).
@@ -2385,9 +2387,13 @@ class SyntheticControlResults(BaseResults):
             in calendar order (an arbitrary path — e.g. an intervention cost path or a
             theory-predicted shape).
         gamma : float, default 0.1
-            Test level; the null is rejected when ``p^f < gamma``. The permutation p-value
-            is granular in ``1/(J+1)`` (Firpo & Possebom fn 8), so not every nominal level
-            is attainable.
+            Test level; the null is rejected when ``p^f < gamma`` (strictly). The permutation
+            p-value is granular in ``1/(J+1)`` (Firpo & Possebom fn 8), so not every nominal
+            level is attainable: at ``gamma = 1/(J+1)`` nothing is ever rejected. An effect with
+            ``p^f = gamma`` is not rejected but is outside :meth:`confidence_set` (Eq 14).
+            If every unit was equally likely to be the treated one and every placebo refit is
+            in the reference set, the p-value of the true effect is at most ``k/(J+1)`` with
+            probability ``k/(J+1)``, or less with ties (see REGISTRY.md).
         n_starts : int, optional
             Multistart count for the lazy :meth:`in_space_placebo` run; ignored (with a
             warning) if the reference set already exists.
@@ -2464,12 +2470,15 @@ class SyntheticControlResults(BaseResults):
         refits): :meth:`in_space_placebo` is run lazily if needed, then each value only
         recomputes ``p^param``. With ``bounds=None`` the set is recovered **exactly**:
         ``p^param`` is piecewise-constant (each placebo's indicator flips only at the real
-        roots of a quadratic in ``param``), so the placebo breakpoints partition the line,
-        ``p`` is evaluated once per induced interval AND at each breakpoint (where a tie
-        under ``≥`` can lift ``p`` above ``gamma``), and the union of accepted
-        intervals/points is the set — with NO centering or monotonicity assumption (accepted
-        tails and disjoint components are handled). With explicit ``bounds`` a fixed
-        ``linspace(*bounds, n_grid)`` grid is scanned instead (grid-limited membership).
+        roots of a quadratic in ``param``), so each placebo counts on closed intervals between
+        its roots (closed, because a tie counts under ``≥``), and the set is where enough of
+        them overlap for ``p`` to exceed ``gamma`` — with NO centering or monotonicity
+        assumption (accepted tails, disjoint components and isolated points are handled).
+        The set is exact for the stored gaps, weights and denominators; :meth:`test_sharp_null`
+        and the returned table work in floating point, so they can differ from it within
+        rounding of an endpoint, and anywhere if a placebo ties the treated unit up to rounding.
+        With explicit ``bounds`` a fixed ``linspace(*bounds, n_grid)`` grid is scanned instead
+        (grid-limited membership).
 
         **Boundary convention (paper-sourced, Eq 14):** membership is the *strict* inequality
         ``p^param > gamma``. The permutation p-value is discrete (a multiple of ``1/(J+1)``),
@@ -2561,10 +2570,10 @@ class SyntheticControlResults(BaseResults):
             )
             warnings.warn(
                 "Confidence set is unbounded: either gamma is below the permutation "
-                "granularity 1/(J+1) (so no effect is ever rejected — Firpo & Possebom "
-                "fn 8), or the treated unit does not have the best pre-treatment fit (so "
-                "the RMSPE ratio does not grow without bound on one side). Reported "
-                "endpoint(s) are +/-inf." + extra,
+                "granularity 1/(J+1) (so no effect is ever excluded — Firpo & Possebom "
+                "fn 8), or enough placebos keep an RMSPE ratio at least as large as the "
+                "treated unit's however large the hypothesized effect is on that side, so "
+                "its p-value stays above gamma. Reported endpoint(s) are +/-inf." + extra,
                 UserWarning,
                 stacklevel=2,
             )
