@@ -442,12 +442,22 @@ def read_agent_file(folder, name):
 MASK = "<token>"
 SAVED = ("work", "log", "t", os.path.join("home", ".claude", "projects"))
 SINGLES = ("transcript.jsonl", "stderr.txt")
+SCORED = tuple(
+    os.path.join(*parts)
+    for parts in (("work", "REPORT.md"), ("work", "results.json"), ("log", "events.jsonl"))
+)
 
 
 def linked(base):
-    """What is to be saved, but has a link at its place or on the way there."""
+    """What is to be saved or scored, but has a link at its place or on the way there.
+
+    A scored file is not named when its folder is. Other links in a saved folder are
+    kept as links.
+    """
     found = []
-    for name in (*SAVED, *SINGLES):
+    for name in (*SAVED, *SINGLES, *SCORED):
+        if os.path.dirname(name) in found:
+            continue
         path = base
         for part in name.split(os.sep):
             path = os.path.join(path, part)

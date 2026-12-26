@@ -157,7 +157,8 @@ None for the 60 runs in `RESULTS.md`, which used the text above. Later runs diff
 
 Scoring:
 - Intervals for differences between groups resample whole blocks, not the runs of each group
-  by itself. A draw in which a group has no value is dropped.
+  by itself. A draw in which a group has no value is dropped. A difference is called one only
+  if at least 5 blocks have a value for both groups, because a report can go unscored.
 - In the mechanical check, a zero printed with two or more decimals is read as a number with
   no significant digits.
 - The mechanical check reads a table row only if the line starts with a pipe. A report with
@@ -170,13 +171,15 @@ Judge:
   and names package fits that the recorder may have missed. It only picks runs to read by
   hand. No measure uses it, and the first two steps do not see it. Their answers are kept
   when it fails.
-- An answer with two entries for one alternative is rejected and asked again.
+- An answer that does not follow its schema, or has two entries for one alternative, is
+  rejected and asked again.
 - Raw replies are saved next to the answers, with the access token masked before anything is
   read from them.
 
 Runs:
 - Each agent starts only when the one before it in the drawn order has started. Sessions that
   start close together can still send their first message in another order.
-- A run is repeated when a link stands in place of a folder or file that is saved. What the
-  link points to is neither read nor copied.
+- A run is repeated when a link stands in place of a saved folder, or of the transcript, the
+  report, `results.json` or the recorder's log. What the link points to is neither read nor
+  copied. Any other link the agent made is saved as a link, and the run counts.
 - The recorder no longer keeps closed ledgers in memory.

@@ -326,6 +326,33 @@ def _fill(template, values):
 # --------------------------------------------------------------------------- #
 
 
+_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "boolean": bool,
+    "integer": int,
+    "null": type(None),
+}
+
+
+def follows(value, schema):
+    """Whether ``value`` fits ``schema``, for the few keywords the schemas here use."""
+    if "enum" in schema:
+        return isinstance(value, str) and value in schema["enum"]
+    kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+    if type(value) not in [_TYPES[kind] for kind in kinds]:  # so True is no integer
+        return False
+    if isinstance(value, list):
+        return all(follows(item, schema["items"]) for item in value)
+    if isinstance(value, dict):
+        fields = schema["properties"]
+        return set(schema["required"]) <= set(value) <= set(fields) and all(
+            follows(item, fields[name]) for name, item in value.items()
+        )
+    return True
+
+
 def check_code_answer(answer, n_lines):
     lines = [a["line"] for a in answer["alternatives"] + answer["hand_written"]]
     if answer["headline_line"] is not None:
@@ -359,8 +386,6 @@ def check_report_answer(answer, alternatives, report):
         raise BadAnswer("two answers for one alternative")
     if set(given) != {a["id"] for a in alternatives}:
         raise BadAnswer("the answers do not match the list of alternatives")
-    if not all(isinstance(a["reported"], bool) for a in given.values()):
-        raise BadAnswer("reported is not true or false")
     text = _plain(report)
     for item in given.values():
         quote = _plain(item["quote"])
@@ -373,6 +398,12 @@ def check_report_answer(answer, alternatives, report):
 # --------------------------------------------------------------------------- #
 # Asking
 # --------------------------------------------------------------------------- #
+
+
+def _masked(text, token):
+    """Without the token, also where a character of it is written as a JSON escape."""
+    either = (rf"(?:{re.escape(c)}|\\+u(?i:{ord(c):04x}))" for c in token)
+    return re.sub("".join(either), agent_run.MASK, text)
 
 
 def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900, keep=None):
@@ -391,9 +422,7 @@ def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900, ke
         env = agent_run.clean_env(base, session, token, runtime)
         work = os.path.join(base, "work")
         code, timed_out = agent_run.run_process(argv, work, env, prompt, out, err, timeout)
-        output, errors = (
-            agent_run.read_text(path).replace(token, agent_run.MASK) for path in (out, err)
-        )
+        output, errors = (_masked(agent_run.read_text(path), token) for path in (out, err))
     finally:
         shutil.rmtree(base, ignore_errors=True)
     if keep:
@@ -458,12 +487,12 @@ def _checked(step, prompt, schema, check, model, token, asker, tries, keep):
         answer, price = asker(prompt, schema, model, token, keep=note)
         cost += price
         try:
+            if not follows(answer, schema):
+                raise BadAnswer("an answer that does not follow the schema")
             return check(answer), cost, problems
-        except (BadAnswer, AttributeError, KeyError, TypeError) as exc:
-            known = isinstance(exc, BadAnswer)
-            problem = str(exc) if known else "an answer that does not follow the schema"
-            problems.append(problem)
-            note({"rejected": problem})
+        except BadAnswer as exc:
+            problems.append(str(exc))
+            note({"rejected": str(exc)})
     raise agent_run.HarnessFailure("judge failed", "; ".join(problems))
 
 

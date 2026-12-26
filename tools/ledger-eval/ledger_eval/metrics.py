@@ -514,11 +514,11 @@ def difference_interval(a, b, draws=4000, seed=0):
 
     ``a`` and ``b`` are ``{block: value}``. A drawn block brings its runs of both
     groups, so what a block's runs share cancels out. A draw in which a group has
-    no value is dropped.
+    no value is dropped. Last comes ``(runs of a, runs of b, blocks with both)``.
     """
     a = {block: v for block, v in a.items() if v is not None}
     b = {block: v for block, v in b.items() if v is not None}
-    runs = (len(a), len(b))
+    runs = (len(a), len(b), len(a.keys() & b.keys()))
     if not a or not b:
         return None, None, None, runs
     rng = random.Random(seed)
@@ -540,7 +540,8 @@ def difference_interval(a, b, draws=4000, seed=0):
 def settled(difference):
     """A difference is called one only when its interval leaves out zero.
 
-    With fewer than 5 runs in a group the interval means nothing.
+    With fewer than 5 blocks that have a value for both groups it is not called one:
+    the groups could differ only because their blocks do.
     """
     _, low, high, runs = difference
     return low is not None and min(runs) >= 5 and (low > 0 or high < 0)

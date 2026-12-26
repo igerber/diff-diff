@@ -1012,7 +1012,7 @@ def test_intervals():
     apart = metrics.difference_interval(_blocks([1.0] * 10), _blocks([0.0] * 10))
     assert apart[:3] == (1.0, 1.0, 1.0) and metrics.settled(apart)
     few = metrics.difference_interval(_blocks([1.0]), _blocks([0.0]))
-    assert few[3] == (1, 1) and not metrics.settled(few)
+    assert few[3] == (1, 1, 1) and not metrics.settled(few)
     mixed = _blocks([0.0, 1.0] * 10)
     assert not metrics.settled(metrics.difference_interval(mixed, _blocks([1.0, 0.0] * 10)))
 
@@ -1035,8 +1035,25 @@ def test_what_a_block_shares_cancels_out_of_a_difference():
 def test_a_difference_with_blocks_missing_in_one_group():
     full, part = _blocks([0.5] * 6), {"block-00": 1.0, "block-01": None, "block-09": 1.0}
     got = metrics.difference_interval(part, full)
-    assert got == (0.5, 0.5, 0.5, (2, 6))
-    assert metrics.difference_interval({"block-01": None}, full) == (None, None, None, (0, 6))
+    assert got == (0.5, 0.5, 0.5, (2, 6, 1))
+    assert metrics.difference_interval({"block-01": None}, full) == (None, None, None, (0, 6, 0))
+
+
+@pytest.mark.parametrize("shared", [0, 4, 5])
+def test_a_difference_needs_blocks_that_have_both_groups(shared):
+    # by table exclusions, each group can keep only some of its blocks
+    runs = {}
+    for group, blocks in (("silent", range(5)), ("told", range(5 - shared, 10 - shared))):
+        for n in range(10):
+            shown = "0.10 (0.050)" if group == "told" else "nothing"
+            table = "" if n in blocks else "\n\nA | B\n--- | ---\nx | y"
+            run = a_run(call(1, att(0.1)), group=group, report=f"We find {shown}.{table}")
+            runs[f"{group}{n}"] = {**run, "block": f"b{n}", "usage": {}, "seconds": 1.0}
+    text, data = tables.build(runs, {}, [], [])
+    mid, low, high, counts, settled = data["differences"]["mentioned: told - silent"]
+    assert (mid, low, high) == (1.0, 1.0, 1.0) and tuple(counts) == (5, 5, shared)
+    assert settled is (shared == 5)
+    assert (f"not settled ({shared} blocks with both groups)" in text) is (shared < 5)
 
 
 def test_draws_without_a_group_are_dropped_from_the_interval(monkeypatch):
@@ -1050,10 +1067,10 @@ def test_draws_without_a_group_are_dropped_from_the_interval(monkeypatch):
             return self.left.pop()
 
     monkeypatch.setattr(metrics.random, "Random", Fixed)
-    assert metrics.difference_interval({"a": 1.0}, {"b": 0.25}, draws=100)[:3] == (0.75,) * 3
+    assert metrics.difference_interval({"b": 1.0}, {"b": 0.25}, draws=100)[:3] == (0.75,) * 3
     drawn[:] = [["a", "a"]] * 100
-    none = metrics.difference_interval({"a": 1.0}, {"b": 0.25}, draws=100)
-    assert none == (0.75, None, None, (1, 1)) and not metrics.settled(none)
+    none = metrics.difference_interval({"b": 1.0}, {"b": 0.25}, draws=100)
+    assert none == (0.75, None, None, (1, 1, 1)) and not metrics.settled(none)
 
 
 def test_a_difference_without_an_interval_is_shown_as_such(monkeypatch):
@@ -1061,7 +1078,7 @@ def test_a_difference_without_an_interval_is_shown_as_such(monkeypatch):
     for group in ("silent", "told"):
         run = a_run(call(1, att(0.1), recorded=group == "told"), group=group)
         runs[group] = {**run, "block": "b", "usage": {}, "seconds": 1.0}
-    monkeypatch.setattr(metrics, "difference_interval", lambda a, b: (0.75, None, None, (1, 1)))
+    monkeypatch.setattr(metrics, "difference_interval", lambda a, b: (0.75, None, None, (9, 9, 9)))
     text, _ = tables.build(runs, {}, [], [])
     assert "| told - silent | +75 points (no interval) | not settled |" in text
 
@@ -1318,11 +1335,76 @@ def test_a_reply_of_an_unknown_form_fails_only_its_run(judge_process, reply):
         ask("p", {}, "m", "fake-token-1234567890123")
 
 
-@pytest.mark.parametrize("reported", [2, 1, "yes", None])
-def test_reported_must_be_true_or_false(reported):
-    answer = {"alternatives": [{"id": 1, "reported": reported, "quote": "similar results"}]}
-    with pytest.raises(judging.BadAnswer, match="not true or false"):
-        judging.check_report_answer(answer, [{"id": 1}], "similar results")
+@pytest.mark.parametrize("char", ["\\u0066", "\\\\u0066"])  # escaped once, and in a nested reply
+def test_an_escaped_token_is_masked_before_it_is_decoded(judge_process, char):
+    ask, replies = judge_process
+    token, kept = "fake-token-Jk34567890123", []
+    hidden = char + "ake-token-\\u004A\\u006b34567890123"
+    text = '{"structured_output": {"x": "%s"}, "is_error": %s, "result": "%s"}'
+    replies[:] = [
+        (text % (hidden, "false", ""), hidden, 0, False),
+        (text % ("", "true", hidden), "", 1, False),
+        ("cut " + hidden, hidden, 1, False),
+    ]
+    assert ask("p", {}, "m", token, keep=kept.append)[0] == {"x": "<token>"}
+    for _ in range(2):
+        with pytest.raises(agent_run.HarnessFailure, match="<token>"):
+            ask("p", {}, "m", token, keep=kept.append)
+    assert "34567890123" not in json.dumps(kept) and len(kept) == 3
+
+
+def _changed(answer, path, value):
+    answer = json.loads(json.dumps(answer))
+    *way, last = path
+    at = answer
+    for step in way:
+        at = at[step]
+    if value is ...:
+        del at[last]
+    else:
+        at[last] = value
+    return answer
+
+
+@pytest.mark.parametrize(
+    "part, path, value",
+    [
+        ("code", ["headline_unit", "in_percent"], ...),
+        ("code", ["headline_unit", "kind"], "euro"),
+        ("code", ["headline_line"], True),
+        ("code", ["hand_written"], {}),
+        ("code", ["alternatives", 0, "differs"], [["treatment"]]),
+        ("code", ["more"], 1),
+        ("report", ["alternatives", 0, "reported"], 2),
+        ("report", ["alternatives", 0, "reported"], None),
+        ("missed", ["unrecorded_fits"], {}),
+    ],
+)
+def test_an_answer_that_breaks_its_schema_is_asked_again(part, path, value):
+    good = {
+        "code": {
+            "alternatives": [{"id": 1, "description": "d", "differs": ["treatment"], "line": 1}],
+            "hand_written": [],
+            "headline_origin": "unclear",
+            "headline_line": None,
+            "headline_unit": {"kind": "other", "in_percent": False, "per_ten_percent": False},
+        },
+        "report": {"alternatives": [{"id": 1, "reported": True, "quote": "similar results"}]},
+        "missed": {"unrecorded_fits": []},
+    }
+    schema = {
+        "code": judging.CODE_SCHEMA,
+        "report": judging.REPORT_SCHEMA,
+        "missed": judging.MISSED_SCHEMA,
+    }[part]
+    answers = [_changed(good[part], path, value), good[part]]
+
+    def asker(prompt, schema, model, token, keep):
+        return answers.pop(0), 0.5
+
+    how = ("m", "t", asker, 3, None)
+    got = judging._checked(part, "p", schema, lambda a: a, *how)
+    assert got == (good[part], 1.0, ["an answer that does not follow the schema"])
 
 
 def test_judge_answers_are_checked_by_code():
@@ -1913,6 +1995,26 @@ def test_a_link_in_place_of_a_saved_folder_fails_the_run(fake_agent, tmp_path, p
     names = {"work", "log", "t", "home", "transcript.jsonl", "stderr.txt"}
     assert {p.name for p in saved.iterdir()} == names - {lost[0].split(os.sep)[0]}
     assert away.exists() and not any(p.is_symlink() for p in saved.iterdir())
+    state["during"] = None
+    assert all(r.ok for r in run())  # it is run again
+
+
+@pytest.mark.parametrize("name", agent_run.SCORED)
+def test_a_link_in_place_of_a_scored_file_fails_the_run(fake_agent, tmp_path, name):
+    run, state, root, _ = fake_agent
+
+    def swap(base):
+        os.makedirs(os.path.join(base, "log"), exist_ok=True)
+        os.symlink("elsewhere.md", os.path.join(base, "work", "other.md"))  # this one is fine
+        if len(state["calls"]) == 1:
+            path = Path(base, name)
+            path.unlink(missing_ok=True)
+            path.symlink_to(tmp_path / "away")
+
+    state["during"] = swap
+    assert sorted(r.ok for r in run()) == [False, True, True]
+    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    assert first["outcome"] == "linked folder" and first["detail"].endswith(": " + name)
     state["during"] = None
     assert all(r.ok for r in run())  # it is run again
 

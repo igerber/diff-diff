@@ -152,7 +152,10 @@ def build(runs, second, attempts, missing):
                 points = [f"{100 * v:+.0f}" for v in result[:3] if v is not None]
                 interval = f"[{', '.join(points[1:])}]" if points[1:] else "(no interval)"
                 text = f"{points[0]} points {interval}"
-                rows.append([label, f"{other} - silent", text, "yes" if settled else "not settled"])
+                shared = result[3][2]
+                few = f" ({shared} blocks with both groups)" if shared < 5 else ""
+                verdict = "yes" if settled else f"not settled{few}"
+                rows.append([label, f"{other} - silent", text, verdict])
         lines += ["## Differences between groups", ""]
         lines += _table(["", "groups", "difference", "a difference?"], rows)
 
