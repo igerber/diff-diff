@@ -100,10 +100,10 @@ is not fixed is tracked or stated as CONTRIBUTING.md "What deserves an issue" sa
 line with the finding and the reason to the PR description and to the report (on a contributor's PR, to
 the report only). **Issue:** look with
 `python3 -I .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. Exit 1 means the
-issues could not be read: report the finding as "tracking not checked" and file nothing. Otherwise:
-- A `TODO.md` row or open issue already covers the finding, and still will after this PR merges (an issue
-  this PR closes does not): nothing to file.
-- An open issue has the same cause and fix, but not this case: add the case there. If that issue has an
+issues could not be read: report the finding as "tracking not checked" and file nothing. Otherwise, leaving
+out every issue that this PR closes:
+- A row in `TODO.md` or `DEFERRED.md`, or an open issue, already covers the finding: nothing to file.
+- An open issue has the same cause and fix, but not this case: add the case to its body. If that issue has an
   assignee or an open PR (look at the issue itself; the list does not show it), leave it alone, file a
   new one and link the two.
 - Nothing matches: file the issue as CONTRIBUTING.md "Backlog issues" says.

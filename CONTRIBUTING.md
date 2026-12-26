@@ -554,8 +554,8 @@ Users and contributors do not have to judge it: report what you found, and a mai
   value, duplicate rows, a constant column) and ordinary simulations, such as one without noise.
   Numbers chosen to break a formula do not: that is constructed data.
 - **Already covered by an open issue:** nothing to file.
-- **A new case with the same cause and same fix as an open issue:** add it to that issue instead of
-  filing another. If somebody is working on that issue (an assignee or an open pull request), leave it
+- **A new case with the same cause and same fix as an open issue:** add it to the body of that
+  issue (searches and reviews do not read comments) instead of filing another. If somebody is working on that issue (an assignee or an open pull request), leave it
   alone, file the case and link the two.
 - **A contract clause that does not hold** (input that should be refused gets a result) is a real
   problem, not out-of-contract input.

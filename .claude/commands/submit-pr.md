@@ -418,8 +418,9 @@ gh pr view --json url,state,baseRefName,isDraft \
 - **An open PR exists and its `baseRefName` == `$BASE_BRANCH` and its `isDraft`
   matches the requested draft state** → go to step 11 and report its URL. Do not open a
   second one. Read its body (`gh pr view --json body --jq .body`): if the change resolves a
-  backlog issue that the body does not name with `Fixes #N`, or left a finding unfiled that the body
-  does not mention, say so in the report.
+  backlog issue that the body does not name with `Fixes #N`, say so in the report. If a
+  finding was left unfiled and the body does not mention it, add its `Not addressed` bullet to the body
+  (`gh pr edit --body-file`); on somebody else's PR, put the bullet in the report instead.
 - **An open PR exists but the base or draft state differs from what was requested**
   → do NOT silently treat it as success. Report the mismatch (e.g. "an open PR for
   this branch already targets `main`, but you asked for `--base develop`") and let the
