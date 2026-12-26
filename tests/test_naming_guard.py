@@ -1531,6 +1531,9 @@ CONSUMER_ALLOWLIST = {
         "schema), an independent concept from the Wooldridge param"
     ),
     ("groups", "diff_diff/guides/llms-autonomous.txt"): _CS_GROUPS_READER,
+    # EfficientDiD's treated cohorts, for the cohorts that the Hausman pretest leaves out
+    ("groups", "diff_diff/diagnostic_report.py"): _CS_GROUPS_READER,
+    ("groups", "docs/methodology/REPORTING.md"): _CS_GROUPS_READER,
     **{
         ("groups", f): _CS_GROUPS_READER
         for f in (
