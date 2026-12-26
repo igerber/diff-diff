@@ -975,6 +975,53 @@ def _outside_row_space(
     return resid > _ROW_SPACE_TOL * np.where(size > 0, size, np.inf)
 
 
+#: Largest error, relative to the curve's own variation over the cohort's
+#: doses, with which the fitted directions may reproduce the spline.
+_LOCAL_CURVE_TOL = 1e-3
+
+
+def _loses_local_curve(
+    doses: np.ndarray, knots: np.ndarray, degree: int, op: Dict[str, Any]
+) -> bool:
+    """Whether the dose solve dropped part of the spline that these doses show.
+
+    On the cohort's own dose range, scaled to [-1, 1], the spline space is
+    spanned by the powers of the dose and one truncated power per interior
+    knot. The fitted directions must reproduce each at every dose. They do not
+    when the range is a small share of the pooled one: the solver then drops
+    the highest-order term and fits a lower-order curve. Doses that cannot
+    tell two of these functions apart are no loss here (``_outside_row_space``
+    covers them). ``op`` is the fit on the same (positive-weight) units.
+    """
+    lo, hi = float(np.min(doses)), float(np.max(doses))
+    if not hi > lo:
+        return False
+    half = (hi - lo) / 2
+    u = (doses - (lo + half)) / half
+    inside = [t for t in np.unique(knots) if lo < t < hi]
+    local = np.column_stack(
+        [u**k for k in range(degree + 1)]
+        + [np.maximum((doses - t) / half, 0.0) ** degree for t in inside]
+    )
+    fitted = op["basis"] @ (op["basis"].T @ (op["sw"][:, np.newaxis] * local))
+    miss = local - fitted / op["sw"][:, np.newaxis]
+    return bool(np.max(np.abs(miss)) > _LOCAL_CURVE_TOL)
+
+
+def _spline_truncated_message(cohorts: Dict[Any, int]) -> str:
+    """Warning text for cohorts whose doses are too close together to fit."""
+    who = ", ".join(f"cohort {g} ({n} distinct doses)" for g, n in sorted(cohorts.items()))
+    return (
+        f"ContinuousDiD: the doses of {who} are too close together, relative to the "
+        "pooled dose range, to fit the dose-response spline numerically: the solver "
+        "dropped its highest-order part, and the lower-order curve that is left "
+        "can be far from the spline. ATT(d), ACRT(d) and overall ACRT are NaN, with NaN "
+        "inference; the overall ATT does not use the curve. A lower degree or fewer knots "
+        "can restore them, or fit the cohort on its own (REGISTRY ContinuousDiD "
+        "Deviation #16)."
+    )
+
+
 def _spline_unidentified_message(
     cohorts: Dict[Any, int],
     att_d: np.ndarray,
@@ -1460,6 +1507,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             the ATT(d) and ACRT(d) that depend on it and the overall ACRT when
             it does. Treated units in a certainty or full-census stratum are
             exempt. See REGISTRY ContinuousDiD Note #15.
+        UserWarning
+            On the spline path, when a contributing cohort's doses cover so
+            small a share of the pooled range (about 1% or less under the
+            default cubic) that the solver can fit only a lower-order curve:
+            ATT(d), ACRT(d) and overall ACRT are NaN with NaN inference. See
+            REGISTRY ContinuousDiD Deviation #16.
         UserWarning
             When the dose-response regression fits a treated unit exactly: the
             only positive-weight unit of its cohort at a discrete dose level, or
@@ -2260,6 +2313,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 unid_glob = False
                 unid_glob_inf = False
                 unid_cohorts: Dict[Any, int] = {}
+                truncated_cohorts: Dict[Any, int] = {}
                 for gt, w in cell_weights.items():
                     u = post_gt[gt].get("_unidentified")
                     if w <= 0 or u is None:
@@ -2274,15 +2328,27 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         or u["acrt_glob"]
                         or u["acrt_glob_inf"]
                     )
-                    if flagged and gt[0] not in single:
+                    if u["truncated"]:
+                        truncated_cohorts[gt[0]] = u["n_doses"]
+                    elif flagged and gt[0] not in single:
                         unid_cohorts[gt[0]] = u["n_doses"]
-                # Report only what the range and single-dose rules do not
-                # already withhold.
+                if truncated_cohorts:
+                    warnings.warn(
+                        _spline_truncated_message(truncated_cohorts),
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                # Report only what the range, single-dose and truncation rules
+                # do not already withhold.
                 new_att = unid_att & ~out_mask
                 new_acrt = unid_acrt & ~out_mask & (not single)
                 new_glob = unid_glob and not single
                 new_glob_inf = unid_glob_inf and not unid_glob and not single
-                if unid_cohorts and (new_att.any() or new_acrt.any() or new_glob or new_glob_inf):
+                if (
+                    unid_cohorts
+                    and not truncated_cohorts
+                    and (new_att.any() or new_acrt.any() or new_glob or new_glob_inf)
+                ):
                     warnings.warn(
                         _spline_unidentified_message(
                             unid_cohorts,
@@ -4391,7 +4457,18 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
             flags = all_flags[: 2 * n_grid + 1]
             mix = all_flags[2 * n_grid + 1 :]
+            # Doses so close together that the solver fitted a lower-order
+            # curve: the row-space check cannot see how large the dropped part
+            # is, so the whole curve is withheld.
+            truncated = _loses_local_curve(
+                treated_doses[pos],
+                knots,
+                degree,
+                {"basis": dose_op["basis"][pos], "sw": dose_op["sw"][pos]},
+            )
+            flags = flags | truncated
             unidentified = {
+                "truncated": truncated,
                 "att_d": flags[:n_grid],
                 "acrt_d": flags[n_grid : 2 * n_grid],
                 "acrt_glob": bool(flags[-1]),

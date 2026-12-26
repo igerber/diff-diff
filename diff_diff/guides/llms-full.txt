@@ -909,7 +909,9 @@ overall ATT and the event study are unaffected. A contributing cohort with a sin
 identified slope: `ACRT(d)` and overall ACRT are NaN with a UserWarning, `ATT(d)` is kept where
 every cohort's doses identify it. More
 generally, a target that a contributing cohort's few distinct doses do not identify under the spline
-(an ATT(d) between its doses, an ACRT(d), overall ACRT) is NaN with a UserWarning.
+(an ATT(d) between its doses, an ACRT(d), overall ACRT) is NaN with a UserWarning. When a contributing
+cohort's doses cover about 1% or less of the pooled range (default cubic), the solver can fit only a
+lower-order curve: `ATT(d)`, `ACRT(d)` and overall ACRT are NaN with a UserWarning.
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete
 dose level, or the only one that identifies part of the spline) has a zero residual; the SEs add a
 model-based variance for its error (pooled from the cell's other treated units, else its controls,

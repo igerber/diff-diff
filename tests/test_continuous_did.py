@@ -1820,8 +1820,8 @@ class TestNearSingularSplineVariance:
     def test_one_factorisation_decides_the_rank(self, monkeypatch, cut, n_boot):
         """At the rank cutoff a second factorisation could disagree with the
         first. The estimate, its variance and the identification check share
-        one: when it drops the weakest direction, ATT(5.1) and its SE are both
-        those of the quadratic that is left, and ACRT(5.1) is withheld."""
+        one: when it drops the weakest direction, the cubic, the curve is
+        withheld on both routes."""
         import diff_diff.continuous_did as cdid
 
         real = cdid._truncated_svd
@@ -1839,15 +1839,90 @@ class TestNearSingularSplineVariance:
                 data, "outcome", "unit", "period", "first_treat", "dose"
             )
         att, acrt = res.dose_response_att, res.dose_response_acrt
-        est, se = self._oracle(data, False, False, degree=2 if cut else 3)
-        assert att.effects[0] == pytest.approx(est[0], rel=1e-3)
-        # The dropped direction is the cubic term only approximately (0.1%).
-        other = self._oracle(data, False, False, degree=3 if cut else 2)[1]
-        assert abs(other[0] / se[0] - 1) > 0.02
-        assert att.se[0] == pytest.approx(se[0], rel=0.4 if n_boot else 5e-3)
-        assert np.isnan(acrt.effects[0]) == cut and np.isnan(acrt.se[0]) == cut
-        said = any("do not identify the dose-response spline" in str(c.message) for c in caught)
-        assert said is cut
+        est, se = self._oracle(data, False, False)
+        if cut:
+            assert np.isnan([att.effects[0], att.se[0], acrt.effects[0], acrt.se[0]]).all()
+        else:
+            assert att.effects[0] == pytest.approx(est[0], rel=1e-3)
+            assert att.se[0] == pytest.approx(se[0], rel=0.4 if n_boot else 5e-3)
+        assert any("too close together" in str(c.message) for c in caught) is cut
+
+    @staticmethod
+    def _narrow(half, **kw):
+        """Cohort 2 on 5.1 +- half with the change ((d - 5.1) / half)**3."""
+        i = np.arange(60)
+        low = np.linspace(5.1 - half, 5.1 + half, 60)
+        dose = np.r_[low, np.linspace(1.2, 9.2, 60), np.zeros(40)]
+        g = np.repeat([2, 9, 0], [60, 60, 40])
+        dy = np.zeros(160)
+        dy[:60] = ((low - 5.1) / half) ** 3 + 0.1 * np.sin(3.682 * i)
+        dy[120:] = 0.1 * np.cos(2.1 * np.arange(40))
+        data = pd.concat(
+            [
+                pd.DataFrame(
+                    dict(
+                        unit=np.arange(160),
+                        period=t,
+                        first_treat=g,
+                        dose=dose,
+                        outcome=dy * (t == 2),
+                    )
+                )
+                for t in (1, 2)
+            ],
+            ignore_index=True,
+        )
+        cols = ("outcome", "unit", "period", "first_treat", "dose")
+        if kw.pop("alone", False):
+            data = data[data["first_treat"] != 9]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(dvals=[5.1, 5.1 + half], **kw).fit(data, *cols)
+        return res, [m for m in (str(c.message) for c in caught) if "identify" in m or "close" in m]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("half", [0.045, 0.02, 0.005, 0.0005])
+    def test_a_dose_range_too_narrow_for_the_spline(self, half, n_boot):
+        """The solver fits a lower-order curve: 0.62 (SE 0.08) for ATT = 1 at
+        the top dose, though the row-space check passes that target."""
+        res, msgs = self._narrow(half, n_bootstrap=n_boot, seed=1)
+        assert len(msgs) == 1 and "cohort 2" in msgs[0] and "too close together" in msgs[0]
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            for v in (curve.effects, curve.se, curve.conf_int_lower, curve.conf_int_upper):
+                assert np.isnan(v).all()
+        assert np.isnan([res.overall_acrt, res.overall_acrt_se]).all()
+        cell = res.group_time_effects[(2, 2)]
+        assert np.isnan(cell["att_d"]).all() and np.isnan(cell["acrt_d"]).all()
+        # The overall ATT does not use the curve.
+        assert np.isfinite([res.att, res.se]).all()
+
+    @pytest.mark.parametrize("kw", [dict(half=0.1), dict(half=0.045, alone=True)])
+    def test_the_cubic_is_reported_where_it_can_be_fitted(self, kw):
+        res, msgs = self._narrow(**kw)
+        assert not msgs
+        np.testing.assert_allclose(res.dose_response_att.effects, [0.0, 1.0], atol=0.12)
+
+    def test_a_lower_degree_restores_the_curve(self):
+        res, msgs = self._narrow(0.045, degree=1)
+        assert not msgs and np.isfinite(res.dose_response_att.effects).all()
+
+    def test_losing_only_a_barely_passed_knot_is_no_loss(self):
+        """A wide cohort whose lowest dose is just below a knot: the solver drops
+        that knot's term, and the curve at the doses is unchanged."""
+        from diff_diff.continuous_did import _dose_fit_operator, _loses_local_curve
+        from diff_diff.continuous_did_bspline import bspline_design_matrix
+
+        doses = np.linspace(1.0, 5.0, 40)
+        for lo, knot, hi, lost in ((0.0, 1.001, 9.0, False), (-4e3, 2e3, 4e3, True)):
+            knots = np.r_[np.full(4, lo), knot, np.full(4, hi)]
+            op = _dose_fit_operator(bspline_design_matrix(doses, knots, 3), None)
+            assert op["basis"].shape[1] < 5
+            assert _loses_local_curve(doses, knots, 3, op) is lost
+        # Two distinct doses: nothing at the doses themselves is lost.
+        two = np.repeat([1.0, 5.0], 20)
+        knots = np.r_[np.zeros(4), np.full(4, 9.0)]
+        op = _dose_fit_operator(bspline_design_matrix(two, knots, 3), None)
+        assert op["basis"].shape[1] == 2 and not _loses_local_curve(two, knots, 3, op)
 
     def test_bootstrap_agrees(self):
         data = self._panel()

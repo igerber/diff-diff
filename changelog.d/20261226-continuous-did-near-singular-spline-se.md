@@ -6,8 +6,13 @@
   against a sampling SD of 3.43 over 100 panels, and 95% intervals covered 65% of the time. They now
   use the directions the fit kept (mean SE 3.38, coverage 95%), for the analytical and bootstrap
   SEs. The "ACRT variance ... rank-deficient" warning is gone, since the variance no longer drops a
-  direction of its own. Estimates, and the SEs of other designs, change
-  only by rounding, except at the solver's rank cutoff itself (a dose range of about 1% of the
-  pooled one), where rounding decides whether the cubic term is fitted.
+  direction of its own.
+  Estimates, and the SEs of other designs, change only by rounding, apart from the next item.
   After the solver drops a basis column, a dose target is now withheld when it lies outside either
   the fitted directions or the full design's row space. Fixes #1044.
+- **`ContinuousDiD` spline fits withhold the dose curve of a cohort whose dose range is too narrow to
+  fit it**: when a cohort's doses cover about 1% or less of the pooled range (default cubic), the
+  solver fits a lower-order curve, which was reported as the spline. With doses on [5.055, 5.145] of a
+  pooled range [1.2, 9.2], `ATT(d)` at the top dose was 0.62 (SE 0.08) for a true 1.00. `ATT(d)`,
+  `ACRT(d)` and overall ACRT are now NaN there, with a warning naming the cohort; the overall ATT and
+  the event study are unchanged. A lower `degree`, or fitting the cohort on its own, restores them.
