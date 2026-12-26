@@ -1600,10 +1600,13 @@ def _wild_bootstrap(
         vertex[blk] = v = np.where(np.isfinite(v), v, 0.0)
         low[blk] = np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
 
+    root_low, root_q1 = np.sqrt(low), np.sqrt(q1)
+
     def _t_star(r: float) -> Tuple[float, np.ndarray]:
         """Observed statistic and defined draws t*(r) under H0: beta_j = r."""
         d = r - original_coef
-        se_star = np.sqrt(corr * (low + q1 * (d - vertex) ** 2))  # (B,)
+        # Norms, not squares: the square of a very large outcome overflows.
+        se_star = np.sqrt(corr) * np.hypot(root_low, root_q1 * (d - vertex))  # (B,)
         with np.errstate(divide="ignore", invalid="ignore"):
             t = (n0 - d * n1) / se_star
         t[~(se_star > 0)] = np.nan

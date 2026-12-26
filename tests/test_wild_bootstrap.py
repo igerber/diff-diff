@@ -1180,9 +1180,31 @@ def test_result_is_proportional_to_the_noise(noise, p_val_type):
         assert exact_p(end + side * 1e-3) < 0.1 <= exact_p(end - side * 1e-3)
 
 
-def test_draws_whose_variance_nearly_cancels_are_kept():
-    """Two of the 32 sign vectors leave a variance of about 1e-20 at the null."""
-    effect = np.array([1.0, -1, -1, -1, -1]) + 1e-10 * np.arange(5)
+@pytest.mark.parametrize("scale", [1e-145, 1e145])
+def test_result_follows_the_units_of_the_outcome(scale):
+    rng = np.random.default_rng(0)
+    cluster = np.repeat(np.arange(8), 8)
+    d, post = (cluster < 4) * 1.0, np.tile([0.0, 1], 32)
+    X = np.column_stack([np.ones(64), d, post, d * post, rng.normal(size=64)])
+    y = 2.5 * d * post + 0.5 * rng.normal(size=8)[cluster] + 0.5 * rng.normal(size=64)
+    base = wild_bootstrap_se(X, y, y, cluster, 3, 256)
+    scaled = wild_bootstrap_se(X, y * scale, y, cluster, 3, 256)
+    assert scaled.p_value == base.p_value
+    np.testing.assert_allclose(
+        np.array([scaled.se, scaled.ci_lower, scaled.ci_upper]) / scale,
+        [base.se, base.ci_lower, base.ci_upper],
+        rtol=1e-5,
+    )
+
+
+@pytest.mark.parametrize("shift", [0.0, 1e-10])
+def test_draws_whose_variance_cancels_are_kept(shift):
+    """Two of the 32 sign vectors leave (almost) no variance at the null.
+
+    Their statistic is (almost) infinite, so they count as more extreme, and the
+    p-value agrees with the interval.
+    """
+    effect = np.array([1.0, -1, -1, -1, -1]) + shift * np.arange(5)
     d, post = np.tile([0.0, 0, 1, 1], 5), np.tile([0.0, 1, 0, 1], 5)
     X = np.column_stack([np.ones(20), d, post, d * post])
     y = d * post * np.repeat(effect, 4)
