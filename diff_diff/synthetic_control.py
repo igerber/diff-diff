@@ -51,7 +51,7 @@ from diff_diff.synthetic_control_results import (
     SyntheticControlResults,
     _SyntheticControlFitSnapshot,
 )
-from diff_diff.utils import _sc_weight_nnls, safe_inference
+from diff_diff.utils import _sc_weight_nnls, safe_inference, sorted_periods
 
 __all__ = ["SyntheticControl"]
 
@@ -342,7 +342,7 @@ class SyntheticControl(BaseEstimator):
         # --- restrict to treated + donors; all_periods derived AFTER donor filter ---
         keep_ids = [treated_id] + donor_ids
         sub = cast(pd.DataFrame, data[data[unit].isin(keep_ids)])
-        all_periods = sorted(sub[time].unique())
+        all_periods = sorted_periods(sub[time])
 
         # balanced panel check (on the analysis subset)
         _check_balanced(sub, unit, time, keep_ids, all_periods)

@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, cast
 import numpy as np
 import pandas as pd
 
+from diff_diff.utils import sorted_periods
+
 _OBSERVATION_COVERAGE_THRESHOLD = 0.70
 _MIN_COHORT_SIZE_THRESHOLD = 10
 _SHORT_PRE_PANEL_THRESHOLD = 3
@@ -403,6 +405,15 @@ def profile_panel(
             "identifier; at least one valid row is required."
         )
 
+    period_labels: Optional[List[Any]] = None
+    if isinstance(df[time].dtype, pd.CategoricalDtype):
+        # Count positions instead of labels: a categorical keeps categories without rows,
+        # and only an ordered one says which period comes first.
+        period_labels = sorted_periods(df[time])
+        positions = df[time].map({t: i for i, t in enumerate(period_labels)}).astype(int)
+        df = df.copy()
+        df[time] = positions
+
     n_units = int(df[unit].nunique())
     n_periods = int(df[time].nunique())
     n_unique_keys = int(df[[unit, time]].drop_duplicates().shape[0])
@@ -420,6 +431,9 @@ def profile_panel(
         first_tp,
         last_tp,
     ) = _classify_treatment(df, unit=unit, time=time, treatment=treatment)
+    if period_labels is not None and first_tp is not None and last_tp is not None:
+        cohort_sizes = {period_labels[k]: n for k, n in cohort_sizes.items()}
+        first_tp, last_tp = period_labels[first_tp], period_labels[last_tp]
 
     if pd.api.types.is_numeric_dtype(df[treatment]) or pd.api.types.is_bool_dtype(df[treatment]):
         per_unit_distinct = df.groupby(unit)[treatment].nunique(dropna=True)
@@ -601,7 +615,9 @@ def _classify_treatment(
             None,
         )
 
-    first_treat = sorted_df[sorted_df[treatment] == 1].groupby(unit, sort=False)[time].min()
+    first_treat = (
+        sorted_df[sorted_df[treatment] == 1].groupby(unit, sort=False, observed=True)[time].min()
+    )
     cohort_counts = first_treat.value_counts().sort_index()
     cohort_sizes: Dict[Any, int] = {k: int(v) for k, v in cohort_counts.items()}
     first_tp = min(cohort_sizes) if cohort_sizes else None
@@ -639,7 +655,7 @@ def _compute_pre_post(
     support = df[[unit, time]].drop_duplicates()
     sorted_df = df.sort_values([unit, time])
     first_treat_per_unit = (
-        sorted_df[sorted_df[treatment] == 1].groupby(unit, sort=False)[time].min()
+        sorted_df[sorted_df[treatment] == 1].groupby(unit, sort=False, observed=True)[time].min()
     )
     if first_treat_per_unit.empty:
         return None, None

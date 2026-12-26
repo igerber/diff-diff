@@ -2000,8 +2000,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                     }
                 )
             rows = []
-            for t in sorted(self.per_period_effects.keys()):
-                cell = self.per_period_effects[t]
+            for t, cell in self.per_period_effects.items():  # stored in calendar order
                 rows.append({"period": t, **cell})
             return pd.DataFrame(rows)
 

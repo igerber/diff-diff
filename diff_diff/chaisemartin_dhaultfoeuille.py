@@ -65,9 +65,12 @@ from diff_diff.utils import (
     ClusterArg,
     _covariate_matrix,
     _covariate_values,
+    is_ordered_categorical,
     safe_inference,
+    sorted_periods,
     validate_cluster,
     validate_n_bootstrap,
+    without_unordered_categories,
 )
 
 __all__ = [
@@ -254,6 +257,9 @@ def _validate_and_aggregate_to_cells(
             "values before calling fit() or twowayfeweights()."
         )
 
+    # 1c. The cells are sorted by this column: only an ordered categorical states an order.
+    df = without_unordered_categories(df, time)
+
     # 2. Treatment numeric coercion + NaN check
     try:
         df[treatment] = pd.to_numeric(df[treatment])
@@ -298,7 +304,7 @@ def _validate_and_aggregate_to_cells(
         w_col, wy_col = _unused_names(["_w_", "_wy_"], df)
         df[w_col] = weights
         df[wy_col] = weights * df[outcome].values
-        g_obj = df.groupby([group, time], as_index=False)
+        g_obj = df.groupby([group, time], as_index=False, observed=True)
         cell = g_obj.agg(
             **{
                 cn["_wy_sum"]: (wy_col, "sum"),
@@ -318,7 +324,7 @@ def _validate_and_aggregate_to_cells(
             cell = cell[~zero_w_mask].reset_index(drop=True)
         df.drop(columns=[w_col, wy_col], inplace=True)
     else:
-        cell = df.groupby([group, time], as_index=False).agg(
+        cell = df.groupby([group, time], as_index=False, observed=True).agg(
             **{
                 cn["y_gt"]: (outcome, "mean"),
                 cn["d_gt"]: (treatment, "min"),
@@ -357,6 +363,13 @@ def _validate_and_aggregate_to_cells(
     # Sort to ensure deterministic order in downstream operations
     cell = cell.sort_values([group, time]).reset_index(drop=True)
     return cell
+
+
+def _cell_periods(column: pd.Series) -> List[Any]:
+    """The periods of a cell table in calendar order, as Python scalars."""
+    if is_ordered_categorical(column):
+        return sorted_periods(column)
+    return sorted(column.unique().tolist())
 
 
 def _validate_paths_of_interest(
@@ -1034,7 +1047,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             A constant non-binary dose (e.g. ``0.5``) is allowed; see
             ``treatment``.
         time : str
-            Time period column name. Must be sortable.
+            Time period column name. Must be sortable. Periods are ordered by
+            value; an ordered categorical states the order itself.
         treatment : str
             Per-observation treatment column. Must be numeric and constant
             within each ``(unit, time)`` cell. Both binary ``{0, 1}`` and
@@ -1568,7 +1582,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 x_agg_input[xw_col] = survey_weights_eff
                 for xc, wc in zip(x_cols, wx_cols):
                     x_agg_input[wc] = survey_weights_eff * x_agg_input[xc].values
-                g_agg = x_agg_input.groupby([group, time], as_index=False).agg(
+                g_agg = x_agg_input.groupby([group, time], as_index=False, observed=True).agg(
                     {**{wc: "sum" for wc in wx_cols}, xw_col: "sum"}
                 )
                 for xc, wc in zip(x_cols, wx_cols):
@@ -1576,7 +1590,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     g_agg[xc] = g_agg[wc] / w_safe
                 x_cell_agg = g_agg[[group, time] + x_cols]
             else:
-                x_cell_agg = x_agg_input.groupby([group, time], as_index=False)[x_cols].mean()
+                x_cell_agg = x_agg_input.groupby([group, time], as_index=False, observed=True)[
+                    x_cols
+                ].mean()
             cell = cell.merge(x_cell_agg, on=[group, time], how="left")
 
         # ------------------------------------------------------------------
@@ -1641,7 +1657,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         #     periods between their first and last observed period)
         #     with an explicit UserWarning.
         # ------------------------------------------------------------------
-        all_periods_pre_drop = sorted(cell[time].unique().tolist())
+        all_periods_pre_drop = _cell_periods(cell[time])
         if len(all_periods_pre_drop) < 2:
             raise ValueError(
                 f"ChaisemartinDHaultfoeuille requires at least 2 distinct time "
@@ -1672,11 +1688,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # (b) Drop groups with interior gaps
         period_index = {p: i for i, p in enumerate(all_periods_pre_drop)}
         groups_with_interior_gaps: List[Any] = []
-        for g_id, sub in cell.groupby(group):
-            g_periods = sub[time].tolist()
-            g_min_idx = period_index[min(g_periods)]
-            g_max_idx = period_index[max(g_periods)]
-            expected_count = g_max_idx - g_min_idx + 1
+        for g_id, sub in cell.groupby(group, observed=True):
+            g_periods = [period_index[p] for p in sub[time].tolist()]
+            expected_count = max(g_periods) - min(g_periods) + 1
             if len(g_periods) != expected_count:
                 groups_with_interior_gaps.append(g_id)
         n_groups_dropped_interior_gap = len(groups_with_interior_gaps)
@@ -1703,7 +1717,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     "remain. Provide a balanced panel or back-fill missing periods."
                 )
 
-        all_periods_pre_drop = sorted(cell[time].unique().tolist())
+        all_periods_pre_drop = _cell_periods(cell[time])
         if len(all_periods_pre_drop) < 2:
             raise ValueError(
                 f"ChaisemartinDHaultfoeuille requires at least 2 periods, "
@@ -1748,7 +1762,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
         # Determine the post-filter group set, period set, and per-group state
         all_groups = sorted(cell[group].unique().tolist())
-        all_periods = sorted(cell[time].unique().tolist())
+        all_periods = _cell_periods(cell[time])
         n_obs_post = int(cell[cn["n_gt"]].sum())
 
         # ------------------------------------------------------------------
@@ -6107,7 +6121,7 @@ def _design2_effects_on_full_path(
     raw cell means, without covariate or trend adjustment.
     """
     sub = cell[cell[group].isin(all_groups)]
-    periods = sorted(sub[time].unique().tolist())
+    periods = _cell_periods(sub[time])
 
     def _matrix(column: str) -> np.ndarray:
         return (
@@ -10396,7 +10410,7 @@ def _build_group_time_design(
             "Provide a panel with at least 2 groups and 2 time periods."
         )
     groups = sorted(cell[group_col].unique().tolist())
-    times = sorted(cell[time_col].unique().tolist())
+    times = _cell_periods(cell[time_col])
     n = len(cell)
     n_groups = len(groups)
     n_times = len(times)

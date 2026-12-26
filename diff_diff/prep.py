@@ -41,7 +41,12 @@ from diff_diff.survey import (
     compute_replicate_if_variance,
     compute_survey_if_variance,
 )
-from diff_diff.utils import _sc_weight_nnls
+from diff_diff.utils import (
+    _sc_weight_nnls,
+    is_ordered_categorical,
+    sorted_periods,
+    without_unordered_categories,
+)
 
 # Constants for rank_control_units
 _SIMILARITY_THRESHOLD_SD = 0.5  # Controls within this many SDs are "similar"
@@ -364,7 +369,7 @@ def balance_panel(
         raise ValueError(f"method must be 'inner', 'outer', or 'fill', got '{method}'")
 
     all_units = data[unit_column].unique()
-    all_periods = sorted(data[time_column].unique())
+    all_periods = sorted_periods(data[time_column])
     n_periods = len(all_periods)
 
     if method == "inner":
@@ -379,6 +384,8 @@ def balance_panel(
             [all_units, all_periods], names=[unit_column, time_column]
         )
         full_df = pd.DataFrame(index=full_index).reset_index()
+        if is_ordered_categorical(data[time_column]):  # the index holds bare labels
+            full_df[time_column] = full_df[time_column].astype(data[time_column].dtype)
 
         # Merge with original data
         result = full_df.merge(data, on=[unit_column, time_column], how="left")
@@ -604,15 +611,17 @@ def summarize_did_data(
     >>> summary = summarize_did_data(df, 'y', 'treated', 'post')
     >>> print(summary)
     """
+    data = without_unordered_categories(data, time)
+
     # Group by treatment and time
     summary = (
-        data.groupby([treatment, time])[outcome]
+        data.groupby([treatment, time], observed=True)[outcome]
         .agg([("n", "count"), ("mean", "mean"), ("std", "std"), ("min", "min"), ("max", "max")])
         .round(4)
     )
 
     # Calculate time values for labeling
-    time_vals = sorted(data[time].unique())
+    time_vals = sorted_periods(data[time])
 
     # Add group labels based on sorted time values (not literal 0/1)
     if len(time_vals) == 2:
@@ -934,7 +943,7 @@ def rank_control_units(
     # -------------------------------------------------------------------------
     # Determine pre-treatment periods
     # -------------------------------------------------------------------------
-    all_periods = sorted(data[time_column].unique())
+    all_periods = sorted_periods(data[time_column])
     if pre_periods is None:
         mid_point = len(all_periods) // 2
         pre_periods = all_periods[:mid_point]
