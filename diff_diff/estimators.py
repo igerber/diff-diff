@@ -27,6 +27,7 @@ from diff_diff.linalg import (
     LinearRegression,
     _absorbed_fe_vcov_scale,
     _expand_vcov_with_nan,
+    _kept_positions,
     compute_r_squared,
     solve_ols,
 )
@@ -912,7 +913,13 @@ class DifferenceInDifferences(BaseEstimator):
             conley_unit=_conley_unit_arr,
             conley_lag_cutoff=self.conley_lag_cutoff,
             df_convention=self.df_convention,
-        ).fit(X, y, df_adjustment=n_absorbed_effects, cluster_k_adjustment=_cr1_k_adj)
+        ).fit(
+            X,
+            y,
+            df_adjustment=n_absorbed_effects,
+            cluster_k_adjustment=_cr1_k_adj,
+            _effect_cols=[att_idx],
+        )
 
         coefficients = reg.coefficients_
         residuals = reg.residuals_
@@ -2206,6 +2213,7 @@ class DifferenceInDifferences(BaseEstimator):
             # No absorb + replicate: X is fixed, use compute_replicate_vcov directly
             from diff_diff.survey import compute_replicate_vcov
 
+            _effect_cols = list(interaction_indices.values())
             nan_mask = np.isnan(coefficients)
             if np.any(nan_mask):
                 kept_cols = np.where(~nan_mask)[0]
@@ -2216,6 +2224,7 @@ class DifferenceInDifferences(BaseEstimator):
                         coefficients[kept_cols],
                         resolved_survey,
                         weight_type=survey_weight_type,
+                        effect_cols=_kept_positions(_effect_cols, kept_cols),
                     )
                     vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept_cols)
                 else:
@@ -2228,6 +2237,7 @@ class DifferenceInDifferences(BaseEstimator):
                     coefficients,
                     resolved_survey,
                     weight_type=survey_weight_type,
+                    effect_cols=_effect_cols,
                 )
         elif _use_survey_vcov:
             from diff_diff.survey import compute_survey_vcov

@@ -9492,6 +9492,23 @@ variance from the distribution of replicate estimates.
   (next Note). A replicate that leaves out the only treated or the only
   comparison PSU fails, and the reported SE then misses that side's variation;
   the warning says so (#1133 tracks withholding the inference).
+- **Note:** Which coefficients a replicate must identify when the design is
+  solved directly (DifferenceInDifferences without `absorb`, including
+  `fixed_effects=`, and the TwoWayFixedEffects event study with
+  `spec="pooled"`). A replicate counts when its positive-weight rows identify
+  every reported effect that the full sample identifies: the ATT, or all
+  treatment-by-period coefficients. A nuisance coefficient that it does not
+  identify, such as the dummy of a fixed-effect level that it leaves out, does
+  not discard it, because the effects are the same whichever redundant column
+  is left out. A finite coefficient is not enough: when a replicate makes the
+  effect collinear with a covariate, the solver can leave out the covariate and
+  return the sum of both effects, so identification is tested and such a
+  replicate is discarded with the warning above. In the reported covariance
+  matrix, a nuisance coefficient that some counted replicate does not identify
+  has NaN rows and columns. A direct `LinearRegression` fit does not know which
+  coefficients are reported, so it needs every one. The refits of DifferenceInDifferences with `absorb=` and of
+  TwoWayFixedEffects after the within transformation remove the fixed effects
+  first and need every remaining coefficient, covariates included.
 - **Note:** Replicate inference df. The design df is the QR rank of the
   analysis-weight matrix minus 1 (R's `survey::degf()`), undefined when the
   rank is <= 1. A dropped replicate (`n_valid < R`: an all-zero replicate
