@@ -305,7 +305,12 @@ class SyntheticDiD(DifferenceInDifferences):
             Name of the time period column.
         post_periods : list, optional
             List of time period values that are post-treatment.
-            If None, uses the last half of periods.
+            If None, uses the last half of periods. Duplicate values are
+            removed, values are sorted by the time axis, and the result must
+            be a contiguous suffix of the observed periods (block treatment).
+            Because ``treatment`` is an ever-treated indicator, a suffix
+            that starts after the true start of treatment cannot be detected
+            automatically.
         covariates : list, optional
             List of covariate column names. Covariates are residualized
             out before computing the SDID estimator.
@@ -495,18 +500,31 @@ class SyntheticDiD(DifferenceInDifferences):
             post_periods = list(all_periods[mid:])
             pre_periods = list(all_periods[:mid])
         else:
-            post_periods = list(post_periods)
-            pre_periods = [p for p in all_periods if p not in post_periods]
+            period_index = {p: i for i, p in enumerate(all_periods)}
+            seen = set()
+            canon = []
+            for p in post_periods:
+                if p not in period_index:
+                    raise ValueError(f"Post-period '{p}' not found in time column")
+                if p not in seen:
+                    seen.add(p)
+                    canon.append(p)
+            if len(canon) == 0:
+                raise ValueError("Must have at least one post-treatment period")
+            post_periods = sorted(canon, key=lambda p: period_index[p])
+            suffix = all_periods[len(all_periods) - len(post_periods) :]
+            if post_periods != suffix:
+                raise ValueError(
+                    "post_periods must be a contiguous suffix of the time axis "
+                    f"(block treatment). Got {post_periods}, expected the trailing "
+                    f"periods {suffix}."
+                )
+            pre_periods = list(all_periods[: len(all_periods) - len(post_periods)])
 
         if len(post_periods) == 0:
             raise ValueError("Must have at least one post-treatment period")
         if len(pre_periods) == 0:
             raise ValueError("Must have at least one pre-treatment period")
-
-        # Validate post_periods are in data
-        for p in post_periods:
-            if p not in all_periods:
-                raise ValueError(f"Post-period '{p}' not found in time column")
 
         # Identify treated and control units
         # Treatment indicator should be constant within unit

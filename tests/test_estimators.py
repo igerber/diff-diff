@@ -2120,6 +2120,60 @@ class TestSyntheticDiD:
         with pytest.raises(TypeError):
             SyntheticDiD(bogus_param=True)
 
+    @pytest.mark.parametrize("bad_post", [[4, 6, 7], [4, 5, 6], [5, 6]])
+    def test_post_periods_non_suffix_raises(self, sdid_panel_data, bad_post):
+        """Non-suffix post_periods lists (gaps or dropped trailing periods) raise."""
+        sdid = SyntheticDiD(n_bootstrap=2, seed=1)
+        with pytest.raises(ValueError, match="contiguous suffix"):
+            sdid.fit(
+                sdid_panel_data,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                post_periods=bad_post,
+            )
+
+    def test_post_periods_deduplicated_and_sorted(self, sdid_panel_data):
+        """Duplicate and unsorted post_periods match the canonical suffix."""
+        base = SyntheticDiD(n_bootstrap=10, seed=1).fit(
+            sdid_panel_data,
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="period",
+            post_periods=[4, 5, 6, 7],
+        )
+        for post in ([4, 5, 6, 7, 7], [7, 4, 6, 5, 4]):
+            res = SyntheticDiD(n_bootstrap=10, seed=1).fit(
+                sdid_panel_data,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                post_periods=post,
+            )
+            assert res.post_periods == [4, 5, 6, 7]
+            assert res.att == pytest.approx(base.att)
+            assert res.se == pytest.approx(base.se)
+
+    @pytest.mark.parametrize(
+        "bad_post, match",
+        [([], "at least one post-treatment period"), ([4, 5, 6, 7, 99], "not found")],
+    )
+    def test_post_periods_empty_or_unknown_raises(self, sdid_panel_data, bad_post, match):
+        """Empty and unknown post_periods keep their explicit error messages."""
+        sdid = SyntheticDiD(n_bootstrap=2, seed=1)
+        with pytest.raises(ValueError, match=match):
+            sdid.fit(
+                sdid_panel_data,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                post_periods=bad_post,
+            )
+
 
 class TestSyntheticWeightsUtils:
     """Tests for synthetic weight utility functions."""
