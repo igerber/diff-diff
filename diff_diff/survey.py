@@ -71,6 +71,21 @@ def validate_raw_weights(raw_weights: np.ndarray, weight_type: Optional[str] = N
                 )
 
 
+def _nested_label_codes(strata_codes: np.ndarray, labels: Any) -> np.ndarray:
+    """Code ``(stratum, label)`` pairs, numbering labels by value first.
+
+    Joining the raw labels into strings would split labels that are equal
+    but print differently, such as the float PSU labels ``0.0`` and
+    ``-0.0``, into two PSUs. Factorizing by value first and combining the
+    integer codes keeps one code per pair.
+    """
+    label_codes = _factorize_cluster_ids(np.asarray(labels))
+    if label_codes.size == 0:
+        return label_codes
+    combined = strata_codes.astype(np.int64) * (int(label_codes.max()) + 1) + label_codes
+    return _factorize_cluster_ids(combined)
+
+
 @dataclass
 class SurveyDesign:
     """
@@ -324,9 +339,9 @@ class SurveyDesign:
                 )
 
             if self.nest and strata_arr is not None:
-                # Make PSU IDs unique within strata by combining
-                combined = np.array([f"{s}_{p}" for s, p in zip(strata_arr, psu_raw)])
-                psu_arr = _factorize_cluster_ids(combined)
+                # Make PSU IDs unique within strata, numbering labels by
+                # value so 0.0 and -0.0 stay one PSU (see _nested_label_codes).
+                psu_arr = _nested_label_codes(strata_arr, psu_raw)
             else:
                 psu_arr = _factorize_cluster_ids(psu_raw)
                 # Validate PSU labels are globally unique when nest=False
@@ -1427,10 +1442,10 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
     inject cluster_ids as the effective PSU for TSL variance estimation.
 
     Honors ``resolved.nest`` matching the explicit-PSU resolver at
-    ``SurveyDesign.resolve()`` (L299-L318):
-      - ``nest=True`` (or no strata): nest cluster IDs within strata via
-        ``f"{s}_{c}"`` so repeated cluster labels across strata become
-        distinct PSUs.
+    ``SurveyDesign.resolve()``:
+      - ``nest=True`` (or no strata): nest cluster IDs within strata by
+        numbering labels by value (see ``_nested_label_codes``), so
+        repeated cluster labels across strata become distinct PSUs.
       - ``nest=False`` AND strata present: cluster labels must be
         globally unique (no overlap across strata); raise if they
         repeat, mirroring the explicit-PSU `nest=False` contract.
@@ -1453,12 +1468,12 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
     if resolved.strata is not None:
         if resolved.nest:
             # Nest cluster IDs within strata: combined `(stratum, cluster)`
-            # labels are globally unique by construction.
-            combined = np.array([f"{s}_{c}" for s, c in zip(resolved.strata, cluster_ids)])
-            codes, uniques = pd.factorize(combined)
+            # codes are globally unique by construction, and labels are
+            # numbered by value so 0.0 and -0.0 stay one PSU.
+            codes = _nested_label_codes(resolved.strata, cluster_ids)
         else:
             # nest=False contract: cluster labels must be globally unique
-            # across strata (same gate as `SurveyDesign.resolve()` L305-L316).
+            # across strata (same gate as `SurveyDesign.resolve()`).
             # Validate by checking that each cluster label appears in
             # exactly one stratum.
             df_check = pd.DataFrame({"stratum": resolved.strata, "cluster": cluster_ids})
@@ -1474,10 +1489,10 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
                     f"unique within strata, or pass an explicit unique "
                     f"`psu=<col>` to SurveyDesign."
                 )
-            codes, uniques = pd.factorize(cluster_ids)
+            codes, _ = pd.factorize(cluster_ids)
     else:
-        codes, uniques = pd.factorize(cluster_ids)
-    n_clusters = len(uniques)
+        codes, _ = pd.factorize(cluster_ids)
+    n_clusters = len(np.unique(codes))
 
     return replace(resolved, psu=codes, n_psu=n_clusters)
 

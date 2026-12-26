@@ -16,6 +16,7 @@ from diff_diff.linalg import LinearRegression, compute_robust_vcov, solve_ols
 from diff_diff.survey import (
     ResolvedSurveyDesign,
     _compute_stratified_psu_meat,
+    _inject_cluster_as_psu,
     compute_survey_metadata,
     compute_survey_vcov,
 )
@@ -3586,3 +3587,68 @@ class TestUnitCollapseHelpers:
         want = self._oracle_collapse(resolved, row_idx, resolved.weights[row_idx])
         self._assert_designs_equal(got, want)
         np.testing.assert_array_equal(got.replicate_weights, resolved.replicate_weights[row_idx, :])
+
+
+class TestNestedSignedZeroPsuLabels:
+    """Regression tests for #1017: 0.0 and -0.0 are one PSU label.
+
+    With nest=True the labels were joined into strings before
+    factorization, so the equal float labels 0.0 and -0.0, which print
+    differently, counted as two PSUs and the survey SE was wrong.
+    """
+
+    @staticmethod
+    def _frame(psu):
+        return pd.DataFrame(
+            {
+                "weight": np.ones(8),
+                "stratum": [0, 0, 0, 0, 1, 1, 1, 1],
+                "psu": psu,
+            }
+        )
+
+    _SIGNED_ZERO_PSU = [0.0, -0.0, 1.0, 1.0, 0.0, -0.0, 1.0, 1.0]
+
+    def test_resolve_nest_signed_zero_is_one_psu(self):
+        resolved = SurveyDesign(weights="weight", strata="stratum", psu="psu", nest=True).resolve(
+            self._frame(self._SIGNED_ZERO_PSU)
+        )
+        # Two PSUs per stratum; 0.0 and -0.0 are the same label.
+        assert resolved.n_psu == 4
+        assert resolved.psu[0] == resolved.psu[1]
+        assert resolved.psu[4] == resolved.psu[5]
+        # Nesting still separates the same label across strata.
+        assert resolved.psu[0] != resolved.psu[4]
+        assert resolved.psu[2] != resolved.psu[6]
+
+    def test_inject_cluster_as_psu_nest_signed_zero_is_one_psu(self):
+        resolved = SurveyDesign(weights="weight", strata="stratum", nest=True).resolve(
+            self._frame(self._SIGNED_ZERO_PSU)
+        )
+        injected = _inject_cluster_as_psu(resolved, np.array(self._SIGNED_ZERO_PSU))
+        assert injected.n_psu == 4
+        assert injected.psu[0] == injected.psu[1]
+        assert injected.psu[4] == injected.psu[5]
+        assert injected.psu[0] != injected.psu[4]
+
+    def test_resolve_nest_false_signed_zero_overlap_raises(self):
+        frame = self._frame([0.0, 2.0, 3.0, 4.0, -0.0, 5.0, 6.0, 7.0])
+        with pytest.raises(ValueError, match="appear in multiple strata"):
+            SurveyDesign(weights="weight", strata="stratum", psu="psu", nest=False).resolve(frame)
+
+    def test_inject_cluster_as_psu_nest_false_signed_zero_overlap_raises(self):
+        resolved = SurveyDesign(weights="weight", strata="stratum", nest=False).resolve(
+            self._frame(self._SIGNED_ZERO_PSU)
+        )
+        cluster = np.array([0.0, 2.0, 3.0, 4.0, -0.0, 5.0, 6.0, 7.0])
+        with pytest.raises(ValueError, match="repeat across strata"):
+            _inject_cluster_as_psu(resolved, cluster)
+
+    def test_string_labels_still_nest_by_stratum(self):
+        frame = self._frame(["a", "a", "b", "b", "a", "a", "b", "b"])
+        resolved = SurveyDesign(weights="weight", strata="stratum", psu="psu", nest=True).resolve(
+            frame
+        )
+        assert resolved.n_psu == 4
+        assert resolved.psu[0] == resolved.psu[1]
+        assert resolved.psu[0] != resolved.psu[4]
