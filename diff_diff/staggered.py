@@ -23,6 +23,7 @@ from diff_diff.aggregation import (
 )
 from diff_diff.linalg import (
     _HC_LEVERAGE_THRESHOLD,
+    _RANK_GUARD_SE_NOTE,
     _check_propensity_diagnostics,
     _detect_rank_deficiency,
     _equilibrated_lstsq,
@@ -3720,7 +3721,7 @@ class CallawaySantAnna(
                 f"via a rank-guarded inverse. Max condition number of affected "
                 f"matrix: {max_cond:.2e}. Standard errors use the identified "
                 f"covariate subset; consider dropping collinear covariates or "
-                f"using n_bootstrap > 0.",
+                f"using n_bootstrap > 0. {_RANK_GUARD_SE_NOTE}",
                 UserWarning,
                 stacklevel=2,
             )
