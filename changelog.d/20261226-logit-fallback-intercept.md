@@ -11,6 +11,8 @@
   panel whose outcome follows the covariate closely, the SE was 1.60 instead of 0.10.
 - **`ContinuousDiD` `dr` with nearly collinear covariates and near-separation**: the propensity fit now keeps
   a direction it used to drop to rounding, and the standard error follows it.
+- **`CallawaySantAnna` and `TripleDifference`: the rank-deficiency warning of the standard errors** now says
+  that they may be wrong when a covariate has a level far larger than its spread, and to subtract its mean.
 - **Logit fits with a covariate in very large units** (a centered timestamp in nanoseconds) could stop
   after one iteration with no warning. The solver now also waits for the fitted values to settle.
 - **False propensity warnings for covariates far from zero, such as a year**: "Large coefficients detected"

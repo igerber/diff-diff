@@ -98,7 +98,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     cross-section `ChangesInChanges`, and the curve of `RDPlot`, change (#1064). So does the
     standard error of `ImputationDiD` and `TwoStageDiD` (`TODO.md`).
   - Level of about `4e4` standard deviations: the standard error of `CallawaySantAnna` and
-    `TripleDifference` with `ipw` or `dr` changes, with a rank-deficiency warning (#1003).
+    `TripleDifference` with `ipw` or `dr` changes, with a rank-deficiency warning that says it may be wrong (#1003).
   - Any change of level or units: `ChangesInChanges` in cells of fewer than about 100
     observations (#1066), and `CallawaySantAnna` when a cell's comparison units do not
     identify the covariate's effect (`TODO.md`).

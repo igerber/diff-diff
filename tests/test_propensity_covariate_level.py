@@ -125,7 +125,7 @@ def test_smaller_spread_keeps_the_att_and_warns_about_the_se(fit, method):
     data = _panel()
     data["near_zero"] /= 3.0
     data["seen"] = 1.7e9 + data["near_zero"]
-    with pytest.warns(UserWarning, match="Rank-deficient"):
+    with pytest.warns(UserWarning, match="the standard errors may be wrong"):
         raw = fit(data, "seen", method)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -154,3 +154,26 @@ def test_lwdid_se_with_an_outcome_that_follows_the_covariate(method, sds):
     raw, expected = _lwdid(data, "seen", method), _lwdid(data, "z", method)
     assert raw.att == pytest.approx(expected.att, abs=1e-6)
     assert raw.se == pytest.approx(expected.se, rel=1e-4)
+
+
+@pytest.mark.parametrize("extreme", [1e12, 2.0**64])
+def test_lwdid_dr_se_keeps_the_outcome_slope_next_to_extreme_treated_rows(extreme):
+    """Two treated rows pull the overall covariate mean far from the comparison units, whose
+    slope the outcome model estimates. The extrapolation to those rows dominates the SE."""
+    x = np.concatenate([np.repeat([-1.0, 1.0], 64), np.repeat([-1.0, 1.0], 63)])
+    x = np.concatenate([x, [extreme, -extreme / 2]])
+    treated = np.repeat([0, 1], 128)
+    change = np.concatenate([np.tile([1.0, -1.0], 64), np.ones(128)])
+    data = pd.DataFrame(
+        {
+            "unit": np.tile(np.arange(256), 2),
+            "time": np.repeat([1, 2], 256),
+            "y": np.concatenate([np.zeros(256), change]),
+            "on": np.concatenate([np.zeros(256, int), treated]),
+            "x": np.tile(x, 2),
+        }
+    )
+    # Slope SE 1 / sqrt(128) times the distance of the treated mean, extreme / 2 / 128,
+    # from the comparison mean.
+    expected = extreme / 256 / np.sqrt(128)
+    assert _lwdid(data, "x", "dr").se == pytest.approx(expected, rel=0.05)

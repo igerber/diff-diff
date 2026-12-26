@@ -637,6 +637,14 @@ def _solve_ols_chol_numpy(
     return coefficients, gram
 
 
+# Ends the rank warnings of the influence-function standard errors.
+_RANK_GUARD_SE_NOTE = (
+    "If the covariates are not collinear but one has a level far larger than its "
+    "spread (such as a timestamp), the standard errors may be wrong: subtract its "
+    "mean before fitting."
+)
+
+
 @overload
 def _rank_guarded_inv(
     A: np.ndarray,

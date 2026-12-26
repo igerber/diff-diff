@@ -65,15 +65,17 @@ _RESERVED_INTERNAL_COLUMNS = frozenset(
 )
 
 
-def _influence_design(controls: np.ndarray, kept: np.ndarray) -> np.ndarray:
+def _influence_design(controls: np.ndarray, kept: np.ndarray, weights: np.ndarray) -> np.ndarray:
     """``[1, controls]`` on the ``kept`` columns, for the influence functions.
 
     The covariates are centered when the intercept is kept. That changes only the
     intercept of the nuisance fit, so the influence function is the same, but its raw
-    cross-product cannot be inverted accurately at a large covariate level.
+    cross-product cannot be inverted accurately at a large covariate level. ``weights``
+    are those of the nuisance fit: a mean pulled far away by rows that the fit does not
+    use would round away the variation that identified it.
     """
-    if kept[0]:
-        controls = controls - controls.mean(axis=0)
+    if kept[0] and weights.sum() > 0:
+        controls = controls - np.average(controls, axis=0, weights=weights)
     return np.column_stack([np.ones(len(controls)), controls])[:, kept]
 
 
@@ -3408,7 +3410,8 @@ class LWDiD(BaseEstimator):
         # Design matrix with intercept (solve_logit adds intercept internally,
         # so we reconstruct it here for the IF computation), restricted to
         # the KEPT (identified) propensity columns under rank deficiency.
-        X_ps = _influence_design(controls_matrix, kept_ps)
+        W_ps = probs_raw * (1 - probs_raw)
+        X_ps = _influence_design(controls_matrix, kept_ps, W_ps)
 
         # Logit score: S_i = (D_i - p_i) * X_i, at the RAW fitted
         # probabilities (the score of the actual MLE; clipped probabilities
@@ -3416,7 +3419,6 @@ class LWDiD(BaseEstimator):
         S_gamma = (treatment - probs_raw)[:, np.newaxis] * X_ps
 
         # Logit Hessian: H = -(1/n) * X' diag(p*(1-p)) X (raw fit)
-        W_ps = probs_raw * (1 - probs_raw)
         H_gamma = -(X_ps.T * W_ps) @ X_ps / n_obs
         try:
             H_gamma_inv = np.linalg.inv(H_gamma)
@@ -3948,14 +3950,14 @@ class LWDiD(BaseEstimator):
         # H_gamma = -(1/n) * X' diag(p*(1-p)) X (logit Hessian)
         # dATT/dgamma = -sum_C[dw/dgamma * (resid - B)] / sum_C(w)
         # ================================================================
-        X_ps = _influence_design(controls_matrix, kept_ps)
+        W_ps = probs_raw * (1 - probs_raw)
+        X_ps = _influence_design(controls_matrix, kept_ps, W_ps)
 
         # Logit score (RAW fitted probabilities - the actual MLE's
         # estimating equation; clipping is a weighting choice)
         S_gamma = (treatment - probs_raw)[:, np.newaxis] * X_ps
 
         # Logit Hessian (raw fit)
-        W_ps = probs_raw * (1 - probs_raw)
         H_gamma = -(X_ps.T * W_ps) @ X_ps / n_obs
         try:
             H_gamma_inv = np.linalg.inv(H_gamma)
@@ -3981,7 +3983,9 @@ class LWDiD(BaseEstimator):
         # H_beta = -(1/n) * X_ctrl' diag(w) X_ctrl (WLS Hessian)
         # dATT/dbeta = -mean_T(X_i) + sum_C(w_i*X_i) / sum_C(w)
         # ================================================================
-        X_om = _influence_design(controls_matrix, kept_om)
+        w_om = np.zeros(n_obs)
+        w_om[ctrl_mask] = ipw_ctrl
+        X_om = _influence_design(controls_matrix, kept_om, w_om)
         X_ctrl_om = X_om[ctrl_mask]
 
         # WLS score (nonzero only for control units)

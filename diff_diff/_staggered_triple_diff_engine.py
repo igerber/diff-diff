@@ -33,6 +33,7 @@ import pandas as pd
 
 from diff_diff._treated_support import record_no_influence
 from diff_diff.linalg import (
+    _RANK_GUARD_SE_NOTE,
     _check_propensity_diagnostics,
     _rank_guarded_inv,
     solve_logit,
@@ -570,7 +571,7 @@ class _StaggeredTripleDiffEngineMixin:
                     f"of affected X'WX: {max_cond:.2e}. IPW/DR influence-function "
                     f"corrections use the identified covariate subset; consider "
                     f"dropping collinear propensity-score covariates or using "
-                    f"estimation_method='reg' to avoid the PS path.",
+                    f"estimation_method='reg' to avoid the PS path. {_RANK_GUARD_SE_NOTE}",
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )
