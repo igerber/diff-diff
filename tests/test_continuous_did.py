@@ -1875,6 +1875,8 @@ class TestNearSingularSplineVariance:
         cols = ("outcome", "unit", "period", "first_treat", "dose")
         if kw.pop("alone", False):
             data = data[data["first_treat"] != 9]
+        if kw.pop("swap", False):
+            data["first_treat"] = data["first_treat"].map({2: 9, 9: 2, 0: 0})
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             res = ContinuousDiD(dvals=[5.1, 5.1 + half], **kw).fit(data, *cols)
@@ -1895,6 +1897,31 @@ class TestNearSingularSplineVariance:
         assert np.isnan(cell["att_d"]).all() and np.isnan(cell["acrt_d"]).all()
         # The overall ATT does not use the curve.
         assert np.isfinite([res.att, res.se]).all()
+
+    def test_a_narrow_cohort_with_only_a_pre_period_cell_is_named(self):
+        """The cohort is never treated in the panel: its cell's curve is NaN,
+        the overall results stand, and one warning says so."""
+        res, msgs = self._narrow(0.045, swap=True)
+        assert len(msgs) == 1 and "cohort 9" in msgs[0] and "group_time_effects" in msgs[0]
+        assert "overall ACRT are NaN" not in msgs[0]
+        assert np.isnan(res.group_time_effects[(9, 2)]["att_d"]).all()
+        assert np.isfinite(res.dose_response_att.effects).all()
+        assert np.isfinite([res.att, res.overall_acrt]).all()
+
+    @pytest.mark.parametrize("degree, times", [(3, 1), (3, 2), (3, 4), (1, 2), (0, 1)])
+    def test_the_local_functions_span_the_spline(self, degree, times):
+        """Repeated interior knots included."""
+        from diff_diff.continuous_did import _local_spline
+        from diff_diff.continuous_did_bspline import bspline_design_matrix
+
+        inner = np.r_[np.repeat(2.0, times), 3.0]
+        knots = np.r_[np.repeat(1.0, degree + 1), inner, np.repeat(4.0, degree + 1)]
+        x = np.linspace(1.0, 4.0, 61)[:-1]
+        basis = bspline_design_matrix(x, knots, degree)
+        local = _local_spline(x, 1.0, 4.0, inner, degree)[0]
+        assert local.shape[1] == degree + 1 + len(inner)
+        fit = local @ np.linalg.lstsq(local, basis, rcond=None)[0]
+        np.testing.assert_allclose(fit, basis, atol=1e-9)
 
     @pytest.mark.parametrize("kw", [dict(half=0.1), dict(half=0.045, alone=True)])
     def test_the_cubic_is_reported_where_it_can_be_fitted(self, kw):

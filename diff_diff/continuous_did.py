@@ -1003,29 +1003,42 @@ def _local_spline(
     """Values and slopes at ``x`` of functions spanning the spline on [lo, hi].
 
     The powers of the dose, scaled to [-1, 1], and one truncated power per
-    interior knot. Slopes are per unit of the scaled dose.
+    interior knot; a knot repeated ``m`` times (heaped doses put quantiles on
+    one value) adds the ``m - 1`` next lower powers. Slopes are per unit of
+    the scaled dose.
     """
     half = (hi - lo) / 2
     u = (x - (lo + half)) / half
     value = [u**k for k in range(degree + 1)]
     slope = [k * u ** max(k - 1, 0) for k in range(degree + 1)]
-    for t in np.unique(knots):
+    for t, times in zip(*np.unique(knots, return_counts=True)):
         if lo < t < hi:
-            past = np.maximum((x - t) / half, 0.0)
-            value.append(past**degree)
-            slope.append(degree * past ** (degree - 1) * (x >= t))
+            past, on = np.maximum((x - t) / half, 0.0), x >= t
+            for k in range(degree, max(degree - int(times), -1), -1):
+                value.append(past**k * on)
+                slope.append(k * past ** max(k - 1, 0) * on)
     return np.column_stack(value), np.column_stack(slope)
 
 
-def _spline_truncated_message(cohorts: Dict[Any, int]) -> str:
-    """Warning text for cohorts whose doses are too close together to fit."""
+def _spline_truncated_message(cohorts: Dict[Any, int], cells_only: bool = False) -> str:
+    """Warning text for cohorts whose doses are too close together to fit.
+
+    ``cells_only``: no cell of these cohorts enters the overall results, so
+    only their own ``group_time_effects`` curves are withheld.
+    """
+    withheld = (
+        "The curves (att_d, acrt_d, acrt_glob) of their cells in group_time_effects are NaN; "
+        "the overall results do not use them."
+        if cells_only
+        else "ATT(d), ACRT(d) and overall ACRT are NaN, with NaN "
+        "inference; the overall ATT does not use the curve."
+    )
     who = ", ".join(f"cohort {g} ({n} distinct doses)" for g, n in sorted(cohorts.items()))
     return (
         f"ContinuousDiD: the doses of {who} are too close together, relative to the "
         "pooled dose range, to fit the dose-response spline numerically: the solver "
         "dropped its highest-order part, and the lower-order curve that is left "
-        "can be far from the spline. ATT(d), ACRT(d) and overall ACRT are NaN, with NaN "
-        "inference; the overall ATT does not use the curve. A lower degree or fewer knots "
+        f"can be far from the spline. {withheld} A lower degree or fewer knots "
         "can restore them, or fit the cohort on its own (REGISTRY ContinuousDiD "
         "Deviation #16)."
     )
@@ -2344,6 +2357,18 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 if truncated_cohorts:
                     warnings.warn(
                         _spline_truncated_message(truncated_cohorts),
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                other_truncated = {
+                    gt[0]: r["_unidentified"]["n_doses"]
+                    for gt, r in gt_results.items()
+                    if (r.get("_unidentified") or {}).get("truncated")
+                    and gt[0] not in truncated_cohorts
+                }
+                if other_truncated:
+                    warnings.warn(
+                        _spline_truncated_message(other_truncated, cells_only=True),
                         UserWarning,
                         stacklevel=2,
                     )
