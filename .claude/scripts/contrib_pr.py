@@ -76,6 +76,11 @@ _READ_CLOSELY = re.compile(
     r"|tox\.ini|Makefile|\.gitmodules)$|(^|/)\.cargo/|\.pth$|^[^/]+\.py$",
     re.IGNORECASE,
 )
+# Prose that may change after the last local review. Not the methodology: its text is a claim.
+_PROSE = re.compile(r"^(changelog\.d/[^/]+\.md|docs/(?!methodology/).+\.(md|rst)|[A-Z_]+\.md)$")
+# Files that say whether two PRs, or a PR and a newer ``main``, can affect each other.
+_LIBRARY = re.compile(r"^(diff_diff/.+\.py|rust/.+)$")
+_TESTED = re.compile(r"^(diff_diff/.+\.py|rust/.+|tests/.+|pyproject\.toml)$")
 
 
 class Change(NamedTuple):
@@ -517,6 +522,44 @@ def issue_lines(run: Runner, pr: Dict[str, Any], repo: str) -> List[str]:
     return lines
 
 
+def same_files(run: Runner, number: int, files: List[Change]) -> List[str]:
+    """Other open PRs that change the same library files."""
+    ours = {change.path for change in files if _LIBRARY.search(change.path)}
+    if not ours:
+        return []
+    argv = ["gh", "pr", "list", "--state", "open", "--limit", "200", "--json", "number,files"]
+    lines = []
+    for item in sorted(_json(run, argv), key=lambda item: item["number"]):
+        shared = sorted(ours & {entry["path"] for entry in item["files"]})
+        if shared and item["number"] != number:
+            lines.append(f"#{item['number']} ({', '.join(map(_plain, shared))})")
+    return lines
+
+
+def tested_main(run: Runner, number: int, sha: str, main: str) -> str:
+    """Which ``main`` CI tests the PR with.
+
+    GitHub makes a test merge when the PR gets a commit, and a label or a re-run can use that old one.
+    """
+    ref = f"refs/pull/{number}/merge"
+    found = _out(run, ["git", "ls-remote", "origin", ref]).split()
+    if not found:
+        return "GitHub has not made a test merge yet"
+    fetch = ["git", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ref]
+    _out(run, fetch, FETCH_TIMEOUT_S)
+    parents = _out(run, ["git", "rev-parse", f"{found[0]}^1", f"{found[0]}^2"]).split()
+    if parents[1] != sha:
+        return "GitHub has not made a test merge of this commit"
+    published = f"refs/remotes/origin/{main}"
+    if parents[0] == _out(run, ["git", "rev-parse", published]).strip():
+        return "current"
+    newer, _ = changes(run, parents[0], published)
+    count = sum(bool(_TESTED.search(change.path)) for change in newer)
+    if not count:
+        return f"as of {parents[0][:8]}, no library or test file changed since"
+    return f"OLD, as of {parents[0][:8]}: {count} library or test files changed since"
+
+
 def triage(run: Runner, number: int) -> str:
     repo = fetch_repo(run)
     main = repo["default_branch"]
@@ -570,7 +613,9 @@ def triage(run: Runner, number: int) -> str:
         f"{FREEZE_LABEL}: {'yes' if _frozen(pr) else 'no'}",
         f"changelog fragment: {'yes' if fragment else 'no'}",
         f"suggested tier: {suggest_tier(files, diff)}",
+        f"{main} that CI tests with: {tested_main(run, number, sha, main)}",
         *(f"issue: {line}" for line in issue_lines(run, pr, repo["full_name"])),
+        *(f"same library files: {line}" for line in same_files(run, number, files)),
         *(f"STOP: {reason}" for reason in stop),
         *(f"read closely: {reason}" for reason in closely),
     ]
@@ -625,6 +670,20 @@ def mark_read(run: Runner, number: int, sha: str, unseen_inspected: bool = False
 # ---------------------------------------------------------------------------
 
 
+def only_prose_since_review(run: Runner, head: str) -> bool:
+    """Whether HEAD differs from the last commit local review saw in prose only."""
+    reviewed = last_reviewed_commit(run)
+    if not reviewed or not is_ancestor(run, reviewed, head):
+        return False
+    files, binary = changes(run, reviewed, head)
+    return not binary and all(
+        _PROSE.search(change.path)
+        and not _AGENT_FILE.search(change.path)
+        and change.mode in ("100644", "000000")
+        for change in files
+    )
+
+
 def outgoing(run: Runner, number: int) -> str:
     """Check a push to the contributor's branch, and return its command."""
     repo = fetch_repo(run)
@@ -654,7 +713,8 @@ def outgoing(run: Runner, number: int) -> str:
         raise Refused("the working tree has uncommitted or untracked files")
     if head == theirs:
         raise Refused("there is nothing to push")
-    if last_reviewed_commit(run) != head:
+    unreviewed = last_reviewed_commit(run) != head
+    if unreviewed and not only_prose_since_review(run, head):
         raise Refused("local review has not seen this commit")
 
     ours = [head, "--not", theirs, published]
@@ -664,6 +724,8 @@ def outgoing(run: Runner, number: int) -> str:
     log = _out(run, ["git", "log", f"--format={form}", *ours, "--"])
     lines = [f"commits to push to {name}, branch {branch}:"]
     lines += [f"  {_plain(line)}" for line in log.splitlines()]
+    if unreviewed:
+        lines.append("since the last local review, only prose changed")
     lines += [f"POSSIBLE SECRET, the maintainer must look: {_plain(hit)}" for hit in hits]
     ref = f"refs/heads/{branch}"
     # HEAD contains the leased commit, so the lease rewrites nothing. It makes git refuse when the

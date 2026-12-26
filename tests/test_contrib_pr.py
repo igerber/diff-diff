@@ -53,7 +53,7 @@ class World:
         self.theirs, self.ours = root / "theirs", root / "ours"
         self.over, self.runs, self.issues, self.closes = {}, [], {}, []
         self.earlier, self.twins, self.elsewhere, self.closed = [], [], [], []
-        self.moved = False
+        self.moved, self.others = False, {}
         self.argvs = []
         self.sh("init", "-q", "--bare", "-b", "main", str(self.base), cwd=root)
         self.sh("clone", "-q", str(self.base), str(self.ours), cwd=root)
@@ -108,6 +108,21 @@ class World:
         self.sh("reset", "-q", "--hard", "origin/main", cwd=self.theirs)
         return self.contribute(files, "another fix")
 
+    def test_merge(self):
+        """GitHub's test merge of the PR's head with ``main`` as it is now."""
+        main, head = (
+            self.sh("rev-parse", ref, cwd=self.base)
+            for ref in ("refs/heads/main", "refs/pull/7/head")
+        )
+        parents = ["-p", main, "-p", head]
+        made = self.sh("commit-tree", f"{head}^{{tree}}", *parents, "-m", "test", cwd=self.base)
+        self.sh("update-ref", "refs/pull/7/merge", made, cwd=self.base)
+        return main
+
+    def newer_main(self, files):
+        self.commit(self.ours, files, "newer main")
+        self.sh("push", "-q", "origin", "HEAD:refs/heads/main", cwd=self.ours)
+
     def fork_head(self):
         return self.sh("rev-parse", f"refs/heads/{BRANCH}", cwd=self.fork)
 
@@ -137,6 +152,11 @@ class World:
             items = [(BASE, n) for n in self.closes] + [("other/repo", n) for n in self.elsewhere]
             links = [{"number": n, "url": url.format(repo, n)} for repo, n in items]
             return ok({"closingIssuesReferences": links})
+        if argv[1:3] == ["pr", "list"] and argv[-1] == "number,files":
+            assert argv[argv.index("--state") + 1] == "open"
+            return ok(
+                [{"number": n, "files": [{"path": p} for p in ps]} for n, ps in self.others.items()]
+            )
         if argv[1:3] == ["pr", "list"]:
             return ok([{"number": n} for n in [7, *self.earlier]])
         assert argv[1] == "api" and len(argv) == 3, argv
@@ -169,7 +189,7 @@ class World:
         assert "push" not in argv, "the script must not push"
         if argv[:3] == ["git", "remote", "get-url"]:
             return self.mod_result(0, BASE_URL + "\n", "")
-        if argv[1] == "ls-remote" and self.moved:
+        if argv[1] == "ls-remote" and self.moved and argv[-1].endswith("/head"):
             return self.mod_result(0, f"{'c' * 40}\trefs/pull/7/head\n", "")
         done = subprocess.run(
             argv, cwd=self.ours, capture_output=True, encoding="utf-8", errors="replace"
@@ -444,6 +464,29 @@ def test_facts(world):
     assert text.splitlines()[0] == "pr: 7 (open) Fix STOP: [2J nothing"
 
 
+def test_the_main_that_ci_tests_with(world):
+    start = "main that CI tests with: "
+    assert _line(world.triage(), start) == start + "GitHub has not made a test merge yet"
+    old = world.test_merge()[:8]
+    assert _line(world.triage(), start) == start + "current"
+    world.newer_main({"docs/a.md": "x\n"})
+    assert f"as of {old}, no library or test file" in _line(world.triage(), start)
+    world.newer_main({"tests/test_a.py": "x = 1\n", "diff_diff/a.py": "x = 1\n"})
+    assert f"OLD, as of {old}: 2 library or test files" in _line(world.triage(), start)
+    world.contribute({"src/a.py": "three\n"})
+    assert "not made a test merge of this commit" in _line(world.triage(), start)
+
+
+def test_open_prs_that_change_the_same_library_files(world):
+    world.contribute({"diff_diff/a.py": "x = 1\n", "docs/methodology/REGISTRY.md": "x\n"})
+    world.others = {
+        7: ["diff_diff/a.py"],
+        8: ["docs/methodology/REGISTRY.md"],
+        9: ["diff_diff/b.py", "diff_diff/a.py"],
+    }
+    assert _line(world.triage(), "same library") == "same library files: #9 (diff_diff/a.py)"
+
+
 @pytest.mark.parametrize(
     "files, tier",
     [
@@ -699,6 +742,47 @@ def test_refused_for_the_state_of_the_worktree(world):
     _refused(world, "local review")
     (world.ours / "left.txt").write_text("x")
     _refused(world, "uncommitted")
+
+
+@pytest.mark.parametrize(
+    "path, accepted",
+    [
+        ("changelog.d/20261226-x.md", True),
+        ("docs/api/a.rst", True),
+        ("README.md", True),
+        ("docs/methodology/REGISTRY.md", False),
+        ("docs/conf.py", False),
+        ("CLAUDE.md", False),
+        (".claude/commands/a.md", False),
+        ("diff_diff/guides/llms.txt", False),
+        ("src/b.py", False),
+    ],
+)
+def test_only_prose_may_change_after_the_last_review(world, path, accepted):
+    world.read()
+    world.worktree()
+    target = world.ours / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("changed\n")
+    # Not `world.fix`: it would commit the review's own state file as well.
+    world.sh("add", path, cwd=world.ours)
+    world.sh("commit", "-q", "-m", "later edit", "--", path, cwd=world.ours)
+    if accepted:
+        text = world.outgoing()
+        assert "only prose changed" in text and world.push(text) == 0
+    else:
+        _refused(world, "local review")
+
+
+def test_prose_on_another_line_of_history_needs_a_review(world):
+    world.read()
+    world.worktree()
+    other = world.sh("rev-parse", "origin/main", cwd=world.ours)
+    world.sh("checkout", "-q", "-b", "other", other, cwd=world.ours)
+    reviewed = world.commit(world.ours, {"docs/a.md": "x\n"}, "elsewhere")
+    world.sh("checkout", "-q", "contrib-7", cwd=world.ours)
+    world.review(reviewed)
+    _refused(world, "local review")
 
 
 def test_refused_without_the_contributors_commits(world):
