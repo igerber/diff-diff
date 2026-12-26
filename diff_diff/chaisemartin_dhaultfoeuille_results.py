@@ -179,6 +179,9 @@ class DCDHBootstrapResults:
     placebo_horizon_ses: Optional[Dict[int, float]] = field(default=None, repr=False)
     placebo_horizon_cis: Optional[Dict[int, Tuple[float, float]]] = field(default=None, repr=False)
     placebo_horizon_p_values: Optional[Dict[int, float]] = field(default=None, repr=False)
+    # Critical value of the simultaneous band: the quantile of the bootstrap
+    # maximum (sup-t), or with a survey design Bonferroni's t quantile
+    # (``sup_t_bands`` on the main results).
     cband_crit_value: Optional[float] = None
 
     # --- Phase 3: per-path bootstrap (by_path) ---
@@ -516,9 +519,15 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         ``total_dose`` leaves ``delta`` NaN. See the cost-benefit Notes in
         the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
     sup_t_bands : dict, optional
-        Sup-t simultaneous confidence-band metadata for the OVERALL
+        Simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":
-        float, "n_bootstrap": int, "method": str}``. Populated when
+        float, "n_bootstrap": int, "method": str}``. ``method`` is
+        ``"multiplier_bootstrap"`` (sup-t: the critical value is the
+        ``1 - alpha`` quantile of the bootstrap maximum) or, with
+        ``survey_design``, ``"bonferroni"`` (the t quantile at
+        ``alpha / (2 m)`` for the ``m`` horizons in the band, with the
+        smallest of their degrees of freedom; the bootstrap supplies the
+        standard errors only). Populated when
         ``n_bootstrap > 0`` AND there are at least 2 valid horizons
         with finite bootstrap SE > 0 AND a strict majority (more than
         50%) of sup-t draws are finite. The band itself is written
@@ -1387,11 +1396,13 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 )
             lines.extend([thin])
 
-            # Sup-t bands note
+            # Simultaneous-band note
             if self.sup_t_bands is not None:
                 crit = self.sup_t_bands["crit_value"]
+                bonferroni = self.sup_t_bands.get("method") == "bonferroni"
                 lines.append(
-                    f"Sup-t critical value: {crit:.4f} " f"(simultaneous {conf_level}% bands)"
+                    f"{'Bonferroni' if bonferroni else 'Sup-t'} critical value: {crit:.4f} "
+                    f"(simultaneous {conf_level}% bands)"
                 )
 
             # Cost-benefit delta

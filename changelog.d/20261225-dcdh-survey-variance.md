@@ -14,10 +14,15 @@
   intervals that covered in 81% of simulated draws (74% with the bootstrap) and now cover in
   98%. Point estimates and fits without `survey_design`
   do not change.
-- **Limit: simultaneous bands of survey fits with few PSUs** still cover all horizons together
-  less often than 95%: 92% (2 horizons) and 85% (4 horizons) in simulated panels where 2
-  comparison PSUs dominate, 94% and 92% with 5 PSUs per arm. Before, they covered in 31% and 8%
-  of draws in the first of these designs. The pointwise intervals keep their level.
+- **Simultaneous bands of survey fits use the Bonferroni critical value**: the t quantile at
+  `alpha / (2 m)` for the `m` horizons in the band, with the smallest of their degrees of
+  freedom, instead of the quantile of the bootstrap maximum, which is unreliable with few PSUs.
+  95% bands over 2 and 4 horizons covered in 84% and 75% of simulated draws with 5 PSUs per arm
+  (31% and 8% where 2 comparison PSUs dominate) and now cover in about 95% or more. The band relies on
+  the pointwise intervals. In large designs it is wider than a joint bootstrap band needs to be:
+  by 2-6% with 40 or more PSUs per arm and 2 to 4 horizons, by 9% with 10 strongly correlated
+  horizons. `sup_t_bands["method"]` is `"bonferroni"` and `summary()` says so. Fits without
+  `survey_design` keep the sup-t band.
 - **No inference where a single PSU carries the variance**: when cohorts whose groups all lie
   in one PSU carry more than 20% of the variance of an effect, its standard error, p-value and
   interval are NaN and a warning names it. Before, the standard error silently missed this

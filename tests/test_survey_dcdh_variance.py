@@ -733,10 +733,56 @@ def test_results_without_degrees_of_freedom_per_row_use_the_design():
     assert np.isnan(unknown.ci_lb) and np.isnan(unknown.ci_ub)
 
 
+@pytest.mark.parametrize("alpha", [0.05, 0.1])
 @pytest.mark.parametrize("cell_psus", [False, True])
-def test_band_covers_the_horizons_with_inference(monkeypatch, cell_psus):
-    """Horizon 3 is reached by two groups in one PSU and withheld: the band is
-    calibrated on the draws of horizons 1 and 2, whose maximum it covers."""
+def test_band_is_bonferroni_over_the_horizons_with_inference(cell_psus, alpha):
+    """Horizons 1 and 2 have different degrees of freedom. Horizon 3 is reached
+    by two groups in one PSU and withheld, so the band counts two horizons:
+    the t quantile at ``1 - alpha / 4`` with the smaller degrees of freedom."""
+    rows = _groups(3, [4] * 10, 0, last=4) + _groups(4, [2], 10, last=6)
+    data = _panel(rows + _groups(NEVER, [2] * 8, 11, last=6), n_periods=7)
+    if cell_psus:
+        # One group of the first PSU moves to the second in the last period.
+        data.loc[(data["group"] == 0) & (data["period"] == 4), "psu"] = 1
+    est = {"n_bootstrap": 199, "seed": 1, "alpha": alpha}
+    r, messages = _fit(data, L_max=3, est=est)
+    assert any(m.startswith("No inference for") and "horizon 3" in m for m in messages)
+    rows = r.event_study_effects
+    assert np.isnan(rows[3]["se"]) and "cband_conf_int" not in rows[3]
+    dfs = [r.event_study_df[h] for h in (1, 2)]
+    assert abs(dfs[0] - dfs[1]) > 0.5
+    crit = stats.t.ppf(1 - alpha / 4, min(dfs))
+    assert r.sup_t_bands == {
+        "crit_value": pytest.approx(crit, rel=1e-12),
+        "alpha": alpha,
+        "n_bootstrap": 199,
+        "method": "bonferroni",
+    }
+    assert r.bootstrap_results.cband_crit_value == r.sup_t_bands["crit_value"]
+    assert r.aggregate("event_study").cband_crit_value == r.sup_t_bands["crit_value"]
+    assert f"Bonferroni critical value: {crit:.4f}" in r.summary()
+    assert "Sup-t" not in r.summary()
+    for h in (1, 2):
+        low, high = rows[h]["cband_conf_int"]
+        np.testing.assert_allclose(
+            [low, high], rows[h]["effect"] + np.array([-crit, crit]) * rows[h]["se"]
+        )
+        assert low < rows[h]["conf_int"][0] and high > rows[h]["conf_int"][1]
+
+
+def test_band_counts_all_horizons_with_inference():
+    """Four horizons: ``alpha / 8``. Without an explicit PSU the groups are the
+    PSUs, and the band is Bonferroni's as well."""
+    data = _panel(_groups(3, [2] * 5, 0, last=6) + _groups(NEVER, [2] * 5, 5, last=6), n_periods=7)
+    for design in (None, SurveyDesign(weights="pw")):
+        r, _ = _fit(data, L_max=4, design=design, est={"n_bootstrap": 99, "seed": 1})
+        df = min(r.event_study_df[h] for h in (1, 2, 3, 4))
+        assert r.sup_t_bands["crit_value"] == pytest.approx(stats.t.isf(0.05 / 8, df))
+        assert r.sup_t_bands["method"] == "bonferroni"
+
+
+def test_band_without_a_survey_design_is_the_bootstrap_maximum(monkeypatch):
+    """The quantile of the maximum over the shared draws, as before."""
     draws = []
     compute = chaisemartin_dhaultfoeuille_bootstrap._compute_effect_bootstrap_stats
 
@@ -747,31 +793,39 @@ def test_band_covers_the_horizons_with_inference(monkeypatch, cell_psus):
     monkeypatch.setattr(
         chaisemartin_dhaultfoeuille_bootstrap, "_compute_effect_bootstrap_stats", record
     )
-    rows = _groups(3, [4] * 10, 0, last=4) + _groups(4, [2], 10, last=6)
-    data = _panel(rows + _groups(NEVER, [2] * 8, 11, last=6), n_periods=7)
-    if cell_psus:
-        # One group of the first PSU moves to the second in the last period.
-        data.loc[(data["group"] == 0) & (data["period"] == 4), "psu"] = 1
-    r, messages = _fit(data, L_max=3, est={"n_bootstrap": 999, "seed": 1})
-    assert any(m.startswith("No inference for") and "horizon 3" in m for m in messages)
-    rows = r.event_study_effects
-    assert np.isnan(rows[3]["se"]) and "cband_conf_int" not in rows[3]
+    data = _panel(_groups(3, [2] * 10, 0) + _groups(NEVER, [2] * 10, 10))
+    r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False, n_bootstrap=199, seed=1).fit(
+        data, outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2
+    )
+    ratios = []
+    for row in r.event_study_effects.values():
+        # The last: horizon 1 is also ``DID_M`` here, which is drawn before.
+        dist = [d for e, d in draws if e == row["effect"]][-1]
+        ratios.append(np.abs((dist - row["effect"]) / row["se"]))
+    assert r.sup_t_bands["crit_value"] == np.quantile(np.max(ratios, axis=0), 0.95)
+    assert r.sup_t_bands["method"] == "multiplier_bootstrap"
+    assert "Sup-t critical value" in r.summary() and "Bonferroni" not in r.summary()
 
-    def critical_value(horizons):
-        ratios = []
-        for h in horizons:
-            effect = rows[h]["effect"]
-            (dist,) = [d for e, d in draws if e == effect]
-            ratios.append(np.abs(dist - effect) / np.std(dist, ddof=1))
-        z = np.quantile(np.max(ratios, axis=0), 0.95)
-        return stats.t.isf(min(stats.norm.sf(z), 0.025), min(r.event_study_df[h] for h in (1, 2)))
 
-    crit = r.sup_t_bands["crit_value"]
-    assert crit == pytest.approx(critical_value([1, 2]), rel=1e-10)
-    assert crit < 0.95 * critical_value([1, 2, 3])
-    for h in (1, 2):
-        low, high = rows[h]["cband_conf_int"]
-        assert high - low == pytest.approx(2 * crit * rows[h]["se"], rel=1e-10)
+@pytest.mark.slow
+def test_band_covers_all_horizons_with_three_comparison_psus():
+    """200 adopters that differ in noise only and three comparison PSUs, which
+    carry nearly all of the variance: two degrees of freedom. The quantile of
+    the bootstrap maximum covered all four horizons in about 83% of draws."""
+    data = _panel(
+        [(3, 0, g, 6) for g in range(200)] + [(NEVER, 0, 200 + j, 6) for j in range(3)], n_periods=7
+    )
+    rng = np.random.default_rng(0)
+    pointwise, joint = [], []
+    for seed in range(300):
+        data["outcome"] = rng.normal(size=len(data)) * np.where(data["psu"] < 200, 0.2, 1.0)
+        est = {"n_bootstrap": 199, "seed": seed, "placebo": False}
+        r, _ = _fit(data, L_max=4, est=est)
+        rows = r.event_study_effects.values()
+        pointwise.append([row["conf_int"][0] < 0 < row["conf_int"][1] for row in rows])
+        joint.append(all(row["cband_conf_int"][0] < 0 < row["cband_conf_int"][1] for row in rows))
+    assert np.mean(pointwise) > 0.93
+    assert np.mean(joint) > 0.92
 
 
 def test_recorded_degrees_of_freedom_without_inference():
@@ -930,9 +984,8 @@ def test_replicate_weights_and_bootstrap(name, ci_params):
     assert "p-value and CI from the t distribution" in boot.summary()
     assert nested.event_study_cis[1] == boot.event_study_effects[1]["conf_int"]
     assert nested.overall_ci == boot.conf_int
-    # The simultaneous band is never narrower than the widest pointwise t.
     df = min(boot.event_study_df[h] for h in (1, 2))
-    assert nested.cband_crit_value >= stats.t.ppf(0.975, df) * (1 - 1e-12)
+    assert nested.cband_crit_value == pytest.approx(stats.t.ppf(1 - 0.05 / 4, df))
     row = boot.event_study_effects[2]
     width = nested.cband_crit_value * row["se"]
     np.testing.assert_allclose(

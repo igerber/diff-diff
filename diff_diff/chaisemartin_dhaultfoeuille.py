@@ -466,7 +466,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
       PSU-level Hall-Mammen wild clustering (see REGISTRY.md
       ``ChaisemartinDHaultfoeuille`` Note on survey + bootstrap)
     - Normalized estimator ``DID^n_l``, cost-benefit aggregate ``delta``,
-      and sup-t simultaneous confidence bands
+      and simultaneous confidence bands (sup-t; Bonferroni with
+      ``survey_design``)
     - Residualization-style covariate adjustment (``DID^X``) via
       ``covariates=``, group-specific linear trends (``DID^{fd}``) via
       ``trends_linear=True``, state-set-specific trends via
@@ -3472,11 +3473,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     and L_max >= 2
                     else None
                 ),
-                horizons_without_inference=(
-                    ()
-                    if _survey_effects is None
-                    else [l_h for l_h in mh_boot_inputs or {} if not _survey_effects.known(l_h)]
-                ),
             )
             bootstrap_results = br
 
@@ -4690,7 +4686,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     "crit_value": bootstrap_results.cband_crit_value,
                     "alpha": self.alpha,
                     "n_bootstrap": self.n_bootstrap,
-                    "method": "multiplier_bootstrap",
+                    "method": ("multiplier_bootstrap" if _survey_effects is None else "bonferroni"),
                 }
                 if bootstrap_results is not None and bootstrap_results.cband_crit_value is not None
                 else None
@@ -6544,11 +6540,6 @@ class _SurveyEffects:
             else _satterthwaite_df(layers, self.unit, self.form)
         )
 
-    def known(self, name: Any) -> bool:
-        """Whether the effect ``name`` has degrees of freedom of its own;
-        without them it has no inference (``infer``)."""
-        return bool(np.isfinite(self.df.get(name, np.nan)))
-
     def _uncentered_variance(self, parts: List[Tuple[np.ndarray, np.ndarray]]) -> float:
         """Under the working model with noise, up to a constant, for ``parts``
         of (coefficients, multiplier of each group)."""
@@ -6565,7 +6556,7 @@ class _SurveyEffects:
         df: Optional[float],
     ) -> None:
         """Give the bootstrap results the inference of the final rows, and
-        widen the simultaneous band to the smallest degrees of freedom."""
+        replace the critical value of the simultaneous band by Bonferroni's."""
         for prefix, rows in (("event_study", horizons), ("placebo_horizon", placebos)):
             stored = {k: getattr(results, f"{prefix}_{k}") for k in ("ses", "cis", "p_values")}
             for l_h in stored["ses"] or {}:
@@ -6595,9 +6586,9 @@ class _SurveyEffects:
         if len(in_band) < 2 or not min(in_band) > 0:
             results.cband_crit_value = None
             return
-        # The same tail probability under the t distribution, and at least the
-        # pointwise critical value.
-        tail = min(float(stats.norm.sf(results.cband_crit_value)), results.alpha / 2)
+        # Not the quantile of the bootstrap maximum: with few PSUs the draws of
+        # the horizons move together more than the estimates do.
+        tail = results.alpha / (2 * len(in_band))
         crit = results.cband_crit_value = float(stats.t.isf(tail, min(in_band)))
         for row in horizons.values():
             if row["se"] > 0:
