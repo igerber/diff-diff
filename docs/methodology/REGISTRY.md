@@ -9407,8 +9407,11 @@ Domain estimation preserving full design structure.
   padding is inference-invariant outside the survey vcov path. DEFF
   effective-n also uses positive-weight count, and so does the Kish design
   effect in `survey_metadata` (`n * sum(w^2) / sum(w)^2`): it describes how
-  much the weights vary inside the domain, and equals the value from a fit on
-  the positive-weight rows alone.
+  much the positive weights vary, and equals the value after zeros are left out
+  of the same weight vector. A fit on the positive-weight rows alone gives that
+  value when it uses the same rows as often. `StackedDiD` can differ: a cohort
+  outside the domain keeps its sub-experiment, with its copies of the control
+  rows, in the stack.
 - **Note:** The TSL meat itself follows the same full-design convention:
   `_compute_stratified_psu_meat`'s per-stratum finite-sample correction
   `(1 - f_h)·n_{PSU,h}/(n_{PSU,h}-1)` and PSU-mean centering count

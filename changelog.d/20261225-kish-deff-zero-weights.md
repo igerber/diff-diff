@@ -4,3 +4,5 @@
   Fits on a `SurveyDesign.subpopulation()` design, or with units whose outcome
   is missing, overstated it. Estimates, standard errors and the effective
   sample size do not change (#1101).
+- **Survey summaries**: weights around 1e150 no longer give an infinite design
+  effect or an `OverflowError` (#1149).

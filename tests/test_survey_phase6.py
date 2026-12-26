@@ -11,6 +11,7 @@ from diff_diff import (
     SurveyDesign,
     compute_deff_diagnostics,
 )
+from diff_diff.survey import compute_survey_metadata
 
 # =============================================================================
 # Shared Fixtures
@@ -203,6 +204,21 @@ class TestSubpopulationAnalysis:
         filtered = fit(data[mask], sd)
         np.testing.assert_allclose(meta.design_effect, filtered.design_effect, rtol=1e-12)
         np.testing.assert_allclose(meta.effective_n, filtered.effective_n, rtol=1e-12)
+
+    @pytest.mark.parametrize("scale", [1.0, 1e-160, 1e155])
+    @pytest.mark.parametrize(
+        "weights, deff",
+        [([2.0, 2.0, 2.0, 0.0], 1.0), ([3.0, 3.0, 1.0, 1.0, 0.0], 4 * 20 / 8**2)],
+    )
+    def test_kish_design_effect_does_not_depend_on_the_weight_scale(self, weights, deff, scale):
+        raw = np.array(weights) * scale
+        resolved = SurveyDesign(weights="w").resolve(pd.DataFrame({"w": weights}))
+        meta = compute_survey_metadata(resolved, raw)
+        n_positive = np.count_nonzero(raw)
+        np.testing.assert_allclose(meta.design_effect, deff, rtol=1e-12)
+        np.testing.assert_allclose(meta.effective_n, n_positive / deff, rtol=1e-12)
+        assert meta.sum_weights == np.sum(raw)
+        assert meta.weight_range == (0.0, raw.max())
 
     def test_subpopulation_mask_as_column_name(self, basic_did_data):
         """Mask can be a column name string."""
