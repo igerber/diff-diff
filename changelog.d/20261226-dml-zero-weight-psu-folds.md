@@ -4,9 +4,7 @@
   holds only zero-weight units, for example units with no observed outcome or outside a
   `SurveyDesign.subpopulation()`. Before, with missing outcomes and `n_folds` above the number of
   PSUs with an observed unit, the fit raised "Could not estimate any group-time effects". The
-  folds are now capped by the PSUs with a positive-weight unit and assigned among those only, so
-  with the default learners the ATTs match those of the fit without the zero-weight PSUs, as long
-  as leaving them out changes neither the comparison cells nor the kind of folds.
+  folds are now capped by the PSUs with a positive-weight unit and assigned among those only.
   With `subpopulation()` or zeros in the weight column, the ATT for a given `seed` and the
   skipped cells can change.
   A design with a single positive-weight PSU, which could not be fitted before either, is now
