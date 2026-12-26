@@ -110,6 +110,10 @@ _EXACT_FIT_LEVERAGE = 1.0 - 1e-8
 #: Singular values at or below this fraction of the largest are dropped by the
 #: dose solve (``_equilibrated_lstsq``'s gelsd ``cond``, and the Rust SVD).
 _SOLVER_COND = _OUTCOME_SOLVE_COND
+#: A dropped covariate column within this relative distance of a combination of
+#: the kept ones is a duplicate (Note #17). Recomputing a covariate (units,
+#: standardizing, sums) costs well under this; a float32 copy is about 6e-8 away.
+_DUPLICATE_TOL = 1e-12
 #: Residual degrees of freedom a pool needs before it estimates the error
 #: scale of an exactly fitted treated unit (REGISTRY ContinuousDiD Note #14).
 _MIN_ERROR_DF = 20.0
@@ -482,6 +486,36 @@ def _exact_rref(rows: List[List[int]], p: int) -> Tuple[List[int], List[List[Fra
     return pivots, mat[:rank]
 
 
+def _exact_null_space(c_int: np.ndarray, chosen: List[int]) -> Optional[np.ndarray]:
+    """Integer basis (columns) of the null space of integer rows, exactly.
+
+    Row-reduces the ``chosen`` rows and extends them with any row their null
+    space misses, so only a few rows are reduced. ``None`` at full column rank.
+    """
+    p, chosen = c_int.shape[1], list(chosen)
+    while True:
+        pivots, rref = _exact_rref([list(c_int[i]) for i in chosen], p)
+        if len(pivots) == p:
+            return None
+        free = [k for k in range(p) if k not in pivots]
+        # Null vectors (integers): e_f - sum_r rref[r][f] e_{pivot r}.
+        null = np.zeros((p, len(free)), dtype=object)
+        for k, f in enumerate(free):
+            vec = [Fraction(0)] * p
+            vec[f] = Fraction(1)
+            for r, pc in enumerate(pivots):
+                vec[pc] = -rref[r][f]
+            lcm = 1
+            for x in vec:
+                lcm = lcm * x.denominator // math.gcd(lcm, x.denominator)
+            null[:, k] = [int(x * lcm) for x in vec]
+        resid_c = c_int.dot(null)
+        bad = [i for i in range(len(c_int)) if any(x != 0 for x in resid_c[i])]
+        if not bad:
+            return null
+        chosen.append(bad[0])
+
+
 def _exact_outside_span(
     Xt_raw: np.ndarray, Xc_raw: np.ndarray, names: Sequence[str]
 ) -> Optional[Tuple[np.ndarray, np.ndarray, List[str]]]:
@@ -512,38 +546,164 @@ def _exact_outside_span(
         return None
     ints = _dyadic_ints(np.vstack([np.column_stack([np.ones(n_t), Xt_raw]), controls]))
     t_int, c_int = ints[:n_t], ints[n_t:]
-    while True:
-        pivots, rref = _exact_rref([list(c_int[i]) for i in chosen], p)
-        if len(pivots) == p:
-            return None
-        free = [k for k in range(p) if k not in pivots]
-        # Null vectors (integers): e_f - sum_r rref[r][f] e_{pivot r}.
-        null = np.zeros((p, len(free)), dtype=object)
-        for k, f in enumerate(free):
-            vec = [Fraction(0)] * p
-            vec[f] = Fraction(1)
-            for r, pc in enumerate(pivots):
-                vec[pc] = -rref[r][f]
-            lcm = 1
-            for x in vec:
-                lcm = lcm * x.denominator // math.gcd(lcm, x.denominator)
-            null[:, k] = [int(x * lcm) for x in vec]
-        resid_c = c_int.dot(null)
-        bad = [i for i in range(n_c) if any(x != 0 for x in resid_c[i])]
-        if not bad:
-            break
-        chosen.append(bad[0])
+    null = _exact_null_space(c_int, chosen)
+    if null is None:
+        return None
     loads = t_int.dot(null)
-    nonzero = np.array([[x != 0 for x in row] for row in loads], dtype=bool).reshape(n_t, len(free))
+    nonzero = np.array([[x != 0 for x in row] for row in loads], dtype=bool).reshape(
+        n_t, null.shape[1]
+    )
     outside = nonzero.any(axis=1)
     if not outside.any():
         return None
     involved = np.zeros(p, dtype=bool)
-    for k in range(len(free)):
+    for k in range(null.shape[1]):
         if nonzero[:, k].any():
             involved |= np.array([x != 0 for x in null[:, k]])
     named = [str(names[j - 1]) for j in range(1, p) if involved[j]]
     return outside, loads, named
+
+
+def _dropped_column_differs(
+    Xt_raw: np.ndarray, Xc_raw: np.ndarray, kept: np.ndarray, names: Sequence[str]
+) -> List[str]:
+    """Covariates of a dropped direction that is a real difference (Note #17).
+
+    The outcome regression's rank check drops a column of ``[1, X]`` that the
+    kept ones reproduce to about ``1e-7`` among the controls. When one
+    combination of them reproduces it to rounding for every control and treated
+    unit, it is a duplicate and dropping it changes nothing. Otherwise the drop
+    discards a difference the data hold, and the counterfactual depends on
+    which column goes. "Rounding" is judged unit by unit: ``_DUPLICATE_TOL``
+    times the terms added up for that unit on the columns less their control
+    medians (or for the median unit, if larger: a conversion through an offset
+    leaves the same error on small values), or a few machine epsilons of its
+    values as given and of the columns' mean sizes. Medians, so a minority of
+    extreme units does not loosen the first bound for the others. A practical
+    rule: a difference no larger than rounding could have left is a duplicate.
+
+    A column the controls reproduce exactly (integer arithmetic) and treated
+    units do not is left to ``_exact_outside_span``, which withholds by target.
+    Returns the names involved, empty when nothing but duplicates was dropped.
+    """
+    import scipy.linalg
+    import scipy.optimize
+
+    eps = np.finfo(np.float64).eps
+    n_c = Xc_raw.shape[0]
+    raw = np.column_stack([np.ones(n_c + Xt_raw.shape[0]), np.vstack([Xc_raw, Xt_raw])])
+    peak = np.max(np.abs(raw), axis=0)
+    raw = raw / np.where(peak > 0, peak, 1.0)
+    center = np.r_[0.0, np.median(raw[:n_c, 1:], axis=0)]
+    X = raw - center
+    level = np.abs(raw) + np.abs(raw[:n_c]).mean(axis=0)
+    keep, drop = np.flatnonzero(kept), np.flatnonzero(~kept)
+    Xk, Xd = X[:, keep], X[:, drop]
+
+    def _judge(coef: np.ndarray, cols: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Residuals of the dropped columns ``cols`` on the kept ones at
+        ``coef``, and the rounding allowed for each unit."""
+        target = Xd[:, cols]
+        size = np.abs(target) + np.abs(Xk) @ np.abs(coef)
+        size = np.maximum(size, np.median(size, axis=0))
+        given = level[:, drop[cols]] + level[:, keep] @ np.abs(coef)
+        return target - Xk @ coef, np.maximum(_DUPLICATE_TOL * size, 2 * eps * given)
+
+    def _fit(rows: slice, cols: np.ndarray, scale: np.ndarray) -> np.ndarray:
+        """Least squares over ``rows``, each unit divided by ``scale``."""
+        # Relative to the smallest scale, so no weight exceeds 1 (no overflow).
+        w = (scale[rows].min() / scale[rows])[:, np.newaxis]
+        A = Xk[rows] * w
+        size = np.max(np.abs(A), axis=0)
+        size[size == 0] = 1.0
+        A = A / size
+        norm = np.linalg.norm(A, axis=0)
+        norm[norm == 0] = 1.0
+        pinv = np.linalg.pinv(A / norm, rcond=eps * max(A.shape))
+        coef = np.zeros((len(keep), len(cols)))
+        for _ in range(3):  # the later passes remove the solve's own rounding
+            resid = Xd[:, cols] - Xk @ coef
+            coef = coef + (pinv @ (resid[rows] * w)) / norm[:, np.newaxis] / size[:, np.newaxis]
+        return coef
+
+    def _some_relation(k: int, scale: np.ndarray) -> bool:
+        """Whether any combination of the kept columns reproduces dropped
+        column ``k`` within ``scale`` at every unit (then checked against the
+        rounding allowed at that combination)."""
+        cols = np.array([k])
+        coef = _fit(slice(None), cols, scale)
+        resid, allowed = _judge(coef, cols)
+        if (np.abs(resid) <= allowed).all():
+            return True
+        with np.errstate(over="ignore"):  # a ratio too large for a float is no match
+            ratio = resid[:, 0] / scale
+            total = ratio @ ratio
+        # This fit has the smallest sum of squares: above n, no combination
+        # keeps every ratio within 1.
+        if not total <= len(ratio) * (1 + 1e-6):
+            return False
+        # Otherwise the smallest largest ratio decides (a linear program).
+        least = scale.min()
+        A = Xk * (least / scale)[:, np.newaxis]
+        norm = np.max(np.abs(A), axis=0)
+        norm[norm == 0] = 1.0
+        A = A / norm
+        ones = np.ones((len(A), 1))
+        best = scipy.optimize.linprog(
+            np.r_[np.zeros(A.shape[1]), 1.0],
+            A_ub=np.block([[A, -ones], [-A, -ones]]),
+            b_ub=np.r_[ratio, -ratio],
+            bounds=[(None, None)] * A.shape[1] + [(0, None)],
+            method="highs",
+        )
+        if best.x is None:
+            return False
+        resid, allowed = _judge(coef + (best.x[:-1] * (least / norm))[:, np.newaxis], cols)
+        return bool((np.abs(resid) <= allowed).all())
+
+    # One relation for everyone, as the controls give it. Nearly collinear
+    # controls pin it down poorly where treated units vary more, so where it
+    # misses, look for any relation that holds.
+    every = np.arange(len(drop))
+    coef = _fit(slice(0, n_c), every, np.ones(len(X)))
+    resid, allowed = _judge(coef, every)
+    close = np.abs(resid) <= allowed
+    left = np.flatnonzero(~close.all(axis=0))
+
+    def _dependent(cols: np.ndarray) -> int:
+        """How many exact relations tie the dropped columns ``cols`` to the kept
+        ones among the controls (integer arithmetic, no tolerance)."""
+        used = np.sort(np.r_[keep, drop[cols]])
+        _, _, piv = scipy.linalg.qr(raw[:n_c, used].T, mode="economic", pivoting=True)
+        chosen = [int(i) for i in piv[: len(used)]]
+        ints = _dyadic_ints(np.column_stack([np.ones(n_c), Xc_raw])[:, used])
+        if _full_rank_mod_prime([list(ints[i]) for i in chosen], len(used)):
+            return 0
+        null = _exact_null_space(ints, chosen)
+        return 0 if null is None else int(null.shape[1])
+
+    # Exact dependencies first: they keep the rules by target.
+    exact = _dependent(left) if left.size else 0
+    if exact >= left.size:
+        return []
+    if exact:
+        left = np.array([k for k in left if not _dependent(np.array([k]))], dtype=int)
+    if left.size:
+        scales = _judge(_fit(slice(None), left, np.ones(len(X))), left)[1]
+        left = np.array(
+            [
+                k
+                for k, w in zip(left, scales.T)
+                if not ((w > 0).all() and _some_relation(int(k), w))
+            ],
+            int,
+        )
+    size_c = np.linalg.norm(X[:n_c], axis=0)
+    involved = np.zeros(raw.shape[1], dtype=bool)
+    for k in left:
+        involved[drop[k]] = True
+        involved[keep] |= np.abs(coef[:, k]) * size_c[keep] > 1e-3 * size_c[drop[k]]
+    return [str(names[int(j) - 1]) for j in np.flatnonzero(involved) if 0 < j <= len(names)]
 
 
 def _exact_int_columns(M: np.ndarray) -> Tuple[List[List[int]], List[int]]:
@@ -820,10 +980,11 @@ def _covariate_unidentified_message(
             f"ContinuousDiD: in cell(s) {where}, the covariates "
             f"({', '.join(names) or 'a combination of covariates'}) are so nearly "
             "collinear among the controls that the control outcome regression "
-            "dropped a direction its rank check had kept, so the estimates would "
+            "dropped a direction in which they differ, so the estimates would "
             f"depend on how the covariates are written. {'; '.join(parts)}. Drop one "
             "of these covariates, or enter their difference in place of one of "
-            "them (REGISTRY ContinuousDiD Note #17)."
+            "them. A copy that storage at lower precision has changed can count as "
+            "different (REGISTRY ContinuousDiD Note #17)."
         )
     text = (
         f"ContinuousDiD: in cell(s) {where}, treated units have covariate values "
@@ -1494,10 +1655,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             raises first. See REGISTRY ContinuousDiD Note #17.
         UserWarning
             With ``covariates=``, when covariates are so nearly collinear among
-            the controls that the outcome regression drops a direction its rank
-            check kept (singular-value ratio at about ``1e-7``): every target
-            of the cell is NaN with NaN inference, under ``reg`` and ``dr`` and
-            any ``rank_deficient_action``. See REGISTRY ContinuousDiD Note #17.
+            the controls that the outcome regression drops a direction
+            (singular-value ratio at or below about ``1e-7``) in which they
+            differ by more than rounding (a relative ``1e-12``; rounding a
+            copy to float32 can exceed that): every target of the cell is NaN
+            with NaN inference, under ``reg`` and ``dr``. Under
+            ``rank_deficient_action="error"`` a column dropped by the rank
+            check raises first; a direction dropped inside the solve is
+            withheld under any action. See REGISTRY ContinuousDiD Note #17.
         UserWarning
             Under ``dr``, when fitted propensities come within ``1e-10`` of 0 or 1
             (the solver's numerical floor): the standard errors
@@ -2113,7 +2278,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for gt, r in gt_results.items()
             if r.get("_covariate_cell") is not None
         }
-        # One warning per reason: a direction the outcome solve truncated, and
+        # One warning per reason: a direction the outcome regression dropped, and
         # treated covariates outside the controls' exact span.
         for truncated in (True, False):
             _cells = {gt: cc for gt, cc in _cov_cells.items() if cc["truncated"] is truncated}
@@ -3055,8 +3220,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     span_cache[key] = found
             if found is not None:
                 outside, shift_loads, unid_covariates = found
-        # A direction the solve truncated although its rank check kept every
-        # column of it: estimate and variance would be those of a projection
+        # A direction the regression dropped although the data tell its columns
+        # apart, here in the solve itself, after a rank check that kept them: estimate and variance would be those of a projection
         # that moves with the data and with the covariates' coding. The whole
         # cell is withheld, reg and dr (Note #17).
         truncated = False
@@ -3072,6 +3237,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     for j, v in zip(np.flatnonzero(kept_cols), load)
                     if j > 0 and v > 1e-3 and j <= len(covariate_names)
                 ]
+            if not truncated and not kept_cols.all():
+                # The rank check dropped a column. Unless it is a duplicate up
+                # to rounding, the same applies.
+                drop_key = ("dropped", key, kept_cols.tobytes())
+                if span_cache is not None and drop_key in span_cache:
+                    differs = span_cache[drop_key]
+                else:
+                    differs = _dropped_column_differs(
+                        X_treated_raw, X_control_raw, kept_cols, covariate_names
+                    )
+                    if span_cache is not None:
+                        span_cache[drop_key] = differs
+                if differs:
+                    truncated, unid_covariates = True, differs
         gamma = np.where(np.isnan(gamma), 0.0, gamma)
         mu_treated = Xt @ gamma
         Xt_if = Xt
