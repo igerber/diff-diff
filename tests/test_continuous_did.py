@@ -1695,38 +1695,170 @@ class TestEventStudyAnalyticalSE:
             assert np.isfinite(lo) and np.isfinite(hi), f"conf_int contains NaN for e={e}"
 
 
-class TestContinuousDiDBreadRankGuard:
-    """The ContinuousDiD ACRT-variance bread (Psi'WPsi) now routes through the
-    shared ``_rank_guarded_inv``: a near-singular B-spline design Gram rank-
-    reduces to a finite SE on the identified subspace and warns (the prior
-    ``pinv`` fallback was minimum-norm AND silent)."""
+class TestNearSingularSplineVariance:
+    """The variance uses the directions the dose solve kept (issue #1044).
 
-    def test_rank_deficient_bspline_gram_warns_and_finite_se(self):
-        import warnings
-        from unittest.mock import patch
+    Cohort 2's doses cover [5, 5.2] of a pooled range [1.2, 9.2], so its cubic
+    B-spline design is near-singular but full rank. The oracle fits the same
+    cubic in powers of (d - 5.1) / 0.1, which is well conditioned."""
 
-        import diff_diff.continuous_did as cd_mod
-
-        data = generate_continuous_did_data(n_units=100, n_periods=3, seed=42, noise_sd=0.5)
-        real_rgi = cd_mod._rank_guarded_inv
-
-        def force_drop(A, **kwargs):
-            # Finite inverse, but report a dropped direction to exercise the
-            # rank-reduce warning path deterministically (B-spline Gram rank-
-            # deficiency is hard to force via dose data alone).
-            inv, _, rank = real_rgi(A, **kwargs)
-            return inv, 1, rank
-
-        with patch.object(cd_mod, "_rank_guarded_inv", side_effect=force_drop):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                results = ContinuousDiD().fit(
-                    data, "outcome", "unit", "period", "first_treat", "dose"
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(3)
+        n = 60
+        # Cohort 9 is never treated in the panel: it only widens the knots.
+        g = np.repeat([2, 9, 0], n)
+        d = np.concatenate([rng.uniform(5, 5.2, n), np.linspace(1.2, 9.2, n), np.zeros(n)])
+        x, a = rng.normal(size=3 * n), rng.normal(size=3 * n)
+        w = rng.uniform(0.5, 2.0, 3 * n)
+        frames = []
+        for t in (1, 2):
+            y = a + 0.4 * x * t + d * ((g == 2) & (t == 2)) + rng.normal(size=3 * n)
+            frames.append(
+                pd.DataFrame(
+                    dict(
+                        unit=np.arange(3 * n), period=t, first_treat=g, dose=d, outcome=y, x=x, w=w
+                    )
                 )
-        msgs = [str(w.message) for w in caught]
-        assert any("ContinuousDiD ACRT variance" in m and "rank-deficient" in m for m in msgs), msgs
-        # rank-reduced bread still yields finite ACRT SEs.
-        assert np.all(np.isfinite(results.dose_response_acrt.se))
+            )
+        return pd.concat(frames, ignore_index=True)
+
+    @staticmethod
+    def _oracle(data, covariate, weighted, degree=3):
+        """(estimate, SE) of ATT(5.1), ACRT(5.1) and overall ACRT."""
+        wide = data.pivot(index="unit", columns="period", values="outcome")
+        dy = (wide[2] - wide[1]).to_numpy()
+        base = data[data["period"] == 1]
+        g, d, x = (base[c].to_numpy() for c in ("first_treat", "dose", "x"))
+        w = base["w"].to_numpy() if weighted else np.ones(len(g))
+        T, C = g == 2, g == 0
+        X = np.column_stack([np.ones(len(g)), x]) if covariate else np.ones((len(g), 1))
+        u = (d[T] - 5.1) / 0.1
+        P = u[:, None] ** np.arange(4)
+        dP = np.column_stack([0 * u, 1 + 0 * u, 2 * u, 3 * u**2]) / 0.1
+        P, dP = P[:, : degree + 1], dP[:, : degree + 1]
+        A = np.linalg.inv(P.T @ (w[T][:, None] * P))
+        M = np.linalg.inv(X[C].T @ (w[C][:, None] * X[C]))
+        gamma = M @ X[C].T @ (w[C] * dy[C])
+        ty = dy[T] - X[T] @ gamma
+        beta = A @ P.T @ (w[T] * ty)
+        slope = dP @ beta
+        mean_dp = np.average(dP, axis=0, weights=w[T])
+        rows = np.vstack([np.array([[1.0, 0, 0, 0], [0, 10.0, 0, 0]])[:, : degree + 1], mean_dp])
+        score_t = (w[T] * (ty - P @ beta))[:, None] * P @ A @ rows.T
+        score_t[:, 2] += w[T] * (slope - mean_dp @ beta) / w[T].sum()
+        cross = X[T].T @ (w[T][:, None] * P) @ A @ rows.T
+        score_c = -(w[C] * (dy[C] - X[C] @ gamma))[:, None] * X[C] @ M @ cross
+        var = (score_t**2).sum(axis=0) + (score_c**2).sum(axis=0)
+        if weighted:
+            var *= len(g) / (len(g) - 1)
+        return rows @ beta, np.sqrt(var)
+
+    @pytest.mark.parametrize("covariate,weighted", [(False, False), (True, False), (False, True)])
+    def test_se_is_that_of_the_reported_fit(self, covariate, weighted):
+        from diff_diff import SurveyDesign
+
+        data = self._panel()
+        est, se = self._oracle(data, covariate, weighted)
+        kw = {"covariates": ["x"]} if covariate else {}
+        if weighted:
+            kw["survey_design"] = SurveyDesign(weights="w")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(dvals=[5.1], estimation_method="reg").fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", **kw
+            )
+        att, acrt = res.dose_response_att, res.dose_response_acrt
+        np.testing.assert_allclose(
+            [att.effects[0], acrt.effects[0], res.overall_acrt], est, rtol=1e-6
+        )
+        np.testing.assert_allclose([att.se[0], acrt.se[0], res.overall_acrt_se], se, rtol=1e-6)
+        # Nothing is dropped any more, so nothing is said about it.
+        assert not any("rank" in str(c.message).lower() for c in caught)
+
+    def test_row_space_is_that_of_the_fitted_directions(self):
+        """Not that of the design's own leading directions: equal rank does
+        not make them the same (a QR-dropped column)."""
+        from diff_diff.continuous_did import _outside_row_space
+
+        design = np.array([[1.0, 0.6], [0.0, 0.8]])  # unit columns
+        fitted = np.array([[0.0], [1.0]])  # weaker than the leading direction
+        rows = np.array([[0.0, 1.0], [1.0, 0.0], [1.0, 0.6]])
+        np.testing.assert_array_equal(_outside_row_space(design, rows, fitted), [False, True, True])
+        # After a dropped column a row must also lie in the design's own row
+        # space, here the span of (1, 1).
+        design = np.array([[1.0, 1.0], [0.0, 1e-9]])
+        rows = np.array([[1.0, 1.0], [0.0, 1.0]])
+        for dropped, want in ((False, [True, False]), (True, [True, True])):
+            np.testing.assert_array_equal(
+                _outside_row_space(design, rows, fitted, dropped=dropped), want
+            )
+
+    @pytest.mark.parametrize("two_doses", [False, True])
+    def test_fit_checks_both_spaces_after_a_dropped_column(self, monkeypatch, two_doses):
+        import diff_diff.continuous_did as cdid
+
+        real, seen = cdid._outside_row_space, []
+
+        def spy(design, rows, basis, dropped=False):
+            seen.append((dropped, basis.shape[1]))
+            return real(design, rows, basis, dropped=dropped)
+
+        monkeypatch.setattr(cdid, "_outside_row_space", spy)
+        data = self._panel()
+        if two_doses:
+            c2 = data["first_treat"] == 2
+            data.loc[c2, "dose"] = np.where(data.loc[c2, "unit"] % 2, 5.0, 5.2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ContinuousDiD(dvals=[5.0]).fit(data, "outcome", "unit", "period", "first_treat", "dose")
+        # Cohort 9's pre-period cell keeps full rank in both cases.
+        assert set(seen) == ({(True, 2), (False, 4)} if two_doses else {(False, 4)})
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("cut", [False, True])
+    def test_one_factorisation_decides_the_rank(self, monkeypatch, cut, n_boot):
+        """At the rank cutoff a second factorisation could disagree with the
+        first. The estimate, its variance and the identification check share
+        one: when it drops the weakest direction, ATT(5.1) and its SE are both
+        those of the quadratic that is left, and ACRT(5.1) is withheld."""
+        import diff_diff.continuous_did as cdid
+
+        real = cdid._truncated_svd
+
+        def one_less(A):
+            u, sv, v = real(A)
+            return (u[:, :-1], sv[:-1], v[:, :-1]) if A.shape[1] == 4 else (u, sv, v)
+
+        if cut:
+            monkeypatch.setattr(cdid, "_truncated_svd", one_less)
+        data = self._panel()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(dvals=[5.1], n_bootstrap=n_boot, seed=1).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        att, acrt = res.dose_response_att, res.dose_response_acrt
+        est, se = self._oracle(data, False, False, degree=2 if cut else 3)
+        assert att.effects[0] == pytest.approx(est[0], rel=1e-3)
+        # The dropped direction is the cubic term only approximately (0.1%).
+        other = self._oracle(data, False, False, degree=3 if cut else 2)[1]
+        assert abs(other[0] / se[0] - 1) > 0.02
+        assert att.se[0] == pytest.approx(se[0], rel=0.4 if n_boot else 5e-3)
+        assert np.isnan(acrt.effects[0]) == cut and np.isnan(acrt.se[0]) == cut
+        said = any("do not identify the dose-response spline" in str(c.message) for c in caught)
+        assert said is cut
+
+    def test_bootstrap_agrees(self):
+        data = self._panel()
+        _, se = self._oracle(data, False, False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = ContinuousDiD(dvals=[5.1], n_bootstrap=999, seed=1).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        got = [res.dose_response_att.se[0], res.dose_response_acrt.se[0], res.overall_acrt_se]
+        np.testing.assert_allclose(got, se, rtol=0.12)
 
 
 # =============================================================================
@@ -3150,13 +3282,10 @@ class TestControlVarianceUnidentified:
 
         import diff_diff.continuous_did as cd_mod
 
-        real_rgi = cd_mod._rank_guarded_inv
+        real_root = cd_mod._bread_root
 
-        def force_drop(A, **kwargs):
-            inv, _, rank = real_rgi(A, **kwargs)
-            return inv, 1, rank
-
-        with patch.object(cd_mod, "_rank_guarded_inv", side_effect=force_drop):
+        # The dose solve dropped a direction: the root has fewer than K columns.
+        with patch.object(cd_mod, "_bread_root", side_effect=lambda *a: real_root(*a)[:, :-1]):
             res, msgs = _cv_fit(_cv_panel(n_never=1))
         assert len(msgs) == 1
         self._assert_overall_att_withheld(res)
@@ -4450,7 +4579,9 @@ class TestSplineIdentification:
         res, msgs = self._fit(data)
         assert msgs == []
         monkeypatch.setattr(
-            cdid, "_outside_row_space", lambda design, rows: np.zeros(len(rows), dtype=bool)
+            cdid,
+            "_outside_row_space",
+            lambda design, rows, basis, dropped: np.zeros(len(rows), dtype=bool),
         )
         off, _ = self._fit(data)
         np.testing.assert_array_equal(res.dose_response_acrt.se, off.dose_response_acrt.se)
@@ -4513,31 +4644,6 @@ class TestSplineIdentification:
             )
             assert len(msgs) == 1 and "standard error uses the slope" in msgs[0]
         assert fits[0][0].overall_acrt == pytest.approx(fits[1][0].overall_acrt, rel=1e-12)
-
-
-@pytest.mark.parametrize("n_boot", [0, 49])
-def test_near_singular_spline_warns_the_se_can_understate(n_boot):
-    """Cohort 2's 12 doses over [5, 5.2] make its cubic design near-singular:
-    the variance inverse drops a direction the point fit keeps, and the
-    warning says the SE can understate the uncertainty (issue #1044)."""
-    rng = np.random.default_rng(0)
-    rows, uid = [], 0
-    spec = [
-        (2, list(np.linspace(5.0, 5.2, 12))),
-        (3, [1.2, 3.2, 4.9, 5.1] + list(np.linspace(6.0, 9.2, 156))),
-        (0, [0.0] * 40),
-    ]
-    for g, doses in spec:
-        for d in doses:
-            a = rng.normal()
-            for t in (1, 2, 3):
-                rows.append((uid, t, g, d, a + (2 * d if g and t >= g else 0.0) + rng.normal()))
-            uid += 1
-    df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
-    with pytest.warns(UserWarning, match="can understate the uncertainty"):
-        ContinuousDiD(n_bootstrap=n_boot, seed=1).fit(
-            df, "outcome", "unit", "period", "first_treat", "dose"
-        )
 
 
 # ---------------------------------------------------------------------------
