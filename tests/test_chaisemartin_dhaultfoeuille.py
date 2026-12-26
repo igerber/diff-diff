@@ -12728,9 +12728,11 @@ class TestByPathPredictHetPlacebo:
         change = Y[np.arange(7), first_switch[:7]] - Y[np.arange(7), first_switch[:7] - 1]
         assert result["beta"] == pytest.approx((change[0] - change[2]) / 2, rel=1e-10)
         # Net of the cohort mean, x is (1, 0, -1) with squares summing to 2;
-        # the residuals of the cohort are (r, -2r, r). HC1 factor 7 / 2.
+        # the residuals of the cohort are (r, -2r, r). HC2: the first and the
+        # last have leverage 1/3 + 1/2. The cohorts of one switcher (leverage
+        # 1) say nothing about x and do not matter.
         r = (change[0] - 2 * change[1] + change[2]) / 6
-        se = np.sqrt(7 / 2 * 2 * r**2) / 2
+        se = np.sqrt(2 * r**2 / (1 - 5 / 6)) / 2
         assert result["se"] == pytest.approx(se, rel=1e-10)
         t, pv, ci = safe_inference(result["beta"], se, df=2)
         assert (result["t_stat"], result["p_value"]) == pytest.approx((t, pv), rel=1e-9)
@@ -13869,6 +13871,141 @@ class TestHeterogeneityWithinCohorts:
                     assert_nan_inference({**entry, "effect": entry["beta"]})
         hits = [m for m in messages if "heterogeneity: no standard error for" in m]
         assert len(hits) == 1 - inference
+
+    @pytest.mark.parametrize("psus, inference", [([0, 0], 0), ([0, 1], 1)])
+    def test_no_inference_from_one_psu(self, psus, inference):
+        """Two of 20 switchers are exposed. In one PSU, they alone identify
+        the coefficient, and the score of their PSU sums to zero."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"000111": 20, "001111": 10, "000000": 20}, noise=1.0, seed=3)
+        data["z"] = (data["group"] < 2).astype(float)
+        data["pw"] = 1.0 + 0.1 * (data["group"] % 7)
+        data["psu"] = np.array(psus + list(range(2, 50)))[data["group"]]
+        results, messages = _ms_fit(
+            data,
+            L_max=1,
+            est_kwargs={"by_path": 1},
+            heterogeneity="z",
+            survey_design=SurveyDesign(weights="pw", psu="psu"),
+        )
+        for table in (results.heterogeneity_effects, results.path_heterogeneity_effects[(0, 1)]):
+            entry = table[1]
+            assert np.isfinite(entry["beta"])
+            if inference:
+                assert entry["se"] > 0.01 and 0 < entry["p_value"] < 1
+            else:
+                assert_nan_inference({**entry, "effect": entry["beta"]})
+        hits = [m for m in messages if "heterogeneity: no standard error for" in m]
+        assert len(hits) == 1 - inference
+
+    @pytest.mark.parametrize(
+        "lonely, population, inference",
+        [
+            (None, 2.0, True),
+            ("certainty", 1.0, True),
+            ("certainty", 5.0, True),
+            ("remove", 1.0, True),
+            ("remove", 5.0, False),
+            ("adjust", 1.0, False),
+            ("adjust", 5.0, False),
+        ],
+    )
+    def test_inference_when_the_one_psu_is_sampled_with_certainty(
+        self, lonely, population, inference
+    ):
+        """The exposed switchers share a PSU that has no sampling variance by
+        design. All of it comes from the six PSUs of the other stratum.
+        Alone in its stratum, that holds under lonely_psu="certainty", and under
+        "remove" when the stratum has no other PSU in the population."""
+        from diff_diff import SurveyDesign
+
+        change = np.array([4.0, 6, 1, 2, 3, 4, 5, 6, 0, 0, 0])
+        rows = [(g, t) for g in range(11) for t in (1, 2, 3)]
+        data = pd.DataFrame(rows, columns=["group", "period"])
+        g = data["group"]
+        data["treatment"] = ((g < 8) & (data["period"] >= 2)).astype(int)
+        data["outcome"] = change[g] * data["treatment"]
+        data["z"] = (g < 2).astype(float)
+        data["pw"] = 1.0
+        census, sampled = ((g < 2) | (g >= 8)), g.between(2, 7)
+        data["st"] = sampled.astype(int)
+        if lonely is None:
+            data["psu"] = np.where(sampled, g, np.where(g < 2, 0, 1))
+            data["fpc"] = np.where(census, population, 12.0)
+            design = SurveyDesign(weights="pw", strata="st", psu="psu", fpc="fpc")
+        else:
+            data["psu"] = np.where(sampled, g, 0)
+            data["fpc"] = np.where(census, population, 12.0)
+            design = SurveyDesign(
+                weights="pw", strata="st", psu="psu", fpc="fpc", lonely_psu=lonely
+            )
+        results, messages = _ms_fit(
+            data, L_max=1, est_kwargs={"by_path": 1}, heterogeneity="z", survey_design=design
+        )
+        for table in (results.heterogeneity_effects, *results.path_heterogeneity_effects.values()):
+            assert table[1]["beta"] == pytest.approx(1.5, rel=1e-10)
+            if not inference:
+                assert_nan_inference({**table[1], "effect": table[1]["beta"]})
+                continue
+            assert table[1]["se"] == pytest.approx(np.sqrt((1 - 6 / 12) * 3.5 / 6), rel=1e-10)
+            assert 0 < table[1]["p_value"] < 1
+        hits = [m for m in messages if "heterogeneity: no standard error for" in m]
+        assert len(hits) == (not inference)
+
+    def test_one_psu_check_matches_leaving_out_every_psu(self):
+        from diff_diff.chaisemartin_dhaultfoeuille import _one_psu_identifies
+
+        rng = np.random.default_rng(0)
+        seen = set()
+        for _ in range(500):
+            n = int(rng.integers(4, 9))
+            x = rng.integers(0, 2, n).astype(float)
+            cohort, psu = rng.integers(0, 2, n), rng.integers(-1, 4, n)
+
+            def varies(keep):
+                return any(np.ptp(x[keep & (cohort == c)]) > 0 for c in set(cohort[keep]))
+
+            if not varies(np.ones(n, bool)):
+                continue
+            expected = any(not varies(psu != p) for p in set(psu[psu >= 0]))
+            assert _one_psu_identifies(x, cohort, psu, 1e-10) == expected
+            seen.add(expected)
+        assert seen == {True, False}
+
+    def test_no_inference_from_a_switcher_fitted_almost_exactly(self):
+        """Among the other groups of its cohort the covariate varies by 1e-6
+        only: one minus the leverage of group 0 is rounding error."""
+        data = _ms_panel({"000111": 4, "000000": 6}, noise=1.0, seed=5)
+        data["z"] = np.array([1.0, 0.0, 0.0, 1e-6] + [0.0] * 6)[data["group"]]
+        results, messages = _ms_fit(data, L_max=1, heterogeneity="z")
+        for entry in results.heterogeneity_effects.values():
+            assert np.isfinite(entry["beta"])
+            assert_nan_inference({**entry, "effect": entry["beta"]})
+        assert len([m for m in messages if "heterogeneity: no standard error for" in m]) == 1
+
+    @pytest.mark.parametrize("exposed", [2, 3])
+    def test_se_is_unbiased_with_few_exposed_switchers(self, exposed):
+        """The mean of the squared standard errors is the sampling variance,
+        1 / exposed + 1 / (20 - exposed). HC1 gave 0.60 and 0.79 of it."""
+        from diff_diff.chaisemartin_dhaultfoeuille import _compute_heterogeneity_test
+
+        rng = np.random.default_rng(0)
+        first_switch = np.array([1] * 20 + [-1])
+        ratio = []
+        for _ in range(2000):
+            Y = np.column_stack([np.zeros(21), rng.normal(size=21)])
+            entry = _compute_heterogeneity_test(
+                Y_mat=Y,
+                N_mat=np.ones((21, 2)),
+                baselines=np.zeros(21),
+                first_switch_idx=first_switch,
+                switch_direction=(first_switch > 0).astype(int),
+                X_het=(np.arange(21) < exposed).astype(float),
+                L_max=1,
+            )[1]
+            ratio.append(entry["se"] ** 2 / (1 / exposed + 1 / (20 - exposed)))
+        assert np.mean(ratio) == pytest.approx(1.0, abs=0.08)
 
     def test_level_of_the_covariate_does_not_matter(self):
         data = _ms_panel({"001111": 9, "000111": 9, "000000": 9})
