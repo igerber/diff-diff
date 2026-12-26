@@ -287,7 +287,14 @@ jobs:
         #    loudly here and revisit the shim instead.
         run: |
           test -d docs/_build/html/tutorials
-          ! grep -rE 'id="[0-9]' docs/_build/html/tutorials/
+          if grep -rEn 'id="[0-9]' docs/_build/html/tutorials/; then
+            echo '::error::Tutorial section IDs must not start with a digit.'
+            exit 1
+          else
+            # Only status 1 means no matches. Propagate read errors.
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+          fi
           grep -q 'searchtools-css-escape.js' docs/_build/html/search.html
           grep -q 'htmlToText' docs/_build/html/_static/searchtools.js
 
