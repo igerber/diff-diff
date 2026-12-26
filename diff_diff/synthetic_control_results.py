@@ -79,6 +79,11 @@ class _SyntheticControlFitSnapshot:
     fit_v: Optional[np.ndarray] = None
 
 
+def _empty_confidence_set_text(family: str, gamma: float) -> str:
+    """Why a Firpo-Possebom confidence set is empty (warning, summary, DiagnosticReport)."""
+    return f"no {family} effect examined has p > gamma={gamma:.3g}"
+
+
 def _require_finite_bounds_width(bounds: Any) -> None:
     """Reject a ``(lo, hi)`` whose width overflows float64 (``linspace`` would yield NaN)."""
     with np.errstate(over="ignore"):
@@ -614,13 +619,12 @@ class SyntheticControlResults(BaseResults):
                     else ""
                 )
                 lines.append(
-                    "  Unbounded (gamma below the 1/(J+1) granularity, or the treated "
-                    f"unit is not the best pre-fit){tail}."
+                    "  Unbounded (gamma below the 1/(J+1) granularity, or p stays above "
+                    f"gamma however large the effect){tail}."
                 )
             else:  # "empty"
                 lines.append(
-                    "  Empty: every effect in this family is rejected at "
-                    f"gamma={ecs['gamma']:.3g}."
+                    "  Empty: " + _empty_confidence_set_text(ecs["family"], ecs["gamma"]) + "."
                 )
             lines.extend(
                 [
@@ -2365,14 +2369,16 @@ class SyntheticControlResults(BaseResults):
     ) -> pd.Series:
         """Test a sharp null hypothesis on the treatment-effect path (Firpo & Possebom 2018, §4.1).
 
-        Tests ``H_0^f: α_{1,t} = f(t)`` for every post period (Eq 11) by subtracting the
-        hypothesized effect path ``f(t)`` from the treated unit's post-period gaps and
-        ``(1 − w_j1)·f(t)`` from each placebo ``j``'s, then re-ranking the treated unit's
-        modified RMSPE ratio against the placebo distribution (Eqs 12–13 at ``φ = 0``,
-        ``v = (1,…,1)`` — the equal-weights benchmark). ``w_j1`` is the weight placebo
-        ``j``'s synthetic control puts on the treated unit, whose untreated outcome under
-        the null is ``Y_1t − f(t)`` (Firpo & Possebom fn 10). The
-        synthetic controls are NOT refit: this reuses the gap paths and per-unit
+        Tests ``H_0^f``: whichever unit is treated, its post-period effect is ``f(t)``
+        (Eq 11). The treated unit's post-period residual is its gap minus ``f(t)``. The
+        residual of placebo ``j`` is its gap plus ``w_j1·f(t)``, where ``w_j1`` is the weight
+        its synthetic control puts on the treated unit: had ``j`` been the treated one, the
+        treated unit would have had ``Y_1t − f(t)`` and ``j`` itself ``Y_jt + f(t)``, and the
+        statistic subtracts ``f(t)`` again. The treated unit's modified RMSPE ratio is then
+        ranked against the placebos' (Eqs 12–13 at ``φ = 0``, ``v = (1,…,1)`` — the
+        equal-weights benchmark). The
+        synthetic controls are NOT refit: the weights use pre-period data only, so this
+        reuses the gap paths and per-unit
         denominators :meth:`in_space_placebo` already computed (run lazily here if needed).
         At ``effect = 0`` the p-value is identically the benchmark ``placebo_p_value``
         (Eq 5 = Eq 13 with ``f ≡ 0``).
@@ -2385,9 +2391,14 @@ class SyntheticControlResults(BaseResults):
             in calendar order (an arbitrary path — e.g. an intervention cost path or a
             theory-predicted shape).
         gamma : float, default 0.1
-            Test level; the null is rejected when ``p^f < gamma``. The permutation p-value
-            is granular in ``1/(J+1)`` (Firpo & Possebom fn 8), so not every nominal level
-            is attainable.
+            Test level; the null is rejected when ``p^f < gamma`` (strictly). The permutation
+            p-value is granular in ``1/(J+1)`` (Firpo & Possebom fn 8), so not every nominal
+            level is attainable: at ``gamma = 1/(J+1)`` nothing is ever rejected. An effect with
+            ``p^f = gamma`` is not rejected but is outside :meth:`confidence_set` (Eq 14).
+            If every unit was equally likely to be the treated one and every placebo refit is
+            in the reference set, then in exact arithmetic the p-value of the true effect is at
+            most ``k/(J+1)`` with probability ``k/(J+1)``, or less with ties. Rounding can break
+            a tie and make it more (see REGISTRY.md).
         n_starts : int, optional
             Multistart count for the lazy :meth:`in_space_placebo` run; ignored (with a
             warning) if the reference set already exists.
@@ -2464,12 +2475,17 @@ class SyntheticControlResults(BaseResults):
         refits): :meth:`in_space_placebo` is run lazily if needed, then each value only
         recomputes ``p^param``. With ``bounds=None`` the set is recovered **exactly**:
         ``p^param`` is piecewise-constant (each placebo's indicator flips only at the real
-        roots of a quadratic in ``param``), so the placebo breakpoints partition the line,
-        ``p`` is evaluated once per induced interval AND at each breakpoint (where a tie
-        under ``≥`` can lift ``p`` above ``gamma``), and the union of accepted
-        intervals/points is the set — with NO centering or monotonicity assumption (accepted
-        tails and disjoint components are handled). With explicit ``bounds`` a fixed
-        ``linspace(*bounds, n_grid)`` grid is scanned instead (grid-limited membership).
+        roots of a quadratic in ``param``), so each placebo counts on closed intervals between
+        its roots (closed, because a tie counts under ``≥``), and the set is where enough of
+        them overlap for ``p`` to exceed ``gamma`` — with NO centering or monotonicity
+        assumption (accepted tails, disjoint components and isolated points are handled).
+        The set is exact for the stored gaps, weights and denominators; :meth:`test_sharp_null`
+        and the returned table work in floating point, so they can differ from it within
+        rounding of an endpoint, and anywhere if a placebo ties the treated unit up to rounding.
+        A rejected gap is reported only if a float lies strictly inside it, and an endpoint
+        beyond the range of a float is reported as infinite.
+        With explicit ``bounds`` a fixed ``linspace(*bounds, n_grid)`` grid is scanned instead
+        (grid-limited membership).
 
         **Boundary convention (paper-sourced, Eq 14):** membership is the *strict* inequality
         ``p^param > gamma``. The permutation p-value is discrete (a multiple of ``1/(J+1)``),
@@ -2478,7 +2494,7 @@ class SyntheticControlResults(BaseResults):
         The result is stored on the object: the summary on
         :attr:`effect_confidence_set` (``{family, parameter, gamma, lower, upper,
         contiguous, boundary, point_estimate, n_grid, n_placebos, status}``, surviving
-        pickling) and the full grid on :meth:`get_confidence_set_df`. The analytical
+        pickling) and an inspection grid on :meth:`get_confidence_set_df`. The analytical
         ``conf_int`` / ``se`` stay NaN — this is a separate permutation object.
 
         Parameters
@@ -2503,13 +2519,15 @@ class SyntheticControlResults(BaseResults):
             (``p^param``), ``in_set`` (``p^param > gamma``). Empty for an ``"empty"`` set;
             an ``"unbounded"`` exact set with finite breakpoints still returns an inspection
             grid over a padded breakpoint range (see :attr:`effect_confidence_set`
-            ``status``).
+            ``status``). The grid is for inspection: with ``bounds=None`` its first and last
+            accepted points need not be the endpoints of the set.
 
         Raises
         ------
         ValueError
             If ``family`` is unknown, ``gamma`` not in ``(0, 1)``, ``n_grid < 2``, ``bounds``
-            malformed, or no valid placebo reference set is available.
+            malformed, no valid placebo reference set is available, or every effect in the
+            set is beyond the range of a float.
         """
         from diff_diff.synthetic_control import _invert_sharp_null
 
@@ -2561,26 +2579,26 @@ class SyntheticControlResults(BaseResults):
             )
             warnings.warn(
                 "Confidence set is unbounded: either gamma is below the permutation "
-                "granularity 1/(J+1) (so no effect is ever rejected — Firpo & Possebom "
-                "fn 8), or the treated unit does not have the best pre-treatment fit (so "
-                "the RMSPE ratio does not grow without bound on one side). Reported "
-                "endpoint(s) are +/-inf." + extra,
+                "granularity 1/(J+1) (so no effect is ever excluded — Firpo & Possebom "
+                "fn 8), or enough placebos keep an RMSPE ratio at least as large as the "
+                "treated unit's however large the hypothesized effect is on that side, so "
+                "its p-value stays above gamma. Reported endpoint(s) are +/-inf (also if an "
+                "endpoint is beyond the range of a float)." + extra,
                 UserWarning,
                 stacklevel=2,
             )
         elif status == "empty":
             warnings.warn(
-                f"Confidence set is empty: every {family} effect in this family is "
-                f"rejected at gamma={gamma:.3g} (the largest attainable p-value does not "
-                "exceed gamma). Endpoints are NaN.",
+                f"Confidence set is empty: {_empty_confidence_set_text(family, gamma)}. "
+                "Endpoints are NaN.",
                 UserWarning,
                 stacklevel=2,
             )
         elif not res["contiguous"]:
             warnings.warn(
-                "Confidence set is non-contiguous (the discrete permutation p-value dips "
-                "below gamma at an interior grid point); [lower, upper] is reported as the "
-                "hull. Inspect get_confidence_set_df() for the full grid.",
+                "Confidence set is non-contiguous (the permutation p-value does not "
+                "exceed gamma at some effects inside it); [lower, upper] is reported as the "
+                "hull. Inspect get_confidence_set_df() for the p-values on a grid.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2601,7 +2619,7 @@ class SyntheticControlResults(BaseResults):
         return self._confidence_set_df.copy()
 
     def get_confidence_set_df(self) -> pd.DataFrame:
-        """Get the test-inversion confidence-set grid table (see :meth:`confidence_set`).
+        """Get the confidence set's inspection grid (see :meth:`confidence_set`).
 
         Columns: ``param`` (``c`` constant / ``c̃`` linear), ``p_value`` (``p^param``),
         ``in_set`` (``p^param > gamma``). Survives pickling. Raises if

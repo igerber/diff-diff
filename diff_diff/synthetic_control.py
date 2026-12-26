@@ -32,10 +32,14 @@ source / Abadie-Gardeazabal (2003) App. B. See ``docs/methodology/REGISTRY.md``
 """
 
 import itertools
+import math
+import sys
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List, Optional, Tuple, cast
+from fractions import Fraction
+from functools import cmp_to_key
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, cast
 
 import numpy as np
 import pandas as pd
@@ -1813,25 +1817,52 @@ def _linear_f_post(c_tilde: float, n_post: int) -> np.ndarray:
     return float(c_tilde) * np.arange(1, n_post + 1, dtype=float)
 
 
-def _rmspe_f_ratio(
-    gap_path: Dict[Any, float],
-    post_periods: List[Any],
-    f_post: np.ndarray,
-    pre_denom: float,
-) -> float:
+def _rmspe_f_ratio(post_gaps: np.ndarray, shift: np.ndarray, pre_denom: Any) -> Any:
     """RMSPE^f ratio under a common-effect sharp null (Firpo & Possebom Eq 12).
 
-    Subtracts the post-period effect path ``f_post`` (length ``len(post_periods)``,
-    aligned to calendar-sorted ``post_periods``) from the unit's post gaps, then divides
-    by the GRID-INVARIANT floored pre-period denominator ``pre_denom`` (the pre window is
-    ``f``-free for the operational constant/linear families, Eqs 15/17, so the
-    denominator is unchanged across the inversion grid). Returns
-    ``sqrt(mean_post((g_t − f_t)**2) / pre_denom)``.
+    ``sqrt(mean_post((g_t − shift_t)**2) / pre_denom)``, over the last axis: one unit's post gaps
+    (calendar order) or one row per unit. ``shift`` is the effect path ``f`` for the treated unit
+    and ``−w_j1·f`` for placebo ``j`` (see :func:`_sharp_null_pvalue`). The floored pre-period
+    denominator is the same for every ``f``, because the pre window is ``f``-free (Eqs 15/17).
     """
-    post = np.array([gap_path[p] for p in post_periods], dtype=float)
-    resid = post - np.asarray(f_post, dtype=float)
-    post_mspe = float(np.mean(resid**2)) if resid.size else float("nan")
-    return float(np.sqrt(post_mspe / pre_denom))
+    return np.sqrt(np.mean((post_gaps - shift) ** 2, axis=-1) / pre_denom)
+
+
+class _SharpNullGaps(NamedTuple):
+    """Post gaps, weights and denominators of the sharp-null test as arrays, packed once."""
+
+    treated: np.ndarray  # (n_post,)
+    placebos: np.ndarray  # (J, n_post)
+    k: np.ndarray  # (J,): the residual of placebo j is g_j − k_j·f, with k_j = −w_j1
+    treated_denom: float
+    placebo_denoms: np.ndarray  # (J,)
+
+    def rank(self, f_post: np.ndarray) -> Tuple[float, float]:
+        """``(p^f, RMSPE^f_1)`` for the effect path ``f_post``."""
+        r1 = float(_rmspe_f_ratio(self.treated, f_post, self.treated_denom))
+        rj = _rmspe_f_ratio(self.placebos, np.outer(self.k, f_post), self.placebo_denoms)
+        return (1 + int(np.count_nonzero(rj >= r1))) / (len(self.k) + 1), r1
+
+
+def _pack_sharp_null_gaps(
+    treated_gap: Dict[Any, float],
+    placebo_gaps: Dict[Any, Dict[Any, float]],
+    post_periods: List[Any],
+    pre_denoms: Dict[Any, float],
+    treated_id: Any,
+    treated_weights: Optional[Dict[Any, float]],
+) -> _SharpNullGaps:
+    ids = list(placebo_gaps)
+    weights = {} if treated_weights is None else treated_weights
+    return _SharpNullGaps(
+        treated=np.array([treated_gap[p] for p in post_periods], dtype=float),
+        placebos=np.array(
+            [[placebo_gaps[j][p] for p in post_periods] for j in ids], dtype=float
+        ).reshape(len(ids), len(post_periods)),
+        k=np.array([-weights[j] if weights else 0.0 for j in ids], dtype=float),
+        treated_denom=pre_denoms[treated_id],
+        placebo_denoms=np.array([pre_denoms[j] for j in ids], dtype=float),
+    )
 
 
 def _sharp_null_pvalue(
@@ -1853,24 +1884,94 @@ def _sharp_null_pvalue(
     pre-denominator. Ties counted via ``>=`` so the p-value is conservative, matching
     ``in_space_placebo``. Returns ``(p, rmspe_f_treated, n_ref)``.
 
-    ``treated_weights`` maps each placebo ``j`` to the weight ``w_j1`` its synthetic control
-    puts on the real treated unit, which is in every placebo's donor pool. Under the null the
-    treated unit's untreated outcome is ``Y_1 − f`` (Firpo & Possebom fn 10: the effect is known),
-    so placebo ``j``'s post gap moves by ``+w_j1·f`` and its residual is ``g_j − (1 − w_j1)·f``.
-    ``None`` means ``w_j1 = 0`` for every placebo.
+    A placebo assignment to ``j`` is evaluated on the outcomes the null implies for it: the real
+    treated unit would have had ``Y_1 − f`` and ``j`` would have had ``Y_j + f`` (Eq 11 gives
+    every unit the effect ``f`` when it is the treated one). ``j``'s synthetic control puts the
+    weight ``w_j1`` on the real treated unit, so its post gap becomes ``g_j + f + w_j1·f``, and
+    Eq 12 subtracts ``f``: the residual is ``g_j + w_j1·f``. With the same true effect whichever
+    unit is treated, every assignment then ranks the same ``J+1`` statistics (see the
+    calibration Note in REGISTRY.md). ``treated_weights`` maps each placebo ``j`` to ``w_j1``; ``None`` means
+    ``w_j1 = 0`` for every placebo.
     """
-    f_post = np.asarray(f_post, dtype=float)
-    r1 = _rmspe_f_ratio(treated_gap, post_periods, f_post, pre_denoms[treated_id])
-    n_ref = 0
-    n_ge = 0
-    for j, g in placebo_gaps.items():
-        k = 1.0 if treated_weights is None else 1.0 - treated_weights[j]
-        rj = _rmspe_f_ratio(g, post_periods, k * f_post, pre_denoms[j])
-        n_ref += 1
-        if rj >= r1:
-            n_ge += 1
-    p = (1 + n_ge) / (n_ref + 1)
-    return p, r1, n_ref
+    packed = _pack_sharp_null_gaps(
+        treated_gap, placebo_gaps, post_periods, pre_denoms, treated_id, treated_weights
+    )
+    p, r1 = packed.rank(np.asarray(f_post, dtype=float))
+    return p, r1, len(placebo_gaps)
+
+
+def _exact_moments(gaps: List[float], steps: List[int]) -> Tuple[Fraction, Fraction]:
+    """``(sum(g·s), sum(g²))`` without rounding (a float is an integer over a power of two)."""
+    ratios = [g.as_integer_ratio() for g in gaps]
+    den = max(d for _, d in ratios)
+    ints = [n * (den // d) for n, d in ratios]
+    return Fraction(sum(n * t for n, t in zip(ints, steps)), den), Fraction(
+        sum(n * n for n in ints), den * den
+    )
+
+
+def _sign(u: int, v: int = 0, d: int = 0) -> int:
+    """Exact sign of ``u + v·sqrt(d)`` for integers, ``d >= 0``."""
+    su, sv = (u > 0) - (u < 0), ((v > 0) - (v < 0)) * (d > 0)
+    if su * sv >= 0:
+        return su or sv
+    return su * _sign(u * u - v * v * d)
+
+
+class _Root(NamedTuple):
+    """The real number ``(p + s·sqrt(d)) / q`` with integers ``d >= 0``, ``q > 0``, ``s = ±1``."""
+
+    p: int
+    s: int
+    d: int
+    q: int
+
+    def compare(self, other: "_Root") -> int:
+        """Exact sign of ``self - other``."""
+        u, v, w = self.p * other.q - other.p * self.q, self.s * other.q, -other.s * self.q
+        left, right = _sign(u, v, self.d), _sign(0, w, other.d)
+        if left * right >= 0:
+            return left or right
+        return left * _sign(u * u + v * v * self.d - w * w * other.d, 2 * u * v, self.d)
+
+    def __float__(self) -> float:
+        """Nearest float; ``±inf`` if the number is beyond the range of a float."""
+        p, root = self.p << 64, self.s * math.isqrt(self.d << 128)
+        try:
+            if self.p * self.s >= 0:
+                return (p + root) / (self.q << 64)
+            # The terms cancel: use the conjugate, (p² − d) / (q·(p − s·sqrt(d))).
+            return ((self.p**2 - self.d) << 64) / (self.q * (p - root))
+        except OverflowError:
+            return math.copysign(math.inf, _sign(self.p, self.s, self.d))
+
+
+def _float_between(left: _Root, right: _Root) -> bool:
+    """Whether a finite float lies strictly between two roots (exact comparisons)."""
+    # The first float above ``left`` is its nearest float or the one after that.
+    x = max(float(left), -sys.float_info.max)
+    if x < math.inf and _float_root(x).compare(left) <= 0:
+        x = math.nextafter(x, math.inf)
+    return x < math.inf and _float_root(x).compare(right) < 0
+
+
+def _float_root(x: float) -> _Root:
+    num, den = x.as_integer_ratio()
+    return _Root(num, 1, 0, den)
+
+
+def _nonnegative_on(a: int, b: int, c: int) -> List[Tuple[Optional[_Root], Optional[_Root]]]:
+    """Closed intervals on which ``a·z² + b·z + c >= 0``; ``None`` is an infinite end."""
+    if a == 0 and b != 0:
+        root = _Root(-c if b > 0 else c, 1, 0, abs(b))
+        return [(root, None)] if b > 0 else [(None, root)]
+    disc = b * b - 4 * a * c
+    if (a > 0 and disc <= 0) or (a == 0 and c >= 0):
+        return [(None, None)]
+    if a == 0 or disc < 0:
+        return []
+    lo, hi = (_Root(-b if a > 0 else b, sign, disc, 2 * abs(a)) for sign in (-1, 1))
+    return [(None, lo), (hi, None)] if a > 0 else [(lo, hi)]
 
 
 def _invert_sharp_null(
@@ -1895,13 +1996,13 @@ def _invert_sharp_null(
     ``p^param`` is a piecewise-constant step function of the scalar ``param`` (each placebo's
     indicator flips only at the real roots of a quadratic in ``param``), so with
     ``bounds=None`` the EXACT set is recovered with NO shape assumption (no "centered
-    interval" / monotonicity): the placebo breakpoints partition the line, ``p`` is evaluated
-    once per induced interval (and the two unbounded tails), and the union of intervals with
-    ``p > gamma`` is the set -- correctly handling accepted tails, disjoint components, and the
-    empty / unbounded cases. With explicit ``bounds`` a fixed ``linspace(*bounds, n_grid)``
-    grid is scanned instead (grid-limited membership). Each ``p`` is a pure O(J) re-ranking.
+    interval" / monotonicity): each placebo counts on closed intervals between those roots, and
+    the set is where enough of them overlap for ``p > gamma`` -- correctly handling accepted
+    tails, disjoint components, isolated ties, and the empty / unbounded cases. With explicit
+    ``bounds`` a fixed ``linspace(*bounds, n_grid)`` grid is scanned instead (grid-limited
+    membership). Each ``p`` is a pure O(J) re-ranking.
     ``treated_weights`` is as in :func:`_sharp_null_pvalue`: placebo ``j``'s residual is
-    ``g_j − (1 − w_j1)·param·s_t``.
+    ``g_j + w_j1·param·s_t``.
 
     Result dict: ``{lower, upper, contiguous, status, n_ref, point_estimate, grid}`` where
     ``status`` is ``"ran"`` / ``"empty"`` / ``"unbounded"``, ``point_estimate`` is the treated
@@ -1912,51 +2013,22 @@ def _invert_sharp_null(
     if family not in ("constant", "linear"):
         raise ValueError(f"family must be 'constant' or 'linear', got {family!r}")
     n_post = len(post_periods)
-    # Family shape s_t and per-unit moments of A_u(param) = mean_t((g_ut - k_u*param*s_t)**2)
-    # = k_u**2*S2*param**2 - 2*k_u*P_u*param + Q_u  (s_t = 1 constant / (t - T0) linear;
-    # S2 = mean(s**2); k_u = 1 for the treated unit, 1 - w_j1 for placebo j).
-    s = (
-        np.ones(n_post, dtype=float)
-        if family == "constant"
-        else np.arange(1, n_post + 1, dtype=float)
+    # Family shape: s_t = 1 (constant) or t - T0 (linear), and its root mean square.
+    shape = _constant_f_post(1.0, n_post) if family == "constant" else _linear_f_post(1.0, n_post)
+    packed = _pack_sharp_null_gaps(
+        treated_gap, placebo_gaps, post_periods, pre_denoms, treated_id, treated_weights
     )
-    S2 = float(np.mean(s**2)) if n_post else 0.0
-
-    def moments(
-        gap_path: Dict[Any, float], unit: Any, k: float = 1.0
-    ) -> Tuple[float, float, float, float]:
-        # (k*P_u, Q_u, D_u, k**2*S2): the k-scaled moments of A_u.
-        g = np.array([gap_path[p] for p in post_periods], dtype=float)
-        return k * float(np.mean(g * s)), float(np.mean(g**2)), pre_denoms[unit], k * k * S2
-
-    P1, Q1, D1, _ = moments(treated_gap, treated_id)
-    placebo_mom = [
-        moments(gp, j, 1.0 if treated_weights is None else 1.0 - treated_weights[j])
-        for j, gp in placebo_gaps.items()
-    ]
-    n_ref = len(placebo_mom)
+    n_ref = len(placebo_gaps)
     # The treated unit's own RMSPE-minimizing param: reported as the point estimate ONLY
-    # (it is NOT assumed to maximize p -- see the exact-inversion comment below).
-    center = float(P1 / S2) if S2 > 0 else 0.0
-
-    def pval(param: float) -> float:
-        # p^param = (1 + #{placebos j : A_j/D_j >= A_1/D_1}) / (n_ref + 1). Comparing A/D is
-        # monotone-equivalent to comparing the RMSPE ratios sqrt(A/D), so this is identical to
-        # _sharp_null_pvalue / test_sharp_null (the squared form just avoids the sqrt).
-        r1 = ((S2 * param - 2.0 * P1) * param + Q1) / D1
-        n_ge = sum(
-            1
-            for (Pj, Qj, Dj, S2j) in placebo_mom
-            if ((S2j * param - 2.0 * Pj) * param + Qj) / Dj >= r1
-        )
-        return (1 + n_ge) / (n_ref + 1)
+    # (it is NOT assumed to maximize p).
+    center = float(np.mean(packed.treated * shape) / np.mean(shape**2))
 
     def grid_rows(lo: float, hi: float) -> List[Tuple[float, float, bool]]:
-        if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+        if not np.isfinite(hi - lo) or hi <= lo:
             return []
         out: List[Tuple[float, float, bool]] = []
         for x in np.linspace(lo, hi, max(int(n_grid), 2)):
-            p = pval(float(x))
+            p, _ = packed.rank(float(x) * shape)
             out.append((float(x), float(p), bool(p > gamma)))
         return out
 
@@ -1990,13 +2062,13 @@ def _invert_sharp_null(
         }
 
     # ----- exact piecewise-constant inversion (bounds=None; no shape assumption) -----
-    # p^param is a step function of param: each placebo's indicator flips only at the real
-    # roots of A_j(param)*D1 - A_1(param)*Dj = 0, a quadratic in param. So the EXACT set is
-    # recovered with NO "centered interval" / monotonicity assumption -- collect every placebo
-    # breakpoint, evaluate p once on each open interval they induce (plus the two unbounded
-    # tails), and union the intervals with p > gamma. This correctly handles accepted tails,
-    # disjoint components, and the empty / unbounded cases: a poor-pre-fit treated unit can
-    # have its accepted region in the TAILS, not around the point estimate.
+    # p^param is a step function of param: placebo j counts exactly where
+    # A_j(param)*D_1 - A_1(param)*D_j >= 0, with A_u(param) = sum_t((g_ut - k_u*param*s_t)**2),
+    # i.e. on closed intervals between the roots of a quadratic. So walk along the line, count the
+    # intervals that cover each point, and keep the stretches with p > gamma: NO "centered
+    # interval" / monotonicity assumption (accepted tails, disjoint components and isolated ties
+    # are handled). The set is exact for the stored gaps, weights and denominators: coefficients
+    # and the order of the roots use integer arithmetic, only the reported ends are floats.
     if gamma < 1.0 / (n_ref + 1):
         # p >= 1/(J+1) everywhere (the treated ranks itself), so nothing is ever rejected
         # (Firpo & Possebom fn 8 -- the discrete granularity); the set is all of R.
@@ -2010,57 +2082,49 @@ def _invert_sharp_null(
             "grid": [],
         }
 
-    def quad_roots(a: float, b: float, c: float) -> List[float]:
-        # Real roots of a*x**2 + b*x + c, degenerate-safe (linear / constant fall through).
-        if abs(a) <= 1e-15:
-            return [] if abs(b) <= 1e-15 else [-c / b]
-        disc = b * b - 4.0 * a * c
-        if disc < 0.0:
-            return []
-        sq = disc**0.5
-        return [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]
+    steps = [int(step) for step in shape]
+    p_1, q_1 = _exact_moments(packed.treated.tolist(), steps)
+    d_1, s_2 = Fraction(packed.treated_denom), sum(step * step for step in steps)
+    ends: List[Tuple[_Root, bool]] = []  # (root, whether an interval ends there)
+    n_ge = 0
+    for gaps, k_float, d_float in zip(packed.placebos.tolist(), packed.k, packed.placebo_denoms):
+        p_j, q_j = _exact_moments(gaps, steps)
+        k, d_j = Fraction(k_float), Fraction(d_float)
+        coeffs = (
+            s_2 * (k * k * d_1 - d_j),
+            -2 * (k * p_j * d_1 - p_1 * d_j),
+            q_j * d_1 - q_1 * d_j,
+        )
+        den = max(x.denominator for x in coeffs)  # all are powers of two
+        for lo, hi in _nonnegative_on(*(int(x * den) for x in coeffs)):
+            n_ge += lo is None
+            ends += [(lo, False)] if lo is not None else []
+            ends += [(hi, True)] if hi is not None else []
+    # In order; at equal roots intervals start before others end, because a tie counts.
+    ends.sort(key=lambda end: end[1])
+    ends.sort(key=lambda end: cmp_to_key(_Root.compare)(end[0]))
 
-    # g_j(param) = A_j(param)*D1 - A_1(param)*Dj = a*param^2 + b*param + c; the indicator
-    # 1[g_j(param) >= 0] == 1[RMSPE^param_j >= RMSPE^param_1], and breakpoints (where an
-    # indicator flips) are the real roots of each g_j.
-    coeffs = [
-        (S2j * D1 - S2 * Dj, -2.0 * (Pj * D1 - P1 * Dj), Qj * D1 - Q1 * Dj)
-        for (Pj, Qj, Dj, S2j) in placebo_mom
-    ]
-    raw_breaks: List[float] = []
-    for a, b, c in coeffs:
-        raw_breaks.extend(quad_roots(a, b, c))
-    breaks: List[float] = []
-    for r in sorted(raw_breaks):
-        # dedup near-equal roots so each interval midpoint stays strictly interior
-        if not breaks or abs(r - breaks[-1]) > 1e-12 + 1e-9 * abs(r):
-            breaks.append(r)
-
-    def pval_break(r: float) -> float:
-        # p AT a breakpoint: strict-`>` membership (Eq 14) combined with the conservative
-        # tie-counting `>=` (Eqs 5/13) means a placebo that EXACTLY ties the treated at a root
-        # is counted, so p can spike above gamma there even when both neighboring open
-        # intervals are rejected (a tangent / co-located root => an isolated accepted point).
-        # A relative tolerance registers the tie robustly in floating point.
-        n_ge = 0
-        for a, b, c in coeffs:
-            gj = (a * r + b) * r + c
-            if gj >= -(1e-9 * (abs(a) * r * r + abs(b) * abs(r) + abs(c)) + 1e-12):
-                n_ge += 1
-        return (1 + n_ge) / (n_ref + 1)
-
-    if not breaks:
-        # p is constant in param (e.g. every placebo shares the treated's moments + denom).
-        if pval(center) > gamma:
-            return {
-                "lower": -np.inf,
-                "upper": np.inf,
-                "contiguous": True,
-                "status": "unbounded",
-                "n_ref": n_ref,
-                "point_estimate": center,
-                "grid": [],
-            }
+    # (first, last, largest p); None is an infinite end.
+    components: List[Tuple[Optional[_Root], Optional[_Root], float]] = []
+    p = (1 + n_ge) / (n_ref + 1)
+    inside, p_max = p > gamma, p
+    first: Optional[_Root] = None
+    for root, is_end in ends:
+        n_ge += -1 if is_end else 1
+        p = (1 + n_ge) / (n_ref + 1)
+        if p > gamma and not inside:
+            inside, first, p_max = True, root, p
+            last = components[-1][1] if components else None
+            if last is not None and not _float_between(last, root):
+                # No float lies in the rejected gap: report one component.
+                first, _, p_max = components.pop()
+        elif p <= gamma and inside:
+            inside = False
+            components.append((first, root, p_max))
+        p_max = max(p_max, p)
+    if inside:
+        components.append((first, None, p_max))
+    if not components:
         return {
             "lower": np.nan,
             "upper": np.nan,
@@ -2071,66 +2135,32 @@ def _invert_sharp_null(
             "grid": [],
         }
 
-    # Atoms along the line: cell_0, b_0, cell_1, b_1, ..., b_{m-1}, cell_m (2m+1 atoms). p is
-    # constant on each open cell (sampled at an interior point) and is evaluated WITH the tie
-    # tolerance at each breakpoint. The set = union of accepted atoms; consecutive accepted
-    # atoms share a boundary => one connected component, a rejected atom splits components
-    # (so an accepted breakpoint whose neighbor cells are both rejected is a singleton).
-    m = len(breaks)
-    cell_pts = (
-        [breaks[0] - 1.0]
-        + [0.5 * (breaks[k] + breaks[k + 1]) for k in range(m - 1)]
-        + [breaks[-1] + 1.0]
-    )
-    cell_in = [pval(x) > gamma for x in cell_pts]
-    break_in = [pval_break(r) > gamma for r in breaks]
-    acc = [cell_in[i // 2] if i % 2 == 0 else break_in[(i - 1) // 2] for i in range(2 * m + 1)]
-    if not any(acc):
-        return {
-            "lower": np.nan,
-            "upper": np.nan,
-            "contiguous": True,
-            "status": "empty",
-            "n_ref": n_ref,
-            "point_estimate": center,
-            "grid": [],
-        }
-
-    def atom_extent(i: int) -> Tuple[float, float]:
-        if i % 2 == 0:
-            k = i // 2  # open cell k = (left boundary, right boundary)
-            return (-np.inf if k == 0 else breaks[k - 1], np.inf if k == m else breaks[k])
-        b = breaks[(i - 1) // 2]  # a breakpoint singleton
-        return (b, b)
-
-    components: List[Tuple[float, float]] = []
-    i = 0
-    while i < len(acc):
-        if not acc[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < len(acc) and acc[j + 1]:
-            j += 1
-        components.append((atom_extent(i)[0], atom_extent(j)[1]))
-        i = j + 1
-
-    lower = min(comp[0] for comp in components)
-    upper = max(comp[1] for comp in components)
+    first, last = components[0][0], components[-1][1]
+    lower = -math.inf if first is None else float(first)
+    upper = math.inf if last is None else float(last)
+    if lower == math.inf or upper == -math.inf:
+        raise ValueError(
+            f"The {family} effects with p > gamma={gamma:.3g} are all beyond the range of a "
+            "float, so the confidence set has no reportable endpoint. Rescale the outcome."
+        )
     contiguous = len(components) == 1
     status = "ran" if (np.isfinite(lower) and np.isfinite(upper)) else "unbounded"
-    # Display grid: the finite hull, else a padded breakpoint range (for inspection only).
-    if np.isfinite(lower) and np.isfinite(upper):
+    # Display grid: the finite hull, else a padded range of the finite interval ends
+    # (inspection only; empty if there are none or the range is too wide for a float).
+    if status == "ran":
         if upper <= lower:
-            # A pure singleton set (lower == upper, a lone accepted breakpoint): a zero-width
-            # range yields an empty grid_rows(), so emit the single accepted point explicitly
-            # (with its tie-spike p) — the inspection table must reflect the non-empty set.
-            grid = [(float(lower), float(pval_break(lower)), True)]
+            # A pure singleton set (an isolated tie): a zero-width range yields an empty
+            # grid_rows(), so emit the single accepted point explicitly (with the p of the tie) -
+            # the inspection table must reflect the non-empty set.
+            grid = [(float(lower), float(components[0][2]), True)]
         else:
             grid = grid_rows(lower, upper)
     else:
-        pad = max(1.0, breaks[-1] - breaks[0])
-        grid = grid_rows(breaks[0] - pad, breaks[-1] + pad)
+        cuts = [x for x in (float(root) for root, _ in ends) if math.isfinite(x)]
+        grid = []
+        if cuts:
+            pad = (cuts[-1] - cuts[0]) or float(np.max(np.abs(packed.treated))) or 1.0
+            grid = grid_rows(cuts[0] - pad, cuts[-1] + pad)
     return {
         "lower": float(lower),
         "upper": float(upper),

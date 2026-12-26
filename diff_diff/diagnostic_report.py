@@ -3369,13 +3369,17 @@ class DiagnosticReport:
             if ecs_status == "unbounded":
                 block["reason"] = (
                     "confidence_set() ran but the set is unbounded (gamma below the "
-                    "1/(J+1) permutation granularity, or the treated unit lacks the best "
-                    "pre-treatment fit); endpoint(s) are +/-inf."
+                    "1/(J+1) permutation granularity, or enough placebos keep an RMSPE "
+                    "ratio at least as large as the treated unit's however large the "
+                    "effect); endpoint(s) are +/-inf."
                 )
             elif ecs_status == "empty":
+                from diff_diff.synthetic_control_results import _empty_confidence_set_text
+
                 block["reason"] = (
-                    "confidence_set() ran but the set is empty (every effect in the "
-                    "family is rejected at gamma); endpoints are NaN."
+                    "confidence_set() ran but the set is empty ("
+                    + _empty_confidence_set_text(ecs["family"], ecs["gamma"])
+                    + "); endpoints are NaN."
                 )
             out["confidence_set"] = block
         else:
