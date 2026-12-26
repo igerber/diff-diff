@@ -4066,3 +4066,32 @@ class TestStackedDiDSurveyOneClusterArm:
         d["empty"] = 0.0
         res, messages = self._fit(d, replicate_weights=[*columns, "empty"], replicate_method="JK1")
         assert res.se > 0 and not any(self.WARNING in m for m in messages)
+
+    def test_successive_difference_weights_are_not_checked(self):
+        """Two treated PSUs that no replicate moves keep the replicate variance."""
+        h = np.array([[1.0]])
+        for _ in range(3):
+            h = np.block([[h, h], [h, -h]])
+        d = self._panel(complete=21)
+        unit = d["unit"].to_numpy()
+        psu = (unit - 21) % 8  # controls only
+        columns = [f"r{i}" for i in range(8)]
+        for r, column in enumerate(columns):
+            step = 2.0**-1.5 * (h[r, psu] - h[r, (psu + 1) % 8])
+            d[column] = np.where(unit < 21, 1.0, 1.0 + step)
+        res, messages = self._fit(d, replicate_weights=columns, replicate_method="SDR")
+        assert not any(self.WARNING in m for m in messages)
+        y = d.pivot(index="unit", columns="time", values="y")
+        effect = (y[4] + y[5]) / 2 - y[3]  # event times 0 and 1 against -1
+        w = d[d["time"] == 3].set_index("unit")[columns]
+        t = w.index < 21
+        reps = [
+            np.average(effect[t], weights=w.loc[t, c])
+            - np.average(effect[~t], weights=w.loc[~t, c])
+            for c in columns
+        ]
+        assert res.att == pytest.approx(effect[t].mean() - effect[~t].mean(), rel=1e-10)
+        # mse=False (the default) centers at the mean of the replicates
+        assert res.se == pytest.approx(
+            np.sqrt(4 / 8 * np.sum((reps - np.mean(reps)) ** 2)), rel=1e-8
+        )

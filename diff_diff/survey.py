@@ -2999,10 +2999,13 @@ def replicates_show_one_cluster(resolved: ResolvedSurveyDesign, rows: np.ndarray
     rounded weight files. They are read relative to the largest factor of the replicate
     over the whole design, since the scale of a column changes no estimate. Replicates
     with scale 0 or no weight at all are left out. JK1, JKn and BRR delete a sampled
-    cluster in some replicate; under Fay and SDR its relative factor changes. A cluster
-    that no replicate moves (a fully sampled stratum) does not count.
+    cluster in some replicate; under Fay its relative factor changes. A cluster that no
+    replicate moves (a fully sampled stratum) does not count. SDR weights cannot tell the
+    two apart whatever the column scale, so the answer there is always False.
     """
     assert resolved.replicate_weights is not None
+    if resolved.replicate_method == "SDR":
+        return False
     R = resolved.n_replicates
     scales = np.array(_replicate_term_factors(resolved, np.ones(R, dtype=bool), R))
     base = np.asarray(resolved.weights, dtype=np.float64)
