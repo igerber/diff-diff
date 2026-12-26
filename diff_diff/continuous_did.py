@@ -660,32 +660,34 @@ def _dropped_column_differs(
     coef = _fit(slice(0, n_c), every, np.ones(len(X)))
     resid, allowed = _judge(coef, every)
     close = np.abs(resid) <= allowed
-    duplicate: np.ndarray = np.asarray(close.all(axis=0))
-    left = np.flatnonzero(~duplicate)
-    if left.size:
-        scales = _judge(_fit(slice(None), left, np.ones(len(X))), left)[1]
-        for k, scale in zip(left, scales.T):
-            duplicate[k] = bool((scale > 0).all()) and _some_relation(int(k), scale)
-    left = np.flatnonzero(~duplicate)
-    if not left.size:
-        return []
+    left = np.flatnonzero(~close.all(axis=0))
 
-    def _exactly_dependent(cols: np.ndarray) -> bool:
-        """Whether the kept columns reproduce every dropped column in ``cols``
-        exactly among the controls (integer arithmetic, no tolerance)."""
+    def _dependent(cols: np.ndarray) -> int:
+        """How many exact relations tie the dropped columns ``cols`` to the kept
+        ones among the controls (integer arithmetic, no tolerance)."""
         used = np.sort(np.r_[keep, drop[cols]])
         _, _, piv = scipy.linalg.qr(raw[:n_c, used].T, mode="economic", pivoting=True)
+        chosen = [int(i) for i in piv[: len(used)]]
         ints = _dyadic_ints(np.column_stack([np.ones(n_c), Xc_raw])[:, used])
-        null = _exact_null_space(ints, [int(i) for i in piv[: len(used)]])
-        return null is not None and null.shape[1] >= len(cols)
+        if _full_rank_mod_prime([list(ints[i]) for i in chosen], len(used)):
+            return 0
+        null = _exact_null_space(ints, chosen)
+        return 0 if null is None else int(null.shape[1])
 
-    if _exactly_dependent(left):
+    # Exact dependencies first: they keep the rules by target.
+    exact = _dependent(left) if left.size else 0
+    if exact >= left.size:
         return []
+    if exact:
+        left = np.array([k for k in left if not _dependent(np.array([k]))], dtype=int)
+    if left.size:
+        scales = _judge(_fit(slice(None), left, np.ones(len(X))), left)[1]
+        # Weights stay finite when a unit's rounding is near the smallest float.
+        scales = np.maximum(scales, 1e-100 * scales.max(axis=0))
+        left = np.array([k for k, w in zip(left, scales.T) if not _some_relation(int(k), w)], int)
     size_c = np.linalg.norm(X[:n_c], axis=0)
     involved = np.zeros(raw.shape[1], dtype=bool)
     for k in left:
-        if len(left) > 1 and _exactly_dependent(np.array([k])):
-            continue
         involved[drop[k]] = True
         involved[keep] |= np.abs(coef[:, k]) * size_c[keep] > 1e-3 * size_c[drop[k]]
     return [str(names[int(j) - 1]) for j in np.flatnonzero(involved) if 0 < j <= len(names)]

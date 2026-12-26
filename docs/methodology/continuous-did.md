@@ -461,7 +461,8 @@ event-study bins and `group_time_effects` follow the cells; one warning names th
 covariates. A cell is also withheld whole, under `reg` and `dr`, when covariates are so nearly
 collinear among the controls that the control regression drops a direction in which they differ,
 which has its own warning. A duplicate up to rounding (the same covariate in other units) is dropped
-without effect and still reported. See REGISTRY ContinuousDiD Note #17 and
+without effect and still reported, except that near the rank cutoff (a ratio of about `1e-7`) it can
+change which columns are kept and so withhold the cell, with the warning. See REGISTRY ContinuousDiD Note #17 and
 `benchmarks/python/cdid_covariate_identification_repro.py`.
 
 ### Doses outside a cohort's dose range (library rule)

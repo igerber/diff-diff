@@ -5848,8 +5848,8 @@ class TestDroppedNearlyCollinearCovariate:
     @pytest.mark.parametrize("method", ["reg", "dr"])
     def test_a_rounded_sum_with_far_out_pairs(self, method, n_boot):
         """x3 = x1 + x2, x1 and x2 nearly collinear among the controls and
-        eight treated units at +-5e5: neither plain fit of the relation meets
-        every unit's rounding, whatever the column order."""
+        eight treated units at +-5e5: for some draws and column orders no plain
+        fit of the relation meets every unit's rounding."""
         for seed in range(6):
             x, u = np.random.default_rng(seed).normal(size=(2, 152))
             treated = np.arange(152) >= 80
@@ -5929,6 +5929,30 @@ class TestDroppedNearlyCollinearCovariate:
             np.testing.assert_allclose(
                 [got.effects[1], got.se[1]], [ref.effects[1], ref.se[1]], rtol=1e-8
             )
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("exact", [True, False])
+    def test_far_out_values_do_not_overflow_the_check(self, exact, method, n_boot):
+        """2**-495 everywhere but two dose-1 units at +-2**495 (inside IC-23).
+        Constant controls keep the rules by target; controls that vary in
+        the last bit are a real difference. Neither may abort the fit."""
+        tiny = 2.0**-495
+        xt = np.full(32, tiny)
+        xt[:2] = 2.0**495, -(2.0**495)
+        xc = np.full(32, tiny)
+        if not exact:
+            xc[::2] *= 1 + 2.0**-52
+        doses = np.repeat([1.0, 2.0], 16)
+        data = _cid_panel([(2, doses, {"x": xt}), (0, np.zeros(32), {"x": xc})])
+        rng = np.random.default_rng(0)
+        data["outcome"] = data["dose"] * (data["period"] == 2) + rng.normal(size=len(data))
+        res, (msg,) = self._msgs(data, ["x"], estimation_method=method, n_boot=n_boot)
+        curve = res.dose_response_att
+        assert (_TRUNCATED in msg) == (not exact) and np.isnan(res.att)
+        assert np.isnan([curve.effects[0], curve.se[0]]).all()
+        kept = np.isfinite([curve.effects[1], curve.se[1]])
+        assert kept.all() if exact and method == "reg" else not kept.any()
 
     def test_treated_units_off_a_rounded_dependency(self):
         """x2 = 3 x1 / 7 among the controls (a duplicate up to rounding, not
