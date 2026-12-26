@@ -580,6 +580,30 @@ class TestGroupsOfCohortsWithoutACommonEventTime:
         ]
         assert figures[0] == figures[1] == figures[2]
 
+    @pytest.mark.parametrize("route", ["result", "container"])
+    def test_naming_a_marked_reference_changes_nothing_in_matplotlib(self, route):
+        matplotlib = pytest.importorskip("matplotlib")
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from diff_diff import plot_event_study
+
+        result = ImputationDiD(pretrends=True, n_bootstrap=20, seed=1).fit(_mixed(), *COLS)
+        source = result if route == "result" else result.aggregate("event_study")
+        drawn = []
+        for reference in (None, -2, -1):
+            ax = plot_event_study(source, reference_period=reference, show=False)
+            lines = [np.asarray(line.get_xydata(), dtype=float) for line in ax.get_lines()]
+            assert not any(len(p) == 2 and p[0, 0] == p[1, 0] for p in lines)  # no vertical line
+            segments = [s for c in ax.collections for s in getattr(c, "get_segments", list)()]
+            assert segments
+            drawn.append([*lines, *segments])
+            plt.close("all")
+        for other in drawn[1:]:
+            assert len(other) == len(drawn[0])
+            for a, b in zip(drawn[0], other):
+                np.testing.assert_array_equal(a, b)
+
     @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
     def test_chained_did_accepts_its_own_references(self, backend):
         pytest.importorskip(backend)
@@ -707,6 +731,26 @@ class TestJointTestNeedsAFullRankCovariance:
         lead = _table(result).loc[-2 * step]
         assert lead.att == pytest.approx(-0.375)
         assert np.isnan(lead[["se", "p_value", "conf_int_lower"]].astype(float)).all()
+
+    @pytest.mark.parametrize("step", [1, 2])
+    @pytest.mark.parametrize("psu", ["arm", "block"])
+    def test_survey_design_without_degrees_of_freedom(self, step, psu):
+        """Rounding-level variance (one PSU per arm) or a real one: no joint test either way."""
+        d = pd.DataFrame([(u, w) for u in range(8) for w in range(3)], columns=["unit", "wave"])
+        d["arm"], d["block"], d["wt"] = d.unit % 2, d.unit // 2, 1.0
+        d["y"] = (d.unit + 4 * d.wave) % 7 + 0.5 * d.arm * (d.wave == 0)
+        d["year"], d["cohort"] = 2000 + step * d.wave, (2000 + 2 * step) * d.arm
+        d = d[(d.unit != 0) | (d.wave != 1)]
+        design = SurveyDesign(weights="wt", psu=psu, strata=psu, lonely_psu="adjust")
+        result = ImputationDiD(pretrends=True).fit(d, *COLS, survey_design=design)
+        with pytest.warns(UserWarning, match="no degrees of freedom"):
+            test = result.pretrend_test()
+        assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
+        assert test["lead_coefficients"] == pytest.approx({-2 * step: -0.375})
+        lead = _table(result).loc[-2 * step]
+        assert lead.att == pytest.approx(-0.375)
+        assert (lead.se > 0.01) == (psu == "block")
+        assert np.isnan(lead[["t_stat", "p_value", "conf_int_lower"]].astype(float)).all()
 
     @pytest.mark.parametrize("step", [1, 2])
     def test_one_cluster_per_arm_on_three_waves(self, step):

@@ -1637,6 +1637,10 @@ class _ImputationAggregationMixin:
 
         # Wald F-test: F = (gamma' V^{-1} gamma) / n_leads
         cluster_ids = df_0[cluster_var].values
+        if resolved_survey is not None and resolved_survey.df_survey is not None:
+            df_denom = resolved_survey.df_survey
+        else:
+            df_denom = max(len(np.unique(cluster_ids)) - 1, 1)
         try:
             if not np.isfinite(V_gamma).all():
                 # A lead without a coefficient has had the rank warning.
@@ -1650,6 +1654,15 @@ class _ImputationAggregationMixin:
                         stacklevel=3,
                     )
                 raise np.linalg.LinAlgError("the covariance of the leads is not finite")
+            if df_denom <= 0:
+                warnings.warn(
+                    "pretrend_test: the survey design has no degrees of freedom (as many "
+                    "strata as PSUs), so the joint test is undefined and f_stat and p_value "
+                    "are NaN.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+                raise np.linalg.LinAlgError("no degrees of freedom")
             self._require_full_rank_leads(
                 V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
             )
@@ -1661,15 +1674,7 @@ class _ImputationAggregationMixin:
 
         # P-value from F distribution (survey df when available)
         if np.isfinite(f_stat) and f_stat >= 0:
-            if resolved_survey is not None and resolved_survey.df_survey is not None:
-                df_denom = resolved_survey.df_survey
-            else:
-                n_clusters = len(np.unique(cluster_ids))
-                df_denom = max(n_clusters - 1, 1)
-            if df_denom <= 0:
-                p_value = np.nan
-            else:
-                p_value = float(stats.f.sf(f_stat, n_leads_actual, df_denom))
+            p_value = float(stats.f.sf(f_stat, n_leads_actual, df_denom))
         else:
             p_value = np.nan
 

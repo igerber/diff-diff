@@ -949,7 +949,9 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             Dictionary with keys: 'f_stat', 'p_value', 'df', 'n_leads',
             'lead_coefficients'. 'f_stat' and 'p_value' are NaN, with a
             warning, when the covariance of the leads is singular, as with
-            fewer clusters or PSUs than leads; use a smaller ``n_leads``. Without
+            fewer clusters or PSUs than leads; use a smaller ``n_leads``. The
+            same holds for a survey design without degrees of freedom (one PSU
+            in every stratum). Without
             ``survey_design=``, a lead regression with a single cluster raises
             ``ValueError``.
         """

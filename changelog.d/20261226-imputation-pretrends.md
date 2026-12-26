@@ -45,7 +45,10 @@
   test returned values such as F = 3e31. The estimates are unchanged. To tell such a variance from a real
   one on unbalanced panels, the lead regression removes the fixed effects more precisely. On the
   panels tested with outcomes of ordinary size, leads and standard errors move by about 1e-10 or less,
-  relative; with an outcome of about 1e-12 in size, a standard error moved by 3.5%, to the correct value. On rotating panels with a short overlap it can
-  still go unnoticed (#1133).
+  relative; with an outcome of about 1e-12 in size, a standard error moved by 3.5%, to the correct value.
+  On rotating panels with a short overlap it can still go unnoticed (#1133).
+- **`ImputationDiD.pretrend_test()` with a survey design without degrees of freedom** (one PSU in every
+  stratum and `lonely_psu="adjust"`): `f_stat` is now NaN with a warning; before, a number was returned next
+  to a NaN p-value, which could be rounding error only (F = 1e21).
 - **`plot_event_study` on a result whose event study has several reference rows**: every reference row is
   drawn hollow and without an interval, as already for an `EventStudyResults` container; only the first one was.
