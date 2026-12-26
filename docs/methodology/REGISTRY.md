@@ -7419,6 +7419,10 @@ Three fixtures: `mpdta` (real; non-`1..T` period labels; provenance `data(mpdta,
   - **Note (string calendar labels):** for an ordered categorical time column,
     chronology on the calendar route is the declared order of its categories, and no
     warning is given (see `Note (order of the periods)` under TwoWayFixedEffects).
+    Declared categories without rows show gaps: when the periods used are not
+    evenly spaced among the categories (January, February, March, May), the fit
+    raises, because the restrictions compare consecutive periods. Evenly spaced
+    periods (every second month) are accepted.
     For any other column it is `sorted()` order - verifiable for numeric/Period/Timestamp labels, but
     for STRING labels lexical order is only ASSUMED chronology (unpadded
     numeric suffixes sort `'c10'` before `'c2'`), and a mismatch would

@@ -138,6 +138,53 @@ def test_honest_did_uses_the_declared_order(panel, labels, copied):
     assert res.post_periods_used == labels[3:]
 
 
+def _calendar_without(df, position):
+    """The month labels, with one declared month that no row has."""
+    cats = [*MONTHS[:position], "gap", *MONTHS[position:]]
+    return df.assign(
+        when=pd.Categorical([MONTHS[t] for t in df["t"]], categories=cats, ordered=True)
+    )
+
+
+def _fit_months(df, periods):
+    df = df[df["t"].isin(periods)]
+    return TwoWayFixedEffects().fit(
+        df,
+        outcome="y",
+        treatment="treated",
+        unit="unit",
+        time="when",
+        event_study=True,
+        post_periods=[m for t, m in enumerate(MONTHS) if t >= 3 and t in periods],
+    )
+
+
+@pytest.mark.parametrize("method", ["smoothness", "relative_magnitude"])
+@pytest.mark.parametrize("position", range(7))
+def test_honest_did_refuses_a_gap_in_the_declared_calendar(panel, method, position):
+    surface = _fit_months(_calendar_without(panel, position), range(6))
+    honest = HonestDiD(method=method, M=1.0)
+    if 0 < position < 6:
+        for fitted in (surface, dataclasses.replace(surface)):
+            with pytest.raises(ValueError, match=r"evenly spaced periods.*\['gap'\]"):
+                honest.fit(fitted)
+    else:  # an unused month before or after the sample leaves no gap
+        res, ref = honest.fit(surface), honest.fit(_fit(panel, MONTHS))
+        assert (res.ci_lb, res.ci_ub) == (ref.ci_lb, ref.ci_ub)
+
+
+def test_honest_did_accepts_evenly_spaced_declared_periods(panel):
+    df = _calendar_without(panel, 6)
+    honest = HonestDiD(method="smoothness", M=0.5)
+    res = honest.fit(_fit_months(df, [0, 2, 4]))  # every second month
+    dropped = df[df["t"].isin([0, 2, 4])].copy()
+    dropped["when"] = dropped["when"].cat.remove_unused_categories()
+    ref = honest.fit(_fit_months(dropped, [0, 2, 4]))
+    assert (res.ci_lb, res.ci_ub) == (ref.ci_lb, ref.ci_ub)
+    with pytest.raises(ValueError, match=r"\['Apr'\]"):
+        honest.fit(_fit_months(df, [0, 1, 2, 4, 5]))
+
+
 def test_pretrends_power_uses_the_declared_order(panel):
     numbered, months = _fit(panel, list(range(6))), _fit(panel, MONTHS)
     last = PreTrendsPower(violation_type="last_period")

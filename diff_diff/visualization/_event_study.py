@@ -1267,7 +1267,10 @@ def _honest_target(honest_results: Any, n_periods: int) -> Dict[str, Any]:
     # A custom weight vector can be long: then only the hover text lists it.
     short = name if len(name) <= 40 else name.split(" (")[0][:40]
     lower, upper = float(honest_results.ci_lb), float(honest_results.ci_ub)
-    legend = f"Honest CI, {short} (M={honest_results.M:.2f})"
+    m = float(honest_results.M)
+    # Two decimals, or more when rounding would change M (0.004 is not 0.00).
+    m_text = f"{m:.2f}" if float(f"{m:.2f}") == m else repr(m)
+    legend = f"Honest CI, {short} (M={m_text})"
     drawn = bool(np.isfinite(lower) and np.isfinite(upper))
     if not drawn:
         legend += f": [{lower:.4g}, {upper:.4g}], not drawn"
@@ -1546,7 +1549,7 @@ def plot_honest_event_study(
 
     if backend == "plotly":
         labels = None
-        if target is not None or getattr(original_results, "_declared_order", False):
+        if target is not None or getattr(original_results, "_declared_categories", None):
             # Drawn at positions, as matplotlib does: the target has no place among the
             # labels, and plotly would sort them again.
             labels, periods = list(periods), list(range(len(periods)))

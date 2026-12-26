@@ -2064,9 +2064,9 @@ def _validate_estimators(
         if params.get("vcov_type") == "conley":
             raise ValueError(
                 f"Estimator '{label}' uses vcov_type='conley', which diagnose_design "
-                f"does not support. {name} then needs the calendar column as time=, "
-                f"which is not passed to a candidate, and resampled copies of a unit "
-                f"would share one location."
+                f"does not support: resampled copies of a unit would share one location, "
+                f"and the static two-period estimators are not given the calendar "
+                f"column that their Conley fit needs as time=."
             )
         cluster = params.get("cluster")
         # StackedDiD's ``cluster`` is a mode ("unit" / "unit_subexp"), not a column.

@@ -76,8 +76,8 @@ unit finer than a nanosecond); and dependency combinations pandas itself does no
 handle (see `docs/dev-status.md`).
 
 In the event-study mode of `TwoWayFixedEffects`, periods are ordered by value, or by the
-declared category order when the time column is an ordered categorical (unused categories
-are ignored). Strings and unordered categoricals therefore sort alphabetically.
+declared category order when the time column is an ordered categorical (categories without
+rows are left out of the fit; `HonestDiD` refuses one that leaves a gap, see REGISTRY.md). Strings and unordered categoricals therefore sort alphabetically.
 
 `LWDiD` documents its own cohort and time-label convention in REGISTRY.md (dates, ordered
 categoricals, and a missing cohort as a never-treated marker); IC-12, IC-13 and IC-15 do

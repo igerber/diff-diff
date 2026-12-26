@@ -2521,6 +2521,7 @@ class DifferenceInDifferences(BaseEstimator):
             interaction_indices={p: i for p, i in interaction_indices.items() if p not in withheld},
             survey_metadata=survey_metadata,
             declared_calendar=all_periods if declared_order else None,
+            declared_categories=list(data[time].cat.categories) if declared_order else None,
         )
 
 

@@ -731,7 +731,7 @@ def _extract_calendar_container_params(
     # silently shift the l_vec sensitivity target - warn loudly (the
     # pretrends string-label degradation convention; stacklevel=5 as for
     # the vcov-less warning below).
-    if not surface._declared_order and any(isinstance(t, str) for t in _all_labels):
+    if surface._declared_categories is None and any(isinstance(t, str) for t in _all_labels):
         warnings.warn(
             "The event-study container carries STRING calendar labels; "
             "chronological order cannot be verified and is assumed to be "
@@ -803,6 +803,26 @@ def _extract_calendar_container_params(
             "HonestDiD requires at least one identified post-treatment "
             "coefficient (the sensitivity target)."
         )
+
+    # A declared calendar shows periods that no row has. Restrictions built by
+    # position need equal steps between the periods they use.
+    if surface._declared_categories is not None:
+        position = {t: i for i, t in enumerate(surface._declared_categories)}
+        used = pre_estimated + [ref_period] + post_estimated
+        steps = np.diff([position[t] for t in used])
+        if np.any(steps != steps[0]):
+            missing_periods = [
+                t
+                for t in surface._declared_categories[position[used[0]] : position[used[-1]]]
+                if t not in _by_label
+            ]
+            raise ValueError(
+                "HonestDiD needs evenly spaced periods, because the Rambachan-Roth "
+                "restrictions compare consecutive periods. The time column declares "
+                f"periods between the ones used that have no rows: {missing_periods}. If they "
+                "are not periods of this calendar, drop them with "
+                "`.cat.remove_unused_categories()` and fit again."
+            )
 
     beta_hat = np.array([float(surface.att[_by_label[t]]) for t in all_estimated])
     ses = [float(surface.se[_by_label[t]]) for t in all_estimated]
@@ -3131,7 +3151,7 @@ class HonestDiD(BaseEstimator):
                 raise ValueError(f"l_vec must have length {num_post}, got {len(l_vec)}")
             # Detect common patterns for a human-readable label
             selected = int(np.argmax(l_vec))
-            if np.array_equal(l_vec, np.eye(num_post)[selected]):
+            if l_vec[selected] == 1 and np.count_nonzero(l_vec) == 1:
                 target_label = _single_period_label(results, post_periods[selected])
             elif np.array_equal(l_vec, np.ones(num_post) / num_post):
                 target_label = "Equal-weight avg over post horizons"

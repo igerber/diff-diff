@@ -435,10 +435,12 @@ class EventStudyResults(BaseResults):
     #: must be recoverable from the container. None from every builder
     #: (only the TwoWayFixedEffects event-study producer sets it).
     estimation_spec: Optional[str] = None
-    # Internal: the rows are in the order an ordered categorical time column
-    # declared, which the labels alone do not show ("Apr" sorts before "Jan").
-    # Consumers that need the calendar order read it with ``_calendar_order``.
-    _declared_order: bool = field(default=False, repr=False)
+    # Internal: every category of an ordered categorical time column, in the
+    # declared order, the ones without rows included; None for other columns.
+    # The rows then follow that order, which the labels alone do not show
+    # ("Apr" sorts before "Jan"). Consumers that need the calendar order read
+    # it with ``_calendar_order``.
+    _declared_categories: Optional[Tuple[Any, ...]] = field(default=None, repr=False)
 
     _ARRAY_FIELDS = (
         "att",
@@ -1220,6 +1222,8 @@ class _EventStudyCorePayload:
     # All periods in the order an ordered categorical time column declares;
     # None when the labels sort into calendar order.
     declared_calendar: Optional[List[Any]] = None
+    # The column's categories, the ones without rows included.
+    declared_categories: Optional[List[Any]] = None
 
 
 # Ticks per nanosecond for numpy units finer than a nanosecond.
@@ -1345,7 +1349,7 @@ def _calendar_order(surface: EventStudyResults) -> List[Any]:
     rows in any order.
     """
     labels = surface.event_time.tolist()
-    return labels if surface._declared_order else sorted(labels)
+    return labels if surface._declared_categories is not None else sorted(labels)
 
 
 def _calendar_label_array(labels: List[Any]) -> np.ndarray:
@@ -1382,6 +1386,7 @@ def _calendar_surface_from_arrays(
     anticipation: Any = None,
     reference_event_times: Any = None,
     declared_calendar: Optional[List[Any]] = None,
+    declared_categories: Optional[List[Any]] = None,
 ) -> EventStudyResults:
     """Build the calendar-keyed surface from index-aligned per-period arrays.
 
@@ -1393,7 +1398,8 @@ def _calendar_surface_from_arrays(
     an explicit raise guards that contract - a silent re-sort of the labels
     alone would pair labels with the wrong values. ``declared_calendar`` holds
     all periods, the reference included, in the order an ordered categorical
-    declares, and replaces the sorted order. The reference row is
+    declares, and replaces the sorted order; ``declared_categories`` also has
+    the categories without rows. The reference row is
     inserted (``is_reference``, NaN inference); the event-study vcov is the
     sub-block of ``full_vcov`` selected by ``interaction_indices`` - pure
     indexing of stored entries, no recomputation; per-period ``df`` comes
@@ -1490,7 +1496,11 @@ def _calendar_surface_from_arrays(
         reference_event_times=(
             tuple(reference_event_times) if reference_event_times is not None else None
         ),
-        _declared_order=declared_calendar is not None,
+        _declared_categories=(
+            tuple(_c(p) for p in (declared_categories or declared_calendar))
+            if declared_calendar is not None
+            else None
+        ),
     )
 
 
@@ -1524,6 +1534,7 @@ def _from_event_study_payload(
         estimation_spec=estimation_spec,
         df_survey=_scalar_df_survey_from_metadata(payload.survey_metadata),
         declared_calendar=payload.declared_calendar,
+        declared_categories=payload.declared_categories,
     )
 
 

@@ -287,3 +287,11 @@ def test_tick_labels_do_not_overlap(n):
         assert periods[-1].get_window_extent().x1 < target.get_window_extent().x0
     assert target.get_window_extent().x1 <= ax.figure.bbox.x1
     plt.close(ax.figure)
+
+
+@pytest.mark.parametrize("m, text", [(0.0, "0.00"), (0.5, "0.50"), (0.004, "0.004")])
+def test_legend_does_not_round_a_positive_restriction_to_zero(m, text):
+    from diff_diff.visualization._event_study import _honest_target
+
+    fit = SimpleNamespace(target_label="t", ci_lb=0.0, ci_ub=1.0, M=m, original_estimate=0.5)
+    assert _honest_target(fit, 5)["legend"] == f"Honest CI, t (M={text})"

@@ -2262,7 +2262,7 @@ class PreTrendsPower(BaseEstimator):
         rows = [_by_label[p] for p in estimated_pre_periods]
         first, last = min(*rows, _by_label[ref]), max(*rows, _by_label[ref])
         calendar = _all_labels[first : last + 1]
-        if not surface._declared_order:
+        if surface._declared_categories is None:
             relative_times = _coerce_relative_times_from_reference(
                 estimated_pre_periods, ref, calendar
             )
