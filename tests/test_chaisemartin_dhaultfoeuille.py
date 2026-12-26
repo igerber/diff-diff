@@ -10764,27 +10764,13 @@ class TestByPathSurveyDesignAnalytical:
         )
 
     @pytest.mark.slow
-    @pytest.mark.slow
     def test_per_path_inference_uses_final_df_after_all_appends(self):
         """Per-path t/p/CI must use `results.survey_metadata.df_survey` as
         the upper limit of the path's own Satterthwaite df.
 
-        Per-path event-study and placebo helpers snapshot
-        ``df_inference`` BEFORE appending their own ``n_valid``
-        contributions to ``_replicate_n_valid_list``; later in fit()
-        the global overall / joiners / leavers / heterogeneity sites
-        append more ``n_valid`` values that may further reduce the
-        effective df. After the final R2 P1b refresh block runs,
-        ``_refresh_path_inference`` must update per-path entries so
-        their ``t_stat`` / ``p_value`` / ``conf_int`` respect
-        ``results.survey_metadata.df_survey`` and the global event-
-        study / placebo surfaces (which the same final block already
-        refreshes). Companion test
-        ``test_refresh_path_inference_called_from_final_block`` pins
-        the helper's call site directly via mock.patch (the
-        match-against-final-df assertion below is satisfied vacuously
-        under uniform-valid replicates where snapshot df coincides
-        with final df). Regression for PR #408 R1 P1.
+        The replicates that fail in one part of the fit can lower the design's
+        df after another part is done. The df that each path's interval implies
+        is compared with that limit. Regression for PR #408 R1 P1.
         """
         from scipy import stats
         from scipy.optimize import brentq

@@ -6856,7 +6856,12 @@ def _satterthwaite_df(
         B = form.left
         QB = d[:, None] * B + Y @ (X.T @ B)
         BQB = B.T @ QB
-        return _satterthwaite_ratio(float((B * QB).sum()), float((BQB * BQB.T).sum()), error)
+        # ``B`` is on the scale of its largest entry, which may belong to a unit
+        # outside this effect: the square of the rest could underflow.
+        size = float(np.abs(BQB).max(initial=0.0)) or 1.0
+        BQB /= size
+        trace = float((B * QB).sum()) / size
+        return _satterthwaite_ratio(trace, float((BQB * BQB.T).sum()), error / size)
     if form is not None:
         weight = sparse.diags(form.diagonal)
         across = sparse.diags(d) @ form.right + Y @ (X.T @ form.right)

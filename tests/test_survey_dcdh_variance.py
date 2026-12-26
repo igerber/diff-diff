@@ -679,7 +679,7 @@ def test_replicate_units_do_not_depend_on_the_order(seed):
     np.testing.assert_allclose(shuffled_terms, terms[order], rtol=1e-12, atol=1e-15)
 
 
-@pytest.mark.parametrize("power", [0, 48, 60])
+@pytest.mark.parametrize("power", [0, 48, 60, 600])
 def test_scale_of_a_replicate_outside_the_effect(power):
     """The last replicate moves only two always-treated groups, so its scale
     is irrelevant to every effect. Four comparison PSUs share one replicate and
