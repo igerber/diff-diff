@@ -306,10 +306,10 @@ Otherwise it works only on public ones.
 
 - **OpenAI and Anthropic:** on subscriptions, use of data for model improvement is an account setting. A
   clean local home folder does not change it, so the maintainer checks it in each account.
-- **Google:** `agy` signs in with a personal Google AI Pro subscription. The plan includes Neon and Carbon;
+- **Google:** `agy` signs in with a personal Google AI subscription, Pro at first. The plan includes Neon and Carbon;
   a trial of it does not. It has a five-hour and a weekly limit whose sizes Google does not publish, so
-  the pilot measures how many reviews fit. AI Pro was too small for the 11 public cases, and the top plan, in
-  use since 2026-12-26, was enough (`README.md`). Buying extra credits stays off, so the subscription price is
+  the pilot measures how many reviews fit. AI Pro was too small for the 11 public cases. The top plan, in
+  use since 2026-12-26, was enough for the last 12 of those reviews (`README.md`). Buying extra credits stays off, so the subscription price is
   the most that can be spent.
 - **Google's data setting:** under the Antigravity terms, usage data is used to improve Google's products
   unless the user opts out. The opt-out is the "Enable Telemetry" setting, which is saved with the

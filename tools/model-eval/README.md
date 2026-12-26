@@ -18,7 +18,8 @@ public. They are in `~/diff-diff-eval-archive/`. `manifest.json` holds their has
 5. **Check the isolation**: `python3 run_eval.py preflight`. Every line has to say ok.
    It has to pass again after any change to the harness, the arms or Claude Code. The session tries
    forbidden reads on purpose, so a model's safeguards can stop it (seen once, with Opus 5.5). That is
-   not a pass. The preflight itself changed in December 2026 (#1143), so the pass saved before that is out of date.
+   not a pass. Also run `pytest tests/test_model_eval.py -rs` from the repository root on this Mac: no test may be
+   skipped for a missing Codex, because CI skips the test of the grading sandbox. The preflight itself changed in December 2026 (#1143), so the pass saved before that is out of date.
 6. **Calibrate**, when Claude Code, the tasks, the current model, the code that runs an attempt
    (`attempt.py`, `guard.py`, `gh_stub.py`) or the grading (its code, prompt or instructions) changed:
    - `calibrate NAME`, `grade NAME`
