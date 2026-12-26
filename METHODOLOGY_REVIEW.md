@@ -540,7 +540,7 @@ and covariate-adjusted specifications.)
    sub-experiment only if it is observed at every event time of the window, as in the paper's
    stack (Section 5.1). Ragged panels previously returned shifted estimates with no warning,
    because Equation 3 contrasts event-time cell means. Incomplete units are excluded with a
-   warning (refused under `survey_design=`); duplicate `(unit, time)` rows, a missing or
+   warning (under `survey_design=` they stay in the design with zero scores); duplicate `(unit, time)` rows, a missing or
    non-integer `time` and a non-integer `first_treat` raise. Deviation from the R reference
    code, which keeps incomplete units, documented in REGISTRY.md.
 

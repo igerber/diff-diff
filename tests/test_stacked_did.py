@@ -11,6 +11,7 @@ import pytest
 from diff_diff import StackedDiD, StackedDiDResults
 from diff_diff.prep_dgp import generate_staggered_data
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
+from tests.conftest import assert_nan_inference
 
 # =============================================================================
 # Test Data Fixtures
@@ -526,9 +527,8 @@ class TestCleanControlAnticipation:
 
 
 class TestCleanControlAnticipationSurvey:
-    """Under ``survey_design=`` the design is re-resolved on the stacked rows.
-    If the anticipation term takes a later cohort out of every sub-experiment,
-    its PSUs and strata would leave the variance, so the fit is refused."""
+    """Under ``survey_design=`` the stack is a domain of the sample: units the
+    anticipation term leaves out of every sub-experiment stay in the design."""
 
     @staticmethod
     def _census(lead):
@@ -556,21 +556,22 @@ class TestCleanControlAnticipationSurvey:
 
         return SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="N")
 
-    def test_refused_when_the_cutoff_removes_a_cohort_from_the_stack(self):
+    def test_cohort_outside_the_stack_stays_in_the_design(self):
         """strict, kappa 2/2, anticipation=1: cohort 8 is trimmed as an event
         (its window ends at 10) and the adjusted cutoff (> 8) also drops it as
-        a control for cohort 3, so its six PSUs would leave the design."""
+        a control for cohort 3. Its six PSUs stay in the design, so this census
+        (six of six PSUs per stratum) has zero variance and 15 survey df. On
+        the 12 PSUs of the stack alone the SE was 0.136 with 9 df."""
         data = self._census(lead=1)
         est = StackedDiD(kappa_pre=2, kappa_post=2, anticipation=1, control_group="strict")
-        with pytest.raises(NotImplementedError, match=r"cohort 8: 6"):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                est.fit(data, survey_design=self._design(), **_ANT_FIT)
-        # the unweighted fit proceeds and excludes cohort 8 from the controls
-        with pytest.warns(UserWarning, match="Trimmed 1 adoption event"):
-            plain = est.fit(data, **_ANT_FIT)
-        assert _control_cohorts(plain) == {3.0: [np.inf]}
-        assert plain.att == pytest.approx(2.0, abs=1e-10)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = est.fit(data, survey_design=self._design(), **_ANT_FIT)
+        assert _control_cohorts(results) == {3.0: [np.inf]}
+        assert results.att == pytest.approx(2.0, abs=1e-10)
+        assert results.se == pytest.approx(0.0, abs=1e-12)
+        assert results.survey_metadata.n_psu == 18
+        assert results.survey_metadata.df_survey == 15
 
     def test_supported_when_no_unit_is_lost(self):
         """anticipation=0: cohort 8 passes the strict cutoff (> 7) and stays a
@@ -590,10 +591,8 @@ class TestCleanControlAnticipationSurvey:
         assert np.isnan(results.t_stat) and np.isnan(results.p_value)
         assert all(np.isnan(b) for b in results.conf_int)
 
-    def test_not_refused_when_the_cutoff_changes_nothing(self):
-        """anticipation=1 with a later cohort far enough away (and with
-        never-treated controls): no unit leaves the stack, so the survey fit
-        runs."""
+    def test_anticipation_with_every_unit_in_the_stack(self):
+        """anticipation=1 with no later cohort: every unit is in the stack."""
         rows, unit = [], 0
         for stratum in range(3):
             for g in (3, np.inf):
@@ -607,12 +606,6 @@ class TestCleanControlAnticipationSurvey:
             columns=["unit", "period", "first_treat", "outcome", "stratum", "psu", "w", "N"],
         )
         est = StackedDiD(kappa_pre=2, kappa_post=2, anticipation=1)
-        assert (
-            est._units_lost_to_anticipation_cutoff(
-                [3], 0, 8, pd.DataFrame({"_first_treat": [3.0, np.inf]})
-            )
-            == {}
-        )
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             results = est.fit(data, survey_design=self._design(), **_ANT_FIT)
@@ -652,8 +645,7 @@ class TestCleanControlAnticipationSurvey:
         ``cluster``. (unit, sub-experiment) pairs are not sampling units: here
         they number 8 per stratum, which read against FPC = 8 as a census and
         gave SE 0 with 21 df. Cohort 6 leaves cohort 3's control pool under
-        the anticipation cutoff but stays in the stack as a treated cohort, so
-        nothing is refused."""
+        the anticipation cutoff but stays in the stack as a treated cohort."""
         from diff_diff import SurveyDesign
 
         data = self._sampled_panel()
@@ -761,29 +753,6 @@ class TestCleanControlAnticipationSurvey:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 est.fit(data, survey_design=design, **_ANT_FIT)
-
-    def test_lost_units_helper(self):
-        info = pd.DataFrame({"_first_treat": [3.0] * 2 + [6.0] * 3 + [8.0] * 4 + [np.inf] * 2})
-        nyt = StackedDiD(kappa_pre=2, kappa_post=2, anticipation=1)
-        # cohort 6 was a control for cohort 3 (6 > 5) and is not one now
-        # (6 > 6 fails); it is still in the stack as a treated cohort
-        # (window [3, 8] fits in [0, 10]), so nothing is lost
-        assert nyt._units_lost_to_anticipation_cutoff([3, 6, 8], 0, 10, info) == {}
-        # with periods 0..8 cohort 6's own window [3, 8] still fits, cohort 8's
-        # does not: cohort 8 stays a control for cohort 3 (8 > 6), nothing lost
-        assert nyt._units_lost_to_anticipation_cutoff([3, 6, 8], 0, 8, info) == {}
-        strict = StackedDiD(kappa_pre=2, kappa_post=2, anticipation=1, control_group="strict")
-        # strict: cohort 8 passed 8 > 7 and fails 8 > 8; its own window does
-        # not fit in [0, 8], so its four units are in no sub-experiment
-        assert strict._units_lost_to_anticipation_cutoff([3, 8], 0, 8, info) == {8.0: 4}
-        never = StackedDiD(kappa_pre=2, kappa_post=2, anticipation=1, control_group="never_treated")
-        assert never._units_lost_to_anticipation_cutoff([3, 6, 8], 0, 8, info) == {}
-        assert (
-            StackedDiD(kappa_pre=2, kappa_post=2)._units_lost_to_anticipation_cutoff(
-                [3, 6, 8], 0, 8, info
-            )
-            == {}
-        )
 
 
 class TestEmptyPanel:
@@ -3240,9 +3209,208 @@ class TestStackedDiDCompleteWindows:
         assert n_fit >= 25
 
 
+def _stack_influence(res, weights):
+    """ATT and each stacked row's linearized contribution to it, from the
+    normal equations of Equation 3 (no estimator code)."""
+    s = res.stacked_data
+    d, e = s["_D_sa"].to_numpy(float), s["_event_time"].to_numpy()
+    events = [h for h in np.unique(e) if h != -1]
+    X = np.column_stack(
+        [np.ones(len(s)), d]
+        + [(e == h).astype(float) for h in events]
+        + [(e == h) * d for h in events]
+    )
+    c = np.zeros(X.shape[1])
+    post = [i for i, h in enumerate(events) if h >= 0]
+    c[[2 + len(events) + i for i in post]] = 1.0 / len(post)
+    y = s["y"].to_numpy()
+    XtWX_inv = np.linalg.inv(X.T @ (weights[:, None] * X))
+    beta = XtWX_inv @ (X.T @ (weights * y))
+    return c @ beta, (weights * (y - X @ beta)) * (X @ (XtWX_inv @ c))
+
+
+def _domain_se(res, d, strata=None, psu="unit", fpc=None, weight="w"):
+    """Taylor SE of the ATT and df on the design of the WHOLE sample ``d``:
+    PSU totals of the influence, 0 for a PSU with no stacked row."""
+    s = res.stacked_data
+    _, psi = _stack_influence(res, (s["_Q_weight"] * s[weight]).to_numpy())
+    by_unit = pd.Series(psi).groupby(s["unit"].to_numpy()).sum()
+    units = d.drop_duplicates("unit")
+    units = units.assign(
+        _z=by_unit.reindex(units["unit"]).fillna(0.0).to_numpy(),
+        _h=units[strata] if strata else 0,
+    )
+    variance, df = 0.0, 0
+    for _, stratum in units.groupby("_h"):
+        z = stratum.groupby(psu)["_z"].sum().to_numpy()
+        n = len(z)
+        df += n - 1
+        if n > 1:
+            f = n / stratum[fpc].iloc[0] if fpc else 0.0
+            variance += (1 - f) * n / (n - 1) * np.sum((z - z.mean()) ** 2)
+    return np.sqrt(variance), df
+
+
+def _jk1_se(res, d, columns):
+    """JK1 SE by refitting with each replicate's weights as the design weight."""
+    from diff_diff.survey import SurveyDesign
+
+    reps = np.array([_cw_quiet_fit(d, survey_design=SurveyDesign(weights=c)).att for c in columns])
+    R = len(columns)
+    return np.sqrt((R - 1) / R * np.sum((reps - reps.mean()) ** 2))
+
+
+class TestStackedDiDSurveyDomain:
+    """The stack is a domain of the sample: units outside it have zero scores
+    and stay in the PSU counts, the stratum means, the FPC and df_survey."""
+
+    @staticmethod
+    def _panel():
+        """120 units in 60 PSUs of 3 strata, unequal weights. Cohort 8's window
+        does not fit, so with never-treated controls it is outside the stack."""
+        r = np.random.default_rng(5)
+        rows = []
+        for u in range(120):
+            psu, h = u // 2, (u // 2) % 3
+            g = [4, 8, 0, 8][r.integers(4)] if psu % 5 else 8
+            level, slope = r.normal(), 0.3 * r.normal()
+            for t in range(1, 10):
+                y = level + (0.3 * h + slope) * t + (1.0 + h) * (0 < g <= t) + 0.4 * r.normal()
+                rows.append((u, t, g, y, h, psu, [1.0, 2.0, 0.6][h], 30.0 + 10 * h))
+        cols = ["unit", "time", "first_treat", "y", "h", "psu", "w", "N"]
+        return pd.DataFrame(rows, columns=cols)
+
+    @pytest.mark.parametrize("cluster", ["unit", "unit_subexp"])
+    @pytest.mark.parametrize(
+        "design, n_psu, df",
+        [
+            ({}, 120, 119),
+            ({"strata": "h"}, 120, 117),
+            ({"strata": "h", "psu": "psu"}, 60, 57),
+            ({"strata": "h", "psu": "psu", "fpc": "N"}, 60, 57),
+            ({"strata": "h", "psu": "psu", "fpc": "N", "nest": True}, 60, 57),
+        ],
+    )
+    def test_variance_matches_the_full_design_by_hand(self, cluster, design, n_psu, df):
+        from diff_diff.survey import SurveyDesign
+
+        d = self._panel()
+        res = _cw_quiet_fit(
+            d,
+            survey_design=SurveyDesign(weights="w", **design),
+            control_group="never_treated",
+            cluster=cluster,
+        )
+        stacked_units = set(res.stacked_data["unit"])
+        outside = d[~d["unit"].isin(stacked_units)]
+        assert set(outside["first_treat"]) == {8}
+        assert set(outside["psu"]) - set(d.loc[d["unit"].isin(stacked_units), "psu"])
+        se, hand_df = _domain_se(
+            res, d, design.get("strata"), design.get("psu", "unit"), design.get("fpc")
+        )
+        np.testing.assert_allclose(res.se, se, rtol=1e-9)
+        meta = res.survey_metadata
+        assert (meta.n_psu, meta.df_survey, hand_df) == (n_psu, df, df)
+        # the event-study rows and the stored covariance share the same design
+        assert set(res.event_study_df.values()) == {float(df)}
+        h_se = np.sqrt(np.diag(res.event_study_vcov))
+        for h, value in zip(res.event_study_vcov_index, h_se):
+            assert res.event_study_effects[h]["se"] == pytest.approx(value, rel=1e-12)
+
+    def test_unit_in_several_sub_experiments_is_summed_within_its_psu(self):
+        """Two sub-experiments share their controls; cohort 8 is outside."""
+        from diff_diff.survey import SurveyDesign
+
+        d = self._panel()
+        d["first_treat"] = d["first_treat"].where(d["unit"] % 3 != 0, 6)
+        d = d[d["time"] <= 8]
+        res = _cw_quiet_fit(
+            d, survey_design=SurveyDesign(weights="w", strata="h"), control_group="never_treated"
+        )
+        assert [float(a) for a in res.groups] == [4.0, 6.0]
+        controls = res.stacked_data.query("_D_sa == 0")
+        assert (controls.groupby("unit")["_sub_exp"].nunique() == 2).all()
+        se, df = _domain_se(res, d, "h")
+        np.testing.assert_allclose(res.se, se, rtol=1e-9)
+        assert res.survey_metadata.df_survey == df == 117
+
+    @pytest.mark.parametrize("role", ["strata", "psu"])
+    def test_cohort_column_in_the_design_keeps_both_never_treated_codes(self, role):
+        """Codes 0 and inf are one cohort and two strata (or PSUs)."""
+        from diff_diff import event_study
+        from diff_diff.survey import SurveyDesign
+
+        d = self._panel()
+        d["first_treat"] = d["first_treat"].astype(float)
+        d.loc[(d["first_treat"] == 0) & (d["unit"] % 2 == 0), "first_treat"] = np.inf
+        d["copy"] = d["first_treat"]
+        named, copied = (
+            _cw_quiet_fit(d, survey_design=SurveyDesign(weights="w", **{role: c}))
+            for c in ("first_treat", "copy")
+        )
+        assert named.se == copied.se
+        assert named.p_value == copied.p_value
+        assert named.survey_metadata.df_survey == (116 if role == "strata" else 3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            surface = event_study(
+                d,
+                "y",
+                "unit",
+                "time",
+                "first_treat",
+                estimator=StackedDiD(kappa_pre=2, kappa_post=2),
+                survey_design=SurveyDesign(weights="w", **{role: "first_treat"}),
+            )
+        assert surface.df_survey == named.survey_metadata.df_survey
+
+    @pytest.mark.parametrize("lonely_psu", ["remove", "certainty", "adjust"])
+    def test_stratum_with_one_stacked_unit_is_not_lonely(self, lonely_psu):
+        """Stratum 9 has two sampled units, one of them in the stack; stratum 10
+        has one unit, outside the stack, whose score is zero under every rule
+        (the PSU totals sum to zero, so ``adjust`` centers at zero)."""
+        from diff_diff.survey import SurveyDesign
+
+        d = self._panel()
+        first = d.drop_duplicates("unit").set_index("unit")["first_treat"]
+        treated, late = first.index[first == 4], first.index[first == 8]
+        d.loc[d["unit"].isin([treated[0], late[0]]), "h"] = 9
+        d.loc[d["unit"] == late[1], "h"] = 10
+        res = _cw_quiet_fit(
+            d,
+            survey_design=SurveyDesign(weights="w", strata="h", lonely_psu=lonely_psu),
+            control_group="never_treated",
+        )
+        se, df = _domain_se(res, d, "h")
+        np.testing.assert_allclose(res.se, se, rtol=1e-9)
+        assert (res.survey_metadata.n_strata, res.survey_metadata.df_survey) == (5, df)
+
+    def test_no_variance_when_every_stacked_unit_is_in_a_removed_stratum(self):
+        """The strata outside the stack add zeros; the SE is NaN, not 0."""
+        from diff_diff.survey import SurveyDesign
+
+        d = self._panel()
+        d["h"] = np.where(d["first_treat"] == 8, -1, d["unit"])
+        res = _cw_quiet_fit(
+            d,
+            survey_design=SurveyDesign(weights="w", strata="h", lonely_psu="remove"),
+            control_group="never_treated",
+        )
+        assert np.isfinite(res.att)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+
+    def test_unweighted_fit_does_not_depend_on_units_outside_the_stack(self):
+        d = self._panel()
+        kw = dict(control_group="never_treated")
+        full, sub = _cw_quiet_fit(d, **kw), _cw_quiet_fit(d[d["first_treat"] != 8], **kw)
+        assert (full.att, full.se, full.conf_int) == (sub.att, sub.se, sub.conf_int)
+
+
 class TestStackedDiDCompleteWindowsSurvey:
-    """Under survey_design= the unit-level trim is refused: removing units
-    would drop their PSUs and strata from the variance and df_survey."""
+    """Under survey_design= units without a complete window leave the stack as
+    in the unweighted fit, and stay in the design."""
 
     @staticmethod
     def _designs(d):
@@ -3265,13 +3433,27 @@ class TestStackedDiDCompleteWindowsSurvey:
 
     @pytest.mark.parametrize("design", ["tsl", "replicate"])
     @pytest.mark.parametrize(
-        "name", ["half_cohort6_missing_ref", "cohort6_missing_ref", "nt_missing_4_8"]
+        "name",
+        ["half_cohort6_missing_ref", "cohort6_missing_ref", "nt_missing_7_8", "period7_absent"],
     )
-    def test_ragged_panel_is_refused(self, design, name):
+    def test_ragged_panel_keeps_the_design(self, design, name):
+        """The estimate is that of the unweighted trim (uniform weights), and
+        the variance is that of the full design, computed here by hand."""
         d, designs = self._designs(_cw_ragged(name, _cw_panel(noise=0.3)))
-        with pytest.raises(NotImplementedError, match="survey_design=") as exc:
-            _cw_fit(d, survey_design=designs[design])
-        assert "not domain estimation" in str(exc.value)
+        with pytest.warns(UserWarning, match="were excluded because|were dropped because"):
+            res = _cw_fit(d, survey_design=designs[design])
+        plain = _cw_quiet_fit(d)
+        assert res.groups == plain.groups and res.trimmed_groups == plain.trimmed_groups
+        assert res.n_treated_units == plain.n_treated_units
+        assert res.n_control_units == plain.n_control_units
+        np.testing.assert_allclose(res.att, plain.att, rtol=1e-10)
+        if design == "tsl":
+            se, df = _domain_se(res, d, psu="unit")
+            assert res.survey_metadata.n_psu == d["unit"].nunique() == 90
+            assert res.survey_metadata.df_survey == df == 89
+        else:
+            se = _jk1_se(res, d, designs[design].replicate_weights)
+        np.testing.assert_allclose(res.se, se, rtol=1e-9)
 
     @pytest.mark.parametrize("design", ["tsl", "replicate"])
     def test_balanced_panel_fits(self, design):
@@ -3281,18 +3463,6 @@ class TestStackedDiDCompleteWindowsSurvey:
         np.testing.assert_allclose(res.att, plain.att, rtol=1e-10)  # uniform weights
         assert np.isfinite(res.se) and res.se > 0
         assert [float(g) for g in res.groups] == [4.0, 6.0]
-
-    @pytest.mark.parametrize("design", ["tsl", "replicate"])
-    def test_dropped_event_is_refused(self, design):
-        # Period 7 is missing for EVERY unit, so cohort 6 cannot be realized.
-        # Dropping it would take the cohort's PSUs out of the design (60 of
-        # 90 PSUs left), so the survey fit refuses instead of proceeding on
-        # cohort 4 as the unweighted fit does.
-        d, designs = self._designs(_cw_ragged("period7_absent", _cw_panel(noise=0.3)))
-        with pytest.raises(NotImplementedError, match="cannot drop adoption event") as exc:
-            _cw_fit(d, survey_design=designs[design])
-        assert "calendar period(s) [7]" in str(exc.value)
-        assert _cw_quiet_fit(d).n_sub_experiments == 1  # the unweighted fit proceeds
 
     @pytest.mark.parametrize("col", ["w", "psu"])
     def test_survey_columns_must_be_constant_within_unit(self, col):
@@ -3319,6 +3489,11 @@ class TestStackedDiDCompleteWindowsSurvey:
         d, designs = self._designs(_cw_panel(noise=0.3))
         with pytest.raises(ValueError, match="No sub-experiment has both"):
             _cw_fit(d[d["time"] % 2 == 0].reset_index(drop=True), survey_design=designs["tsl"])
+
+    def test_no_complete_control_raises_as_without_a_design(self):
+        d, designs = self._designs(_cw_ragged("nt_missing_4_8", _cw_panel(noise=0.3)))
+        with pytest.raises(ValueError, match=r"no clean control .* \(0 of 30\)"):
+            _cw_fit(d, survey_design=designs["tsl"])
 
 
 # =============================================================================

@@ -990,7 +990,7 @@ cohorts at *t* = 3 and *t* = 4; 200-observation DDD cross-section (4 strata,
   sample-share Q-weight computation, Q x survey weight composition with
   normalization, then ``svyglm()`` on the stacked data with strata/PSU structure.
   The 0.77% SE gap arises because R omits FPC on the stacked data while Python
-  re-resolves the full survey design.
+  keeps the full survey design.
 - **S3** compares both individual cohort x relative-time effects and the
   IW-aggregated overall ATT (with survey-weighted cohort masses and delta-method
   SE via the vcov submatrix).

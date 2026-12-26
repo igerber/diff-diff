@@ -17,7 +17,6 @@ Wing, C., Freedman, S. M., & Hollingsworth, A. (2024). Stacked
     Difference-in-Differences. NBER Working Paper 32054.
 """
 
-import copy
 import dataclasses
 import math
 import warnings
@@ -482,9 +481,13 @@ class StackedDiD(BaseEstimator):
             weighting="population". Read for the treated units in the stack,
             where it must be finite, non-negative and constant within a unit.
         survey_design : SurveyDesign, optional
-            Survey design specification for design-based inference. When
-            provided, uses Taylor Series Linearization for variance
-            estimation and applies sampling weights to the regression.
+            Survey design specification for design-based inference. Its
+            sampling weights apply to the regression. The stack is a domain of
+            the sample. Taylor linearization: units outside the stack
+            contribute zero scores, and their PSUs and strata stay in the
+            variance and in ``df_survey``. Replicate weights: the variance and
+            its degrees of freedom use the replicate weights of the stacked
+            rows.
         covariates : list of str, optional
             Covariate column names to balance the clean controls toward the
             treated cohort (requires ``balance="entropy"``; see the constructor
@@ -520,13 +523,8 @@ class StackedDiD(BaseEstimator):
             within the unit, and under ``survey_design=`` when a survey column
             varies within a unit.
         NotImplementedError
-            Under ``survey_design=`` when a treated or clean-control unit is
-            not observed at every event time of its sub-experiment window, or
-            an adoption event would be dropped for lack of complete units
-            (removing them would drop their PSUs from the design). Also under
-            ``survey_design=`` with ``anticipation > 0`` when the
-            anticipation-adjusted clean-control cutoff leaves a later cohort
-            out of every sub-experiment, for the same reason.
+            Under ``survey_design=`` with ``vcov_type`` other than ``"hc1"``
+            or with ``balance="entropy"``.
 
         Warns
         -----
@@ -622,8 +620,10 @@ class StackedDiD(BaseEstimator):
         # column is declared as the PSU here, before anything is trimmed, so
         # the design is validated against the FULL supplied sample (an FPC
         # below a stratum's unit count raises, as it does for an explicit
-        # ``psu``) and the same specification is reused on the stack
-        # (REGISTRY StackedDiD, survey-PSU Note).
+        # ``psu``) (REGISTRY StackedDiD, survey-PSU Note). The design is
+        # resolved once, here: before never-treated codes are recoded below,
+        # which would merge the two codes of a cohort column that also names
+        # the strata.
         _implicit_unit_psu = (
             isinstance(survey_design, SurveyDesign)
             and survey_design.psu is None
@@ -737,30 +737,6 @@ class StackedDiD(BaseEstimator):
             omega_A, T_min, T_max, unit_info, ft_col=ft_col
         )
 
-        # Under a survey design the anticipation-adjusted clean-control cutoff
-        # must not take sampled units out of the stack altogether: the design
-        # is re-resolved on the stacked rows, so their PSUs and strata would
-        # leave the variance and df_survey (REGISTRY StackedDiD, anticipation
-        # Note). Refused before any estimate is formed.
-        if survey_design is not None:
-            lost = self._units_lost_to_anticipation_cutoff(
-                omega_A, T_min, T_max, unit_info, ft_col=ft_col
-            )
-            if lost:
-                raise NotImplementedError(
-                    "StackedDiD with survey_design= and "
-                    f"anticipation={self.anticipation}: the clean-control cutoff "
-                    "moves out by the anticipation periods, and that leaves "
-                    f"{sum(lost.values())} unit(s) out of every sub-experiment ("
-                    + ", ".join(f"cohort {int(c)}: {n}" for c, n in lost.items())
-                    + "). That can take PSUs or strata out of the survey "
-                    "variance and its degrees of freedom, which is not domain "
-                    "estimation, so the fit is refused whenever a sampled unit "
-                    "leaves the stack. Fit without survey_design=, or remove those "
-                    "cohorts from the data yourself and adjust the design "
-                    "accordingly."
-                )
-
         # ---- Build stacked dataset ----
         # Complete-window rule (REGISTRY StackedDiD Note): a unit enters a
         # sub-experiment only if it has a row at EVERY integer event time of
@@ -820,35 +796,6 @@ class StackedDiD(BaseEstimator):
                     )
                 unrealized[a] = " and ".join(reasons)
 
-        n_dropped_treated = sum(
-            c["treated_eligible"] - c["treated_kept"] for c in coverage.values()
-        )
-        n_dropped_control = sum(
-            c["control_eligible"] - c["control_kept"] for c in coverage.values()
-        )
-
-        # (ii)/(iii) Under a survey design, removing units for unit-level
-        # missingness is REFUSED before any estimate is formed: their PSUs
-        # and strata would leave the Taylor-linearized meat and df_survey,
-        # which is not domain estimation. An event lost to a period the
-        # whole panel lacks is refused for the same reason further down,
-        # after the "nothing left" diagnosis, which takes precedence when
-        # no event at all can be formed.
-        if survey_design is not None and (n_dropped_treated + n_dropped_control) > 0:
-            raise NotImplementedError(
-                "StackedDiD with survey_design= requires every treated and "
-                "clean-control unit to be observed at every event time of its "
-                f"sub-experiment window [{win_lo}, {win_hi}], but "
-                f"{n_dropped_treated} treated and {n_dropped_control} control "
-                "unit-by-sub-experiment entries are not ("
-                + self._format_coverage(coverage)
-                + "). Without a survey design those units are trimmed; under a "
-                "survey design removing them would drop their PSUs and strata "
-                "from the variance and its degrees of freedom, which is not "
-                "domain estimation. Supply a panel in which every unit is "
-                "observed at every period, or fit without survey_design=."
-            )
-
         if len(sub_experiments) == 0:
             raise ValueError(
                 "No sub-experiment has both a treated unit and a clean control "
@@ -859,18 +806,6 @@ class StackedDiD(BaseEstimator):
                 + "."
                 + self._describe_time_grid_gaps(T_min, T_max, observed_periods)
                 + " Reduce kappa_pre / kappa_post, or supply the missing observations."
-            )
-
-        if survey_design is not None and unrealized:
-            raise NotImplementedError(
-                "StackedDiD with survey_design= cannot drop adoption event(s) "
-                "that have no sub-experiment of complete units ("
-                + "; ".join(f"event {int(a)}: {why}" for a, why in unrealized.items())
-                + "): the dropped cohorts' PSUs and strata would leave the "
-                "survey variance and its degrees of freedom, which is not "
-                "domain estimation. Remove those cohorts from the data "
-                "yourself (and adjust the design accordingly), narrow the "
-                "event window, or fit without survey_design=."
             )
 
         if unrealized:
@@ -1077,6 +1012,17 @@ class StackedDiD(BaseEstimator):
 
         Y = stacked_df[outcome].values
 
+        # Row of ``data`` that holds each unit's survey design (its columns are
+        # constant within a unit), and the same for every stacked row.
+        _unit_first_row = _stack_design_rows = None
+        if resolved_survey is not None:
+            _unit_codes, _unit_labels = pd.factorize(data[unit])
+            _labelled = np.flatnonzero(_unit_codes >= 0)  # a missing unit has code -1
+            _unit_first_row = _labelled[np.unique(_unit_codes[_labelled], return_index=True)[1]]
+            _stack_design_rows = _unit_first_row[
+                pd.Index(_unit_labels).get_indexer(stacked_df[unit])
+            ]
+
         # Cluster IDs
         if self.cluster == "unit":
             cluster_ids = stacked_df[unit].values
@@ -1242,9 +1188,12 @@ class StackedDiD(BaseEstimator):
         resolved_stacked = None
         if resolved_survey is not None and _uses_replicate_sd:
             # Replicate variance: re-run WLS per replicate with composed weights
+            # A unit outside the stack changes no replicate estimate, so the
+            # replicate variance needs the weights of the stacked rows only.
             from diff_diff.survey import compute_replicate_refit_variance, compute_survey_metadata
 
-            resolved_stacked = survey_design.resolve(stacked_df)
+            assert _stack_design_rows is not None
+            resolved_stacked = resolved_survey.subset_to_units_by_row_idx(_stack_design_rows)
 
             # Refit closure: compose Q-weights with replicate survey weights.
             # Threads vcov_type=self.vcov_type for grep-consistency though the
@@ -1302,59 +1251,67 @@ class StackedDiD(BaseEstimator):
                 compute_survey_vcov,
             )
 
-            # Re-resolve survey design on the stacked data so that strata/PSU
-            # arrays have the correct length for TSL variance estimation.
-            # (Unlike ContinuousDiD/EfficientDiD, StackedDiD does NOT collapse
-            # to unit level via ``subset_to_units_by_row_idx``: control units are
-            # duplicated across sub-experiments, so the design must be resolved
-            # at the stacked granularity, not one row per original unit.)
-            #
             # A design without an explicit PSU samples UNITS: each original
             # unit is its own PSU, whatever ``cluster`` says. The stacked
             # (unit, sub-experiment) pairs are not sampling units - a unit that
             # serves in several sub-experiments is still one draw, and the pair
-            # count moves with the stack. The unit column is therefore declared
-            # as the PSU BEFORE resolving, so that the implicit PSUs pass
-            # through the same singleton-stratum and FPC validation as an
-            # explicit ``survey_design.psu`` (REGISTRY StackedDiD, survey-PSU
-            # Note).
-            if _implicit_unit_psu:
-                if self.cluster == "unit_subexp":
-                    warnings.warn(
-                        "StackedDiD with survey_design= and no survey_design.psu "
-                        "uses each unit as its own PSU for the survey variance; "
-                        "cluster='unit_subexp' does not apply there, because a "
-                        "unit that appears in several sub-experiments is one "
-                        "sampled unit. Name the sampling unit in "
-                        "survey_design.psu to choose a different PSU.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                resolved_stacked = _design_for_fit.resolve(stacked_df)
-            else:
-                resolved_stacked = survey_design.resolve(stacked_df)
-
-            # Create a copy with composed weights (normalized to sum=n_stacked)
-            resolved_composed = copy.copy(resolved_stacked)
-            resolved_composed.weights = composed_weights
-
-            # Original-scale residuals for TSL variance
-            resid_orig = Y - X @ coef
-
+            # count moves with the stack. The unit column was declared as the
+            # PSU before the design was resolved (REGISTRY StackedDiD,
+            # survey-PSU Note).
+            assert _stack_design_rows is not None
             if not _implicit_unit_psu:
                 # Explicit PSU overrides the user-specified cluster.
-                _resolve_effective_cluster(resolved_composed, cluster_ids, self.cluster)
+                _resolve_effective_cluster(
+                    resolved_survey.subset_to_units_by_row_idx(_stack_design_rows),
+                    cluster_ids,
+                    self.cluster,
+                )
+            elif self.cluster == "unit_subexp":
+                warnings.warn(
+                    "StackedDiD with survey_design= and no survey_design.psu "
+                    "uses each unit as its own PSU for the survey variance; "
+                    "cluster='unit_subexp' does not apply there, because a "
+                    "unit that appears in several sub-experiments is one "
+                    "sampled unit. Name the sampling unit in "
+                    "survey_design.psu to choose a different PSU.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
-            # Compute TSL variance
-            vcov = compute_survey_vcov(X, resid_orig, resolved_composed)
+            # Domain estimation (REGISTRY StackedDiD, survey-domain Note): the
+            # stack is a domain of the supplied sample. Every unit with no row
+            # in it gets one row of zeros, so its PSU and stratum stay in the
+            # stratum means, the PSU counts, the FPC and df_survey.
+            outside = np.setdiff1d(
+                np.concatenate([_unit_first_row, np.flatnonzero(_unit_codes < 0)]),
+                _stack_design_rows,
+            )
+            resolved_domain = resolved_survey.subset_to_units_by_row_idx(
+                np.concatenate([_stack_design_rows, outside]),
+                np.concatenate([composed_weights, np.zeros(len(outside))]),
+            )
+            vcov = compute_survey_vcov(
+                np.vstack([X, np.zeros((len(outside), X.shape[1]))]),
+                np.concatenate([Y - X @ coef, np.zeros(len(outside))]),
+                resolved_domain,
+            )
+            if resolved_domain.lonely_psu == "remove" and resolved_domain.strata is not None:
+                # With every weighted stacked row in a stratum of one PSU, no
+                # variance is estimated: NaN, not the zero that the strata
+                # outside the stack add up to.
+                _used_strata = resolved_domain.strata[resolved_domain.weights > 0]
+                _psus_per_stratum = pd.Series(resolved_domain.psu).groupby(resolved_domain.strata)
+                if (_psus_per_stratum.nunique().loc[np.unique(_used_strata)] < 2).all():
+                    vcov = np.full_like(vcov, np.nan)
 
-            # Recompute survey metadata on the stacked resolved design
+            # PSU and stratum counts and df_survey describe the full design, the
+            # weight summaries the stacked rows.
             raw_w_stacked = (
                 stacked_df[survey_design.weights].values.astype(np.float64)
                 if survey_design.weights is not None
                 else np.ones(n_stacked, dtype=np.float64)
             )
-            survey_metadata = compute_survey_metadata(resolved_composed, raw_w_stacked)
+            survey_metadata = compute_survey_metadata(resolved_domain, raw_w_stacked)
             if survey_metadata.df_survey is not None and survey_metadata.df_survey <= 0:
                 warnings.warn(
                     "StackedDiD: the survey design has zero degrees of freedom "
@@ -1588,15 +1545,12 @@ class StackedDiD(BaseEstimator):
         # Original units count under either clustering: a unit reused across
         # sub-experiments is one independent unit.
         _psu = getattr(survey_design, "psu", None)
-        _codes = (
-            stacked_df[unit].to_numpy()
-            if _psu is None
-            else stacked_df.groupby(
-                [c for c in (survey_design.strata, _psu) if c is not None], observed=True
-            )
-            .ngroup()
-            .to_numpy()
-        )
+        if _psu is None:
+            _codes = stacked_df[unit].to_numpy()
+        else:
+            assert resolved_survey is not None and resolved_survey.psu is not None
+            assert _stack_design_rows is not None
+            _codes = resolved_survey.psu[_stack_design_rows]
         _cells: Dict[Any, List[List[np.ndarray]]] = {}
         _used = np.flatnonzero(composed_weights > 0)
         for (h, _), _rows in pd.Series(_used).groupby(
@@ -1804,57 +1758,11 @@ class StackedDiD(BaseEstimator):
         ``anticipation=0`` these are the rules of Wing et al. (2024),
         Appendix A. Never-treated units (``A_s = inf``) satisfy both.
         """
-        return self._control_mask_at(a, ft, self.anticipation)
-
-    def _control_mask_at(self, a: int, ft: np.ndarray, shift: int) -> np.ndarray:
-        """The clean-control rule with the cutoff moved out by ``shift`` periods
-        (``shift = anticipation`` is the rule in force; ``shift = 0`` is the
-        paper's rule, which :meth:`_units_lost_to_anticipation_cutoff` compares
-        against)."""
         if self.control_group == "not_yet_treated":
-            return ft > a + self.kappa_post + shift
+            return ft > a + self.kappa_post + self.anticipation
         if self.control_group == "strict":
-            return ft > a + self.kappa_post + self.kappa_pre + shift
+            return ft > a + self.kappa_post + self.kappa_pre + self.anticipation
         return np.isinf(ft)  # never_treated
-
-    def _units_lost_to_anticipation_cutoff(
-        self,
-        adoption_events: List[Any],
-        T_min: int,
-        T_max: int,
-        unit_info: pd.DataFrame,
-        *,
-        ft_col: str = "_first_treat",
-    ) -> Dict[Any, int]:
-        """Units the anticipation term keeps out of EVERY sub-experiment.
-
-        Compares stack membership under the cutoff in force with membership
-        under the same cutoff without its ``anticipation`` term: the treated
-        units of every event that passes IC1 and has a clean control, plus
-        those controls. Returns ``{cohort: number of units}`` for the units in
-        the second set only (empty when ``anticipation == 0`` or under
-        never-treated controls). Completeness of the event windows is not
-        considered; a survey fit refuses incomplete windows separately.
-        """
-        if self.anticipation == 0 or self.control_group == "never_treated":
-            return {}
-        ft = unit_info[ft_col].values
-
-        def members(shift: int) -> np.ndarray:
-            inside = np.zeros(len(ft), dtype=bool)
-            for a in adoption_events:
-                a_int = int(a)
-                if not self._window_fits(a_int, T_min, T_max):
-                    continue
-                controls = self._control_mask_at(a_int, ft, shift)
-                if not controls.any():
-                    continue
-                inside |= controls | (ft == a)
-            return inside
-
-        lost = members(0) & ~members(self.anticipation)
-        cohorts, counts = np.unique(ft[lost], return_counts=True)
-        return {c: int(n) for c, n in zip(cohorts.tolist(), counts.tolist())}
 
     def _window_fits(self, a: int, T_min: int, T_max: int) -> bool:
         """IC1: the event window ``[a - kappa_pre - anticipation, a + kappa_post]``
