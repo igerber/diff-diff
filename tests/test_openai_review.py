@@ -3195,6 +3195,43 @@ def test_ai_review_job_keeps_its_token_out_of_the_checkout():
         assert re.search(r"^          persist-credentials: false$", step, re.MULTILINE)
 
 
+@pytest.mark.parametrize(
+    "anchor, grep_error, expected",
+    [("example-123", False, 0), ("123-example", False, 1), ("example", True, 2)],
+)
+def test_docs_search_anchor_guard(tmp_path, anchor, grep_error, expected):
+    """Run the actual step under errexit, with both later shim checks passing."""
+    bash = shutil.which("bash")
+    if not bash or (os.name == "nt" and pathlib.Path(bash).parent.name.lower() == "system32"):
+        pytest.skip("requires Bash, not the Windows WSL launcher")
+
+    path = _SCRIPT_PATH.parents[2] / ".github" / "workflows" / "docs-tests.yml"
+    steps = re.split(r"^      - ", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    (guard,) = (s for s in steps if s.startswith("name: Guard search-anchor invariants"))
+    script = _block_scalar(guard, "run")
+    if grep_error:
+        # Simulate a read error on the first grep only, even when running as root.
+        script = "grep() { unset -f grep; return 2; }\n" + script
+
+    html = tmp_path / "docs" / "_build" / "html"
+    page = html / "tutorials" / "nested" / "example.html"
+    page.parent.mkdir(parents=True)
+    page.write_text(f'<section id="{anchor}">', encoding="utf-8")
+    (html / "search.html").write_text("searchtools-css-escape.js", encoding="utf-8")
+    (html / "_static").mkdir()
+    (html / "_static" / "searchtools.js").write_text("htmlToText", encoding="utf-8")
+
+    result = subprocess.run(
+        [bash, "-e", "-o", "pipefail", "-c", script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    if expected == 1:
+        assert "example.html" in result.stdout
+
+
 class TestCiWorkflowLabelEventGuard:
     """The expensive CI matrices — rust-test.yml, notebooks.yml,
     docs-tests.yml — are gated on the `ready-for-ci` label and list
