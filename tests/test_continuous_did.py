@@ -1906,23 +1906,84 @@ class TestNearSingularSplineVariance:
         res, msgs = self._narrow(0.045, degree=1)
         assert not msgs and np.isfinite(res.dose_response_att.effects).all()
 
-    def test_losing_only_a_barely_passed_knot_is_no_loss(self):
-        """A wide cohort whose lowest dose is just below a knot: the solver drops
-        that knot's term, and the curve at the doses is unchanged."""
-        from diff_diff.continuous_did import _dose_fit_operator, _loses_local_curve
-        from diff_diff.continuous_did_bspline import bspline_design_matrix
+    @staticmethod
+    def _beside_wide(dose, dy, dvals, weights=None, reverse=False, **kw):
+        """Cohort 2 with these doses and changes, a never-treated-in-panel
+        cohort spanning [1.2, 9.2], and 60 controls."""
+        from diff_diff import SurveyDesign
 
-        doses = np.linspace(1.0, 5.0, 40)
-        for lo, knot, hi, lost in ((0.0, 1.001, 9.0, False), (-4e3, 2e3, 4e3, True)):
-            knots = np.r_[np.full(4, lo), knot, np.full(4, hi)]
-            op = _dose_fit_operator(bspline_design_matrix(doses, knots, 3), None)
-            assert op["basis"].shape[1] < 5
-            assert _loses_local_curve(doses, knots, 3, op) is lost
-        # Two distinct doses: nothing at the doses themselves is lost.
-        two = np.repeat([1.0, 5.0], 20)
-        knots = np.r_[np.zeros(4), np.full(4, 9.0)]
-        op = _dose_fit_operator(bspline_design_matrix(two, knots, 3), None)
-        assert op["basis"].shape[1] == 2 and not _loses_local_curve(two, knots, 3, op)
+        n = len(dose)
+        d = np.r_[dose, np.linspace(1.2, 9.2, 60), np.zeros(60)]
+        g = np.repeat([2, 9, 0], [n, 60, 60])
+        y = np.r_[dy, np.zeros(60), 0.01 * np.cos(np.arange(60))]
+        unit = np.arange(n + 120)[::-1] if reverse else np.arange(n + 120)
+        w = np.r_[np.ones(n) if weights is None else weights, np.ones(120)]
+        data = pd.concat(
+            [
+                pd.DataFrame(
+                    dict(unit=unit, period=t, first_treat=g, dose=d, outcome=y * (t == 2), w=w)
+                )
+                for t in (1, 2)
+            ],
+            ignore_index=True,
+        )
+        fit_kw = {} if weights is None else {"survey_design": SurveyDesign(weights="w")}
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(dvals=dvals, **kw).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", **fit_kw
+            )
+        return res, [m for m in (str(c.message) for c in caught) if "identify" in m or "close" in m]
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("spread", [0.0, 1e-7, 1e-6])
+    def test_tight_dose_groups_do_not_give_a_curve_between_them(self, spread, n_boot):
+        """Three groups 0.005 apart act as three doses: the cubic between them
+        is not known. ATT(5.0975) was -0.5 for -0.125, ACRT(5.1) 200 for 0."""
+        i = np.arange(60)
+        dose = np.tile([5.095, 5.1, 5.105], 20) + spread * (i // 3 - 9.5)
+        res, msgs = self._beside_wide(
+            dose, ((dose - 5.1) / 0.005) ** 3, [5.0975, 5.1], n_bootstrap=n_boot, seed=1
+        )
+        att, acrt = res.dose_response_att, res.dose_response_acrt
+        assert len(msgs) == 1 and "cohort 2" in msgs[0]
+        assert np.isnan([att.effects[0], att.se[0]]).all()
+        assert np.isnan([*acrt.effects, *acrt.se, res.overall_acrt_se]).all()
+        assert np.isfinite([res.att, res.se]).all()
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_a_tiny_weight_drops_nothing(self, reverse):
+        i = np.arange(60)
+        dose, w = np.linspace(1.2, 5.0, 60), np.ones(60)
+        w[0] = 1e-26
+        res, msgs = self._beside_wide(dose, dose + 0.1 * np.sin(i), [3.0], w, reverse)
+        assert not msgs
+        assert res.dose_response_att.effects[0] == pytest.approx(3.0, abs=0.05)
+        assert np.isfinite(res.dose_response_att.se[0])
+
+    def test_losing_only_a_barely_passed_knot_is_no_loss(self, monkeypatch):
+        """The lowest dose is just below a knot: the solver drops a direction
+        that changes no level or slope at the reported doses, so they stay."""
+        import diff_diff.continuous_did as cdid
+
+        ranks, real = [], cdid._dose_fit_operator
+
+        def spy(psi, w):
+            op = real(psi, w)
+            ranks.append((op["basis"].shape[1], psi.shape[1]))
+            return op
+
+        def knots(doses, degree, num_knots):
+            return np.r_[np.full(4, 1.2), 2.001, np.full(4, 9.2)], degree
+
+        monkeypatch.setattr(cdid, "_dose_fit_operator", spy)
+        monkeypatch.setattr(cdid, "build_bspline_basis", knots)
+        dose = np.linspace(2.0, 6.0, 60)
+        res, msgs = self._beside_wide(dose, dose**2, [3.0, 5.0], num_knots=1)
+        assert (4, 5) in ranks or (4, 4) in ranks
+        assert not any("too close together" in m for m in msgs)
+        np.testing.assert_allclose(res.dose_response_att.effects, [9.0, 25.0], atol=0.01)
+        np.testing.assert_allclose(res.dose_response_acrt.effects, [6.0, 10.0], atol=0.01)
 
     def test_bootstrap_agrees(self):
         data = self._panel()

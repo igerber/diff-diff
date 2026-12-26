@@ -976,36 +976,49 @@ def _outside_row_space(
 
 
 #: Largest error, relative to the curve's own variation over the cohort's
-#: doses, with which the fitted directions may reproduce the spline.
+#: doses, with which a fit that dropped a direction may reproduce the spline.
 _LOCAL_CURVE_TOL = 1e-3
 
 
-def _loses_local_curve(
-    doses: np.ndarray, knots: np.ndarray, degree: int, op: Dict[str, Any]
-) -> bool:
-    """Whether the dose solve dropped part of the spline that these doses show.
+def _local_curve_miss(
+    op: Dict[str, Any],
+    kept: np.ndarray,
+    rows: np.ndarray,
+    local_rows: np.ndarray,
+    local_design: np.ndarray,
+) -> np.ndarray:
+    """Targets (``rows`` of the spline basis) the dose fit gets wrong.
 
-    On the cohort's own dose range, scaled to [-1, 1], the spline space is
-    spanned by the powers of the dose and one truncated power per interior
-    knot. The fitted directions must reproduce each at every dose. They do not
-    when the range is a small share of the pooled one: the solver then drops
-    the highest-order term and fits a lower-order curve. Doses that cannot
-    tell two of these functions apart are no loss here (``_outside_row_space``
-    covers them). ``op`` is the fit on the same (positive-weight) units.
+    ``local_design`` holds functions that span the spline on the cohort's own
+    dose range, at the fitted units, and ``local_rows`` their true value at
+    each target. Fitting each function without noise and reading off the target
+    shows what the dropped directions cost, in units of the curve's own size;
+    ``_outside_row_space`` sees only how small they are in the pooled basis.
     """
-    lo, hi = float(np.min(doses)), float(np.max(doses))
-    if not hi > lo:
-        return False
+    coef = (op["vs"] @ (op["basis"].T @ (op["sw"][:, np.newaxis] * local_design))) / op["col_norm"][
+        :, np.newaxis
+    ]
+    return np.max(np.abs(rows[:, kept] @ coef - local_rows), axis=1) > _LOCAL_CURVE_TOL
+
+
+def _local_spline(
+    x: np.ndarray, lo: float, hi: float, knots: np.ndarray, degree: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Values and slopes at ``x`` of functions spanning the spline on [lo, hi].
+
+    The powers of the dose, scaled to [-1, 1], and one truncated power per
+    interior knot. Slopes are per unit of the scaled dose.
+    """
     half = (hi - lo) / 2
-    u = (doses - (lo + half)) / half
-    inside = [t for t in np.unique(knots) if lo < t < hi]
-    local = np.column_stack(
-        [u**k for k in range(degree + 1)]
-        + [np.maximum((doses - t) / half, 0.0) ** degree for t in inside]
-    )
-    fitted = op["basis"] @ (op["basis"].T @ (op["sw"][:, np.newaxis] * local))
-    miss = local - fitted / op["sw"][:, np.newaxis]
-    return bool(np.max(np.abs(miss)) > _LOCAL_CURVE_TOL)
+    u = (x - (lo + half)) / half
+    value = [u**k for k in range(degree + 1)]
+    slope = [k * u ** max(k - 1, 0) for k in range(degree + 1)]
+    for t in np.unique(knots):
+        if lo < t < hi:
+            past = np.maximum((x - t) / half, 0.0)
+            value.append(past**degree)
+            slope.append(degree * past ** (degree - 1) * (x >= t))
+    return np.column_stack(value), np.column_stack(slope)
 
 
 def _spline_truncated_message(cohorts: Dict[Any, int]) -> str:
@@ -4455,18 +4468,44 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 dose_op["basis"][pos],
                 dropped=not kept_basis.all(),
             )
-            flags = all_flags[: 2 * n_grid + 1]
+            truncated = False
+            lo, hi = float(treated_doses[pos].min()), float(treated_doses[pos].max())
+            if dose_op["basis"].shape[1] < Psi.shape[1] and hi > lo:
+                # A dropped direction can be tiny in the pooled basis and still
+                # carry the cohort's curve: check every target on its own range.
+                half = (hi - lo) / 2
+                units, unit_slopes = _local_spline(treated_doses, lo, hi, knots, degree)
+                grid, grid_slopes = _local_spline(dvals, lo, hi, knots, degree)
+                mean_slope = np.average(unit_slopes[pos], axis=0, weights=sw**2)
+                miss = _local_curve_miss(
+                    dose_op,
+                    kept_basis,
+                    np.vstack(
+                        [
+                            Psi_eval,
+                            dPsi_eval * half,
+                            dpsi_bar[np.newaxis, :] * half,
+                            (dPsi_treated[pos] - dpsi_bar[np.newaxis, :]) * half,
+                            Psi[pos],
+                        ]
+                    ),
+                    np.vstack(
+                        [
+                            grid,
+                            grid_slopes,
+                            mean_slope[np.newaxis, :],
+                            unit_slopes[pos] - mean_slope,
+                            units[pos],
+                        ]
+                    ),
+                    units,
+                )
+                all_flags = all_flags | miss[: all_flags.size]
+                # Wrong at the cohort's own doses: the solver fitted a
+                # lower-order curve, so the whole curve is withheld.
+                truncated = bool(miss[all_flags.size :].any())
+            flags = all_flags[: 2 * n_grid + 1] | truncated
             mix = all_flags[2 * n_grid + 1 :]
-            # Doses so close together that the solver fitted a lower-order
-            # curve: the row-space check cannot see how large the dropped part
-            # is, so the whole curve is withheld.
-            truncated = _loses_local_curve(
-                treated_doses[pos],
-                knots,
-                degree,
-                {"basis": dose_op["basis"][pos], "sw": dose_op["sw"][pos]},
-            )
-            flags = flags | truncated
             unidentified = {
                 "truncated": truncated,
                 "att_d": flags[:n_grid],
