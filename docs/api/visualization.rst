@@ -91,7 +91,9 @@ Example
 plot_honest_event_study
 -----------------------
 
-Event study plot with honest confidence intervals.
+Event study plot with the standard confidence interval of each period. Beside the
+periods it shows the robust confidence interval of the ``HonestDiD`` fit once, at its
+target: the average post-treatment effect unless ``l_vec`` says otherwise.
 
 .. autofunction:: diff_diff.plot_honest_event_study
 

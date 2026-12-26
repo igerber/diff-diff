@@ -2414,7 +2414,7 @@ class TestDfConvention:
         lon = {u: -100 + rng.uniform(-2, 2) for u in units}
         data["lat"] = data["unit"].map(lat)
         data["lon"] = data["unit"].map(lon)
-        kw = dict(outcome="y", treatment="group", post="post", unit="unit")
+        kw = dict(outcome="y", treatment="group", post="post", unit="unit", time="time")
         common = dict(
             vcov_type="conley",
             cluster="unit",
@@ -2671,10 +2671,10 @@ class TestDfConventionNormal:
             conley_lag_cutoff=0,
         )
         rk = DifferenceInDifferences(**common, df_convention="normal").fit(
-            data, unit="unit", **self._kw
+            data, unit="unit", time="time", **self._kw
         )
         assert rk.p_value == pytest.approx(2 * stats.norm.sf(abs(rk.t_stat)), rel=1e-14)
-        rk_res = DifferenceInDifferences(**common).fit(data, unit="unit", **self._kw)
+        rk_res = DifferenceInDifferences(**common).fit(data, unit="unit", time="time", **self._kw)
         assert rk.p_value != rk_res.p_value
 
     def test_twfe_normal(self):

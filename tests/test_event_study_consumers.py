@@ -1106,9 +1106,10 @@ class TestPlotting:
             reference_event_times=(-1,),
         )
         fig = plot_event_study(surface, show=False, backend="plotly")
-        band_y = [round(float(v), 6) for v in fig.data[0].y]
-        # upper endpoints forward, lower endpoints reversed - verbatim.
-        assert band_y == [0.5, 2.6, 2.9, 2.5, 2.2, 0.3]
+        band_y = [None if v is None else round(float(v), 6) for v in fig.data[0].y]
+        # One run on each side of the reference period: upper endpoints
+        # forward, lower endpoints reversed - verbatim.
+        assert band_y == [0.5, 0.3, None, 2.6, 2.9, 2.5, 2.2]
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1158,8 +1159,7 @@ class TestPlotting:
 
     def test_honest_plot_skips_rows_excluded_by_honest(self):
         # A zero-SE TRAILING row survives the consecutive-grid check but
-        # is excluded from beta_hat; the honest plotter must not paint it
-        # with the aggregate honest interval (scalar-bounds path), must
+        # is excluded from beta_hat; the honest plotter must not show it, must
         # accept per-period bounds keyed on the RETAINED set, and must
         # reject an explicit request for the excluded row.
         from diff_diff.visualization import plot_honest_event_study
@@ -1178,7 +1178,7 @@ class TestPlotting:
             h = compute_honest_did(surface, M=0.5)
         assert h.post_periods_used == [0]  # row 1 excluded (zero SE)
 
-        # Scalar-bounds path: only retained rows are plotted.
+        # Without per-period bounds: only retained rows are plotted.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             ax = plot_honest_event_study(h, show=False)

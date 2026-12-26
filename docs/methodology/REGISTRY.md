@@ -595,7 +595,7 @@ of `docs/v4-design.md`; `source="TwoWayFixedEffects"`, `estimation_spec` and
 the authoritative `post_periods` partition recorded as provenance). The
 static 0/1-dummy contract below is unchanged; in event-study mode `time=` is
 the CALENDAR column (keyword), and the static dummy parameter is `post=`
-(row M-082; `time=` was its deprecated alias through 3.13 and raises in static mode since 4.0, row M-083).
+(row M-082; `time=` was its deprecated alias through 3.13 and raises in static mode since 4.0, row M-083, except next to `post=` with `vcov_type="conley"`, row M-158).
 
 *Designs:*
 ```
@@ -632,6 +632,15 @@ retired at 4.0 with it, row M-007 done).
   (last half of the calendar) was a silent guess and is deliberately not
   carried into the merged mode - omission raises with a message naming the
   rejected default. The midpoint default is gone at 4.0 with the class.
+- **Note (order of the periods):** the default reference period, the rows of the
+  surface, and the calendar order that `HonestDiD`, `PreTrendsPower` and the plots
+  read from it follow the declared order of an ordered categorical `time` column
+  (observed categories only). Any other column sorts by value, so strings and
+  unordered categoricals sort alphabetically. Until 4.3 an ordered categorical
+  sorted by label too, which measured the estimates against the wrong default
+  reference. When its labels do not increase in the declared order (months 11, 12, 1,
+  2), `PreTrendsPower` cannot read distances from them and falls back to the
+  count-based direction, with a warning.
 
 *Inference:*
 - **Note:** Standard errors at the rounding level of the outcome are withheld, in static
@@ -7407,12 +7416,15 @@ Three fixtures: `mpdta` (real; non-`1..T` period labels; provenance `data(mpdta,
   event-study CALENDAR container route - since 4.0 the only TWFE path -
   fails closed instead: it rejects non-chronological declared partitions
   outright (row M-010).
-  - **Note (string calendar labels):** chronology on the calendar route is
-    `sorted()` order - verifiable for numeric/Period/Timestamp labels, but
+  - **Note (string calendar labels):** for an ordered categorical time column,
+    chronology on the calendar route is the declared order of its categories, and no
+    warning is given (see `Note (order of the periods)` under TwoWayFixedEffects).
+    For any other column it is `sorted()` order - verifiable for numeric/Period/Timestamp labels, but
     for STRING labels lexical order is only ASSUMED chronology (unpadded
     numeric suffixes sort `'c10'` before `'c2'`), and a mismatch would
     silently shift the positional `l_vec` target. The calendar route emits
-    a `UserWarning` on string labels recommending orderable label types.
+    a `UserWarning` on string labels without a declared order, recommending
+    orderable label types.
     First-party surfaces are internally CONSISTENT either way - the
     estimator sorted its calendar the same way at fit time, so the fit's
     own ordering (reference selection, partition suffix semantics, plot
@@ -7599,7 +7611,7 @@ Violation types:
 
 - **Note (paper-supported alternative — Wald pretest form):** the library retains the Wald noncentral-χ² form as `pretest_form='wald'`. NIS is the paper's primary analysis convention (used for all 12 surveyed papers' empirical exercises in Section I), but the Wald form is also a paper-supported alternative: Roth's Propositions 1, 3, and 4 apply to any (measurable) acceptance region for the conditional moments (Props 1+3) and to any convex acceptance region for the variance-reduction guarantee (Prop 4). The Wald ellipsoid is convex, so Propositions 1, 3 and 4 apply; Proposition 2 (bias amplification under a monotone pre-trend) is stated for the NIS box under Assumption 1 and is not claimed for the Wald form. Wald is faster (no MVN CDF call) and matches the pre-PR-B shipped numerical baseline. Use Wald for backwards-compat / speed; use NIS for canonical paper alignment and R `pretrends` parity.
 
-- **Note (convention — `linear` violation pattern, γ-unit MDV):** `_get_violation_weights('linear')` consumes actual pre-period relative-time labels threaded through `fit()` (PR-B 2026-05-17 resolution of the PR-A linear-pattern deviation). When `relative_times` is provided, weights = `t_ref - t` (signed) with NO L2 normalization, so `δ_pre = M · (t_ref - t)` is Roth's `δ_t = γ · t` line with `γ = -M`. Power and MDV depend only on `|γ|` (Wald power is quadratic in δ; the NIS box is symmetric under `Y -> -Y`), so the reported MDV equals `|γ|`. When every tested period precedes the reference (every route's default) the weights equal `|t|`; with tested periods on both sides of an interior reference, the earlier `|t|` weights described a V, not a line (fixed 2026-12; pre-fix weights `[1, 1]` instead of `[1, -1]` for pre-periods `[1, 3]` around reference 2). **The relative times are REFERENCE-ANCHORED on common-reference routes (2026-08 correction):** Roth's violation is normalized like the coefficients — it must vanish at the omitted period (his labeling puts the reference at `t = 0`) — so the threaded values are `t - t_ref`, not raw treatment-relative event labels: the TWFE event-study calendar container route derives them from the surface's `reference_period` provenance (`_coerce_relative_times_from_reference`; the removed MultiPeriodDiDResults route did the same), the CS universal route anchors at the singleton `reference_event_times`, SunAbraham at its recorded common reference (`e = -1 - anticipation`, or the one fallback period every cohort shares; a fit with more than one base is refused), and the `EventStudyResults` container at its single marked reference row (else the singleton provenance). Raw labels are retained ONLY where no common reference exists (CS `base_period="varying"` — covered by the varying-base warning and the DEFERRED.md transformation row). Before the correction the CS/SA/container routes passed raw treatment-relative labels, overstating the violation at each pre-period by the reference offset (e.g. weights `[3, 2]` instead of `[2, 1]` for pre `[-3, -2]` around `t_ref = -1`) and understating γ-unit MDV correspondingly. Callers that bypass `fit()` and supply only `n_pre` retain the previous count-based, L2-normalized `[n_pre-1, ..., 0]` direction (preserves shipped Wald numerical baselines for unit tests). **Calendar period-label coverage:** on the calendar container route (the removed `MultiPeriodDiDResults`'s successor), the relative-time derivation supports numeric labels (`int` / `float` / `np.int64`) and `pandas.Period` / `pandas.Timestamp` / `pandas.Timedelta` labels (via Period arithmetic in the frequency's base unit - a `2M` grid is counted in months, so its weights are `[6, 4, 2]` and the MDV is per month - or exact elapsed days respectively; datetime labels arrive as `pandas.Timestamp` on the producer route). Elapsed days are exact, not floored: before 2026-12 they were whole days (`Timedelta.days`), so hourly labels all became offset -1. Timezone-aware datetimes are compared in UTC (Python subtracts aware datetimes sharing a tzinfo in wall-clock time, which miscounts across a daylight-saving change), and offsets beyond the ~292-year nanosecond range are supported. Python `datetime` / `date` / `timedelta` and numpy `datetime64` / `timedelta64` labels are converted the same way: the integer tick difference is exact, then rounded once to `float64` days (offsets closer than `float64` resolution, such as 365 days and 365 days plus 1 ns, coincide). TWFE event-study labels from a datetime / timedelta column are pandas `Timestamp` / `Timedelta` on every pandas / numpy version, and `reference_period` / `post_periods` / `pre_periods` selectors given as pandas or numpy scalars are matched in that representation (`results_base._canonical_calendar_label`; on pandas < 2 they used to arrive as numpy scalars whose `.tolist()` gave integer nanoseconds), and a temporal selector that matches no observed period is refused. Which selector forms are guaranteed is the input contract's (`docs/input-contract.md`, the note under the clause table). For genuinely non-numeric or unordered labels (string period IDs, unranked categoricals), the helper emits an explicit `UserWarning` and falls back to the legacy count-based normalized direction — the reported MDV is then NOT in Roth's γ units. Users on string period IDs who need γ-unit MDV should re-fit with numeric labels.
+- **Note (convention — `linear` violation pattern, γ-unit MDV):** `_get_violation_weights('linear')` consumes actual pre-period relative-time labels threaded through `fit()` (PR-B 2026-05-17 resolution of the PR-A linear-pattern deviation). When `relative_times` is provided, weights = `t_ref - t` (signed) with NO L2 normalization, so `δ_pre = M · (t_ref - t)` is Roth's `δ_t = γ · t` line with `γ = -M`. Power and MDV depend only on `|γ|` (Wald power is quadratic in δ; the NIS box is symmetric under `Y -> -Y`), so the reported MDV equals `|γ|`. When every tested period precedes the reference (every route's default) the weights equal `|t|`; with tested periods on both sides of an interior reference, the earlier `|t|` weights described a V, not a line (fixed 2026-12; pre-fix weights `[1, 1]` instead of `[1, -1]` for pre-periods `[1, 3]` around reference 2). **The relative times are REFERENCE-ANCHORED on common-reference routes (2026-08 correction):** Roth's violation is normalized like the coefficients — it must vanish at the omitted period (his labeling puts the reference at `t = 0`) — so the threaded values are `t - t_ref`, not raw treatment-relative event labels: the TWFE event-study calendar container route derives them from the surface's `reference_period` provenance (`_coerce_relative_times_from_reference`; the removed MultiPeriodDiDResults route did the same), the CS universal route anchors at the singleton `reference_event_times`, SunAbraham at its recorded common reference (`e = -1 - anticipation`, or the one fallback period every cohort shares; a fit with more than one base is refused), and the `EventStudyResults` container at its single marked reference row (else the singleton provenance). Raw labels are retained ONLY where no common reference exists (CS `base_period="varying"` — covered by the varying-base warning and the DEFERRED.md transformation row). Before the correction the CS/SA/container routes passed raw treatment-relative labels, overstating the violation at each pre-period by the reference offset (e.g. weights `[3, 2]` instead of `[2, 1]` for pre `[-3, -2]` around `t_ref = -1`) and understating γ-unit MDV correspondingly. Callers that bypass `fit()` and supply only `n_pre` retain the previous count-based, L2-normalized `[n_pre-1, ..., 0]` direction (preserves shipped Wald numerical baselines for unit tests). **Calendar period-label coverage:** on the calendar container route (the removed `MultiPeriodDiDResults`'s successor), the relative-time derivation supports numeric labels (`int` / `float` / `np.int64`) and `pandas.Period` / `pandas.Timestamp` / `pandas.Timedelta` labels (via Period arithmetic in the frequency's base unit - a `2M` grid is counted in months, so its weights are `[6, 4, 2]` and the MDV is per month - or exact elapsed days respectively; datetime labels arrive as `pandas.Timestamp` on the producer route). Elapsed days are exact, not floored: before 2026-12 they were whole days (`Timedelta.days`), so hourly labels all became offset -1. Timezone-aware datetimes are compared in UTC (Python subtracts aware datetimes sharing a tzinfo in wall-clock time, which miscounts across a daylight-saving change), and offsets beyond the ~292-year nanosecond range are supported. Python `datetime` / `date` / `timedelta` and numpy `datetime64` / `timedelta64` labels are converted the same way: the integer tick difference is exact, then rounded once to `float64` days (offsets closer than `float64` resolution, such as 365 days and 365 days plus 1 ns, coincide). TWFE event-study labels from a datetime / timedelta column are pandas `Timestamp` / `Timedelta` on every pandas / numpy version, and `reference_period` / `post_periods` / `pre_periods` selectors given as pandas or numpy scalars are matched in that representation (`results_base._canonical_calendar_label`; on pandas < 2 they used to arrive as numpy scalars whose `.tolist()` gave integer nanoseconds), and a temporal selector that matches no observed period is refused. Which selector forms are guaranteed is the input contract's (`docs/input-contract.md`, the note under the clause table). String labels count as numbers only when all periods from the tested ones to the reference are consecutive whole numbers, such as years; `"202312", "202401"` are one month apart, not 89 (integer year-month codes are still subtracted as numbers: GitHub issue #1158). For other string labels and non-numeric or unordered labels (string period IDs, unranked categoricals), the helper emits an explicit `UserWarning` and falls back to the legacy count-based normalized direction — the reported MDV is then NOT in Roth's γ units. Users on string period IDs who need γ-unit MDV should re-fit with numeric labels.
 - **Note (CS varying-base input — warned, not rejected):** the `linear` construction `δ_pre = M · (t_ref - t)` assumes pre-period coefficients are LEVELS against one common reference period. CallawaySantAnna `base_period="varying"` (the CS default) pre-treatment effects are consecutive-period comparisons — under a linear underlying trend each shifts by the slope times the gap between its observed periods (constant increments on an evenly spaced grid), not by values proportional to `|t|` — so linear power/MDV computed on them target a different violation shape. Both CS-sourced input routes (the native results object and the `EventStudyResults` container, which also warns fail-safe on `base_period=None` provenance) emit a `UserWarning` recommending `base_period='universal'`, mirroring HonestDiD's universal-base warning. (Admitted Stacked-sourced containers — row M-024 — are universal-base by construction and never trip this warning from a producer-built container; the guard messages derive the producer from `surface.source`.) Universal-base fits on GAPPED grids do not merely warn — they fail closed via the common-reference guard (`reference_event_times` provenance; see the HonestDiD note), because cohort-specific positional bases make the violation space ill-defined regardless of the pattern. DiagnosticReport / BusinessReport withhold the power tier on varying-base fits for every violation shape (`tier_reason_code="varying_base"`; the MDV is still reported, as a shift in the consecutive-period comparisons), because no coefficient-space benchmark there is a level violation comparable with the effect (a level gap that closes at the reference moves only the last comparison). Transforming an outcome-level violation through each coefficient's actual base mapping (or requiring universal base) needs a methodology derivation and is tracked in DEFERRED.md.
 
 *Standard errors:*
@@ -7946,7 +7958,7 @@ size record       the candidate's two size checks and their cause, kept on the s
 - **Note (fixed versus resampled outcomes):** units are resampled by default under random assignment (`resample_units=None` resolves to `True` there); with `treated_units` nothing is resampled and `resample_units=True` is refused. With `resample_units=False` the panel is used as observed and only the assignment is random; BDM note that in that case "the exact rejection rate we should expect is not known, and may be different from 5 percent even for a correctly sized test" (p.258), so the size check against `alpha` carries that caveat. Mizushima-Powell and Coglianese-Fang assign placebos on fixed outcomes.
 - **Note (declared adoption dates):** adoption periods are declared, not drawn. BDM's main design draws one passage year at random from an interior window; that variant is not implemented. Each declared period must be a period of the untreated panel with at least two earlier periods (a library minimum). With `treated_units` the declared period fixes the length of the post window, and every period at which a window of that shape fits is used as a placebo adoption date: the fixed-units counterpart of a drawn date, taken from Doudchenko et al. (2019).
 - **Note (units as the assignment level):** treatment is assigned, and units are resampled, at the level of the `unit` column. Designs whose assignment or dependence sits above the unit (survey designs, clusters of units) are not supported; `survey_design` is refused. With `resample_units=True`, a candidate whose `cluster` names a column other than the unit column is refused: a unit drawn twice gets a fresh id in the unit column only, so its copies would share one cluster and the candidate's inference would no longer be the one it has on the real panel. With `resample_units=False` the panel and its clusters are used as observed, so any cluster column is accepted. With `treated_units` a candidate whose `cluster` names a column other than the unit column is refused as well, for a different reason: the random-units check assigns placebo treatment unit by unit, so it would spread treatment over more clusters than the declared units occupy and could pass inference that fails for them.
-- **Note (Conley standard errors):** a candidate with `vcov_type="conley"` is refused. `DifferenceInDifferences` and static `TwoWayFixedEffects` take the Conley time dimension from the 0/1 post indicator they are fitted with, so on a multi-period placebo panel every pre-period (and every post-period) would be treated as one period, contradicting the within-calendar-period spatial sum and period-distance serial kernel of the Conley section below; under unit resampling, copies of a unit would also share one location.
+- **Note (Conley standard errors):** a candidate with `vcov_type="conley"` is refused. on a multi-period placebo panel `DifferenceInDifferences` and static `TwoWayFixedEffects` need the calendar column as `time=` (Conley section below), which is not passed to a candidate; under unit resampling, copies of a unit would also share one location.
 - **Note (anticipation):** a candidate with a non-zero `anticipation` is refused. Its aggregate averages periods before adoption, where no effect is injected, so bias and coverage would be scored against the wrong target.
 - **Note (common-timing candidates):** `DifferenceInDifferences` and `TwoWayFixedEffects` are fitted with a time-invariant group indicator and one post indicator, so they are refused under a staggered declaration.
 - **Note (calendar gaps):** `StackedDiD` needs the period just before adoption to exist. On a calendar with gaps it is refused by the pre-flight when every declared adoption period follows a gap; otherwise the affected replicates are counted as losses. With `treated_units` a window is taken by position in the sorted periods and can span a gap; a candidate that needs consecutive calendar periods (`StackedDiD`; `EfficientDiD` with `pt_assumption="post"`) loses those dates and draws, which count toward the 10% rule of each check, and is refused by the pre-flight only when it fits no placebo date.
@@ -8191,6 +8203,21 @@ should be a deliberate user choice.
   surface, where only the result's own `reference_period` metadata verified, went at 4.0). An estimated zero-SE row - even one with
   effect exactly 0.0 but a positive count - cannot be promoted past the gate (it is
   excluded on implicit selection and raises when explicitly requested).
+- **Note (`plot_honest_event_study` target):** `HonestDiD.fit()` returns one robust
+  interval, for one linear combination of the post-treatment effects (their equal-weight
+  average unless `l_vec` is given). It says nothing about a single period, and nothing about
+  a pre-treatment period, so the plot draws it once, beside the periods, labeled with
+  `target_label`, with `original_estimate`. An `l_vec` that selects one effect is labeled
+  with its period, as "on-impact" only where treatment starts (event time 0, dCDH horizon 1,
+  the first declared post period of a calendar fit): with `anticipation=k` the first element
+  is event time `-k`. The periods have their standard intervals only: the ones the estimator
+  stored, on every input route and at its own `alpha` (`UserWarning` if it differs from the
+  one of `HonestDiD`); an interval it withheld is not drawn. Only a row that stores none, on
+  a hand-built surface, gets one from its SE.
+  An interval that is not finite is not drawn and the legend gives its bounds. If the
+  caller sets `event_study_bounds`, those intervals are drawn at the periods they name, and
+  the target is not drawn. Until 4.3 the one interval was repeated at every estimated
+  period (#1160).
 
 **Reference implementation(s):**
 - R: `fixest::coefplot()` with reference category shown at 0 with no CI
@@ -8556,15 +8583,66 @@ Newey-West-style Bartlett temporal HAC on panel data.
 - **Panel block-decomposed (Phase 2):** Additionally pass the three
   co-required kwargs `conley_time` (n-length array), `conley_unit` (n-length
   array), and `conley_lag_cutoff=<int>` (non-negative). `TwoWayFixedEffects` (both
-  modes) auto-derives `conley_time` and `conley_unit` from the
-  estimator's `time` / `unit` column-name arguments; only
-  `conley_lag_cutoff` is set on the constructor.
+  modes) and `DifferenceInDifferences` take `conley_time` and `conley_unit` from
+  the `time` / `unit` column names passed to `fit`; only `conley_lag_cutoff` is
+  set on the constructor. A static fit may leave `time` out where `post` identifies
+  the period (Note on the calendar of static fits below).
 
 **Panel API restrictions (Phase 2 + Wave A):**
 - `DifferenceInDifferences(vcov_type="conley")` is supported (Wave A #118):
   pass `unit=<col>` as a fit-time argument to `fit(...)` (NOT on `__init__`;
-  unused unless Conley is set). DiD inherits the same panel block-decomposed
-  sandwich as TWFE on the two-period design.
+  unused unless Conley is set), and `time=<calendar col>` on panels with more than
+  two periods. DiD uses the same panel block-decomposed sandwich as TWFE.
+- **Note (calendar of static fits):** `DifferenceInDifferences` and static
+  `TwoWayFixedEffects` are fitted with a 0/1 `post` column, which is the calendar
+  only on a two-period panel. The `t` and `s` of the panel formula below are read from
+  `time=<calendar col>`, and the point estimate does not use that column. Without
+  `time=`, `post` is taken as the period, and a unit with several rows at one `post`
+  value raises `ValueError`. An unbalanced panel in which no unit has two rows at one
+  `post` value, though units are observed at different dates, cannot be told apart from a
+  two-period panel: pass `time=` there too. Both estimators use the
+  same post periods for all units, so each period has one `post` value: a `time=` label
+  that has both anywhere in the sample raises `ValueError`, also when no single unit has
+  both. Either the labels repeat (a month without its year), or groups are treated at
+  different dates, which needs a staggered estimator (`CallawaySantAnna`, for example).
+  The post periods need not come last or be consecutive (a policy switched on, off and on
+  again). Labels that repeat among the post periods only, or among the others only, are not
+  detected. With one row per
+  unit and `post` value the result is the same as before. Until 4.3, longer panels were accepted silently with `post`
+  as the period, so the spatial sum paired rows of different dates and
+  `conley_lag_cutoff` counted `post` steps (on a balanced panel without covariates that is
+  the Conley SE of the data averaged to one row per unit and `post` value).
+  `time=` without `vcov_type="conley"` raises.
+  Mean SE and coverage of a 95% interval with 300 units, treatment correlated in space,
+  no effect, `conley_lag_cutoff=1`, 200 panels:
+
+  | Periods | Spatial | Serial | Spread of ATT | TWFE, `post` as period | TWFE, calendar | DiD, `post` as period | DiD, calendar |
+  |---|---|---|---|---|---|---|---|
+  | 4 | no | no | 0.105 | 0.092 (0.93) | 0.089 (0.92) | 0.131 (0.98) | 0.158 (1.00) |
+  | 4 | no | yes | 0.087 | 0.076 (0.91) | 0.063 (0.86) | 0.128 (0.95) | 0.162 (1.00) |
+  | 4 | yes | no | 0.398 | 0.179 (0.61) | 0.262 (0.81) | 0.262 (0.77) | 0.316 (0.88) |
+  | 4 | yes | yes | 0.325 | 0.151 (0.64) | 0.164 (0.67) | 0.325 (0.94) | 0.291 (0.91) |
+  | 8 | no | no | 0.080 | 0.065 (0.85) | 0.071 (0.90) | 0.110 (0.91) | 0.126 (1.00) |
+  | 8 | no | yes | 0.109 | 0.082 (0.86) | 0.064 (0.74) | 0.128 (0.92) | 0.134 (0.98) |
+  | 8 | yes | no | 0.301 | 0.128 (0.57) | 0.211 (0.83) | 0.195 (0.78) | 0.242 (0.87) |
+  | 8 | yes | yes | 0.401 | 0.164 (0.53) | 0.157 (0.56) | 0.298 (0.84) | 0.226 (0.70) |
+
+  The calendar version covers better where the correlation is spatial within a period. With
+  serial correlation it can cover less. Coverage of the 8-period calendar version by
+  `conley_lag_cutoff`:
+
+  | Spatial | Serial | TWFE, cutoff 1 / 3 / 7 | DiD, cutoff 1 / 3 / 7 |
+  |---|---|---|---|
+  | no | yes | 0.74 / 0.79 / 0.88 | 0.98 / 0.99 / 0.98 |
+  | yes | no | 0.83 / 0.83 / 0.83 | 0.87 / 0.89 / 0.86 |
+  | yes | yes | 0.56 / 0.56 / 0.57 | 0.70 / 0.74 / 0.70 |
+
+  In this simulation, with serial correlation alone, a longer cutoff improved coverage for
+  TWFE (DiD was above 0.95 at every cutoff). With both kinds, neither estimator reached
+  0.95 at any of the three cutoffs. The panel formula leaves out pairs of neighboring
+  units in different periods (GitHub issue #1134), and no setting adds them; adding them
+  by hand (spatial times serial kernel, cutoff 7) gave 0.63 for TWFE and 0.77 for DiD, so
+  they are only part of the gap here.
 - `SyntheticDiD(vcov_type="conley")` raises `TypeError`. SyntheticDiD uses
   bootstrap/jackknife/placebo variance, not the analytical sandwich.
 - TWFE's default auto-cluster on the Conley path is silently dropped (no
@@ -8626,7 +8704,9 @@ difference is 89, so a `lag_cutoff=1` request silently drops valid lag-1
 serial pairs in R. diff-diff normalizes `time` to dense panel-period codes
 `0..T-1` via `np.unique(return_inverse=True)` before the lag computation,
 so `conley_lag_cutoff` always counts panel periods regardless of label
-encoding (int year, YYYYMM, datetime64, `pd.Period`, strings). On dense
+encoding (int year, YYYYMM, datetime64, `pd.Period`, strings). An ordered
+categorical counts in the declared order of its observed categories; every other
+label sorts by value (strings alphabetically, also in an unordered categorical). On dense
 integer labels (the parity-test convention), the two paths produce
 bit-identical results. For non-dense encodings, diff-diff is the more
 robust default; pass `time` as a dense integer index for bit-exact R parity.
@@ -8782,6 +8862,7 @@ metrics (`"haversine"`, `"euclidean"`) satisfy this by construction.
 **Edge cases / restrictions:**
 - `DifferenceInDifferences(vcov_type="conley")` is supported (Wave A #118): pass `unit=<col>` to `fit(...)` (NOT on `__init__`; unused unless Conley is set; not part of `get_params()` / `set_params()`).
 - `TwoWayFixedEffects` (both modes) / `DifferenceInDifferences` `+ vcov_type="conley"` without `conley_lag_cutoff` → `ValueError`.
+- `DifferenceInDifferences` / static `TwoWayFixedEffects` `(vcov_type="conley")` without `time=` when a unit has several rows with one `post` value → `ValueError`; `time=` on a static fit without Conley → `ValueError`.
 - `DifferenceInDifferences` / the TWFE event-study `spec="pooled"` lane (which otherwise runs without a unit id) `(vcov_type="conley")` without `unit=` at fit-time → `ValueError`.
 - `TwoWayFixedEffects(vcov_type="conley", cluster=<col>)` is supported (Wave A #119): combined spatial + cluster product kernel applies. The cluster must be time-invariant within each unit on the panel path (validator-enforced). TWFE's default auto-cluster is silently dropped on the Conley path; explicit cluster is required to opt in.
 - `DifferenceInDifferences(vcov_type="conley", cluster=<col>)`: combined kernel applies; same time-invariance contract on the panel path. DiD has no auto-cluster, so the cluster choice is fully explicit.

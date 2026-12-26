@@ -361,13 +361,13 @@ rows:
     new: "diff_diff:DifferenceInDifferences.fit[post]"
     introduced_in: "3.9"
     deprecated_in: "3.9"
-    removed_in: "4.0"
-    status: removed
-    phase: 5
-    warning: FutureWarning
+    removed_in: null
+    status: shimmed
+    phase: 2
+    warning: null
     test_ref: tests/test_v4_rename_semantic.py
     code_refs: [diff_diff/estimators.py, diff_diff/diagnostics.py, diff_diff/guides/llms-full.txt, diff_diff/guides/llms-practitioner.txt, docs/methodology/REGISTRY.md, diff_diff/power.py, diff_diff/datasets.py, diff_diff/prep_dgp.py, diff_diff/practitioner.py, diff_diff/agent_workflow.py, README.md, docs/index.rst, docs/quickstart.rst, docs/python_comparison.rst, docs/practitioner_decision_tree.rst, docs/practitioner_getting_started.rst]
-    notes: "REMOVED at the 4.0 cut (PR 2, 2026-10-18). 2x2 'time' is a 0/1 post dummy - same name as the calendar column everywhere else with a different meaning (the library's worst overload)."
+    notes: "The post-dummy meaning was REMOVED at the 4.0 cut (PR 2, 2026-10-18), and the parameter with it. Since the release after 4.3.0 the NAME 'time' is bound again with the calendar meaning only (Conley fits, [M-158]), so removed_in is null and both names bind, which is what 'shimmed' asserts here (the [M-031]/[M-082] reading); no alias of post= exists. 2x2 'time' is a 0/1 post dummy - same name as the calendar column everywhere else with a different meaning (the library's worst overload)."
   - id: M-031
     kind: param
     group: renames-post
@@ -1107,7 +1107,19 @@ rows:
     phase: 5
     code_refs: [diff_diff/twfe.py]
     test_ref: tests/test_v4_merge_mpd.py
-    notes: "DONE at the 4.0 cut (PR 4c-ii, 2026-10-25): static-mode time= raises ValueError naming post= (both-supplied keeps its own 'pass only post=' error); the M-082 FutureWarning path and twfe.py's resolve_renamed_kwarg call are gone. Spec: At 4.0, 'time' means calendar ONLY: static mode (event_study=False) passing time= raises a ValueError pointing at post= - never silently reinterpreted as a post dummy. Companion to [M-082]."
+    notes: "DONE at the 4.0 cut (PR 4c-ii, 2026-10-25): static-mode time= raises ValueError naming post= (both-supplied keeps its own 'pass only post=' error); the M-082 FutureWarning path and twfe.py's resolve_renamed_kwarg call are gone. Spec: At 4.0, 'time' means calendar ONLY: static mode (event_study=False) passing time= raises a ValueError pointing at post= - never silently reinterpreted as a post dummy. Companion to [M-082]. Narrowed by [M-158]: with vcov_type='conley' static mode takes calendar time= next to post=."
+  - id: M-158
+    kind: behavior
+    group: renames-post
+    old: "diff_diff:DifferenceInDifferences.fit[time]"
+    new: null
+    deprecated_in: "4.0"
+    removed_in: null
+    status: done
+    phase: 5
+    code_refs: [diff_diff/estimators.py, diff_diff/twfe.py, diff_diff/conley.py, diff_diff/guides/llms-full.txt, docs/methodology/REGISTRY.md]
+    test_ref: tests/test_v4_rename_semantic.py
+    notes: "Companion to [M-030], mirroring [M-083]: on DifferenceInDifferences.fit 'time' means the calendar column ONLY. 4.0 to 4.3 had no such parameter (TypeError). Since the release after 4.3.0 (user decision 2026-12-25, #1014) DifferenceInDifferences and static TwoWayFixedEffects take it with vcov_type='conley', next to post=, as the period of the spatial and serial sums; without it a unit with several rows per post value raises ValueError. time= without Conley, or without post=, raises ValueError naming post=."
   - id: M-085
     kind: behavior
     group: merge-ddd

@@ -3791,6 +3791,12 @@ def _run_map(
     return result
 
 
+def is_ordered_categorical(column: Any) -> bool:
+    """Whether a column declares the order of its labels (``Jan < Feb < Mar``)."""
+    dtype = getattr(column, "dtype", None)
+    return isinstance(dtype, pd.CategoricalDtype) and bool(dtype.ordered)
+
+
 def absorbed_fe_rank(
     data: pd.DataFrame,
     group_vars: List[str],

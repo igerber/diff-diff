@@ -1938,6 +1938,88 @@ class TestEstimatorCoverage:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("name", ["DifferenceInDifferences", "TwoWayFixedEffects"])
+class TestStaticConleyCalendar:
+    """A static Conley fit needs the generator's calendar in ``estimator_kwargs``."""
+
+    KW = dict(n_simulations=4, progress=False, seed=1)
+
+    @staticmethod
+    def _generator(rename=None):
+        from diff_diff.prep import generate_did_data
+
+        def generate(**kwargs):
+            df = generate_did_data(**kwargs)
+            xy = np.random.default_rng(0).uniform(0, 100, (int(df["unit"].max()) + 1, 2))
+            df["a"], df["b"] = xy[df["unit"], 0], xy[df["unit"], 1]
+            return df.rename(columns=rename or {})
+
+        return generate
+
+    @staticmethod
+    def _est(name):
+        import diff_diff
+
+        return getattr(diff_diff, name)(
+            vcov_type="conley",
+            conley_coords=("a", "b"),
+            conley_cutoff_km=40.0,
+            conley_metric="euclidean",
+            conley_lag_cutoff=1,
+        )
+
+    def test_calendar_in_estimator_kwargs_reaches_the_fit(self, name):
+        kw = dict(data_generator=self._generator(), n_units=40, n_periods=4, **self.KW)
+        kw["treatment_period"] = 2
+        by_period, by_post = (
+            simulate_power(self._est(name), estimator_kwargs={"unit": "unit", "time": time}, **kw)
+            for time in ("period", "post")
+        )
+        assert by_period.n_simulation_failures == 0
+        # The post column as calendar pools the periods, so its SE differs.
+        assert by_post.mean_se != pytest.approx(by_period.mean_se, rel=1e-3)
+
+    def test_two_periods_need_no_calendar(self, name):
+        """A column of the generator called ``period`` is not taken for the calendar."""
+
+        def generate(**kwargs):
+            df = self._generator({"period": "wave"})(**kwargs)
+            return df.assign(period=df["wave"] + 2 * (df["unit"] % 2))
+
+        kw = dict(data_generator=generate, n_units=40, n_periods=2, treatment_period=1, **self.KW)
+        run = simulate_power(self._est(name), estimator_kwargs={"unit": "unit"}, **kw)
+        by_wave = simulate_power(
+            self._est(name), estimator_kwargs={"unit": "unit", "time": "wave"}, **kw
+        )
+        assert run.mean_se == by_wave.mean_se
+
+    def test_without_a_calendar_the_error_says_what_is_missing(self, name):
+        with pytest.warns(UserWarning, match="simulations"):
+            with pytest.raises(RuntimeError, match="Last error: ValueError: .*needs the calendar"):
+                simulate_power(
+                    self._est(name),
+                    data_generator=self._generator(),
+                    estimator_kwargs={"unit": "unit"},
+                    n_units=40,
+                    **self.KW,
+                )
+
+    def test_mde_and_sample_size(self, name):
+        kw = dict(
+            data_generator=self._generator(),
+            estimator_kwargs={"unit": "unit", "time": "period"},
+            **self.KW,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mde = simulate_mde(self._est(name), n_units=40, max_steps=3, **kw)
+            size = simulate_sample_size(
+                self._est(name), treatment_effect=5.0, n_range=(20, 60), max_steps=3, **kw
+            )
+        assert mde.mde > 0
+        assert 20 <= size.required_n <= 60
+
+
 class TestSimulateMDE:
     """Tests for simulate_mde function."""
 
