@@ -679,20 +679,21 @@ def test_replicate_units_do_not_depend_on_the_order(seed):
     np.testing.assert_allclose(shuffled_terms, terms[order], rtol=1e-12, atol=1e-15)
 
 
-@pytest.mark.parametrize("power", [0, 48, 60, 600])
-def test_scale_of_a_replicate_outside_the_effect(power):
+@pytest.mark.parametrize("power, last", [(0, 0), (48, 0), (60, 0), (600, 0), (400, 34), (400, 292)])
+def test_scale_of_a_replicate_outside_the_effect(power, last):
     """The last replicate moves only two always-treated groups, so its scale
-    is irrelevant to every effect. Four comparison PSUs share one replicate and
+    and factors are irrelevant to every effect. Four comparison PSUs share one replicate and
     differ by 1/256 in others: they stay four PSUs."""
     data = _panel(_groups(2, [1] * 5, 0) + _groups(NEVER, [1] * 5, 5), n_periods=4)
     always = data[data["group"] < 2].assign(treatment=1)
     always[["group", "psu"]] += 10
+    always["pw"] = 2.0**-last
     data = pd.concat([data, always], ignore_index=True)
     deviation = np.zeros((12, 12))
     deviation[:6, :6] = np.eye(6)
     deviation[6:10, 6] = 1.0
     deviation[6:10, 7:11] = np.eye(4) / 256
-    deviation[10:, 11] = 1.0
+    deviation[10:, 11] = 2.0**last
     scales = np.r_[np.full(11, 0.9), 2.0**power]
     with_factors, design = _replicates(
         data,
