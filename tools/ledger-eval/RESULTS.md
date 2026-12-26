@@ -75,7 +75,7 @@ runs, and none of the published answers were made again.
 
 | Issue | Effect on these results |
 |---|---|
-| Intervals for differences resample each group by itself, not whole blocks | With whole blocks, no entry under "a difference?" changes. Judged: `told` +18 [4, 31], `disclosed` +19 [7, 29]. Mechanical: +18 [9, 28] and +11 [-3, 25] |
+| Intervals for differences resample each group by itself, not whole blocks | With whole blocks, no entry under "a difference?" changes. Judged: `told` +18 [4, 31], `disclosed` +19 [7, 29]. Mechanical: +18 [9, 28] and +11 [-3, 25]. Later runs also compare only blocks with a value for both groups. Here that changes only "Agent ledgers that were read out", still not settled: `told` +7 [-40, 43] (5 blocks), `disclosed` +23 [-6, 54] (4 blocks) |
 | The number matcher skips printed zeros, and reads table rows without outer pipes as one block | None: with zeros read, all 60 reports keep their score, and none has such a table. Later runs give such reports no mechanical score and list them, to be read by hand |
 | The judge is not asked about package fits that the recorder does not list | None found in a search of the agents' code for imports and fitting calls |
 | Runs are submitted in the drawn order, but nothing makes them start in it | The first four sessions (block 1 and the first run of block 2) began within 0.1 seconds of each other, not in the drawn order. The other 56 began in it, by the first time in each transcript |

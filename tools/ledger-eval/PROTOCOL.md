@@ -157,8 +157,8 @@ None for the 60 runs in `RESULTS.md`, which used the text above. Later runs diff
 
 Scoring:
 - Intervals for differences between groups resample whole blocks, not the runs of each group
-  by itself. A draw in which a group has no value is dropped. A difference is called one only
-  if at least 5 blocks have a value for both groups, because a report can go unscored.
+  by itself. A difference and its interval use only the blocks with a value for both groups,
+  because a report can go unscored. A difference is called one only with at least 5 of them.
 - In the mechanical check, a zero printed with two or more decimals is read as a number with
   no significant digits.
 - The mechanical check reads a table row only if the line starts with a pipe. A report with

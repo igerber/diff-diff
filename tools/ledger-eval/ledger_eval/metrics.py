@@ -509,42 +509,24 @@ def mean_interval(values, draws=4000, seed=0):
     return sum(values) / n, means[int(0.025 * draws)], means[int(0.975 * draws) - 1], n
 
 
-def difference_interval(a, b, draws=4000, seed=0):
-    """Mean of ``a`` minus mean of ``b``, with a bootstrap over whole blocks.
+def difference_interval(a, b):
+    """``(mean of a - b, low, high, blocks used)``; a bootstrap over whole blocks.
 
-    ``a`` and ``b`` are ``{block: value}``. A drawn block brings its runs of both
-    groups, so what a block's runs share cancels out. A draw in which a group has
-    no value is dropped. Last comes ``(runs of a, runs of b, blocks with both)``.
+    ``a`` and ``b`` are ``{block: value}``. Only blocks with a value for both groups
+    count: otherwise the groups could differ because their blocks do. What the runs
+    of a block share cancels out.
     """
-    a = {block: v for block, v in a.items() if v is not None}
-    b = {block: v for block, v in b.items() if v is not None}
-    runs = (len(a), len(b), len(a.keys() & b.keys()))
-    if not a or not b:
-        return None, None, None, runs
-    rng = random.Random(seed)
-    names = sorted({*a, *b})  # sorted: the order decides what a seed draws
-    diffs = []
-    for _ in range(draws):
-        drawn = rng.choices(names, k=len(names))
-        ours, theirs = [a[n] for n in drawn if n in a], [b[n] for n in drawn if n in b]
-        if ours and theirs:
-            diffs.append(sum(ours) / len(ours) - sum(theirs) / len(theirs))
-    middle = sum(a.values()) / len(a) - sum(b.values()) / len(b)
-    if not diffs:
-        return middle, None, None, runs
-    diffs.sort()
-    low, high = diffs[int(0.025 * len(diffs))], diffs[int(0.975 * len(diffs)) - 1]
-    return middle, low, high, runs
+    both = sorted(n for n in a.keys() & b.keys() if a[n] is not None and b[n] is not None)
+    return mean_interval([a[n] - b[n] for n in both])
 
 
 def settled(difference):
     """A difference is called one only when its interval leaves out zero.
 
-    With fewer than 5 blocks that have a value for both groups it is not called one:
-    the groups could differ only because their blocks do.
+    With fewer than 5 blocks the interval says too little to call it one.
     """
-    _, low, high, runs = difference
-    return low is not None and min(runs) >= 5 and (low > 0 or high < 0)
+    _, low, high, blocks = difference
+    return blocks >= 5 and (low > 0 or high < 0)
 
 
 def wilson(hits, n, z=1.959964):

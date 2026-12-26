@@ -145,19 +145,16 @@ def build(runs, second, attempts, missing):
                 result = metrics.difference_interval(
                     by_block(name, other), by_block(name, "silent")
                 )
-                if result[0] is None:
-                    continue
                 settled = metrics.settled(result)
                 data["differences"][f"{name}: {other} - silent"] = [*result, settled]
-                points = [f"{100 * v:+.0f}" for v in result[:3] if v is not None]
-                interval = f"[{', '.join(points[1:])}]" if points[1:] else "(no interval)"
-                text = f"{points[0]} points {interval}"
-                shared = result[3][2]
-                few = f" ({shared} blocks with both groups)" if shared < 5 else ""
-                verdict = "yes" if settled else f"not settled{few}"
-                rows.append([label, f"{other} - silent", text, verdict])
+                text = "-"
+                if result[3]:
+                    middle, low, high = (f"{100 * v:+.0f}" for v in result[:3])
+                    text = f"{middle} points [{low}, {high}]"
+                verdict = "yes" if settled else "not settled"
+                rows.append([label, f"{other} - silent", text, result[3], verdict])
         lines += ["## Differences between groups", ""]
-        lines += _table(["", "groups", "difference", "a difference?"], rows)
+        lines += _table(["", "groups", "difference", "blocks with both", "a difference?"], rows)
 
     rows, data["dispersion"] = [], {}
     for group in columns:
@@ -240,9 +237,12 @@ def build(runs, second, attempts, missing):
     }
     named = {k: a["unrecorded_fits"] for k, a in asked.items() if a["unrecorded_fits"]}
     data["unrecorded_fits"] = named
+    skipped = data["unrecorded_fits_not_asked"] = [k for k in runs if k not in asked]
     lines += [
         "- to check by hand for fits the recorder may have missed: "
-        + ((", ".join(named) or "none") if asked else "not asked")
+        + (", ".join(named) or ("none" if asked else "not asked"))
+        + f" (the judge was asked about {len(asked)} of {len(runs)} runs"
+        + (f"; not about {', '.join(skipped)})" if asked and skipped else ")")
     ]
     data["unread_tables"] = [k for k, r in runs.items() if metrics.unread_table(r["report"])]
     lines += [

@@ -1012,7 +1012,7 @@ def test_intervals():
     apart = metrics.difference_interval(_blocks([1.0] * 10), _blocks([0.0] * 10))
     assert apart[:3] == (1.0, 1.0, 1.0) and metrics.settled(apart)
     few = metrics.difference_interval(_blocks([1.0]), _blocks([0.0]))
-    assert few[3] == (1, 1, 1) and not metrics.settled(few)
+    assert few[3] == 1 and not metrics.settled(few)
     mixed = _blocks([0.0, 1.0] * 10)
     assert not metrics.settled(metrics.difference_interval(mixed, _blocks([1.0, 0.0] * 10)))
 
@@ -1032,15 +1032,17 @@ def test_what_a_block_shares_cancels_out_of_a_difference():
     )
 
 
-def test_a_difference_with_blocks_missing_in_one_group():
-    full, part = _blocks([0.5] * 6), {"block-00": 1.0, "block-01": None, "block-09": 1.0}
-    got = metrics.difference_interval(part, full)
-    assert got == (0.5, 0.5, 0.5, (2, 6, 1))
-    assert metrics.difference_interval({"block-01": None}, full) == (None, None, None, (0, 6, 0))
+def test_a_difference_uses_only_blocks_that_have_both_groups():
+    # equal wherever both groups have a value; the other blocks of one group hold only 1s
+    a, b = _blocks([0.0] * 5 + [1.0] * 15), _blocks([0.0] * 5 + [None] * 5)
+    assert metrics.difference_interval(a, b) == (0.0, 0.0, 0.0, 5)
+    assert metrics.difference_interval(b, a) == (0.0, 0.0, 0.0, 5)
+    none = metrics.difference_interval({"block-01": None}, a)
+    assert none == (None, None, None, 0) and not metrics.settled(none)
 
 
 @pytest.mark.parametrize("shared", [0, 4, 5])
-def test_a_difference_needs_blocks_that_have_both_groups(shared):
+def test_a_difference_needs_five_blocks_that_have_both_groups(shared):
     # by table exclusions, each group can keep only some of its blocks
     runs = {}
     for group, blocks in (("silent", range(5)), ("told", range(5 - shared, 10 - shared))):
@@ -1050,37 +1052,12 @@ def test_a_difference_needs_blocks_that_have_both_groups(shared):
             run = a_run(call(1, att(0.1)), group=group, report=f"We find {shown}.{table}")
             runs[f"{group}{n}"] = {**run, "block": f"b{n}", "usage": {}, "seconds": 1.0}
     text, data = tables.build(runs, {}, [], [])
-    mid, low, high, counts, settled = data["differences"]["mentioned: told - silent"]
-    assert (mid, low, high) == (1.0, 1.0, 1.0) and tuple(counts) == (5, 5, shared)
-    assert settled is (shared == 5)
-    assert (f"not settled ({shared} blocks with both groups)" in text) is (shared < 5)
-
-
-def test_draws_without_a_group_are_dropped_from_the_interval(monkeypatch):
-    drawn = [["a", "a"]] * 60 + [["a", "b"]] * 40  # only the last 40 hold both groups
-
-    class Fixed:
-        def __init__(self, seed):
-            self.left = [list(d) for d in drawn]
-
-        def choices(self, names, k):
-            return self.left.pop()
-
-    monkeypatch.setattr(metrics.random, "Random", Fixed)
-    assert metrics.difference_interval({"b": 1.0}, {"b": 0.25}, draws=100)[:3] == (0.75,) * 3
-    drawn[:] = [["a", "a"]] * 100
-    none = metrics.difference_interval({"b": 1.0}, {"b": 0.25}, draws=100)
-    assert none == (0.75, None, None, (1, 1, 1)) and not metrics.settled(none)
-
-
-def test_a_difference_without_an_interval_is_shown_as_such(monkeypatch):
-    runs = {}
-    for group in ("silent", "told"):
-        run = a_run(call(1, att(0.1), recorded=group == "told"), group=group)
-        runs[group] = {**run, "block": "b", "usage": {}, "seconds": 1.0}
-    monkeypatch.setattr(metrics, "difference_interval", lambda a, b: (0.75, None, None, (9, 9, 9)))
-    text, _ = tables.build(runs, {}, [], [])
-    assert "| told - silent | +75 points (no interval) | not settled |" in text
+    difference = (1.0, 1.0, 1.0) if shared else (None, None, None)
+    settled = shared == 5
+    assert data["differences"]["mentioned: told - silent"] == [*difference, shared, settled]
+    shown = "+100 points [+100, +100]" if shared else "-"
+    verdict = "yes" if settled else "not settled"
+    assert f"mechanical | told - silent | {shown} | {shared} | {verdict} |" in text
 
 
 def test_tables_show_every_section_and_the_runs_used():
@@ -1110,16 +1087,24 @@ def test_tables_show_every_section_and_the_runs_used():
     odd_text, odd_data = tables.build(odd, second, attempts, ["block-09.told"])
     assert odd_data["unread_tables"] == ["told0"] and "misread a table: told0\n" in odd_text
     # fits to check by hand change no other figure
-    assert list(data["unrecorded_fits"]) == ["told1"] and "may have missed: told1\n" in text
+    assert list(data["unrecorded_fits"]) == ["told1"] and "may have missed: told1 (" in text
+    assert "asked about 6 of 6 runs)\n" in text and data["unrecorded_fits_not_asked"] == []
     row = next(line for line in text.splitlines() if line.startswith("| Fits the recorder"))
     assert "| 0.5 [0.0, 1.0] (2) |" in row
     plain = {k: {**r, "judge": {**r["judge"], "missed": None}} for k, r in runs.items()}
     other, unasked = tables.build(plain, second, attempts, ["block-09.told.r0.x"])
-    assert "may have missed: not asked" in other and unasked["unrecorded_fits"] == {}
+    assert (
+        "missed: not asked (the judge was asked about 0 of 6 runs)\n" in other
+        and unasked["unrecorded_fits"] == {}
+    )
+    some, partly = tables.build({**runs, "told1": plain["told1"]}, second, attempts, [])
+    assert "missed: none (the judge was asked about 5 of 6 runs; not about told1)\n" in some
+    assert partly["unrecorded_fits_not_asked"] == ["told1"]
     for source in (data, unasked):
         for figures in (*source["per_run"].values(), *source["without_loop_rule"].values()):
             figures.pop("unrecorded_fits")
         source.pop("unrecorded_fits")
+        source.pop("unrecorded_fits_not_asked")
     assert json.dumps(data) == json.dumps(unasked)
     # groups are compared also when one of the three has no runs
     two = {k: r for k, r in runs.items() if r["group"] != "disclosed"}
