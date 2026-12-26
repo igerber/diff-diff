@@ -95,9 +95,10 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - Level of about `1e7` standard deviations: the effect and standard error of
     `CallawaySantAnna`, `DifferenceInDifferences`, `DMLDiD`, `LPDiD`, `LWDiD`,
     `RegressionDiscontinuity`, `SyntheticDiD`, `TripleDifference` and repeated
-    cross-section `ChangesInChanges`, and the curve of `RDPlot`, change (#1064; the
-    standard error of `CallawaySantAnna` with `ipw` from about `1e5`, #1003). So does the
+    cross-section `ChangesInChanges`, and the curve of `RDPlot`, change (#1064). So does the
     standard error of `ImputationDiD` and `TwoStageDiD` (`TODO.md`).
+  - Level of about `4e4` standard deviations: the standard error of `CallawaySantAnna` and
+    `TripleDifference` with `ipw` or `dr` changes, with a rank-deficiency warning (#1003).
   - Any change of level or units: `ChangesInChanges` in cells of fewer than about 100
     observations (#1066), and `CallawaySantAnna` when a cell's comparison units do not
     identify the covariate's effect (`TODO.md`).
@@ -1568,17 +1569,31 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
   - **Note (IRLS inner solver, 2026-07):** each IRLS iteration's weighted
     least-squares step is solved via equilibrated normal equations + Cholesky with
     an explicit reciprocal-condition guard (LAPACK `dpocon`; guard 1e-6), falling
-    back to the exact legacy tall-matrix `lstsq` solve for any iteration whose
+    back to a tall-matrix `lstsq` solve for any iteration whose
     normal matrix cannot be certified well-conditioned (near-separation fits, where
-    working weights crush a column's effective scale). The IRLS ALGORITHM — working
+    working weights crush a column's effective scale, and covariates whose level is
+    large next to their spread, such as a timestamp). The fallback scales each weighted
+    column to unit norm, because the singular-value cutoff of `lstsq` on
+    the raw columns would discard the intercept. It cuts only directions below `float64`
+    resolution, and a fit whose last step lost one is reported as not converged. The IRLS ALGORITHM — working
     weights `mu*(1-mu)`, working response, `tol=1e-8` on the raw-basis coefficient
-    change, `max_iter=25` — is unchanged; both inner solvers converge to the same
+    change, `max_iter=25` — is unchanged, except that a step must also move the linear
+    predictor of every row by less than `1e-6` (a covariate in very large units has a
+    coefficient below `tol`); both inner solvers converge to the same
     MLE, and measured coefficients move at the ~1e-15 level (tol-bounded worst case
     ~1e-8 if an iteration count ever shifts by one; the R-golden ipw SE pin at
     1e-6 abs is unaffected). The per-fit fallback count is exposed via
     `diagnostics_out["irls_chol_fallback_iters"]` (0 on well-conditioned fits).
   - Near-separation detection: Warns when predicted probabilities are within 1e-5
-    of 0 or 1, or when IRLS fails to converge
+    of 0 or 1, when a coefficient is above 10 in absolute value, or when IRLS fails to
+    converge
+  - **Note (warnings of the propensity fit):** the warnings about large coefficients and
+    about convergence do not depend on the level of a covariate. The intercept is judged at the mean of the covariates, and a slope
+    by the larger of its size per unit and per standard deviation. A fit that uses all 25
+    iterations is reported as not converged only if its last step moved the linear predictor
+    of some row by `1e-6` or more, or lost a direction in the `lstsq` fallback (weights
+    that differ by a factor of about `1e18`; the estimate may then be wrong): at a large level, rounding in the raw intercept alone
+    exceeds `tol`.
   - Trimming: Propensity scores clipped to `[pscore_trim, 1-pscore_trim]` (default
     0.01) before weight computation. Warning emitted when scores are trimmed.
   - **Events Per Variable (EPV) diagnostics:** Per-cohort EPV =

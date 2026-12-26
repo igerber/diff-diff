@@ -1,0 +1,14 @@
+### Fixed
+- **Propensity fits with a covariate whose level is large next to its spread, such as a Unix timestamp**:
+  the logit solver lost its intercept, so `ipw` and `dr` fits (`CallawaySantAnna`, `LWDiD`,
+  `TripleDifference`), `LWDiD` with `psm` and `DMLDiD` with its default learners gave a wrong ATT and
+  standard error with no warning. In 200 simulated panels with a timestamp covariate, the 95% interval of
+  `CallawaySantAnna` with `ipw` covered the true effect in 1% of the fits; it now covers it in 95%, as
+  when the covariate is centered. Fits on covariates and weights of ordinary
+  level and scale are unchanged up to rounding.
+- **Logit fits with a covariate in very large units** (a centered timestamp in nanoseconds) could stop
+  after one iteration with no warning. The solver now also waits for the fitted values to settle.
+- **False propensity warnings for covariates far from zero, such as a year**: "Large coefficients detected"
+  no longer depends on the level of a covariate, and a steep slope on a covariate in small units (a
+  timestamp, an income) now triggers it as it does at a standard deviation of 1. "Logistic regression did
+  not converge" is no longer raised when only rounding in the intercept kept the solver from stopping.
