@@ -123,6 +123,11 @@ waves with cohorts treated in odd and in even years, each such group of cohorts
 has its own reference period and a warning names them. Compare leads within a
 group only; the joint test covers the leads of all groups.
 
+``n_leads`` and ``horizon_max`` leave earlier event times without a lead. These
+periods then belong to the baseline: each lead is measured from the average of the
+reference period and the periods left out, not from the reference period alone, and
+its value can differ in sign from the one with all leads.
+
 The joint test needs more clusters (or survey PSUs) than leads. Without
 ``survey_design=``, a lead regression with a single cluster raises ``ValueError``. When the
 covariance of the leads is singular, ``f_stat`` and ``p_value`` are NaN with a

@@ -863,6 +863,21 @@ class TestBalanceUsesRowsOfPositiveWeight:
         assert -1 not in table.index
         assert (table.att[-2], table.att.notna().all()) == (0.0, True)
 
+    @pytest.mark.parametrize("pretrends", [False, True])
+    @pytest.mark.parametrize("cls", [ImputationDiD, TwoStageDiD])
+    def test_a_window_of_weight_zero_only_balances_no_cohort(self, cls, pretrends):
+        """Only treated units of weight zero are seen from -1 to the last horizon, 2."""
+        data = _mixed((2006, 0), step=1, n_waves=10)
+        zero = (data.cohort > 0) & (data.unit % 5 == 0)
+        gap = (data.cohort > 0) & (data.year - data.cohort).between(-1, 2)
+        data["wt"] = np.where(zero, 0.0, data.wt)
+        data = data[zero | ~gap]
+        est = cls(pretrends=pretrends, horizon_max=2)
+        fit = est.fit(data, *COLS, survey_design=self.DESIGN)
+        with pytest.warns(UserWarning, match="balance_e=1"):
+            table = _table(fit, balance_e=1)
+        assert table.is_reference.tolist() == [True]
+
     def test_an_empty_event_time_of_the_window_keeps_its_row(self):
         data = _mixed((2006, 2004, 0), step=1)
         drop = (data.cohort == 2006) & (data.year == 2007)
@@ -936,3 +951,48 @@ class TestBalanceUsesRowsOfPositiveWeight:
             by_cluster = pd.Series(psi["event_study"][0], index=psi["overall"][1])
             sums.append(by_cluster[by_cluster.abs() > 1e-12])
         pd.testing.assert_series_equal(sums[0], sums[1], rtol=1e-6)
+
+
+class TestLeadsWithoutInference:
+    def _single_psu_strata(self):
+        data = _panel(cohorts=(4, 6, 0))
+        return data.assign(stratum=data.psu)
+
+    def test_zero_degrees_of_freedom_keep_the_standard_errors(self):
+        """No inference is possible anyway, so a small SE is not judged as rounding."""
+        design = SurveyDesign(weights="wt", strata="stratum", psu="psu", lonely_psu="adjust")
+        data = self._single_psu_strata()
+        est = ImputationDiD(pretrends=True)
+        plain = _table(est.fit(data, *COLS, survey_design=design))
+        small = data.assign(y=1 + 1e-12 * data.y)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*rounding")
+            table = _table(est.fit(small, *COLS, survey_design=design))
+        leads = (table.index < 0) & ~table.is_reference
+        assert leads.sum() >= 3
+        assert (table.se[leads] > 0).all() and table.p_value[leads].isna().all()
+        np.testing.assert_allclose(table.se[leads], 1e-12 * plain.se[leads], rtol=0.01)
+
+    def test_single_psu_warns_in_the_joint_test(self):
+        data = _panel(cohorts=(4, 6, 0)).assign(one=1)
+        result = ImputationDiD().fit(
+            data, *COLS, survey_design=SurveyDesign(weights="wt", psu="one")
+        )
+        with pytest.warns(UserWarning, match="no variance is available for the lead"):
+            test = result.pretrend_test()
+        assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
+        assert np.isfinite(list(test["lead_coefficients"].values())).all()
+
+
+def test_event_times_without_a_lead_join_the_baseline():
+    """One cohort, balanced: a lead is a difference in differences from the pooled baseline."""
+    data = _panel(cohorts=(5, 0), slope=0.4)
+    result = ImputationDiD().fit(data, *COLS)
+    means = data.assign(treated=data.cohort > 0, e=data.year - 2005)
+    gap = means.groupby(["treated", "e"]).y.mean().unstack(0)
+    gap = (gap[True] - gap[False]).loc[-5:-1]
+    every = result.pretrend_test()["lead_coefficients"]
+    assert every[-2] == pytest.approx(gap[-2] - gap[-1], rel=1e-8)
+    one = result.pretrend_test(n_leads=1)["lead_coefficients"]
+    assert one[-2] == pytest.approx(gap[-2] - gap.drop(-2).mean(), rel=1e-8)
+    assert every[-2] < 0 < one[-2]

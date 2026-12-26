@@ -938,7 +938,9 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         n_leads : int, optional
             Number of pre-treatment leads to include. If None, uses all
             pre-treatment event times except the reference period. Otherwise
-            the ``n_leads`` latest of them, over all cohorts.
+            the ``n_leads`` latest of them, over all cohorts. The event times
+            left out then join the baseline: the leads are measured from the
+            reference period and those event times together.
 
         Returns
         -------

@@ -524,14 +524,14 @@ class _TwoStageAggregationMixin:
                 wc,
                 domain_weights,
             )
-            balanced_cohorts = set()
-            observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
-            if observed:
-                max_h = max(observed)
-                required_range = set(range(-balance_e, max_h + 1))
-                for g, horizons in cohort_rel_times.items():
-                    if required_range.issubset(horizons):
-                        balanced_cohorts.add(g)
+            balanced_cohorts = self._balanced_cohorts(
+                cohort_rel_times,
+                balance_e,
+                all_horizons,
+                rel_times,
+                omega_1_mask.values,
+                domain_weights,
+            )
             if not balanced_cohorts:
                 warnings.warn(
                     f"No cohorts satisfy balance_e={balance_e} requirement. "
@@ -556,7 +556,7 @@ class _TwoStageAggregationMixin:
                     None,
                 )
             balance_mask = df[first_treat].isin(balanced_cohorts).values
-            ref_period, all_horizons = self._pre_periods_of_balanced(
+            ref_period, all_horizons = self._reference_of_balanced(
                 ref_period, all_horizons, rel_times[balance_mask], domain_weights, balance_mask
             )
         else:
@@ -1501,24 +1501,48 @@ class _TwoStageAggregationMixin:
         return [h for h in horizons if h in observed]
 
     @staticmethod
-    def _pre_periods_of_balanced(
+    def _balanced_cohorts(
+        cohort_rel_times: Dict[Any, Set[int]],
+        balance_e: int,
+        horizons: List[int],
+        rel_times: np.ndarray,
+        treated: np.ndarray,
+        survey_weights: Optional[np.ndarray],
+    ) -> Set[Any]:
+        """Cohorts observed at every event time from ``-balance_e`` to the last horizon.
+
+        The last horizon comes from the treatment window (``treated`` rows of positive
+        weight). Without one there is nothing to balance on, and no cohort qualifies.
+        """
+        rows = treated & np.isfinite(rel_times)
+        if survey_weights is not None:
+            rows = rows & (survey_weights > 0)
+        observed = set(rel_times[rows].astype(int)).intersection(horizons)
+        if not observed:
+            return set()
+        required = set(range(-balance_e, max(observed) + 1))
+        return {g for g, seen in cohort_rel_times.items() if required.issubset(seen)}
+
+    @staticmethod
+    def _reference_of_balanced(
         ref_period: int,
         horizons: List[int],
         rel_times: np.ndarray,
         survey_weights: Optional[np.ndarray],
         balance_mask: np.ndarray,
     ) -> Tuple[int, List[int]]:
-        """The reference period and the horizons on the rows of the balanced cohorts.
+        """The reference period on the rows of the balanced cohorts, and the horizons.
 
         ``ref_period`` is the last event time before the treatment window over all
-        cohorts, so that of the balanced ones is at or before it. A lead that no
-        balanced cohort has is left out. ``rel_times`` holds the balanced rows only.
+        cohorts, so that of the balanced ones is at or before it. The event times
+        after it, up to ``ref_period``, belong to no balanced cohort and are left
+        out. ``rel_times`` holds the balanced rows only.
         """
         if survey_weights is not None:
             rel_times = rel_times[survey_weights[balance_mask] > 0]
         observed = set(rel_times[np.isfinite(rel_times)].astype(int))
         reference = max((h for h in observed if h <= ref_period), default=ref_period)
-        return reference, [h for h in horizons if h > ref_period or h in observed]
+        return reference, [h for h in horizons if h <= reference or h > ref_period]
 
     @staticmethod
     def _build_cohort_rel_times(

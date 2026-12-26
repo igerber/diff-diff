@@ -1637,10 +1637,18 @@ class _ImputationAggregationMixin:
         # Wald F-test: F = (gamma' V^{-1} gamma) / n_leads
         cluster_ids = df_0[cluster_var].values
         try:
-            if np.isfinite(V_gamma).all():
-                self._require_full_rank_leads(
-                    V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
+            if not np.isfinite(V_gamma).all():
+                missing = [h for h, v in zip(pre_rel_times, np.diag(V_gamma)) if not np.isfinite(v)]
+                warnings.warn(
+                    f"pretrend_test: no variance is available for the lead(s) {missing}, "
+                    "so the joint test is undefined and f_stat and p_value are NaN.",
+                    UserWarning,
+                    stacklevel=3,
                 )
+                raise np.linalg.LinAlgError("the covariance of the leads is not finite")
+            self._require_full_rank_leads(
+                V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
+            )
             V_inv_gamma = np.linalg.solve(V_gamma, gamma)
             wald_stat = float(gamma @ V_inv_gamma)
             f_stat = wald_stat / n_leads_actual
@@ -1927,19 +1935,7 @@ class _ImputationAggregationMixin:
         gamma = coefficients[:n_leads]
         V_gamma = vcov[:n_leads, :n_leads].copy()
 
-        # A variance at the rounding level of the outcome (one cluster per arm, or
-        # an outcome the model explains exactly) carries no inference.
-        y_0 = df_0[outcome].to_numpy(dtype=float)
-        if survey_weights_0 is not None:
-            y_0 = y_0[survey_weights_0 > 0]
-        screen = RoundingScreen(outcome_scale([y_0]))
-        lead_ses = screen.se(
-            np.sqrt(np.maximum(np.diag(V_gamma), 0.0)), [("event", h) for h in pre_rel_times]
-        )
-        withheld = np.isin(pre_rel_times, [h for _, h in screen.withheld])
-        V_gamma[withheld, :] = np.nan
-        V_gamma[:, withheld] = np.nan
-        screen.warn("ImputationDiD", ["event"])
+        lead_ses = np.sqrt(np.maximum(np.diag(V_gamma), 0.0))
 
         # Resolve the per-lead tail df: the full-design survey df keeps
         # precedence on survey fits; otherwise resolve through the
@@ -1990,6 +1986,17 @@ class _ImputationAggregationMixin:
                 "conf_int": conf_int,
                 "n_obs": n_obs,
             }
+
+        # A variance at the rounding level of the outcome (one cluster per arm, or
+        # an outcome the model explains exactly) carries no inference.
+        y_0 = df_0[outcome].to_numpy(dtype=float)
+        if survey_weights_0 is not None:
+            y_0 = y_0[survey_weights_0 > 0]
+        screen = RoundingScreen(outcome_scale([y_0]))
+        withheld = np.isin(pre_rel_times, screen.rows(effects, "event"))
+        V_gamma[withheld, :] = np.nan
+        V_gamma[:, withheld] = np.nan
+        screen.warn("ImputationDiD", ["event"])
 
         # Clean up temporary columns
         for col in lead_cols:

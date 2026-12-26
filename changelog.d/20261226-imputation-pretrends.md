@@ -28,7 +28,8 @@
 - **`ImputationDiD`: `pretrend_test()` with more leads than the clusters or survey PSUs can support**: the
   covariance of the leads is then singular, and the test returned rounding error, such as F = 6e17 and
   p = 2e-18 for 11 leads and 3 clusters. `f_stat` and `p_value` are now NaN, with a warning that gives the
-  number of leads and of clusters or PSUs. Pass a smaller `n_leads`. The single leads are unchanged, and so
+  number of leads and of clusters or PSUs. The test also warns when a lead has no variance, as with a single
+  survey PSU; it returned NaN without saying why. Pass a smaller `n_leads`. The single leads are unchanged, and so
   is every test whose covariance passes the numerical rank check.
 - **`ImputationDiD` and `TwoStageDiD`: `aggregate("event_study", balance_e=...)` in survey fits with weights
   of zero**: rows of weight zero could make a cohort count as balanced, or extend the horizons that every

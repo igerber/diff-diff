@@ -91,7 +91,17 @@ class TwoStageDiDBootstrapMixin:
         ) -> Dict[Any, Set[int]]: ...
 
         @staticmethod
-        def _pre_periods_of_balanced(
+        def _balanced_cohorts(
+            cohort_rel_times: Dict[Any, Set[int]],
+            balance_e: int,
+            horizons: List[int],
+            rel_times: np.ndarray,
+            treated: np.ndarray,
+            survey_weights: Optional[np.ndarray],
+        ) -> Set[Any]: ...
+
+        @staticmethod
+        def _reference_of_balanced(
             ref_period: int,
             horizons: List[int],
             rel_times: np.ndarray,
@@ -551,19 +561,19 @@ class TwoStageDiDBootstrapMixin:
 
             if balance_e is not None:
                 cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
-                balanced_cohorts = set()
-                observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
-                if observed:
-                    max_h = max(observed)
-                    required_range = set(range(-balance_e, max_h + 1))
-                    for g, horizons in cohort_rel_times.items():
-                        if required_range.issubset(horizons):
-                            balanced_cohorts.add(g)
+                balanced_cohorts = self._balanced_cohorts(
+                    cohort_rel_times,
+                    balance_e,
+                    all_horizons,
+                    rel_times,
+                    omega_1_mask.values,
+                    survey_weights,
+                )
                 if not balanced_cohorts:
                     all_horizons = []  # No qualifying cohorts -> skip event study bootstrap
                 else:
                     balance_mask = df[first_treat].isin(balanced_cohorts).values
-                    ref_period, all_horizons = self._pre_periods_of_balanced(
+                    ref_period, all_horizons = self._reference_of_balanced(
                         ref_period,
                         all_horizons,
                         rel_times[balance_mask],
