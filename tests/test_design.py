@@ -669,6 +669,121 @@ class TestFailurePolicy:
         with pytest.raises(ValueError, match="'StackedDiD'.*could not be fitted"):
             run(panel, [StackedDiD()], cohort_periods=[10])
 
+    def test_stacked_did_trimming_late_cohort_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=42)
+        with pytest.raises(ValueError, match=r"\[17\].*kappa_pre.*kappa_post"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=6)],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_stacked_did_trimming_early_cohort_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=43)
+        with pytest.raises(ValueError, match=r"\[13\].*kappa_pre.*kappa_post"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=14, kappa_post=2)],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_stacked_did_fitting_all_cohorts_succeeds(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=44)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [StackedDiD(kappa_pre=2, kappa_post=3)],
+            cohort_periods=[13, 17],
+            n_treated=12,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["StackedDiD"][0].n_simulations == 10
+
+    def test_efficient_did_last_cohort_staggered_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=45)
+        with pytest.raises(ValueError, match=r"control_group.*\[17\]"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [EfficientDiD(control_group="last_cohort")],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_efficient_did_never_treated_staggered_succeeds(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=46)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [EfficientDiD(control_group="never_treated")],
+            cohort_periods=[13, 17],
+            n_treated=12,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["EfficientDiD"][0].n_simulations == 10
+
+    def test_dropped_cohort_refusal_reports_original_shifted_labels(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=47, first_period=-5)
+        # Periods are -5..14; shifted to 0..19 internally, so 8 and 12 are >= 0.
+        with pytest.raises(ValueError, match=r"\[12\]"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [EfficientDiD(control_group="last_cohort")],
+                cohort_periods=[8, 12],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_random_draw_missing_declared_cohort_does_not_refuse_valid_estimator(self):
+        # With n_treated=1, every draw contains only one of the two declared cohorts,
+        # so the draw itself has no dropped cohort and valid estimators must run.
+        panel = make_panel(n_units=24, n_periods=20, seed=48)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [StackedDiD(kappa_pre=2, kappa_post=3)],
+            cohort_periods=[13, 17],
+            n_treated=1,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["StackedDiD"][0].n_simulations == 10
+
 
 class TestSizeCheck:
     def test_bound(self):

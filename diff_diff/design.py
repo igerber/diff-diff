@@ -2774,17 +2774,102 @@ def _replicate_seeds(seed: int, count: int) -> List[int]:
     return [int(rng.integers(0, 2**31)) for _ in range(count)]
 
 
+def _normalize_period_key(value: Any) -> Any:
+    """Normalize numeric period labels so int/float/numpy scalars compare equal."""
+    if isinstance(value, (bool, np.bool_)):
+        return value
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        if np.isfinite(value) and float(value).is_integer():
+            return int(value)
+        return float(value)
+    return value
+
+
+def _draw_adoption_periods(frame: pd.DataFrame) -> set[Any]:
+    """Positive finite adoption periods present in a placebo frame."""
+    if _FIRST_TREAT_COLUMN not in frame.columns:
+        return set()
+    values = pd.to_numeric(frame[_FIRST_TREAT_COLUMN], errors="coerce").to_numpy(dtype=float)
+    positive = values[np.isfinite(values) & (values > 0)]
+    return {_normalize_period_key(v) for v in np.unique(positive)}
+
+
+def _estimated_adoption_periods(result: Any) -> Optional[set[Any]]:
+    """Normalized adoption periods from ``result.groups``, or ``None`` if absent."""
+    groups = getattr(result, "groups", None)
+    if groups is None:
+        return None
+    return {_normalize_period_key(g) for g in groups}
+
+
+def _sorted_period_labels(values: Any, label_map: Dict[Any, Any]) -> List[Any]:
+    """Map shifted keys back to original labels and sort numerically when possible."""
+    labels = [label_map.get(g, g) for g in values]
+    try:
+        return sorted(labels)
+    except TypeError:
+        return sorted(labels, key=str)
+
+
+def _cohort_label_map(panel: pd.DataFrame, time: str, declared: Sequence[Any]) -> Dict[Any, Any]:
+    """Map internally shifted cohort keys back to the caller's period labels."""
+    _, shifted_cohorts = _labels_from_zero(panel, time, declared)
+    return {
+        _normalize_period_key(shifted): orig
+        for shifted, orig in zip(shifted_cohorts.tolist(), declared)
+    }
+
+
+def _dropped_cohorts_message(
+    label: str,
+    estimator: Any,
+    dropped: List[Any],
+    estimated: set[Any],
+    label_map: Dict[Any, Any],
+) -> str:
+    """Build an actionable refusal naming the setting to change."""
+    name = type(estimator).__name__
+    dropped_labels = _sorted_period_labels(dropped, label_map)
+    used_labels = _sorted_period_labels(estimated, label_map)
+    if name == "StackedDiD":
+        return (
+            f"Estimator '{label}' ({name}) left out adoption period(s) "
+            f"{dropped_labels} present in the placebo draw (estimated {used_labels}) "
+            f"because its kappa_pre={estimator.kappa_pre}, "
+            f"kappa_post={estimator.kappa_post} window does not fit around every "
+            f"adoption period. Reduce kappa_pre or kappa_post, or adjust cohort_periods."
+        )
+    if name == "EfficientDiD" and getattr(estimator, "control_group", None) == "last_cohort":
+        return (
+            f"Estimator '{label}' ({name}) with control_group='last_cohort' uses the "
+            f"last adoption period as controls and left out adoption period(s) "
+            f"{dropped_labels} present in the placebo draw (estimated {used_labels}). "
+            f"Use another control_group (such as 'never_treated') or drop this estimator."
+        )
+    return (
+        f"Estimator '{label}' ({name}) left out adoption period(s) {dropped_labels} "
+        f"present in the placebo draw (estimated {used_labels}). Adjust its "
+        f"configuration or cohort_periods."
+    )
+
+
 def _preflight(
     label: str,
     estimator: Any,
     data_generator: Callable[..., pd.DataFrame],
     fit_kwargs: Dict[str, Any],
     seed: int,
+    expected_cohorts: Optional[Sequence[Any]] = None,
+    label_map: Optional[Dict[Any, Any]] = None,
 ) -> None:
-    """Refuse an estimator that cannot fit any of the first placebo replicates."""
+    """Refuse an estimator that cannot fit or drops an adoption period in preflight."""
     first_error: Optional[str] = None
     name = type(estimator).__name__
     n_noiseless = 0
+    passed_partial = False
+    mapping = label_map or {}
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
         try:
@@ -2802,6 +2887,17 @@ def _preflight(
             )
         if _has_finite_inference(result):
             if _rounding_problem(frame, result, estimator, fit_kwargs) is None:
+                draw_cohorts = _draw_adoption_periods(frame)
+                estimated = _estimated_adoption_periods(result)
+                if estimated is not None and draw_cohorts:
+                    dropped = [g for g in draw_cohorts if g not in estimated]
+                    if dropped:
+                        raise ValueError(
+                            _dropped_cohorts_message(label, estimator, dropped, estimated, mapping)
+                        )
+                if expected_cohorts is not None and len(draw_cohorts) < len(expected_cohorts):
+                    passed_partial = True
+                    continue
                 return
             n_noiseless += 1
             continue
@@ -2810,6 +2906,8 @@ def _preflight(
             continue
         if first_error is None:
             first_error = "non-finite inference"
+    if passed_partial:
+        return
     if n_noiseless == _PREFLIGHT_ATTEMPTS:
         raise ValueError(_noiseless_refusal(f"the first {_PREFLIGHT_ATTEMPTS} placebo replicates"))
     raise ValueError(
@@ -4351,10 +4449,19 @@ def diagnose_design(
             shared,
         )
     data_generator = _make_placebo_generator(panel, outcome, unit, time, count, declared, resample)
+    cohort_label_map = _cohort_label_map(panel, time, declared)
 
     for label, est in resolved.items():
         with _WarningCapture() as capture:
-            _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed)
+            _preflight(
+                label,
+                est,
+                data_generator,
+                fit_kwargs[label],
+                resolved_seed,
+                expected_cohorts=declared,
+                label_map=cohort_label_map,
+            )
         _reemit(label, capture.records)
 
     results: Dict[str, List[SimulationPowerResults]] = {}
@@ -4664,8 +4771,17 @@ def _lock(
                 )
                 null = diagnosis.power_results[label][0]
                 n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
+                cohort_label_map = _cohort_label_map(panel, time, list(diagnosis.cohort_periods))
                 with _WarningCapture() as capture:
-                    _preflight(label, chosen, generator, fit_kwargs, lock_seed)
+                    _preflight(
+                        label,
+                        chosen,
+                        generator,
+                        fit_kwargs,
+                        lock_seed,
+                        expected_cohorts=list(diagnosis.cohort_periods),
+                        label_map=cohort_label_map,
+                    )
                 _reemit(label, capture.records, stacklevel=4)
                 cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
                     "lock",
