@@ -152,7 +152,9 @@ def test_lwdid_se_with_an_outcome_that_follows_the_covariate(method, sds):
         }
     )
     raw, expected = _lwdid(data, "seen", method), _lwdid(data, "z", method)
-    assert raw.att == pytest.approx(expected.att, abs=1e-6)
+    # The outcome also multiplies the rounding of the propensities by 10,000, and that
+    # rounding differs by platform (up to 1e-5 in the ATT). The bound is 0.001 SE.
+    assert raw.att == pytest.approx(expected.att, abs=1e-3 * expected.se)
     assert raw.se == pytest.approx(expected.se, rel=1e-4)
 
 

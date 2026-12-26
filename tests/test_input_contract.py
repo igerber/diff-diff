@@ -5116,9 +5116,9 @@ KNOWN_FAILURES = {
 }
 
 # Known failures that rounding decides, so they happen on some platforms only: whether the
-# rank check of the propensity model drops the intercept, which changes the matches. These
-# may pass; every other known failure must fail.
-PLATFORM_DEPENDENT = {("LWDiD-default+cov-psm", "plus-1e7")}
+# rank check of the propensity model drops the intercept, which changes the propensities.
+# These may pass; every other known failure must fail.
+PLATFORM_DEPENDENT = {(f"LWDiD-default+cov-{m}", "plus-1e7") for m in ("ipw", "psm")}
 
 # The known failures that also drop outputs, resize them or turn finite ones into NaN, and
 # the outputs concerned. Anywhere else that is a new failure.
