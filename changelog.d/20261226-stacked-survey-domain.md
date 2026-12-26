@@ -12,11 +12,11 @@
   `0` and `inf` were merged into one stratum or PSU when both occur. They now stay apart, as in a copy of
   the column.
 
-- **`StackedDiD` with `survey_design=` when all treated units, or all clean controls, in the stack are in
-  one sampled PSU**: standard errors, p-values and confidence intervals are now NaN with a warning; the
-  estimates are kept. The standard error was several times too small, since the data do not show how
-  that side varies between PSUs. PSUs of fully sampled strata do not count, and SDR
-  replicate weights are not checked.
+- **`StackedDiD` with `survey_design=` (Taylor linearization) when all treated units, or all clean
+  controls, in the stack are in one sampled PSU**: standard errors, p-values and confidence intervals
+  are now NaN with a warning; the estimates are kept. The standard error was several times too small,
+  since the data do not show how that side varies between PSUs. PSUs of fully sampled strata do not
+  count. Replicate-weight designs do not name their PSUs and are not checked.
 
 ### Added
 - **`StackedDiD` with `survey_design=` accepts panels it used to refuse** (`NotImplementedError`): units

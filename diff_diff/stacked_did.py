@@ -486,8 +486,10 @@ class StackedDiD(BaseEstimator):
             contribute zero scores, and their PSUs and strata stay in the
             variance and in ``df_survey``. Replicate weights: the variance and
             its degrees of freedom use the replicate weights of the stacked
-            rows. When all treated units or all clean controls in the stack are
-            in one sampled PSU, inference is NaN, with a warning.
+            rows. Under Taylor linearization, when all treated units or all
+            clean controls in the stack are in one sampled PSU, inference is
+            NaN, with a warning. Replicate weights do not name their PSUs, so
+            such a fit is not recognized and its standard error is too small.
         covariates : list of str, optional
             Covariate column names to balance the clean controls toward the
             treated cohort (requires ``balance="entropy"``; see the constructor
@@ -1328,23 +1330,16 @@ class StackedDiD(BaseEstimator):
         # cluster's means exactly and its shock is in no residual (REGISTRY
         # StackedDiD, one-cluster Note).
         _lone_arms: List[str] = []
-        if resolved_survey is not None:
-            from diff_diff.survey import replicates_show_one_cluster, varying_clusters
+        if resolved_survey is not None and not _uses_replicate_sd:
+            from diff_diff.survey import varying_clusters
 
+            _psu_codes = pd.factorize(resolved_domain.psu)[0]
             for _arm, _name in ((1, "treated"), (0, "clean-control")):
                 _arm_rows = np.flatnonzero((composed_weights > 0) & (d_vals == _arm))
-                if _uses_replicate_sd:
-                    assert _stack_design_rows is not None
-                    _lone = replicates_show_one_cluster(
-                        resolved_survey, np.unique(_stack_design_rows[_arm_rows])
-                    )
-                else:
-                    _psu_codes = pd.factorize(resolved_domain.psu)[0]
-                    _arm_psus = np.unique(_psu_codes[_arm_rows])
-                    _lone = len(_arm_psus) == 1 and bool(
-                        varying_clusters(resolved_domain, _psu_codes, _arm_psus.tolist(), False)
-                    )
-                if _lone:
+                _arm_psus = np.unique(_psu_codes[_arm_rows]).tolist()
+                if len(_arm_psus) == 1 and varying_clusters(
+                    resolved_domain, _psu_codes, _arm_psus, False
+                ):
                     _lone_arms.append(_name)
         if _lone_arms:
             vcov = np.full_like(vcov, np.nan)

@@ -3944,18 +3944,6 @@ class TestStackedDiDSurveyOneClusterArm:
             )
         return res, [str(w.message) for w in caught]
 
-    @staticmethod
-    def _with_jackknife(d, clusters, certain=()):
-        """Delete-one-cluster replicate columns; a ``certain`` cluster is never deleted."""
-        d = d.copy()
-        names = [c for c in sorted(set(clusters)) if c not in certain]
-        n = len(names)
-        columns = {}
-        for i, c in enumerate(names):
-            factor = np.where(np.isin(clusters, list(certain)), 1.0, n / (n - 1.0))
-            columns[f"r{i}"] = np.where(clusters == c, 0.0, factor)
-        return pd.concat([d, pd.DataFrame(columns, index=d.index)], axis=1), list(columns)
-
     def _assert_withheld(self, res, messages, arm):
         assert np.isfinite(res.att)
         assert_nan_inference(
@@ -3997,101 +3985,12 @@ class TestStackedDiDSurveyOneClusterArm:
         res, messages = self._fit(d, strata="arm")
         self._assert_withheld(res, messages, "treated")
 
-    @pytest.mark.parametrize("arm, name", [("treated", "treated"), ("control", "clean-control")])
-    def test_jackknife_weights(self, arm, name):
-        d = self._panel(arm)
-        d, columns = self._with_jackknife(d, d["unit"].to_numpy())
-        design = dict(replicate_weights=columns, replicate_method="JK1")
-        res, messages = self._fit(d, **design)
-        self._assert_withheld(res, messages, name)
-        d = self._panel(arm, complete=2)
-        d, columns = self._with_jackknife(d, d["unit"].to_numpy())
-        two, messages = self._fit(d, **design)
-        assert two.se > 0 and not any(self.WARNING in m for m in messages)
-
-    def test_jackknife_weights_that_never_move_the_arm(self):
-        """A certainty unit has the same factor in every replicate."""
-        d = self._panel()
-        d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=range(21))
-        res, messages = self._fit(d, replicate_weights=columns, replicate_method="JK1")
-        assert res.se > 0 and not any(self.WARNING in m for m in messages)
-
-    def test_jackknife_columns_rescaled_to_the_weight_total(self):
-        """The scale of a replicate column changes no estimate and no decision."""
-        for certain, withheld in ((range(21), False), ((), True)):
-            d = self._panel()
-            d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=certain)
-            design = dict(replicate_weights=columns, replicate_method="JK1")
-            plain, _ = self._fit(d, **design)
-            d[columns] = d[columns] * (d["w"].sum() / d[columns].sum())
-            scaled, messages = self._fit(d, **design)
-            assert any(self.WARNING in m for m in messages) == withheld
-            assert np.isnan(scaled.se) == withheld
-            np.testing.assert_allclose(scaled.se, plain.se, rtol=1e-9)
-
-    @pytest.mark.parametrize("rho", [0.0, 0.5, 0.9995])
-    def test_balanced_half_sample_weights(self, rho):
-        """Four strata of two PSUs. Treated units are in one PSU, in two PSUs, or in
-        PSUs that no replicate moves. Rescaled columns change nothing."""
-        signs = np.array(
-            [[1, 1, 1, 1], [1, -1, 1, -1], [1, 1, -1, -1], [1, -1, -1, 1]], dtype=float
-        )
-        signs = np.vstack([signs, -signs])
-        method = dict(replicate_method="Fay", fay_rho=rho) if rho else dict(replicate_method="BRR")
-        columns = [f"r{i}" for i in range(8)]
-        for treated in ("one", "two", "certain"):
-            d = self._panel(complete=21)
-            unit = d["unit"].to_numpy()
-            own = [0] if treated == "one" else [0, 2]
-            other = np.arange(8) if treated == "certain" else np.setdiff1d(np.arange(8), own)
-            psu = np.where(unit < 21, (unit % len(own)) * 2, other[unit % len(other)])
-            half = np.where(psu % 2 == 0, 1.0, -1.0)
-            if treated == "certain":
-                half[unit < 21] = 0.0
-            for column, row in zip(columns, signs):
-                d[column] = 1.0 + (1.0 - rho) * half * row[psu // 2]
-            first = d[columns].iloc[0].to_numpy()  # the factors of the first treated PSU
-            for scale in (1.0, d["w"].sum() / d[columns].sum(), np.where(first > 0, first, 1.0)):
-                scaled = d.copy()
-                scaled[columns] = d[columns] / scale
-                res, messages = self._fit(scaled, replicate_weights=columns, **method)
-                if treated == "one":
-                    self._assert_withheld(res, messages, "treated")
-                else:
-                    assert res.se > 0 and not any(self.WARNING in m for m in messages)
-
-    def test_replicate_without_any_weight_deletes_nothing(self):
-        d = self._panel()
-        d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=range(21))
-        d["empty"] = 0.0
-        res, messages = self._fit(d, replicate_weights=[*columns, "empty"], replicate_method="JK1")
-        assert res.se > 0 and not any(self.WARNING in m for m in messages)
-
-    def test_successive_difference_weights_are_not_checked(self):
-        """Two treated PSUs that no replicate moves keep the replicate variance."""
-        h = np.array([[1.0]])
-        for _ in range(3):
-            h = np.block([[h, h], [h, -h]])
+    def test_replicate_weights_are_not_checked(self):
+        """They do not name their PSUs (#1133): the replicate variance is reported."""
         d = self._panel(complete=21)
-        unit = d["unit"].to_numpy()
-        psu = (unit - 21) % 8  # controls only
-        columns = [f"r{i}" for i in range(8)]
-        for r, column in enumerate(columns):
-            step = 2.0**-1.5 * (h[r, psu] - h[r, (psu + 1) % 8])
-            d[column] = np.where(unit < 21, 1.0, 1.0 + step)
-        res, messages = self._fit(d, replicate_weights=columns, replicate_method="SDR")
+        columns = [f"r{i}" for i in range(20)]
+        for i, column in enumerate(columns):  # the 21 treated units are never deleted
+            d[column] = np.where(d["unit"] < 21, 1.0, np.where(d["unit"] == 21 + i, 0.0, 20 / 19))
+        res, messages = self._fit(d, replicate_weights=columns, replicate_method="JK1")
+        assert res.se > 0 and np.isfinite(res.p_value)
         assert not any(self.WARNING in m for m in messages)
-        y = d.pivot(index="unit", columns="time", values="y")
-        effect = (y[4] + y[5]) / 2 - y[3]  # event times 0 and 1 against -1
-        w = d[d["time"] == 3].set_index("unit")[columns]
-        t = w.index < 21
-        reps = [
-            np.average(effect[t], weights=w.loc[t, c])
-            - np.average(effect[~t], weights=w.loc[~t, c])
-            for c in columns
-        ]
-        assert res.att == pytest.approx(effect[t].mean() - effect[~t].mean(), rel=1e-10)
-        # mse=False (the default) centers at the mean of the replicates
-        assert res.se == pytest.approx(
-            np.sqrt(4 / 8 * np.sum((reps - np.mean(reps)) ** 2)), rel=1e-8
-        )

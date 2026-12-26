@@ -2991,46 +2991,6 @@ def varying_clusters(
     return [k for k in needed if varies[layout.psu_stratum[layout.psu_codes[first[k]]]]]
 
 
-def replicates_show_one_cluster(resolved: ResolvedSurveyDesign, rows: np.ndarray) -> bool:
-    """Whether the replicate weights show that these rows are one sampled cluster.
-
-    A replicate design does not name its clusters, but it multiplies the weights of a
-    cluster by one factor in each replicate. Factors within 0.1% count as equal, for
-    rounded weight files. They are read relative to the largest factor of the replicate
-    over the whole design, since the scale of a column changes no estimate. Replicates
-    with scale 0 or no weight at all are left out. JK1, JKn and BRR delete a sampled
-    cluster in some replicate; under Fay its relative factor changes. A cluster that no
-    replicate moves (a fully sampled stratum) does not count. SDR weights cannot tell the
-    two apart whatever the column scale, so the answer there is always False.
-    """
-    assert resolved.replicate_weights is not None
-    if resolved.replicate_method == "SDR":
-        return False
-    R = resolved.n_replicates
-    scales = np.array(_replicate_term_factors(resolved, np.ones(R, dtype=bool), R))
-    base = np.asarray(resolved.weights, dtype=np.float64)
-    used = base > 0
-    # Fay factors are rho and 2 - rho: their differences shrink with 1 - rho.
-    tol = 1e-3 * (1.0 - resolved.fay_rho if resolved.replicate_method == "Fay" else 1.0)
-    relative = []
-    for r in np.flatnonzero(np.all(scales > 0, axis=0)):
-        factor = np.array(resolved.replicate_weights[:, r], dtype=np.float64)
-        if resolved.combined_weights:
-            factor[used] /= base[used]
-        peak = factor[used].max(initial=0.0)
-        if peak <= 0:
-            continue
-        arm = factor[rows] / peak
-        if arm.max() - arm.min() > tol * arm.max():
-            return False
-        relative.append(arm.max())
-    if not relative:
-        return False
-    if resolved.replicate_method in ("JK1", "JKn", "BRR"):
-        return min(relative) == 0
-    return max(relative) - min(relative) > tol * max(relative)
-
-
 def aggregate_to_psu(
     values: np.ndarray,
     resolved: "ResolvedSurveyDesign",
