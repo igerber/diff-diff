@@ -687,6 +687,27 @@ class TestJointTestNeedsAFullRankCovariance:
                 test = result.pretrend_test(n_leads)
             assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
 
+    @pytest.mark.parametrize("survey", [False, True])
+    @pytest.mark.parametrize("step", [1, 2])
+    def test_one_cluster_per_arm_on_an_unbalanced_panel(self, step, survey):
+        """Both cluster scores are exactly zero; one missing row slows the demeaning."""
+        d = pd.DataFrame([(u, w) for u in range(8) for w in range(3)], columns=["unit", "wave"])
+        arm = d.unit % 2
+        d["y"] = (d.unit + 4 * d.wave) % 7 + 0.5 * arm * (d.wave == 0)
+        d["year"], d["cohort"] = 2000 + step * d.wave, (2000 + 2 * step) * arm
+        d["arm"], d["wt"] = arm, 1.0
+        d = d[(d.unit != 0) | (d.wave != 1)]
+        design = {"survey_design": SurveyDesign(weights="wt", psu="arm")} if survey else {}
+        est = ImputationDiD(cluster=None if survey else "arm", pretrends=True)
+        result = est.fit(d, *COLS, **design)
+        with pytest.warns(RuntimeWarning, match="rounding level"):
+            test = result.pretrend_test()
+        assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
+        assert test["lead_coefficients"] == pytest.approx({-2 * step: -0.375})
+        lead = _table(result).loc[-2 * step]
+        assert lead.att == pytest.approx(-0.375)
+        assert np.isnan(lead[["se", "p_value", "conf_int_lower"]].astype(float)).all()
+
     @pytest.mark.parametrize("step", [1, 2])
     def test_one_cluster_per_arm_on_three_waves(self, step):
         rng = np.random.default_rng(1)

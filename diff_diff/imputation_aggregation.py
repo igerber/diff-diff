@@ -1809,9 +1809,10 @@ class _ImputationAggregationMixin:
             weights=survey_weights_0,
             max_iter=10_000,
             tol=1e-10,
-            # Precise to each column's size when covariates are demeaned
+            # Precise to each column's size: a variance that is zero by construction
+            # then comes out at the rounding level and is screened below
             # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
-            rescaled_pass=bool(covariates),
+            rescaled_pass=True,
         )
         # FE-spanned regressors demean to numerical junk, not exact zero;
         # snap them so rank handling drops them deterministically (NaN

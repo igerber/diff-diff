@@ -3657,6 +3657,11 @@ def _assert_cohort_zero_rows(fit, panel, design):
     assert emptied > 0
 
 
+# The lead regression removes the fixed effects more precisely than when the oracle was
+# captured: SEs moved by up to about 1e-11, towards a direct dummy-variable regression.
+_IM_LEAD_TOL = dict(rtol=1e-10, atol=1e-10)
+
+
 class TestImputationAggregate:
     def test_event_study_matches_oracle(self, imputation_fitted):
         es = imputation_fitted.aggregate("event_study")
@@ -3801,7 +3806,7 @@ class TestImputationAggregate:
             imputation_panel, est_kw={"pretrends": True, "df_convention": "residual"}
         )
         es = plain.aggregate("event_study")
-        _assert_es_matches_oracle(es, _im_oracle("pretrends_all"), **ANALYTIC_TOL, name="imp/pre")
+        _assert_es_matches_oracle(es, _im_oracle("pretrends_all"), **_IM_LEAD_TOL, name="imp/pre")
         assert (np.asarray(es.event_time) < -1).any()  # leads present
         _assert_post_att_is_tau_mean(plain, es, name="imp/pre")  # leads are oracle-only
 
@@ -3869,7 +3874,11 @@ class TestImputationAggregate:
         )
         es = res.aggregate("event_study")
         _assert_es_matches_oracle(
-            es, _im_boot_oracle("pretrends_all"), **BOOT_TOL, p_atol=_IM_P_ATOL, name="imp/boot/pre"
+            es,
+            _im_boot_oracle("pretrends_all"),
+            **_IM_LEAD_TOL,
+            p_atol=_IM_P_ATOL,
+            name="imp/boot/pre",
         )
         # Lead rows ride the lead regression (analytical) but the relay still
         # publishes NO df (identical to the pre-removal bootstrapped surface).
