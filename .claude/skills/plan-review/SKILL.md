@@ -41,8 +41,8 @@ Bundled in this skill dir (`.claude/skills/plan-review/`):
 - **Revise** a plan from its existing review.
 
 The retired `/review-plan` carried `--updated` (delta re-review) and `--pr`
-(feedback-coverage) flags. Neither is reimplemented in this initial skill —
-they are a tracked follow-up (TODO.md). Re-reviewing a changed plan is the
+(feedback-coverage) flags. Both are not reimplemented in this skill,
+and no follow-up is planned. Re-reviewing a changed plan is the
 **Revise phase**'s job (it re-runs Review over the new bytes); PR-feedback
 coverage is dimension 9 of `criteria.md`, applied when the reviser hands the
 plan a PR comment to fold in. Do NOT advertise or emulate the old flags here.

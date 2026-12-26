@@ -317,7 +317,7 @@ def test_gate_offers_three_way_adaptive_recommendation():
 def test_modes_do_not_advertise_descoped_flags():
     """`--updated`/`--pr` were descoped from the initial skill (they were
     advertised-but-unimplemented). The Modes section must present them as NOT
-    reimplemented / a tracked follow-up, never as active flags."""
+    reimplemented, never as active flags."""
     text = (_SKILL / "SKILL.md").read_text()
     modes = text.split("## Modes", 1)[1].split("\n## ", 1)[0]
     # the old active-flag advertisements are gone
@@ -325,7 +325,7 @@ def test_modes_do_not_advertise_descoped_flags():
     assert "= fresh re-review" not in text
     # they are named only to mark them descoped
     assert "--updated" in modes and "--pr" in modes
-    assert re.search(r"not reimplemented|descoped|tracked follow-up", modes, re.I)
+    assert re.search(r"not reimplemented|descoped", modes, re.I)
 
 
 # --------------------------------------------------------------------------- #

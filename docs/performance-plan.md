@@ -24,7 +24,7 @@ the share falls well under 2%, and the absolute cost is flat O(n) with no
 allocation cliffs. The remaining mitigation — reusing the factorized codes
 `demean_by_groups`/`within_transform` already produce instead of re-factorizing
 — requires threading demeaner internals through the call sites and is
-deliberately deferred (tracked alongside the D3 N-way row in TODO.md);
+deliberately not done (it would save a few milliseconds per fit);
 correctness on disconnected/hierarchical panels ships first.
 
 ## Opt-in solve_ols normal-equations Cholesky fast path (v3.7, 2026-07)
