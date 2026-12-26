@@ -2586,7 +2586,9 @@ honest = HonestDiD(
     l_vec=None,                      # Weighting vector (None = uniform)
 )
 
-# Fit to event study results
+# Fit to event study results. Raises ValueError when the periods of a TWFE event study are
+# not evenly spaced (2002, then 2004); number irregular waves 0, 1, 2, ... before the fit.
+# A gap in name labels ("Jan", "wave 1") is not seen: use numbers, dates or pd.Period.
 bounds = honest.fit(event_study_results)
 print(bounds.summary())
 

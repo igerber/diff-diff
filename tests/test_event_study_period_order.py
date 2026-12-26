@@ -194,6 +194,182 @@ def test_honest_did_accepts_evenly_spaced_declared_periods(panel):
         honest.fit(_fit_months(df, [0, 1, 2, 4, 5]))
 
 
+def _dates(*args, **kw):
+    return list(pd.date_range(*args, **kw))
+
+
+EVEN = {
+    "years": [2000, 2001, 2002, 2003, 2004, 2005],
+    "every second year": [2000, 2002, 2004, 2006, 2008, 2010],
+    "year strings": ["2000", "2001", "2002", "2003", "2004", "2005"],
+    "rounded months": [2003.83, 2003.92, 2004.0, 2004.08, 2004.17, 2004.25],
+    "YYYYMM": [202311, 202312, 202401, 202402, 202403, 202404],
+    "every second YYYYMM": [202309, 202311, 202401, 202403, 202405, 202407],
+    "YYYYQ": [20233, 20234, 20241, 20242, 20243, 20244],
+    "YYYYWW": [202050, 202051, 202052, 202053, 202101, 202102],
+    "YYYYMMDD": [20231229, 20231230, 20231231, 20240101, 20240102, 20240103],
+    "YYYYMMDD months": [20231101, 20231201, 20240101, 20240201, 20240301, 20240401],
+    "Period": list(pd.period_range("2023-11", periods=6, freq="M")),
+    "month starts": _dates("2023-11-01", periods=6, freq="MS"),
+    "month ends": [d - pd.Timedelta(days=1) for d in _dates("2023-11-01", periods=6, freq="MS")],
+    "last business days": list(
+        pd.bdate_range("2023-01-01", "2023-12-31").to_series().groupby(lambda d: d.month).max()[:6]
+    ),
+    "quarters": _dates("2023-01-01", periods=6, freq="QS"),
+    "leap years": _dates("2019-01-01", periods=6, freq="YS"),
+    "weekdays": list(pd.bdate_range("2024-01-03", periods=6)),
+    "clock change": _dates("2024-03-08", periods=6, freq="D", tz="America/New_York"),
+    "timedeltas": list(pd.timedelta_range("1D", periods=6)),
+    "ISO months": ["2023-11", "2023-12", "2024-01", "2024-02", "2024-03", "2024-04"],
+    "ISO days": [
+        "2023-12-29",
+        "2023-12-30",
+        "2023-12-31",
+        "2024-01-01",
+        "2024-01-02",
+        "2024-01-03",
+    ],
+    "quarter strings": ["2023Q3", "2023Q4", "2024Q1", "2024Q2", "2024Q3", "2024Q4"],
+    "30th or month end": [pd.Timestamp(2023, 11, 30) + pd.DateOffset(months=k) for k in range(6)],
+    "third Fridays": _dates("2024-01-01", periods=6, freq="WOM-3FRI"),
+    "last Fridays": _dates("2024-01-01", periods=6, freq=pd.offsets.LastWeekOfMonth(weekday=4)),
+    "hours": _dates("2024-01-03 08:00", periods=6, freq="h"),
+    "weekend hours": _dates("2024-01-06 08:00", periods=6, freq="h"),
+    "month starts at 9:30": _dates("2023-11-01 09:30", periods=6, freq="MS"),
+    "autumn clock change": _dates("2024-11-03", periods=6, freq="h", tz="America/New_York"),
+    "old ISO months": ["1750-11", "1750-12", "1751-01", "1751-02", "1751-03", "1751-04"],
+    "ISO weeks": ["2020-51", "2020-52", "2020-53", "2021-01", "2021-02", "2021-03"],
+    "names": ["a", "b", "c", "d", "e", "f"],
+}
+
+
+@pytest.mark.parametrize("kind", EVEN)
+def test_honest_did_accepts_consecutive_periods(panel, kind):
+    honest = HonestDiD(method="smoothness", M=0.5)
+    ref = honest.fit(_fit(panel, list(range(6))))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The event-study container carries STRING")
+        res = honest.fit(_fit_plain(panel, EVEN[kind], range(6)))
+    assert (res.ci_lb, res.ci_ub) == (ref.ci_lb, ref.ci_ub)
+
+
+def _fit_plain(df, labels, periods):
+    df = df[df["t"].isin(periods)]
+    return TwoWayFixedEffects().fit(
+        df.assign(when=[labels[t] for t in df["t"]]),
+        outcome="y",
+        treatment="treated",
+        unit="unit",
+        time="when",
+        event_study=True,
+        post_periods=[labels[t] for t in periods if t >= 3],
+    )
+
+
+@pytest.mark.parametrize("method", ["smoothness", "relative_magnitude"])
+@pytest.mark.parametrize("missing", [1, 2, 3, 4])
+@pytest.mark.parametrize("kind", [k for k in EVEN if k != "names"])
+def test_honest_did_refuses_a_skipped_period(panel, kind, missing, method):
+    labels = EVEN[kind]
+    surface = _fit_plain(panel, labels, [t for t in range(6) if t != missing])
+    step = f"{surface.event_time[missing - 1]} to {surface.event_time[missing]}"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="evenly spaced periods") as err:
+            HonestDiD(method=method, M=1.0).fit(surface)
+    assert f"shortest one: {step}. If" in str(err.value)
+
+
+@pytest.mark.parametrize("form", ["ISO", "code", "Period"])
+def test_honest_did_reads_months_as_months(panel, form):
+    """These uneven months would be 52 ISO weeks apart."""
+    months = ["2018-05", "2019-05", "2020-05", "2021-04", "2022-04", "2023-04"]
+    labels = {
+        "ISO": months,
+        "code": [int(m.replace("-", "")) for m in months],
+        "Period": [pd.Period(m, freq="M") for m in months],
+    }[form]
+    surface = _fit_plain(panel, labels, range(6))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="evenly spaced periods"):
+            HonestDiD(method="smoothness", M=0.0).fit(surface)
+
+
+@pytest.mark.parametrize("method", ["smoothness", "relative_magnitude", "combined"])
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["2023-11", "2023-12", "2024-01-01", "2024-02-01", "2024-03", "2024-04"],
+        ["2024-01", "2024-01-02", "2024-01-03", "2024-01-05", "2024-01-06", "2024-01-07"],
+        ["202310", "202311", "202312", "2024-02", "2024-03", "2024-04"],
+        ["20223", "20224", "2023Q2", "2023Q3", "2023Q4", "2024Q1"],
+        ["2023", "2023-02", "2023-03", "2023-04", "2023-05", "2023-06"],
+        ["2023-Q1", "2023-Q2", "2023-Q3", "2023-Q4", "2024", "2024-Q2"],
+        ["2022-Q3", "2022-Q4", "2023Q1", "2023Q2", "2023Q3", "2023Q4"],
+    ],
+)
+def test_honest_did_refuses_mixed_date_formats(panel, labels, method):
+    surface = _fit_plain(panel, labels, range(6))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match=f"different date formats: {', '.join(labels)}"):
+            HonestDiD(method=method, M=0.5).fit(surface)
+
+
+@pytest.mark.parametrize("kind", [int, str])
+@pytest.mark.parametrize(
+    "codes",
+    [
+        [202301, 202351, 202401, 202451, 202501, 202551],  # steps of 50 and 2 weeks
+        [20240103, 20240210, 20240317, 20240424, 20240531],  # 38, 36, 38 and 37 days
+    ],
+)
+def test_long_steps_compares_codes_as_dates(codes, kind):
+    """The codes themselves are evenly spaced numbers."""
+    from diff_diff.honest_did import _long_steps
+
+    assert _long_steps([kind(c) for c in codes])
+
+
+def test_long_steps_beyond_the_nanosecond_range():
+    from diff_diff.honest_did import _long_steps
+
+    months = [np.datetime64(f"16{y:02d}-{m:02d}-01", "s") for y in (0, 1) for m in range(1, 13)]
+    days = [np.timedelta64(120_000 + k, "D").astype("timedelta64[s]") for k in range(6)]
+    mondays = [
+        np.datetime64(f"10001-{m:02d}-{d:02d}", "s")
+        for m, d in ((1, 1), (2, 5), (3, 5), (4, 2), (5, 7), (6, 4))
+    ]
+    for labels in (months, days, mondays):
+        assert _long_steps(labels) == []
+        assert _long_steps([*labels[:2], *labels[3:]]) == [(labels[1], labels[3])]
+
+
+def test_honest_did_ignores_skipped_periods_outside_the_ones_used(panel):
+    """Only the steps between the periods used count: the first period has no estimate."""
+    surface = _fit_plain(panel, [1990, 2001, 2002, 2003, 2004, 2005], range(6))
+    honest = HonestDiD(method="smoothness", M=0.5)
+    with pytest.raises(ValueError, match="1990 to 2001"):
+        honest.fit(surface)
+    se, first = surface.se.copy(), surface.event_time == 1990
+    se[first] = np.nan
+    nan = {
+        name: np.where(first, np.nan, getattr(surface, name))
+        for name in ("t_stat", "p_value", "conf_int_lower", "conf_int_upper")
+    }
+    assert np.isfinite(honest.fit(dataclasses.replace(surface, se=se, **nan)).ci_lb)
+
+
+def test_honest_did_with_numbered_irregular_waves(panel):
+    waves = [1990, 1994, 1999, 2003, 2010, 2012]
+    honest = HonestDiD(method="smoothness", M=0.5)
+    with pytest.raises(ValueError, match="number the periods 0, 1, 2"):
+        honest.fit(_fit_plain(panel, waves, range(6)))
+    res, ref = (honest.fit(_fit(panel, labels)) for labels in (waves, list(range(6))))
+    assert (res.ci_lb, res.ci_ub) == (ref.ci_lb, ref.ci_ub)  # _fit declares the order
+
+
 def test_pretrends_power_uses_the_declared_order(panel):
     numbered, months = _fit(panel, list(range(6))), _fit(panel, MONTHS)
     last = PreTrendsPower(violation_type="last_period")
