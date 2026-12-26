@@ -13,6 +13,7 @@
   a direction it used to drop to rounding, and the standard error follows it.
 - **`CallawaySantAnna` and `TripleDifference`: the rank-deficiency warning of the standard errors** now says
   that they may be wrong when a covariate has a level far larger than its spread, and to subtract its mean.
+  That of `CallawaySantAnna` no longer suggests `n_bootstrap`, which uses the same calculation.
   For staggered `TripleDifference` it adds that the ATT may be wrong too where a cell has several comparison
   groups, whose weights come from the same calculation.
 - **Logit fits with a covariate in very large units** (a centered timestamp in nanoseconds) could stop

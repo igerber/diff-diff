@@ -3720,8 +3720,8 @@ class CallawaySantAnna(
                 f"outcome-regression bread); dropped redundant direction(s) "
                 f"via a rank-guarded inverse. Max condition number of affected "
                 f"matrix: {max_cond:.2e}. Standard errors use the identified "
-                f"covariate subset; consider dropping collinear covariates or "
-                f"using n_bootstrap > 0. {_RANK_GUARD_SE_NOTE}",
+                f"covariate subset; consider dropping collinear covariates. "
+                f"{_RANK_GUARD_SE_NOTE}",
                 UserWarning,
                 stacklevel=2,
             )
