@@ -594,9 +594,18 @@ factor, and n_h is the number of replicates in stratum h (for JKn).
 ### Replicate variance for IF-based estimators
 
 For regression-based estimators, `compute_replicate_vcov()` re-runs WLS for
-each replicate weight column to obtain theta_r. For IF-based estimators, this
-would require R complete re-fits of the estimator, which is computationally
-expensive.
+each replicate weight column to obtain theta_r.
+
+In `DifferenceInDifferences` without `absorb=` and in the pooled event study of
+`TwoWayFixedEffects`, a replicate counts when its weights identify the reported
+effects (REGISTRY.md, "Replicate Weight Variance", has the rule for the other
+fits). It may leave other coefficients unidentified, such as the dummy of a
+fixed-effect level that it leaves out; their entries in the covariance matrix
+are then NaN. A replicate that does not identify a reported effect is discarded
+with a warning.
+
+For IF-based estimators, a refit per replicate would require R complete re-fits
+of the estimator, which is computationally expensive.
 
 diff-diff avoids this for most IF-based estimators (CallawaySantAnna,
 EfficientDiD, ContinuousDiD, TripleDifference (both modes),

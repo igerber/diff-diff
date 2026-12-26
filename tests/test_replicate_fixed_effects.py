@@ -1,0 +1,286 @@
+"""Replicate-weight SEs when a replicate does not identify a nuisance coefficient (#1165).
+
+A replicate counts when its weights identify the reported effect. The dummy of a
+fixed-effect level that the replicate leaves out does not matter. A replicate that
+does not identify the effect itself is discarded with a warning.
+"""
+
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from diff_diff import DifferenceInDifferences, SurveyDesign, TwoWayFixedEffects
+from diff_diff.linalg import LinearRegression, solve_ols
+from diff_diff.survey import compute_replicate_vcov
+from tests.conftest import assert_nan_inference
+
+N_UNITS = 20
+FAY_RHO = 0.3
+METHODS = ("JK1", "JKn", "BRR", "Fay", "SDR")
+
+
+def _panel(seed=0):
+    rng = np.random.default_rng(seed)
+    d = pd.DataFrame(
+        [(u, t) for u in range(N_UNITS) for t in range(1, 5)], columns=["unit", "time"]
+    )
+    d["treated"] = (d.unit < 10).astype(int)
+    d["post"] = (d.time >= 3).astype(int)
+    d["x"] = rng.normal(size=len(d))
+    d["y"] = (
+        rng.normal(size=N_UNITS)[d.unit] + d.treated * d.post + 0.5 * d.x + rng.normal(size=len(d))
+    )
+    d["w"] = 1.0 + (d.unit % 3)
+    return d
+
+
+def _factors(method):
+    """Unit-level replicate factors. Fay keeps every unit, the others leave some out."""
+    units = np.arange(N_UNITS)
+    if method in ("JK1", "JKn"):
+        n_h = N_UNITS if method == "JK1" else N_UNITS // 2
+        F = np.full((N_UNITS, N_UNITS), n_h / (n_h - 1))
+        if method == "JKn":
+            F[(units[:, None] < 10) != (units[None, :] < 10)] = 1.0
+        np.fill_diagonal(F, 0.0)
+        return F
+    # Half-samples: one unit of each of 10 pairs, five pairs per arm.
+    rng = np.random.default_rng(11)
+    first = rng.integers(0, 2, size=(N_UNITS // 2, 16))
+    F = 2.0 * np.where(units[:, None] % 2 == 0, first[units // 2], 1 - first[units // 2])
+    return 1 + (1 - FAY_RHO) * (F - 1) if method == "Fay" else F
+
+
+def _with_design(d, method, factors=None, weight_type="pweight", combined=True, mse=True):
+    F = _factors(method) if factors is None else factors
+    reps = [f"r{j}" for j in range(F.shape[1])]
+    W = F[d["unit"].to_numpy()]
+    if combined:
+        W = W * d["w"].to_numpy()[:, None]
+    d = pd.concat([d, pd.DataFrame(W, columns=reps, index=d.index)], axis=1)
+    kwargs = {}
+    if method == "JKn":
+        kwargs["replicate_strata"] = [0] * 10 + [1] * 10
+    if method == "Fay":
+        kwargs["fay_rho"] = FAY_RHO
+    design = SurveyDesign(
+        weights="w",
+        weight_type=weight_type,
+        replicate_weights=reps,
+        replicate_method=method,
+        combined_weights=combined,
+        mse=mse,
+        **kwargs,
+    )
+    return d, design
+
+
+def _fit(d, design, estimator=None, **kwargs):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = (estimator or DifferenceInDifferences()).fit(
+            d, outcome="y", treatment="treated", survey_design=design, **kwargs
+        )
+    failed = [str(w.message) for w in caught if "replicate solves failed" in str(w.message)]
+    return res, failed
+
+
+def _hand_effects(d, columns, effect):
+    """Effect of each replicate from a direct refit on the units it keeps."""
+    X = np.column_stack(columns).astype(float)
+    W = d[[c for c in d.columns if c[0] == "r" and c[1:].isdigit()]].to_numpy()
+    out = []
+    for r in range(W.shape[1]):
+        rows = W[:, r] > 0
+        s = np.sqrt(W[rows, r])[:, None]
+        beta = np.linalg.pinv(X[rows] * s) @ (d["y"].to_numpy()[rows] * s[:, 0])
+        out.append(beta[effect])
+    return np.array(out)
+
+
+def _did_columns(d, *extra):
+    dummies = pd.get_dummies(d["unit"], drop_first=True).to_numpy(float)
+    return [np.ones(len(d)), d.treated, d.post, d.treated * d.post, *extra, dummies]
+
+
+class TestAgainstAbsorb:
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("weight_type", ["pweight", "aweight", "fweight"])
+    @pytest.mark.parametrize("method", METHODS)
+    def test_same_standard_error(self, method, weight_type, covariates):
+        d, design = _with_design(_panel(), method, weight_type=weight_type)
+        kw = dict(post="post", covariates=covariates)
+        dummies, failed = _fit(d, design, fixed_effects=["unit"], **kw)
+        absorbed, _ = _fit(d, design, absorb=["unit"], **kw)
+        assert failed == []
+        assert np.isfinite(dummies.se) and dummies.se > 0
+        assert dummies.att == pytest.approx(absorbed.att, rel=1e-10)
+        assert dummies.se == pytest.approx(absorbed.se, rel=1e-10)
+        assert dummies.p_value == pytest.approx(absorbed.p_value, rel=1e-8)
+        assert dummies.survey_metadata.df_survey == absorbed.survey_metadata.df_survey
+
+    @pytest.mark.parametrize("mse", [True, False])
+    @pytest.mark.parametrize("combined", [True, False])
+    def test_centering_and_combined_weights(self, combined, mse):
+        d, design = _with_design(_panel(), "JK1", combined=combined, mse=mse)
+        dummies, failed = _fit(d, design, post="post", fixed_effects=["unit"])
+        absorbed, _ = _fit(d, design, post="post", absorb=["unit"])
+        assert failed == []
+        assert dummies.se == pytest.approx(absorbed.se, rel=1e-10)
+
+
+class TestAgainstHandRefits:
+    def test_jk1(self):
+        d, design = _with_design(_panel(), "JK1")
+        res, failed = _fit(d, design, post="post", fixed_effects=["unit"], covariates=["x"])
+        thetas = _hand_effects(d, _did_columns(d, d.x), 3)
+        expected = np.sqrt((N_UNITS - 1) / N_UNITS * np.sum((thetas - res.att) ** 2))
+        assert failed == []
+        assert res.se == pytest.approx(expected, rel=1e-10)
+
+    def test_only_some_replicates_leave_out_a_level(self):
+        # Even replicates halve a unit's weight instead of removing it.
+        F = _factors("JK1")
+        F[np.arange(0, N_UNITS, 2), np.arange(0, N_UNITS, 2)] = 0.5
+        d, design = _with_design(_panel(), "JK1", factors=F)
+        res, failed = _fit(d, design, post="post", fixed_effects=["unit"])
+        thetas = _hand_effects(d, _did_columns(d), 3)
+        expected = np.sqrt((N_UNITS - 1) / N_UNITS * np.sum((thetas - res.att) ** 2))
+        assert failed == []
+        assert res.se == pytest.approx(expected, rel=1e-10)
+
+    def test_covariate_that_a_replicate_does_not_vary(self):
+        # No fixed effects: the covariate is zero outside unit 3, so replicate 3 loses it.
+        d = _panel()
+        d["rare"] = ((d.unit == 3) & d.time.isin([2, 3])).astype(float)
+        d, design = _with_design(d, "JK1")
+        res, failed = _fit(d, design, post="post", covariates=["rare"])
+        X = [np.ones(len(d)), d.treated, d.post, d.treated * d.post, d.rare]
+        thetas = _hand_effects(d, X, 3)
+        expected = np.sqrt((N_UNITS - 1) / N_UNITS * np.sum((thetas - res.att) ** 2))
+        assert failed == []
+        assert res.se == pytest.approx(expected, rel=1e-10)
+
+    @pytest.mark.parametrize("covariate_unit", [3, 15])
+    def test_event_study_pooled(self, covariate_unit):
+        d = _panel()
+        d["rare"] = ((d.unit == covariate_unit) & d.time.isin([2, 3])).astype(float)
+        d, design = _with_design(d, "JK1")
+        res, failed = _fit(
+            d,
+            design,
+            TwoWayFixedEffects(),
+            time="time",
+            event_study=True,
+            spec="pooled",
+            reference_period=2,
+            post_periods=[3, 4],
+            covariates=["rare"],
+        )
+        assert failed == []
+        periods = [1, 3, 4]
+        dummies = [(d.time == p).astype(float) for p in periods]
+        X = [np.ones(len(d)), d.treated, *dummies, *[d.treated * p for p in dummies], d.rare]
+        frame = res.to_dataframe()
+        for j, p in enumerate(periods):
+            thetas = _hand_effects(d, X, 5 + j)
+            full = solve_ols(np.column_stack(X), d.y.to_numpy(), weights=d.w.to_numpy())[0][5 + j]
+            expected = np.sqrt((N_UNITS - 1) / N_UNITS * np.sum((thetas - full) ** 2))
+            ses = frame.loc[np.isclose(frame["att"], full, rtol=1e-9), "se"]
+            assert ses.tolist() == [pytest.approx(expected, rel=1e-10)]
+
+
+class TestEffectNotIdentified:
+    """A replicate without the effect stays out, even if the solver returns a number for it."""
+
+    def _check(self, d, design, n_failed, **kwargs):
+        res, failed = _fit(d, design, post="post", fixed_effects=["unit"], **kwargs)
+        assert len(failed) >= 1 and failed[0].startswith(f"{n_failed} of ")
+        return res
+
+    def test_replicate_without_treated_units(self):
+        F = _factors("JK1")
+        F[:10, 0] = 0.0
+        d, design = _with_design(_panel(), "JK1", factors=F)
+        res = self._check(d, design, 1)
+        thetas = _hand_effects(d, _did_columns(d), 3)[1:]
+        assert res.se == pytest.approx(np.sqrt(0.95 * np.sum((thetas - res.att) ** 2)), rel=1e-10)
+        assert res.survey_metadata.df_survey <= len(thetas) - 1
+
+    @pytest.mark.parametrize("offset, scale", [(0.0, 1.0), (0.0, 1e-3), (1e4, 1.0)])
+    def test_covariate_equal_to_the_interaction_in_one_replicate(self, offset, scale):
+        # Outside unit 3 the covariate is the treated-by-post column. Replicate 3 can
+        # only estimate the sum of both effects; the solver leaves one of them out.
+        d = _panel()
+        c = (d.treated * d.post).astype(float)
+        d["c"] = offset + scale * np.where(d.unit == 3, [0, 1, 0, 2] * N_UNITS, c)
+        d, design = _with_design(d, "JK1")
+        res = self._check(d, design, 1, covariates=["c"])
+        columns = _did_columns(d, (d.c - offset) / scale)
+        thetas = np.delete(_hand_effects(d, columns, 3), 3)
+        expected = np.sqrt(0.95 * np.sum((thetas - res.att) ** 2))
+        assert res.se == pytest.approx(expected, rel=1e-6)
+
+    def test_no_replicate_identifies_the_effect(self):
+        F = _factors("JK1")
+        F[:10, ::2] = 0.0
+        F[10:, 1::2] = 0.0
+        d, design = _with_design(_panel(), "JK1", factors=F)
+        res = self._check(d, design, N_UNITS)
+        assert np.isfinite(res.att)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+
+
+class TestCovarianceMatrix:
+    def _design(self, d):
+        d, design = _with_design(d, "JK1")
+        return d, design.resolve(d)
+
+    def test_nuisance_entries_are_nan_only_where_a_replicate_lacks_them(self):
+        d, resolved = self._design(_panel())
+        X = np.column_stack(_did_columns(d)).astype(float)
+        X = np.delete(X, X.shape[1] - 1, axis=1)  # a treated dummy is redundant otherwise
+        y = d["y"].to_numpy()
+        coef = solve_ols(X, y, weights=resolved.weights, return_vcov=False)[0]
+        assert np.isfinite(coef).all()
+        vcov, n_valid = compute_replicate_vcov(X, y, coef, resolved, effect_cols=[3])
+        assert n_valid == N_UNITS
+        # post and the interaction are identified in every replicate; the constant, the
+        # treated dummy and every unit dummy are not in at least one.
+        finite = np.zeros(X.shape[1], dtype=bool)
+        finite[[2, 3]] = True
+        np.testing.assert_array_equal(np.isfinite(vcov), np.outer(finite, finite))
+
+    def test_unchanged_when_every_replicate_identifies_everything(self):
+        d, resolved = self._design(_panel())
+        X = np.column_stack([np.ones(len(d)), d.treated, d.post, d.treated * d.post, d.x])
+        y = d["y"].to_numpy()
+        coef = solve_ols(X, y, weights=resolved.weights, return_vcov=False)[0]
+        default, n_default = compute_replicate_vcov(X, y, coef, resolved)
+        effect, n_effect = compute_replicate_vcov(X, y, coef, resolved, effect_cols=[3])
+        assert n_default == n_effect == N_UNITS
+        np.testing.assert_array_equal(default, effect)
+
+    def test_linear_regression_default_still_needs_every_coefficient(self):
+        d, resolved = self._design(_panel())
+        X = np.column_stack(_did_columns(d)).astype(float)
+        kw = dict(include_intercept=False, survey_design=resolved, rank_deficient_action="silent")
+        with pytest.warns(UserWarning, match="All replicate solves failed"):
+            reg = LinearRegression(**kw).fit(X, d["y"].to_numpy())
+        assert np.isnan(reg.vcov_).all()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            reg = LinearRegression(**kw).fit(X, d["y"].to_numpy(), _effect_cols=[3])
+        assert np.isfinite(reg.get_inference(3).se)
+
+    def test_results_vcov_agrees_with_se(self):
+        d, design = _with_design(_panel(), "JK1")
+        res, _ = _fit(d, design, post="post", fixed_effects=["unit"])
+        names = list(res.coefficients)
+        i = names.index("treated:post")
+        assert np.sqrt(res.vcov[i, i]) == pytest.approx(res.se, rel=1e-12)
+        assert np.isnan(res.vcov[names.index("unit_2"), names.index("unit_2")])

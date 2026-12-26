@@ -2509,13 +2509,42 @@ def _replicate_center(
     return np.mean(est_valid, axis=0)
 
 
+def _identified_coefficients(X: np.ndarray, weights: np.ndarray, coef: np.ndarray) -> np.ndarray:
+    """Which coefficients of a weighted fit the positive-weight rows identify.
+
+    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out.
+    A finite coefficient is not always identified: if ``x_1 = x_2`` on these
+    rows, one of the two is left out and the other takes the sum of both
+    effects. Each left-out column is a combination of the kept ones, and a kept
+    coefficient is identified when it enters none of these combinations. The
+    cutoff is just above rounding, so a doubtful coefficient counts as not
+    identified.
+    """
+    kept = np.isfinite(coef)
+    if kept.all() or not kept.any():
+        return kept
+    rows = weights > 0
+    Z = X[rows] * np.sqrt(weights[rows])[:, np.newaxis]
+    norms = np.linalg.norm(Z, axis=0)
+    left_out = ~kept & (norms > 0)  # a column of zeros enters no combination
+    if not left_out.any():
+        return kept
+    Z = Z / np.where(norms > 0, norms, 1.0)
+    combos = np.linalg.lstsq(Z[:, kept], Z[:, left_out], rcond=None)[0]
+    combos = np.abs(combos) / np.maximum(1.0, np.max(np.abs(combos), axis=0))
+    identified = kept.copy()
+    identified[kept] = np.all(combos <= 1e-9, axis=1)
+    return identified
+
+
 def compute_replicate_vcov(
     X: np.ndarray,
     y: np.ndarray,
     full_sample_coef: np.ndarray,
     resolved: "ResolvedSurveyDesign",
     weight_type: str = "pweight",
-) -> np.ndarray:
+    effect_cols: Optional[Sequence[int]] = None,
+) -> Tuple[np.ndarray, int]:
     """Compute replicate-weight variance-covariance matrix.
 
     Re-runs WLS for each replicate weight column and computes variance
@@ -2535,13 +2564,21 @@ def compute_replicate_vcov(
         Weight type for per-replicate WLS.
         "fweight" is solved as "pweight": replicate weights are rescaled, so
         they are not frequency counts. The coefficients are the same.
+    effect_cols : sequence of int, optional
+        Columns of ``X`` whose coefficients are the reported effects. A
+        replicate then counts when its weights identify all of these, even if
+        they do not identify another coefficient (the dummy of a fixed-effect
+        level that the replicate leaves out). ``None`` or empty: a replicate
+        counts only when it identifies every coefficient.
 
     Returns
     -------
-    np.ndarray
-        Variance-covariance matrix of shape (k, k).
+    tuple of (np.ndarray, int)
+        ``(vcov, n_valid)``: the variance-covariance matrix of shape (k, k) and
+        the number of replicates that count. With ``effect_cols``, a coefficient
+        that some counted replicate does not identify has NaN rows and columns.
     """
-    from diff_diff.linalg import solve_ols
+    from diff_diff.linalg import _expand_vcov_with_nan, solve_ols
 
     if weight_type == "fweight":
         weight_type = "pweight"
@@ -2572,12 +2609,15 @@ def compute_replicate_vcov(
                 return_vcov=False,
                 check_finite=False,
             )
+            if effect_cols is not None:
+                coef_r = np.where(_identified_coefficients(X, w_r, coef_r), coef_r, np.nan)
             coef_reps[r] = coef_r
         except (np.linalg.LinAlgError, ValueError):
             pass  # NaN row for singular/degenerate replicate solve
 
-    # Remove replicates with NaN coefficients
-    valid = np.all(np.isfinite(coef_reps), axis=1)
+    # Remove replicates that do not identify every required coefficient
+    required = slice(None) if effect_cols is None or len(effect_cols) == 0 else list(effect_cols)
+    valid = np.all(np.isfinite(coef_reps[:, required]), axis=1)
     n_invalid = int(R - np.sum(valid))
     if n_invalid > 0:
         warnings.warn(
@@ -2603,8 +2643,12 @@ def compute_replicate_vcov(
                 stacklevel=2,
             )
         return np.full((k, k), np.nan), n_valid
+    # Other coefficients keep a variance only if every counted replicate has them
     coef_valid = coef_reps[valid]
     c = full_sample_coef
+    has_var = np.all(np.isfinite(coef_valid), axis=0)
+    if not has_var.all():
+        coef_valid, c = coef_valid[:, has_var], c[has_var]
 
     # Compute variance by method
     # mse=False centres on the mean of the positive-scale replicates
@@ -2624,7 +2668,10 @@ def compute_replicate_vcov(
     # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
     # replicate_scale and per-replicate scales folded into w_r before squaring.
     factors = _replicate_term_factors(resolved, valid, R)
-    return _weighted_sum_of_squares(diffs, factors), n_valid
+    vcov = _weighted_sum_of_squares(diffs, factors)
+    if not has_var.all():
+        vcov = _expand_vcov_with_nan(vcov, k, np.where(has_var)[0])
+    return vcov, n_valid
 
 
 def compute_replicate_if_variance(

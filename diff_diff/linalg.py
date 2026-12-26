@@ -35,7 +35,18 @@ This is controlled by the `rank_deficient_action` parameter:
 import os
 import warnings
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    overload,
+)
 
 import numpy as np
 import pandas as pd
@@ -499,6 +510,13 @@ def _expand_vcov_with_nan(
     ix = np.ix_(kept_cols, kept_cols)
     vcov_full[ix] = vcov_reduced
     return vcov_full
+
+
+def _kept_positions(cols: Optional[Sequence[int]], kept_cols: np.ndarray) -> Optional[List[int]]:
+    """Positions within ``kept_cols`` of the columns ``cols`` that were kept."""
+    if cols is None:
+        return None
+    return [int(p) for p in np.flatnonzero(np.isin(kept_cols, list(cols)))]
 
 
 def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -4622,6 +4640,7 @@ class LinearRegression:
         cluster_ids: Optional[np.ndarray] = None,
         df_adjustment: int = 0,
         cluster_k_adjustment: int = 0,
+        _effect_cols: Optional[Sequence[int]] = None,
     ) -> "LinearRegression":
         """
         Fit OLS regression.
@@ -4649,6 +4668,13 @@ class LinearRegression:
             computes survey variance the kwarg is INERT by design — the
             survey vcov replaces the CR1 sandwich wholesale, so estimator
             callers pass 0 on those lanes.
+        _effect_cols : sequence of int, optional
+            Internal, for the estimators; used with a replicate-weight survey
+            design only. Columns of the fitted design (including the intercept, if one is added) whose
+            coefficients are the reported effects. A replicate then counts when
+            it identifies these; another coefficient that some counted
+            replicate does not identify gets a NaN variance. By default a
+            replicate counts only when it identifies every coefficient.
 
         Returns
         -------
@@ -4933,6 +4959,7 @@ class LinearRegression:
                             coefficients[kept_cols],
                             _effective_survey_design,
                             weight_type=_fit_weight_type,
+                            effect_cols=_kept_positions(_effect_cols, kept_cols),
                         )
                         vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept_cols)
                     else:
@@ -4945,6 +4972,7 @@ class LinearRegression:
                         coefficients,
                         _effective_survey_design,
                         weight_type=_fit_weight_type,
+                        effect_cols=_effect_cols,
                     )
                 # Dropped replicates can only LOWER the rank-based design df
                 # (survey.reduced_replicate_df); None = use the design df.
