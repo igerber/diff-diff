@@ -1533,8 +1533,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             On the spline path, when a contributing cohort's doses cover so
             small a share of the pooled range (about 1% or less under the
             default cubic) that the solver can fit only a lower-order curve:
-            ATT(d), ACRT(d) and overall ACRT are NaN with NaN inference. See
-            REGISTRY ContinuousDiD Deviation #16.
+            ATT(d), ACRT(d) and overall ACRT are NaN with NaN inference. A
+            cohort with no cell in the overall results loses only its own
+            curves in ``group_time_effects``. The rule checks that the fit
+            reproduces curves that vary on the scale of the cohort's range; a
+            reduced fit can still be reported, with a wrong estimate and
+            interval, for a curve with a spike much narrower than that range
+            at a knot, or with outcome noise millions of times smaller than
+            the curve. See REGISTRY ContinuousDiD Deviation #16.
         UserWarning
             When the dose-response regression fits a treated unit exactly: the
             only positive-weight unit of its cohort at a discrete dose level, or
@@ -2258,6 +2264,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
             survey_metadata = compute_survey_metadata(_unit_resolved_meta, raw_w_unit)
 
+        truncated_cohorts: Dict[Any, int] = {}
         if len(post_gt) == 0:
             warnings.warn(
                 "No post-treatment (g,t) cells available for aggregation. "
@@ -2335,7 +2342,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 unid_glob = False
                 unid_glob_inf = False
                 unid_cohorts: Dict[Any, int] = {}
-                truncated_cohorts: Dict[Any, int] = {}
                 for gt, w in cell_weights.items():
                     u = post_gt[gt].get("_unidentified")
                     if w <= 0 or u is None:
@@ -2357,18 +2363,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 if truncated_cohorts:
                     warnings.warn(
                         _spline_truncated_message(truncated_cohorts),
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                other_truncated = {
-                    gt[0]: r["_unidentified"]["n_doses"]
-                    for gt, r in gt_results.items()
-                    if (r.get("_unidentified") or {}).get("truncated")
-                    and gt[0] not in truncated_cohorts
-                }
-                if other_truncated:
-                    warnings.warn(
-                        _spline_truncated_message(other_truncated, cells_only=True),
                         UserWarning,
                         stacklevel=2,
                     )
@@ -2880,6 +2874,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             n_bootstrap=self.n_bootstrap,
             df_survey=_survey_df,
         )
+
+        # Cohorts with no cell in the overall results lose their own curves only.
+        other_truncated = {
+            gt[0]: r["_unidentified"]["n_doses"]
+            for gt, r in gt_results.items()
+            if (r.get("_unidentified") or {}).get("truncated") and gt[0] not in truncated_cohorts
+        }
+        if other_truncated:
+            warnings.warn(
+                _spline_truncated_message(other_truncated, cells_only=True),
+                UserWarning,
+                stacklevel=2,
+            )
 
         # Strip bootstrap internals from gt_results
         clean_gt = {}

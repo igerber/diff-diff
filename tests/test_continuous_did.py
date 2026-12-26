@@ -1875,8 +1875,9 @@ class TestNearSingularSplineVariance:
         cols = ("outcome", "unit", "period", "first_treat", "dose")
         if kw.pop("alone", False):
             data = data[data["first_treat"] != 9]
-        if kw.pop("swap", False):
-            data["first_treat"] = data["first_treat"].map({2: 9, 9: 2, 0: 0})
+        swap = kw.pop("swap", None)
+        if swap:
+            data["first_treat"] = data["first_treat"].map(swap)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             res = ContinuousDiD(dvals=[5.1, 5.1 + half], **kw).fit(data, *cols)
@@ -1898,10 +1899,17 @@ class TestNearSingularSplineVariance:
         # The overall ATT does not use the curve.
         assert np.isfinite([res.att, res.se]).all()
 
+    def test_a_narrow_cohort_is_named_without_any_post_period(self):
+        """No cohort is treated inside the panel."""
+        res, msgs = self._narrow(0.045, swap={2: 9, 9: 10, 0: 0})
+        assert len(msgs) == 1 and "cohort 9" in msgs[0] and "group_time_effects" in msgs[0]
+        assert np.isnan(res.group_time_effects[(9, 2)]["att_d"]).all()
+        assert np.isfinite(res.group_time_effects[(10, 2)]["att_d"]).all()
+
     def test_a_narrow_cohort_with_only_a_pre_period_cell_is_named(self):
         """The cohort is never treated in the panel: its cell's curve is NaN,
         the overall results stand, and one warning says so."""
-        res, msgs = self._narrow(0.045, swap=True)
+        res, msgs = self._narrow(0.045, swap={2: 9, 9: 2, 0: 0})
         assert len(msgs) == 1 and "cohort 9" in msgs[0] and "group_time_effects" in msgs[0]
         assert "overall ACRT are NaN" not in msgs[0]
         assert np.isnan(res.group_time_effects[(9, 2)]["att_d"]).all()

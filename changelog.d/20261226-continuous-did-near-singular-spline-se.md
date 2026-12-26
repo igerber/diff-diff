@@ -16,5 +16,7 @@
   pooled range [1.2, 9.2], `ATT(d)` at the top dose was 0.62 (SE 0.08) for a true 1.00. `ATT(d)`,
   `ACRT(d)` and overall ACRT are now NaN there, with a warning naming the cohort; the overall ATT and
   the event study are unchanged. A cohort whose doses form fewer tight groups than the spline needs is
-  treated the same way between the groups. Fitting the cohort on its own,
+  treated the same way between the groups. The check covers curves that vary on the scale of the
+  cohort's range: one with a much narrower spike at a knot, or with outcome noise millions of times
+  smaller than the curve, can still be reported from the reduced fit. Fitting the cohort on its own,
   so that the knots span its own doses, or a lower `degree` can restore them.

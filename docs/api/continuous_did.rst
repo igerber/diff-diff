@@ -57,7 +57,10 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
   contributing cohort's few distinct doses do not identify under the spline (two doses under the
   default cubic) is NaN, with a warning. ATT(d), ACRT(d) and overall ACRT are also NaN, with a
   warning, when a contributing cohort's doses cover too small a share of the pooled range for the
-  spline to be fitted (about 1% or less under the default cubic).
+  spline to be fitted (about 1% or less under the default cubic). This check covers curves that vary
+  on the scale of the cohort's dose range. A curve with a much narrower spike at a knot, or with
+  outcome noise millions of times smaller than the curve, can still be reported from a reduced fit
+  with a wrong estimate and interval.
   With ``treatment_type="discrete"`` the cohorts must share their dose levels, and an off-level
   ``dvals`` value raises ``ValueError``
 
