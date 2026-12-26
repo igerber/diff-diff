@@ -436,11 +436,11 @@ class EventStudyResults(BaseResults):
     #: (only the TwoWayFixedEffects event-study producer sets it).
     estimation_spec: Optional[str] = None
     # Internal: every category of an ordered categorical time column, in the
-    # declared order, the ones without rows included; None for other columns.
-    # The rows then follow that order, which the labels alone do not show
+    # declared order, and whether it has a row; None for other columns. The
+    # rows then follow that order, which the labels alone do not show
     # ("Apr" sorts before "Jan"). Consumers that need the calendar order read
     # it with ``_calendar_order``.
-    _declared_categories: Optional[Tuple[Any, ...]] = field(default=None, repr=False)
+    _declared_categories: Optional[Tuple[Tuple[Any, bool], ...]] = field(default=None, repr=False)
 
     _ARRAY_FIELDS = (
         "att",
@@ -1497,7 +1497,7 @@ def _calendar_surface_from_arrays(
             tuple(reference_event_times) if reference_event_times is not None else None
         ),
         _declared_categories=(
-            tuple(_c(p) for p in (declared_categories or declared_calendar))
+            tuple((c, c in all_periods) for c in map(_c, declared_categories or all_periods))
             if declared_calendar is not None
             else None
         ),

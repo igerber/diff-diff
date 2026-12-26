@@ -173,6 +173,15 @@ def test_honest_did_refuses_a_gap_in_the_declared_calendar(panel, method, positi
         assert (res.ci_lb, res.ci_ub) == (ref.ci_lb, ref.ci_ub)
 
 
+@pytest.mark.parametrize("method", ["smoothness", "relative_magnitude"])
+def test_honest_did_finds_the_category_of_a_rounded_label(panel, method):
+    """The label array holds these integers as floats, which changes the first."""
+    honest = HonestDiD(method=method, M=1.0)
+    res = honest.fit(_fit(panel, [-(2**53 + 1), -2, -1, 0, 2, 2**63]))
+    ref = honest.fit(_fit(panel, MONTHS))
+    assert (res.ci_lb, res.ci_ub) == (ref.ci_lb, ref.ci_ub)
+
+
 def test_honest_did_accepts_evenly_spaced_declared_periods(panel):
     df = _calendar_without(panel, 6)
     honest = HonestDiD(method="smoothness", M=0.5)

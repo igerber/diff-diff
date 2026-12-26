@@ -295,3 +295,20 @@ def test_legend_does_not_round_a_positive_restriction_to_zero(m, text):
 
     fit = SimpleNamespace(target_label="t", ci_lb=0.0, ci_ub=1.0, M=m, original_estimate=0.5)
     assert _honest_target(fit, 5)["legend"] == f"Honest CI, t (M={text})"
+
+
+@pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+def test_legend_of_bounds_per_period_does_not_round_m_to_zero(backend):
+    pytest.importorskip(backend)
+    honest = HonestDiD(method="smoothness", M=0.004).fit(_twfe(MONTHS, order=True))
+    bounds = {"Apr": {"ci_lb": 0.0, "ci_ub": 1.0}, "May": {"ci_lb": 0.0, "ci_ub": 1.0}}
+    honest = dataclasses.replace(honest, event_study_bounds=bounds)
+    drawn = plot_honest_event_study(honest, backend=backend, show=False)
+    if backend == "plotly":
+        names = [trace.name for trace in drawn.data]
+    else:
+        names = [text.get_text() for text in drawn.get_legend().get_texts()]
+        import matplotlib.pyplot as plt
+
+        plt.close(drawn.figure)
+    assert "Honest CI (M=0.004)" in names

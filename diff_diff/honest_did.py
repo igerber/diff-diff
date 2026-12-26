@@ -807,15 +807,13 @@ def _extract_calendar_container_params(
     # A declared calendar shows periods that no row has. Restrictions built by
     # position need equal steps between the periods they use.
     if surface._declared_categories is not None:
-        position = {t: i for i, t in enumerate(surface._declared_categories)}
-        used = pre_estimated + [ref_period] + post_estimated
-        steps = np.diff([position[t] for t in used])
+        # The rows are the categories that have one, in the same order.
+        rows = [i for i, (_, has_row) in enumerate(surface._declared_categories) if has_row]
+        used = [rows[_by_label[t]] for t in pre_estimated + [ref_period] + post_estimated]
+        steps = np.diff(used)
         if np.any(steps != steps[0]):
-            missing_periods = [
-                t
-                for t in surface._declared_categories[position[used[0]] : position[used[-1]]]
-                if t not in _by_label
-            ]
+            between = surface._declared_categories[used[0] : used[-1]]
+            missing_periods = [t for t, has_row in between if not has_row]
             raise ValueError(
                 "HonestDiD needs evenly spaced periods, because the Rambachan-Roth "
                 "restrictions compare consecutive periods. The time column declares "

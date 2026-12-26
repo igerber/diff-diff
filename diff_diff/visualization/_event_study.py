@@ -1261,16 +1261,18 @@ def _honest_raw_route_periods(
     return retained
 
 
+def _m_text(m: float) -> str:
+    """``M`` with two decimals, or more when rounding would change it (0.004 is not 0.00)."""
+    return f"{m:.2f}" if float(f"{m:.2f}") == m else repr(float(m))
+
+
 def _honest_target(honest_results: Any, n_periods: int) -> Dict[str, Any]:
     """The one robust interval of a HonestDiD fit, placed to the right of the periods."""
     name = str(getattr(honest_results, "target_label", None) or "Average effect")
     # A custom weight vector can be long: then only the hover text lists it.
     short = name if len(name) <= 40 else name.split(" (")[0][:40]
     lower, upper = float(honest_results.ci_lb), float(honest_results.ci_ub)
-    m = float(honest_results.M)
-    # Two decimals, or more when rounding would change M (0.004 is not 0.00).
-    m_text = f"{m:.2f}" if float(f"{m:.2f}") == m else repr(m)
-    legend = f"Honest CI, {short} (M={m_text})"
+    legend = f"Honest CI, {short} (M={_m_text(honest_results.M)})"
     drawn = bool(np.isfinite(lower) and np.isfinite(upper))
     if not drawn:
         legend += f": [{lower:.4g}, {upper:.4g}], not drawn"
@@ -1665,7 +1667,7 @@ def _render_honest_event_study_mpl(
         )
 
     # Plot honest CIs (thicker, foreground): per period, or once at the target
-    honest_label = f"Honest CI (M={honest_M:.2f})"
+    honest_label = f"Honest CI (M={_m_text(honest_M)})"
     honest_x = x_vals
     if target is not None:
         honest_label = target["legend"]
@@ -1795,7 +1797,7 @@ def _render_honest_event_study_plotly(
         honest_ci_lower,
         honest_ci_upper,
         color=honest_color,
-        name=f"Honest CI (M={honest_M:.2f})",
+        name=f"Honest CI (M={_m_text(honest_M)})",
         group="honest",
     )
 
