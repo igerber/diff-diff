@@ -2567,17 +2567,14 @@ def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
     return dependent, len(pivots)
 
 
-def _identified_coefficients(
-    X: np.ndarray, weights: np.ndarray, coef: np.ndarray, left_out: Optional[np.ndarray] = None
-) -> np.ndarray:
+def _identified_coefficients(X: np.ndarray, weights: np.ndarray, coef: np.ndarray) -> np.ndarray:
     """Which coefficients of a weighted fit the positive-weight rows identify.
 
-    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out;
-    ``left_out`` holds the columns that the full-sample fit left out before.
+    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out.
     A finite coefficient is not always identified: if ``x_1 = x_2`` on these
     rows, one of the two is left out and the other takes the sum of both
     effects. A coefficient is identified when no linear dependency among the
-    columns, ``left_out`` included, involves its column.
+    columns involves its column.
 
     The dependencies are found in exact arithmetic. Nothing counts as identified,
     and the caller discards the replicate with a warning, when they do not
@@ -2596,12 +2593,10 @@ def _identified_coefficients(
     sv = np.linalg.svd(np.linalg.qr(solved, mode="r"), compute_uv=False)
     if sv[-1] <= _REPLICATE_CLEAR * sv[0]:
         return none
-    if left_out is not None:
-        Z = np.column_stack([Z, left_out[rows]])
     dependent, rank = _dependent_columns(Z)
     if rank != kept.sum():
         return none
-    return kept & ~dependent[: len(coef)]
+    return kept & ~dependent
 
 
 def compute_replicate_vcov(
@@ -2639,9 +2634,12 @@ def compute_replicate_vcov(
         level that the replicate leaves out). ``None`` or empty: a replicate
         counts only when it identifies every coefficient.
     left_out : np.ndarray, optional
-        Columns of the design that the full-sample fit left out as collinear, used
-        with ``effect_cols``: an effect that is collinear with one of them is not
-        identified.
+        Columns of the design that the full-sample fit left out as collinear.
+        ``effect_cols`` applies only if they are exact combinations of the columns
+        of ``X`` other than the effects. Otherwise the fit of ``X`` is not the
+        specified regression (an effect is collinear with a covariate, or the
+        solver left out an independent column), and a replicate counts only when
+        it identifies every coefficient.
 
     Returns
     -------
@@ -2660,6 +2658,11 @@ def compute_replicate_vcov(
     method = resolved.replicate_method
     R = resolved.n_replicates
     k = X.shape[1]
+
+    if effect_cols is not None and left_out is not None and left_out.shape[1] > 0:
+        dependent, rank = _dependent_columns(np.column_stack([X, left_out])[resolved.weights > 0])
+        if rank != k or np.any(dependent[list(effect_cols)]):
+            effect_cols = None
 
     # Collect replicate coefficient vectors
     coef_reps = np.full((R, k), np.nan)
@@ -2682,7 +2685,7 @@ def compute_replicate_vcov(
                 check_finite=False,
             )
             if effect_cols is not None:
-                identified = _identified_coefficients(X, w_r, coef_r, left_out)
+                identified = _identified_coefficients(X, w_r, coef_r)
                 coef_r = np.where(identified, coef_r, np.nan)
             coef_reps[r] = coef_r
         except (np.linalg.LinAlgError, ValueError):

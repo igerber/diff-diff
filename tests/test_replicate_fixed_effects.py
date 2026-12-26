@@ -335,6 +335,30 @@ class TestEffectNotIdentified:
             res = self._check(d, design, N_UNITS, covariates=["c"])
             assert np.isnan(res.se) and np.isnan(res.p_value)
 
+    @pytest.mark.parametrize("pooled", [False, True])
+    def test_solver_left_out_an_independent_covariate_in_the_full_sample(self, pooled):
+        """The fit is not the specified one, so unit 0's replicate is not added to it."""
+        d = pd.DataFrame([(u, t) for u in range(5) for t in (0, 1)], columns=["unit", "time"])
+        d["treated"] = (d.unit < 3).astype(int)
+        first = d.unit == 0
+        d["only_pre"] = (first & (d.time == 0)).astype(float)
+        d["x"] = d.time / 2 + 2.0**-26 * (first & (d.time == 1))
+        d["y"] = np.where(d.time == 1, np.array([6.0, 0, 0, 0, 2])[d.unit], 0.0)
+        d["w"] = 1.0
+        d, design = _with_design(d, "JK1", factors=1.25 * (1 - np.eye(5)))
+        covariates = ["only_pre", "x"]
+        if pooled:
+            event = dict(time="time", event_study=True, spec="pooled", covariates=covariates)
+            event.update(reference_period=0, post_periods=[1])
+            res, failed = _fit(d, design, TwoWayFixedEffects(), **event)
+            se = res.to_dataframe()["se"].iloc[-1]
+        else:
+            res, failed = _fit(d, design, post="time", covariates=covariates)
+            se = res.se
+            assert res.survey_metadata.df_survey == 3
+        assert len(failed) == 1 and failed[0].startswith("1 of 5 ")
+        assert se == pytest.approx(np.sqrt(3.2), rel=1e-6)
+
     def test_covariate_constant_within_units(self):
         # The full sample leaves it out; every replicate still identifies the effect.
         d = _panel()

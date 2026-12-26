@@ -9514,10 +9514,12 @@ variance from the distribution of replicate estimates.
   return the sum of both effects, so identification is tested and such a
   replicate is discarded with the warning above. The test runs when the solver left out
   a column in the replicate. It finds the linear dependencies among the columns on the
-  replicate's rows, those that the full sample left out included, in exact arithmetic
-  (elimination modulo a prime of about 1e9 that depends on the data), so no cutoff decides whether the effect has a small share
-  in one. An effect that is collinear with a covariate in the full sample is therefore not
-  identified in such a replicate either. The replicate is discarded with the warning,
+  replicate's rows in exact arithmetic (elimination modulo a prime of about 1e9 that
+  depends on the data; the chance that it takes a nonzero number for zero is about 1 in
+  1e9), so no cutoff decides whether the effect has a small share in one. The columns that the full sample left out are
+  tested in the same way once: unless they are exact combinations of the columns kept, not
+  involving a reported effect, every coefficient has to be identified in each replicate, as
+  for a direct `LinearRegression` fit. The replicate is discarded with the warning,
   even if it identifies the effect, when the exact dependencies do not account for every
   column left out (columns that are collinear up to rounding only, or a covariate of a
   very large level), or when the smallest singular value of the remaining weighted design
