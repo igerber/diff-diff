@@ -28,7 +28,7 @@ from typing import (
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import sparse, stats
 
 # Import Rust backend if available (from _backend to avoid circular imports)
 from diff_diff._backend import (
@@ -1205,7 +1205,9 @@ def _wild_weight_matrix(
     weight_type: str,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Build the ``(B, n_clusters)`` matrix of cluster-level bootstrap weights.
+    """Build the ``(1 + B, n_clusters)`` matrix of cluster-level bootstrap weights.
+
+    Row 0 is the sample itself: all weights 1. The ``B`` draws follow.
 
     For Rademacher weights with few clusters all ``2**n_clusters`` sign-vectors
     are enumerated (deterministic) once ``n_bootstrap`` reaches the number of
@@ -1224,7 +1226,9 @@ def _wild_weight_matrix(
     if weight_type == "rademacher" and n_clusters <= 20 and 2**n_clusters <= n_bootstrap:
         n_enum = 2**n_clusters
         bits = (np.arange(n_enum)[:, None] >> np.arange(n_clusters)) & 1
-        return np.where(bits == 1, 1.0, -1.0)
+        weights = np.ones((1 + n_enum, n_clusters))
+        weights[1:][bits == 0] = -1.0
+        return weights
 
     generators = {
         "rademacher": _generate_rademacher_weights,
@@ -1232,16 +1236,170 @@ def _wild_weight_matrix(
         "mammen": _generate_mammen_weights,
     }
     generate = generators[weight_type]
-    weights = np.empty((n_bootstrap, n_clusters))
+    weights = np.ones((1 + n_bootstrap, n_clusters))
     for b in range(n_bootstrap):
-        weights[b] = generate(n_clusters, rng)
+        weights[1 + b] = generate(n_clusters, rng)
     return weights
 
 
-# Per-chunk byte budget for wild_bootstrap_se's r-independent precompute
-# pass (divided by a conservative x8 peak-temporary multiplier to size the
-# draw-rows per chunk). Read at CALL time so tests can monkeypatch it.
+# Byte budget for one block of clusters in wild_bootstrap_se's r-independent
+# precompute pass (divided by a conservative x8 peak-temporary multiplier to size
+# the block). Read at CALL time so tests can monkeypatch it.
 _WILD_PRECOMPUTE_CHUNK_BYTES = 256 * 1024 * 1024
+
+# Most levels, over all absorbed effects but the largest, that _AbsorbedProjection
+# removes directly: the cost grows with their cube (about 1 s at 2,000).
+_DIRECT_PROJECTION_MAX_LEVELS = 2_000
+
+
+class _AbsorbedProjection:
+    """Removes absorbed fixed effects from columns of data, to rounding.
+
+    The within transformation of the fit iterates and stops about 1e-10 away. That
+    is enough to break exact ties between bootstrap draws, so the wild bootstrap
+    projects directly: the effect with the most levels by group means, the dummies of
+    the others, net of that one, through the pseudo-inverse of their cross products.
+    With more than ``_DIRECT_PROJECTION_MAX_LEVELS`` of those it iterates as well.
+    """
+
+    def __init__(self, columns: Sequence[Any]):
+        codes = [pd.factorize(np.asarray(c))[0] for c in columns]
+        # An effect that is constant within the levels of another one adds nothing.
+        finest: List[np.ndarray] = []
+        for c in sorted(codes, key=lambda c: -int(c.max())):
+            width = int(c.max()) + 1
+            if all(len(np.unique(f * width + c)) > f.max() + 1 for f in finest):
+                finest.append(c)
+        self._codes = codes = finest
+        self._warned = False
+        self._extra: Optional[np.ndarray] = None
+        self._resolved = True
+        rest = codes[1:]
+        self.direct = sum(int(c.max()) + 1 for c in rest) <= _DIRECT_PROJECTION_MAX_LEVELS
+        n = len(codes[0])
+
+        def dummies(c: np.ndarray) -> Any:
+            return sparse.csr_matrix((np.ones(n), (np.arange(n), c)))
+
+        self._first = dummies(codes[0])
+        self._sizes = np.bincount(codes[0]).astype(float)
+        self._rest: Any = sparse.hstack([dummies(c) for c in rest]).tocsr() if rest else None
+        if self._rest is None or not self.direct:
+            return
+        cross = (self._first.T @ self._rest).tocsr()
+        gram = (self._rest.T @ self._rest).toarray()
+        # In units of each level's row count, so that a very large level does not set
+        # the precision of the others.
+        unit = 1.0 / np.sqrt(np.diag(gram))
+        gram -= (cross.T @ sparse.diags(1.0 / self._sizes) @ cross).toarray()
+        values, vectors = np.linalg.eigh(unit[:, None] * gram * unit)
+        # Zero ones belong to redundant effects (at least the shared constant). Two
+        # effects have one per connected component.
+        if len(codes) == 2:
+            levels = [int(c.max()) + 1 for c in codes]
+            zeros = sum(levels) - _fe_rank_from_codes(codes, levels)
+        else:
+            zeros = int(np.sum(values <= 1e-10))
+        self._half_inverse = unit[:, None] * vectors[:, zeros:] / np.sqrt(values[zeros:])
+        if len(codes) > 2:
+            # More than two can also be nearly redundant. The products above are squares,
+            # so they cannot tell; the dummies themselves can, down to rounding.
+            # In blocks, because usually nothing but rounding is left of any of them.
+            kept = [np.empty((n, 0))]
+            step = max(1, _WILD_PRECOMPUTE_CHUNK_BYTES // (32 * n))  # about four arrays
+            for j in range(0, zeros, step):
+                block = self._rest @ (unit[:, None] * vectors[:, j : min(j + step, zeros)])
+                for _ in range(2):
+                    block = self._net_of_rest(self._net_of_first(block))
+                block = self._net_of_first(block)
+                kept.append(block[:, np.linalg.norm(block, axis=0) > 1e-14 / np.sqrt(zeros)])
+            basis, size, _ = np.linalg.svd(np.hstack(kept), full_matrices=False)
+            self._extra = basis[:, size > 1e-14]
+            self._resolved = not np.any((size > 1e-14) & (size < 1e-9))
+
+    def _net_of_first(self, z: np.ndarray) -> np.ndarray:
+        return z - self._first @ ((self._first.T @ z) / self._sizes[:, None])
+
+    def _net_of_rest(self, z: np.ndarray) -> np.ndarray:
+        h = self._half_inverse
+        return z - self._rest @ (h @ (h.T @ (self._rest.T @ z)))
+
+    def __call__(self, z: np.ndarray) -> np.ndarray:
+        """The columns of ``z`` (n, m) net of all absorbed effects.
+
+        Warns once when an effect is left in them.
+        """
+        before = np.abs(z)
+        if self.direct:
+            # The second pass removes the rounding of the first.
+            for _ in range(2):
+                z = self._net_of_first(z)
+                if self._rest is not None:
+                    z = self._net_of_first(self._net_of_rest(z))
+                    if self._extra is not None:
+                        z = z - self._extra @ (self._extra.T @ z)
+            removed = self._resolved
+        else:
+            z, removed = self._iterate(z)
+        if not self._warned and not (removed and self._is_free(z, before)):
+            self._warned = True
+            warnings.warn(
+                "Wild cluster bootstrap: the absorbed fixed effects could not be removed "
+                "accurately, so the results of this fit may be inaccurate.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return z
+
+    def _is_free(self, z: np.ndarray, before: np.ndarray) -> bool:
+        """Whether the columns sum to zero within every level, up to rounding."""
+        tol = 1e-12 if self.direct else 1e-9
+        for effect in (self._first, self._rest):
+            if effect is not None:
+                left = np.abs(effect.T @ z).max(axis=0)
+                size = (effect.T @ np.abs(z)).max(axis=0)
+                rounding = (effect.T @ before).max(axis=0)
+                if np.any(left > np.maximum(tol * size, 1e-14 * rounding)):
+                    return False
+        return True
+
+    def demean(self, data: pd.DataFrame, variables: List[str], suffix: str = "") -> pd.DataFrame:
+        """Direct counterpart of :func:`demean_by_groups`: a copy with the demeaned columns."""
+        z = self(data[variables].to_numpy(dtype=np.float64))
+        out = data.copy()
+        for i, v in enumerate(variables):
+            out[f"{v}{suffix}" if suffix else v] = z[:, i]
+        return out
+
+    def _iterate(self, z: np.ndarray) -> Tuple[np.ndarray, bool]:
+        """Columns after iterative demeaning, and whether it converged."""
+        names = [f"x{i}" for i in range(z.shape[1])]
+        effects = [f"g{i}" for i in range(len(self._codes))]
+        frame = pd.concat(
+            [pd.DataFrame(z, columns=names), pd.DataFrame(dict(zip(effects, self._codes)))], axis=1
+        )
+        # Its own warning lists the internal columns, once per block.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            frame, _ = demean_by_groups(frame, names, effects, inplace=True, rescaled_pass=True)
+        return frame[names].to_numpy(), not caught
+
+
+def _wild_absorbed_projection(
+    columns: Sequence[Any], cluster_ids: np.ndarray
+) -> Optional[_AbsorbedProjection]:
+    """The projection a wild bootstrap on demeaned data needs, or None if it needs none.
+
+    A draw multiplies the residuals by cluster weights. Where every level of every
+    absorbed effect lies inside one cluster, the weight is constant within the level
+    and the product stays free of the effects. Otherwise it brings them back.
+    """
+    # Positional names: two effects can be the same column.
+    names = [str(i) for i in range(len(columns))]
+    frame = pd.DataFrame({k: pd.factorize(np.asarray(c))[0] for k, c in zip(names, columns)})
+    if len(cluster_nested_fe_dims(frame, names, cluster_ids)) == len(names):
+        return None
+    return _AbsorbedProjection(columns)
 
 
 def wild_bootstrap_se(
@@ -1298,7 +1456,12 @@ def wild_bootstrap_se(
     Parameters
     ----------
     X : np.ndarray
-        Design matrix of shape (n, k).
+        Design matrix of shape (n, k). It must hold every regressor of the model,
+        fixed effects included. With ``X`` and ``y`` demeaned by a fixed effect
+        instead, the draws bring that effect back and the p-value and interval are
+        wrong, unless every level of the effect lies inside one cluster (unit
+        effects with unit or coarser clusters). ``DifferenceInDifferences(absorb=)`` and
+        ``TwoWayFixedEffects`` handle absorbed effects themselves.
     y : np.ndarray
         Outcome vector of shape (n,).
     residuals : np.ndarray
@@ -1413,8 +1576,14 @@ def _wild_bootstrap(
     return_distribution: bool,
     p_val_type: str,
     cluster_k_adjustment: int,
+    absorbed: Optional[_AbsorbedProjection] = None,
 ) -> WildBootstrapResults:
-    """:func:`wild_bootstrap_se` with the caller's rounding screen, which the caller warns from."""
+    """:func:`wild_bootstrap_se` with the caller's rounding screen, which the caller warns from.
+
+    ``absorbed`` removes the fixed effects that ``X`` and ``y`` were demeaned by from
+    every draw. ``X`` (except an intercept) and ``y`` must already be free of them, through
+    the same projection when it is direct.
+    """
     # Validate inputs. The adjustment TYPE is checked at entry — before the
     # dropped-coefficient / saturation early returns below — so a non-int
     # cannot be silently absorbed into a degenerate NaN result on those
@@ -1534,21 +1703,22 @@ def _wild_bootstrap(
     # CI. Kept for fidelity with the analytical CR1 SE.
     corr = (n_clusters / (n_clusters - 1)) * ((n - 1) / (n - _k_inf_eff))
 
-    # Cluster membership: indicator matrix C (G, n) for fast per-cluster score sums.
+    # Cluster membership: sparse indicator matrix (G, n) for per-cluster sums.
     cluster_pos = {c: i for i, c in enumerate(unique_clusters)}
     cl_idx = np.array([cluster_pos[c] for c in cluster_ids])
-    cluster_indicator = np.zeros((n_clusters, n))
-    cluster_indicator[cl_idx, np.arange(n)] = 1.0
+    cluster_indicator = sparse.csr_matrix(
+        (np.ones(n), (cl_idx, np.arange(n))), shape=(n_clusters, n)
+    )
 
     # Fixed bootstrap weights, held constant across the whole test inversion so
     # that p(r) is a stable (monotone, step) function amenable to root-finding.
     weights = _wild_weight_matrix(n_clusters, n_bootstrap, weight_type, rng)
-    n_boot_eff = int(weights.shape[0])
+    n_boot_eff = int(weights.shape[0]) - 1  # row 0 is the sample itself
 
     # ---- r-independent precompute for the test inversion --------------------
     # The draw y*(r) = X beta(r) + w * u(r) has X beta(r) in the column space of
     # X with coefficient j equal to r. With d = r - beta_hat, M the residual
-    # maker of X and a = a_vec,
+    # maker of X and the absorbed effects together, and a = a_vec,
     #     beta_j*(r) - r  = a . (w * u(r))              = n0 - d * n1
     #     scores(r)       = sums by cluster of a * M(w * u(r)) = S0 - d * S1
     #     se*(r)^2 / corr = |S0 - d * S1|^2 = low + q1 * (d - vertex)^2.
@@ -1558,39 +1728,45 @@ def _wild_bootstrap(
     # noise: neither the outcome's level nor the effect enters, and nothing
     # large has to cancel after squaring. The CI inversion calls _t_star
     # ~O(100) times; with these five (B,) vectors each call is O(B).
-    # The cluster-level weights matrix is only (B, G); the (B, n)
-    # observation-level expansion is built PER CHUNK below so no full
-    # (B, n) array is ever materialized.
+    # M is symmetric, so the score of cluster h is (w * u) . Q_h with
+    # Q_h = M(a restricted to cluster h): linear in the cluster weights, and M is
+    # applied once per cluster instead of once per draw.
     # Row 0 is the sample itself (all weights 1), so that the observed statistic and
     # the draws that reproduce it come out of the same arithmetic and tie.
-    n0, n1, low, q1, vertex = np.empty((5, n_boot_eff + 1), dtype=np.float64)
-    # Conservative sizing: up to ~8 (Bc, n) float64 arrays/temporaries can
-    # be live around the residual + score construction (w_blk, Z0, Z1, R0,
-    # R1, plus elementwise/GEMM temporaries), so the divisor uses that peak
-    # multiplier against the byte cap below
-    # (module constant, read at call time so tests can monkeypatch it to
-    # force the multi-chunk branch).
-    _rows_per_chunk = max(1, int(_WILD_PRECOMPUTE_CHUNK_BYTES // (8 * 8 * max(n, 1))))
-    for _cs in range(0, n_boot_eff + 1, _rows_per_chunk):
-        blk = slice(_cs, min(_cs + _rows_per_chunk, n_boot_eff + 1))
-        w_g = weights[max(_cs - 1, 0) : blk.stop - 1]
-        if _cs == 0:
-            w_g = np.vstack([np.ones(n_clusters), w_g])
-        w_blk = w_g[:, cl_idx]  # (Bc, n)
-        Z0 = w_blk * resid
-        Z1 = w_blk * m_xj
-        n0[blk] = Z0 @ a_vec
-        n1[blk] = Z1 @ a_vec
-        # Residual-maker applied to each draw row: R = Z - (Z @ proj.T) @ X_eff.T
-        R0 = Z0 - (Z0 @ proj.T) @ X_eff.T  # (Bc, n)
-        R1 = Z1 - (Z1 @ proj.T) @ X_eff.T
-        S0 = (a_vec * R0) @ cluster_indicator.T  # (Bc, G)
-        S1 = (a_vec * R1) @ cluster_indicator.T
-        q1[blk] = np.sum(S1 * S1, axis=1)
+    n0 = weights @ (cluster_indicator @ (resid * a_vec))
+    n1 = weights @ (cluster_indicator @ (m_xj * a_vec))
+    low, cross, q1, vertex = np.zeros((4, n_boot_eff + 1), dtype=np.float64)
+    # Clusters h go in blocks, sized so that ~8 arrays of (n, block) or (B, block)
+    # fit the byte budget (module constant, read at call time so tests can
+    # monkeypatch it to force several blocks).
+    _block = max(1, int(_WILD_PRECOMPUTE_CHUNK_BYTES // (8 * 8 * max(n, n_boot_eff + 1))))
+    for _start in range(0, n_clusters, _block):
+        _stop = min(_start + _block, n_clusters)
+        rows = np.flatnonzero((cl_idx >= _start) & (cl_idx < _stop))
+        Q = np.zeros((n, _stop - _start))
+        Q[rows, cl_idx[rows] - _start] = a_vec[rows]
+        if absorbed is not None:
+            Q = absorbed(Q)
+        Q -= X_eff @ (proj @ Q)
+        S0 = weights @ (cluster_indicator @ (resid[:, None] * Q))  # (B, block)
+        S1 = weights @ (cluster_indicator @ (m_xj[:, None] * Q))
+        cross_b, q1_b = np.sum(S0 * S1, axis=1), np.sum(S1 * S1, axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            v = np.sum(S0 * S1, axis=1) / q1[blk]
-        vertex[blk] = v = np.where(np.isfinite(v), v, 0.0)
-        low[blk] = np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
+            v = cross_b / q1_b
+        v = np.where(np.isfinite(v), v, 0.0)
+        # Add the block's low + q1 * (d - vertex)^2 to the total, which has the same
+        # form. Scaled before squaring: v alone can be too large to square. The new
+        # vertex comes from the sums, not from the old one: a block with almost no
+        # slope has a huge vertex, and moving it back would lose the digits.
+        low += np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
+        total = q1 + q1_b
+        cross += cross_b
+        with np.errstate(divide="ignore", invalid="ignore"):
+            weight = np.sqrt(q1 / total) * np.sqrt(q1_b)
+            low += np.where(total > 0, weight * (v - vertex), 0.0) ** 2
+            vertex = cross / total
+        vertex = np.where(np.isfinite(vertex), vertex, 0.0)
+        q1 = total
 
     root_low, root_q1 = np.sqrt(low), np.sqrt(q1)
     size0, size1 = np.abs(a_vec) @ np.abs(resid), np.abs(a_vec) @ np.abs(m_xj)

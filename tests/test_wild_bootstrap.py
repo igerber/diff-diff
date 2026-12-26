@@ -1620,8 +1620,8 @@ def test_wild_bootstrap_rank_deficient_storage_vcov_does_not_crash():
 
 class TestPrecomputeChunking:
     """The r-independent precompute pass must be chunk-count invariant: forcing
-    many draw-chunks (tiny byte budget) reproduces the single-chunk outputs
-    (each chunk computes its own rows independently, so the p-value is exact;
+    many blocks of clusters (tiny byte budget) reproduces the single-block outputs
+    (the blocks' sums of squares are added without cancellation, so the p-value is exact;
     se/CI carry documented ambient-backend tolerances, see in-test notes)."""
 
     def test_multi_chunk_count_invariant(self, monkeypatch):
@@ -1638,8 +1638,8 @@ class TestPrecomputeChunking:
         resid = y - X @ np.linalg.lstsq(X, y, rcond=None)[0]
 
         one = du.wild_bootstrap_se(X, y, resid, cl, 1, n_bootstrap=499, seed=11)
-        # ~3 rows per chunk -> hundreds of chunks.
-        monkeypatch.setattr(du, "_WILD_PRECOMPUTE_CHUNK_BYTES", 3 * 8 * 8 * n)
+        # Two clusters per block -> five blocks (more draws than rows).
+        monkeypatch.setattr(du, "_WILD_PRECOMPUTE_CHUNK_BYTES", 2 * 8 * 8 * 500)
         many = du.wild_bootstrap_se(X, y, resid, cl, 1, n_bootstrap=499, seed=11)
 
         # p-value: strict-count statistic with a 1e-9 relative tie guard —
@@ -1653,3 +1653,438 @@ class TestPrecomputeChunking:
         np.testing.assert_allclose(many.se, one.se, rtol=1e-12)
         np.testing.assert_allclose(many.ci_lower, one.ci_lower, rtol=1e-6)
         np.testing.assert_allclose(many.ci_upper, one.ci_upper, rtol=1e-6)
+
+
+# =============================================================================
+# Absorbed fixed effects (#1164): every draw must be free of them too
+# =============================================================================
+
+
+def test_blocks_with_treatment_constant_within_clusters(monkeypatch):
+    """A block of clusters whose scores have no slope in the null must not cost digits.
+
+    Its sum of squares has a huge vertex; 129 of 300 such fits once depended on the
+    memory budget.
+    """
+    import diff_diff.utils as du
+
+    cl = np.repeat(np.arange(6), [3, 4, 5, 3, 4, 5])
+    X = np.column_stack([np.ones(24), (cl < 3).astype(float)])
+    for seed in range(40):
+        y = np.random.default_rng(seed).normal(size=24)
+        fits = []
+        for clusters in (6, 3, 2, 1):
+            monkeypatch.setattr(du, "_WILD_PRECOMPUTE_CHUNK_BYTES", clusters * 8 * 8 * 65)
+            fits.append(wild_bootstrap_se(X, y, y, cl, 1, n_bootstrap=64, return_distribution=True))
+        p_raw = _brute_force_wcr_refit(X, y, cl, 1)[2]
+        for fit in fits:
+            assert fit.p_value == pytest.approx(max(p_raw(0.0), 1 / 65), abs=1e-12)
+            ends = [fit.ci_lower, fit.ci_upper]
+            np.testing.assert_allclose(
+                ends, [fits[0].ci_lower, fits[0].ci_upper], atol=1e-6 * fit.se
+            )
+            np.testing.assert_allclose(
+                fit.bootstrap_distribution, fits[0].bootstrap_distribution, rtol=1e-9, atol=1e-9
+            )
+
+
+def _absorbed_panel(seed, units=7, periods=6, drop=0.2, binary=False, treated=None):
+    """Unit-by-period panel with a treated-by-post effect, some rows missing."""
+    rng = np.random.default_rng(seed)
+    f = pd.DataFrame([(u, t) for u in range(units) for t in range(periods)], columns=["unit", "t"])
+    n = len(f)
+    f["region"] = f["unit"] // 2
+    f["third"] = rng.integers(0, 3, n)
+    f["crossing"] = (f["unit"] + f["t"]) % 6
+    f["tr"] = (f["unit"] < (units // 2 if treated is None else treated)).astype(int)
+    f["post"] = (f["t"] >= periods // 2).astype(int)
+    f["x"] = rng.normal(size=n) + 0.3 * f["t"]
+    if binary:
+        f["y"] = rng.integers(0, 2, n).astype(float)
+    else:
+        shock = rng.normal(size=units)[f["unit"]] * f["post"]
+        f["y"] = 3.0 * f["unit"] + f["t"] ** 1.5 + shock + 0.4 * f["x"] + rng.normal(size=n)
+    return f[rng.random(n) >= drop].reset_index(drop=True)
+
+
+_FIT = {"outcome": "y", "treatment": "tr", "post": "post"}
+
+
+def _wild(estimator=DifferenceInDifferences, cluster="unit", n_bootstrap=512, **kwargs):
+    return estimator(
+        cluster=cluster, inference="wild_bootstrap", n_bootstrap=n_bootstrap, seed=5, **kwargs
+    )
+
+
+def _quiet_fit(est, data, **kwargs):
+    # Dropped structural terms and few clusters warn; neither is the subject here.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return est.fit(data, **_FIT, **kwargs)
+
+
+def _assert_same_inference(a, b):
+    assert np.isfinite(b.p_value)
+    assert a.p_value == pytest.approx(b.p_value, abs=1e-12)
+    np.testing.assert_allclose(a.att, b.att, atol=1e-9 * b.se)
+    np.testing.assert_allclose(a.conf_int, b.conf_int, atol=1e-6 * b.se)
+
+
+def _direct_refits(f, effects, cluster, null=0.0):
+    """Refit the full dummy model on every sign vector; ``(t0, t)``, NaN for 0/0."""
+    dummies = [pd.get_dummies(f[e], drop_first=True).to_numpy(float) for e in effects]
+    nuisance = np.column_stack([np.ones(len(f))] + dummies)
+    d = (f["tr"] * f["post"]).to_numpy(float)
+    X = np.column_stack([nuisance, d])
+    y = f["y"].to_numpy() - null * d
+    u = y - nuisance @ np.linalg.lstsq(nuisance, y, rcond=None)[0]
+    groups = pd.factorize(f[cluster])[0]
+    G = groups.max() + 1
+    pinv = np.linalg.pinv(X)
+    ts = []
+    for signs in itertools.product([1.0, -1.0], repeat=G):
+        ystar = np.array(signs)[groups] * u
+        beta = pinv @ ystar
+        scores = np.bincount(groups, weights=pinv[-1] * (ystar - X @ beta))
+        se, b = np.sqrt(np.sum(scores**2)), beta[-1]
+        if se > 1e-11:
+            ts.append(b / se)
+        else:
+            ts.append(np.copysign(np.inf, b) if abs(b) > 1e-11 else np.nan)
+    return ts[0], np.array(ts)
+
+
+def _direct_p(f, effects, cluster, null=0.0):
+    t0, t = _direct_refits(f, effects, cluster, null)
+    t = t[~np.isnan(t)]
+    return np.mean(np.abs(t) > abs(t0) + 1e-9 * max(1.0, abs(t0))), 1.0 / (len(t) + 1)
+
+
+class TestAbsorbedEffects:
+    """The within-transformed fits against the same model with explicit dummies."""
+
+    @pytest.mark.parametrize("seed", [0, 1, 2])
+    def test_matches_direct_refits(self, seed):
+        f = _absorbed_panel(seed)
+        res = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        p, floor = _direct_p(f, ["unit", "t"], "unit")
+        assert res.p_value == pytest.approx(max(p, floor), abs=1e-12)
+        # Each interval end is where the direct test starts to reject.
+        for end, outward in zip(res.conf_int, (-1, 1)):
+            step = 1e-4 * res.se * outward
+            assert _direct_p(f, ["unit", "t"], "unit", end - step)[0] >= 0.05
+            assert _direct_p(f, ["unit", "t"], "unit", end + step)[0] < 0.05
+
+    @pytest.mark.parametrize(
+        "effects, cluster, drop, covariates",
+        [
+            (["unit", "t"], "unit", 0.0, None),
+            (["unit", "t"], "unit", 0.25, None),
+            (["unit", "t"], "unit", 0.25, ["x"]),
+            (["unit", "t"], "region", 0.2, ["x"]),
+            (["unit", "t"], "crossing", 0.2, None),
+            (["unit", "t", "third"], "unit", 0.1, None),
+            (["region", "unit"], "unit", 0.1, None),
+            (["t"], "unit", 0.1, None),
+        ],
+    )
+    def test_absorb_matches_fixed_effects(self, effects, cluster, drop, covariates):
+        f = _absorbed_panel(3, units=10, drop=drop)
+        if cluster == "crossing":
+            assert all(f.groupby(e)[cluster].nunique().max() > 1 for e in effects)
+        est = _wild(cluster=cluster, n_bootstrap=1024)
+        a = _quiet_fit(est, f, absorb=effects, covariates=covariates)
+        b = _quiet_fit(est, f, fixed_effects=effects, covariates=covariates)
+        _assert_same_inference(a, b)
+        assert a.se == pytest.approx(b.se, rel=1e-9)
+
+    @pytest.mark.parametrize("weights", ["rademacher", "webb", "mammen"])
+    @pytest.mark.parametrize("p_val_type", ["two-tailed", "equal-tailed"])
+    def test_twfe_matches_full_dummies(self, weights, p_val_type):
+        f = _absorbed_panel(4, units=11)
+        kw = dict(bootstrap_weights=weights, p_val_type=p_val_type, n_bootstrap=399)
+        a = _quiet_fit(_wild(TwoWayFixedEffects, cluster=None, **kw), f, unit="unit")
+        b = _quiet_fit(
+            _wild(TwoWayFixedEffects, cluster=None, vcov_type="hc2", **kw), f, unit="unit"
+        )
+        _assert_same_inference(a, b)
+        assert a.vcov is not None
+        np.testing.assert_allclose(a.se, np.sqrt(a.vcov[1, 1]), rtol=1e-12)
+
+    @pytest.mark.parametrize("seed", [446, 1214])
+    def test_ties_on_an_unbalanced_binary_outcome(self, seed):
+        """Exact ties must survive.
+
+        The fit's own demeaning stops about 1e-10 away. With that the p-values here are
+        0.25 and 0.008 instead of 0.008 and 0.015.
+        """
+        f = _absorbed_panel(seed, drop=0.4, binary=True)
+        t0, t = _direct_refits(f, ["unit", "t"], "unit")
+        assert np.sum(np.abs(np.abs(t) - abs(t0)) < 1e-9) >= 64
+        res = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        p, floor = _direct_p(f, ["unit", "t"], "unit")
+        assert res.p_value == pytest.approx(max(p, floor), abs=1e-12)
+
+    def test_draws_without_variance(self):
+        """0/0 draws are left out, others without variance count as infinite."""
+        for seed in range(2000):
+            f = _absorbed_panel(seed, units=5, periods=4, binary=True, treated=2)
+            if f["unit"].nunique() < 5 or len(f) < 14:
+                continue
+            t0, t = _direct_refits(f, ["unit", "t"], "unit")
+            if np.isfinite(t0) and np.isnan(t).any() and np.isinf(t).any():
+                break
+        else:
+            pytest.fail("no panel with both kinds of draws")
+        res = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        p, floor = _direct_p(f, ["unit", "t"], "unit")
+        assert res.p_value == pytest.approx(p if floor >= 0.05 else max(p, floor), abs=1e-12)
+
+    def test_effects_inside_the_clusters_need_no_projection(self, monkeypatch):
+        import diff_diff.utils as du
+
+        def fail(*args):
+            raise AssertionError("projected")
+
+        monkeypatch.setattr(du, "_AbsorbedProjection", fail)
+        f = _absorbed_panel(6, units=12)
+        f["half"] = f["unit"] // 4 * 2 + f["t"] % 2  # crosses units, inside the clusters
+        f["state"] = f["unit"] // 4
+        for effects, cluster in (
+            (["unit"], "unit"),
+            (["unit"], "region"),
+            (["unit", "half"], "state"),
+        ):
+            est = _wild(cluster=cluster, n_bootstrap=199)
+            a = _quiet_fit(est, f, absorb=effects)
+            _assert_same_inference(a, _quiet_fit(est, f, fixed_effects=effects))
+        with pytest.raises(AssertionError, match="projected"):
+            _quiet_fit(_wild(cluster="unit"), f, absorb=["region", "t"])
+
+    def test_labels_and_row_index_do_not_matter(self):
+        f = _absorbed_panel(7)
+        expected = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        g = f.copy()
+        g["unit"] = g["unit"].map("u{}".format)
+        g["t"] = pd.Timestamp("2020-01-01") + pd.to_timedelta(g["t"], unit="D")
+        g.index = np.random.default_rng(0).permutation(len(g)) * 3
+        _assert_same_inference(_quiet_fit(_wild(), g, absorb=["unit", "t"]), expected)
+        g = f.sample(frac=1.0, random_state=1)
+        _assert_same_inference(_quiet_fit(_wild(), g, absorb=["unit", "t"]), expected)
+
+    def test_one_column_as_unit_and_post(self):
+        rng = np.random.default_rng(8)
+        f = pd.DataFrame({"cl": np.repeat(np.arange(8), 10), "post": np.tile([0, 1], 40)})
+        f["tr"] = rng.integers(0, 2, 80)
+        f["y"] = f["tr"] * f["post"] + rng.normal(size=80)
+        res = _quiet_fit(_wild(TwoWayFixedEffects, cluster="cl"), f, unit="post")
+        assert np.isfinite([res.se, res.p_value, *res.conf_int]).all()
+
+    def test_absorbed_treatment(self):
+        """An unidentified effect keeps its outcome: an error in TWFE, NaN in DiD."""
+        f = _absorbed_panel(9, drop=0.0)
+        f["cell"] = f["tr"] * f["post"]
+        with pytest.warns(UserWarning, match="collinear with the absorbed fixed effects"):
+            res = _wild().fit(f, **_FIT, absorb=["cell", "t"])
+        assert np.isnan([res.att, res.se, res.t_stat, res.p_value, *res.conf_int]).all()
+        only_treated = f[f["tr"] == 1]
+        with pytest.raises(ValueError, match="cannot be identified"):
+            _quiet_fit(_wild(TwoWayFixedEffects), only_treated, unit="unit")
+
+    def test_blocks_of_clusters(self, monkeypatch):
+        import diff_diff.utils as du
+
+        f = _absorbed_panel(10, units=13)
+        one = _quiet_fit(_wild(n_bootstrap=499), f, absorb=["unit", "t"])
+        monkeypatch.setattr(du, "_WILD_PRECOMPUTE_CHUNK_BYTES", 3 * 8 * 8 * 500)
+        _assert_same_inference(_quiet_fit(_wild(n_bootstrap=499), f, absorb=["unit", "t"]), one)
+
+    @staticmethod
+    def _chain():
+        """Units seen in three consecutive periods: iterating converges very slowly."""
+        rng = np.random.default_rng(11)
+        rows = [(u, t) for u in range(150) for t in (u, u + 1, u + 2)]
+        f = pd.DataFrame(rows, columns=["unit", "t"])
+        f["cl"] = f["unit"] % 10
+        f["tr"] = rng.integers(0, 2, 150)[f["unit"]]
+        f["post"] = (f["t"] % 7 >= 3).astype(int)
+        f["y"] = f["t"] ** 1.5 + rng.normal(size=len(f))
+        return f
+
+    def test_slowly_converging_panel(self):
+        f = self._chain()
+        est = _wild(cluster="cl", n_bootstrap=1024)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*did not converge")
+            res = est.fit(f, **_FIT, absorb=["unit", "t"])
+        _assert_same_inference(res, _quiet_fit(est, f, fixed_effects=["unit", "t"]))
+
+    def test_covariate_spanned_by_the_effects_is_dropped(self):
+        """``t - unit`` is spanned: after iterating it looked like a regressor of its own."""
+        f = self._chain()
+        f["x"] = (f["t"] - f["unit"]).astype(float)
+        est = _wild(cluster="cl", n_bootstrap=1024)
+        with pytest.warns(UserWarning, match="'x'.* collinear with the absorbed fixed effects"):
+            res = est.fit(f, **_FIT, absorb=["unit", "t"], covariates=["x"])
+        assert np.isnan(res.coefficients["x"])
+        _assert_same_inference(res, _quiet_fit(est, f, fixed_effects=["unit", "t"]))
+
+    def test_many_levels_keep_the_analytical_estimate(self, monkeypatch):
+        """Beyond the limit the fit is the ordinary iterative one, in any units of the outcome."""
+        import diff_diff.utils as du
+
+        f = _absorbed_panel(13, units=9)
+        direct = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
+        res = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        plain = _quiet_fit(DifferenceInDifferences(cluster="unit"), f, absorb=["unit", "t"])
+        np.testing.assert_allclose(res.att, plain.att, rtol=1e-8)
+        _assert_same_inference(res, direct)
+        for seed in range(5):
+            f = _absorbed_panel(seed, units=8, periods=7, drop=0.4)
+            unscaled = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+            f["y"] *= 1e-12
+            scaled = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+            assert scaled.p_value == unscaled.p_value
+            np.testing.assert_allclose(scaled.se, unscaled.se * 1e-12, rtol=1e-6)
+
+    def test_more_levels_than_the_limit(self):
+        """2,001 cells of one row each push the fit over the real limit and carry no information."""
+        f = _absorbed_panel(1, units=8, periods=7, drop=0.4)
+        few = _quiet_fit(_wild(), f, absorb=["unit", "t"])
+        cells = pd.DataFrame({"unit": np.arange(2001) + 100, "t": np.arange(2001) + 100})
+        padded = pd.concat([f, cells.assign(tr=0, post=0, y=0.0)], ignore_index=True)
+        padded["cl"] = padded["unit"].where(padded["unit"] < 8, 0)
+        results = []
+        for scale in (1.0, 1e-12):
+            data = padded.assign(y=padded["y"] * scale)
+            res = _quiet_fit(_wild(cluster="cl"), data, absorb=["unit", "t"])
+            assert res.p_value == few.p_value
+            np.testing.assert_allclose(res.att / scale, few.att, rtol=1e-6)
+            results.append(np.array([res.se, *res.conf_int]) / scale)
+        np.testing.assert_allclose(results[1], results[0], rtol=1e-6)
+        # The degrees-of-freedom factor differs from the small panel, the interval does not.
+        np.testing.assert_allclose(results[0][1:], few.conf_int, rtol=1e-6)
+
+    def test_a_huge_constant_cell_changes_nothing(self):
+        """The precision of the projection must not depend on the largest level."""
+        f = self._chain()
+        extra = pd.DataFrame({"unit": 999, "t": 999, "cl": 0, "tr": 0, "post": 0, "y": 7.0},
+                             index=range(300_000))  # fmt: skip
+        est = _wild(cluster="cl", n_bootstrap=1024)
+        a = _quiet_fit(est, f, absorb=["unit", "t"])
+        b = _quiet_fit(est, pd.concat([f, extra]), absorb=["unit", "t"])
+        np.testing.assert_allclose(b.att, a.att, atol=1e-8 * a.se)
+        assert b.p_value == a.p_value
+
+
+class TestAbsorbedProjection:
+    """``_AbsorbedProjection`` against least-squares residuals on the dummies."""
+
+    @staticmethod
+    def _designs():
+        rng = np.random.default_rng(12)
+        f = _absorbed_panel(12, units=9)
+        yield "one effect", [f["unit"]]
+        yield "two effects", [f["unit"], f["t"]]
+        yield "three effects", [f["unit"], f["t"], f["third"]]
+        yield "redundant", [f["unit"], f["t"], f["region"], f["unit"]]
+        yield "constant effect", [f["unit"], np.zeros(len(f))]
+        yield "disconnected", [f["unit"], f["t"] + 10 * (f["unit"] % 2)]
+        half = 10 * (f["unit"] % 2)
+        yield "disconnected, three", [f["unit"], f["t"] + half, f["third"] + half]
+        chain = np.array([(u, t) for u in range(120) for t in (u, u + 1, u + 1)])
+        yield "chain", [chain[:, 0], chain[:, 1]]
+        yield "chain, redundant", [chain[:, 0], chain[:, 1], chain[:, 1] // 2]
+        n = 200
+        yield "crossed at random", [rng.integers(0, 40, n), rng.integers(0, 30, n)]
+
+    @pytest.mark.parametrize("limit, tol", [(2000, 1e-12), (0, 1e-7)])
+    def test_against_least_squares(self, monkeypatch, limit, tol):
+        import diff_diff.utils as du
+
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", limit)
+        for name, effects in self._designs():
+            if limit == 0 and "chain" in name:
+                continue  # iterating converges too slowly there, which is why it is not the rule
+            D = np.column_stack([pd.get_dummies(np.asarray(e)).to_numpy(float) for e in effects])
+            z = np.random.default_rng(0).normal(size=(len(D), 3))
+            projection = du._AbsorbedProjection(effects)
+            assert projection.direct == (limit > 0 or len(projection._codes) == 1), name
+            assert len(projection._codes) == len(effects) - ("redundant" in name) * (
+                1 if "chain" in name else 2
+            ) - ("constant" in name), name
+            expected = z - D @ np.linalg.lstsq(D, z, rcond=None)[0]
+            np.testing.assert_allclose(projection(z), expected, atol=tol, err_msg=name)
+            if projection.direct:
+                assert np.abs(D.T @ projection(z)).max() < 1e-13, name
+
+    @staticmethod
+    def _doubling(steps):
+        rows = [(0, 0, 0), (1, 0, 0)]
+        for k in range(1, steps + 1):
+            rows += [(k, k, 0), (k, 0, k), (k + 1, k, k)]
+        return np.array(rows * 2).T
+
+    @pytest.mark.parametrize(
+        "steps, accurate", [(12, True), (20, True), (25, True), (35, False), (42, False)]
+    )
+    def test_nearly_redundant_effects(self, steps, accurate):
+        """Three effects in which every step doubles the value of the last one.
+
+        One direction of the dummies then has a singular value near ``2 ** -steps``. It
+        must be removed, with a warning once rounding limits how well.
+        """
+        import diff_diff.utils as du
+
+        effects = self._doubling(steps)
+        D = np.column_stack([pd.get_dummies(e).to_numpy(float) for e in effects])
+        U, _, _ = np.linalg.svd(D, full_matrices=False)
+        U = U[:, : D.shape[1] - 2]  # the constant is in all three effects
+        z = np.random.default_rng(2).normal(size=(len(D), 1)) + 500 * U[:, -1:]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = du._AbsorbedProjection(list(effects))(z)
+        expected = z - U @ (U.T @ z)
+        if accurate:
+            assert not caught
+            np.testing.assert_allclose(out, expected, atol=1e-4)
+        else:
+            assert np.abs(out - expected).max() < 5  # of the 500 put in
+            assert len(caught) == 1 and "removed accurately" in str(caught[0].message)
+
+    def test_fit_with_nearly_redundant_effects(self):
+        """One dummy per distinct combination spans the same space, and is well conditioned."""
+        f = pd.DataFrame(self._doubling(42).T, columns=["a", "b", "c"])
+        rng = np.random.default_rng(2)
+        for name, high in (("tr", 2), ("post", 2), ("cl", 8)):
+            f[name] = rng.integers(0, high, len(f))
+        f["y"] = rng.normal(size=len(f))
+        f["cell"] = f.groupby(["a", "b", "c"]).ngroup()
+        first = (f["a"] == 1) & (f["b"] == 0) & (f["c"] == 0)
+        assert first.sum() == 2
+        for shift in (0.0, 500.0):  # in the span of the effects
+            data = f.assign(y=f["y"] + shift * first)
+            ref = _quiet_fit(_wild(cluster="cl"), data, fixed_effects=["cell"])
+            with pytest.warns(UserWarning, match="could not be removed accurately"):
+                res = _wild(cluster="cl").fit(data, **_FIT, absorb=["a", "b", "c"])
+            assert res.p_value == pytest.approx(ref.p_value, abs=1e-12)
+            got = [res.att, res.se, *res.conf_int]
+            np.testing.assert_allclose(got, [ref.att, ref.se, *ref.conf_int], atol=0.05 * ref.se)
+
+    def test_many_levels_warn_once_without_convergence(self, monkeypatch):
+        import diff_diff.utils as du
+
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
+        original = du.demean_by_groups
+        monkeypatch.setattr(
+            du, "demean_by_groups", lambda *a, **k: original(*a, **{**k, "max_iter": 2})
+        )
+        chain = np.array([(u, t) for u in range(60) for t in (u, u + 1, u + 1)])
+        projection = du._AbsorbedProjection([chain[:, 0], chain[:, 1]])
+        z = np.random.default_rng(1).normal(size=(len(chain), 2))
+        with pytest.warns(UserWarning, match="could not be removed accurately") as caught:
+            projection(z)
+            projection(z)
+        assert len(caught) == 1
+        assert "x0" not in str(caught[0].message)

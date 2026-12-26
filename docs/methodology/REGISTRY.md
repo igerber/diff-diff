@@ -317,6 +317,21 @@ inference through 3.x.)
      intervals far too small. `t₀` goes through the same arithmetic as the draws, so that the
      draws that reproduce it tie with it. A draw with `se* = 0` and a nonzero numerator has
      `t* = ±∞` and counts as more extreme; one with neither has no statistic and is left out.
+   - **Note:** the refit removes absorbed effects too. `TwoWayFixedEffects` and
+     `DifferenceInDifferences(absorb=)` hand the bootstrap demeaned data, and multiplying the residuals by `w` brings
+     back every effect with a level in more than one cluster (a time effect, for unit clusters). Up to and including
+     4.3.0 the draws kept it, so `se*`, the p-value and the interval were not those of the same model with
+     explicit dummies (#1164). Each cluster's part of the influence vector is now projected off all absorbed effects.
+     These fits also demean their data with that projection. It is direct and exact to rounding; the iterative within
+     transformation stops about 1e-10 away, which breaks exact ties between draws. Beyond 2,000 levels (all absorbed
+     effects but the largest together) data and draws are demeaned iteratively: ties of a discrete outcome
+     can still break, and on a panel where the iteration does not converge, the estimate, its SE and the bootstrap can
+     be inaccurate, with a warning each for the fit and the draws (#1185). Three or more
+     effects can also be redundant up to a tiny part. Such a part is removed down to about 1e-14 of its dummies' size,
+     with a warning below 1e-9, where the result loses digits. Anything smaller cannot be told from rounding and counts
+     as redundant, without a warning; if the outcome loads heavily on it, the estimate and the inference can
+     differ materially from those with explicit dummies. Effects whose levels each lie inside one cluster need nothing
+     and use the within transformation as before. `wild_bootstrap_se` itself expects the full design.
 4. **p-value:** two-tailed `mean(|t*| > |t₀|)` or equal-tailed `2·min(mean(t*<t₀), mean(t*>t₀))`
    — strict `>`, matching boottest (the all-(+1)/all-(−1) enumerated draws reproduce ±t₀ and are
    excluded as boundary ties). Floored at `1/(n_valid+1)` (see Deviation below).
