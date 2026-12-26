@@ -52,8 +52,9 @@ re-ranking the stored in-space placebo gaps, shifted as the null implies — no 
 constant-effect interval (Eqs. 15–16) or a linear-slope set (Eqs. 17–18), with the
 paper's strict ``p > gamma`` membership (Eq. 14), computed by exact piecewise-constant
 breakpoint inversion (or a fixed grid when ``bounds=`` is supplied). The set is
-summarized on ``effect_confidence_set`` and returned by
-:meth:`~diff_diff.SyntheticControlResults.get_confidence_set_df`; the analytical
+summarized on ``effect_confidence_set`` (endpoints, contiguity, status);
+:meth:`~diff_diff.SyntheticControlResults.get_confidence_set_df` returns an inspection
+grid of p-values, whose accepted points need not reach the endpoints. The analytical
 ``conf_int`` stays NaN (this is a separate permutation set at level ``1 - gamma``,
 possibly a set / unbounded / non-contiguous).
 

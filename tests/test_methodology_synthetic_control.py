@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import pickle
 import warnings
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -4487,8 +4488,8 @@ def test_exact_inversion_with_near_duplicate_placebos(family):
 def test_exact_inversion_reports_only_gaps_that_contain_a_float():
     # Treated gap 0.3, D = 1. Placebo "band" (gap 0.2, w = 0, D = 1) counts for |c - 0.3| <= 0.2
     # and "tails" (gap -0.4, w = 1, D = 1/4) everywhere but on (0.3 + 0.2/3, 0.5). They touch at
-    # c = 0.5 up to the last place of the stored gaps, which must not be reported as a gap; a gap
-    # of 2e-13 must be.
+    # c = 0.5 up to the last place of the stored gaps. With a band gap of 0.2 the rejected gap is
+    # (0.5, 0.5 + 5.5e-17), which contains no float. One float step less and it contains 0.5.
     def invert(band_gap):
         placebos = {"band": {0: band_gap}, "tails": {0: -0.4}}
         denoms = {0: 1.0, "band": 1.0, "tails": 0.25}
@@ -4503,10 +4504,84 @@ def test_exact_inversion_reports_only_gaps_that_contain_a_float():
             treated_weights={"band": 0.0, "tails": 1.0},
         )
 
-    for touching in (0.2, np.nextafter(0.2, 0.0), np.nextafter(0.2, 1.0)):
-        res = invert(touching)
-        assert res["status"] == "unbounded" and res["contiguous"]
-    assert not invert(0.2 * (1 - 1e-12))["contiguous"]
+    def p_at_half(band_gap):  # exact
+        c = Fraction(1, 2)
+        treated = (Fraction(0.3) - c) ** 2
+        tails = (Fraction(-0.4) + c) ** 2 / Fraction(0.25)
+        return Fraction(1 + (Fraction(band_gap) ** 2 >= treated) + (tails >= treated), 3)
+
+    one_step = np.nextafter(0.2, 0.0)
+    cases = [(np.nextafter(0.2, 1.0), True), (0.2, True)]
+    cases += [(one_step, False), (np.nextafter(one_step, 0.0), False), (0.2 * (1 - 1e-12), False)]
+    for band_gap, contiguous in cases:
+        res = invert(float(band_gap))
+        assert res["status"] == "unbounded"
+        assert res["contiguous"] is contiguous
+        assert (p_at_half(float(band_gap)) > Fraction(1, 2)) is contiguous
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+def test_confidence_set_with_breakpoints_beyond_float_range(family):
+    # Some comparisons change sign only at effects of about 2^1200, which no float can hold.
+    A, e = 2.0**400, 2.0**-400
+    Y = np.zeros((3, 6))
+    Y[1, 2:] = [2 * A, -4 * A, 2 * A, e]
+    Y[2, 2:] = [-4 * A, 8 * A, -4 * A, -3 * e]
+    res = _fit_three_units(Y, [0.0, -1.0, 1.0], n_pre=2)
+    with pytest.warns(UserWarning, match="beyond the range of a float"):
+        grid = res.confidence_set(family=family, gamma=0.5)
+    ecs = res.effect_confidence_set
+    assert (ecs["status"], ecs["contiguous"]) == ("unbounded", True)
+    assert (ecs["lower"], ecs["upper"]) == (-np.inf, np.inf)
+    assert grid.empty  # no breakpoint that a float can hold, so no range to inspect
+
+
+def _invert_two_periods(placebos):
+    A = 2.0**400  # treated gaps (A, -A): their sum is 0, their sum of squares 2^801
+    return _invert_sharp_null(
+        {0: A, 1: -A},
+        {j: dict(enumerate(gaps)) for j, gaps in placebos.items()},
+        [0, 1],
+        {0: 1.0, **{j: 1.0 for j in placebos}},
+        0,
+        "constant",
+        1 / (len(placebos) + 1),
+        treated_weights={j: 1.0 for j in placebos},
+    )
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_finite_end_beyond_float_range_is_reported_as_infinite(sign):
+    # With w = 1 and equal denominators placebo gaps (h1, h2) count where
+    # 2c(h1 + h2) >= 2^801 - h1^2 - h2^2. "far" gives c >= 2^1200, "near" c <= 0: the two
+    # accepted tails have every positive float up to the largest one between them.
+    far, near = [sign * 2.0**-400, 0.0], [-sign * 2.0**400, -sign * 2.0**400]
+    res = _invert_two_periods({"far": far, "near": near})
+    assert (res["status"], res["contiguous"]) == ("unbounded", False)
+    assert (res["lower"], res["upper"]) == (-np.inf, np.inf)
+    # The grid is laid around the breakpoint that a float can hold.
+    assert len(res["grid"]) == 200 and all(np.isfinite(x) for x, _, _ in res["grid"])
+    # On its own "far" leaves a set without any float: an explicit error, not (inf, inf).
+    with pytest.raises(ValueError, match="beyond the range of a float"):
+        _invert_two_periods({"far": far})
+
+
+def test_empty_confidence_set_message_is_the_same_everywhere():
+    # p = 1/3 at every effect. At gamma = 1/3 the set (p > gamma) is empty although the point test
+    # (p < gamma) rejects nothing: the messages must not say that every effect is rejected.
+    from diff_diff.diagnostic_report import DiagnosticReport
+
+    # Only the treated unit fits its pre-periods (the donors are 1 above and 1 below it).
+    Y = np.array([[0.0, 1.0, 3.0, -3.0], [1.0, 2.0, 1.0, -1.0], [-1.0, 0.0, 1.0, -1.0]])
+    res = _fit_three_units(Y, [0.0, -1.0, 1.0], n_pre=2)
+    assert not any(res.test_sharp_null(c, gamma=1 / 3)["reject"] for c in (-5.0, 0.0, 1.0, 5.0))
+    text = "no constant effect examined has p > gamma=0.333"
+    with pytest.warns(UserWarning, match=text):
+        res.confidence_set(family="constant", gamma=1 / 3)
+    assert res.effect_confidence_set["status"] == "empty"
+    assert text in res.summary()
+    native = DiagnosticReport(res).to_dict()["estimator_native_diagnostics"]
+    assert text in native["confidence_set"]["reason"]
 
 
 def test_p_equal_to_gamma_is_not_rejected_but_outside_the_set():

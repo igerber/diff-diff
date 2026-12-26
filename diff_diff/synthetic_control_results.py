@@ -79,6 +79,11 @@ class _SyntheticControlFitSnapshot:
     fit_v: Optional[np.ndarray] = None
 
 
+def _empty_confidence_set_text(family: str, gamma: float) -> str:
+    """Why a Firpo-Possebom confidence set is empty (warning, summary, DiagnosticReport)."""
+    return f"no {family} effect examined has p > gamma={gamma:.3g}"
+
+
 def _require_finite_bounds_width(bounds: Any) -> None:
     """Reject a ``(lo, hi)`` whose width overflows float64 (``linspace`` would yield NaN)."""
     with np.errstate(over="ignore"):
@@ -619,8 +624,7 @@ class SyntheticControlResults(BaseResults):
                 )
             else:  # "empty"
                 lines.append(
-                    "  Empty: every effect in this family is rejected at "
-                    f"gamma={ecs['gamma']:.3g}."
+                    "  Empty: " + _empty_confidence_set_text(ecs["family"], ecs["gamma"]) + "."
                 )
             lines.extend(
                 [
@@ -2477,6 +2481,8 @@ class SyntheticControlResults(BaseResults):
         The set is exact for the stored gaps, weights and denominators; :meth:`test_sharp_null`
         and the returned table work in floating point, so they can differ from it within
         rounding of an endpoint, and anywhere if a placebo ties the treated unit up to rounding.
+        A rejected gap is reported only if a float lies strictly inside it, and an endpoint
+        beyond the range of a float is reported as infinite.
         With explicit ``bounds`` a fixed ``linspace(*bounds, n_grid)`` grid is scanned instead
         (grid-limited membership).
 
@@ -2487,7 +2493,7 @@ class SyntheticControlResults(BaseResults):
         The result is stored on the object: the summary on
         :attr:`effect_confidence_set` (``{family, parameter, gamma, lower, upper,
         contiguous, boundary, point_estimate, n_grid, n_placebos, status}``, surviving
-        pickling) and the full grid on :meth:`get_confidence_set_df`. The analytical
+        pickling) and an inspection grid on :meth:`get_confidence_set_df`. The analytical
         ``conf_int`` / ``se`` stay NaN — this is a separate permutation object.
 
         Parameters
@@ -2512,13 +2518,15 @@ class SyntheticControlResults(BaseResults):
             (``p^param``), ``in_set`` (``p^param > gamma``). Empty for an ``"empty"`` set;
             an ``"unbounded"`` exact set with finite breakpoints still returns an inspection
             grid over a padded breakpoint range (see :attr:`effect_confidence_set`
-            ``status``).
+            ``status``). The grid is for inspection: with ``bounds=None`` its first and last
+            accepted points need not be the endpoints of the set.
 
         Raises
         ------
         ValueError
             If ``family`` is unknown, ``gamma`` not in ``(0, 1)``, ``n_grid < 2``, ``bounds``
-            malformed, or no valid placebo reference set is available.
+            malformed, no valid placebo reference set is available, or every effect in the
+            set is beyond the range of a float.
         """
         from diff_diff.synthetic_control import _invert_sharp_null
 
@@ -2573,23 +2581,23 @@ class SyntheticControlResults(BaseResults):
                 "granularity 1/(J+1) (so no effect is ever excluded — Firpo & Possebom "
                 "fn 8), or enough placebos keep an RMSPE ratio at least as large as the "
                 "treated unit's however large the hypothesized effect is on that side, so "
-                "its p-value stays above gamma. Reported endpoint(s) are +/-inf." + extra,
+                "its p-value stays above gamma. Reported endpoint(s) are +/-inf (also if an "
+                "endpoint is beyond the range of a float)." + extra,
                 UserWarning,
                 stacklevel=2,
             )
         elif status == "empty":
             warnings.warn(
-                f"Confidence set is empty: every {family} effect in this family is "
-                f"rejected at gamma={gamma:.3g} (the largest attainable p-value does not "
-                "exceed gamma). Endpoints are NaN.",
+                f"Confidence set is empty: {_empty_confidence_set_text(family, gamma)}. "
+                "Endpoints are NaN.",
                 UserWarning,
                 stacklevel=2,
             )
         elif not res["contiguous"]:
             warnings.warn(
-                "Confidence set is non-contiguous (the discrete permutation p-value dips "
-                "below gamma at an interior grid point); [lower, upper] is reported as the "
-                "hull. Inspect get_confidence_set_df() for the full grid.",
+                "Confidence set is non-contiguous (the permutation p-value does not "
+                "exceed gamma at some effects inside it); [lower, upper] is reported as the "
+                "hull. Inspect get_confidence_set_df() for the p-values on a grid.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -2610,7 +2618,7 @@ class SyntheticControlResults(BaseResults):
         return self._confidence_set_df.copy()
 
     def get_confidence_set_df(self) -> pd.DataFrame:
-        """Get the test-inversion confidence-set grid table (see :meth:`confidence_set`).
+        """Get the confidence set's inspection grid (see :meth:`confidence_set`).
 
         Columns: ``param`` (``c`` constant / ``c̃`` linear), ``p_value`` (``p^param``),
         ``in_set`` (``p^param > gamma``). Survives pickling. Raises if

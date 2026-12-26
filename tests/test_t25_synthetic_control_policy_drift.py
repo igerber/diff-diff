@@ -73,7 +73,7 @@ def fit():
             predictors=PREDICTORS,
         )
         res.in_space_placebo(n_starts=1)
-        cs = res.confidence_set(family="constant", gamma=0.1)
+        res.confidence_set(family="constant", gamma=0.1)
         loo = res.leave_one_out(n_starts=1)
         itp = res.in_time_placebo(placebo_periods=IN_TIME_BACKDATES, n_starts=1)
         joint0 = res.conformal_test(0.0)
@@ -83,7 +83,6 @@ def fit():
     return {
         "panel": panel,
         "res": res,
-        "cs": cs,
         "loo": loo,
         "itp": itp,
         "joint0": joint0,
@@ -163,8 +162,9 @@ def test_in_space_placebo(fit):
 def test_constant_confidence_set_excludes_ends_of_ramp(fit):
     """§4 quoted: 90% constant-effect set ≈ [5.7, 7.7]; it contains the ATT but not the
     first (5) or the last two (8, 9) true quarterly effects."""
-    in_set = fit["cs"][fit["cs"]["in_set"]]
-    lo, hi = in_set["param"].min(), in_set["param"].max()
+    cs = fit["res"].effect_confidence_set
+    assert cs["status"] == "ran" and cs["contiguous"]
+    lo, hi = cs["lower"], cs["upper"]
     assert 5.3 <= lo <= 6.0, f"constant set lower end {lo:.2f} outside [5.3, 6.0]"
     assert 7.4 <= hi <= 7.99, f"constant set upper end {hi:.2f} outside [7.4, 7.99]"
     assert lo < fit["res"].att < hi

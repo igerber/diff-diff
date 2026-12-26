@@ -12,7 +12,7 @@
   (`p > 0.1`) left out a true effect of 1 in 2.5% of the assignments and a true
   effect of 3 in none, and now leaves out either in 10%; the 80% set was unbounded
   in 76% of them and now in none. In tutorial 25 the 90% set for a constant effect
-  goes from [3.39, 31.50] to [5.69, 7.69]. `test_sharp_null(0)`,
+  goes from [3.39, 31.50] to [5.68, 7.70]. `test_sharp_null(0)`,
   `placebo_p_value`, the estimate and the conformal methods are unchanged.
 
 ### Fixed
@@ -21,5 +21,5 @@
   around 0.001 (a rate, for example) it could add isolated points to the set and
   report it as non-contiguous, and at still smaller scales it could return wrong
   endpoints. The set is now computed in exact arithmetic from the stored gaps,
-  weights and denominators. (The documented
-  floor of the pre-period error, `1e-8 * max(|outcome|, 1)^2`, still does.)
+  weights and denominators. (The documented floor of the pre-period error,
+  `1e-8 * max(|outcome|, 1)^2`, still depends on the outcome's units.)

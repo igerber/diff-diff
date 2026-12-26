@@ -33,6 +33,7 @@ source / Abadie-Gardeazabal (2003) App. B. See ``docs/methodology/REGISTRY.md``
 
 import itertools
 import math
+import sys
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -1934,11 +1935,29 @@ class _Root(NamedTuple):
         return left * _sign(u * u + v * v * self.d - w * w * other.d, 2 * u * v, self.d)
 
     def __float__(self) -> float:
+        """Nearest float; ``±inf`` if the number is beyond the range of a float."""
         p, root = self.p << 64, self.s * math.isqrt(self.d << 128)
-        if self.p * self.s >= 0:
-            return (p + root) / (self.q << 64)
-        # The terms cancel: use the conjugate, (p² − d) / (q·(p − s·sqrt(d))).
-        return ((self.p**2 - self.d) << 64) / (self.q * (p - root))
+        try:
+            if self.p * self.s >= 0:
+                return (p + root) / (self.q << 64)
+            # The terms cancel: use the conjugate, (p² − d) / (q·(p − s·sqrt(d))).
+            return ((self.p**2 - self.d) << 64) / (self.q * (p - root))
+        except OverflowError:
+            return math.copysign(math.inf, _sign(self.p, self.s, self.d))
+
+
+def _float_between(left: _Root, right: _Root) -> bool:
+    """Whether a finite float lies strictly between two roots (exact comparisons)."""
+    # The first float above ``left`` is its nearest float or the one after that.
+    x = max(float(left), -sys.float_info.max)
+    if x < math.inf and _float_root(x).compare(left) <= 0:
+        x = math.nextafter(x, math.inf)
+    return x < math.inf and _float_root(x).compare(right) < 0
+
+
+def _float_root(x: float) -> _Root:
+    num, den = x.as_integer_ratio()
+    return _Root(num, 1, 0, den)
 
 
 def _nonnegative_on(a: int, b: int, c: int) -> List[Tuple[Optional[_Root], Optional[_Root]]]:
@@ -2005,7 +2024,7 @@ def _invert_sharp_null(
     center = float(np.mean(packed.treated * shape) / np.mean(shape**2))
 
     def grid_rows(lo: float, hi: float) -> List[Tuple[float, float, bool]]:
-        if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+        if not np.isfinite(hi - lo) or hi <= lo:
             return []
         out: List[Tuple[float, float, bool]] = []
         for x in np.linspace(lo, hi, max(int(n_grid), 2)):
@@ -2085,23 +2104,26 @@ def _invert_sharp_null(
     ends.sort(key=lambda end: end[1])
     ends.sort(key=lambda end: cmp_to_key(_Root.compare)(end[0]))
 
-    components: List[Tuple[float, float, float]] = []  # (first, last, largest p)
+    # (first, last, largest p); None is an infinite end.
+    components: List[Tuple[Optional[_Root], Optional[_Root], float]] = []
     p = (1 + n_ge) / (n_ref + 1)
-    inside, first, p_max = p > gamma, -np.inf, p
+    inside, p_max = p > gamma, p
+    first: Optional[_Root] = None
     for root, is_end in ends:
         n_ge += -1 if is_end else 1
         p = (1 + n_ge) / (n_ref + 1)
         if p > gamma and not inside:
-            inside, first, p_max = True, float(root), p
-            if components and first <= np.nextafter(components[-1][1], np.inf):
+            inside, first, p_max = True, root, p
+            last = components[-1][1] if components else None
+            if last is not None and not _float_between(last, root):
                 # No float lies in the rejected gap: report one component.
                 first, _, p_max = components.pop()
         elif p <= gamma and inside:
             inside = False
-            components.append((first, float(root), p_max))
+            components.append((first, root, p_max))
         p_max = max(p_max, p)
     if inside:
-        components.append((first, np.inf, p_max))
+        components.append((first, None, p_max))
     if not components:
         return {
             "lower": np.nan,
@@ -2113,10 +2135,18 @@ def _invert_sharp_null(
             "grid": [],
         }
 
-    lower, upper = components[0][0], components[-1][1]
+    first, last = components[0][0], components[-1][1]
+    lower = -math.inf if first is None else float(first)
+    upper = math.inf if last is None else float(last)
+    if lower == math.inf or upper == -math.inf:
+        raise ValueError(
+            f"The {family} effects with p > gamma={gamma:.3g} are all beyond the range of a "
+            "float, so the confidence set has no reportable endpoint. Rescale the outcome."
+        )
     contiguous = len(components) == 1
     status = "ran" if (np.isfinite(lower) and np.isfinite(upper)) else "unbounded"
-    # Display grid: the finite hull, else a padded range of the interval ends (inspection only).
+    # Display grid: the finite hull, else a padded range of the finite interval ends
+    # (inspection only; empty if there are none or the range is too wide for a float).
     if status == "ran":
         if upper <= lower:
             # A pure singleton set (an isolated tie): a zero-width range yields an empty
@@ -2125,12 +2155,12 @@ def _invert_sharp_null(
             grid = [(float(lower), float(components[0][2]), True)]
         else:
             grid = grid_rows(lower, upper)
-    elif ends:
-        low, high = float(ends[0][0]), float(ends[-1][0])
-        pad = (high - low) or float(np.max(np.abs(packed.treated))) or 1.0
-        grid = grid_rows(low - pad, high + pad)
     else:
+        cuts = [x for x in (float(root) for root, _ in ends) if math.isfinite(x)]
         grid = []
+        if cuts:
+            pad = (cuts[-1] - cuts[0]) or float(np.max(np.abs(packed.treated))) or 1.0
+            grid = grid_rows(cuts[0] - pad, cuts[-1] + pad)
     return {
         "lower": float(lower),
         "upper": float(upper),

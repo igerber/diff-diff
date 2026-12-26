@@ -3374,9 +3374,12 @@ class DiagnosticReport:
                     "effect); endpoint(s) are +/-inf."
                 )
             elif ecs_status == "empty":
+                from diff_diff.synthetic_control_results import _empty_confidence_set_text
+
                 block["reason"] = (
-                    "confidence_set() ran but the set is empty (every effect in the "
-                    "family is rejected at gamma); endpoints are NaN."
+                    "confidence_set() ran but the set is empty ("
+                    + _empty_confidence_set_text(ecs["family"], ecs["gamma"])
+                    + "); endpoints are NaN."
                 )
             out["confidence_set"] = block
         else:
