@@ -8137,11 +8137,18 @@ fit default = M = middle of the first gap between interval ends above
 
 Normalization only occurs when `reference_period` is **explicitly specified** by the user:
 
-- **Explicit `reference_period=X`**: Normalizes effects (subtracts ref effect), sets ref SE to NaN
-  - Point estimates: `effect_normalized = effect - effect_ref`
-  - Reference period SE → NaN (it's now a constraint, not an estimate)
-  - Other periods' SEs unchanged (uncertainty relative to the constraint)
-  - CIs recomputed from normalized effects and original SEs
+- **Explicit `reference_period=X`**: Normalizes effects, `effect_normalized = effect - effect_ref`,
+  and draws the reference without an interval. The other intervals depend on what X is:
+  - X is a constraint: the reference that the fit recorded, whose effect is 0 by definition, or in
+    user-supplied numbers a period without a standard error or with 0. The standard errors are
+    already relative to it. Stored intervals and supplied bands move with the effects (by 0 for a
+    fit); without them, intervals are computed from the SEs. An estimate of a fit that happens to be
+    0, or whose standard error was withheld, is not a constraint.
+  - X has an estimated effect: no intervals are drawn, and a `UserWarning` says so. The variance of
+    `effect_p - effect_X` is `V_pp + V_XX - 2 V_pX`, and the plot does not compute
+    intervals from it, also when the fit or table stores the joint covariance. Until 4.3
+    the plot used `V_pp` alone. In 200 simulated `ImputationDiD` fits with a noisy reference period
+    and a true difference of 0, its 95% interval covered 0 in 18%.
 
 - **Auto-inferred reference** (from CallawaySantAnna results): Hollow marker styling only, no normalization
   - Original effects are plotted unchanged
@@ -8156,11 +8163,11 @@ The explicit-only normalization follows the `fixest` (R) convention where the om
 category is an identifying constraint with no associated uncertainty. Auto-inferred references
 follow the `did` (R) package convention which does not normalize and reports full inference.
 
-**Rationale**: When normalizing to a reference period, we're treating that period as an
-identifying constraint (effect ≡ 0 by definition). The variance of a constant is zero,
-but since it's a constraint rather than an estimated quantity, we report NaN rather than 0.
-Auto-inferred references may not represent true identifying constraints, so normalization
-should be a deliberate user choice.
+**Rationale**: The reference of a fit is an identifying constraint (effect ≡ 0 by definition).
+The variance of a constant is zero, but since it's a constraint rather than an estimated
+quantity, we report NaN rather than 0. An estimated period does not become a constraint when it
+is subtracted: that needs a fit with this reference. Auto-inferred references may not represent
+true identifying constraints, so normalization should be a deliberate user choice.
 
 **Edge Cases:**
 - If `reference_period` not in data: No normalization applied
@@ -8175,46 +8182,43 @@ should be a deliberate user choice.
   normalization is accepted only when the chosen period is one of the marked rows (a no-op
   shift); any other period raises `ValueError`, because each anchor is a constraint under
   its own cohort base and no single shift represents them faithfully
-- **Note (undefined stored inference on the raw-results routes):** a results object passed
-  directly (not its `aggregate("event_study")` container) has its intervals recomputed
-  from the SE, on the generic `event_study_effects` route and on the dCDH route (effects
-  and placebo horizons). A row whose STORED interval is not fully finite (either endpoint missing or
-  non-finite) while its SE is finite and positive - inference the producer failed closed, such as a survey design with zero
-  degrees of freedom - is exempt: no interval is recomputed for it, on the pointwise or
-  the band channel, with or without an explicit `reference_period=`. Before this rule a
-  zero-df `StackedDiDResults` plotted directly showed 95% normal-theory intervals for
-  estimates whose inference was undefined. The auto-inferred reference row keeps its
-  zero-width constraint bar. On the matplotlib backend such a row is a point with no
-  error bar. On the plotly backend the band stops at such a row (Note on gaps below).
+- **Note (stored intervals on every results route):** a results object passed directly
+  (the generic `event_study_effects` route and the dCDH route, effects and placebo
+  horizons) is drawn with the intervals its fit stored, by the same rule as its
+  `aggregate("event_study")` container: the simultaneous band where `use_cband=True` and
+  the row has a finite one, else the stored pointwise interval, at the level of the fit. A
+  `UserWarning` names that level if it differs from `alpha`, which does not apply. A row
+  whose stored interval is not fully finite (either endpoint missing or non-finite) had its
+  inference withheld by the producer, such as a survey design with zero degrees of freedom:
+  no interval is computed for it, with or without an explicit `reference_period=`. Only
+  these intervals are computed from the SE at `alpha`: `effects=`/`se=` and DataFrame input
+  without a band, and a row of a hand-built surface that stores no `conf_int`. The auto-inferred reference row keeps its
+  zero-width constraint bar. On the matplotlib backend a row without an interval is a point
+  with no error bar. On the plotly backend the band stops at such a row (Note on gaps
+  below). Until 4.3 a results object was drawn with `effect +/- z*SE` at the plot's `alpha`,
+  which replaced bootstrap percentile and t intervals and the level of the fit (#1169).
 - **Note (WooldridgeDiD route):** a `WooldridgeDiDResults` passed to `plot_event_study` is
   converted to the unified `EventStudyResults` container at entry
   (`build_event_study_surface`) and takes the container route end to end: its stored
   intervals are drawn as-is (the stored-alpha mismatch warning applies), and the NaN
   intervals of a `weights="cohort_share"` aggregation draw no error bars - nothing is
   recomputed from the conditional-on-shares SE. A Wooldridge event-study surface has no
-  reference row, so no marker is hollowed. The no-recomputation guarantee also holds under
-  an explicit `reference_period=` (which discards the stored-interval overrides and
-  recomputes pointwise from the SE): on every container-route input, a row whose STORED
-  pointwise interval is NaN gets a NaN SE before that recomputation, so its normalized point
-  estimate plots with no interval. Inference a producer disabled (cohort-share weights, an
-  undefined design df) is never revived by normalizing. A fit on which `aggregate('event_study')` has
-  not been called raises the surface builder's `ValueError` (previously the raw result
+  reference row, so no marker is hollowed, and an explicit `reference_period=` always names
+  an estimated effect (no intervals, see above). The method
+  `WooldridgeDiDResults.plot_event_study()` takes the same route. A fit on which
+  `aggregate('event_study')` has not been called raises the surface builder's `ValueError` (previously the raw result
   raised `KeyError: 'effect'`, because its native dict is keyed `att`).
 - **Note (zero-SE pointwise gate, `plot_group_effects` twin):** the pointwise
   `effect +/- z*SE` reconstruction NaN-gates zero/negative-SE rows on every path that
   reaches it - a zero-SE row has all-NaN stored inference (`safe_inference`), and a finite
   zero-width interval would present defined inference for it (the prohibited partial-NaN
-  pattern). This includes the `EventStudyResults` container route after an explicit
-  `reference_period=` (which discards the stored-interval overrides): a zero-SE
-  non-reference container row previously drew a spurious `(0, 0)` bar there and now draws
-  none. The one retention: on the raw `event_study_effects` dict route, an auto-inferred
+  pattern). The one retention: on the raw `event_study_effects` dict route, an auto-inferred
   reference row (`effect` exactly 0, `se` 0) keeps its degenerate constraint bar per the
   "retained for auto-inferred" rule above (the reference is resolved from the
   `reference_period` attribute or the row's `is_reference` key - 4.0, [M-093] item 8a - never
   from a count) - the `effect == 0` conjunct stops the `-1`
-  reference fallback from retaining a genuinely estimated zero-SE row (a degenerate
-  estimated row with effect exactly 0 and se 0 at the fallback position retains today's
-  bar - today's behavior preserved, not a new defect). The dCDH route's synthesized
+  reference fallback from retaining a genuinely estimated zero-SE row, and an estimated row
+  whose stored interval is NaN never gets a bar. The dCDH route's synthesized
   reference carries `se = NaN` and keeps its hollow-marker-no-bar rendering, unchanged.
 - **Note (gaps in plotly bands):** the plotly renderers of `plot_event_study`,
   `plot_honest_event_study`, `plot_sensitivity` and `plot_dose_response` draw one closed
