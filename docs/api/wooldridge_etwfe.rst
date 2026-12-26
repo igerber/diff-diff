@@ -15,6 +15,13 @@ This module implements ETWFE via a single saturated regression that:
 6. **Supports paper W2025 Section 8 heterogeneous cohort trends** via ``cohort_trends=True`` (OLS path only; auto-routes to full-dummy mode; requires ``control_group="not_yet_treated"`` — the default — and ``survey_design=None``; the ``never_treated`` and survey paths are fail-closed with ``NotImplementedError`` because the placebo-cell basis remaining collinear with the trend columns through the unit fixed effects / unvalidated survey-TSL composition would make the trend specification unidentified or unverified — see Methodology Registry for the full contract)
 7. **Follows the Stata jwdid specification** for OLS defaults and nonlinear paths (see Methodology Registry for documented SE/aggregation deviations)
 
+**Standard errors at rounding level.** An analytical standard error that is
+positive but at most ``1e-12`` of the outcome's largest magnitude (an outcome the
+model explains exactly, or a variance that is zero by construction) is reported as
+NaN with its t-statistic, p-value and confidence interval, and a ``RuntimeWarning``
+names the affected estimates. The ATTs are kept. Estimates that have no p-value anyway
+(such as ``weights="cohort_share"``) keep their standard error.
+
 **When to use WooldridgeDiD:**
 
 - Staggered adoption design with heterogeneous treatment timing
@@ -93,7 +100,10 @@ never-treated cohort's trend (when a never-treated cohort exists) OR
 the last cohort's trend (when no never-treated cohort exists, per
 paper W2025 Section 5.4's all-eventually-treated drop rule). On
 all-treated panels the last cohort is intentionally absent from the
-dict; its slope is the baseline (zero in deviation form).
+dict; its slope is the baseline (zero in deviation form). A slope is
+NaN, with a warning that names the cohort, when the data cannot tell it
+apart from the effect of a covariate that has a time trend of its own,
+such as age. The ATTs are not affected.
 
 .. note::
 
@@ -185,14 +195,15 @@ Poisson QMLE for non-negative outcomes
 The Poisson fit raises ``ValueError`` when it does not converge. Groups of observations
 with only zero counts can leave some coefficients without a finite estimate. The fit
 raises when a cohort-time cell's counterfactual depends on those coefficients, for
-example when every never-treated unit has only zero counts. It gives a warning when the
+example when the never-treated units are the only comparison and have only zero counts. It gives a warning when the
 ATTs are identified all the same: a treated cell with no events, or comparison units
-with events before treatment and none after, whose counterfactual mean is zero. It also
-raises when rounding could decide between the two, which can happen when a covariate varies
-much less in the cells that determine its slope than in the cells with only zero counts.
-Such a refusal does not mean that the ATT is unidentified: it also happens for a covariate
-value just inside the edge of the range that the zero counts cover. There is one exception
-to raising: a value that cannot be told apart from the edge is taken to lie on it when the
+with events before treatment and none after, whose counterfactual mean is zero. Close
+cases are decided in exact arithmetic, so a covariate value on the edge of the range that
+the zero counts cover counts as inside. The fit also raises when rounding could decide which
+coefficients the data determine, which can happen when a covariate varies thousands of times
+less in the cells that determine its slope than in the cells with only zero counts. Such a
+refusal does not mean that the ATT is unidentified. There is one exception to raising: a
+value that cannot be told apart from the edge is taken to lie on it when the
 estimated rounding error is at most ``1e-10`` (covariates on a common scale). For such a near
 tie the reported ATT can be wrong, because the counterfactual mean on either side of the edge
 can be finite, zero or unbounded.
@@ -205,6 +216,17 @@ Logit for binary outcomes
                           time='year', first_treat='first_treat')
     r_logit.aggregate('group').aggregate('simple')
     print(r_logit.to_dataframe(level='group'))
+
+The logit fit makes the same check for groups whose outcomes are all 0 or all 1, and for
+groups that a covariate splits into zeros and ones without error. If never-treated units are the only
+comparison and have no events, for example, it raises ``ValueError`` and names the cells whose
+counterfactual is not identified. With two groups, two periods and no covariates, take comparison
+units that have both outcomes before treatment and no events after it. If the treated units have
+both outcomes before treatment too, the counterfactual probability is exactly zero, and the fit
+reports the ATT with a warning. If all treated units have the event before treatment, the two
+groups pull the counterfactual in opposite directions: it is not identified, and the fit raises.
+With more periods, other cells can also pull it in opposite directions, so the check looks at the
+whole design.
 
 Aggregation Methods
 -------------------
