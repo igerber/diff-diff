@@ -36,6 +36,8 @@ from diff_diff.utils import (
     ClusterArg,
     RoundingScreen,
     WildBootstrapResults,
+    _AbsorbedProjection,
+    _wild_absorbed_projection,
     _wild_bootstrap,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
@@ -560,6 +562,7 @@ class DifferenceInDifferences(BaseEstimator):
         # does not use (a user outcome/time column may be named "_treat_time").
         tt_col = _unused_name("_treat_time", working_data)
         absorbed_vars = []
+        _wild_absorbed: Optional[_AbsorbedProjection] = None
         n_absorbed_effects = 0
 
         # Save raw treatment counts before absorb demeaning
@@ -705,19 +708,28 @@ class DifferenceInDifferences(BaseEstimator):
             # increment needs them AFTER the effective cluster resolves,
             # but the in-place demean below overwrites them with floats.
             _fe_cols_raw = working_data[list(absorb)].copy()
-            # Method of alternating projections: for N > 1 absorbed dimensions a
-            # single sequential sweep is only exact on balanced (orthogonal-FE)
-            # panels; demean_by_groups iterates to the exact (W)LS-FWL residual.
-            working_data, _ = demean_by_groups(  # count superseded by absorbed_fe_rank above
-                working_data,
-                vars_to_demean,
-                list(absorb),
-                inplace=True,
-                weights=survey_weights,
-                # Precise to each column's size when there are covariates
-                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
-                rescaled_pass=bool(covariates),
-            )
+            if self.inference == "wild_bootstrap" and user_cluster is not None:
+                _wild_absorbed = _wild_absorbed_projection(
+                    [_fe_cols_raw[c] for c in absorb], data[user_cluster].values
+                )
+            if _wild_absorbed is not None and _wild_absorbed.direct:
+                # The bootstrap needs data exactly free of the absorbed effects.
+                working_data = _wild_absorbed.demean(working_data, vars_to_demean)
+            else:
+                # Method of alternating projections: for N > 1 absorbed dimensions a
+                # single sequential sweep is only exact on balanced (orthogonal-FE)
+                # panels; demean_by_groups iterates to the exact (W)LS-FWL residual.
+                working_data, _ = demean_by_groups(  # count superseded by absorbed_fe_rank above
+                    working_data,
+                    vars_to_demean,
+                    list(absorb),
+                    inplace=True,
+                    weights=survey_weights,
+                    # Precise to each column's size when there are covariates
+                    # (REGISTRY "Absorbed Fixed Effects with Survey Weights"),
+                    # and for the bootstrap, whose draws are.
+                    rescaled_pass=bool(covariates) or _wild_absorbed is not None,
+                )
             # FE-spanned regressors demean to numerical junk, not exact zero;
             # snap them so rank handling drops them deterministically instead
             # of the junk direction perturbing the identified coefficients.
@@ -1040,7 +1052,14 @@ class DifferenceInDifferences(BaseEstimator):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj
+                X,
+                y,
+                residuals,
+                cluster_ids,
+                att_idx,
+                screen,
+                cluster_k_adjustment=_wcb_k_adj,
+                absorbed=_wild_absorbed,
             )
         else:
             # Use analytical inference from LinearRegression
@@ -1172,6 +1191,7 @@ class DifferenceInDifferences(BaseEstimator):
         coefficient_index: int,
         screen: RoundingScreen,
         cluster_k_adjustment: int = 0,
+        absorbed: Optional[_AbsorbedProjection] = None,
     ) -> Tuple[float, float, Tuple[float, float], float, np.ndarray, WildBootstrapResults]:
         """
         Run wild cluster bootstrap inference.
@@ -1197,6 +1217,11 @@ class DifferenceInDifferences(BaseEstimator):
             ids). Applied to both the analytical SE inside
             ``wild_bootstrap_se`` and the stored-vcov recompute below, so
             ``se == sqrt(vcov[j, j])`` stays exact.
+        absorbed : _AbsorbedProjection, optional
+            Removes the absorbed fixed effects from every draw. ``X`` (except the
+            intercept) and ``y`` must already be free of them. None when nothing
+            is absorbed or the cluster weights cannot bring the effects back
+            (``_wild_absorbed_projection``).
 
         Returns
         -------
@@ -1219,6 +1244,7 @@ class DifferenceInDifferences(BaseEstimator):
             return_distribution=False,
             p_val_type=self.p_val_type,
             cluster_k_adjustment=cluster_k_adjustment,
+            absorbed=absorbed,
         )
         self._bootstrap_results = bootstrap_results
 

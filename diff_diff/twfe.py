@@ -22,6 +22,8 @@ from diff_diff.results import DiDResults
 from diff_diff.results_base import EventStudyResults, _from_event_study_payload
 from diff_diff.utils import (
     RoundingScreen,
+    _AbsorbedProjection,
+    _wild_absorbed_projection,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
@@ -573,6 +575,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         _reserved.update(fe_dummy_names(data[time], f"_fe_{time}"))
         validate_covariate_names(covariates, _reserved, estimator="TwoWayFixedEffects")
 
+        _wild_absorbed: Optional[_AbsorbedProjection] = None
         if use_full_dummy:
             # HC2 / HC2-BM full-dummy build: bypass the within-transform
             # and stack [intercept, treated×post, covariates, unit_dummies,
@@ -636,17 +639,26 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             _twfe_regressors = all_vars[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(data, _twfe_regressors, weights=survey_weights)
             dm_sfx = _unused_suffix("_demeaned", all_vars, data)
-            data_demeaned = _within_transform_util(
-                data,
-                all_vars,
-                unit,
-                time,
-                suffix=dm_sfx,
-                weights=survey_weights,
-                # Precise to each column's size when there are covariates
-                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
-                rescaled_pass=bool(covariates),
-            )
+            if self.inference == "wild_bootstrap" and cluster_var is not None:
+                _wild_absorbed = _wild_absorbed_projection(
+                    [data[unit], data[time]], data[cluster_var].values
+                )
+            if _wild_absorbed is not None and _wild_absorbed.direct:
+                # The bootstrap needs data exactly free of the absorbed effects.
+                data_demeaned = _wild_absorbed.demean(data, all_vars, suffix=dm_sfx)
+            else:
+                data_demeaned = _within_transform_util(
+                    data,
+                    all_vars,
+                    unit,
+                    time,
+                    suffix=dm_sfx,
+                    weights=survey_weights,
+                    # Precise to each column's size when there are covariates
+                    # (REGISTRY "Absorbed Fixed Effects with Survey Weights"),
+                    # and for the bootstrap, whose draws are.
+                    rescaled_pass=bool(covariates) or _wild_absorbed is not None,
+                )
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
             # exact zero so rank handling drops them deterministically.
             snap_absorbed_regressors(
@@ -997,7 +1009,14 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj_twfe
+                X,
+                y,
+                residuals,
+                cluster_ids,
+                att_idx,
+                screen,
+                cluster_k_adjustment=_wcb_k_adj_twfe,
+                absorbed=_wild_absorbed,
             )
         else:
             # Use analytical inference from LinearRegression
