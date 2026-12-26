@@ -6,8 +6,9 @@
   hypothesized effect, although it is part of the sharp null for every unit
   (Firpo & Possebom 2018, Eq. 11). If every unit is equally likely to be the
   treated one and every placebo refit is in the reference set, the p-values of the
-  true effect over all assignments are now `1/(J+1), 2/(J+1), ..., 1`, or larger
-  where statistics tie (rounding can break a tie of noiseless outcomes). On 12 simulated
+  true effect over all assignments are now, in exact arithmetic,
+  `1/(J+1), 2/(J+1), ..., 1`, or larger where statistics tie; rounding can break a
+  tie and make one too small. On 12 simulated
   10-unit panels with normal errors, each unit treated in turn, the 90% set
   (`p > 0.1`) left out a true effect of 1 in 2.5% of the assignments and a true
   effect of 3 in none, and now leaves out either in 10%; the 80% set was unbounded

@@ -2396,9 +2396,9 @@ class SyntheticControlResults(BaseResults):
             level is attainable: at ``gamma = 1/(J+1)`` nothing is ever rejected. An effect with
             ``p^f = gamma`` is not rejected but is outside :meth:`confidence_set` (Eq 14).
             If every unit was equally likely to be the treated one and every placebo refit is
-            in the reference set, the p-value of the true effect is at most ``k/(J+1)`` with
-            probability ``k/(J+1)``, or less with ties. A tie that rounding breaks (statistics
-            equal on paper, as with noiseless outcomes) can make it more (see REGISTRY.md).
+            in the reference set, then in exact arithmetic the p-value of the true effect is at
+            most ``k/(J+1)`` with probability ``k/(J+1)``, or less with ties. Rounding can break
+            a tie and make it more (see REGISTRY.md).
         n_starts : int, optional
             Multistart count for the lazy :meth:`in_space_placebo` run; ignored (with a
             warning) if the reference set already exists.
