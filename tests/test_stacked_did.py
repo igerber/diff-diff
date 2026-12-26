@@ -4031,24 +4031,38 @@ class TestStackedDiDSurveyOneClusterArm:
 
     @pytest.mark.parametrize("rho", [0.0, 0.5, 0.9995])
     def test_balanced_half_sample_weights(self, rho):
-        """Four strata of two PSUs, a stratum with the treated PSU included."""
+        """Four strata of two PSUs. Treated units are in one PSU, in two PSUs, or in
+        PSUs that no replicate moves. Rescaled columns change nothing."""
         signs = np.array(
             [[1, 1, 1, 1], [1, -1, 1, -1], [1, 1, -1, -1], [1, -1, -1, 1]], dtype=float
         )
         signs = np.vstack([signs, -signs])
         method = dict(replicate_method="Fay", fay_rho=rho) if rho else dict(replicate_method="BRR")
-        for n_treated_psu in (1, 2):
+        columns = [f"r{i}" for i in range(8)]
+        for treated in ("one", "two", "certain"):
             d = self._panel(complete=21)
             unit = d["unit"].to_numpy()
-            # PSUs 0-7, two per stratum: PSU 0 (and 2) treated, the others comparison
-            other = np.setdiff1d(np.arange(8), [0, 2][:n_treated_psu])
-            psu = np.where(unit < 21, (unit % n_treated_psu) * 2, other[unit % len(other)])
+            own = [0] if treated == "one" else [0, 2]
+            other = np.arange(8) if treated == "certain" else np.setdiff1d(np.arange(8), own)
+            psu = np.where(unit < 21, (unit % len(own)) * 2, other[unit % len(other)])
             half = np.where(psu % 2 == 0, 1.0, -1.0)
-            columns = [f"r{i}" for i in range(8)]
+            if treated == "certain":
+                half[unit < 21] = 0.0
             for column, row in zip(columns, signs):
                 d[column] = 1.0 + (1.0 - rho) * half * row[psu // 2]
-            res, messages = self._fit(d, replicate_weights=columns, **method)
-            if n_treated_psu == 1:
-                self._assert_withheld(res, messages, "treated")
-            else:
-                assert res.se > 0 and not any(self.WARNING in m for m in messages)
+            first = d[columns].iloc[0].to_numpy()  # the factors of the first treated PSU
+            for scale in (1.0, d["w"].sum() / d[columns].sum(), np.where(first > 0, first, 1.0)):
+                scaled = d.copy()
+                scaled[columns] = d[columns] / scale
+                res, messages = self._fit(scaled, replicate_weights=columns, **method)
+                if treated == "one":
+                    self._assert_withheld(res, messages, "treated")
+                else:
+                    assert res.se > 0 and not any(self.WARNING in m for m in messages)
+
+    def test_replicate_without_any_weight_deletes_nothing(self):
+        d = self._panel()
+        d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=range(21))
+        d["empty"] = 0.0
+        res, messages = self._fit(d, replicate_weights=[*columns, "empty"], replicate_method="JK1")
+        assert res.se > 0 and not any(self.WARNING in m for m in messages)

@@ -2996,27 +2996,36 @@ def replicates_show_one_cluster(resolved: ResolvedSurveyDesign, rows: np.ndarray
 
     A replicate design does not name its clusters, but it multiplies the weights of a
     cluster by one factor in each replicate. Factors within 0.1% count as equal, for
-    rounded weight files. Replicates with scale 0 add no variance and are left out.
-    JK1, JKn and BRR delete a sampled cluster in some replicate, which a rescaled column
-    keeps visible; under Fay and SDR its factor changes across replicates. A cluster that
-    no replicate moves (a fully sampled stratum) does not count.
+    rounded weight files. They are read relative to the largest factor of the replicate
+    over the whole design, since the scale of a column changes no estimate. Replicates
+    with scale 0 or no weight at all are left out. JK1, JKn and BRR delete a sampled
+    cluster in some replicate; under Fay and SDR its relative factor changes. A cluster
+    that no replicate moves (a fully sampled stratum) does not count.
     """
     assert resolved.replicate_weights is not None
     R = resolved.n_replicates
-    counts = np.all(
-        np.array(_replicate_term_factors(resolved, np.ones(R, dtype=bool), R)) > 0, axis=0
-    )
-    factors = np.asarray(resolved.replicate_weights, dtype=np.float64)[rows][:, counts]
-    if resolved.combined_weights:
-        factors = factors / np.asarray(resolved.weights, dtype=np.float64)[rows, np.newaxis]
+    scales = np.array(_replicate_term_factors(resolved, np.ones(R, dtype=bool), R))
+    base = np.asarray(resolved.weights, dtype=np.float64)
+    used = base > 0
     # Fay factors are rho and 2 - rho: their differences shrink with 1 - rho.
     tol = 1e-3 * (1.0 - resolved.fay_rho if resolved.replicate_method == "Fay" else 1.0)
-    top, bottom = factors.max(axis=0, initial=0.0), factors.min(axis=0)
-    if np.any(top - bottom > tol * top):
+    relative = []
+    for r in np.flatnonzero(np.all(scales > 0, axis=0)):
+        factor = np.array(resolved.replicate_weights[:, r], dtype=np.float64)
+        if resolved.combined_weights:
+            factor[used] /= base[used]
+        peak = factor[used].max(initial=0.0)
+        if peak <= 0:
+            continue
+        arm = factor[rows] / peak
+        if arm.max() - arm.min() > tol * arm.max():
+            return False
+        relative.append(arm.max())
+    if not relative:
         return False
     if resolved.replicate_method in ("JK1", "JKn", "BRR"):
-        return bool(np.any(top == 0))
-    return bool(top.max() - top.min() > tol * top.max())
+        return min(relative) == 0
+    return max(relative) - min(relative) > tol * max(relative)
 
 
 def aggregate_to_psu(
