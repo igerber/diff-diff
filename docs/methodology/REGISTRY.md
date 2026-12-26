@@ -9382,6 +9382,8 @@ variance from the distribution of replicate estimates.
   - JK1: `V = (R-1)/R * sum_r (theta_r - theta)^2`
   - JKn: `V = sum_h ((n_h-1)/n_h) * sum_{r in h} (theta_r - theta)^2`
 - **Note:** SDR (Successive Difference Replication) uses variance factor 4/R, following Fay & Train (1995). Used by ACS PUMS (80 replicate columns). Treated identically to BRR for scaling purposes — no fay_rho, no replicate_strata, custom scale/rscales ignored.
+- **Note:** With `weight_type="fweight"`, the regression refits of DifferenceInDifferences, TwoWayFixedEffects and SunAbraham solve each replicate as `pweight`: replicate columns are rescaled weights, not whole-number counts, and the coefficients are the same for both types.
+- **Note:** A SunAbraham replicate that cannot separate a cell from a covariate, although the full sample can, is dropped with a warning, as in its bootstrap. Without the covariate it would estimate a different effect.
 - **Note (vcov_type has no effect under replicate variance, 2026-07):** with `uses_replicate_variance`, the analytical sandwich is replaced wholesale by the replicate-refit variance — the per-replicate refits return point estimates only, which are identical across vcov families (FWL: full-dummy and within-transformed fits give the same coefficients). An explicit non-`hc1` analytical `vcov_type` (`hc2`, `hc2_bm`, `classical`) on `DifferenceInDifferences` / `TwoWayFixedEffects` (both modes) therefore emits a `UserWarning` and the (discarded) base fit remaps to `hc1` — avoiding wasted CR2-BM work, one-way-only validator rejections, and the TWFE full-dummy auto-route (which does not compose with per-replicate re-demeaning). Explicit `hc1` stays silent (it is the remap target). `conley` is excluded from the remap: it carries its own survey-design support contract (TSL stratified-Conley sandwich; dedicated per-design validators), which keeps firing unchanged. This replaces two prior inconsistent behaviors: `TwoWayFixedEffects(vcov_type="hc2"/"hc2_bm")` raised `NotImplementedError`, while `DifferenceInDifferences` silently ignored the kwarg — a per-replicate full-dummy HC2 implementation was considered and rejected as a costly no-op (it cannot change the replicate variance).
 - **IF-based replicate variance**: For influence-function estimators (CS
   aggregation, ContinuousDiD, EfficientDiD, TripleDifference), replicate
@@ -9457,7 +9459,9 @@ variance from the distribution of replicate estimates.
   not the valid count — matching R's `survey` package convention where the
   design structure is fixed and dropped replicates contribute zero to the
   sum without changing the scale. Dropped replicates cap the inference df
-  (next Note).
+  (next Note). A replicate that leaves out the only treated or the only
+  comparison PSU fails, and the reported SE then misses that side's variation;
+  the warning says so (#1133 tracks withholding the inference).
 - **Note:** Replicate inference df. The design df is the QR rank of the
   analysis-weight matrix minus 1 (R's `survey::degf()`), undefined when the
   rank is <= 1. A dropped replicate (`n_valid < R`: an all-zero replicate
