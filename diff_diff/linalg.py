@@ -3837,6 +3837,7 @@ def solve_logit(
     context_label: str = "",
     diagnostics_out: Optional[dict] = None,
     epv_remedy: Optional[str] = None,
+    emit_fit_warnings: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -3883,7 +3884,13 @@ def solve_logit(
         ``{"epv": float, "n_events": int, "k": int, "is_low": bool}``, plus
         ``"irls_chol_fallback_iters"`` - the number of IRLS iterations whose
         normal-equations Cholesky fast path fell back to the legacy lstsq
-        solve (0 on well-conditioned fits).
+        solve (0 on well-conditioned fits), ``"converged"``, and
+        ``"fit_warnings"`` - the texts of the warnings about convergence and
+        separation.
+    emit_fit_warnings : bool, default True
+        Whether to emit the warnings about convergence and separation. With
+        False they are only in ``diagnostics_out``, for a caller that decides
+        later whether they apply.
 
     Returns
     -------
@@ -4127,23 +4134,20 @@ def solve_logit(
     eta_final = np.clip(eta_final, -500, 500)
     probs = 1.0 / (1.0 + np.exp(-eta_final))
 
-    # Warnings
+    # Warnings about the fit itself
+    fit_warnings = []
     if not converged:
-        warnings.warn(
+        fit_warnings.append(
             f"Logistic regression did not converge in {max_iter} iterations. "
-            f"Propensity score estimates may be unreliable.",
-            UserWarning,
-            stacklevel=2,
+            f"Propensity score estimates may be unreliable."
         )
 
     if check_separation:
         if np.max(np.abs(beta_solve)) > _LOGIT_SEPARATION_COEF_THRESHOLD:
-            warnings.warn(
+            fit_warnings.append(
                 "Large coefficients detected in propensity score model "
                 f"(max|beta| > {_LOGIT_SEPARATION_COEF_THRESHOLD}), "
-                "suggesting potential separation.",
-                UserWarning,
-                stacklevel=2,
+                "suggesting potential separation."
             )
         # Zero-weight rows (outside the estimation domain) are not counted.
         probs_in = probs if weights is None else probs[weights > 0]
@@ -4154,14 +4158,19 @@ def solve_logit(
             )
         )
         if n_extreme > 0:
-            warnings.warn(
+            fit_warnings.append(
                 f"Near-separation detected in propensity score model: "
                 f"{n_extreme} of {len(probs_in)} observations have predicted probabilities "
                 f"within {_LOGIT_SEPARATION_PROB_THRESHOLD} of 0 or 1. ATT estimates may be sensitive to "
-                f"model specification.",
-                UserWarning,
-                stacklevel=2,
+                f"model specification."
             )
+
+    if diagnostics_out is not None:
+        diagnostics_out["converged"] = converged
+        diagnostics_out["fit_warnings"] = fit_warnings
+    if emit_fit_warnings:
+        for message in fit_warnings:
+            warnings.warn(message, UserWarning, stacklevel=2)
 
     # Expand beta back to original column count, accounting for columns
     # dropped in both the effective-sample check and the full-sample check

@@ -20,7 +20,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
-from diff_diff.utils import safe_inference
+from diff_diff.utils import RoundingScreen, safe_inference
 
 
 @dataclass
@@ -122,6 +122,8 @@ class WooldridgeDiDResults(BaseResults):
     # ``results.groups`` is derived from the emitted cells, so a cohort
     # retained only as the trend baseline appears in neither -- but a
     # cohort with a trend slope and no cells appears here and not there.
+    # A slope that the data cannot determine (a covariate with a trend of its
+    # own, such as age) is NaN, and ``fit()`` warns.
     # See REGISTRY ``## WooldridgeDiD (ETWFE)`` → "Heterogeneous cohort
     # trends" Notes for the exact normalization contract.
     cohort_trend_coefs: Dict[Any, float] = field(default_factory=dict, repr=False)
@@ -233,6 +235,12 @@ class WooldridgeDiDResults(BaseResults):
     _survey_cell_weights: bool = field(default=False, repr=False)
     """Whether ``_gt_weights`` holds survey-weight totals. False on survey results
     pickled by 4.2.1 or earlier, which keep the observation counts they were fit with."""
+    _outcome_scale: Optional[float] = field(default=None, repr=False)
+    """Largest ``|y|`` over the rows with positive weight, for the rounding-level screen.
+    None on results pickled by 4.2.1 or earlier, which are not screened."""
+
+    # Whether the screen replaced the headline SE by NaN (read by the power module).
+    _headline_se_withheld = False
 
     # ------------------------------------------------------------------ #
     # Public methods                                                      #
@@ -277,6 +285,24 @@ class WooldridgeDiDResults(BaseResults):
             legacy = aw.pop("event", None)
             if legacy is not None:
                 aw.setdefault("event_study", legacy)
+
+    def _screen_overall(self, screen: RoundingScreen) -> None:
+        self.se, self.t_stat, self.p_value, self.conf_int = screen.scalar(
+            "overall", self.se, self.t_stat, self.p_value, self.conf_int
+        )
+
+    def _withhold_rounding_inference(self) -> None:
+        """Withhold the fit's analytical inference where the SE is rounding residue.
+
+        A bootstrap headline is left as it is. ``_gt_vcov`` keeps the computed matrix;
+        ``aggregate()`` screens what it derives from it.
+        """
+        screen = RoundingScreen(self._outcome_scale)
+        if not self._bootstrap_used:
+            self._screen_overall(screen)
+        self._headline_se_withheld = bool(screen.withheld)
+        screen.rows(self.group_time_effects, "cell")
+        screen.warn("WooldridgeDiD", ("overall", "cell"))
 
     def aggregate(self, type: str, weights: str = "cell") -> "WooldridgeDiDResults":  # noqa: A002
         """Compute and store one of the four jwdid_estat aggregation types.
@@ -696,6 +722,16 @@ class WooldridgeDiDResults(BaseResults):
             self.event_study_effects = result
             self.aggregation_weights["event_study"] = weights
 
+        screen = RoundingScreen(self._outcome_scale)
+        if type == "simple":
+            self._screen_overall(screen)
+        elif type == "group":
+            screen.rows(self.group_effects or {}, "group")
+        elif type == "calendar":
+            screen.rows(self.calendar_effects or {}, "period")
+        else:
+            screen.rows(self.event_study_effects or {}, "event")
+        screen.warn("WooldridgeDiD", ("overall", "group", "period", "event"))
         return self
 
     def summary(self, alpha: Optional[float] = None) -> str:

@@ -1818,9 +1818,10 @@ supported, `"total"` relay
 the stored bootstrap inference with a NaN df column (the per-level rule).
 A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be told
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
-with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN because the
-survey df is undefined, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
-staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects` and `StackedDiD`
+with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
+undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
+staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`
+and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
 (with `survey_design=`, noiseless data can still give finite inference there).
 
 ### ChainedDiDResults
