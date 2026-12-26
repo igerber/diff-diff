@@ -237,12 +237,12 @@ def build(runs, second, attempts, missing):
     }
     named = {k: a["unrecorded_fits"] for k, a in asked.items() if a["unrecorded_fits"]}
     data["unrecorded_fits"] = named
-    skipped = data["unrecorded_fits_not_asked"] = [k for k in runs if k not in asked]
+    skipped = data["unrecorded_fits_no_answer"] = [k for k in runs if k not in asked]
     lines += [
         "- to check by hand for fits the recorder may have missed: "
-        + (", ".join(named) or ("none" if asked else "not asked"))
-        + f" (the judge was asked about {len(asked)} of {len(runs)} runs"
-        + (f"; not about {', '.join(skipped)})" if asked and skipped else ")")
+        + (", ".join(named) or ("none" if asked else "no answers"))
+        + f" (usable judge answers for {len(asked)} of {len(runs)} runs"
+        + (f"; none for {', '.join(skipped)})" if asked and skipped else ")")
     ]
     data["unread_tables"] = [k for k, r in runs.items() if metrics.unread_table(r["report"])]
     lines += [

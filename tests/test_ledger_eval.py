@@ -1088,23 +1088,23 @@ def test_tables_show_every_section_and_the_runs_used():
     assert odd_data["unread_tables"] == ["told0"] and "misread a table: told0\n" in odd_text
     # fits to check by hand change no other figure
     assert list(data["unrecorded_fits"]) == ["told1"] and "may have missed: told1 (" in text
-    assert "asked about 6 of 6 runs)\n" in text and data["unrecorded_fits_not_asked"] == []
+    assert "answers for 6 of 6 runs)\n" in text and data["unrecorded_fits_no_answer"] == []
     row = next(line for line in text.splitlines() if line.startswith("| Fits the recorder"))
     assert "| 0.5 [0.0, 1.0] (2) |" in row
     plain = {k: {**r, "judge": {**r["judge"], "missed": None}} for k, r in runs.items()}
     other, unasked = tables.build(plain, second, attempts, ["block-09.told.r0.x"])
     assert (
-        "missed: not asked (the judge was asked about 0 of 6 runs)\n" in other
+        "missed: no answers (usable judge answers for 0 of 6 runs)\n" in other
         and unasked["unrecorded_fits"] == {}
     )
     some, partly = tables.build({**runs, "told1": plain["told1"]}, second, attempts, [])
-    assert "missed: none (the judge was asked about 5 of 6 runs; not about told1)\n" in some
-    assert partly["unrecorded_fits_not_asked"] == ["told1"]
+    assert "missed: none (usable judge answers for 5 of 6 runs; none for told1)\n" in some
+    assert partly["unrecorded_fits_no_answer"] == ["told1"]
     for source in (data, unasked):
         for figures in (*source["per_run"].values(), *source["without_loop_rule"].values()):
             figures.pop("unrecorded_fits")
         source.pop("unrecorded_fits")
-        source.pop("unrecorded_fits_not_asked")
+        source.pop("unrecorded_fits_no_answer")
     assert json.dumps(data) == json.dumps(unasked)
     # groups are compared also when one of the three has no runs
     two = {k: r for k, r in runs.items() if r["group"] != "disclosed"}
