@@ -2771,31 +2771,34 @@ class WooldridgeDiD(BaseEstimator):
                 suffix="_demeaned",
                 weights=wt_weights,
             )
-            if raw_sizes is not None:
-                # With covariates, repeat the step on columns of size 1, as SunAbraham
-                # does: on unbalanced panels, or with weights that change over time,
-                # the error left by the first pass can hide that a covariate is tied to
-                # a treatment cell, and it matters more the smaller the covariate is.
-                counted = wt_weights > 0
-                rescaled: Dict[str, float] = {}
-                for name in [f"{v}_demeaned" for v in all_vars]:
-                    values = transformed[name].to_numpy()
-                    size = np.abs(values[counted]).max(initial=0.0)
-                    size = size if size > 0 and np.isfinite(size) else 1.0
-                    transformed[name] = values / size
-                    rescaled[name] = size
-                within_transform(
-                    transformed,
-                    list(rescaled),
-                    unit="_unit",
-                    time="_time",
-                    inplace=True,
-                    suffix="",
-                    weights=wt_weights,
-                    tol=1e-12,
-                )
-                for name, size in rescaled.items():
-                    transformed[name] = transformed[name].to_numpy() * size
+            # Repeat the step on columns of size 1, as SunAbraham does, on every fit (with
+            # or without covariates). On unbalanced panels, or with weights that change
+            # over time, the error left by the first pass (tol=1e-8) can hide that a
+            # column is tied to a treatment cell. Without covariates the cells are the
+            # only columns, and the default fit then kept a cell that unit and period
+            # effects absorb: ATT 0.0 with SE ~8e5 and no error. The second pass takes
+            # that residual below the snap and rank tolerances, so the tied cell is
+            # dropped and the cell-set check refuses the fit.
+            counted = wt_weights > 0
+            rescaled: Dict[str, float] = {}
+            for name in [f"{v}_demeaned" for v in all_vars]:
+                values = transformed[name].to_numpy()
+                size = np.abs(values[counted]).max(initial=0.0)
+                size = size if size > 0 and np.isfinite(size) else 1.0
+                transformed[name] = values / size
+                rescaled[name] = size
+            within_transform(
+                transformed,
+                list(rescaled),
+                unit="_unit",
+                time="_time",
+                inplace=True,
+                suffix="",
+                weights=wt_weights,
+                tol=1e-12,
+            )
+            for name, size in rescaled.items():
+                transformed[name] = transformed[name].to_numpy() * size
             # Snap FE-spanned design columns (e.g. a unit-constant covariate)
             # to exact zero so rank handling drops them deterministically.
             snap_absorbed_regressors(
