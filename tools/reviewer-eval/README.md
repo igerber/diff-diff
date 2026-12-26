@@ -291,7 +291,8 @@ reviews better.
 
 - **Google AI Pro was too small for this.** Neon and Carbon share one limit. About $14 of reviews at API prices used up
   five hours of it, and the weekly limit followed on the second day. The 15 reviews that were cut off had to be
-  repeated; what they had used is not in the table and comes to about $23.
+  repeated; what they had used is not in the table and comes to about $23, from the
+  tokens recorded until the cut-off at the same prices. Two of them stopped within seconds, without any tokens.
 - **The top Google plan was enough.** The last 12 reviews ran in 51 minutes and used about a fifth of its five-hour
   limit and 6% of its weekly one.
 - Four reviews ran at a time, except for one resume with two at a time.

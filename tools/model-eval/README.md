@@ -27,8 +27,9 @@ public. They are in `~/diff-diff-eval-archive/`. `manifest.json` holds their has
    - Copy `runs/NAME/grades/` before each `checks`, because regrading overwrites it. When `grade NAME`
      reports `failed: 0`, compare the grades of all checks with that copy, not only of the checks
      the review lists. A changed script or reference can affect a check that the review does not find.
-   - Copy `corpus/` and `manifest.json` together before each `accept`. If it is stopped and then ends with
-     `corpus/ differs from the manifest`, restore both from that copy and run it again.
+   - Copy `corpus/` and `manifest.json` together before the first `accept` of each round, and keep that copy
+     unchanged until `accept` has finished. If a retry ends with `corpus/ differs from the manifest`, restore both
+     from it and run `accept` again.
    - List the attempts where graders differ after that in `runs/NAME/reviewed.json`, as a JSON list.
    - Set the numbers in `rule.json` and its status to `final`, run `noise NAME`, and commit
      `rule.json`, `manifest.json` and `calibration.json` before the candidate runs.
@@ -40,7 +41,8 @@ public. They are in `~/diff-diff-eval-archive/`. `manifest.json` holds their has
 
 The first campaign is `campaigns/2026-12-opus-5-6-VERDICT.md`.
 
-Every step can be stopped and started again; it continues with what is missing. Do not edit
+Every step can be stopped and started again; it continues with what is missing. `accept` can need the copy
+of step 6 for that. Do not edit
 or commit in this worktree during a run.
 
 `calibrate` and `run` cost usage. Start with `--limit 4`, look at `status`, and

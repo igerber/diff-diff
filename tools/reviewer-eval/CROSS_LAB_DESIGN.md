@@ -308,7 +308,8 @@ Otherwise it works only on public ones.
   clean local home folder does not change it, so the maintainer checks it in each account.
 - **Google:** `agy` signs in with a personal Google AI Pro subscription. The plan includes Neon and Carbon;
   a trial of it does not. It has a five-hour and a weekly limit whose sizes Google does not publish, so
-  the pilot measures how many reviews fit. Buying extra credits stays off, so the subscription price is
+  the pilot measures how many reviews fit. AI Pro was too small for the 11 public cases, and the top plan, in
+  use since 2026-12-26, was enough (`README.md`). Buying extra credits stays off, so the subscription price is
   the most that can be spent.
 - **Google's data setting:** under the Antigravity terms, usage data is used to improve Google's products
   unless the user opts out. The opt-out is the "Enable Telemetry" setting, which is saved with the
@@ -318,7 +319,8 @@ Otherwise it works only on public ones.
   - *Privacy.* Google's API terms say that paid prompts and responses are not used to improve its
     products. But with a key there is no signed-in account, so the telemetry setting may not apply to
     what `agy` itself collects. Until that is confirmed, this route handles public cases only.
-  - *Spending.* The limit is $75 for the pilot. Google's own cap can be overshot, because billing lags.
+  - *Spending.* The limit is $75 for the pilot. At the measured costs the 36 Gemini reviews of the pilot come to
+    about $108, so this covers only a part of them; a full pilot on a key needs a new limit first. Google's own cap can be overshot, because billing lags.
     So the key belongs to a separate project, and the harness keeps its own account. The key stays with
     a small local program that every model call has to pass; the reviewer never holds it. Before it
     passes a call on, it sets aside the most that this call can cost: the counted input at the full
