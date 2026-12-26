@@ -1049,7 +1049,8 @@ class WildBootstrapResults:
         Test shape used ("two-tailed" or "equal-tailed").
     bootstrap_distribution : np.ndarray, optional
         Bootstrap distribution of the studentized statistic ``t*`` evaluated at
-        the null (if requested). A draw without variance has an infinite one.
+        the null (if requested). A draw without variance has a signed infinite
+        one; a draw without variance and numerator has none and is left out.
 
     References
     ----------

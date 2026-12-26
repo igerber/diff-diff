@@ -24,10 +24,11 @@
   (#1078), or on an unbalanced `TwoWayFixedEffects` panel with a very small outcome (#1083).
 - **Wild cluster bootstrap with noise below about 1e-7 of the outcome's level**
   (`wild_bootstrap_se`, and `inference="wild_bootstrap"` of `DifferenceInDifferences` and
-  `TwoWayFixedEffects`): the variances of the bootstrap draws lost their digits, so p-values and
-  intervals could be far too small (0.02 instead of 0.15 in one exact comparison). They are now
-  computed relative to the estimate. A draw without any variance counts as more extreme than the
-  sample whether its variance comes out as exactly 0 or as residue, so that the p-value and the
-  interval agree. On ordinary data p-values are unchanged.
+  `TwoWayFixedEffects`; also the wild bootstrap of `LWDiD`): the variances of the bootstrap draws
+  lost their digits, so p-values and intervals could be far too small (0.02 instead of 0.15 in one
+  exact comparison). They are now computed relative to the estimate. A draw without any variance
+  counts as more extreme than the sample whether its variance comes out as exactly 0 or as
+  residue, and has an infinite statistic in the returned distribution. On ordinary data p-values
+  are unchanged.
 - **`wild_bootstrap_se` with a design matrix of a small integer type** (such as `int8`) could
   overflow and return a wrong p-value and interval. The design is now converted to float64.

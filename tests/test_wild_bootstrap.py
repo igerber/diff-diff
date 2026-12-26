@@ -7,6 +7,7 @@ Tests the wild_bootstrap_se() function and its integration with DiD estimators.
 import itertools
 import json
 import re
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -1205,17 +1206,27 @@ def test_exactly_zero_variance_by_route(monkeypatch):
     data = pd.DataFrame({"d": np.repeat([0, 1], 4), "post": np.tile([0, 0, 1, 1], 2)})
     data["y"] = np.tile([1.0, -1.0], 4)
     data["unit"] = data["d"]
-    fit = {
-        inference: DifferenceInDifferences(
-            cluster="unit", inference=inference, n_bootstrap=99, seed=1
-        ).fit(data, outcome="y", treatment="d", post="post")
-        for inference in ("analytical", "wild_bootstrap")
-    }
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        fit = {
+            inference: DifferenceInDifferences(
+                cluster="unit", inference=inference, n_bootstrap=99, seed=1
+            ).fit(data, outcome="y", treatment="d", post="post")
+            for inference in ("analytical", "wild_bootstrap")
+        }
     for result in fit.values():
         assert result.att == pytest.approx(0, abs=1e-12)
         assert np.isnan([result.t_stat, result.p_value, *result.conf_int]).all()
-    # Without the Rust kernel the analytical SE can be residue, which is withheld.
-    assert fit["analytical"].se == 0 or np.isnan(fit["analytical"].se)
+    X = np.column_stack([np.ones(8), data["d"], data["post"], data["d"] * data["post"]])
+    route: dict = {}
+    linalg.solve_ols(
+        X, data["y"].to_numpy(), cluster_ids=data["unit"].to_numpy(), diagnostics_out=route
+    )
+    if route["solve_ols_fastpath"] == "chol_rust":
+        assert fit["analytical"].se == 0
+        assert not any("rounding level" in str(w.message) for w in record)
+    else:  # the SE can be residue, which is withheld
+        assert fit["analytical"].se == 0 or np.isnan(fit["analytical"].se)
     assert np.isnan(fit["wild_bootstrap"].se)
 
 

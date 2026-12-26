@@ -321,8 +321,12 @@ inference through 3.x.)
    — strict `>`, matching boottest (the all-(+1)/all-(−1) enumerated draws reproduce ±t₀ and are
    excluded as boundary ties). Floored at `1/(n_valid+1)` (see Deviation below).
 5. **Confidence interval by test inversion:** the set of nulls `r` not rejected at `alpha`,
-   located by outward bracketing + bisection on the (monotone, step) rejection frequency. The CI
-   is therefore exactly consistent with the p-value (`0 ∈ CI ⟺ p ≥ alpha`) and may be asymmetric.
+   located by outward bracketing + bisection on the rejection frequency, a step function. The CI
+   may be asymmetric, and is consistent with the p-value (`0 ∈ CI ⟺ p ≥ alpha`) where that
+   frequency falls monotonically away from the estimate.
+   - **Note:** it need not be monotone with very few clusters and a discrete outcome. The set then
+     has several pieces, and the CI is the one around the estimate: it can exclude 0 although
+     `p ≥ alpha`, without a warning (#1167).
 6. The reported `se` is `se_a` (analytical CR1); `p_val_type ∈ {"two-tailed" (default),
    "equal-tailed"}`. CR1 uses the standard `(G/(G−1))((N−1)/(N−K_reference))` correction —
    under absorbed/nested FE the `k` carries the same signed `cluster_k_adjustment` as the
