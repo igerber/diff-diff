@@ -1188,7 +1188,7 @@ class BaconDecomposition(BaseEstimator):
             if not pre_periods or not post_periods:
                 return None
 
-            time_window = (min(time_periods), g_late - 1)
+            time_window = (min(time_periods), max(post_periods))
 
         else:  # later_vs_earlier (forbidden)
             # Later treated vs Earlier treated (used as control after treatment)

@@ -587,6 +587,27 @@ class TestEdgeCases:
         # Should have comparisons from all cohort pairs
         assert len(results.comparisons) > 5
 
+    @pytest.mark.parametrize("step", [1, 2, 10])
+    def test_time_window_holds_observed_periods(self, step):
+        """Both ends of every window are periods in the data, whatever their spacing."""
+        data = generate_staggered_data(n_units=60, n_periods=8, n_cohorts=2)
+        treated = data["first_treat"] > 0
+        data["time"] = 2000 + step * data["time"]
+        data.loc[treated, "first_treat"] = 2000 + step * data.loc[treated, "first_treat"]
+
+        results = _bacon_fit(
+            data, outcome="outcome", unit="unit", time="time", first_treat="first_treat"
+        )
+
+        periods = sorted(data["time"].unique())
+        early, late = sorted(data.loc[treated, "first_treat"].unique())
+        windows = {c.comparison_type: c.time_window for c in results.comparisons}
+        assert windows == {
+            "treated_vs_never": (periods[0], periods[-1]),
+            "earlier_vs_later": (periods[0], late - step),
+            "later_vs_earlier": (early, periods[-1]),
+        }
+
     def test_inf_for_never_treated(self):
         """Test using np.inf for never-treated units."""
         data = generate_staggered_data()
