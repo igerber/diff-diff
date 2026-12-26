@@ -948,19 +948,12 @@ class WooldridgeDiDResults(BaseResults):
 
         from diff_diff.visualization import plot_event_study
 
-        effects = {k: v["att"] for k, v in (self.event_study_effects or {}).items()}
-        if weights == "cohort_share":
-            # Honor the fail-closed inference contract per paper Section
-            # 7.5: the conditional-on-shares SE understates unconditional
-            # uncertainty, so passing the finite SE into the plotter
-            # would let it render a normal-theory CI that contradicts
-            # the NaN inference fields the aggregate() helper produces.
-            # Pass NaN SEs so the plotter suppresses error bars / CI
-            # bands. Locked by ``test_plot_event_study_cohort_share_suppresses_error_bars``.
-            se = {k: float("nan") for k in (self.event_study_effects or {})}
-        else:
-            se = {k: v["se"] for k, v in (self.event_study_effects or {}).items()}
-        plot_event_study(effects=effects, se=se, alpha=self.alpha, **kwargs)
+        # Draws the stored intervals. A ``cohort_share`` aggregation stores NaN
+        # intervals (paper Section 7.5: its SE is conditional on the shares), so it
+        # gets none. This method shades no pre-periods unless asked to.
+        kwargs.setdefault("pre_periods", [])
+        kwargs.setdefault("alpha", self.alpha)
+        plot_event_study(self, **kwargs)
 
     def __repr__(self) -> str:
         n_gt = len(self.group_time_effects)

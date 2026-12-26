@@ -2938,7 +2938,9 @@ plot_event_study(
     reference_period=None,
     pre_periods=None,
     post_periods=None,
-    alpha=0.05,
+    alpha=0.05,                        # Only for intervals computed from the SE (effects=/se=, DataFrame rows without a band or with use_cband=False).
+                                       # Results objects and EventStudyResults draw their stored intervals at the fit's level;
+                                       # a different alpha gives a UserWarning
     figsize=(10, 6),
     title="Event Study",
     xlabel="Period Relative to Treatment",

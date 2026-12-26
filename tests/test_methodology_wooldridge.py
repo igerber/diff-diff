@@ -1578,43 +1578,36 @@ class TestW2025Section8HeterogeneousTrends:
         assert finite_count >= 1
 
     def test_plot_event_study_cohort_share_suppresses_error_bars(self) -> None:
-        """CI R6 P1 fix: ``plot_event_study(weights="cohort_share")`` passes NaN SEs.
+        """``plot_event_study(weights="cohort_share")`` draws points without error bars.
 
         Honors the Section 7.5 fail-closed inference contract: the
         conditional-on-shares SE that ``aggregate()`` returns is NOT a
-        valid input for a normal-theory CI band, so the plot helper
-        receives NaN SEs and therefore suppresses error bars. Locked
-        by inspecting the ``se`` kwarg the helper was called with.
+        valid input for a normal-theory CI. Cell weights draw them (control).
         """
-        from unittest.mock import patch
+        pytest.importorskip("matplotlib")
+        import matplotlib.pyplot as plt
 
         rng = np.random.default_rng(_BASE_SEED_SECTION8 + 19)
         panel = _make_three_cohort_four_period_panel(rng, n_per_cohort=80, sigma=0.05)
         res = WooldridgeDiD(method="ols").fit(
             panel, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
-        # cohort_share path: plot helper must receive NaN SEs
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=UserWarning)
-            with patch("diff_diff.visualization.plot_event_study") as mock_plot:
-                res.plot_event_study(weights="cohort_share")
-        assert mock_plot.call_count == 1
-        se_arg = mock_plot.call_args.kwargs["se"]
-        assert se_arg, "plot_event_study should be called with a non-empty se dict"
-        assert all(np.isnan(v) for v in se_arg.values()), (
-            f"weights='cohort_share' must pass NaN SEs to the plot helper "
-            f"to suppress error bars; got {se_arg}"
-        )
-        # cell path: plot helper must receive FINITE SEs (control)
-        with patch("diff_diff.visualization.plot_event_study") as mock_plot:
-            res.plot_event_study(weights="cell")
-        assert mock_plot.call_count == 1
-        se_arg_cell = mock_plot.call_args.kwargs["se"]
-        assert se_arg_cell, "cell path should also pass a non-empty se dict"
-        assert any(np.isfinite(v) and v > 0 for v in se_arg_cell.values()), (
-            f"weights='cell' must pass finite SEs to the plot helper for "
-            f"normal-theory CI bands; got {se_arg_cell}"
-        )
+        for weights, n_bars in (("cohort_share", 0), ("cell", None)):
+            fig, ax = plt.subplots()
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=UserWarning)
+                res.plot_event_study(weights=weights, ax=ax, show=False)
+            assert res.event_study_effects
+            n_rows = len(res.event_study_effects)
+            assert len(ax.get_xticks()) == n_rows
+            bars = [
+                s for c in ax.collections if hasattr(c, "get_segments") for s in c.get_segments()
+            ]
+            assert len(bars) == (n_rows if n_bars is None else n_bars)
+            plt.close(fig)
+        with pytest.warns(UserWarning, match="does not apply"):
+            res.plot_event_study(alpha=0.1, show=False)
+        plt.close("all")
 
     def test_results_metadata_records_cohort_trends_and_per_surface_weights(
         self,
