@@ -337,7 +337,11 @@ class TestEffectNotIdentified:
 
     @pytest.mark.parametrize("pooled", [False, True])
     def test_solver_left_out_an_independent_covariate_in_the_full_sample(self, pooled):
-        """The fit is not the specified one, so unit 0's replicate is not added to it."""
+        """The fit is not the specified one, so unit 0's replicate is not added to it.
+
+        The expected SE is the one of the reduced regression that the solver fits, as
+        before replicates counted by effect. The specified regression has SE 1.2649.
+        """
         d = pd.DataFrame([(u, t) for u in range(5) for t in (0, 1)], columns=["unit", "time"])
         d["treated"] = (d.unit < 3).astype(int)
         first = d.unit == 0
