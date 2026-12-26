@@ -6139,3 +6139,51 @@ class TestPoissonUnitsAndZeroCounts:
     def test_all_zero_outcome_raises(self):
         with pytest.raises(ValueError, match="zero in every row"):
             self._fit(self._panel().assign(y=0.0))
+
+
+class TestWooldridgeDefaultAliasing:
+    """The default fit refuses treatment cells that unit and period effects absorb.
+
+    Treated units are observed in every wave; comparison units are observed only
+    before treatment starts (wave 4), or only from wave 4 on. No comparison unit is
+    observed both before and after treatment, so the treatment cells are an exact
+    combination of the fixed effects. The default fit returned ATT 0.0 with SE ~8e5
+    and no error; it must refuse, with the same units or relabelled ones.
+    """
+
+    @staticmethod
+    def _panel(kept=0, noise=0.5, seed=0):
+        rng = np.random.default_rng(seed)
+        rows, unit = [], 0
+        # (cohort, number of units, waves observed); cohort 4 is treated from wave 4.
+        samples = [
+            (4, 30, range(1, 7)),
+            (0, 40, range(1, 4)),
+            (0, 40, range(4, 7)),
+            (0, kept, range(1, 7)),
+        ]
+        for cohort, size, waves in samples:
+            for _ in range(size):
+                level = rng.normal()
+                for t in waves:
+                    effect = 2.0 if cohort > 0 and t >= 4 else 0.0
+                    rows.append((unit, t, cohort, level + 0.3 * t + effect + rng.normal(0, noise)))
+                unit += 1
+        return pd.DataFrame(rows, columns=["unit", "wave", "cohort", "y"])
+
+    @staticmethod
+    def _fit(df, **options):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return WooldridgeDiD(**options).fit(df, "y", "unit", "wave", "cohort")
+
+    def test_default_fit_refuses_unaliased_cells_under_relabelling(self):
+        df = self._panel()
+        relabelled = df.assign(unit=df["unit"].max() - df["unit"])
+        for data in (df, relabelled):
+            with pytest.raises(ValueError):
+                self._fit(data)
+        # With 25 comparison units observed in every wave, the effect is identified.
+        res = self._fit(self._panel(kept=25))
+        assert np.isfinite(res.se)
+        assert abs(res.att - 2.0) < 0.3
