@@ -7452,7 +7452,8 @@ Three fixtures: `mpdta` (real; non-`1..T` period labels; provenance `data(mpdta,
     Declared categories without rows show gaps: when the periods used are not
     evenly spaced among the categories (January, February, March, May), the fit
     raises, because the restrictions compare consecutive periods. Evenly spaced
-    periods (every second month) are accepted.
+    periods (every second month) are accepted. For columns without a declared order,
+    see the next note.
     For any other column it is `sorted()` order - verifiable for numeric/Period/Timestamp labels, but
     for STRING labels lexical order is only ASSUMED chronology (unpadded
     numeric suffixes sort `'c10'` before `'c2'`), and a mismatch would
@@ -7464,6 +7465,25 @@ Three fixtures: `mpdta` (real; non-`1..T` period labels; provenance `data(mpdta,
     own ordering (reference selection, partition suffix semantics, plot
     order) already reflects the same assumption; the warning marks the
     input-type ambiguity, not a route divergence.
+  - **Note (evenly spaced periods):** the calendar route raises when the steps between the
+    periods used are not equal, because the restrictions are built by position: with 2003
+    missing, 2002 and 2004 counted as one step, and under a linear trend `M=0` returned the
+    trend of the skipped year as an effect (#1172). The steps are label differences for
+    numbers, `Period`, dates and timedeltas. Labels that are uneven although the periods
+    are consecutive are accepted when any of these readings is even: calendar months (one
+    date per month, all within one week of the month counted from its start or its end: the
+    same day, month ends, first or last business days, third Fridays), weekdays (Friday to
+    Monday is one step, so a daily panel that lacks a weekend is accepted; `Period` labels
+    with `freq="D"` count every day), local time across a clock change, and whole-number
+    codes `YYYYMM`, `YYYYWW` (ISO weeks, if a part exceeds 12), `YYYYQ` (years 1800 to
+    2200) and `YYYYMMDD`. Weekdays, months and local time are only read from labels with
+    one time of day; hours are compared by elapsed time. Fractions such as 2003.08 may
+    differ by 25%, for rounding. Strings are checked if they all read as whole numbers or
+    as `2024-01`, `2024-01-31` or `2024Q1`; a column that mixes these date formats is
+    refused; other strings (`Jan`, `wave 1`) have no distance, so a gap in them is not
+    seen. A calendar with irregular steps by design (survey waves, trading days with
+    holidays) has to be numbered 0, 1, 2, ... or passed as an ordered categorical: that
+    states that the steps are comparable.
 
 *Restriction classes (Equations 8, Section 2.3):*
 

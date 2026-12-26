@@ -19,6 +19,8 @@ https://github.com/asheshrambachan/HonestDiD - R package implementation
 
 import contextlib
 import contextvars
+import datetime
+import re
 import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple, Union
@@ -633,6 +635,125 @@ class SensitivityResults(Diagnostic):
 # =============================================================================
 
 
+def _year_part_positions(parts: List[Tuple[int, int]]) -> Iterator[List[int]]:
+    """Period numbers of (year, month) pairs, or (year, ISO week) if a part exceeds 12."""
+    if all(1 <= part <= 12 for _, part in parts):
+        yield [12 * year + month for year, month in parts]
+    elif all(1 <= part <= 53 for _, part in parts):
+        with contextlib.suppress(ValueError):  # not every year has a week 53
+            yield [datetime.date.fromisocalendar(y, w, 1).toordinal() // 7 for y, w in parts]
+
+
+def _code_positions(codes: List[int]) -> Iterator[List[int]]:
+    """Period numbers of whole numbers that all read as one kind of calendar code."""
+    if all(1800 <= c // 100 <= 2200 for c in codes):  # 202312, 202401
+        yield from _year_part_positions([divmod(c, 100) for c in codes])
+    if all(1800 <= c // 10 <= 2200 and 1 <= c % 10 <= 4 for c in codes):  # 20234, 20241: quarters
+        yield [4 * (c // 10) + c % 10 for c in codes]
+    if all(len(str(c)) == 8 for c in codes):
+        with contextlib.suppress(ValueError):  # 20231231, 20240101: days
+            dates = [datetime.datetime.strptime(str(c), "%Y%m%d") for c in codes]
+            yield from _elapsed_positions(dates)
+
+
+def _iso_positions(labels: List[str]) -> Iterator[List[int]]:
+    """Period numbers of "2024-01", "2024-01-31", "2024Q1" or "2024-Q1", by their own unit."""
+    if all(re.fullmatch(r"\d{4}-\d\d", t) for t in labels):
+        yield from _year_part_positions([(int(t[:4]), int(t[5:])) for t in labels])
+    elif any(
+        all(re.fullmatch(form, t) for t in labels) for form in (r"\d{4}Q[1-4]", r"\d{4}-Q[1-4]")
+    ):
+        yield [4 * int(t[:4]) + int(t[-1]) for t in labels]
+    elif all(re.fullmatch(r"\d{4}-\d\d-\d\d", t) for t in labels):
+        with contextlib.suppress(ValueError):
+            yield from _elapsed_positions([datetime.datetime.fromisoformat(t) for t in labels])
+    elif all(re.fullmatch(r"\d{4}(-?\d\d(-?\d\d)?|(-?Q)?[1-4])?", t) for t in labels):
+        raise ValueError(
+            "HonestDiD needs evenly spaced periods, and cannot compare the steps between "
+            f"period labels in different date formats: {', '.join(labels[:8])}. Use one format "
+            "for all periods, then fit the event study again."
+        )
+
+
+def _date_positions(dates: List[Any]) -> Iterator[List[int]]:
+    """Period numbers of dates whose distances in days are uneven, by calendar."""
+    if all(d.day_of_week < 5 for d in dates):  # Friday to Monday is one step
+        days = np.array([d.to_datetime64().astype("datetime64[D]") for d in dates])
+        yield np.busday_count("1970-01-01", days).tolist()
+    # One date per month: the same day (or the last one of a shorter month), the first or last
+    # business day, the third or last Friday, ... all lie within one week of the month,
+    # counted from its start or its end.
+    from_end = [d.days_in_month - d.day for d in dates]
+    if any(max(days) - min(days) < 7 for days in ([d.day for d in dates], from_end)):
+        yield [12 * d.year + d.month for d in dates]
+
+
+def _elapsed_positions(labels: List[Any]) -> Iterator[List[int]]:
+    """Exact elapsed time of dates, times or timedeltas, then their calendar readings."""
+    from diff_diff.pretrends import _elapsed_ns
+
+    ticks = [_elapsed_ns(t) for t in labels]
+    if any(t is None for t in ticks) or len({t[0] for t in ticks if t is not None}) > 1:
+        return
+    yield [t[1] for t in ticks if t is not None]
+    if ticks[0] is None or ticks[0][0] == "delta":
+        return
+    dates = [pd.Timestamp(t) for t in labels]
+    if len({(d.hour, d.minute, d.second, d.microsecond, d.nanosecond) for d in dates}) > 1:
+        return  # hours are elapsed time, not days or months, also across a clock change
+    if ticks[0][0] == "aware":  # a local day with a clock change is one day
+        dates = [d.tz_localize(None) for d in dates]
+        yield from _elapsed_positions(dates)
+    else:
+        yield from _date_positions(dates)
+
+
+def _period_positions(labels: List[Any]) -> Iterator[List[Any]]:
+    """The ways to read ordered calendar labels as period numbers, nothing if there is none.
+
+    Whole numbers that read as calendar codes are not compared as numbers: 202312 and 202401
+    are one month apart, not 89.
+    """
+    if all(isinstance(t, pd.Period) for t in labels):
+        yield [t.ordinal for t in labels]
+        return
+    if all(isinstance(t, str) for t in labels):
+        try:
+            labels = [int(t) for t in labels]
+        except ValueError:
+            yield from _iso_positions(labels)
+            return
+    if not all(isinstance(t, (int, float, np.number)) for t in labels) or any(
+        isinstance(t, np.timedelta64) for t in labels
+    ):
+        yield from _elapsed_positions(labels)
+        return
+    if any(t != int(t) for t in labels):
+        yield [float(t) for t in labels]
+        return
+    codes = [int(t) for t in labels]
+    yield from list(_code_positions(codes)) or [codes]
+
+
+def _long_steps(labels: List[Any]) -> List[Tuple[Any, Any]]:
+    """Pairs of neighbouring periods that are further apart than the closest pair.
+
+    Empty if the steps are equal in any reading of the labels, or if the labels have no
+    distance (names).
+    """
+    gaps: List[Tuple[Any, Any]] = []
+    for numbers in _period_positions(labels):
+        steps = [after - before for before, after in zip(numbers, numbers[1:])]
+        if min(steps) <= 0:
+            continue  # not the order of the periods, or two of them in one
+        # Fractions are rounded (2003.08, 2003.17), a missing period doubles the step.
+        limit = min(steps) * (1.25 if isinstance(numbers[0], float) else 1)
+        gaps = [(labels[i], labels[i + 1]) for i, step in enumerate(steps) if step > limit]
+        if not gaps:
+            break
+    return gaps
+
+
 def _extract_calendar_container_params(
     surface: Any,
 ) -> Tuple[np.ndarray, np.ndarray, int, int, List[Any], List[Any], Optional[float]]:
@@ -820,6 +941,17 @@ def _extract_calendar_container_params(
                 f"periods between the ones used that have no rows: {missing_periods}. If they "
                 "are not periods of this calendar, drop them with "
                 "`.cat.remove_unused_categories()` and fit again."
+            )
+    else:
+        gaps = _long_steps(pre_estimated + [ref_period] + post_estimated)
+        if gaps:
+            shown = ", ".join(f"{before} to {after}" for before, after in gaps[:5])
+            raise ValueError(
+                "HonestDiD needs evenly spaced periods, because the Rambachan-Roth "
+                "restrictions compare consecutive periods. Some steps between the periods used "
+                f"are longer than the shortest one: {shown}. If periods are missing there, "
+                "keep only periods that are evenly spaced. If none is missing (survey waves, "
+                "trading days), number the periods 0, 1, 2, ... in order. Then fit again."
             )
 
     beta_hat = np.array([float(surface.att[_by_label[t]]) for t in all_estimated])
