@@ -296,6 +296,13 @@ jobs:
         if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.15' && matrix.markers != 'slow'
         run: pip install pyarrow
 
+      - name: Install plotly and matplotlib (one job)
+        # Plotly tests (including TestPlotting in tests/test_event_study_consumers.py,
+        # whose autouse fixture imports matplotlib) skip without these; run them in the
+        # same Linux 3.15 job as pyarrow so regressions are caught in CI (#1168).
+        if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.15' && matrix.markers != 'slow'
+        run: pip install "plotly>=5.0" "matplotlib>=3.5"
+
       - name: Install OpenBLAS (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
