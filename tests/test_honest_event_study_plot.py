@@ -45,10 +45,10 @@ def _twfe(labels, order=False):
 def _dcdh(survey=False, **config):
     df = generate_reversible_did_data(n_groups=80, n_periods=9, pattern="single_switch", seed=2)
     kw = {}
-    if survey:  # eight equal replicates carry no degrees of freedom: inference is withheld
+    if survey:  # eight equal replicates carry no degrees of freedom: intervals are withheld
         df["w"] = 1.0
         for k in range(8):
-            df[f"rep{k}"] = np.where(df["group"] % 2 == 0, 1.3, 0.7)
+            df[f"rep{k}"] = 1.0 + 0.3 * np.cos(df["group"])
         kw["survey_design"] = SurveyDesign(
             weights="w",
             replicate_weights=[f"rep{k}" for k in range(8)],
