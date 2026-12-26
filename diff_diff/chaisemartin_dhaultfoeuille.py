@@ -6914,8 +6914,10 @@ def _control_df(
     return min(bound, int(round(df))) if np.isfinite(df) else min(bound, 0)
 
 
-# Relative difference up to which two replicate factors count as equal.
-_SAME_FACTOR = 1e-3
+# Relative difference up to which two replicate factors count as equal: 0.1%, and
+# a little more, so that rounding does not decide for a difference of exactly 0.1%
+# (0.999 against 1).
+_SAME_FACTOR = 1e-3 * (1 + 1e-9)
 
 
 def _linked(factors: np.ndarray) -> np.ndarray:

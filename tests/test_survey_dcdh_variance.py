@@ -640,6 +640,25 @@ def test_replicate_units_agree_in_every_replicate():
     assert len(set(_units([same, [1.0009, 0.5, 2.0]])[0])) == 1
 
 
+@pytest.mark.parametrize("factor", [0.999, 1 / 0.999])
+def test_a_difference_of_exactly_the_tolerance_does_not_depend_on_row_order(factor):
+    """The rounding of a cell's weighted sums, which depends on the order of its
+    rows, does not decide whether 0.999 and 1 agree."""
+    from itertools import permutations
+
+    from diff_diff.chaisemartin_dhaultfoeuille import _replicate_units
+
+    cell = np.repeat([0, 1], 4)
+    for order in permutations([0.1, 0.2, 0.3, 1.0]):
+        w = np.tile(order, 2)
+        reps = np.array([[factor, 2.0], [1.0, 2.0]])
+        data, design = _replicates(
+            pd.DataFrame({"psu": cell, "pw": w}), reps, replicate_method="JK1"
+        )
+        unit, _ = _replicate_units(design.resolve(data), np.arange(8), cell, w)
+        assert unit[0] == unit[1], order
+
+
 @pytest.mark.parametrize("seed", range(5))
 def test_replicate_units_do_not_depend_on_the_order(seed):
     """Close factors with many links; the units are the connected components
