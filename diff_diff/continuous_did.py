@@ -1147,15 +1147,17 @@ def _local_curve_miss(
     """Targets (``rows`` of the spline basis) the dose fit gets wrong.
 
     ``local_design`` holds functions that span the spline on the cohort's own
-    dose range, at the fitted units, and ``local_rows`` their true value at
+    dose range, at the units with positive weight, and ``local_rows`` their true value at
     each target. Fitting each function without noise and reading off the target
     shows what the dropped directions cost, in units of the curve's own size;
     ``_outside_row_space`` sees only how small they are in the pooled basis.
+    An error that is not finite counts as a miss.
     """
-    coef = (op["vs"] @ (op["basis"].T @ (op["sw"][:, np.newaxis] * local_design))) / op["col_norm"][
-        :, np.newaxis
-    ]
-    return np.max(np.abs(rows[:, kept] @ coef - local_rows), axis=1) > _ROW_SPACE_TOL
+    used = op["sw"] > 0
+    weighted = op["sw"][used, np.newaxis] * local_design
+    coef = (op["vs"] @ (op["basis"][used].T @ weighted)) / op["col_norm"][:, np.newaxis]
+    error = np.max(np.abs(rows[:, kept] @ coef - local_rows), axis=1)
+    return ~(error <= _ROW_SPACE_TOL)
 
 
 def _local_spline(
@@ -1182,7 +1184,7 @@ def _local_spline(
 
 
 def _spline_truncated_message(cohorts: Dict[Any, int], cells_only: bool = False) -> str:
-    """Warning text for cohorts whose doses are too close together to fit.
+    """Warning text for cohorts whose spline the dose solve cut short.
 
     ``cells_only``: no cell of these cohorts enters the overall results, so
     only their own ``group_time_effects`` curves are withheld.
@@ -1196,12 +1198,13 @@ def _spline_truncated_message(cohorts: Dict[Any, int], cells_only: bool = False)
     )
     who = ", ".join(f"cohort {g} ({n} distinct doses)" for g, n in sorted(cohorts.items()))
     return (
-        f"ContinuousDiD: the doses of {who} are too close together, relative to the "
-        "pooled dose range, to fit the dose-response spline numerically: the solver "
-        "dropped its highest-order part, and the lower-order curve that is left "
-        f"can be far from the spline. {withheld} A lower degree or fewer knots "
-        "can restore them, or fit the cohort on its own (REGISTRY ContinuousDiD "
-        "Deviation #16)."
+        f"ContinuousDiD: the dose-response spline of {who} cannot be fitted "
+        "numerically: the solver dropped part of it, and the curve that is left can "
+        "be far from the spline. Either the doses are too close together relative to "
+        "the pooled dose range, or so many units share the highest dose "
+        f"that an interior knot falls on it. {withheld} A lower degree or fewer knots "
+        "can restore them; so can fitting a cohort with a narrow dose range on its "
+        "own (REGISTRY ContinuousDiD Deviation #16)."
     )
 
 
@@ -4681,9 +4684,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 # A dropped direction can be tiny in the pooled basis and still
                 # carry the cohort's curve: check every target on its own range.
                 half = (hi - lo) / 2
-                units, unit_slopes = _local_spline(treated_doses, lo, hi, knots, degree)
-                grid, grid_slopes = _local_spline(dvals, lo, hi, knots, degree)
-                mean_slope = np.average(unit_slopes[pos], axis=0, weights=sw**2)
+                units, unit_slopes = _local_spline(treated_doses[pos], lo, hi, knots, degree)
+                with np.errstate(over="ignore", invalid="ignore"):
+                    grid, grid_slopes = _local_spline(dvals, lo, hi, knots, degree)
+                mean_slope = np.average(unit_slopes, axis=0, weights=sw**2)
                 miss = _local_curve_miss(
                     dose_op,
                     kept_basis,
@@ -4701,8 +4705,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                             grid,
                             grid_slopes,
                             mean_slope[np.newaxis, :],
-                            unit_slopes[pos] - mean_slope,
-                            units[pos],
+                            unit_slopes - mean_slope,
+                            units,
                         ]
                     ),
                     units,

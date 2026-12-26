@@ -1916,6 +1916,63 @@ class TestNearSingularSplineVariance:
         assert np.isfinite(res.dose_response_att.effects).all()
         assert np.isfinite([res.att, res.overall_acrt]).all()
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 49])
+    def test_a_huge_zero_weight_dose_does_not_disable_the_check(self, n_bootstrap):
+        """Its cubic power overflows; a zero weight must not turn that into a pass."""
+        from diff_diff import SurveyDesign
+
+        d = np.r_[np.linspace(1, 2, 65), 2.0**346, np.zeros(20)]
+        dy = np.r_[(2 * d[:65] - 3) ** 2, 0.0, np.tile([-1e-3, 1e-3], 10)]
+        n = len(d)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "period": np.tile([1, 2], n),
+                "dose": np.repeat(d, 2),
+                "first_treat": np.repeat(np.where(d > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(n), dy]).ravel(),
+                "w": np.repeat(np.where(d > 3, 0.0, 1.0), 2),
+            }
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(dvals=np.array([1.5, 2.0]), n_bootstrap=n_bootstrap, seed=1).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=SurveyDesign(weights="w"),
+            )
+        assert np.isnan(res.dose_response_att.effects).all()
+        assert np.isnan(res.dose_response_att.se).all()
+        assert np.isfinite([res.att, res.se]).all()
+        assert not any("overflow" in str(c.message) for c in caught)
+
+    def test_many_units_at_the_highest_dose_are_named_as_a_cause(self):
+        """An interior knot on the highest dose: one cohort, the full dose range."""
+        rng = np.random.default_rng(0)
+        d = np.r_[rng.uniform(1, 2, 40), np.full(60, 2.0), np.zeros(40)]
+        n = len(d)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "period": np.tile([1, 2], n),
+                "dose": np.repeat(d, 2),
+                "first_treat": np.repeat(np.where(d > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(n), d**2 + 0.1 * rng.normal(size=n)]).ravel(),
+            }
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(num_knots=1).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        assert np.isnan(res.dose_response_att.effects).all()
+        msgs = [str(c.message) for c in caught if "cannot be fitted" in str(c.message)]
+        assert len(msgs) == 1 and "share the highest dose" in msgs[0]
+
     @pytest.mark.parametrize("degree, times", [(3, 1), (3, 2), (3, 4), (1, 2), (0, 1)])
     def test_the_local_functions_span_the_spline(self, degree, times):
         """Repeated interior knots included."""

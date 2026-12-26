@@ -17,7 +17,8 @@
   `ACRT(d)` and overall ACRT are now NaN there, with a warning naming the cohort; the overall ATT and
   event-study estimates are unchanged. Under replicate weights their p-values and intervals can shift,
   because a withheld target no longer counts towards the shared survey degrees of freedom. A cohort whose doses form fewer tight groups than the spline needs is
-  treated the same way between the groups. The check covers curves that vary on the scale of the
+  treated the same way between the groups. So is, with `num_knots >= 1`, the wrong curve fitted when so
+  many units share the highest dose that an interior knot falls on it. The check covers curves that vary on the scale of the
   cohort's range: one with a much narrower spike at a knot, or with outcome noise millions of times
   smaller than the curve, can still be reported from the reduced fit. Fitting the cohort on its own,
   so that the knots span its own doses, or a lower `degree` can restore them.
