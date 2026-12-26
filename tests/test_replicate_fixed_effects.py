@@ -345,6 +345,28 @@ class TestEffectNotIdentified:
         assert failed == []
         assert res.se == pytest.approx(base.se, rel=1e-8)
 
+    @pytest.mark.parametrize("pooled", [False, True])
+    @pytest.mark.parametrize("prime", [2**31 - 19, 2**31 - 1])
+    def test_share_of_the_effect_is_a_multiple_of_a_prime(self, prime, pooled):
+        """Without unit 3, c = post / 4 + share * D, and the share is 0 modulo ``prime``."""
+        d = _panel()
+        D = d.treated * d.post
+        d["c"] = np.where(d.unit == 3, d.x, d.post / 4 + prime / 2**33 * D)
+        d["y"] += 12 * d.c + 0.3 * D
+        d, design = _with_design(d, "JK1")
+        thetas = np.delete(_hand_effects(d, [np.ones(len(d)), d.treated, d.post, D, d.c], 3), 3)
+        if pooled:
+            event = dict(time="post", event_study=True, spec="pooled", covariates=["c"])
+            event.update(reference_period=0, post_periods=[1])
+            res, failed = _fit(d, design, TwoWayFixedEffects(), **event)
+            att, se = res.to_dataframe()[["att", "se"]].iloc[-1]
+        else:
+            res, failed = _fit(d, design, post="post", covariates=["c"])
+            att, se = res.att, res.se
+            assert res.survey_metadata.df_survey == 18
+        assert len(failed) == 1 and failed[0].startswith("1 of 20 ")
+        assert se == pytest.approx(np.sqrt(0.95 * np.sum((thetas - att) ** 2)), rel=1e-8)
+
     def test_dependency_with_a_tiny_share_of_the_effect(self):
         """Without PSU 0: z_i = -w_i and z_i = z_(i+1) + z_(i+2), so the effect's share is 1e-10."""
         m = 51

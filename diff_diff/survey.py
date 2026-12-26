@@ -14,6 +14,7 @@ References
   Journal of Human Resources 50(2).
 """
 
+import hashlib
 import warnings
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, List, Optional, Sequence, Tuple
@@ -2513,17 +2514,28 @@ def _replicate_center(
 #: at or below this fraction of the largest is too close to singular to count.
 _REPLICATE_CLEAR = 1e-6
 
-#: Prime modulus of :func:`_dependent_columns`: products of two residues fit in int64.
-_PRIME = 2**31 - 19
+
+def _prime_for(M: np.ndarray) -> int:
+    """A prime between 2**30 and 2**31 that depends on every entry of ``M``.
+
+    Products of two residues then fit in int64. With a fixed prime, one could write
+    down data in which a nonzero number is a multiple of it.
+    """
+    digest = hashlib.blake2b(M.tobytes(), digest_size=8).digest()
+    n = 2**30 + int.from_bytes(digest, "little") % (2**30 - 2**10) | 1
+    divisors = np.arange(3, 46341, 2)  # up to sqrt(2**31)
+    while not np.all(n % divisors):
+        n += 2
+    return n
 
 
-def _residues(M: np.ndarray) -> np.ndarray:
-    """The finite floats of ``M``, each an exact fraction ``m * 2**e``, modulo ``_PRIME``."""
+def _residues(M: np.ndarray, prime: int) -> np.ndarray:
+    """The finite floats of ``M``, each an exact fraction ``m * 2**e``, modulo ``prime``."""
     mantissa, exponent = np.frexp(M)
     powers, index = np.unique(exponent, return_inverse=True)
-    factor = np.array([pow(2, int(e) - 53, _PRIME) for e in powers], dtype=np.int64)
-    whole = np.ldexp(mantissa, 53).astype(np.int64) % _PRIME
-    return whole * factor[index].reshape(M.shape) % _PRIME
+    factor = np.array([pow(2, int(e) - 53, prime) for e in powers], dtype=np.int64)
+    whole = np.ldexp(mantissa, 53).astype(np.int64) % prime
+    return whole * factor[index].reshape(M.shape) % prime
 
 
 def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
@@ -2531,10 +2543,11 @@ def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
 
     Gauss-Jordan elimination in exact arithmetic modulo a prime, so no cutoff
     decides whether a small entry is zero. (A nonzero number that is a multiple
-    of the prime would be taken for zero; the chance is about 1 in 2e9.)
+    of the prime would be taken for zero; the chance is about 1 in 1e9.)
     """
     k = M.shape[1]
-    A = _residues(np.unique(M, axis=0) if len(M) <= 2 * k else M)
+    prime = _prime_for(M)
+    A = _residues(np.unique(M, axis=0) if len(M) <= 2 * k else M, prime)
     pivots: List[int] = []
     for c in range(k):
         r = len(pivots)
@@ -2544,10 +2557,10 @@ def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
         if len(candidates) == 0:
             continue
         A[[r, r + candidates[0]]] = A[[r + candidates[0], r]]
-        A[r] = A[r] * pow(int(A[r, c]), -1, _PRIME) % _PRIME
+        A[r] = A[r] * pow(int(A[r, c]), -1, prime) % prime
         others = np.flatnonzero(A[:, c])
         others = others[others != r]
-        A[others] = (A[others] - A[others, c][:, np.newaxis] * A[r]) % _PRIME
+        A[others] = (A[others] - A[others, c][:, np.newaxis] * A[r]) % prime
         pivots.append(c)
     dependent = np.ones(k, dtype=bool)
     dependent[pivots] = np.any(A[: len(pivots)][:, np.setdiff1d(np.arange(k), pivots)], axis=1)

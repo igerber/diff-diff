@@ -9515,7 +9515,7 @@ variance from the distribution of replicate estimates.
   replicate is discarded with the warning above. The test runs when the solver left out
   a column in the replicate. It finds the linear dependencies among the columns on the
   replicate's rows, those that the full sample left out included, in exact arithmetic
-  (elimination modulo a prime), so no cutoff decides whether the effect has a small share
+  (elimination modulo a prime of about 1e9 that depends on the data), so no cutoff decides whether the effect has a small share
   in one. An effect that is collinear with a covariate in the full sample is therefore not
   identified in such a replicate either. The replicate is discarded with the warning,
   even if it identifies the effect, when the exact dependencies do not account for every
