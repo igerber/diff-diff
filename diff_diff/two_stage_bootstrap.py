@@ -87,7 +87,25 @@ class TwoStageDiDBootstrapMixin:
             df: pd.DataFrame,
             first_treat: str,
             working_cols: Optional[Mapping[str, str]] = None,
+            survey_weights: Optional[np.ndarray] = None,
         ) -> Dict[Any, Set[int]]: ...
+
+        @staticmethod
+        def _pre_periods_of_balanced(
+            ref_period: int,
+            horizons: List[int],
+            rel_times: np.ndarray,
+            survey_weights: Optional[np.ndarray],
+            balance_mask: np.ndarray,
+        ) -> Tuple[int, List[int]]: ...
+
+        @staticmethod
+        def _drop_leads_of_weight_zero(
+            horizons: List[int],
+            rel_times: np.ndarray,
+            treated: np.ndarray,
+            survey_weights: Optional[np.ndarray],
+        ) -> List[int]: ...
 
     def _compute_cluster_S_scores(
         self,
@@ -525,14 +543,18 @@ class TwoStageDiDBootstrapMixin:
             else:
                 evt_rel = rel_times[omega_1_mask.values]
             all_horizons = sorted(set(int(h) for h in evt_rel if np.isfinite(h)))
+            all_horizons = self._drop_leads_of_weight_zero(
+                all_horizons, rel_times, omega_1_mask.values, survey_weights
+            )
             if self.horizon_max is not None:
                 all_horizons = [h for h in all_horizons if abs(h) <= self.horizon_max]
 
             if balance_e is not None:
-                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
                 balanced_cohorts = set()
-                if all_horizons:
-                    max_h = max(all_horizons)
+                observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
+                if observed:
+                    max_h = max(observed)
                     required_range = set(range(-balance_e, max_h + 1))
                     for g, horizons in cohort_rel_times.items():
                         if required_range.issubset(horizons):
@@ -541,6 +563,13 @@ class TwoStageDiDBootstrapMixin:
                     all_horizons = []  # No qualifying cohorts -> skip event study bootstrap
                 else:
                     balance_mask = df[first_treat].isin(balanced_cohorts).values
+                    ref_period, all_horizons = self._pre_periods_of_balanced(
+                        ref_period,
+                        all_horizons,
+                        rel_times[balance_mask],
+                        survey_weights,
+                        balance_mask,
+                    )
             else:
                 balance_mask = np.ones(n, dtype=bool)
 

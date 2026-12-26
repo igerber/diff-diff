@@ -473,6 +473,7 @@ class _TwoStageAggregationMixin:
         warn_nan: bool = True,
         count_support: bool = True,
         working_cols: Optional[Mapping[str, str]] = None,
+        balance_weights: Optional[np.ndarray] = None,
     ) -> Tuple[
         Dict[int, Dict[str, Any]],
         Optional[np.ndarray],
@@ -488,7 +489,9 @@ class _TwoStageAggregationMixin:
         never regression columns, so they appear in ``effects`` but not in
         ``vcov_index``; all-filtered horizons (n_obs == 0) ARE columns,
         with NaN-filled rows/columns from the rank guard. ``support`` counts
-        the units behind each coefficient. ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
+        the units behind each coefficient. ``balance_weights`` are the weights that
+        decide which rows count for ``balance_e`` (default ``survey_weights``; a
+        replicate refit passes the full-sample weights). ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
         regression.
         """
         wc = working_cols or _TS_WORKING_COLS
@@ -504,6 +507,10 @@ class _TwoStageAggregationMixin:
         else:
             evt_rel = rel_times[omega_1_mask.values]
         all_horizons = sorted(set(int(h) for h in evt_rel if np.isfinite(h)))
+        domain_weights = survey_weights if balance_weights is None else balance_weights
+        all_horizons = self._drop_leads_of_weight_zero(
+            all_horizons, rel_times, omega_1_mask.values, domain_weights
+        )
 
         # Apply horizon_max filter
         if self.horizon_max is not None:
@@ -511,10 +518,16 @@ class _TwoStageAggregationMixin:
 
         # Apply balance_e filter
         if balance_e is not None:
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+            cohort_rel_times = self._build_cohort_rel_times(
+                df,
+                first_treat,
+                wc,
+                domain_weights,
+            )
             balanced_cohorts = set()
-            if all_horizons:
-                max_h = max(all_horizons)
+            observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
+            if observed:
+                max_h = max(observed)
                 required_range = set(range(-balance_e, max_h + 1))
                 for g, horizons in cohort_rel_times.items():
                     if required_range.issubset(horizons):
@@ -543,6 +556,9 @@ class _TwoStageAggregationMixin:
                     None,
                 )
             balance_mask = df[first_treat].isin(balanced_cohorts).values
+            ref_period, all_horizons = self._pre_periods_of_balanced(
+                ref_period, all_horizons, rel_times[balance_mask], domain_weights, balance_mask
+            )
         else:
             balance_mask = np.ones(n, dtype=bool)
 
@@ -1468,14 +1484,57 @@ class _TwoStageAggregationMixin:
         return eps_10, eps_2
 
     @staticmethod
+    def _drop_leads_of_weight_zero(
+        horizons: List[int],
+        rel_times: np.ndarray,
+        treated: np.ndarray,
+        survey_weights: Optional[np.ndarray],
+    ) -> List[int]:
+        """Leave out leads that occur only on rows outside the estimation domain.
+
+        Event times of the treatment window (``treated`` rows) keep their row.
+        """
+        if survey_weights is None:
+            return horizons
+        rows = ((survey_weights > 0) | treated) & np.isfinite(rel_times)
+        observed = set(rel_times[rows].astype(int))
+        return [h for h in horizons if h in observed]
+
+    @staticmethod
+    def _pre_periods_of_balanced(
+        ref_period: int,
+        horizons: List[int],
+        rel_times: np.ndarray,
+        survey_weights: Optional[np.ndarray],
+        balance_mask: np.ndarray,
+    ) -> Tuple[int, List[int]]:
+        """The reference period and the horizons on the rows of the balanced cohorts.
+
+        ``ref_period`` is the last event time before the treatment window over all
+        cohorts, so that of the balanced ones is at or before it. A lead that no
+        balanced cohort has is left out. ``rel_times`` holds the balanced rows only.
+        """
+        if survey_weights is not None:
+            rel_times = rel_times[survey_weights[balance_mask] > 0]
+        observed = set(rel_times[np.isfinite(rel_times)].astype(int))
+        reference = max((h for h in observed if h <= ref_period), default=ref_period)
+        return reference, [h for h in horizons if h > ref_period or h in observed]
+
+    @staticmethod
     def _build_cohort_rel_times(
         df: pd.DataFrame,
         first_treat: str,
         working_cols: Optional[Mapping[str, str]] = None,
+        survey_weights: Optional[np.ndarray] = None,
     ) -> Dict[Any, Set[int]]:
-        """Build mapping of cohort -> set of observed relative times."""
+        """Build mapping of cohort -> set of observed relative times.
+
+        Rows of survey weight zero are outside the estimation domain and do not count.
+        """
         wc = working_cols or _TS_WORKING_COLS
-        treated_mask = ~df[wc["never_treated"]]
+        treated_mask = ~df[wc["never_treated"]].values.astype(bool)
+        if survey_weights is not None:
+            treated_mask = treated_mask & (survey_weights > 0)
         treated_df = df.loc[treated_mask]
         result: Dict[Any, Set[int]] = {}
         ft_vals = treated_df[first_treat].values
@@ -1652,6 +1711,7 @@ class _TwoStageAggregationMixin:
                     warn_nan=False,
                     count_support=False,
                     working_cols=wc,
+                    balance_weights=resolved_survey.weights[keep_mask.values],
                 )
                 for e in _sorted_es_periods_ts:
                     results.append(es_r[e]["effect"] if e in es_r else np.nan)

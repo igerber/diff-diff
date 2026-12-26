@@ -1651,6 +1651,45 @@ def _compute_stratified_psu_meat(
     return meat, _variance_computed, legitimate_zero_count
 
 
+def _design_variance_rank(resolved: "ResolvedSurveyDesign", rows: np.ndarray) -> int:
+    """Largest rank the Taylor-linearization variance can have for regression scores.
+
+    The scores are nonzero on ``rows`` only and sum to zero over them, as the
+    scores of a regression with an intercept or fixed effects do. A score vector
+    with one total per PSU has zero variance in :func:`_compute_stratified_psu_meat`
+    when it is constant within each stratum that contributes to the variance, zero
+    on single PSUs under ``lonely_psu="adjust"`` (their deviation from the global
+    mean, which is zero) and arbitrary in strata that contribute nothing (fully
+    sampled, or a single PSU removed or taken as certain). The rank is the number
+    of free PSU totals minus the number of such vectors.
+    """
+    n = len(resolved.weights)
+    supported = np.zeros(n, dtype=bool)
+    supported[rows] = True
+    layout = pd.DataFrame(
+        {
+            "stratum": 0 if resolved.strata is None else resolved.strata,
+            "psu": np.arange(n) if resolved.psu is None else resolved.psu,
+            "supported": supported,
+            "fpc": np.inf if resolved.fpc is None else resolved.fpc,
+        }
+    )
+    psus = layout.groupby(["stratum", "psu"], sort=False).agg({"supported": "any", "fpc": "first"})
+    strata = psus.groupby(level="stratum", sort=False).agg(
+        n_psu=("supported", "size"), n_supported=("supported", "sum"), fpc=("fpc", "first")
+    )
+    single = strata.n_psu < 2
+    centered = ~single & (strata.n_psu < strata.fpc)
+    adjusted = single & (resolved.strata is not None and resolved.lonely_psu == "adjust")
+    no_variance = ~centered & ~adjusted
+    zero_directions = int(
+        (centered & (strata.n_supported == strata.n_psu)).sum()
+        + strata.n_supported[no_variance].sum()
+    )
+    # The totals sum to zero: one restriction on the PSUs, and on these vectors.
+    return max(int(strata.n_supported.sum()) - 1, 0) - max(zero_directions - 1, 0)
+
+
 @dataclass(frozen=True)
 class _PsuScaffolding:
     """Precomputed stratum/PSU layout for amortized TSL variance.
