@@ -440,9 +440,10 @@ Parse the review output to extract ALL findings. For each finding, capture:
 under CONTRIBUTING.md "AI review: what blocks a merge": verified by running it, then
 either fixed in this change (caused, worsened, relied on, taught or pinned by it) or
 ruled non-blocking (input the contract does not guarantee, a small discrepancy that
-needs a constructed input, or pre-existing) and tracked. Findings under the
+needs a constructed input, or pre-existing), then tracked, or stated in the PR without an issue, as
+CONTRIBUTING.md "What deserves an issue" says. Findings under the
 "Pre-existing defects" heading keep their severity but start out in the non-blocking
-group. Each is still verified first; one that is confirmed needs its `TODO.md` row or backlog issue.
+group. Each is still verified first.
 For a finding marked "tracking not checked", look the item up with `python3 -I .claude/scripts/backlog.py
 list --repo igerber/diff-diff --find "<words>"`, and check that this change does not close the issue
 (a closing keyword, or a link in the open PR's Development sidebar).
@@ -485,10 +486,10 @@ heading, however that heading is written). For each one, verify it first, as for
 P0/P1 finding:
 - It does not reproduce: close it with the evidence in this round's summary. No
   row or issue.
-- It is confirmed and the change does not cause, worsen or rely on it: confirm that its
-  `TODO.md` row or backlog issue exists, or file the issue when there is none
-  (CONTRIBUTING.md "Backlog issues"; `priority: high` for a wrong result, or a supported fit
-  that fails, on ordinary data), and list it in the summary. New `TODO.md` rows fail CI.
+- It is confirmed and the change does not cause, worsen or rely on it: CONTRIBUTING.md "What
+  deserves an issue" decides. If it gets one, confirm that its `TODO.md` row or backlog issue
+  exists, or file the issue. If not, note the reason for the PR description. List it in the
+  summary either way. New `TODO.md` rows fail CI.
 - It is confirmed and the change does cause, worsen or rely on it: it is a main finding
   whatever heading it sits under, and is fixed in this change.
 
@@ -498,7 +499,8 @@ submits: a later review may not repeat the finding.
 **Before any option that submits** (the clean-review menu included), list every P0/P1
 finding in `review-state.json`, from every round and whatever its status, and state the
 ruling for each: fixed in this change (say which change fixed it), non-blocking and
-tracked (name the `TODO.md` row or the issue), or did not reproduce (the evidence). A finding with
+tracked (name the `TODO.md` row or the issue), non-blocking and not filed (the reason, which goes
+in the PR description), or did not reproduce (the evidence). A finding with
 no ruling yet gets one now. Do not offer submission while a P0/P1 finding lacks a
 ruling or a fix it requires is not in.
 
@@ -534,12 +536,12 @@ Options:
 ```
 
 Report the ruling for every P0/P1 finding (fix in this change / non-blocking and
-tracked / did not reproduce, with the evidence). The change is ready to submit when
+tracked / non-blocking and not filed / did not reproduce, with the evidence). The change is ready to submit when
 every P0/P1 finding has a ruling and none that the change must fix is open, even if
 the assessment label is still ⚠️ or ⛔.
 
 **Once the rulings are in and no P0/P1 finding is one the change must fix** (each was
-ruled non-blocking and tracked, or did not reproduce), offer submission in the same
+ruled non-blocking and tracked or not filed, or did not reproduce), offer submission in the same
 round; do not wait for a review with no P0/P1:
 ```
 Every P0/P1 finding has a ruling and none requires a fix in this change.
