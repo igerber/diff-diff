@@ -1224,6 +1224,7 @@ def test_draws_with_exactly_no_variance_count():
     cluster = np.repeat(np.arange(5), [3, 4, 3, 3, 3])
     y = np.where(cluster == 0, 1.0, -1.0)
     result = wild_bootstrap_se(np.ones((16, 1)), y, y, cluster, 0, 32, return_distribution=True)
+    assert np.isinf(result.bootstrap_distribution).sum() == 2
     assert len(result.bootstrap_distribution) == 32
     assert result.p_value == 2 / 32
     assert result.ci_lower < 0 < result.ci_upper
@@ -1241,6 +1242,7 @@ def test_draws_whose_variance_cancels_are_kept(shift):
     X = np.column_stack([np.ones(20), d, post, d * post])
     y = d * post * np.repeat(effect, 4)
     result = wild_bootstrap_se(X, y, y, np.repeat(np.arange(5), 4), 3, 32, return_distribution=True)
+    assert np.isinf(result.bootstrap_distribution).sum() == (2 if shift == 0 else 0)
     assert len(result.bootstrap_distribution) == 32
     assert result.p_value == 2 / 32
     assert result.ci_lower < 0 < result.ci_upper

@@ -1609,11 +1609,15 @@ def _wild_bootstrap(
         # Norms, not squares: the square of a very large outcome overflows.
         se_star = np.sqrt(corr) * np.hypot(root_low, root_q1 * (d - vertex))  # (B,)
         num = n0 - d * n1
-        # A draw without variance has an infinite statistic: more extreme than any
-        # other. Without a numerator as well (up to rounding) it has none.
+        # A draw without variance (up to rounding) has an infinite statistic: more
+        # extreme than any other. Without a numerator as well it has none. Where the
+        # sample itself is only rounding, nothing is reclassified: the caller judges
+        # its SE and reports it.
         tiny = 1e-14 * (size0 + abs(d) * size1)
-        num[(np.abs(num) <= tiny) & (se_star <= tiny)] = np.nan
-        with np.errstate(divide="ignore"):
+        if se_star[0] > tiny:
+            se_star[se_star <= tiny] = 0.0
+            num[(np.abs(num) <= tiny) & (se_star == 0)] = 0.0
+        with np.errstate(divide="ignore", invalid="ignore"):
             t = num / se_star
         return float(t[0]), t[1:][~np.isnan(t[1:])]
 

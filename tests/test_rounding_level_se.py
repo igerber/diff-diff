@@ -1047,7 +1047,15 @@ class TestSimulatePower:
         assert np.isfinite(result.mean_se)
 
     @pytest.mark.parametrize(
-        "estimator", [DID(cluster="unit"), TWFE(), dd.StackedDiD()], ids=["did", "twfe", "stacked"]
+        "estimator",
+        [
+            DID(cluster="unit"),
+            TWFE(),
+            dd.StackedDiD(),
+            DID(cluster="unit", **WILD),
+            TWFE(cluster="unit", **WILD),
+        ],
+        ids=["did", "twfe", "stacked", "did-wild", "twfe-wild"],
     )
     def test_regression_estimators(self, estimator):
         """Withheld replicates are failures, not non-rejections."""
