@@ -3129,9 +3129,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
         elif self.estimation_method == "dr":
             D = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-            # Unit-RMS columns: the same model, but solve_logit's fallback
-            # lstsq cuts directions on the columns as given, so a covariate of
-            # tiny scale would otherwise lose one the score below keeps.
+            # Unit-RMS columns: the same model, with the columns in comparable
+            # units for solve_logit and for the score below.
             X_all_c = np.vstack([X_treated_c, X_control_c])
             peak = np.max(np.abs(X_all_c), axis=0, initial=0.0)
             X_all_c = X_all_c / np.where(peak > 0, peak, 1.0)
