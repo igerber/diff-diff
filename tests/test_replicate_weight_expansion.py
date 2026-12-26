@@ -1191,3 +1191,32 @@ class TestSunAbrahamConfoundedReplicate:
             (res.cohort_effects[(2, 0)], without.cohort_effects[(2, 0)]),
         ):
             assert effects["se"] == pytest.approx(expected["se"], rel=1e-8)
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "fweight"])
+    def test_replicate_with_one_cluster_is_kept(self, weight_type):
+        """Without PSU 3 one ``cluster=`` value is left; the ATT of that replicate is identified."""
+        d = pd.DataFrame([(u, t) for u in range(16) for t in (1, 2)], columns=["unit", "time"])
+        psu = d["unit"] // 4
+        treated = d["unit"] % 4 < 2
+        d["g"] = np.where(treated, 2, 0)
+        d["cl"] = (psu == 3).astype(int)
+        d["y"] = np.where(treated & (d["time"] == 2), np.array([1.0, 2.0, 3.0, 18.0])[psu], 0.0)
+        d["w"] = 1.0
+        reps = [f"r{p}" for p in range(4)]
+        for p, col in enumerate(reps):
+            d[col] = np.where(psu == p, 0.0, 4 / 3)
+        design = SurveyDesign(
+            weights="w", weight_type=weight_type, replicate_weights=reps, replicate_method="JK1"
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = SunAbraham(cluster="cl").fit(
+                d, outcome="y", unit="unit", time="time", first_treat="g", survey_design=design
+            )
+        assert not [w for w in caught if "replicate refits failed" in str(w.message)]
+        # Mean effect without one PSU at a time: (2+3+18)/3, (1+3+18)/3, (1+2+18)/3, (1+2+3)/3
+        kept = np.array([23.0, 22.0, 21.0, 6.0]) / 3
+        expected = np.sqrt(0.75 * np.sum((kept - kept.mean()) ** 2))
+        assert res.se == pytest.approx(expected, rel=1e-8)
+        assert res.event_study_effects[0]["se"] == pytest.approx(expected, rel=1e-8)
+        assert res.cohort_effects[(2, 0)]["se"] == pytest.approx(expected, rel=1e-8)

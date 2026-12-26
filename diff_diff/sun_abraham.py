@@ -1645,7 +1645,8 @@ class SunAbraham(BaseEstimator):
                     _sa_rel_periods,
                     # A covariate that the fit left out stays out of the refits
                     list(_sa_fit_stats.covariates),
-                    cluster_var,
+                    # Only the coefficients are used: a replicate may hold one named cluster
+                    None if cluster_var is None else unit,
                     survey_weights=w_nz,
                     # Rescaled weights are not frequency counts; the coefficients are the same
                     survey_weight_type="pweight",
@@ -2005,7 +2006,8 @@ class SunAbraham(BaseEstimator):
                     _sa_rel_periods,
                     # A covariate that the fit left out stays out of the refits
                     list(_sa_fit_stats.covariates),
-                    cluster_var,
+                    # Only the coefficients are used: a replicate may hold one named cluster
+                    None if cluster_var is None else unit,
                     survey_weights=w_nz,
                     # Rescaled weights are not frequency counts; the coefficients are the same
                     survey_weight_type="pweight",
