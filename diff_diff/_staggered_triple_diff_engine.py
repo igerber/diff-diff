@@ -65,6 +65,13 @@ def _is_never_treated(control_group: str) -> bool:
     return control_group in _NEVER_TREATED
 
 
+# Follows _RANK_GUARD_SE_NOTE: here the influence functions also set point estimates.
+_GMM_WEIGHTS_NOTE = (
+    "The ATT may be wrong too where a cell has several comparison groups, because "
+    "the same calculation sets their weights."
+)
+
+
 class _StaggeredTripleDiffEngineMixin:
     """Estimation core for staggered DDD. Not usable standalone.
 
@@ -550,7 +557,8 @@ class _StaggeredTripleDiffEngineMixin:
                     f"Max condition number of affected X'WX: {max_cond:.2e}. "
                     f"Standard errors use the identified covariate subset; consider "
                     f"dropping collinear covariates or using "
-                    f"estimation_method='ipw' to avoid the OR projection.",
+                    f"estimation_method='ipw' to avoid the OR projection. "
+                    f"{_RANK_GUARD_SE_NOTE} {_GMM_WEIGHTS_NOTE}",
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )
@@ -571,7 +579,8 @@ class _StaggeredTripleDiffEngineMixin:
                     f"of affected X'WX: {max_cond:.2e}. IPW/DR influence-function "
                     f"corrections use the identified covariate subset; consider "
                     f"dropping collinear propensity-score covariates or using "
-                    f"estimation_method='reg' to avoid the PS path. {_RANK_GUARD_SE_NOTE}",
+                    f"estimation_method='reg' to avoid the PS path. {_RANK_GUARD_SE_NOTE} "
+                    f"{_GMM_WEIGHTS_NOTE}",
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )

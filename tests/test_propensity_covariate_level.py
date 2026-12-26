@@ -133,6 +133,18 @@ def test_smaller_spread_keeps_the_att_and_warns_about_the_se(fit, method):
     assert raw.att == pytest.approx(expected.att, abs=1e-6)
 
 
+@pytest.mark.parametrize("method", ("reg",) + METHODS)
+def test_smaller_spread_warns_that_the_att_can_move_with_several_comparison_groups(method):
+    """The influence functions set the weights of the comparison groups (#1064)."""
+    data = _panel()
+    later = (data["first"] == 0) & (data["unit"] % 3 == 0)
+    data.loc[later, "first"] = 4
+    data["seen"] = 1.7e9 + data["near_zero"] / 3.0
+    with pytest.warns(UserWarning, match="The ATT may be wrong too"):
+        result = _triple_staggered(data, "seen", method)
+    assert max(result.comparison_group_counts.values()) > 1
+
+
 @pytest.mark.parametrize("method", METHODS)
 @pytest.mark.parametrize("sds", [1e5, 3e5, 1e6])
 def test_lwdid_se_with_an_outcome_that_follows_the_covariate(method, sds):
