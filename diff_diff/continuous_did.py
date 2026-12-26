@@ -599,28 +599,41 @@ def _dropped_column_differs(
     keep, drop = np.flatnonzero(kept), np.flatnonzero(~kept)
     Xk, Xd = X[:, keep], X[:, drop]
 
-    def _reproduced(rows: slice) -> Tuple[np.ndarray, np.ndarray]:
-        """Dropped columns on the kept ones, fitted over ``rows``: the
-        coefficients, and the units (all of them) each relation reproduces."""
-        norm = np.linalg.norm(Xk[rows], axis=0)
+    def _reproduced(
+        rows: slice, cols: np.ndarray, scale: Optional[np.ndarray] = None
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Dropped columns ``cols`` on the kept ones, fitted over ``rows`` with
+        the units divided by ``scale``: the coefficients, the units (all of
+        them) each relation reproduces, and the rounding allowed for each."""
+        w = np.ones(len(X)) if scale is None else 1.0 / scale
+        A, target = Xk * w[:, np.newaxis], Xd[:, cols]
+        norm = np.linalg.norm(A[rows], axis=0)
         norm[norm == 0] = 1.0
-        pinv = np.linalg.pinv(Xk[rows] / norm, rcond=eps * max(Xk[rows].shape))
-        resid, coef = Xd, np.zeros((len(keep), len(drop)))
+        pinv = np.linalg.pinv(A[rows] / norm, rcond=eps * max(A[rows].shape))
+        resid, coef = target, np.zeros((len(keep), target.shape[1]))
         for _ in range(3):  # the later passes remove the solve's own rounding
-            coef = coef + (pinv @ resid[rows]) / norm[:, np.newaxis]
-            resid = Xd - Xk @ coef
-        size = np.abs(Xd) + np.abs(Xk) @ np.abs(coef)
-        given = level[:, drop] + level[:, keep] @ np.abs(coef)
+            coef = coef + (pinv @ (resid * w[:, np.newaxis])[rows]) / norm[:, np.newaxis]
+            resid = target - Xk @ coef
+        size = np.abs(target) + np.abs(Xk) @ np.abs(coef)
+        given = level[:, drop[cols]] + level[:, keep] @ np.abs(coef)
         size = np.maximum(size, np.median(size, axis=0))
-        return coef, np.abs(resid) <= np.maximum(_DUPLICATE_TOL * size, 2 * eps * given)
+        allowed = np.maximum(_DUPLICATE_TOL * size, 2 * eps * given)
+        return coef, np.abs(resid) <= allowed, allowed
 
     # One relation for everyone, as the controls give it or fitted on all
     # units: nearly collinear controls pin it down poorly where treated units
-    # vary more, and far-out treated units can swamp the controls.
-    coef, close = _reproduced(slice(0, n_c))
-    duplicate = close.all(axis=0)
-    if not duplicate.all():
-        duplicate |= _reproduced(slice(None))[1].all(axis=0)
+    # vary more, and far-out treated units can swamp the controls. Where both
+    # miss, units weighted by the rounding allowed for each.
+    everyone = slice(None)
+    coef, close, _ = _reproduced(slice(0, n_c), np.arange(len(drop)))
+    duplicate: np.ndarray = np.asarray(close.all(axis=0))
+    left = np.flatnonzero(~duplicate)
+    if left.size:
+        _, ok, allowed = _reproduced(everyone, left)
+        duplicate[left] = ok.all(axis=0)
+        for k, scale in zip(left, allowed.T):
+            if not duplicate[k] and (scale > 0).all():
+                duplicate[k] = _reproduced(everyone, np.array([k]), scale)[1].all()
     size_c = np.linalg.norm(X[:n_c], axis=0)
     involved = np.zeros(raw.shape[1], dtype=bool)
     treated_only = []

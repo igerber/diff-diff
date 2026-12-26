@@ -5844,6 +5844,35 @@ class TestDroppedNearlyCollinearCovariate:
         coded, msgs = self._msgs(data, ["copy", "u"], **kw)
         assert not msgs and np.isfinite([coded.att, coded.se]).all()
 
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_a_rounded_sum_with_far_out_pairs(self, method, n_boot):
+        """x3 = x1 + x2, x1 and x2 nearly collinear among the controls and
+        eight treated units at +-1e5: neither plain fit of the relation meets
+        every unit's rounding, whatever the column order."""
+        for seed in range(6):
+            x, u = np.random.default_rng(seed).normal(size=(2, 152))
+            treated = np.arange(152) >= 80
+            gap = 2.0**-20 * u
+            x[80:88] = np.tile([1e5, -1e5], 4)
+            gap[80:88] = np.tile([0.1, -0.07], 4)
+            cov = {"x1": x, "x2": x + gap}
+            cov["x3"] = cov["x1"] + cov["x2"]
+            data = _cid_panel(
+                [
+                    (2, [1.0, 2.0] * 36, {k: v[treated] for k, v in cov.items()}),
+                    (0, [0.0] * 80, {k: v[~treated] for k, v in cov.items()}),
+                ],
+                cov_names=("x1", "x2", "x3"),
+            )
+            kw = dict(estimation_method=method, n_boot=n_boot)
+            two, _ = self._msgs(data, ["x1", "x2"], **kw)
+            assert np.isfinite([two.att, two.se]).all()
+            for order in (["x1", "x2", "x3"], ["x3", "x2", "x1"]):
+                three, msgs = self._msgs(data, order, **kw)
+                assert not msgs
+                np.testing.assert_allclose([three.att, three.se], [two.att, two.se], rtol=1e-4)
+
     def test_treated_units_off_a_rounded_dependency(self):
         """x2 = 3 x1 / 7 among the controls (a duplicate up to rounding, not
         an exact dependency) and unrelated among the treated."""
