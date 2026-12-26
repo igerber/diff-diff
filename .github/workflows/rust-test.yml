@@ -341,12 +341,12 @@ jobs:
           python -c "import diff_diff; print('Location:', diff_diff.__file__)"
           python -c "from diff_diff import HAS_RUST_BACKEND; print('HAS_RUST_BACKEND:', HAS_RUST_BACKEND); assert HAS_RUST_BACKEND, 'Rust backend not available'"
 
-      - name: Run the session-model evaluation tests in the checkout (macOS)
-        # The harness runs on macOS only, and some of its tests need that system's sandbox.
+      - name: Run the session-model and cross-lab evaluation tests in the checkout (macOS)
+        # These harnesses run on macOS only, and some of their tests need that system's sandbox.
         if: runner.os == 'macOS' && matrix.python-version == '3.11'
         env:
           PYTHONPATH: .
-        run: pytest tests/test_model_eval.py -q -rs
+        run: pytest tests/test_model_eval.py tests/test_cross_lab.py -q -rs
 
       - name: Copy tests to isolated location (Unix)
         if: runner.os != 'Windows'

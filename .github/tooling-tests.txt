@@ -10,6 +10,7 @@ tests/test_codex_limited.py
 tests/test_command_contract.py
 tests/test_commit_message_safety.py
 tests/test_contrib_pr.py
+tests/test_cross_lab.py
 tests/test_evals_adapters.py
 tests/test_evals_engine.py
 tests/test_evals_runtime.py

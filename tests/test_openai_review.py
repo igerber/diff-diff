@@ -145,6 +145,38 @@ class TestNeededSections:
 # ---------------------------------------------------------------------------
 
 
+class TestSelectRegistry:
+    """The registry part of the prompt; `tools/reviewer-eval/cross_lab` uses it too."""
+
+    REGISTRY = (
+        "# Registry\n\n## Numerical conventions (all estimators)\nNC-BODY\n\n"
+        "## SunAbraham\nSA-BODY\n\n## TROP\nTROP-BODY\n"
+    )
+
+    def test_sections_of_the_changed_files_and_the_conventions(self, review_mod):
+        text = review_mod.select_registry(self.REGISTRY, "M\tdiff_diff/sun_abraham.py")
+        assert "SA-BODY" in text and "NC-BODY" in text and "TROP-BODY" not in text
+        assert "--full-registry" not in text
+
+    def test_no_matching_section(self, review_mod):
+        text = review_mod.select_registry(self.REGISTRY, "M\tREADME.md")
+        assert "NC-BODY" in text and "SA-BODY" not in text
+        assert text.endswith("Use --full-registry for complete reference.)\n")
+
+    def test_full(self, review_mod):
+        assert review_mod.select_registry(self.REGISTRY, "M\tREADME.md", True) == self.REGISTRY
+
+    def test_a_link_out_of_the_repository_stops_the_review(self, review_mod, tmp_path, capsys):
+        repo = tmp_path / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (tmp_path / "secret.md").write_text("SECRET")
+        (repo / "REGISTRY.md").symlink_to(tmp_path / "secret.md")
+        with pytest.raises(SystemExit) as exc:
+            review_mod.read_registry(str(repo / "REGISTRY.md"), str(repo))
+        assert exc.value.code == 1
+        assert "link out of the repository" in capsys.readouterr().err
+
+
 class TestExtractRegistrySections:
     SAMPLE_REGISTRY = (
         "# Registry\n\n"
