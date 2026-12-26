@@ -2887,11 +2887,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         period_to_col = {t: j for j, t in enumerate(time_periods)}
 
         # Outcome matrix: (n_units, n_periods)
+        # Positional lookups on the columns, not ``iterrows()``: a row of
+        # all-numeric columns is upcast to float64, which rounds unit ids
+        # above 2**53 and breaks the lookup (IC-07).
         outcome_matrix = np.full((n_units, n_periods), np.nan)
-        for _, row in df.iterrows():
-            i = unit_to_idx[row[unit]]
-            j = period_to_col[row[time]]
-            outcome_matrix[i, j] = row[outcome]
+        ui = pd.Index(all_units).get_indexer(df[unit])
+        ti = pd.Index(time_periods).get_indexer(df[time])
+        if (ui < 0).any() or (ti < 0).any():
+            raise KeyError("unit or time value not found in the unit/period lookup")
+        outcome_matrix[ui, ti] = df[outcome].to_numpy(dtype=float)
 
         # Covariate cube: {period -> (n_units, n_cov)} read from the given
         # period (the cell reads its base period). Covariates may be

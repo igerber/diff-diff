@@ -5284,6 +5284,28 @@ def test_ic07_unit_labels(path, kind):
     _check_unchanged(path, kind, relabelled, 1e-8, original)
 
 
+@pytest.mark.parametrize(
+    "name, label",
+    [("ContinuousDiD", "default"), ("TripleDifference", "staggered")],
+)
+def test_ic07_unit_ids_above_2_53_fit_like_small_ids(name, label):
+    """Integer unit ids above 2**53 must give the same fit as small ids.
+
+    The outcome matrix used to be filled with ``iterrows()``, which rounds such ids to
+    float64 and raised a KeyError.
+    """
+    _, ctor, data, kw = next(r for r in RECIPES[name] if r[0] == label)
+    unit = kw["unit"]
+    ids = np.sort(data[unit].unique())
+    big = {u: int(10**17 + 7 * k) for k, u in enumerate(ids)}
+    assert all(v > 2**53 for v in big.values())
+    relabelled = data.assign(**{unit: data[unit].map(big).astype("int64")})
+    small_fit = _fit(name, ctor, data, kw)
+    large_fit = _fit(name, ctor, relabelled, kw)
+    assert np.isfinite(small_fit.att)
+    assert abs(small_fit.att - large_fit.att) <= 1e-8
+
+
 def _check_covariate(path, kind, tol):
     _, _, data, _, x = INVARIANCE_PATHS[path]
     _check_unchanged(path, kind, data.assign(**{x: COVARIATE_CHANGES[kind](data[x])}), tol)

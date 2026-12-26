@@ -942,11 +942,15 @@ class _StaggeredTripleDiffEngineMixin:
         unit_to_idx = {u: i for i, u in enumerate(all_units)}
         time_to_col = {t: j for j, t in enumerate(time_periods)}
 
+        # Positional lookups on the columns, not ``iterrows()``: a row of
+        # all-numeric columns is upcast to float64, which rounds unit ids
+        # above 2**53 and breaks the lookup (IC-07).
         outcome_matrix = np.full((n_units, n_periods), np.nan)
-        for _, row in df.iterrows():
-            u_idx = unit_to_idx[row[unit]]
-            t_idx = time_to_col[row[time]]
-            outcome_matrix[u_idx, t_idx] = row[outcome]
+        u_idx = pd.Index(all_units).get_indexer(df[unit])
+        t_idx = pd.Index(time_periods).get_indexer(df[time])
+        if (u_idx < 0).any() or (t_idx < 0).any():
+            raise KeyError("unit or time value not found in the unit/period lookup")
+        outcome_matrix[u_idx, t_idx] = df[outcome].to_numpy(dtype=float)
 
         unit_df = df.groupby(unit).first().reindex(all_units)
         unit_cohorts = unit_df[first_treat].values.astype(float)
