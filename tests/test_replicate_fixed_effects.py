@@ -292,14 +292,85 @@ class TestEffectNotIdentified:
             expected = np.sqrt(5 / 6 * np.sum((thetas[counted] - att) ** 2))
             assert se == pytest.approx(expected, rel=1e-6)
 
-    def test_covariate_lost_to_the_unit_effects(self):
+    @pytest.mark.parametrize("exact", [True, False])
+    def test_covariate_lost_to_the_unit_effects(self, exact):
         # The covariate varies over time in unit 3 only and has a level per unit elsewhere.
+        # Replicate 3 cannot separate it from the unit effects, but identifies the effect.
+        # When the levels are equal up to rounding only, that is not clear.
         d = _panel()
-        d["c"] = np.sqrt(1.0 + d.unit) + np.where(d.unit == 3, d.x, 0.0)
+        level = np.sqrt(1.0 + d.unit)
+        if not exact:
+            level = np.where(d.time == 2, np.nextafter(level, 9), level)
+        d["c"] = level + np.where(d.unit == 3, d.x, 0.0)
         d, design = _with_design(d, "JK1")
-        res = self._check(d, design, 1, covariates=["c"])
-        absorbed, _ = _fit(d, design, post="post", absorb=["unit"], covariates=["c"])
-        assert res.se == pytest.approx(absorbed.se, rel=1e-8)
+        thetas = _hand_effects(d, _did_columns(d, d.c), 3)
+        res, failed = _fit(d, design, post="post", fixed_effects=["unit"], covariates=["c"])
+        if not exact:
+            assert len(failed) == 1 and failed[0].startswith("1 of 20 ")
+            thetas = np.delete(thetas, 3)
+        else:
+            assert failed == []
+        expected = np.sqrt(0.95 * np.sum((thetas - res.att) ** 2))
+        assert res.se == pytest.approx(expected, rel=1e-8)
+
+    @pytest.mark.parametrize("pooled", [False, True])
+    @pytest.mark.parametrize("case", ["half", "difference"])
+    def test_effect_collinear_with_a_covariate_in_the_full_sample(self, case, pooled):
+        """The full sample left the covariate out: no replicate identifies the effect."""
+        d = _panel()
+        D = d.treated * d.post
+        d["c"] = 0.5 * D if case == "half" else 3.0 * D - d.post
+        d, design = _with_design(d, "JK1")
+        if pooled:
+            dummies = pd.get_dummies(d["unit"], prefix="u", drop_first=True, dtype=float)
+            d = pd.concat([d, dummies], axis=1)
+            event = dict(time="post", event_study=True, spec="pooled")
+            event.update(reference_period=0, post_periods=[1])
+            covariates = [*dummies.columns, "c"]
+            res, failed = _fit(d, design, TwoWayFixedEffects(), covariates=covariates, **event)
+            row = res.to_dataframe().iloc[-1]
+            assert failed[0].startswith("20 of 20 ")
+            assert np.isnan(row["se"]) and np.isnan(row["p_value"])
+        else:
+            res = self._check(d, design, N_UNITS, covariates=["c"])
+            assert np.isnan(res.se) and np.isnan(res.p_value)
+
+    def test_covariate_constant_within_units(self):
+        # The full sample leaves it out; every replicate still identifies the effect.
+        d = _panel()
+        d["c"] = np.sqrt(1.0 + d.unit)
+        d, design = _with_design(d, "JK1")
+        res, failed = _fit(d, design, post="post", fixed_effects=["unit"], covariates=["c"])
+        base, _ = _fit(d, design, post="post", fixed_effects=["unit"])
+        assert failed == []
+        assert res.se == pytest.approx(base.se, rel=1e-8)
+
+    def test_dependency_with_a_tiny_share_of_the_effect(self):
+        """Without PSU 0: z_i = -w_i and z_i = z_(i+1) + z_(i+2), so the effect's share is 1e-10."""
+        m = 51
+        z = [*(f"z{i}" for i in range(m - 1)), "treated"]
+        w = [f"w{i}" for i in range(m)]
+        tied = [[z[i], w[i]] for i in range(m)]
+        tied += [[z[i], *w[i + 1 : i + 3]] for i in range(m - 1)]
+        blocks = []
+        for psu in range(4):
+            ones = tied if psu else [[c] for c in z + w]
+            b = pd.DataFrame([{c: float(c in o) for c in z + w} for o in ones])
+            corners = pd.DataFrame(0.0, index=range(9), columns=z + w)
+            corners["treated"] = [0.0, 1.0, 0.0] * 3
+            b["post"], corners["post"] = 1.0, [0.0, 0.0, 1.0] * 3
+            blocks.append(pd.concat([b, corners]).assign(unit=psu))
+        d = pd.concat(blocks, ignore_index=True)
+        noise = np.random.default_rng(1).normal(size=len(d))
+        d["y"], d["w"] = noise + d.unit * d.treated * d.post, 1.0
+        F = 4 / 3 * (1 - np.eye(4))
+        d = d.assign(**{f"r{r}": F[d.unit, r] for r in range(4)})
+        design = SurveyDesign(
+            weights="w", replicate_weights=[f"r{r}" for r in range(4)], replicate_method="JK1"
+        )
+        res, failed = _fit(d, design, post="post", covariates=z[:-1] + w)
+        assert len(failed) == 1 and failed[0].startswith("1 of 4 ")
+        assert res.survey_metadata.df_survey == 2
 
     def test_no_replicate_identifies_the_effect(self):
         F = _factors("JK1")
@@ -336,7 +407,7 @@ class TestCovarianceMatrix:
     @pytest.mark.parametrize("offset", [0.0, 2.0**-43, 2.0**-32, 1.0])
     def test_intercept_of_two_dependent_covariates(self, offset):
         # The covariates differ in unit 3 only, apart from the offset. Without it their
-        # slopes are lost, and with an offset so is the intercept. It is always withheld.
+        # slopes are lost, and with an offset, however small, so is the intercept.
         d, resolved = self._design(_panel())
         x = 1.0 + (d.unit + d.time) % 2
         X = [np.ones(len(d)), d.treated, d.post, d.treated * d.post, x]
@@ -345,7 +416,7 @@ class TestCovarianceMatrix:
         coef = solve_ols(X, y, weights=resolved.weights, return_vcov=False)[0]
         vcov, n_valid = compute_replicate_vcov(X, y, coef, resolved, effect_cols=[3])
         assert n_valid == N_UNITS
-        np.testing.assert_array_equal(np.isfinite(np.diag(vcov)), [0, 1, 1, 1, 0, 0])
+        np.testing.assert_array_equal(np.isfinite(np.diag(vcov)), [offset == 0, 1, 1, 1, 0, 0])
         thetas = _hand_effects(d, [*X[:, :5].T, X[:, 5] - x], 3)
         expected = 0.95 * np.sum((thetas - coef[3]) ** 2)
         assert vcov[3, 3] == pytest.approx(expected, rel=1e-8)

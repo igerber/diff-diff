@@ -4969,6 +4969,7 @@ class LinearRegression:
                             _effective_survey_design,
                             weight_type=_fit_weight_type,
                             effect_cols=_kept_positions(_effect_cols, kept_cols),
+                            left_out=X[:, nan_mask],
                         )
                         vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept_cols)
                     else:

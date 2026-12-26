@@ -9512,19 +9512,20 @@ variance from the distribution of replicate estimates.
   is left out. A finite coefficient is not enough: when a replicate makes the
   effect collinear with a covariate, the solver can leave out the covariate and
   return the sum of both effects, so identification is tested and such a
-  replicate is discarded with the warning above. The test runs when the
-  solver left out a column in the replicate, and only accepts a clear case:
-  the columns involved in a dependency take at most two values on the replicate's
-  rows (indicators, constants), and no singular value of the design with unit columns lies between
-  `1e-12` and `1e-6` of the largest, and the solver left out one column per dependency. In any other case, such as a covariate with more
-  values that a replicate cannot separate from the fixed effects, the replicate is
-  discarded with the warning, even if it identifies the effect.
+  replicate is discarded with the warning above. The test runs when the solver left out
+  a column in the replicate. It finds the linear dependencies among the columns on the
+  replicate's rows, those that the full sample left out included, in exact arithmetic
+  (elimination modulo a prime), so no cutoff decides whether the effect has a small share
+  in one. An effect that is collinear with a covariate in the full sample is therefore not
+  identified in such a replicate either. The replicate is discarded with the warning,
+  even if it identifies the effect, when the exact dependencies do not account for every
+  column left out (columns that are collinear up to rounding only, or a covariate of a
+  very large level), or when the smallest singular value of the remaining weighted design
+  with unit columns is at most `1e-6` of the largest.
   A replicate in which the solver keeps every column counts as before; the solver's own
   limit for covariates of a very large level applies to it as to any fit (`TODO.md`). In the reported covariance
   matrix, a nuisance coefficient that some counted replicate does not identify
-  has NaN rows and columns. So has the intercept when a covariate in the dependency has
-  a nonzero lower value, even in the rare case (two equal covariates) in which it is
-  identified. A direct `LinearRegression` fit does not know which
+  has NaN rows and columns. A direct `LinearRegression` fit does not know which
   coefficients are reported, so it needs every one. The refits of DifferenceInDifferences with `absorb=` and of
   TwoWayFixedEffects after the within transformation remove the fixed effects
   first and need every remaining coefficient, covariates included.

@@ -2509,34 +2509,67 @@ def _replicate_center(
     return np.mean(est_valid, axis=0)
 
 
-#: Singular values of a replicate's design with unit columns, relative to the
-#: largest: at or below the first the direction is lost, and between the two it
-#: is in doubt (``solve_ols`` truncates at 1e-7).
-_REPLICATE_LOST = 1e-12
+#: A replicate's design whose smallest singular value (weighted, unit columns) is
+#: at or below this fraction of the largest is too close to singular to count.
 _REPLICATE_CLEAR = 1e-6
 
-
-def _unit_columns(M: np.ndarray) -> np.ndarray:
-    """``M`` with columns of norm 1; a column of zeros stays zero."""
-    norms = np.linalg.norm(M, axis=0)
-    return M / np.where(norms > 0, norms, 1.0)
+#: Prime modulus of :func:`_dependent_columns`: products of two residues fit in int64.
+_PRIME = 2**31 - 19
 
 
-def _identified_coefficients(X: np.ndarray, weights: np.ndarray, coef: np.ndarray) -> np.ndarray:
+def _residues(M: np.ndarray) -> np.ndarray:
+    """The finite floats of ``M``, each an exact fraction ``m * 2**e``, modulo ``_PRIME``."""
+    mantissa, exponent = np.frexp(M)
+    powers, index = np.unique(exponent, return_inverse=True)
+    factor = np.array([pow(2, int(e) - 53, _PRIME) for e in powers], dtype=np.int64)
+    whole = np.ldexp(mantissa, 53).astype(np.int64) % _PRIME
+    return whole * factor[index].reshape(M.shape) % _PRIME
+
+
+def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
+    """Columns of ``M`` that take part in a linear dependency, and its rank.
+
+    Gauss-Jordan elimination in exact arithmetic modulo a prime, so no cutoff
+    decides whether a small entry is zero. (A nonzero number that is a multiple
+    of the prime would be taken for zero; the chance is about 1 in 2e9.)
+    """
+    k = M.shape[1]
+    A = _residues(np.unique(M, axis=0) if len(M) <= 2 * k else M)
+    pivots: List[int] = []
+    for c in range(k):
+        r = len(pivots)
+        if r == len(A):
+            break
+        candidates = np.flatnonzero(A[r:, c])
+        if len(candidates) == 0:
+            continue
+        A[[r, r + candidates[0]]] = A[[r + candidates[0], r]]
+        A[r] = A[r] * pow(int(A[r, c]), -1, _PRIME) % _PRIME
+        others = np.flatnonzero(A[:, c])
+        others = others[others != r]
+        A[others] = (A[others] - A[others, c][:, np.newaxis] * A[r]) % _PRIME
+        pivots.append(c)
+    dependent = np.ones(k, dtype=bool)
+    dependent[pivots] = np.any(A[: len(pivots)][:, np.setdiff1d(np.arange(k), pivots)], axis=1)
+    return dependent, len(pivots)
+
+
+def _identified_coefficients(
+    X: np.ndarray, weights: np.ndarray, coef: np.ndarray, left_out: Optional[np.ndarray] = None
+) -> np.ndarray:
     """Which coefficients of a weighted fit the positive-weight rows identify.
 
-    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out.
+    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out;
+    ``left_out`` holds the columns that the full-sample fit left out before.
     A finite coefficient is not always identified: if ``x_1 = x_2`` on these
     rows, one of the two is left out and the other takes the sum of both
     effects. A coefficient is identified when no linear dependency among the
-    columns involves its column.
+    columns, ``left_out`` included, involves its column.
 
-    This is decided only where it is clear: the columns in a dependency take at
-    most two values on these rows (indicators, constants), which are coded 0/1
-    here so that their level and scale do not matter, no direction of the design
-    is close to lost, and the solver left out one column per dependency (it can
-    leave out an independent column of a very large level). Otherwise nothing counts as identified, and the
-    caller discards the replicate with a warning.
+    The dependencies are found in exact arithmetic. Nothing counts as identified,
+    and the caller discards the replicate with a warning, when they do not
+    explain every column left out (a column can be collinear up to rounding only,
+    or have a very large level) or when the remaining design is close to singular.
     """
     kept = np.isfinite(coef)
     if kept.all() or not kept.any():
@@ -2544,39 +2577,18 @@ def _identified_coefficients(X: np.ndarray, weights: np.ndarray, coef: np.ndarra
     none = np.zeros(len(coef), dtype=bool)
     rows = weights > 0
     Z = X[rows]
-    solved = _unit_columns(Z[:, kept] * np.sqrt(weights[rows])[:, np.newaxis])
+    solved = Z[:, kept] * np.sqrt(weights[rows])[:, np.newaxis]
+    norms = np.linalg.norm(solved, axis=0)
+    solved = solved / np.where(norms > 0, norms, 1.0)
     sv = np.linalg.svd(np.linalg.qr(solved, mode="r"), compute_uv=False)
     if sv[-1] <= _REPLICATE_CLEAR * sv[0]:
         return none
-
-    low, high = Z.min(axis=0), Z.max(axis=0)
-    intercept = (low == high) & (low != 0) & np.all(X == X[0], axis=0)
-    two_valued = np.all((Z == low) | (Z == high), axis=0)
-    if not intercept.any():  # without one, a shift is not absorbed
-        two_valued &= (low == 0) | (high == 0)
-    coded = Z.copy()
-    varies = two_valued & (low != high)
-    coded[:, varies] = Z[:, varies] == high[varies]
-    if not intercept.any():
-        coded[:, varies] = Z[:, varies] != 0
-    constant = two_valued & (low == high) & (low != 0)
-    coded[:, constant] = 1.0
-
-    R = np.linalg.qr(_unit_columns(coded), mode="r")
-    _, sv, Vt = np.linalg.svd(R, full_matrices=True)
-    ratio = np.zeros(len(coef))
-    ratio[: len(sv)] = sv / sv[0]
-    lost = ratio <= _REPLICATE_LOST
-    if np.any(~lost & (ratio <= _REPLICATE_CLEAR)) or lost.sum() != np.sum(~kept):
+    if left_out is not None:
+        Z = np.column_stack([Z, left_out[rows]])
+    dependent, rank = _dependent_columns(Z)
+    if rank != kept.sum():
         return none
-    involved = np.linalg.norm(Vt[lost], axis=0) > 1e-9
-    if np.any(involved & ~two_valued):
-        return none
-    # The coding moves the level of a column into the intercept. Levels could
-    # cancel (two equal covariates), but no cutoff can tell: always withhold.
-    if np.any(involved & varies & (low != 0)):
-        involved |= intercept
-    return kept & ~involved
+    return kept & ~dependent[: len(coef)]
 
 
 def compute_replicate_vcov(
@@ -2586,6 +2598,7 @@ def compute_replicate_vcov(
     resolved: "ResolvedSurveyDesign",
     weight_type: str = "pweight",
     effect_cols: Optional[Sequence[int]] = None,
+    left_out: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, int]:
     """Compute replicate-weight variance-covariance matrix.
 
@@ -2612,6 +2625,10 @@ def compute_replicate_vcov(
         they do not identify another coefficient (the dummy of a fixed-effect
         level that the replicate leaves out). ``None`` or empty: a replicate
         counts only when it identifies every coefficient.
+    left_out : np.ndarray, optional
+        Columns of the design that the full-sample fit left out as collinear, used
+        with ``effect_cols``: an effect that is collinear with one of them is not
+        identified.
 
     Returns
     -------
@@ -2652,7 +2669,8 @@ def compute_replicate_vcov(
                 check_finite=False,
             )
             if effect_cols is not None:
-                coef_r = np.where(_identified_coefficients(X, w_r, coef_r), coef_r, np.nan)
+                identified = _identified_coefficients(X, w_r, coef_r, left_out)
+                coef_r = np.where(identified, coef_r, np.nan)
             coef_reps[r] = coef_r
         except (np.linalg.LinAlgError, ValueError):
             pass  # NaN row for singular/degenerate replicate solve
