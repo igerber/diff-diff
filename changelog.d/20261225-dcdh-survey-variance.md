@@ -14,6 +14,10 @@
   intervals that covered in 81% of simulated draws (74% with the bootstrap) and now cover in
   98%. Point estimates and fits without `survey_design`
   do not change.
+- **Limit: simultaneous bands of survey fits with few PSUs** still cover all horizons together
+  less often than 95%: 92% (2 horizons) and 85% (4 horizons) in simulated panels where 2
+  comparison PSUs dominate, 94% and 92% with 5 PSUs per arm. Before, they covered in 31% and 8%
+  of draws in the first of these designs. The pointwise intervals keep their level.
 - **No inference where a single PSU carries the variance**: when cohorts whose groups all lie
   in one PSU carry more than 20% of the variance of an effect, its standard error, p-value and
   interval are NaN and a warning names it. Before, the standard error silently missed this
@@ -30,4 +34,5 @@
   `survey_metadata.df_survey` is still the design's. HonestDiD uses the smallest of its rows.
 - HonestDiD on `ChaisemartinDHaultfoeuille` results warns when it leaves out a horizon or
   placebo lag that has an estimate but no standard error, because its default target then
-  averages fewer horizons. The bounds do not change.
+  averages fewer horizons. The warning itself does not change the bounds; those of survey
+  fits change through the new standard errors and degrees of freedom.

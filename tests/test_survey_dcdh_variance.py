@@ -479,7 +479,10 @@ def test_strata_with_one_psu(lonely):
 
 
 def _dense(form):
-    return np.diag(form.diagonal) + (form.left @ form.right.T).toarray()
+    product = form.left @ form.right.T
+    return np.diag(form.diagonal) + (
+        product if isinstance(product, np.ndarray) else product.toarray()
+    )
 
 
 @pytest.mark.parametrize("lonely", ["remove", "certainty", "adjust"])
@@ -557,6 +560,44 @@ def test_replicate_units_on_the_scale_of_the_variance():
         assert not any("No inference" in m for m in messages)
         ses.append(r.se)
     assert ses[1] == pytest.approx(ses[0], rel=1e-4)
+
+
+@pytest.mark.parametrize("scale", [1e-150, 1e-80, 1.0, 1e80, 1e150])
+def test_common_scale_of_the_replicate_factors(scale):
+    """Eight PSUs of one group, four per arm: 6 degrees of freedom, whatever
+    the unit of the replicate factors, although the traces take their fourth
+    power."""
+    data = _panel(_groups(3, [1] * 4, 0) + _groups(NEVER, [1] * 4, 4))
+    jackknife = np.where(np.eye(8) > 0, 0, 8 / 7)
+    plain, _ = _fit(data, L_max=1, design=SurveyDesign(weights="pw", psu="psu"))
+    scaled, design = _replicates(data, scale * jackknife, replicate_method="JK1", mse=False)
+    r, messages = _fit(scaled, L_max=1, design=design)
+    assert not any("No inference" in m for m in messages)
+    assert r.event_study_df == pytest.approx({1: 6, -1: 6}, rel=1e-9)
+    assert r.se / scale == pytest.approx(plain.se, rel=1e-10)
+
+
+def test_traces_of_a_replicate_form():
+    """One replicate per PSU: the traces from the replicate deviations are
+    those of the explicit matrix, here ``I - 1/n`` with either storage."""
+    from scipy import sparse
+
+    module = chaisemartin_dhaultfoeuille
+    rng = np.random.default_rng(0)
+    n = 40
+    unit = rng.integers(0, n, size=(120, 1))
+    unit[:n, 0] = np.arange(n)
+    ids = np.arange(120) % 5
+    coef = rng.normal(size=(120, 6))
+    parts = [(coef, module._VarianceCohorts(ids, np.zeros(120, dtype=int)))]
+    centering = np.eye(n) - 1 / n
+    zero = np.zeros(n)
+    dense, thin = (
+        module._satterthwaite_df(parts, unit, module._VarianceForm(zero, x, x))
+        for x in (centering, sparse.csr_matrix(centering))
+    )
+    assert 5 < dense < n
+    assert dense == pytest.approx(thin, rel=1e-10)
 
 
 def test_unknown_degrees_of_freedom_give_no_interval():

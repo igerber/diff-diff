@@ -6368,15 +6368,19 @@ def _effect_label(name: Any) -> str:
 
 class _VarianceForm(NamedTuple):
     """The reported variance as a quadratic form in the totals of the survey
-    units: the matrix ``diag(diagonal) + left @ right.T``."""
+    units: the matrix ``diag(diagonal) + left @ right.T``. With replicate
+    weights ``left`` and ``right`` are the same dense array and ``diagonal``
+    is zero, else they are sparse."""
 
     diagonal: np.ndarray
-    left: Any  # sparse, as is ``right``
+    left: Any
     right: Any
 
     @property
     def weights(self) -> np.ndarray:
         """Diagonal of the matrix: what the variance of each unit counts."""
+        if isinstance(self.left, np.ndarray):
+            return self.diagonal + (self.left * self.right).sum(axis=1)
         return self.diagonal + np.asarray(self.left.multiply(self.right).sum(axis=1)).ravel()
 
     @classmethod
@@ -6839,19 +6843,32 @@ def _satterthwaite_df(
     X = sparse.hstack([W, L], format="csr")
     Y = sparse.hstack([-L, L @ RRt - W], format="csr")
     if form is not None:
+        tolerance *= np.maximum(form.weights, 0.0)
+    error = float((tolerance * uncentered).sum())
+    if form is not None and isinstance(form.left, np.ndarray):
+        # Replicate weights: ``M = B @ B.T``, and both traces follow from
+        # ``B.T @ Q @ B``. Deviations are nonzero in most units and replicates.
+        B = form.left
+        QB = d[:, None] * B + Y @ (X.T @ B)
+        BQB = B.T @ QB
+        return _satterthwaite_ratio(float((B * QB).sum()), float((BQB * BQB.T).sum()), error)
+    if form is not None:
         weight = sparse.diags(form.diagonal)
         across = sparse.diags(d) @ form.right + Y @ (X.T @ form.right)
         Y = sparse.hstack([Y, across], format="csr")
         X = sparse.hstack([weight @ X, form.left], format="csr")
         d = form.diagonal * d
-        tolerance *= np.maximum(form.weights, 0.0)
     diagonal = np.asarray(X.multiply(Y).sum(axis=1)).ravel()
     YX = (Y.T @ X).tocsr()
     trace = float(d.sum() + diagonal.sum())
-    error = float((tolerance * uncentered).sum())
     trace_2 = float((d**2).sum() + 2.0 * (d * diagonal).sum() + YX.multiply(YX.T).sum())
-    # Each unit counts as in the reported variance: scores that this one leaves
-    # out (a fully observed stratum) say nothing about the size of the error.
+    return _satterthwaite_ratio(trace, trace_2, error)
+
+
+def _satterthwaite_ratio(trace: float, trace_2: float, error: float) -> float:
+    """``tr(MQ)^2 / tr((MQ)^2)``; ``error`` bounds the rounding error of
+    ``trace``. Each unit counts in it as in the reported variance: scores that
+    this one leaves out (a fully observed stratum) say nothing about its size."""
     if trace == 0.0:
         return np.inf
     if not trace > error or not trace_2 > 0:
@@ -6897,8 +6914,9 @@ def _replicate_units(
 ) -> Tuple[np.ndarray, Any]:
     """Survey units of a replicate design, for the cells ``cell`` of its
     ``rows``. Returns the unit of each cell and, per unit and replicate, what
-    one unit of score adds to the root of the replicate's term in the variance
-    (sparse, up to a common constant).
+    one unit of score adds to the root of the replicate's term in the variance,
+    up to a common constant: the largest is between 1/2 and 1, so that powers
+    of these terms neither overflow nor underflow.
 
     A cell enters a replicate with its weight-averaged factor. Cells whose
     terms are equal move together, like one PSU. Cells that no replicate in
@@ -6956,7 +6974,9 @@ def _replicate_units(
     deviations = np.empty((len(first), len(columns)))
     for k in range(len(columns)):
         deviations[:, k] = terms(k)[first]
-    return unit, sparse.csr_matrix(deviations)
+    # A power of two, which leaves the digits as they are.
+    exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
+    return unit, np.ldexp(deviations, -exponent)
 
 
 def _warns_few_controls(few: Tuple[int, int], total: int, any_share: bool = False) -> bool:
