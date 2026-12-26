@@ -111,16 +111,17 @@ jobs:
           # The only list of Python test jobs: runner, Python version, and the smallest run
           # that includes the job. Each run includes the ones before it:
           #   main = merge to main, pr = labeled PR, full = nightly and by hand.
-          # PRs run the oldest and newest Python on each OS; the versions in between run in
-          # the nightly. Linux x64 3.11, the library floor, also runs the smoke test at the
-          # minimum numpy, pandas and scipy.
+          # PRs run the oldest and newest Python on each OS, but only the newest on macOS:
+          # GitHub runs at most 5 macOS jobs at once. The other versions run in the nightly.
+          # Linux x64 3.11, the library floor, also runs the smoke test at the minimum numpy,
+          # pandas and scipy.
           JOBS: |
             ubuntu-24.04      3.15  main
             ubuntu-24.04      3.11  pr
             ubuntu-24.04      3.12  full
             ubuntu-24.04      3.13  full
             ubuntu-24.04      3.14  full
-            macos-latest      3.11  pr
+            macos-latest      3.11  full
             macos-latest      3.13  full
             macos-latest      3.14  full
             macos-latest      3.15  pr
@@ -132,12 +133,10 @@ jobs:
             ubuntu-24.04-arm  3.13  full
             ubuntu-24.04-arm  3.14  full
             ubuntu-24.04-arm  3.15  pr
-          # On a PR the jobs above skip the slow-marked tests, and these two jobs run only
-          # those (Linux for coverage, macOS for the Rust-vs-Python comparisons on
-          # Accelerate). Other runs include the slow tests in every job.
+          # On a PR the jobs above skip the slow-marked tests, and this job runs only those.
+          # Other runs include the slow tests in every job.
           SLOW_JOBS: |
             ubuntu-24.04      3.15
-            macos-latest      3.15
         run: |
           case "$EVENT" in
             push)         lane='main' ;;
@@ -357,7 +356,7 @@ jobs:
         run: Copy-Item -Recurse tests $env:RUNNER_TEMP\tests
         shell: pwsh
 
-      # The whole file, slow tests included, in every job but the slow-tests ones: the job
+      # The whole file, slow tests included, in every job but the slow-tests one: the job
       # on the same runner and version already runs it. The test steps below skip it.
       - name: Run Rust backend tests (Unix)
         if: runner.os != 'Windows' && matrix.markers != 'slow'
