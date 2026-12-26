@@ -69,7 +69,8 @@ without a review.)
 ### 2. Not eligible
 
 When the output says `eligible: no`, do steps 3 and 4, report the rulings, and change nothing: file
-no issue either, and report each finding that would need one. If
+no issue either and leave the PR description alone, and report each finding that would need an issue or a line
+there. If
 the reason is the cap and something would need changing, ask the user how to proceed and resume as in
 step 6. If nothing would need changing, go to step 9.
 
@@ -95,12 +96,19 @@ left. List the others in the report.
 
 Rule 3 of CONTRIBUTING.md "AI review: what blocks a merge" comes first: a defect this PR causes,
 worsens, relies on or documents as handled is never "clearly pre-existing". A confirmed finding that
-is not fixed needs a backlog issue or an existing `TODO.md` row. Look with
-`python3 -I .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. Only when it
-exits 0 and shows nothing that still tracks the work after this PR merges (an issue this PR closes
-does not), file the issue (exit 1 means the issues could not be read: report the
-finding as "tracking not checked" and file nothing) as CONTRIBUTING.md "Backlog issues" says, and list it in the report. Filing
-needs no commit or push. For a finding marked "tracking not checked", use the same list and check
+is not fixed is tracked or stated as CONTRIBUTING.md "What deserves an issue" says. **No issue:** add one
+line with the finding and the reason to the PR description and to the report (on a contributor's PR, to
+the report only). **Issue:** look with
+`python3 -I .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. Exit 1 means the
+issues could not be read: report the finding as "tracking not checked" and file nothing. Otherwise:
+- A `TODO.md` row or open issue already covers the finding, and still will after this PR merges (an issue
+  this PR closes does not): nothing to file.
+- An open issue has the same cause and fix, but not this case: add the case there. If that issue has an
+  assignee or an open PR (look at the issue itself; the list does not show it), leave it alone, file a
+  new one and link the two.
+- Nothing matches: file the issue as CONTRIBUTING.md "Backlog issues" says.
+
+List what you filed or added in the report. Filing needs no commit or push. For a finding marked "tracking not checked", use the same list and check
 that this PR does not close the issue (a closing keyword, or a link in its Development sidebar).
 
 **Ask the user.** Any of:

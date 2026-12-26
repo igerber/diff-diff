@@ -396,6 +396,9 @@ Do not add an authorship footer to the PR body.
 - **Methodology**: Mark "N/A" only if NO files changed in `diff_diff/`, `rust/src/`, or `docs/methodology/`. If methodology files changed, consult `docs/methodology/REGISTRY.md` for proper citations.
 - **Validation**: List `test_*.py` files changed, note tutorial updates
 - **Security**: Default "Yes", but warn if `.env`, credentials, or API key patterns detected
+- **Findings not filed**: for each confirmed finding that got no issue (CONTRIBUTING.md "What deserves an
+  issue"), add a Summary bullet `Not addressed: <finding> - <reason>`. Describe the finding itself, not
+  the review that found it. The rulings are in the `/ai-review-local` summaries of this session.
 - **Backlog issues**: add a Summary bullet `Fixes #N` for each backlog issue the change fully
   resolves, and `Part of #N` for one it resolves in part. GitHub closes the `Fixes` ones when the
   PR merges into the default branch; for a PR into another branch, say so in the report: the
@@ -415,7 +418,8 @@ gh pr view --json url,state,baseRefName,isDraft \
 - **An open PR exists and its `baseRefName` == `$BASE_BRANCH` and its `isDraft`
   matches the requested draft state** → go to step 11 and report its URL. Do not open a
   second one. Read its body (`gh pr view --json body --jq .body`): if the change resolves a
-  backlog issue that the body does not name with `Fixes #N`, say so in the report.
+  backlog issue that the body does not name with `Fixes #N`, or left a finding unfiled that the body
+  does not mention, say so in the report.
 - **An open PR exists but the base or draft state differs from what was requested**
   → do NOT silently treat it as success. Report the mismatch (e.g. "an open PR for
   this branch already targets `main`, but you asked for `--base develop`") and let the

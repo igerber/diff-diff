@@ -502,11 +502,12 @@ The AI reviewer's overall verdict is not the gate. Every P0 and P1 finding gets 
    wrong answer, adds support for an input and gets it wrong, or documents something as
    handled that is not, whatever the input contract says about that input.
 4. **Otherwise, input the contract refuses, leaves out or does not name, or a small
-   discrepancy that needs a constructed input:** does not block. Fixed if cheap,
-   otherwise a backlog issue (or an existing `TODO.md` row).
+   discrepancy that needs a constructed input:** does not block. Fixed if cheap. If not,
+   [What deserves an issue](#what-deserves-an-issue) decides between an issue and a line in
+   the PR.
 5. **Otherwise, pre-existing** (reproduces on main; the PR does not touch it): does not
-   block. It gets a backlog issue (or has an existing `TODO.md` row) before the merge, with High priority
-   when it is a wrong result, or a supported fit that fails, on ordinary data.
+   block. Before the merge it gets what [What deserves an issue](#what-deserves-an-issue) says:
+   a backlog issue (unless a `TODO.md` row has it), or a line in the PR.
 6. **Unclear which applies:** the maintainer decides.
 
 A backlog issue is an open issue with the label `backlog` that the maintainer wrote. File it
@@ -532,17 +533,49 @@ override the check.
 Decisions still go to `DEFERRED.md` (Decision record) or `REGISTRY.md`, and lifecycle items to
 `docs/v4-deprecations.yaml`.
 
-Filing one:
+### What deserves an issue
+
+This is the one place for this rule. It applies to what maintainers and their AI sessions file.
+Users and contributors do not have to judge it: report what you found, and a maintainer decides.
+
+| Confirmed finding | What happens |
+|---|---|
+| Wrong result, or a supported fit that fails, on ordinary data | Issue, `priority: high` |
+| Real problem on supported but unusual data, or documentation that misleads users | Issue, `priority: medium` or `low` |
+| Real problem that takes extreme data | Issue, `priority: low` |
+| Constructed data: nobody can say how a user would get it | No issue |
+| Input that `docs/input-contract.md` refuses or leaves out | No issue; cite the clause (for example IC-23 for magnitudes outside about `1e-150` to `1e150`) |
+| Input the contract does not name | One issue, `priority: low`, to decide what the contract says; a wrong result on ordinary data stays `high` |
+| Internal tooling (CI, scripts, review and release process) | Issue only if it has already cost time, or could let a bad release, a leaked secret or untested code through |
+| Improvement; nothing is wrong today | Issue, `priority: low`, label `enhancement` |
+
+- **How would a user get here?** Every issue about a result or a failure answers this in one
+  sentence. Real data counts, and so do common data errors (a typo, wrong units, `-999` for a missing
+  value, duplicate rows, a constant column) and ordinary simulations, such as one without noise.
+  Numbers chosen to break a formula do not: that is constructed data.
+- **Already covered by an open issue:** nothing to file.
+- **A new case with the same cause and same fix as an open issue:** add it to that issue instead of
+  filing another. If somebody is working on that issue (an assignee or an open pull request), leave it
+  alone, file the case and link the two.
+- **A contract clause that does not hold** (input that should be refused gets a result) is a real
+  problem, not out-of-contract input.
+- **No issue:** one line in the PR description says what was found and why it is not filed.
+- This decides only what is filed. Whether a finding blocks the PR is decided
+  [above](#ai-review-what-blocks-a-merge): a defect that rule 3 covers is fixed in the PR, and
+  rule 2 always needs its `priority: high` tracking.
+
+### Filing one
 
 1. Look for a duplicate among the rows and the open issues:
    `python3 .claude/scripts/backlog.py list --repo igerber/diff-diff --find "<words>"`. If it
    exits 1, the issues could not be read: file nothing until it succeeds.
-2. `gh issue create --repo igerber/diff-diff`, always with the repository, with the body of
+2. Check that it [deserves an issue](#what-deserves-an-issue).
+3. `gh issue create --repo igerber/diff-diff`, always with the repository, with the body of
    `.github/ISSUE_TEMPLATE/backlog_item.md`. Users read these issues: a plain title naming the
-   estimator or function and what goes wrong, then who is affected and any workaround, then the
-   reproduction. Nothing private.
-3. Labels: `backlog`, one `priority: …`, one `effort: …`, one `area: …`; `blocked` when it waits
-   on something outside the repository; `bug` when a result is wrong.
+   estimator or function and what goes wrong, then who is affected, how a user gets there and any
+   workaround, then the reproduction. Nothing private.
+4. Labels: `backlog`, one `priority: …`, one `effort: …`, one `area: …`; `blocked` when it waits
+   on something outside the repository; `bug` when a result is wrong; `enhancement` for an improvement.
 
 Only issues the maintainer wrote count as tracking. A user's report stays theirs; when a review
 must rely on it, the maintainer files a backlog issue that links to it. Contributors describe
