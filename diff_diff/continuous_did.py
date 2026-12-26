@@ -946,7 +946,8 @@ def _single_dose_message(single: Dict[Any, float]) -> str:
 
 
 # Relative cutoff for a spline target the treated doses do not identify: the
-# share of a target row left outside the design's row space.
+# share of a target row left outside the design's row space, and its error on a
+# curve of unit size over the cohort's own doses.
 _ROW_SPACE_TOL = 1e-6
 
 
@@ -975,11 +976,6 @@ def _outside_row_space(
     return resid > _ROW_SPACE_TOL * np.where(size > 0, size, np.inf)
 
 
-#: Largest error, relative to the curve's own variation over the cohort's
-#: doses, with which a fit that dropped a direction may reproduce the spline.
-_LOCAL_CURVE_TOL = 1e-3
-
-
 def _local_curve_miss(
     op: Dict[str, Any],
     kept: np.ndarray,
@@ -998,7 +994,7 @@ def _local_curve_miss(
     coef = (op["vs"] @ (op["basis"].T @ (op["sw"][:, np.newaxis] * local_design))) / op["col_norm"][
         :, np.newaxis
     ]
-    return np.max(np.abs(rows[:, kept] @ coef - local_rows), axis=1) > _LOCAL_CURVE_TOL
+    return np.max(np.abs(rows[:, kept] @ coef - local_rows), axis=1) > _ROW_SPACE_TOL
 
 
 def _local_spline(

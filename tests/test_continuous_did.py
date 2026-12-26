@@ -1939,15 +1939,20 @@ class TestNearSingularSplineVariance:
     @pytest.mark.parametrize("spread", [0.0, 1e-7, 1e-6])
     def test_tight_dose_groups_do_not_give_a_curve_between_them(self, spread, n_boot):
         """Three groups 0.005 apart act as three doses: the cubic between them
-        is not known. ATT(5.0975) was -0.5 for -0.125, ACRT(5.1) 200 for 0."""
+        is not known, however near a group. ATT(5.0975) was -0.5 for -0.125,
+        ACRT(5.1) 200 for 0."""
         i = np.arange(60)
         dose = np.tile([5.095, 5.1, 5.105], 20) + spread * (i // 3 - 9.5)
         res, msgs = self._beside_wide(
-            dose, ((dose - 5.1) / 0.005) ** 3, [5.0975, 5.1], n_bootstrap=n_boot, seed=1
+            dose,
+            ((dose - 5.1) / 0.005) ** 3,
+            [5.0975, 5.1, 5.100004],
+            n_bootstrap=n_boot,
+            seed=1,
         )
         att, acrt = res.dose_response_att, res.dose_response_acrt
-        assert len(msgs) == 1 and "cohort 2" in msgs[0]
-        assert np.isnan([att.effects[0], att.se[0]]).all()
+        assert len(msgs) == 1 and "cohort 2" in msgs[0] and "ATT(d)" in msgs[0]
+        assert np.isnan([*att.effects[[0, 2]], *att.se[[0, 2]]]).all()
         assert np.isnan([*acrt.effects, *acrt.se, res.overall_acrt_se]).all()
         assert np.isfinite([res.att, res.se]).all()
 

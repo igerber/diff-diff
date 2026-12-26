@@ -16,4 +16,5 @@
   pooled range [1.2, 9.2], `ATT(d)` at the top dose was 0.62 (SE 0.08) for a true 1.00. `ATT(d)`,
   `ACRT(d)` and overall ACRT are now NaN there, with a warning naming the cohort; the overall ATT and
   the event study are unchanged. A cohort whose doses form fewer tight groups than the spline needs is
-  treated the same way between the groups. A lower `degree`, or fitting the cohort on its own, restores them.
+  treated the same way between the groups. Fitting the cohort on its own,
+  so that the knots span its own doses, or a lower `degree` can restore them.
