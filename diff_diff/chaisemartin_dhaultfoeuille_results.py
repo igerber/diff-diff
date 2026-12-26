@@ -26,7 +26,7 @@ References
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     from diff_diff.honest_did import HonestDiDResults
@@ -74,8 +74,9 @@ class DCDHBootstrapResults:
     ``event_study_ses/cis/p_values[1]``, with ``bootstrap_distribution``
     ``None``); and the cost-benefit ``delta`` when ``L_max >= 2``. The
     ``delta`` draws are ``sum_l w_l * draw_l`` over the shared-multiplier
-    per-horizon draws, summarized with the same percentile CI and p-value
-    as every other target. Under ``trends_linear`` with ``L_max >= 2``
+    per-horizon draws, summarized like every other target: percentile CI and
+    p-value, or in survey fits a t interval around the estimate with the
+    effect's Satterthwaite degrees of freedom. Under ``trends_linear`` with ``L_max >= 2``
     (no ``delta`` headline) they stay on ``DID_M``; at ``L_max=1`` they
     describe ``DID_1`` as above.
 
@@ -282,10 +283,13 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     **Inference by mode.** With ``n_bootstrap=0`` (the default), the
     ``p_value`` / ``conf_int`` fields (and the joiners/leavers analogues)
     come from the cohort-recentered analytical SE, with a normal reference
-    on plain fits and a t reference on the survey design's degrees of
-    freedom on survey fits. With ``n_bootstrap > 0`` they hold
+    on plain fits. With ``n_bootstrap > 0`` they hold
     *percentile-based bootstrap inference* from the multiplier bootstrap.
-    ``t_stat`` is always
+    Survey fits use a t reference with the Satterthwaite degrees of freedom
+    of each effect (``event_study_df``; ``aggregate("simple").df`` for the
+    headline) on every route, with the bootstrap's SE when there is one.
+    Effects that rest mostly on cohorts within a single PSU have a NaN SE
+    and no inference there, and the fit warns. ``t_stat`` is always
     computed from the SE, since percentile bootstrap does not define an
     alternative t-stat. The headline depends on ``L_max``:
 
@@ -299,7 +303,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
       horizons' cohort-recentered influence functions), so it carries the
       covariance between horizons. Under ``n_bootstrap > 0`` its draws are
       the same weighted sum of the shared per-horizon draws, with the
-      usual bootstrap SE and percentile ``p_value`` / ``conf_int``. This
+      usual bootstrap SE and ``p_value`` / ``conf_int``. This
       interval is a library extension outside the paper's Theorem 1,
       checked by Monte Carlo. On survey designs that put a group's rows
       in different PSUs (or give them different replicate-weight ratios)
@@ -478,15 +482,18 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         ``1..L_max`` when ``L_max >= 1``. When ``L_max >= 1``, uses the
         per-group ``DID_{g,l}`` path; when ``L_max=None``, uses the
         per-period ``DID_M`` path.
-    event_study_df : float, optional
+    event_study_df : dict, optional
         Inference degrees-of-freedom PROVENANCE for the event-study and
-        placebo surfaces: the single df every stored row's
-        ``safe_inference`` received. One scalar suffices because both
-        surfaces are computed from the same design df (and are refreshed
-        together to the final effective df under replicate weights).
-        ``None`` when the rows used normal theory (no survey design), when
-        the df was undefined, or when bootstrap overrode the stored
-        inference with percentile values that never used a df.
+        placebo surfaces of survey fits, by horizon (placebo lags negative):
+        the smaller of the design's degrees of freedom and the Satterthwaite
+        degrees of freedom of the effect, which every route uses, bootstrap
+        standard errors included. A row without entry has no inference:
+        its degrees of freedom are unknown or its inference is withheld (the
+        standard error is NaN), or the design has none (the standard error
+        can be finite). An entry does not imply inference: a row with zero
+        variance can have one. The dict is empty when no row has an entry.
+        ``None`` without a survey design: normal theory, or bootstrap
+        percentiles.
     normalized_effects : dict, optional
         Normalized estimator ``DID^n_l``. Populated when ``L_max >= 1``.
     cost_benefit_delta : dict, optional
@@ -788,20 +795,16 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     bootstrap_results: Optional[DCDHBootstrapResults] = field(default=None, repr=False)
     _estimator_ref: Optional[Any] = field(default=None, repr=False)
 
-    # event_study_df (spec section 5, row M-092): the ONE inference df every
-    # stored event-study AND placebo row's ``safe_inference`` actually
-    # received - a single scalar because both surfaces are computed from the
-    # same design df (and, under replicate weights, are re-run together to
-    # the final effective df). None means the rows used normal theory (no
-    # survey design), the df was undefined (the df<=0 replicate sentinel,
-    # which yields NaN inference), or bootstrap overrode the stored p/CIs
-    # with percentile values that never used a df. Note the bootstrap clear
-    # drops the whole channel even when a partial override leaves some rows
-    # analytic - a conservative under-claim, consistent with the other
-    # producers.
+    # event_study_df (spec section 5, row M-092): the inference df that each
+    # stored event-study AND placebo row's ``safe_inference`` received, keyed
+    # by horizon. A dict because the effects of a survey fit differ in their
+    # Satterthwaite df; None without a survey design. Results pickled before
+    # that hold one scalar.
     # Declared LAST so every pre-existing field keeps its positional index
     # in the generated __init__ (the constructor signature is public API).
-    event_study_df: Optional[float] = field(default=None, repr=False)
+    event_study_df: Optional[Union[float, Dict[int, float]]] = field(default=None, repr=False)
+    # The df of the headline row, in survey fits.
+    _overall_df: Optional[float] = field(default=None, repr=False)
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles: the ``groups`` -> ``units`` rename and the
@@ -835,6 +838,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         Deliberately NOT the ``event_study_df`` channel alone: that
         provenance is cleared under bootstrap. Resolution:
 
+        - survey fits -> the df of the headline effect;
         - a percentile-bootstrap headline (``DID_M`` / ``DID_1``, or the
           ``L_max >= 2`` delta when ``bootstrap_results.overall_target ==
           "delta"``) -> NaN (no df);
@@ -844,12 +848,14 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
           ``overall_target`` existed, whose bootstrapped delta kept
           analytical ``safe_inference``.
         """
+        if self._overall_df is not None:
+            return float(self._overall_df)
         is_delta = self.L_max is not None and self.L_max >= 2
         if self.bootstrap_results is not None and (
             not is_delta or getattr(self.bootstrap_results, "overall_target", None) == "delta"
         ):
             return float("nan")
-        if self.event_study_df is not None:
+        if self.event_study_df is not None and not isinstance(self.event_study_df, dict):
             return float(self.event_study_df)
         sm = self.survey_metadata
         if sm is not None and getattr(sm, "df_survey", None) is not None:
@@ -1203,7 +1209,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             and np.isfinite(self.se)
             and (not is_delta or delta_boot)
         ):
-            lines.append("Note: p-value and CI are multiplier-bootstrap percentile inference")
+            lines.append(
+                "Note: p-value and CI are multiplier-bootstrap percentile inference"
+                if self._overall_df is None
+                else "Note: SE is from the multiplier bootstrap, p-value and CI from the t distribution"
+            )
             lines.append(
                 f"      ({self.bootstrap_results.n_bootstrap} iterations, "
                 f"{self.bootstrap_results.weight_type} weights)."

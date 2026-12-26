@@ -1324,10 +1324,9 @@ class TestDCDHIntegration:
 
         assert df_s == resolve_inference_df(results)
 
-    def test_dcdh_survey_df_matches_shared_resolver(self):
-        """Survey dCDH fit: the extracted df equals the shared resolver's
-        value (float-typed), pinning the CS/dCDH single-source
-        consolidation on a branch with a FINITE df."""
+    def test_dcdh_survey_df_is_the_smallest_of_the_rows(self):
+        """Survey dCDH fit: the extracted df is the smallest of the rows'
+        Satterthwaite df, which the shared resolver's design df bounds."""
         import warnings
 
         from diff_diff import ChaisemartinDHaultfoeuille, SurveyDesign
@@ -1351,10 +1350,8 @@ class TestDCDHIntegration:
                 survey_design=SurveyDesign(weights="weight", psu="psu"),
             )
         *_, df_s = _extract_event_study_params(res)
-        expected = resolve_inference_df(res)
-        assert df_s == expected
-        if df_s is not None:
-            assert isinstance(df_s, float)
+        assert df_s == min(res.event_study_df.values())
+        assert isinstance(df_s, float) and 0 < df_s < resolve_inference_df(res)
 
     def test_dcdh_no_placebos_raises(self):
         """dCDH results without placebos raise ValueError."""

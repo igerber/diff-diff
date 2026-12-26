@@ -51,7 +51,7 @@ produce a bootstrap distribution per target.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Collection, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -192,6 +192,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         # ``delta`` (draws ``sum_l w_l * draw_l`` over the shared
         # multi-horizon draws; no extra RNG use).
         cost_benefit_inputs: Optional[Tuple[Dict[int, float], float]] = None,
+        horizons_without_inference: Collection[int] = (),
     ) -> DCDHBootstrapResults:
         """
         Compute multiplier-bootstrap inference for all dCDH targets.
@@ -328,6 +329,10 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             fast path) and the cell-level wild PSU bootstrap
             (within-group-varying PSU, cell-level multipliers and
             shared PSU-level weights across multi-horizon blocks).
+        horizons_without_inference : collection of int, optional
+            Horizons whose inference the fit withholds. They get no
+            simultaneous band, so the maximum that calibrates it leaves
+            them out.
 
         Returns
         -------
@@ -661,7 +666,10 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             valid_horizons = [
                 l_h
                 for l_h in es_dists
-                if l_h in es_ses and np.isfinite(es_ses[l_h]) and es_ses[l_h] > 0
+                if l_h in es_ses
+                and np.isfinite(es_ses[l_h])
+                and es_ses[l_h] > 0
+                and l_h not in horizons_without_inference
             ]
             if len(valid_horizons) >= 2:
                 boot_matrix = np.array([es_dists[l_h] for l_h in valid_horizons])

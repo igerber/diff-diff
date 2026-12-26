@@ -1,0 +1,1121 @@
+"""Survey variance of ``ChaisemartinDHaultfoeuille``: factors, degrees of
+freedom and withheld inference per effect.
+
+``_reference`` writes the rule out with dense matrices, from the design alone:
+one equally variable shock per PSU and period, whose effect on the PSU totals of
+the centered scores gives the factor of each cohort; together with independent
+noise of the same variance per group and period, it gives the Satterthwaite
+degrees of freedom.
+"""
+
+import tracemalloc
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+
+from diff_diff import (
+    BusinessReport,
+    ChaisemartinDHaultfoeuille,
+    DiagnosticReport,
+    HonestDiD,
+    SurveyDesign,
+    chaisemartin_dhaultfoeuille,
+    chaisemartin_dhaultfoeuille_bootstrap,
+    compute_honest_did,
+)
+from tests.conftest import assert_nan_inference
+
+NEVER = 99
+
+
+def _panel(rows, n_periods=6, seed=0):
+    """``rows``: (first treated period, state set, PSU, last observed period)
+    of each group. PSU-by-period shocks and group noise."""
+    first, state, psu, last = np.array(rows).T
+    g, t = (x.ravel() for x in np.indices((len(rows), n_periods)))
+    rng = np.random.default_rng(seed)
+    shocks = rng.normal(size=(psu.max() + 1, n_periods))
+    data = pd.DataFrame({"group": g, "period": t, "state": state[g], "psu": psu[g], "pw": 1.0})
+    data["treatment"] = (t >= first[g]).astype(int)
+    data["outcome"] = data["treatment"] + 0.7 * shocks[psu[g], t] + rng.normal(size=len(g))
+    return data[t <= last[g]].reset_index(drop=True)
+
+
+def _groups(first, sizes, psu, state=0, last=5):
+    """Groups of one adoption date, ``sizes[i]`` of them in PSU ``psu + i``;
+    ``last`` may differ by PSU."""
+    last = np.broadcast_to(last, len(sizes))
+    return [(first, state, psu + i, last[i]) for i, n in enumerate(sizes) for _ in range(n)]
+
+
+def _fit(data, L_max=2, design=None, sets=False, est=None, **kwargs):
+    design = design or SurveyDesign(weights="pw", psu="psu")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        r = ChaisemartinDHaultfoeuille(**{"twfe_diagnostic": False, **(est or {})}).fit(
+            data,
+            outcome="outcome",
+            unit="group",
+            time="period",
+            treatment="treatment",
+            L_max=L_max,
+            survey_design=design,
+            trends_nonparam="state" if sets else None,
+            **kwargs,
+        )
+    return r, [str(w.message) for w in caught]
+
+
+def _coefficients(data, horizon, sets):
+    """Coefficient of each group-period outcome in ``N * DID_horizon``."""
+    seen = data.pivot(index="group", columns="period", values="outcome").notna().to_numpy()
+    by_group = data.groupby("group")
+    first = by_group.apply(lambda d: d.loc[d["treatment"] == 1, "period"].min()).fillna(NEVER)
+    first = first.to_numpy().astype(int)
+    state = by_group["state"].first().to_numpy() * sets
+    coef, n = np.zeros(seen.shape), 0
+    for f in set(first) - {NEVER}:
+        # A placebo lag compares period f - 1 - lag with f - 1.
+        ref, out = f - 1, f - 1 + horizon
+        if out < 0 or out >= seen.shape[1]:
+            continue
+        observed = seen[:, ref] & seen[:, out]
+        for s in set(state):
+            switchers = (first == f) & (state == s) & observed
+            controls = (first > max(ref, out)) & (state == s) & observed & (first != f)
+            if switchers.any() and controls.any():
+                n += switchers.sum()
+                for rows, w in ((switchers, 1.0), (controls, -switchers.sum() / controls.sum())):
+                    coef[rows, out] += w
+                    coef[rows, ref] -= w
+    return coef, n, first, state
+
+
+def _design_form(strata, fpc=None, lonely="remove"):
+    """The matrix of the Taylor variance as a quadratic form in PSU totals.
+    ``strata`` and ``fpc`` have one entry per PSU."""
+    strata = np.asarray(strata)
+    n_psu = len(strata)
+    form = np.zeros((n_psu, n_psu))
+    for h in set(strata):
+        i = np.flatnonzero(strata == h)
+        if len(i) > 1:
+            sampled = 1.0 if fpc is None else 1 - len(i) / fpc[i[0]]
+            centered = np.eye(len(i)) - 1 / len(i)
+            form[np.ix_(i, i)] += sampled * len(i) / (len(i) - 1) * centered
+        elif lonely == "adjust":
+            from_mean = np.full(n_psu, -1 / n_psu)
+            from_mean[i] += 1
+            form += np.outer(from_mean, from_mean)
+    return form
+
+
+def _reference(data, horizons, weights=(1.0,), sets=False, strata=None, form=None):
+    """SE and degrees of freedom of ``sum_k weights[k] * DID_horizons[k]``.
+    ``form``: matrix of the variance as a quadratic form in the PSU totals."""
+    y = data.pivot(index="group", columns="period", values="outcome").fillna(0.0).to_numpy()
+    psu = data.groupby("group")["psu"].first().to_numpy()
+    n_psu = psu.max() + 1
+    in_psu = (psu[:, None] == np.arange(n_psu)).astype(float)
+    total, spread = 0.0, []
+    for horizon, weight in zip(horizons, weights):
+        coef, n, first, state = _coefficients(data, horizon, sets)
+        enters = np.abs(coef).sum(axis=1) > 0
+        center = np.eye(len(psu))
+        for key in set(zip(first, state)):
+            cohort = np.flatnonzero((first == key[0]) & (state == key[1]))
+            shares = in_psu[cohort[enters[cohort]]].sum(axis=0)
+            mean_over = cohort
+            if sets and (shares > 0).sum() == 1:
+                mean_over = np.flatnonzero(first == key[0])
+            center[np.ix_(cohort, mean_over)] -= 1 / len(mean_over)
+            # Squared PSU totals of this cohort under shocks to all groups, one
+            # PSU at a time, before and after centering. A pooled mean brings
+            # in the shocks to the other sets.
+            before = after = 0.0
+            for j in range(n_psu):
+                shocked = coef * in_psu[:, [j]]
+                before += ((in_psu[cohort].T @ shocked[cohort]) ** 2).sum()
+                after += ((in_psu[cohort].T @ center[cohort] @ shocked) ** 2).sum()
+            if before > 0:
+                center[cohort] *= np.sqrt(before / after)
+        scale = weight / n
+        total = total + scale * in_psu.T @ center @ (coef * y).sum(axis=1)
+        blocks = [
+            scale * in_psu.T @ center @ (coef[:, t][:, None] * in_psu) for t in range(coef.shape[1])
+        ]
+        # Independent noise of the same variance per group and period.
+        blocks += [scale * in_psu.T @ center * coef[:, t] for t in range(coef.shape[1])]
+        spread = [a + b for a, b in zip(spread, blocks)] if spread else blocks
+    strata = np.zeros(n_psu, dtype=int) if strata is None else np.asarray(strata)
+    form = _design_form(strata) if form is None else form
+    q = sum(form @ a @ a.T for a in spread)
+    df = np.trace(q) ** 2 / np.trace(q @ q)
+    return np.sqrt(total @ form @ total), min(df, n_psu - len(set(strata)))
+
+
+def _dense_reference(data, horizon, sets, form=None):
+    """``DID_horizon``'s SE, degrees of freedom and omitted share, for PSUs
+    that may change within groups. Centering is one matrix over all
+    group-period cells; the columns it is applied to are the shocks."""
+    coef, n, first, state = _coefficients(data, horizon, sets)
+    y, psu = (
+        data.pivot(index="group", columns="period", values=v).to_numpy() for v in ("outcome", "psu")
+    )
+    n_groups, n_periods = y.shape
+    # The score of a contrast: in the cell of its outcome.
+    scores, at_outcome = np.zeros(y.shape), np.zeros(y.shape)
+    for f in set(first) - {NEVER}:
+        ref, out = f - 1, f - 1 + horizon
+        if 0 <= out < n_periods:
+            switchers = first == f
+            for s in set(state):
+                treated = switchers & (state == s)
+                controls = (first > max(ref, out)) & (state == s) & ~switchers
+                if treated.any() and controls.any():
+                    w = treated - controls * treated.sum() / controls.sum()
+                    scores[:, out] += w * (y[:, out] - y[:, ref])
+                    at_outcome[:, out] += w
+    varies = (psu != psu[:, [0]]).any()
+    coef = at_outcome if varies else coef
+
+    g, t = (x.ravel() for x in np.indices(y.shape))
+    cell_psu = psu.ravel()
+    n_psu = cell_psu.max() + 1
+    in_psu = (cell_psu[:, None] == np.arange(n_psu)).astype(float)
+    shocks = np.stack(
+        [
+            np.where((cell_psu == j) & (t == s), coef.ravel(), 0.0)
+            for j in range(n_psu)
+            for s in range(n_periods)
+        ],
+        axis=1,
+    )
+    noise = np.diag(coef.ravel())
+    center = np.eye(g.size)
+    omitted = np.zeros(g.size, dtype=bool)
+
+    def in_one_psu(cells):
+        entering = cells & (coef[g, t] != 0 if varies else (coef != 0).any(axis=1)[g])
+        return all(len(set(cell_psu[entering & (t == s)])) <= 1 for s in range(n_periods))
+
+    for key in set(zip(first, state)):
+        cells = (first[g] == key[0]) & (state[g] == key[1])
+        if not coef[g, t][cells].any():
+            continue  # not part of the effect
+        mean_over = cells
+        if in_one_psu(cells):
+            pooled = first[g] == key[0]
+            if sets and not in_one_psu(pooled):
+                mean_over = pooled
+            else:
+                omitted |= cells
+        same = cells[:, None] & mean_over & (t[:, None] == t)
+        center -= same / (mean_over.sum() / n_periods)
+        totals = in_psu.T * cells
+        raw = ((totals @ shocks) ** 2).sum()
+        if raw > 0 and not omitted[cells].any():
+            center[cells] *= np.sqrt(raw / ((totals @ center @ shocks) ** 2).sum())
+    form = _design_form(np.zeros(n_psu)) if form is None else form
+    model = np.hstack([shocks, noise])
+    weights = np.diag(form)
+    lost, kept = (
+        (weights @ ((in_psu.T * part) @ model) ** 2).sum() for part in (omitted, ~omitted)
+    )
+    spread = in_psu.T @ center @ model
+    q = form @ spread @ spread.T
+    total = in_psu.T @ center @ scores.ravel() / n
+    df = np.trace(q) ** 2 / np.trace(q @ q)
+    return np.sqrt(total @ form @ total), min(df, n_psu - 1), lost / (lost + kept)
+
+
+# 8:2:2 adopters and 16 controls in PSUs of 1 to 4, one adoption date.
+ONE_DATE = _groups(3, (8, 2, 2), 0) + _groups(NEVER, (4, 4, 3, 2, 2, 1), 3)
+# The adopters of the two small PSUs leave before horizon 2.
+EXIT = _groups(3, (8, 2, 2, 5), 0, last=(5, 3, 3, 5)) + _groups(NEVER, (4, 4, 3, 2, 2, 1), 4)
+# PSUs that hold groups of several cohorts.
+TWO_DATES = (
+    _groups(2, (4, 2, 1), 0)
+    + _groups(4, (3, 3, 2), 2)
+    + _groups(NEVER, (2, 3, 2, 1), 1)
+    + _groups(NEVER, (3, 2), 5)
+)
+SETS = [
+    group
+    for s in range(3)
+    for group in _groups(3, (5, 3, 1), 7 * s, s) + _groups(NEVER, (3, 2, 2, 1), 7 * s + 3, s)
+]
+# The adopters of set 0 keep their own mean, although one PSU has 9 of 10. Those
+# of set 1 are left with one PSU at horizon 2, and use the mean over all sets.
+SET_FALLBACK = (
+    _groups(3, (9, 1), 0, 0)
+    + _groups(3, (4, 4), 2, 1, last=(5, 3))
+    + _groups(3, (3, 3, 3), 4, 2)
+    + [group for s in range(3) for group in _groups(NEVER, (2, 2, 1), 7 + 3 * s, s)]
+)
+LAYOUTS = {
+    "one_date": (ONE_DATE, False),
+    "exit": (EXIT, False),
+    "two_dates": (TWO_DATES, False),
+    "sets": (SETS, True),
+    "set_fallback": (SET_FALLBACK, True),
+}
+
+
+@pytest.mark.parametrize("name", LAYOUTS)
+def test_standard_errors_and_degrees_of_freedom(name):
+    """Horizons, a placebo lag and the delta."""
+    rows, sets = LAYOUTS[name]
+    data = _panel(rows)
+    r, messages = _fit(data, sets=sets)
+    assert not any("No inference" in m for m in messages)
+    results = {**r.event_study_effects, **r.placebo_event_study}
+    for horizon in (1, 2, -1):
+        se, df = _reference(data, [horizon], sets=sets)
+        row = results[horizon]
+        assert row["se"] == pytest.approx(se, rel=1e-8), horizon
+        assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6), horizon
+        half = stats.t.ppf(0.975, df) * se
+        assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
+        assert row["p_value"] == pytest.approx(2 * stats.t.sf(abs(row["effect"] / se), df))
+    weights = [r.cost_benefit_delta["weights"][h] for h in (1, 2)]
+    se, df = _reference(data, [1, 2], weights, sets)
+    assert r.se == pytest.approx(se, rel=1e-8)
+    assert r.conf_int[1] - r.att == pytest.approx(stats.t.ppf(0.975, df) * se, rel=1e-6)
+
+
+def _random_panel(seed):
+    """Sets, adoption dates and PSUs at random; most PSUs hold one set, and
+    PSUs change within groups in three of four panels."""
+    rng = np.random.default_rng(seed)
+    n = int(rng.integers(12, 25))
+    state = rng.integers(0, 3, n)
+    first = rng.choice([2, 3, 4, NEVER, NEVER], n)
+    n_psu = int(rng.integers(5, 9))
+    psu = np.where(rng.random(n) < 0.6, state, rng.integers(0, n_psu, n))
+    data = _panel(list(zip(first, state, psu, np.full(n, 5))), seed=seed)
+    moves = rng.random(len(data)) < rng.choice([0.0, 0.1, 0.3, 0.3])
+    psu = np.where(moves, rng.integers(0, n_psu, len(data)), data["psu"])
+    data["psu"] = pd.factorize(psu)[0]
+    return data
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 99])
+@pytest.mark.parametrize("block", range(4))
+def test_random_layouts_against_dense_centering(block, n_bootstrap):
+    """The means over all sets reach periods in which a set has no score of
+    its own, and the factor counts the shocks they bring in there."""
+    compared = withheld = 0
+    for seed in range(100 * block, 100 * block + 15):
+        data = _random_panel(seed)
+        est = {"n_bootstrap": n_bootstrap, "seed": 1}
+        r, _ = _fit(data, sets=True, est=est)
+        for horizon in (1, 2, -1):
+            row = {**r.event_study_effects, **r.placebo_event_study}[horizon]
+            if not _coefficients(data, horizon, True)[1]:
+                assert np.isnan(row["effect"])
+                continue
+            form = np.eye(data["psu"].max() + 1) if n_bootstrap else None
+            se, df, share = _dense_reference(data, horizon, True, form)
+            if share > 0.2:
+                assert np.isnan(row["se"])
+                withheld += 1
+                continue
+            # The bootstrap has simulation error, but its interval has the df.
+            assert row["se"] == pytest.approx(se, rel=0.35 if n_bootstrap else 1e-8), seed
+            assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6), seed
+            compared += 1
+    assert compared >= 20 and withheld >= 1
+
+
+def test_mean_over_all_sets_in_periods_without_a_score():
+    """Set 1 adopts one period after set 0. Its controls lie in one PSU and use
+    the mean over both sets, which has a score one period before their own."""
+    rows = _groups(2, (2, 2), 0) + _groups(NEVER, (2, 2), 2)
+    rows += _groups(3, (2, 2), 4, 1) + _groups(NEVER, (3,), 6, 1)
+    data = _panel(rows)
+    data.loc[(data["group"] == 0) & (data["period"] == 0), "psu"] = 1
+    for n_bootstrap in (0, 999):
+        r, _ = _fit(data, sets=True, est={"n_bootstrap": n_bootstrap, "seed": 1})
+        form = np.eye(7) if n_bootstrap else None
+        for horizon in (1, 2):
+            se, df, share = _dense_reference(data, horizon, True, form)
+            row = r.event_study_effects[horizon]
+            assert share == 0
+            assert row["se"] == pytest.approx(se, rel=0.08 if n_bootstrap else 1e-8)
+            assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6)
+
+
+@pytest.mark.parametrize("route", ["taylor", "jkn"])
+def test_observed_stratum_with_large_scores(route):
+    """Four sampled PSUs of one control each, beside a fully observed stratum
+    of 18000 controls: that stratum is not in the variance, so its scores do
+    not make the rest look like rounding error."""
+    rows = _groups(NEVER, [1] * 4, 0) + _groups(3, [6, 6], 4) + _groups(NEVER, [9000, 9000], 6)
+    data = _panel(rows, n_periods=4)
+    data["stratum"] = (data["psu"] >= 4).astype(int)
+    data["fpc"] = np.where(data["stratum"] == 0, 1e6, 4.0)
+    design = SurveyDesign(weights="pw", strata="stratum", psu="psu", fpc="fpc")
+    if route == "jkn":
+        strata = np.repeat([0, 1], 4)
+        same = strata[:, None] == strata
+        data, design = _replicates(
+            data,
+            np.where(np.eye(8) > 0, 0.0, np.where(same, 4 / 3, 1.0)),
+            replicate_method="JKn",
+            replicate_strata=list(strata),
+            replicate_rscales=list(np.where(strata == 0, 0.75 * (1 - 4e-6), 0.0)),
+        )
+    r, _ = _fit(data, L_max=1, design=design, est={"placebo": False})
+    row = r.event_study_effects[1]
+    assert r.survey_metadata.df_survey > 3
+    assert r.event_study_df[1] == pytest.approx(3.0)
+    assert row["p_value"] == pytest.approx(2 * stats.t.sf(row["effect"] / row["se"], 3))
+    # Taking a multiple of the standard error as effect: 2.6 is not significant.
+    assert stats.t.isf(0.025, r.event_study_df[1]) > 2.6
+
+
+def test_bootstrap_delta_without_analytical_variance():
+    """All PSUs observed: the analytical variance is zero, but the draws ignore
+    the correction. The delta keeps its own degrees of freedom."""
+    data = _panel(TWO_DATES)
+    data["fpc"] = float(data["psu"].nunique())
+    half = []
+    for fpc in (None, "fpc"):
+        design = SurveyDesign(weights="pw", psu="psu", fpc=fpc)
+        r, _ = _fit(data, design=design, est={"n_bootstrap": 99, "seed": 1})
+        half.append((r.conf_int[1] - r.att) / r.se)
+    assert half[1] == pytest.approx(half[0])
+    assert half[1] > stats.t.isf(0.025, r.survey_metadata.df_survey) + 0.1
+
+
+def test_effects_outside_the_variance_have_no_inference():
+    """Strata of one PSU that the variance leaves out."""
+    data = _panel(TWO_DATES)
+    data["stratum"] = data["psu"]
+    r, _ = _fit(data, design=SurveyDesign(weights="pw", strata="stratum", psu="psu"))
+    for row in (*r.event_study_effects.values(), *r.placebo_event_study.values()):
+        assert np.isfinite(row["effect"]) and np.isnan(row["p_value"])
+
+
+def test_strata():
+    data = _panel(TWO_DATES)
+    n = data["psu"].max() + 1
+    strata = np.arange(n) % 2
+    data["stratum"] = strata[data["psu"]]
+    r, _ = _fit(data, design=SurveyDesign(weights="pw", strata="stratum", psu="psu"))
+    for horizon in (1, 2):
+        se, df = _reference(data, [horizon], strata=strata)
+        assert r.event_study_effects[horizon]["se"] == pytest.approx(se, rel=1e-8)
+        assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6)
+
+
+def _replicates(data, factors, **design):
+    names = [f"r{i}" for i in range(factors.shape[1])]
+    data = pd.concat([data, pd.DataFrame(factors[data["psu"]], columns=names)], axis=1)
+    return data, SurveyDesign(
+        weights="pw", replicate_weights=names, combined_weights=False, **design
+    )
+
+
+# A stratum of 4 sampled PSUs beside one of 12, of which all were observed or
+# 12 of 20.
+@pytest.mark.parametrize("population", [12.0, 20.0])
+@pytest.mark.parametrize("route", ["taylor", "jkn", "bootstrap"])
+def test_finite_population_correction(route, population):
+    """The degrees of freedom belong to the variance that is reported: with
+    the correction for linearization and replicates, without it (and without
+    strata) for the bootstrap, whose draws ignore both."""
+    rows = [group for j in range(16) for group in _groups(3 if j % 2 else NEVER, [2 + j % 3], j)]
+    data = _panel(rows)
+    strata = np.r_[np.zeros(4, dtype=int), np.ones(12, dtype=int)]
+    fpc = np.where(strata == 0, 1000.0, population)
+    data["stratum"], data["fpc"] = strata[data["psu"]], fpc[data["psu"]]
+    design = SurveyDesign(weights="pw", strata="stratum", psu="psu", fpc="fpc")
+    form, est = _design_form(strata, fpc), None
+    if route == "jkn":
+        size = np.where(strata == 0, 4, 12)
+        same = strata[:, None] == strata
+        factors = np.where(np.eye(16) > 0, 0.0, np.where(same, size / (size - 1), 1.0))
+        data, design = _replicates(
+            data,
+            factors,
+            replicate_method="JKn",
+            replicate_strata=list(strata),
+            replicate_rscales=list((size - 1) / size * (1 - size / fpc)),
+        )
+    elif route == "bootstrap":
+        form, est = np.eye(16), {"n_bootstrap": 199, "seed": 1}
+    r, _ = _fit(data, design=design, est=est)
+    for horizon in (1, 2, -1):
+        row = {**r.event_study_effects, **r.placebo_event_study}[horizon]
+        se, df = _reference(data, [horizon], strata=strata, form=form)
+        if route != "bootstrap":
+            assert row["se"] == pytest.approx(se, rel=1e-8)
+        assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6)
+        half = stats.t.ppf(0.975, df) * row["se"]
+        assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
+    if route == "taylor" and population == 12:
+        # The four sampled PSUs carry the whole variance.
+        assert r.event_study_df[1] < 3.0
+
+
+@pytest.mark.parametrize("lonely", ["remove", "certainty", "adjust"])
+def test_strata_with_one_psu(lonely):
+    data = _panel(TWO_DATES)
+    strata = np.r_[0, 1, np.full(data["psu"].max() - 1, 2)]
+    data["stratum"] = strata[data["psu"]]
+    design = SurveyDesign(weights="pw", strata="stratum", psu="psu", lonely_psu=lonely)
+    r, _ = _fit(data, design=design)
+    form = _design_form(strata, lonely=lonely)
+    for horizon in (1, 2, -1):
+        row = {**r.event_study_effects, **r.placebo_event_study}[horizon]
+        se, df = _reference(data, [horizon], strata=strata, form=form)
+        assert row["se"] == pytest.approx(se, rel=1e-8)
+        assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6)
+
+
+def _dense(form):
+    return np.diag(form.diagonal) + (form.left @ form.right.T).toarray()
+
+
+@pytest.mark.parametrize("lonely", ["remove", "certainty", "adjust"])
+def test_quadratic_form_is_the_taylor_variance(lonely):
+    """Also with PSUs of the design that hold no group of the fit."""
+    from diff_diff.chaisemartin_dhaultfoeuille import _VarianceForm
+    from diff_diff.survey import compute_survey_if_variance
+
+    strata = np.repeat([0, 0, 0, 1, 1, 1, 1, 2, 3, 4], 2)
+    data = pd.DataFrame({"h": strata, "psu": np.arange(20) // 2, "pw": 1.0})
+    data["fpc"] = np.array([30.0, 4.0, 9.0, 9.0, 9.0])[strata]
+    design = SurveyDesign(weights="pw", strata="h", psu="psu", fpc="fpc", lonely_psu=lonely)
+    resolved = design.resolve(data)
+    rows = np.flatnonzero(~np.isin(data["psu"], [1, 8]))
+    codes = pd.factorize(data["psu"].to_numpy()[rows])[0]
+    form = _dense(_VarianceForm.taylor(resolved, codes, rows))
+    for seed in range(5):
+        score = np.zeros(20)
+        score[rows] = np.random.default_rng(seed).normal(size=len(rows))
+        total = np.bincount(codes, weights=score[rows])
+        assert total @ form @ total == pytest.approx(compute_survey_if_variance(score, resolved))
+
+
+@pytest.mark.parametrize("mse", [True, False])
+@pytest.mark.parametrize("method", ["JK1", "JKn", "BRR", "Fay", "SDR"])
+def test_quadratic_form_is_the_replicate_variance(method, mse):
+    """Up to a constant, for replicates with scales of their own, one of which
+    is zero, and one replicate without weight."""
+    from diff_diff.chaisemartin_dhaultfoeuille import _replicate_units
+    from diff_diff.survey import compute_replicate_if_variance
+
+    rng = np.random.default_rng(3)
+    factors = rng.uniform(0.2, 1.8, size=(7, 9))
+    factors[:, 4] = 0.0
+    factors[3] = factors[2]
+    options = {"JKn": {"replicate_strata": [0, 0, 0, 1, 1, 1, 2, 2, 2]}, "Fay": {"fay_rho": 0.3}}
+    if method in ("JK1", "JKn"):
+        options.setdefault(method, {})["replicate_rscales"] = [0.5, 1, 0, 2, 1, 3, 1, 0.1, 1]
+    data = pd.DataFrame({"psu": np.repeat(np.arange(7), 3), "pw": rng.uniform(1, 2, size=21)})
+    data, design = _replicates(
+        data, factors, replicate_method=method, mse=mse, **options.get(method, {})
+    )
+    resolved = design.resolve(data)
+    cell = data["psu"].to_numpy()
+    unit, terms = _replicate_units(
+        resolved, np.arange(21), cell, np.asarray(resolved.weights, dtype=float)
+    )
+    assert unit[2] == unit[3] and len(set(unit)) == 6
+    ratios = []
+    for seed in range(4):
+        score = np.random.default_rng(seed).normal(size=7)[cell] * resolved.weights
+        total = np.bincount(unit[cell], weights=score)
+        ratios.append(
+            ((total @ terms) ** 2).sum() / compute_replicate_if_variance(score, resolved)[0]
+        )
+    np.testing.assert_allclose(ratios, ratios[0], rtol=1e-10)
+
+
+def test_replicate_units_on_the_scale_of_the_variance():
+    """Six comparison PSUs whose replicate factors differ from one by 2^-36,
+    with scales of 2^72: the same variance as an ordinary JK1 design."""
+    data = _panel(_groups(3, [2] * 6, 0) + _groups(NEVER, [2] * 6, 6))
+    deviation = np.where(np.eye(12) > 0, -1.0, 1 / 11)
+    small = np.arange(12) >= 6
+    ses = []
+    for power in (0, 36):
+        with_factors, design = _replicates(
+            data,
+            1 + deviation * np.where(small, 2.0**-power, 1.0),
+            replicate_method="JK1",
+            replicate_rscales=list(11 / 12 * np.where(small, 4.0**power, 1.0)),
+            mse=True,
+        )
+        r, messages = _fit(with_factors, L_max=1, design=design)
+        assert not any("No inference" in m for m in messages)
+        ses.append(r.se)
+    assert ses[1] == pytest.approx(ses[0], rel=1e-4)
+
+
+def test_unknown_degrees_of_freedom_give_no_interval():
+    """Scales that differ by 2^40, with replicate estimates centered on their
+    mean: rounding error hides the variance under the working model. The
+    design's degrees of freedom must not stand in for the effect's, neither in
+    the rows nor in HonestDiD, at fit time or afterwards."""
+    data = _panel(_groups(3, [2] * 6, 0) + _groups(NEVER, [2] * 6, 6))
+    data["outcome"] += 3 * data["treatment"]
+    small = np.arange(12) >= 6
+    data, design = _replicates(
+        data,
+        1 + np.where(np.eye(12) > 0, -1.0, 1 / 11) * np.where(small, 2.0**-20, 1.0),
+        replicate_method="JK1",
+        replicate_rscales=list(11 / 12 * np.where(small, 2.0**40, 1.0)),
+    )
+    r, messages = _fit(data, design=design, honest_did=True)
+    assert np.isfinite(r.att) and r.survey_metadata.df_survey > 0
+    for row in [*r.event_study_effects.values(), *r.placebo_event_study.values()]:
+        assert np.isfinite(row["effect"])
+        assert_nan_inference(row)
+    assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+    assert r.event_study_df == {}
+    (hit,) = [m for m in messages if m.startswith("No inference")]
+    assert "horizon 1" in hit and "placebo lag 1" in hit
+    assert r.honest_did_results is None
+    with pytest.raises(ValueError, match="finite SEs"):
+        compute_honest_did(r)
+
+
+def _finite_intervals(value, path=""):
+    """Paths of the rows in a nested dict with a finite interval, pointwise or
+    simultaneous."""
+    if not isinstance(value, dict):
+        return set()
+    hits = {
+        path
+        for key in ("conf_int", "cband_conf_int")
+        if value.get(key) is not None and np.isfinite(value[key]).any()
+    }
+    return hits.union(*(_finite_intervals(v, f"{path}/{k}") for k, v in value.items()))
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("route", ["taylor", "replicate", "bootstrap"])
+@pytest.mark.parametrize("unknown", [1, 2, -1, "all"])
+def test_unknown_degrees_of_freedom_reach_every_consumer(monkeypatch, route, unknown):
+    """An effect with unknown degrees of freedom has no finite interval in any
+    result that uses it, on every variance route. The other effects keep
+    theirs."""
+    combine = chaisemartin_dhaultfoeuille._SurveyEffects.combine
+
+    def forget(self, name, parts):
+        combine(self, name, parts)
+        if unknown == "all" or unknown in (name, name[1] if isinstance(name, tuple) else None):
+            self.df[name] = np.nan
+
+    monkeypatch.setattr(chaisemartin_dhaultfoeuille._SurveyEffects, "combine", forget)
+    data = _panel(
+        [(first, j % 2, j, 5) for j in range(12) for first in (3, 3, 4, NEVER, NEVER, NEVER)]
+    )
+    data["outcome"] += 2 * data["treatment"]
+    design, est = None, {}
+    if route == "replicate":
+        data, design = _replicates(
+            data, np.where(np.eye(12) > 0, 0, 12 / 11), replicate_method="JK1"
+        )
+    elif route == "bootstrap":
+        est = {"n_bootstrap": 99, "seed": 1}
+    lost = {1, 2, -1, -2} if unknown == "all" else {unknown}
+
+    r, messages = _fit(data, design=design, est=est, honest_did=True)
+    assert any(m.startswith("No inference") for m in messages)
+    assert set(r.event_study_df) == {1, 2, -1, -2} - lost
+    rows = {**r.event_study_effects, **r.placebo_event_study}
+    assert _finite_intervals(rows) == {f"/{h}" for h in rows if h not in lost}
+    assert _finite_intervals(r.normalized_effects) == {f"/{h}" for h in (1, 2) if h not in lost}
+    # A band needs two horizons.
+    banded = {h for h in (1, 2) if "cband_conf_int" in rows[h]}
+    assert banded == ({1, 2} if route == "bootstrap" and unknown == -1 else set())
+    assert np.isnan(r.conf_int).all() == (unknown == "all")
+    if route == "bootstrap":
+        b = r.bootstrap_results
+        for h, ci in b.event_study_cis.items():
+            assert np.isnan(ci).all() == (h in lost)
+        for lag, ci in b.placebo_horizon_cis.items():
+            assert np.isnan(ci).all() == (-lag in lost)
+        for ci in (b.overall_ci, b.joiners_ci):
+            assert np.isnan(ci).all() == (unknown == "all")
+
+    container = r.aggregate("event_study")
+    for h, df, low in zip(container.event_time, container.df, container.conf_int_lower):
+        if h != 0:
+            assert np.isfinite(df) == np.isfinite(low) == (h not in lost)
+    assert np.isfinite(r.aggregate("simple").df[0]) == (unknown != "all")
+    headline = BusinessReport(r, alpha=0.05).to_dict()["headline"]
+    assert np.isfinite(headline["ci_lower"]) == (unknown != "all")
+    report = DiagnosticReport(r).to_dict()
+    assert (report["parallel_trends"]["verdict"] == "inconclusive") == (unknown in (-1, "all"))
+    # HonestDiD needs horizon 1 and lag 1; without horizon 2 it averages one.
+    if unknown == 2:
+        assert r.honest_did_results.post_periods_used == [1]
+        assert np.isfinite(compute_honest_did(r).ci_lb)
+    else:
+        assert r.honest_did_results is None
+        assert report["sensitivity"]["status"] == "error"
+        for entry in (compute_honest_did, HonestDiD().sensitivity_analysis):
+            with pytest.raises(ValueError, match="finite.SE"):
+                entry(r)
+
+    # Cumulated effects need every horizon up to theirs.
+    kept = {f"/{h}" for h in (1, 2) if not lost & set(range(1, h + 1))}
+    linear, _ = _fit(data, design=design, est=est, trends_linear=True)
+    assert _finite_intervals(linear.linear_trends_effects) == kept
+    if route != "bootstrap":
+        paths, _ = _fit(data, design=design, est={"by_path": 1}, trends_linear=True)
+        (path,) = paths.path_effects
+        horizons = paths.path_effects[path]["horizons"]
+        assert _finite_intervals(horizons) == {f"/{h}" for h in (1, 2) if h not in lost}
+        assert _finite_intervals(paths.path_cumulated_event_study[path]) == kept
+
+
+def test_results_without_degrees_of_freedom_per_row_use_the_design():
+    """``None`` (no map: results of earlier versions) is not an empty map."""
+    data = _panel(_groups(3, [2] * 6, 0) + _groups(NEVER, [2] * 6, 6))
+    r, _ = _fit(data)
+    r.event_study_df = None
+    legacy = compute_honest_did(r)
+    assert legacy.df_survey == r.survey_metadata.df_survey
+    assert np.isfinite(legacy.ci_lb)
+    r.event_study_df = {}
+    unknown = compute_honest_did(r)
+    assert np.isnan(unknown.ci_lb) and np.isnan(unknown.ci_ub)
+
+
+@pytest.mark.parametrize("cell_psus", [False, True])
+def test_band_covers_the_horizons_with_inference(monkeypatch, cell_psus):
+    """Horizon 3 is reached by two groups in one PSU and withheld: the band is
+    calibrated on the draws of horizons 1 and 2, whose maximum it covers."""
+    draws = []
+    compute = chaisemartin_dhaultfoeuille_bootstrap._compute_effect_bootstrap_stats
+
+    def record(original_effect, boot_dist, **kwargs):
+        draws.append((original_effect, boot_dist))
+        return compute(original_effect=original_effect, boot_dist=boot_dist, **kwargs)
+
+    monkeypatch.setattr(
+        chaisemartin_dhaultfoeuille_bootstrap, "_compute_effect_bootstrap_stats", record
+    )
+    rows = _groups(3, [4] * 10, 0, last=4) + _groups(4, [2], 10, last=6)
+    data = _panel(rows + _groups(NEVER, [2] * 8, 11, last=6), n_periods=7)
+    if cell_psus:
+        # One group of the first PSU moves to the second in the last period.
+        data.loc[(data["group"] == 0) & (data["period"] == 4), "psu"] = 1
+    r, messages = _fit(data, L_max=3, est={"n_bootstrap": 999, "seed": 1})
+    assert any(m.startswith("No inference for") and "horizon 3" in m for m in messages)
+    rows = r.event_study_effects
+    assert np.isnan(rows[3]["se"]) and "cband_conf_int" not in rows[3]
+
+    def critical_value(horizons):
+        ratios = []
+        for h in horizons:
+            effect = rows[h]["effect"]
+            (dist,) = [d for e, d in draws if e == effect]
+            ratios.append(np.abs(dist - effect) / np.std(dist, ddof=1))
+        z = np.quantile(np.max(ratios, axis=0), 0.95)
+        return stats.t.isf(min(stats.norm.sf(z), 0.025), min(r.event_study_df[h] for h in (1, 2)))
+
+    crit = r.sup_t_bands["crit_value"]
+    assert crit == pytest.approx(critical_value([1, 2]), rel=1e-10)
+    assert crit < 0.95 * critical_value([1, 2, 3])
+    for h in (1, 2):
+        low, high = rows[h]["cband_conf_int"]
+        assert high - low == pytest.approx(2 * crit * rows[h]["se"], rel=1e-10)
+
+
+def test_recorded_degrees_of_freedom_without_inference():
+    """Replicate weights of rank one: standard errors, but no degrees of
+    freedom and no entry. A census: no variance, and an entry."""
+    data = _panel(_groups(3, [2] * 6, 0) + _groups(NEVER, [2] * 6, 6))
+    column = np.where(np.arange(12) % 3 == 0, 1.5, 0.75)
+    replicates, design = _replicates(
+        data, np.outer(column, np.linspace(0.2, 1, 12)), replicate_method="JK1"
+    )
+    rank_one, _ = _fit(replicates, design=design)
+    census, _ = _fit(data.assign(fpc=12.0), design=SurveyDesign(weights="pw", psu="psu", fpc="fpc"))
+    assert rank_one.event_study_df == {}
+    assert census.event_study_df == pytest.approx({1: 11, 2: 11, -1: 11, -2: 11})
+    for r, has_se in ((rank_one, True), (census, False)):
+        for row in [*r.event_study_effects.values(), *r.placebo_event_study.values()]:
+            assert np.isfinite(row["se"]) and (row["se"] > 0) == has_se
+            assert np.isnan([row["t_stat"], row["p_value"], *row["conf_int"]]).all()
+
+
+def test_band_with_a_dominating_comparison_psu():
+    """Ten PSUs of adopters against PSUs of 350,000 groups and one: nearly one
+    degree of freedom, which the band uses as well."""
+    data = _panel(_groups(3, [2] * 10, 0) + _groups(NEVER, [350_000, 1], 10), n_periods=5)
+    r, messages = _fit(data, est={"n_bootstrap": 199, "seed": 1, "placebo": False})
+    assert not [m for m in messages if m.startswith("No inference")]
+    for h, row in r.event_study_effects.items():
+        assert 1 <= r.event_study_df[h] < 1.5
+        low, high = row["conf_int"]
+        assert high - low > 2 * stats.t.ppf(0.975, 1.5) * row["se"]
+        assert row["cband_conf_int"][0] <= low and row["cband_conf_int"][1] >= high
+
+
+@pytest.mark.parametrize("route", ["taylor", "replicate", "bootstrap"])
+@pytest.mark.parametrize("dose", [-3, -4])
+def test_no_horizon_with_positive_weight(route, dose):
+    """Joiners 0 -> 1 -> dose and leavers 1 -> 0: the increments sum to 0 or
+    -20, so there is no pooled delta. The horizons and the leavers' delta,
+    (2 + 4) / 2, remain."""
+    paths = [
+        ([0, 0, 1] + [dose] * 3, [0, 0, 3, 1, 1, 1]),
+        ([1, 1, 0, 0, 0, 0], [0, 0, -2] + [-4] * 3),
+    ]
+    paths += [([0] * 6, [0] * 6), ([1] * 6, [0] * 6)]
+    noise = np.random.default_rng(0).normal(0, 0.001, (80, 6))
+    data = pd.DataFrame(
+        [
+            dict(group=g, period=t, treatment=d[t], outcome=y[t] + noise[g, t], psu=g % 20, pw=1.0)
+            for g in range(80)
+            for d, y in [paths[g // 20]]
+            for t in range(6)
+        ]
+    )
+    design, n_bootstrap = SurveyDesign(weights="pw", psu="psu"), 0
+    if route == "replicate":
+        data, design = _replicates(
+            data, np.where(np.eye(20) > 0, 0, 20 / 19), replicate_method="JK1"
+        )
+    elif route == "bootstrap":
+        n_bootstrap = 49
+    est = dict(placebo=False, drop_larger_lower=False, n_bootstrap=n_bootstrap, seed=1)
+    r, _ = _fit(data, design=design, est=est)
+    assert np.isnan(r.att)
+    assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+    assert r.cost_benefit_delta["weights"] == {}
+    assert r.cost_benefit_delta["delta_leavers"] == pytest.approx(3.0, abs=0.01)
+    for h in (1, 2):
+        assert r.event_study_effects[h]["effect"] == pytest.approx(2.5, abs=0.01)
+        assert np.isfinite(r.event_study_effects[h]["conf_int"]).all()
+        assert r.event_study_df[h] == pytest.approx(19)
+
+
+def test_pooled_means_need_no_row_per_set_and_psu():
+    """800 sets of one PSU: the sum of squares of their pooled mean is built
+    once, not once per set."""
+    n = 800
+    ids = np.arange(2 * n) // 2
+    cohorts = chaisemartin_dhaultfoeuille._VarianceCohorts(ids, np.zeros(2 * n, dtype=int))
+    tracemalloc.start()
+    try:
+        factor = chaisemartin_dhaultfoeuille._psu_corrected_cohorts(
+            np.ones((2 * n, 1)), cohorts, ids[:, None]
+        ).factor
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # One PSU of n: 1 - 2 / n + 1 / n of the sum of squares is kept.
+    np.testing.assert_allclose(factor, 1 / np.sqrt(1 - 1 / n), rtol=1e-12)
+    assert peak < 10e6
+
+
+@pytest.mark.parametrize("arms_share_psu", [True, False])
+def test_equal_sets_of_one_psu_match_the_fit_without_sets(arms_share_psu):
+    """Two sets with the same shares and one PSU per set, or per set and arm:
+    the pooled mean gives the scores of the fit without sets, and so the same
+    standard errors and degrees of freedom."""
+    rows = [
+        (first, s, 2 * s + (0 if arms_share_psu else first == NEVER), 5)
+        for s in range(2)
+        for first in [3] * 4 + [NEVER] * 4
+    ]
+    data = _panel(rows)
+    data["psu"] = pd.factorize(data["psu"])[0]
+    with_sets, _ = _fit(data, sets=True)
+    without, _ = _fit(data)
+    assert with_sets.att == pytest.approx(without.att)
+    assert with_sets.se == pytest.approx(without.se, rel=1e-10)
+    for horizon in (1, 2, -1):
+        a, b = (
+            {**r.event_study_effects, **r.placebo_event_study}[horizon]
+            for r in (with_sets, without)
+        )
+        assert a["se"] == pytest.approx(b["se"], rel=1e-10)
+        np.testing.assert_allclose(a["conf_int"], b["conf_int"], rtol=1e-8)
+
+
+def test_equal_psus_give_the_usual_factor():
+    """Five equal PSUs per arm: sqrt(5 / 4), and 8 degrees of freedom."""
+    r, _ = _fit(_panel(_groups(3, [4] * 5, 0) + _groups(NEVER, [4] * 5, 5)), L_max=1)
+    data = _panel(_groups(3, [4] * 5, 0) + _groups(NEVER, [4] * 5, 5))
+    wide = data.pivot(index="group", columns="period", values="outcome")
+    change = (wide[3] - wide[2]).groupby(data.groupby("group")["psu"].first()).mean()
+    arms = change.to_numpy().reshape(2, 5)
+    welch = np.sqrt((arms.var(axis=1, ddof=1) / 5).sum())
+    # The Taylor variance adds 10 / 9 for the ten PSUs of the design.
+    assert r.se == pytest.approx(np.sqrt(10 / 9) * welch, rel=1e-10)
+    assert r.event_study_df[1] == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize("name", ["two_dates", "sets"])
+def test_replicate_weights_and_bootstrap(name, ci_params):
+    """JK1 equals linearization. The bootstrap changes the standard error only:
+    same degrees of freedom, and intervals from them, not percentiles."""
+    rows, sets = LAYOUTS[name]
+    data = _panel(rows)
+    taylor, _ = _fit(data, sets=sets)
+    n = data["psu"].max() + 1
+    names = [f"r{i}" for i in range(n)]
+    factors = np.where(data["psu"].to_numpy()[:, None] == np.arange(n), 0.0, n / (n - 1))
+    replicated = pd.concat([data, pd.DataFrame(factors, columns=names)], axis=1)
+    design = SurveyDesign(weights="pw", replicate_weights=names, replicate_method="JK1")
+    jk1, _ = _fit(replicated, design=design, sets=sets)
+    n_boot = ci_params.bootstrap(999, min_n=199)
+    boot, _ = _fit(data, sets=sets, est={"n_bootstrap": n_boot, "seed": 1})
+    for h in (1, 2, -1):
+        a, b, c = (
+            {**r.event_study_effects, **r.placebo_event_study}[h] for r in (taylor, jk1, boot)
+        )
+        np.testing.assert_allclose([b["se"], *b["conf_int"]], [a["se"], *a["conf_int"]], rtol=1e-8)
+        df = taylor.event_study_df[h]
+        assert boot.event_study_df[h] == pytest.approx(df, rel=1e-10)
+        assert c["se"] == pytest.approx(a["se"], rel=0.25)
+        half = stats.t.ppf(0.975, df) * c["se"]
+        np.testing.assert_allclose(c["conf_int"], [c["effect"] - half, c["effect"] + half])
+    nested = boot.bootstrap_results
+    assert "p-value and CI from the t distribution" in boot.summary()
+    assert nested.event_study_cis[1] == boot.event_study_effects[1]["conf_int"]
+    assert nested.overall_ci == boot.conf_int
+    # The simultaneous band is never narrower than the widest pointwise t.
+    df = min(boot.event_study_df[h] for h in (1, 2))
+    assert nested.cband_crit_value >= stats.t.ppf(0.975, df) * (1 - 1e-12)
+    row = boot.event_study_effects[2]
+    width = nested.cband_crit_value * row["se"]
+    np.testing.assert_allclose(
+        row["cband_conf_int"], [row["effect"] - width, row["effect"] + width]
+    )
+
+
+def test_shocks_that_cancel_within_psus():
+    """Three switchers and three comparison groups in each PSU: only the noise
+    of the groups reaches the PSU totals, equally in all of them, and the
+    design's degrees of freedom apply."""
+    rows = [g for j in range(20) for g in _groups(3, [3], j) + _groups(NEVER, [3], j)]
+    data = _panel(rows)
+    data["stratum"] = data["psu"] // 2
+    for strata, df in ((None, 19.0), ("stratum", 10.0)):
+        r, _ = _fit(data, design=SurveyDesign(weights="pw", psu="psu", strata=strata))
+        assert r.event_study_df == pytest.approx({1: df, 2: df, -1: df, -2: df})
+
+
+def test_shocks_that_nearly_cancel_within_psus():
+    """The same with one group moved to the other arm. Without group noise,
+    the shock to its PSU alone would decide the degrees of freedom (1.1)."""
+    rows = _groups(3, [4] + [3] * 19, 0) + _groups(NEVER, [2] + [3] * 19, 0)
+    data = _panel(rows)
+    r, _ = _fit(data)
+    for horizon in (1, 2):
+        se, df = _reference(data, [horizon])
+        assert r.event_study_effects[horizon]["se"] == pytest.approx(se, rel=1e-8)
+        assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6)
+        assert 18.5 < df < 19
+
+
+@pytest.mark.parametrize("late, withheld", [(2, False), (5, True)])
+def test_small_cohort_in_one_psu_among_balanced_psus(late, withheld):
+    """Three adopters at period 2 and three controls in each of 20 PSUs, and
+    ``late`` adopters at period 4 in one PSU. The other shocks nearly cancel,
+    so the share of the late cohort depends on the noise of the groups."""
+    rows = _groups(2, [3] * 20, 0) + _groups(NEVER, [3] * 20, 0) + _groups(4, [late], 0)
+    r, messages = _fit(_panel(rows), L_max=1, est={"placebo": False})
+    w, v = 60 / (60 + late), late / 60
+    lost = (late**2 + late) * (w**2 + 1)
+    kept = 20 * ((3 - 3 * w) ** 2 + (3 * v) ** 2) + 60 * (1 + w**2 + v**2)
+    share = lost / (lost + kept)
+    assert (share > 0.2) == withheld
+    hits = [m for m in messages if m.startswith("No inference for")]
+    assert len(hits) == withheld and np.isnan(r.p_value) == withheld
+    if withheld:
+        assert f"horizon 1 ({share:.0%})" in hits[0]
+    else:
+        assert r.event_study_df[1] == pytest.approx(19.0, abs=0.1)
+
+
+def test_paths_and_did_m():
+    """With one adoption date, the only path, DID_M and DID_+ are DID_1."""
+    data = _panel(ONE_DATE)
+    r, _ = _fit(data, L_max=1, est={"by_path": 1})
+    se, df = _reference(data, [1])
+    half = stats.t.ppf(0.975, df) * se
+    path = r.path_effects[(0, 1)]["horizons"][1]
+    m, _ = _fit(data, L_max=None)
+    rows = [path, {"se": m.se, "conf_int": m.conf_int, "effect": m.att}]
+    rows.append({"se": m.joiners_se, "conf_int": m.joiners_conf_int, "effect": m.joiners_att})
+    for row in rows:
+        assert row["se"] == pytest.approx(se, rel=1e-8)
+        assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
+    lag = r.path_placebo_event_study[(0, 1)][-1]
+    assert lag["se"] == pytest.approx(_reference(data, [-1])[0], rel=1e-8)
+
+
+@pytest.mark.parametrize("n_large, withheld", [(4, False), (5, True)])
+def test_withheld_above_twenty_percent(n_large, withheld):
+    """Two adoption dates; the ``n_large`` adopters of the later one share a
+    PSU. Horizon 1 weighs each by 1 / N, so the shock to their PSU counts
+    ``n_large ** 2`` and their own noise ``n_large``. The 40 adopters and 40
+    controls in PSUs of their own count twice, for shock and noise."""
+    early, late, never = 40, n_large, 40
+    rows = _groups(2, [1] * early, 0) + _groups(4, [late], early)
+    data = _panel(rows + _groups(NEVER, [1] * never, early + 1))
+    r, messages = _fit(data, L_max=1, est={"placebo": False})
+    # Later adopters: controls at period 2, adopters at period 4.
+    w = early / (late + never)
+    lost = (late**2 + late) * (w**2 + 1)
+    kept = 2 * (early + never * w**2 + never * (late / never) ** 2)
+    share = lost / (lost + kept)
+    assert (share > 0.2) == withheld
+    hits = [m for m in messages if m.startswith("No inference for")]
+    assert len(hits) == withheld and np.isnan(r.se) == withheld
+    if withheld:
+        assert f"horizon 1 ({share:.0%})" in hits[0]
+        assert np.isfinite(r.att) and np.isnan(r.p_value) and np.isnan(r.conf_int).all()
+
+
+@pytest.mark.parametrize("census", ["late", "early"])
+def test_omitted_share_follows_the_reported_variance(census):
+    """The late cohort lies in one PSU, in the first of two strata. When all
+    PSUs of a stratum are observed, it has no sampling variance: the late
+    cohort's PSU then omits nothing, or the other cohorts of the second
+    stratum keep nothing."""
+    rows = _groups(4, [4], 0)
+    for j in range(20):
+        rows += _groups(2 if j % 2 else NEVER, [3], j + 1)
+    data = _panel(rows)
+    stratum = np.r_[0, np.repeat([0, 1], [2, 18])]
+    size = np.bincount(stratum).astype(float)
+    population = np.where(np.arange(2) == (0 if census == "late" else 1), size, 1e9)
+    data["stratum"], data["fpc"] = stratum[data["psu"]], population[stratum[data["psu"]]]
+    est = {"placebo": False}
+    _, plain = _fit(data, L_max=1, est=est)
+    design = SurveyDesign(weights="pw", strata="stratum", psu="psu", fpc="fpc")
+    r, messages = _fit(data, L_max=1, design=design, est=est)
+    hits = [m for m in messages if m.startswith("No inference for")]
+    w, v = 30 / 34, 4 / 30
+    lost = (4**2 + 4) * (w**2 + 1)
+    adopters, controls = (3**2 + 3) * 2, (3**2 + 3) * 2 * (w**2 + v**2)
+    share = lost / (lost + 10 * adopters / 2 + 10 * controls / 2)
+    if census == "late":
+        assert share < 0.2 or any(m.startswith("No inference for") for m in plain)
+        assert hits == [] and r.se > 0
+    else:
+        share = lost / (lost + adopters / 2 + controls / 2)
+        assert len(hits) == 1 and f"horizon 1 ({share:.0%})" in hits[0]
+
+
+def test_withheld_rows_are_named_by_honest_did():
+    """Horizon 2 and placebo lag 2 exist only for two adopters in one PSU. The
+    bounds are then for horizon 1 alone, which must not go unnoticed."""
+    from diff_diff import compute_honest_did
+
+    rows = _groups(2, [4] * 10, 0, last=2) + _groups(4, [2], 10) + _groups(NEVER, [2] * 8, 11)
+    r, messages = _fit(_panel(rows), honest_did=True)
+    assert np.isnan(r.event_study_effects[2]["se"]) and np.isfinite(
+        r.event_study_effects[2]["effect"]
+    )
+    assert np.isfinite(r.event_study_effects[1]["se"])
+    with pytest.warns(UserWarning, match="HonestDiD leaves out") as caught:
+        post_hoc = compute_honest_did(r)
+    assert post_hoc.original_estimate == pytest.approx(r.event_study_effects[1]["effect"])
+    for warned in (messages, [str(w.message) for w in caught]):
+        (hit,) = [m for m in warned if "HonestDiD leaves out" in m]
+        assert "horizon 2, placebo lag 2" in hit
+        assert "at horizons [1] only" in hit and "pre-periods [-1]" in hit
+
+
+def test_no_honest_did_warning_when_all_rows_have_standard_errors():
+    _, messages = _fit(_panel(ONE_DATE), honest_did=True)
+    assert not any("leaves out" in m for m in messages)
+
+
+def test_memory_follows_the_cells():
+    """With one PSU per cell, memory must not grow with PSUs x periods."""
+    import tracemalloc
+
+    from diff_diff.chaisemartin_dhaultfoeuille import (
+        _psu_corrected_cohorts,
+        _satterthwaite_df,
+        _SurveyEffects,
+        _VarianceCohorts,
+        _VarianceForm,
+    )
+
+    n_groups, n_periods = 1_000, 100
+    coef = np.random.default_rng(0).normal(size=(n_groups, n_periods))
+    psu = np.arange(coef.size).reshape(coef.shape)
+    form = _VarianceForm.identity(coef.size)
+    effects = _SurveyEffects(psu, np.ones(n_groups, dtype=bool), form)
+    tracemalloc.start()
+    try:
+        cohorts = _psu_corrected_cohorts(coef, _VarianceCohorts(np.arange(n_groups) % 50), psu)
+        df = _satterthwaite_df([(coef, cohorts)], psu, form)
+        total = effects._uncentered_variance([(coef, np.ones(n_groups))])
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert 0.3 * coef.size < df < coef.size
+    assert total == pytest.approx(2 * (coef**2).sum())
+    assert peak < 80 * coef.nbytes
+
+
+def test_replicate_memory_follows_one_column():
+    """Repeated profiles: no copy of the cells x replicates matrix."""
+    import tracemalloc
+
+    from diff_diff.chaisemartin_dhaultfoeuille import _replicate_units
+
+    n, n_rep = 20_000, 80
+    names = [f"r{i}" for i in range(n_rep)]
+    cells = np.arange(n)
+    factors = np.where((cells % n_rep)[:, None] == np.arange(n_rep), 0.0, n_rep / (n_rep - 1))
+    data = pd.DataFrame(factors, columns=names).assign(pw=1.0)
+    resolved = SurveyDesign(
+        weights="pw", replicate_weights=names, replicate_method="JK1", combined_weights=False
+    ).resolve(data)
+    tracemalloc.start()
+    try:
+        unit, terms = _replicate_units(resolved, cells, cells, np.ones(n))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert terms.shape == (n_rep, n_rep)
+    assert len(set(zip(unit, cells % n_rep))) == n_rep
+    assert peak < 0.4 * factors.nbytes
+
+
+@pytest.mark.parametrize("n", [10, 1_000, 20_000])
+def test_degrees_of_freedom_with_one_large_psu(n):
+    """A cohort of ``n`` groups in one PSU and one in another, against 30
+    groups in PSUs of their own. The rounding error of ``n ** 4`` must not
+    reach the degrees of freedom. The two PSU totals of the cohort are
+    opposite: ``f * n * (1 - p)`` and ``-f * p`` times the two shocks, and
+    ``f * (1 - p)`` and ``-f * p`` times the noise of a group in either PSU."""
+    from diff_diff.chaisemartin_dhaultfoeuille import (
+        _psu_corrected_cohorts,
+        _satterthwaite_df,
+        _VarianceCohorts,
+    )
+
+    unit = np.r_[np.zeros(n, dtype=int), 1, 2 + np.arange(30)][:, None]
+    coef = np.r_[np.ones(n + 1), np.full(30, -(n + 1) / 30)][:, None]
+    ids = np.r_[np.zeros(n + 1, dtype=int), np.ones(30, dtype=int)]
+    cohorts = _psu_corrected_cohorts(coef, _VarianceCohorts(ids, None), unit)
+    p = n / (n + 1)
+    f2 = (n**2 + 1) / (2 * (n * (1 - p)) ** 2 + 2 * p**2)
+    assert cohorts.factor[0] ** 2 == pytest.approx(f2, rel=1e-6)
+    large = 2 * f2 * ((n**2 + n) * (1 - p) ** 2 + 2 * p**2)
+    small = 2 * ((n + 1) / 30) ** 2 * 30 / 29
+    expected = (large + 29 * small) ** 2 / (large**2 + 29 * small**2)
+    assert _satterthwaite_df([(coef, cohorts)], unit) == pytest.approx(expected, rel=1e-6)
