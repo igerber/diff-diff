@@ -4071,7 +4071,7 @@ def solve_logit(
     beta_solve = np.zeros(X_solve.shape[1])
     converged = False
     # Rows with zero weight are outside the estimation domain.
-    X_in = X_solve if weights is None else X_solve[weights > 0]
+    X_in = X_solve if weights is None or np.all(weights > 0) else X_solve[weights > 0]
 
     for iteration in range(max_iter):
         eta = X_solve @ beta_solve

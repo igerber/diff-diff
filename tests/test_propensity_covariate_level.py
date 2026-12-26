@@ -116,3 +116,18 @@ def test_timestamp_covariate(fit, method):
         assert np.isnan(raw.se) and np.isnan(expected.se)
     else:
         assert raw.se == pytest.approx(expected.se, rel=1e-6)
+
+
+@pytest.mark.parametrize("fit", [_callaway, _triple, _triple_staggered])
+@pytest.mark.parametrize("method", METHODS)
+def test_smaller_spread_keeps_the_att_and_warns_about_the_se(fit, method):
+    """A spread of 8 hours (#1064): the effect is right, the SE is not and a warning is raised."""
+    data = _panel()
+    data["near_zero"] /= 3.0
+    data["seen"] = 1.7e9 + data["near_zero"]
+    with pytest.warns(UserWarning, match="Rank-deficient"):
+        raw = fit(data, "seen", method)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        expected = fit(data, "near_zero", method)
+    assert raw.att == pytest.approx(expected.att, abs=1e-6)

@@ -1,8 +1,8 @@
 ### Fixed
 - **Propensity fits with a covariate whose level is large next to its spread, such as a Unix timestamp**:
   the logit solver lost its intercept, so `ipw` and `dr` fits (`CallawaySantAnna`, `LWDiD`,
-  `TripleDifference`), `LWDiD` with `psm` and `DMLDiD` with its default learners gave a wrong ATT and
-  standard error with no warning. In 200 simulated panels with a timestamp covariate, the 95% interval of
+  `TripleDifference`) and `DMLDiD` with its default learners gave a wrong ATT and standard error with no
+  warning, and `LWDiD` with `psm` gave a wrong ATT. In 200 simulated panels with a timestamp covariate, the 95% interval of
   `CallawaySantAnna` with `ipw` covered the true effect in 1% of the fits; it now covers it in 95%, as
   when the covariate is centered. Fits on covariates and weights of ordinary
   level and scale are unchanged up to rounding.
