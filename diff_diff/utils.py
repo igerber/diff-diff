@@ -1645,7 +1645,7 @@ def _wild_bootstrap(
     # outside the inverted CI) to "non-significant", re-creating the very
     # p-vs-CI contradiction this estimator fixes. When the floor would cross
     # alpha we report the raw p-value (which is < alpha in exactly those cases),
-    # so the significance verdict always agrees with the inverted CI.
+    # so the floor never sets the significance verdict against the inverted CI.
     floor = 1.0 / (n_valid + 1)
     p_value = max(raw_p, floor) if floor < alpha else raw_p
     p_value = float(min(1.0, p_value))

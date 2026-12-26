@@ -351,8 +351,8 @@ independent full-refit enumeration in `tests/test_wild_bootstrap.py::test_wcr_ma
   applied **only when `1/(n_valid+1) < alpha`**. With very few valid draws the floor can exceed
   `alpha`; applying it there would lift a bootstrap-significant p (0 outside the inverted CI) to
   "non-significant", contradicting the CI, so in that regime the raw p (which boottest also
-  reports, possibly 0) is returned. The significance verdict therefore always matches the inverted
-  CI (`0 ∈ CI ⟺ p ≥ alpha`).
+  reports, possibly 0) is returned. The floor therefore never sets the significance
+  verdict against the inverted CI.
 
 ---
 

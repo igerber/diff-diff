@@ -28,7 +28,7 @@
   lost their digits, so p-values and intervals could be far too small (0.02 instead of 0.15 in one
   exact comparison). They are now computed relative to the estimate. A draw without any variance
   counts as more extreme than the sample whether its variance comes out as exactly 0 or as
-  residue, and has an infinite statistic in the returned distribution. On ordinary data p-values
-  are unchanged.
+  residue, and has an infinite statistic in the returned distribution; one whose effect is zero
+  too has no statistic and is left out. On ordinary data p-values are unchanged.
 - **`wild_bootstrap_se` with a design matrix of a small integer type** (such as `int8`) could
   overflow and return a wrong p-value and interval. The design is now converted to float64.
