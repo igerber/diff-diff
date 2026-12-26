@@ -765,6 +765,7 @@ def test_refused_for_the_state_of_the_worktree(world):
         ("changelog.d/20261226-x.md", True),
         ("changelog.d/README.md", False),
         ("changelog.d/a/x.md", False),
+        ("changelog.d/AGENTS.md", False),
         ("docs/quickstart.rst", False),  # CI runs its code
         ("CLAUDE.md", False),
         ("src/b.py", False),

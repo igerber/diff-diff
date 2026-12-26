@@ -77,7 +77,8 @@ _READ_CLOSELY = re.compile(
     re.IGNORECASE,
 )
 # May change after the last local review. Not `docs/`: CI runs the code in some of its pages.
-_FRAGMENT = re.compile(r"^changelog\.d/(?!README)[^/]+\.md$")
+# The strict name keeps out files that agents obey, such as an AGENTS.md there.
+_FRAGMENT = re.compile(r"changelog\.d/[0-9]{8}-[a-z0-9-]+\.md")
 # Files that say whether two PRs, or a PR and a newer ``main``, can affect each other.
 _LIBRARY = re.compile(r"^(diff_diff/.+\.py|rust/.+)$")
 _TESTED = re.compile(r"^(diff_diff/.+\.py|rust/.+|tests/.+|pyproject\.toml)$")
@@ -686,7 +687,7 @@ def only_changelog_since_review(run: Runner, head: str) -> bool:
         return False
     files, binary = changes(run, reviewed, head)
     return not binary and all(
-        _FRAGMENT.search(change.path) and change.mode in ("100644", "000000") for change in files
+        _FRAGMENT.fullmatch(change.path) and change.mode in ("100644", "000000") for change in files
     )
 
 
