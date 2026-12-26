@@ -41,10 +41,11 @@ References
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from scipy import sparse, stats
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -465,7 +466,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
       PSU-level Hall-Mammen wild clustering (see REGISTRY.md
       ``ChaisemartinDHaultfoeuille`` Note on survey + bootstrap)
     - Normalized estimator ``DID^n_l``, cost-benefit aggregate ``delta``,
-      and sup-t simultaneous confidence bands
+      and simultaneous confidence bands (sup-t; Bonferroni with
+      ``survey_design``)
     - Residualization-style covariate adjustment (``DID^X``) via
       ``covariates=``, group-specific linear trends (``DID^{fd}``) via
       ``trends_linear=True``, state-set-specific trends via
@@ -1072,15 +1074,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             pool to groups in the same set (Web Appendix Section 1.4).
             Requires ``L_max >= 1`` and time-invariant values per group.
             The variance cohorts then include the set, with a small-sample
-            factor (for the cohort's groups, or its PSUs in a survey
-            design); a group whose cohort has no other group in its set, or
-            lies mostly in one PSU there (fewer than two effective PSUs),
-            is centered on that cohort's mean over all sets (see the
-            state-set variance Note of the Methodology Registry). This rule
-            is the library's, not the paper's. If one PSU holds most of the
-            cohort over all sets too, the standard error can be far too
-            small, without a warning (so it is without this option when one
-            PSU holds most of a cohort).
+            factor for the number of groups (in survey fits, the factor of
+            every fit, see ``survey_design``); a group whose cohort has no
+            other group in its set, or lies in one PSU there, is centered on
+            that cohort's mean over all sets (see the state-set variance Note
+            of the Methodology Registry). This rule is the library's, not the
+            paper's.
             ``DID_M``, ``DID_+`` and ``DID_-`` (with this option, on
             ``bootstrap_results`` and in ``per_period_effects``) ignore the
             sets: different set trends can bias them, and their intervals do
@@ -1145,6 +1144,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             point estimate. Under a survey design without an explicit
             ``psu``, ``fit()`` auto-injects ``psu=<group_col>`` as a
             safe default (the group is the effective sampling unit).
+            On every route, bootstrap included, the variance of each effect
+            is corrected for the cohort means estimated from few PSUs, and
+            p-values and intervals use the t distribution with the
+            Satterthwaite degrees of freedom of that effect. When more than
+            20% of its variance comes from cohorts that lie in a single PSU,
+            its standard error and inference are NaN, with a warning.
             **Strata and PSU may vary across cells of a group** but
             must be constant within each ``(g, t)`` cell (trivially
             true in one-obs-per-cell panels; enforced otherwise with
@@ -1786,20 +1791,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         D_mat = d_pivot.to_numpy()
         Y_mat = y_pivot.to_numpy()
         N_mat = n_pivot.to_numpy()
-        # Cell sizes for the erased-variance share: the observation count,
-        # or the Kish effective size under survey weights.
-        n_eff_mat = (
-            _kish_cell_sizes(
-                _obs_survey_info["group_ids"],
-                _obs_survey_info["time_ids"],
-                _obs_survey_info["weights"],
-                all_groups,
-                all_periods,
-            )
-            if _obs_survey_info is not None
-            else N_mat.astype(float)
-        )
-
         # Finalize survey obs-info with the pivot's column index so that
         # cell-level IF expansion can map per-row time values to matrix
         # column indices in _survey_se_from_group_if.
@@ -1908,7 +1899,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 kept = np.ix_(keep_g, keep_t)
                 D_mat, Y_mat, N_mat = D_mat[kept], Y_mat[kept], N_mat[kept]
                 Y_mat_residualized = Y_mat_residualized[kept]
-                n_eff_mat = n_eff_mat[kept]
                 baselines = baselines[keep_g]
                 first_switch_idx_arr = first_switch_idx_arr[keep_g]
                 switch_direction_arr = switch_direction_arr[keep_g]
@@ -2406,35 +2396,6 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         _erased_spec: Optional[_ErasedShareSpec] = None
         _did_m_erased_shares: Dict[str, float] = {}
 
-        _design_constancy_cache: Dict[bytes, Optional[Tuple[str, np.ndarray]]] = {}
-
-        def _design_constancy(cohort_ids: np.ndarray) -> Optional[Tuple[str, np.ndarray]]:
-            if _obs_survey_info is None:
-                return None
-            key = cohort_ids.tobytes()
-            if key not in _design_constancy_cache:
-                _design_constancy_cache[key] = _cohort_design_constancy(
-                    _obs_survey_info["resolved"],
-                    _obs_survey_info["group_ids"],
-                    _obs_survey_info["time_ids"],
-                    _obs_survey_info["weights"],
-                    all_groups,
-                    all_periods,
-                    cohort_ids,
-                )
-            return _design_constancy_cache[key]
-
-        def _erased_by_design(
-            cohorts: _VarianceCohorts, active: Optional[np.ndarray]
-        ) -> np.ndarray:
-            """Groups whose cohort's score for one effect lands in a single
-            survey design unit (``_design_erased_groups``); none without a
-            survey."""
-            return cohorts.by_reference(
-                lambda ids: _design_erased_groups(_design_constancy(ids), ids, active)
-            )
-
-        _cell_psu = _cell_psu_codes(_obs_survey_info, all_groups, all_periods)
         # All groups except singleton-baseline ones (footnote 15 of the
         # dynamic paper), which have no cohort peer.
         eligible_mask_var = ~pd.Index(all_groups).isin(singleton_baseline_groups)
@@ -2444,15 +2405,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             switch_direction_arr,
             eligible_mask_var,
             set_ids_arr,
-            _cell_psu,
         )
-        _cohorts_eligible = _cohorts.select(eligible_mask_var)
-        # The units that the scores of the comparison groups are assigned to.
-        _control_psu = None
-        if _cell_psu is not None:
-            _control_psu = np.broadcast_to(
-                _group_units(_cell_psu, eligible_mask_var), _cell_psu.shape
-            )
+        # Factors, degrees of freedom and withheld inference of survey fits.
+        _survey_effects = _SurveyEffects.from_design(
+            _obs_survey_info,
+            all_groups,
+            all_periods,
+            eligible_mask_var,
+            bootstrap=self.n_bootstrap > 0,
+        )
         # DID_M and its joiner and leaver parts ignore the state sets.
         _cohorts_did_m = _cohorts.without_sets()
 
@@ -2469,8 +2430,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 T_g=T_g_arr,
                 L_max=L_max,
                 set_ids=set_ids_arr,
-                cohorts=_cohorts,
-                cell_psu=_control_psu,
+                cohorts=_cohorts if _survey_effects is None else None,
             )
             # Surface A11 warnings from multi-horizon computation
             mh_a11 = multi_horizon_dids.pop("_a11_warnings", None)  # type: ignore[call-overload]  # sentinel str key in int-keyed dict
@@ -2512,11 +2472,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 )
             _erased_spec = _ErasedShareSpec(
                 erased=_cohorts.erased,
-                erased_by_design=_erased_by_design if _obs_survey_info is not None else None,
-                cohorts=_cohorts,
-                cell_psu=_cell_psu,
+                shares=_survey_effects is None,
                 # Level cell sizes (before any first-differencing).
-                inv_n=_inverse_cell_size(n_eff_mat),
+                inv_n=_inverse_cell_size(N_mat_orig),
                 differenced=_is_trends_linear,
                 delta_horizons=(
                     {l_w for l_w, w in _cb_pre["weights"].items() if w > 0}
@@ -2535,6 +2493,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 ),
             )
 
+            _coef: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
             multi_horizon_if = _compute_per_group_if_multi_horizon(
                 D_mat=D_mat,
                 Y_mat=Y_mat,
@@ -2547,6 +2506,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 set_ids=set_ids_arr,
                 compute_per_period=_obs_survey_info is not None,
                 erased_share_spec=_erased_spec,
+                coef_out=None if _survey_effects is None else _coef,
             )
             # Lift eligible_groups_var once for downstream by_path /
             # paths_of_interest call sites; mirrors the inline
@@ -2581,7 +2541,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # controls can have non-zero IF mass via their control
                 # roles, and dropping them understates the SE.
                 U_l_elig = U_l[eligible_mask_var]
-                U_centered_l = _cohort_recenter(U_l_elig, _cohorts_eligible)
+                _cohorts_l = _cohorts
+                if _survey_effects is not None:
+                    _cohorts_l = _survey_effects.cohorts(
+                        l_h,
+                        _coef.pop(l_h),
+                        _cohorts,
+                        _is_trends_linear,
+                        keep=l_h in _erased_spec.delta_horizons,
+                    )
+                    _erased_spec.cohorts[l_h] = _cohorts_l
+                _cohorts_l = _cohorts_l.select(eligible_mask_var)
+                U_centered_l = _cohort_recenter(U_l_elig, _cohorts_l)
                 _mh_centered_cache[l_h] = U_centered_l
                 # Only build the cell-level attribution when the IF
                 # helper actually produced a per-period tensor (i.e.,
@@ -2589,7 +2560,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # path consumes U_centered_l only.
                 if U_pp_l is not None:
                     U_centered_pp_l: Optional[np.ndarray] = _cohort_recenter_per_period(
-                        U_pp_l[eligible_mask_var], _cohorts_eligible
+                        U_pp_l[eligible_mask_var], _cohorts_l
                     )
                     _mh_pp_cache[l_h] = U_centered_pp_l
                 else:
@@ -2676,6 +2647,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 obs_survey_info=_obs_survey_info,
                 eligible_groups=eligible_groups_var,
                 replicate_n_valid_list=_replicate_n_valid_list,
+                survey_effects=_survey_effects,
+                differenced=_is_trends_linear,
                 drop_larger_lower=self.drop_larger_lower,
             )
             # NOTE: per-path cumulated layer is computed AFTER the
@@ -2709,8 +2682,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     T_g=T_g_arr,
                     L_max=L_max,
                     set_ids=set_ids_arr,
-                    cohorts=_cohorts,
-                    cell_psu=_control_psu,
+                    cohorts=_cohorts if _survey_effects is None else None,
                 )
                 # Surface placebo A11 warnings
                 pl_a11 = multi_horizon_placebos.pop("_a11_warnings", None)  # type: ignore[call-overload]  # sentinel str key in int-keyed dict
@@ -2728,6 +2700,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
             # Placebo IF computation + analytical SE
             if multi_horizon_placebos is not None:
+                _coef_pl: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
                 placebo_horizon_if = _compute_per_group_if_placebo_horizon(
                     D_mat=D_mat,
                     Y_mat=Y_mat,
@@ -2739,6 +2712,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     L_max=L_max,
                     compute_per_period=_obs_survey_info is not None,
                     set_ids=set_ids_arr,
+                    coef_out=None if _survey_effects is None else _coef_pl,
                 )
                 # Per-placebo-horizon analytical SE via cohort recentering
                 # (same pattern as positive-horizon SE at Step 12c).
@@ -2750,6 +2724,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # IF tensors for the bootstrap block below (same
                 # pattern as _mh_pp_cache for positive horizons).
                 _pl_pp_cache: Dict[int, np.ndarray] = {}
+                _pl_centered_cache: Dict[int, np.ndarray] = {}
                 for lag_l in range(1, L_max + 1):
                     pl_data = multi_horizon_placebos.get(lag_l)
                     if pl_data is None or pl_data["N_pl_l"] == 0:
@@ -2757,10 +2732,17 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         continue
                     U_pl, U_pp_pl = placebo_horizon_if[lag_l]
                     U_pl_elig = U_pl[eligible_mask_var]
-                    U_centered_pl_l = _cohort_recenter(U_pl_elig, _cohorts_eligible)
+                    _cohorts_l = _cohorts
+                    if _survey_effects is not None:
+                        _cohorts_l = _survey_effects.cohorts(
+                            -lag_l, _coef_pl.pop(lag_l), _cohorts, _is_trends_linear
+                        )
+                    _cohorts_l = _cohorts_l.select(eligible_mask_var)
+                    U_centered_pl_l = _cohort_recenter(U_pl_elig, _cohorts_l)
+                    _pl_centered_cache[lag_l] = U_centered_pl_l
                     if U_pp_pl is not None:
                         U_centered_pp_pl_l: Optional[np.ndarray] = _cohort_recenter_per_period(
-                            U_pp_pl[eligible_mask_var], _cohorts_eligible
+                            U_pp_pl[eligible_mask_var], _cohorts_l
                         )
                         _pl_pp_cache[lag_l] = U_centered_pp_pl_l
                     else:
@@ -2827,10 +2809,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     obs_survey_info=_obs_survey_info,
                     eligible_groups=eligible_groups_var,
                     replicate_n_valid_list=_replicate_n_valid_list,
+                    survey_effects=_survey_effects,
+                    differenced=_is_trends_linear,
                 )
 
             # Per-path inference for replicate-weight designs is
-            # refreshed in the final R2 P1b block below (alongside
+            # recomputed in the final block below (alongside
             # global event-study / placebo / heterogeneity surfaces),
             # so it reflects the FINAL `_replicate_n_valid_list` after
             # heterogeneity / overall / joiners / leavers IF sites
@@ -2901,6 +2885,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         warn_on_cancel=self.n_bootstrap == 0,
                     )
                     cost_benefit_se_analytical = _cb_se
+                    if _survey_effects is not None:
+                        # Every positive weight is N_l over the same total.
+                        _survey_effects.combine(
+                            "delta",
+                            [l_w for l_w, w in cost_benefit_result["weights"].items() if w > 0],
+                        )
                     if _cb_n_valid is not None:
                         _replicate_n_valid_list.append(_cb_n_valid)
                     if (
@@ -2956,11 +2946,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             # With L_max, DID_M and its parts are reported only on
             # ``bootstrap_results``.
             erased_share_out=(
-                _did_m_erased_shares if L_max is None or self.n_bootstrap > 0 else None
+                _did_m_erased_shares
+                if _survey_effects is None and (L_max is None or self.n_bootstrap > 0)
+                else None
             ),
-            erased_share_cell_size=n_eff_mat,
-            erased_by_design=_erased_by_design if _obs_survey_info is not None else None,
-            cell_psu=_cell_psu,
+            survey_effects=_survey_effects,
         )
 
         # Analytical SE for DID_M (survey-aware when survey_design provided)
@@ -3256,12 +3246,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     pl_data = multi_horizon_placebos.get(lag_l)
                     if pl_data is None or pl_data["N_pl_l"] == 0:
                         continue
-                    U_pl_full, _ = placebo_horizon_if[lag_l]
-                    U_centered_pl_b = _cohort_recenter(
-                        U_pl_full[eligible_mask_var], _cohorts_eligible
-                    )
                     pl_boot_inputs[lag_l] = (
-                        U_centered_pl_b,
+                        _pl_centered_cache[lag_l],
                         pl_data["N_pl_l"],
                         pl_data["placebo_l"],
                         _pl_pp_cache.get(lag_l),
@@ -3287,13 +3273,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     h_data = multi_horizon_dids.get(l_h)
                     if h_data is None or h_data["N_l"] == 0:
                         continue
-                    U_l_full, _ = multi_horizon_if[l_h]
-                    # Full variance-eligible group set (matching
-                    # analytical SE path: singleton-baseline only)
-                    U_l_elig = U_l_full[eligible_mask_var]
-                    U_centered_h = _cohort_recenter(U_l_elig, _cohorts_eligible)
                     mh_boot_inputs[l_h] = (
-                        U_centered_h,
+                        _mh_centered_cache[l_h],
                         h_data["N_l"],
                         h_data["did_l"],
                         _mh_pp_cache.get(l_h),
@@ -3585,6 +3566,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # ------------------------------------------------------------------
         # Step 20: Build the results dataclass
         # ------------------------------------------------------------------
+        _did_m_att = overall_att
         # event_study_effects: when L_max is None, l=1 mirrors Phase 1
         # DID_M (per-period path). When L_max >= 1, ALL horizons including
         # l=1 use the per-group DID_{g,l} path for a consistent estimand.
@@ -4353,167 +4335,81 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             effective_joiners_available = False
             effective_leavers_available = False
 
-        # R2 P1b: Finalize replicate-df propagation across public
-        # surfaces. When heterogeneity is active, its n_valid is
-        # appended to `_replicate_n_valid_list` AFTER the main
-        # surfaces (overall / joiners / leavers / event study /
-        # placebo horizon) have already computed their t/p/CI fields
-        # with an intermediate `_df_survey`. If heterogeneity reports
-        # the smallest n_valid, the main-surface inference would be
-        # anti-conservative relative to `survey_metadata.df_survey`
-        # and HonestDiD. Re-run safe_inference with the FINAL
-        # effective df so every surface agrees.
+        # Every estimate with replicate weights appends its number of valid
+        # replicates to `_replicate_n_valid_list`, heterogeneity last, so the
+        # design's degrees of freedom are known only here.
         _final_eff_df = _effective_df_survey(resolved_survey, _replicate_n_valid_list)
         # ONE canonical final inference df, shared by the refresh below and
         # by the `event_study_df` provenance recorded at construction, so the
         # two can never drift apart.
         _final_inf_df = _inference_df(_final_eff_df, resolved_survey)
-        if _replicate_n_valid_list:
-            # Recompute `effective_overall_*` directly — that's what
-            # ships in results at line ~2776+. `effective_overall_att/se`
-            # may differ from the raw `overall_att/se` under the delta
-            # (cost-benefit) path at L_max >= 2; recomputing from
-            # `effective_*` ensures both paths get the final df.
-            if np.isfinite(effective_overall_se):
-                effective_overall_t, effective_overall_p, effective_overall_ci = safe_inference(
-                    effective_overall_att,
-                    effective_overall_se,
-                    alpha=self.alpha,
-                    df=_final_inf_df,
-                )
-            # Keep `overall_*` in sync for any downstream code that
-            # reads them directly (e.g., placebo_event_study_dict
-            # construction flows from overall_*).
-            overall_t, overall_p, overall_ci = safe_inference(
-                overall_att,
-                overall_se,
-                alpha=self.alpha,
-                df=_final_inf_df,
-            )
-            if joiners_available:
-                joiners_t, joiners_p, joiners_ci = safe_inference(
-                    joiners_att,
-                    joiners_se,
-                    alpha=self.alpha,
-                    df=_final_inf_df,
-                )
-            if leavers_available:
-                leavers_t, leavers_p, leavers_ci = safe_inference(
-                    leavers_att,
-                    leavers_se,
-                    alpha=self.alpha,
-                    df=_final_inf_df,
-                )
-            if multi_horizon_inference is not None:
-                for _lag_r2, _info_r2 in list(multi_horizon_inference.items()):
-                    _t_r2, _p_r2, _ci_r2 = safe_inference(
-                        _info_r2["effect"],
-                        _info_r2["se"],
-                        alpha=self.alpha,
-                        df=_final_inf_df,
-                    )
-                    _info_r2["t_stat"] = _t_r2
-                    _info_r2["p_value"] = _p_r2
-                    _info_r2["conf_int"] = _ci_r2
-            else:
-                # Phase 1 (L_max=None): `event_study_effects[1]` is a VALUE
-                # COPY of the overall inference, built above from the
-                # PRE-refresh `overall_*`; the loop just above covers only
-                # the Phase 2 `multi_horizon_inference` surface. Without
-                # this mirror the stored l=1 row keeps the INTERMEDIATE
-                # df's t/p/CI while `overall_*` and
-                # `survey_metadata.df_survey` report the final (tightened)
-                # df - the same value-copy hazard the placebo mirror below
-                # documents. Re-sync from the refreshed `overall_*` so the
-                # single event-study row agrees with the overall estimate it
-                # is a copy of.
-                if event_study_effects and 1 in event_study_effects:
-                    event_study_effects[1]["t_stat"] = overall_t
-                    event_study_effects[1]["p_value"] = overall_p
-                    event_study_effects[1]["conf_int"] = overall_ci
-            if placebo_horizon_inference is not None:
-                for _lag_r2, _info_r2 in list(placebo_horizon_inference.items()):
-                    _t_r2, _p_r2, _ci_r2 = safe_inference(
-                        _info_r2["effect"],
-                        _info_r2["se"],
-                        alpha=self.alpha,
-                        df=_final_inf_df,
-                    )
-                    _info_r2["t_stat"] = _t_r2
-                    _info_r2["p_value"] = _p_r2
-                    _info_r2["conf_int"] = _ci_r2
-                    # `placebo_event_study_dict` holds VALUE copies
-                    # (not shared references) of the inner dicts, so
-                    # mutating `placebo_horizon_inference[lag]` above
-                    # does NOT propagate to the public surface. Update
-                    # the negative-key mirror explicitly so the
-                    # recomputed t/p/CI ship in results.
-                    if (
-                        placebo_event_study_dict is not None
-                        and -_lag_r2 in placebo_event_study_dict
-                    ):
-                        placebo_event_study_dict[-_lag_r2]["t_stat"] = _t_r2
-                        placebo_event_study_dict[-_lag_r2]["p_value"] = _p_r2
-                        placebo_event_study_dict[-_lag_r2]["conf_int"] = _ci_r2
-            if heterogeneity_effects:
-                for _lag_r2, _info_r2 in list(heterogeneity_effects.items()):
-                    if np.isfinite(_info_r2["se"]):
-                        _t_r2, _p_r2, _ci_r2 = safe_inference(
-                            _info_r2["beta"],
-                            _info_r2["se"],
-                            alpha=self.alpha,
-                            df=_final_inf_df,
+        # Survey fits: with that df, or the smaller Satterthwaite one of each
+        # effect (``_SurveyEffects``), recompute every reported row from its
+        # final standard error, bootstrap ones included.
+        _row_df: Dict[Any, Optional[float]] = {}
+        _overall_name: Any = "DID_M" if L_max is None else (1 if L_max == 1 else "delta")
+        if _survey_effects is not None:
+
+            def _infer(row: Dict[str, Any], *names: Any) -> Optional[float]:
+                assert _survey_effects is not None
+                return _survey_effects.infer(row, names, _final_inf_df, self.alpha)
+
+            _headline = {"effect": effective_overall_att, "se": effective_overall_se}
+            _joiners = {"effect": joiners_att, "se": joiners_se}
+            _leavers = {"effect": leavers_att, "se": leavers_se}
+            _row_df["overall"] = _infer(_headline, _overall_name)
+            if L_max is None:
+                _infer(_joiners, "DID_+")
+                _infer(_leavers, "DID_-")
+                _, joiners_se, joiners_t, joiners_p, joiners_ci = _joiners.values()
+                _, leavers_se, leavers_t, leavers_p, leavers_ci = _leavers.values()
+            effective_overall_se = _headline["se"]
+            effective_overall_t = _headline["t_stat"]
+            effective_overall_p = _headline["p_value"]
+            effective_overall_ci = _headline["conf_int"]
+
+            for _l_r, _row in event_study_effects.items():
+                _row_df[_l_r] = _infer(_row, "DID_M" if L_max is None else _l_r)
+            for _l_r, _row in (placebo_event_study_dict or {}).items():
+                _row_df[_l_r] = _infer(_row, _l_r)
+            for _l_r, _row in (normalized_effects_out or {}).items():
+                if not np.isfinite(_row["denominator"]):
+                    continue
+                _infer(_row, _l_r)
+            for _l_r, _row in (linear_trends_effects or {}).items():
+                _infer(_row, *range(1, _l_r + 1))
+            for _path, _data in (path_effects or {}).items():
+                for _l_r, _row in _data["horizons"].items():
+                    _infer(_row, (_path, _l_r))
+            for _path, _rows in (path_placebos or {}).items():
+                for _l_r, _row in _rows.items():
+                    _infer(_row, (_path, _l_r))
+            for _path, _rows in (path_cumulated_event_study or {}).items():
+                for _l_r, _row in _rows.items():
+                    _infer(_row, *((_path, k) for k in range(1, _l_r + 1)))
+            # The heterogeneity regressions use the design's df.
+            for _rows in (heterogeneity_effects, *(path_heterogeneity_effects or {}).values()):
+                for _row in (_rows or {}).values():
+                    if np.isfinite(_row["se"]):
+                        _row["t_stat"], _row["p_value"], _row["conf_int"] = safe_inference(
+                            _row["beta"], _row["se"], alpha=self.alpha, df=_final_inf_df
                         )
-                        _info_r2["t_stat"] = _t_r2
-                        _info_r2["p_value"] = _p_r2
-                        _info_r2["conf_int"] = _ci_r2
-            # Per-path heterogeneity (Wave 5 #11): per-(path, l) entries
-            # snapshot df_inference at compute-time. Refresh with final df
-            # so t/p/CI match `survey_metadata.df_survey`. Schema differs
-            # from per-path event-study (`{path: {l: ...}}` vs
-            # `{path: {"horizons": {l: ...}}}`), so inline loop here
-            # rather than reusing `_refresh_path_inference`.
-            if path_heterogeneity_effects:
-                for _path_r2, _horizons_r2 in list(path_heterogeneity_effects.items()):
-                    for _l_r2, _info_r2 in list(_horizons_r2.items()):
-                        if np.isfinite(_info_r2["se"]):
-                            _t_r2, _p_r2, _ci_r2 = safe_inference(
-                                _info_r2["beta"],
-                                _info_r2["se"],
-                                alpha=self.alpha,
-                                df=_final_inf_df,
-                            )
-                            _info_r2["t_stat"] = _t_r2
-                            _info_r2["p_value"] = _p_r2
-                            _info_r2["conf_int"] = _ci_r2
-            # Normalized effects: another public surface built with the
-            # pre-heterogeneity `_df_survey`. Recompute inference with
-            # the final df so t/p/CI match the other surfaces (and the
-            # NaN contract when the final df becomes undefined).
-            if normalized_effects_out is not None:
-                for _lag_r2, _info_r2 in list(normalized_effects_out.items()):
-                    _t_r2, _p_r2, _ci_r2 = safe_inference(
-                        _info_r2["effect"],
-                        _info_r2["se"],
-                        alpha=self.alpha,
-                        df=_final_inf_df,
-                    )
-                    _info_r2["t_stat"] = _t_r2
-                    _info_r2["p_value"] = _p_r2
-                    _info_r2["conf_int"] = _ci_r2
-            # Per-path event-study and placebo surfaces: their helpers
-            # snapshotted df_inference BEFORE appending their own n_valid
-            # contributions, and the global event-study / placebo /
-            # heterogeneity / overall / joiners / leavers IF sites
-            # appended their n_valid AFTER per-path runs. Refresh per-path
-            # inference with the final df so it agrees with the global
-            # surfaces and `survey_metadata.df_survey`.
-            _refresh_path_inference(
-                path_effects=path_effects,
-                path_placebos=path_placebos,
-                alpha=self.alpha,
-                df_final=_final_inf_df,
-            )
+            if bootstrap_results is not None:
+                _survey_effects.update_bootstrap(
+                    bootstrap_results,
+                    event_study_effects if L_max is not None else {},
+                    placebo_event_study_dict or {},
+                    {
+                        "overall": (
+                            (_did_m_att, "DID_M")
+                            if bootstrap_results.overall_target == "DID_M"
+                            else (effective_overall_att, _overall_name)
+                        ),
+                        "joiners": (joiners_att, "DID_+"),
+                        "leavers": (leavers_att, "DID_-"),
+                    },
+                    _final_inf_df,
+                )
 
         # Persist the final effective df_survey into survey_metadata so
         # downstream consumers — HonestDiD bounds (honest_did.py:973
@@ -4525,23 +4421,26 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         if survey_metadata is not None:
             survey_metadata.df_survey = _final_eff_df
 
-        # df PROVENANCE (spec section 5, row M-092): the scalar df every
-        # stored event-study / placebo row's safe_inference received.
-        # Reuses `_final_inf_df` - the SAME value the refresh above applied
-        # to every stored row - so provenance and inference cannot drift.
-        # Recorded iff finite and > 0.
-        # Cleared under bootstrap, whose percentile p/CIs never used a df:
-        # required, not defensive, because TSL survey + bootstrap is a live
-        # mode (only REPLICATE + bootstrap is rejected) where this
-        # expression evaluates finite.
-        _es_df_provenance: Optional[float] = None
-        if (
-            bootstrap_results is None
-            and _final_inf_df is not None
-            and np.isfinite(_final_inf_df)
-            and _final_inf_df > 0
-        ):
-            _es_df_provenance = float(_final_inf_df)
+        # df PROVENANCE (spec section 5, row M-092): the df every stored
+        # event-study / placebo row's safe_inference received, per row in survey
+        # fits, whose effects differ in their degrees of freedom. None without
+        # a survey design (normal theory, or bootstrap percentiles). A row whose
+        # df is unknown, or that has no estimate or standard error, has no entry;
+        # without any, the dict is empty, not None, so that no consumer takes the
+        # design's df instead.
+        _es_rows = {**event_study_effects, **(placebo_event_study_dict or {})}
+        _es_df_provenance = (
+            None
+            if _survey_effects is None
+            else {
+                k: float(v)
+                for k, v in _row_df.items()
+                if k != "overall"
+                and v is not None
+                and v > 0
+                and np.isfinite([_es_rows[k]["effect"], _es_rows[k]["se"]]).all()
+            }
+        )
 
         # Warn when cohort recentering erases most of a reported effect's
         # variance (a group alone in its cohort, such as a lone never-
@@ -4579,12 +4478,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 )
             ]
         _did_m_rows = [row for row in _did_m_rows if row[3] is not None and np.isfinite(row[3])]
-        if _did_m_rows:
+        if _did_m_rows and _survey_effects is None:
             _few_join, _few_leave = _did_m_few_controls(
                 D_mat,
                 N_mat_orig,
                 _cohorts_did_m,
-                _control_psu,
             )
             _few_by_key = {
                 "overall": (_few_join[0] + _few_leave[0], _few_join[1] + _few_leave[1]),
@@ -4597,7 +4495,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     _few_labels.append(f"{_name_m} ({_few_m[0]} of {_n_m} switches)")
                 if _did_m_erased_shares:
                     _erased_candidates.append((_name_m, _did_m_erased_shares[_key_m], _se_m))
-        if L_max is not None and _erased_spec is not None:
+        if L_max is not None and _erased_spec is not None and _survey_effects is None:
             for _l_e, _share_e in sorted(_erased_spec.horizon_shares.items()):
                 if _l_e in event_study_effects:
                     _erased_candidates.append(
@@ -4627,9 +4525,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         if _few_labels:
             _few_note = (
                 "A comparison group that is alone in its cohort within its state "
-                "set, or whose cohort there lies mostly in one PSU, is compared "
-                "with that cohort in the other sets; if one PSU also holds most of the "
-                "cohort over all sets, most of its variance is still missing. "
+                "set is compared with that cohort in the other sets and keeps "
+                "its own variance. "
                 if _cohorts.uses_pooled is not None and _cohorts.uses_pooled.any()
                 else ""
             )
@@ -4640,15 +4537,39 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 f"switchers are compared with so few groups that fewer than "
                 f"{_MIN_CONTROL_DF} differences between comparison groups of "
                 f"the same {_cohorts.label} cohort are left to estimate "
-                f"their variance, or they lie all or mostly in {_MIN_CONTROL_DF} or "
-                f"fewer survey PSUs (or sets of replicate factors). The standard "
-                f"errors can be far too small (with one "
-                f"comparison group or PSU its variance is missing altogether). "
+                f"their variance. The standard errors can be far too small (with one "
+                f"comparison group its variance is missing altogether). "
                 f"{_few_note}"
                 f"Results built from these effects (the cost-benefit delta, "
                 f"normalized, path and cumulated trend effects, HonestDiD bounds) "
                 f"are affected too. Point estimates are unaffected. See the Methodology Registry, "
                 f"ChaisemartinDHaultfoeuille section.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        if _survey_effects is not None and _survey_effects.withheld:
+            warnings.warn(
+                f"No inference for {', '.join(_survey_effects.withheld)}: the share of "
+                f"the variance in parentheses (with equally variable shocks per PSU and "
+                f"period and per group and period) comes "
+                f"from {_cohorts.label} cohorts that lie in a single survey PSU (or share "
+                f"their replicate factors) and cannot be estimated; the limit is "
+                f"{_MAX_OMITTED_SHARE:.0%}. Standard errors, p-values and confidence "
+                f"intervals of these effects, and of results built from them, are NaN. "
+                f"Point estimates are unaffected. See the Methodology Registry, "
+                f"ChaisemartinDHaultfoeuille section.",
+                UserWarning,
+                stacklevel=2,
+            )
+
+        if _survey_effects is not None and _survey_effects.undetermined:
+            warnings.warn(
+                f"No inference for {', '.join(_survey_effects.undetermined)}: the variance "
+                f"cannot be told from rounding error, so its degrees of freedom are "
+                f"unknown. Standard errors, p-values and confidence intervals of these "
+                f"effects, and of results built from them, are NaN. Check the scales of "
+                f"the survey design (replicate_rscales, fpc).",
                 UserWarning,
                 stacklevel=2,
             )
@@ -4759,6 +4680,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             L_max=L_max,
             placebo_event_study=placebo_event_study_dict,
             event_study_df=_es_df_provenance,
+            _overall_df=(
+                None if _survey_effects is None else float(_row_df["overall"] or float("nan"))
+            ),
             twfe_weights=twfe_weights_df,
             twfe_fraction_negative=twfe_fraction_negative,
             twfe_sigma_fe=twfe_sigma_fe,
@@ -4771,7 +4695,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     "crit_value": bootstrap_results.cband_crit_value,
                     "alpha": self.alpha,
                     "n_bootstrap": self.n_bootstrap,
-                    "method": "multiplier_bootstrap",
+                    "method": ("multiplier_bootstrap" if _survey_effects is None else "bonferroni"),
                 }
                 if bootstrap_results is not None and bootstrap_results.cband_crit_value is not None
                 else None
@@ -6341,17 +6265,20 @@ class _VarianceCohorts:
 
     ``ids`` numbers the variance cohorts, ``(D_{g,1}, F_g, S_g)`` and, with
     ``trends_nonparam``, the state set; -1 marks groups outside the
-    variance-eligible set. The other fields are None without
-    ``trends_nonparam``: ``pooled`` numbers the cohorts that ignore the state
-    set, ``uses_pooled`` flags the groups centered on those, because their
-    own cohort leaves nothing to estimate a variance from, and ``factor``
-    multiplies each group's centered score.
+    variance-eligible set. ``pooled`` numbers the cohorts that ignore the
+    state set (None without ``trends_nonparam``), ``uses_pooled`` flags the
+    groups centered on those, because their own cohort leaves too little to
+    estimate a variance from, and ``factor`` multiplies each group's centered
+    score. In survey fits ``_SurveyEffects`` sets the last two per effect;
+    ``omitted`` then flags the groups whose variance the effect's standard
+    error leaves out.
     """
 
     ids: np.ndarray
     pooled: Optional[np.ndarray] = None
     uses_pooled: Optional[np.ndarray] = None
     factor: Optional[np.ndarray] = None
+    omitted: Optional[np.ndarray] = None
 
     @property
     def eligible(self) -> np.ndarray:
@@ -6368,6 +6295,10 @@ class _VarianceCohorts:
         return np.where(self.eligible, self.ids, -1 - np.arange(len(self.ids)))
 
     @property
+    def factors(self) -> np.ndarray:
+        return np.ones(len(self.ids)) if self.factor is None else self.factor
+
+    @property
     def label(self) -> str:
         return "(D_{g,1}, F_g, S_g)" + ("" if self.pooled is None else " and state-set")
 
@@ -6379,24 +6310,21 @@ class _VarianceCohorts:
         return alone if self.uses_pooled is None else alone & ~self.uses_pooled
 
     def select(self, mask: np.ndarray) -> "_VarianceCohorts":
-        parts = (self.ids, self.pooled, self.uses_pooled, self.factor)
+        parts = (self.ids, self.pooled, self.uses_pooled, self.factor, self.omitted)
         return _VarianceCohorts(*(None if p is None else p[mask] for p in parts))
 
     def without_sets(self) -> "_VarianceCohorts":
         return self if self.pooled is None else _VarianceCohorts(self.pooled)
 
-    def by_reference(self, flag: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
-        """``flag(cohort_ids)``, read for each group from the cohort whose
-        mean is subtracted from its score."""
-        own = flag(self.ids)
-        if self.pooled is None or self.uses_pooled is None or not self.uses_pooled.any():
-            return own
-        return np.where(self.uses_pooled, flag(self.pooled), own)
-
 
 def _alone_in_cohort(ids: np.ndarray) -> np.ndarray:
+    return np.asarray(_cohort_sizes(ids) == 1)
+
+
+def _cohort_sizes(ids: np.ndarray) -> np.ndarray:
+    """The number of groups in each group's cohort."""
     _, inverse, counts = np.unique(ids, return_inverse=True, return_counts=True)
-    return np.asarray(counts[inverse] == 1)
+    return np.asarray(counts[inverse])
 
 
 def _variance_cohorts(
@@ -6405,15 +6333,13 @@ def _variance_cohorts(
     switch_direction: np.ndarray,
     eligible_mask: np.ndarray,
     set_ids: Optional[np.ndarray] = None,
-    cell_psu: Optional[np.ndarray] = None,
 ) -> _VarianceCohorts:
     """Variance cohorts of all groups; the only place that defines them.
 
     With ``trends_nonparam``, the centered scores of a cohort of ``n`` groups
     are multiplied by ``sqrt(n / (n - 1))``, and a group alone in its cohort
     is centered on the pooled cohort when that one has more groups. Survey
-    design units (``cell_psu``, see ``_cell_psu_codes``) replace groups in
-    both parts, see ``_centering_factor``.
+    fits replace both parts per effect (``_SurveyEffects``).
     """
 
     def number(*keys: np.ndarray) -> np.ndarray:
@@ -6424,59 +6350,542 @@ def _variance_cohorts(
     if set_ids is None:
         return _VarianceCohorts(pooled)
     ids = number(baselines, first_switch_idx, switch_direction, pd.factorize(set_ids)[0])
-    if cell_psu is None:
-        unit = np.arange(len(ids))[:, None]
-    else:
-        unit = _group_units(cell_psu, eligible_mask)
-    factor = _centering_factor(ids, unit)
-    several = np.zeros(len(ids), dtype=bool)
-    for column in unit.T:
-        seen = pd.DataFrame({"cohort": pooled, "unit": column})[column >= 0]
-        n_units = seen.groupby("cohort")["unit"].nunique()
-        several |= n_units.reindex(pooled, fill_value=0).to_numpy() > 1
-    uses_pooled = np.asarray(eligible_mask & np.isnan(factor) & several)
-    return _VarianceCohorts(ids, pooled, uses_pooled, np.where(np.isnan(factor), 1.0, factor))
+    n = _cohort_sizes(ids).astype(float)
+    factor = np.sqrt(n**3 / np.where(n > 1, n**3 - n**2, 1.0))
+    uses_pooled = eligible_mask & (n == 1) & ~_alone_in_cohort(pooled)
+    return _VarianceCohorts(ids, pooled, uses_pooled, factor)
 
 
-def _group_units(cell_psu: np.ndarray, eligible: np.ndarray) -> np.ndarray:
-    """``cell_psu`` of the variance-eligible groups (-1 for others), reduced
-    to one column when none of them changes its unit, so that periods in
-    which some groups are not observed do not count."""
-    cell_psu = np.where(eligible[:, None], cell_psu, -1)
-    low = np.where(cell_psu >= 0, cell_psu, np.iinfo(cell_psu.dtype).max).min(axis=1)
-    high = cell_psu.max(axis=1)
-    return high[:, None] if (low >= high).all() else cell_psu
+# Survey fits withhold the inference of an effect when cohorts that lie in one
+# survey PSU carry more than this share of its variance.
+_MAX_OMITTED_SHARE = 0.2
 
 
-def _centering_factor(ids: np.ndarray, unit: np.ndarray) -> np.ndarray:
-    """What to multiply the scores of each group's cohort by after its mean
-    is subtracted; NaN when the mean should not be subtracted.
+def _effect_label(name: Any) -> str:
+    """How warnings name an effect of ``_SurveyEffects``: a horizon, minus a
+    placebo lag, either with a path, or a string."""
+    if isinstance(name, tuple):
+        return f"path {name[0]} {_effect_label(name[1])}"
+    if isinstance(name, str):
+        return "the cost-benefit delta" if name == "delta" else name
+    return f"horizon {name}" if name > 0 else f"placebo lag {-name}"
 
-    Let ``p_j`` be the shares of the cohort's groups in the design units
-    ``j`` and ``S_q`` the sum of ``p_j ** q``. Independent shocks of equal
-    variance, one per unit, give the unit totals an expected sum of squares
-    proportional to ``S_2``, and centering on the cohort mean reduces it to
-    ``S_2 (1 + S_2) - 2 S_3``. The factor restores it; with ``n`` units of
-    equal size it is ``sqrt(n / (n - 1))``. When fewer than two units
-    effectively make up the cohort (``1 / S_2 < 2``), one of them determines
-    the mean, and centering removes most of its variance: NaN.
 
-    ``unit[g, c]`` is group ``g``'s unit (-1 for none). With several columns
-    (periods), the least favorable one decides."""
-    factor = np.ones(len(ids))
-    for column in unit.T:
-        rows = pd.DataFrame({"cohort": ids, "unit": column})[column >= 0]
-        size = rows.groupby(["cohort", "unit"]).size().astype(float)
-        n, n2, n3 = (
-            (size**q).groupby(level="cohort").sum().reindex(ids, fill_value=1.0).to_numpy()
-            for q in (1, 2, 3)
+class _VarianceForm(NamedTuple):
+    """The reported variance as a quadratic form in the totals of the survey
+    units: the matrix ``diag(diagonal) + left @ right.T``. With replicate
+    weights ``left`` and ``right`` are the same dense array and ``diagonal``
+    is zero, else they are sparse."""
+
+    diagonal: np.ndarray
+    left: Any
+    right: Any
+
+    @property
+    def weights(self) -> np.ndarray:
+        """Diagonal of the matrix: what the variance of each unit counts."""
+        if isinstance(self.left, np.ndarray):
+            return self.diagonal + (self.left * self.right).sum(axis=1)
+        return self.diagonal + np.asarray(self.left.multiply(self.right).sum(axis=1)).ravel()
+
+    @classmethod
+    def identity(cls, n_units: int) -> "_VarianceForm":
+        """Sum of squares, the variance of the multiplier bootstrap."""
+        none = sparse.csr_matrix((n_units, 0))
+        return cls(np.ones(n_units), none, none)
+
+    @classmethod
+    def taylor(cls, resolved: Any, codes: np.ndarray, rows: np.ndarray) -> "_VarianceForm":
+        """The variance of ``survey._compute_stratified_psu_meat``. ``codes``
+        holds the unit of each of the ``rows`` of the design. All PSUs of the
+        design count, also those without a unit."""
+        n_units = int(codes.max()) + 1
+        strata = np.zeros(len(resolved.psu)) if resolved.strata is None else resolved.strata
+        stratum = pd.factorize(strata)[0]
+        design = pd.DataFrame({"h": stratum, "psu": np.asarray(resolved.psu)})
+        design["fpc"] = np.inf if resolved.fpc is None else np.asarray(resolved.fpc, dtype=float)
+        n = design.groupby("h")["psu"].nunique().to_numpy(dtype=float)
+        sampled = 1.0 - n / design.groupby("h")["fpc"].first().to_numpy()
+        scale = np.where(n > 1, sampled * n / np.maximum(n - 1.0, 1.0), 0.0)
+        of_unit = np.zeros(n_units, dtype=int)
+        of_unit[codes] = stratum[rows]
+        diagonal = scale[of_unit]
+        right = sparse.csr_matrix(
+            (np.ones(n_units), (np.arange(n_units), of_unit)), shape=(n_units, len(n))
         )
-        # Whole numbers, so units of equal size are compared exactly.
-        concentrated = n**2 < 2.0 * n2
-        kept = n2 * (n**2 + n2) - 2.0 * n * n3
-        value = np.sqrt(n2 * n**2 / np.where(concentrated, 1.0, kept))
-        factor = np.maximum(factor, np.where(concentrated, np.nan, value))
-    return factor
+        left = -right @ sparse.diags(scale / n)
+        if resolved.lonely_psu == "adjust" and resolved.strata is not None:
+            # A stratum with one PSU: the square of its total minus the mean
+            # over all PSUs.
+            alone = 1.0 * (n[of_unit] == 1)
+            total, ones = n.sum(), np.ones(n_units)
+            diagonal = diagonal + alone
+            all_alone = (n == 1).sum() / total**2 - alone / total
+            left = sparse.hstack([left, np.column_stack([-alone / total, ones])], format="csr")
+            right = sparse.hstack([right, np.column_stack([ones, all_alone])], format="csr")
+        return cls(diagonal, left, right)
+
+
+class _SurveyEffects:
+    """Design-based corrections of the survey variance, one effect at a time.
+
+    The working model is one equally variable shock per PSU and period (per
+    set of replicate factors with replicate weights). An effect's score is
+    linear in the outcomes, so its coefficients on the group-period cells
+    give, under that model, what centering on cohort means removes from the
+    variance of the PSU totals. ``cohorts`` returns the cohorts with factors
+    that restore it; ``df`` keeps the Satterthwaite degrees of freedom of the
+    corrected variance, NaN for an effect whose inference is withheld, and
+    ``omitted`` the share of the variance that lies in cohorts with a single
+    PSU, which centering removes entirely. The last two add independent
+    noise of the same variance per group and period, because the shocks alone
+    say little when they cancel between the cohorts of a PSU, and count each
+    PSU as the reported variance does (``form``).
+    """
+
+    def __init__(
+        self,
+        cell_psu: np.ndarray,
+        eligible: np.ndarray,
+        form: _VarianceForm,
+    ) -> None:
+        # Unit of each group's score: one column when no group changes its
+        # PSU, else one per period.
+        low = np.where(cell_psu >= 0, cell_psu, np.iinfo(cell_psu.dtype).max).min(axis=1)
+        high = cell_psu.max(axis=1)
+        self.by_period = not (low >= high)[eligible].all()
+        self.unit = cell_psu if self.by_period else high[:, None]
+        self.form = form
+        self.df: Dict[Any, float] = {}
+        self.omitted: Dict[Any, float] = {}
+        # Labels of the withheld effects, in the order of the result rows: those
+        # with a large omitted share, and those with unknown degrees of freedom.
+        self.withheld: Dict[str, None] = {}
+        self.undetermined: Dict[str, None] = {}
+        self._parts: Dict[Any, Tuple[np.ndarray, _VarianceCohorts]] = {}
+
+    @classmethod
+    def from_design(
+        cls,
+        obs_survey_info: Optional[Dict[str, Any]],
+        all_groups: List[Any],
+        all_periods: List[Any],
+        eligible: np.ndarray,
+        bootstrap: bool,
+    ) -> Optional["_SurveyEffects"]:
+        """None without PSUs or replicate weights."""
+        resolved = (obs_survey_info or {}).get("resolved")
+        if obs_survey_info is None or resolved is None:
+            return None
+        g = pd.Index(all_groups).get_indexer(np.asarray(obs_survey_info["group_ids"]))
+        t = pd.Index(all_periods).get_indexer(obs_survey_info["time_ids"])
+        weights = np.asarray(obs_survey_info["weights"], dtype=np.float64)
+        rows = np.flatnonzero((g >= 0) & (t >= 0) & (weights > 0))
+        cell_psu = np.full((len(all_groups), len(all_periods)), -1, dtype=np.int64)
+        if not len(rows):
+            return None
+        if resolved.psu is not None:
+            codes = pd.factorize(np.asarray(resolved.psu)[rows])[0]
+            form = (
+                _VarianceForm.identity(int(codes.max()) + 1)
+                if bootstrap
+                else _VarianceForm.taylor(resolved, codes, rows)
+            )
+        elif _variance_replicate_columns(resolved) is not None:
+            cell = pd.factorize(g[rows] * len(all_periods) + t[rows])[0]
+            unit, deviations = _replicate_units(resolved, rows, cell, weights[rows])
+            codes = unit[cell]
+            form = _VarianceForm(np.zeros(deviations.shape[0]), deviations, deviations)
+        else:
+            return None
+        cell_psu[g[rows], t[rows]] = codes
+        return cls(cell_psu, eligible, form)
+
+    def cohorts(
+        self,
+        name: Any,
+        coef: Tuple[np.ndarray, np.ndarray],
+        cohorts: _VarianceCohorts,
+        differenced: bool,
+        keep: bool = False,
+    ) -> _VarianceCohorts:
+        """``cohorts`` with the factors for the effect ``name``.
+
+        ``coef`` holds the coefficients of its raw score on the outcome cell
+        and on the reference cell of each contrast, of first differences with
+        ``differenced``. When PSUs change within
+        groups, a contrast's score belongs to the PSU of its outcome cell,
+        and only the shocks of these cells enter. ``keep`` retains the
+        coefficients, as large as the panel, for a later ``combine``."""
+        at_outcome, at_reference = coef
+        level = at_outcome.copy() if self.by_period else at_outcome + at_reference
+        if differenced and not self.by_period:
+            level = _differenced_to_level_coef(level)
+        # Fractions that cancel leave rounding residue.
+        level[np.abs(level) <= 1e-12 * np.abs(level).max(initial=0.0)] = 0.0
+        result = (
+            _psu_corrected_cohorts(level, cohorts, self.unit)
+            if level.any()
+            else _VarianceCohorts(cohorts.ids, cohorts.pooled, omitted=~cohorts.eligible)
+        )
+        if keep:
+            self._parts[name] = (level, result)
+        self._set_df(name, [(level, result)])
+        return result
+
+    def combine(self, name: Any, parts: Sequence[Any]) -> None:
+        """Set the degrees of freedom of the effect ``name``, whose centered
+        score is the sum of those of the kept effects in ``parts``, and
+        release these; without parts there is no such effect."""
+        if parts:
+            self._set_df(name, [self._parts[p] for p in parts])
+        self._parts.clear()
+
+    def _set_df(self, name: Any, layers: List[Tuple[np.ndarray, _VarianceCohorts]]) -> None:
+        lost, kept = (
+            [(coef, m.omitted == flag) for coef, m in layers if m.omitted is not None]
+            for flag in (True, False)
+        )
+        lost_2, kept_2 = (self._uncentered_variance(x) for x in (lost, kept))
+        self.omitted[name] = lost_2 / (lost_2 + kept_2) if lost_2 > 0 else 0.0
+        self.df[name] = (
+            np.nan
+            if self.omitted[name] > _MAX_OMITTED_SHARE
+            else _satterthwaite_df(layers, self.unit, self.form)
+        )
+
+    def _uncentered_variance(self, parts: List[Tuple[np.ndarray, np.ndarray]]) -> float:
+        """Under the working model with noise, up to a constant, for ``parts``
+        of (coefficients, multiplier of each group)."""
+        weights = np.maximum(self.form.weights, 0.0)
+        shocks, noise = _Shocks(self.unit, parts), _Shocks(self.unit, parts, of_groups=True)
+        return sum(float((weights[x.unit] * x.totals(parts) ** 2).sum()) for x in (shocks, noise))
+
+    def update_bootstrap(
+        self,
+        results: DCDHBootstrapResults,
+        horizons: Dict[int, Dict[str, Any]],
+        placebos: Dict[int, Dict[str, Any]],
+        single: Dict[str, Tuple[float, Any]],
+        df: Optional[float],
+    ) -> None:
+        """Give the bootstrap results the inference of the final rows, and
+        replace the critical value of the simultaneous band by Bonferroni's."""
+        for prefix, rows in (("event_study", horizons), ("placebo_horizon", placebos)):
+            stored = {k: getattr(results, f"{prefix}_{k}") for k in ("ses", "cis", "p_values")}
+            for l_h in stored["ses"] or {}:
+                row = rows.get(l_h if prefix == "event_study" else -l_h)
+                if row is not None:
+                    stored["ses"][l_h] = row["se"]
+                    stored["cis"][l_h] = row["conf_int"]
+                    stored["p_values"][l_h] = row["p_value"]
+        for prefix, (effect, name) in single.items():
+            se = getattr(results, f"{prefix}_se")
+            if se is not None:
+                row = {"effect": effect, "se": se}
+                nested = bool(horizons) and str(name).startswith("DID_")
+                self.infer(row, [name], df, results.alpha, " in bootstrap_results" * nested)
+                setattr(results, f"{prefix}_se", row["se"])
+                setattr(results, f"{prefix}_ci", row["conf_int"])
+                setattr(results, f"{prefix}_p_value", row["p_value"])
+        if results.cband_crit_value is None:
+            return
+        in_band = [
+            min(self.df[l_h], np.inf if df is None else df)
+            for l_h, row in horizons.items()
+            if row["se"] > 0
+        ]
+        for row in horizons.values():
+            row.pop("cband_conf_int", None)
+        if len(in_band) < 2 or not min(in_band) > 0:
+            results.cband_crit_value = None
+            return
+        # Not the quantile of the bootstrap maximum: with few PSUs the draws of
+        # the horizons move together more than the estimates do.
+        tail = results.alpha / (2 * len(in_band))
+        crit = results.cband_crit_value = float(stats.t.isf(tail, min(in_band)))
+        for row in horizons.values():
+            if row["se"] > 0:
+                row["cband_conf_int"] = (
+                    row["effect"] - crit * row["se"],
+                    row["effect"] + crit * row["se"],
+                )
+
+    def infer(
+        self,
+        row: Dict[str, Any],
+        names: Sequence[Any],
+        df: Optional[float],
+        alpha: float,
+        where: str = "",
+    ) -> Optional[float]:
+        """Recompute the inference of a result row built from the effects in
+        ``names``, with the smallest of their degrees of freedom and ``df``.
+        The standard error is NaN when one of them is withheld or has unknown
+        degrees of freedom, which the design's never replace; ``where`` says
+        in the warning where the row is reported."""
+        from diff_diff.utils import safe_inference
+
+        own = [self.df.get(name, np.inf) for name in names]
+        if np.isposinf(own).all() and row["se"] > 0:
+            # The model says that no outcome reaches this variance.
+            own = [np.nan] * len(names)
+        if np.isnan(own).any():
+            for name, value in zip(names, own):
+                if np.isnan(value) and np.isfinite(row["effect"]):
+                    label, share = _effect_label(name) + where, self.omitted.get(name, 0.0)
+                    if share > _MAX_OMITTED_SHARE:
+                        self.withheld[f"{label} ({share:.0%})"] = None
+                    else:
+                        self.undetermined[label] = None
+            # Without a standard error, no later step can build an interval.
+            row["se"], df = np.nan, 0
+        elif np.isfinite(min(own)):
+            df = min(own) if df is None else min(df, *own)
+        row["t_stat"], row["p_value"], row["conf_int"] = safe_inference(
+            row["effect"], row["se"], alpha=alpha, df=df
+        )
+        return df
+
+
+def _unit_of(unit: np.ndarray, g: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """The unit of cell ``(g, t)``; ``unit`` has one column per period, or one
+    for all periods."""
+    return np.asarray(unit[g, t if unit.shape[1] > 1 else 0])
+
+
+class _Shocks:
+    """The shocks per unit and period, or with ``of_groups`` per group and
+    period, that reach scores with the coefficients in ``parts``. Only those of
+    observed cells are kept: with one PSU per cell, units times periods is far
+    larger than the panel. ``unit`` is the unit of each shock."""
+
+    def __init__(
+        self,
+        unit: np.ndarray,
+        parts: Sequence[Tuple[np.ndarray, Any]],
+        of_groups: bool = False,
+    ) -> None:
+        self.cell_unit, self.of_groups = unit, of_groups
+        self.n_periods = parts[0][0].shape[1]
+        g, t = np.nonzero(np.any([coef != 0 for coef, _ in parts], axis=0))
+        j = _unit_of(unit, g, t)
+        g, t, j = (x[j >= 0] for x in (g, t, j))
+        self.keys, first = np.unique(self._key(g, t), return_index=True)
+        self.unit = j[first]
+
+    def _key(self, g: np.ndarray, t: np.ndarray) -> np.ndarray:
+        owner = g if self.of_groups else _unit_of(self.cell_unit, g, t)
+        return np.asarray(owner * self.n_periods + t)
+
+    def index(self, g: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """The shock of cells ``(g, t)`` with a coefficient and a unit."""
+        return np.searchsorted(self.keys, self._key(g, t))
+
+    def totals(self, parts: Sequence[Tuple[np.ndarray, np.ndarray]]) -> np.ndarray:
+        """Coefficients times the multiplier of each group, summed per shock."""
+        total = np.zeros(len(self.keys))
+        for coef, multiplier in parts:
+            g, t = np.nonzero(coef * multiplier[:, None])
+            g, t = (x[_unit_of(self.cell_unit, g, t) >= 0] for x in (g, t))
+            np.add.at(total, self.index(g, t), coef[g, t] * multiplier[g])
+        return total
+
+
+def _psu_corrected_cohorts(
+    coef: np.ndarray, cohorts: _VarianceCohorts, unit: np.ndarray
+) -> _VarianceCohorts:
+    """``cohorts`` with the factor, pooled mean and ``omitted`` flag of each
+    group, for the effect with coefficients ``coef`` (groups x periods).
+
+    Let ``R_jt`` be the coefficients of the cohort's groups summed over unit
+    ``j`` in period ``t``, ``P_jt`` the same for all groups its mean is taken
+    over (``R_jt``, unless that mean is pooled), and ``p_j`` the number of its
+    groups in ``j`` divided by the number of groups in the mean. Under one
+    equally variable shock per unit and period, the cohort's unit totals have
+    an expected sum of squares proportional to ``sum R_jt ** 2``, and centering
+    leaves ``sum (R_jt ** 2 - 2 * p_j * R_jt * P_jt) + sum_i p_i ** 2 * sum
+    P_jt ** 2``. The factor is the square root of the ratio, ``sqrt(n / (n -
+    1))`` for ``n`` units of equal size. Only groups with a coefficient enter
+    ``R`` and ``P``. The sums run over all units and periods in which ``R`` or
+    ``P`` is not zero, also when the cohort's own groups have no score there.
+
+    A cohort whose entering groups all lie in one unit is ``omitted``. With
+    ``trends_nonparam``, it is instead centered on the pooled cohort when that
+    one has several units."""
+    g, t = np.nonzero(coef)
+    j = _unit_of(unit, g, t)
+    g, t, j = (x[(cohorts.ids[g] >= 0) & (j >= 0)] for x in (g, t, j))
+    ids = cohorts.ids
+    pooled = ids if cohorts.pooled is None else cohorts.pooled
+    # ``c``: the column of ``unit``; the mean is subtracted per column.
+    cells = pd.DataFrame({"g": g, "t": t, "c": t if unit.shape[1] > 1 else 0, "j": j})
+    cells["k"], cells["m"], cells["coef"] = ids[g], pooled[g], coef[g, t]
+
+    def flag(of: np.ndarray, value: pd.Series) -> np.ndarray:
+        return np.asarray(value.reindex(of, fill_value=False), dtype=bool)
+
+    entering = cells.drop_duplicates(["g", "c"])
+    size = entering.groupby(["k", "c", "j"]).size()
+    n, n2 = (x.groupby(["k", "c"]).sum() for x in (size, size**2))
+    omitted = flag(ids, (n**2 == n2).groupby("k").all())
+    uses_pooled = np.zeros(len(ids), dtype=bool)
+    if cohorts.pooled is not None:
+        several = entering.groupby(["m", "c"])["j"].nunique() > 1
+        uses_pooled = omitted & flag(pooled, several.groupby("m").any())
+    omitted = ~cohorts.eligible | (omitted & ~uses_pooled)
+
+    n_mean = np.where(uses_pooled, _cohort_sizes(pooled), _cohort_sizes(ids))
+    g, c = np.nonzero(unit >= 0)
+    members = pd.DataFrame({"k": ids[g], "c": c, "j": unit[g, c], "p": 1.0 / n_mean[g]})
+    p = members.groupby(["k", "c", "j"])["p"].sum()
+    p2 = (p**2).groupby(["k", "c"]).sum()
+    by_unit = ["c", "j", "t"]
+    own = cells.groupby(["k", *by_unit])["coef"].sum().rename("own").reset_index()
+    own["mean"], own["raw"] = own["own"], own["own"] ** 2
+    raw = own.groupby("k")["raw"].sum()
+    # Squares of the coefficients in each cohort's mean, per column of ``unit``:
+    # its own or, in every period that these reach, those of the pooled cohort.
+    squares = own.groupby(["k", "c"])["raw"].sum()
+    if uses_pooled.any():
+        of_mean = pd.Series(pooled[uses_pooled], ids[uses_pooled]).groupby(level=0).first()
+        in_mean = cells.groupby(["m", *by_unit])["coef"].sum()
+        in_mean_2 = (in_mean**2).groupby(["m", "c"]).sum()
+
+        def of_pooled(k: pd.Series, values: pd.Series, *keys: pd.Series) -> pd.Series:
+            """``values`` at the pooled cohort of ``k``; NaN if it has none."""
+            index = pd.MultiIndex.from_arrays([k.map(of_mean), *keys])
+            return pd.Series(values.reindex(index).to_numpy(), k.index)
+
+        found = of_pooled(own["k"], in_mean, *(own[x] for x in by_unit))
+        own["mean"] = found.where(own["k"].isin(of_mean.index), own["own"])
+        at = p2.index.to_frame()
+        found = of_pooled(at["k"], in_mean_2, at["c"])
+        squares = found.where(at["k"].isin(of_mean.index), squares.reindex(p2.index))
+    share = p.reindex(pd.MultiIndex.from_frame(own[["k", "c", "j"]])).to_numpy()
+    own["kept"] = own["raw"] - 2.0 * share * own["own"] * own["mean"]
+    kept = own.groupby("k")["kept"].sum() + (p2 * squares).groupby("k").sum()
+    raw, kept = (x.reindex(ids).to_numpy() for x in (raw, kept))
+    known = ~omitted & (raw > 0)
+    factor = np.ones(len(ids))
+    factor[known] = np.sqrt(raw[known] / kept[known])
+    return _VarianceCohorts(ids, cohorts.pooled, uses_pooled, factor, omitted)
+
+
+def _satterthwaite_df(
+    parts: List[Tuple[np.ndarray, _VarianceCohorts]],
+    unit: np.ndarray,
+    form: Optional[_VarianceForm] = None,
+) -> float:
+    """Satterthwaite degrees of freedom of the variance of an effect under one
+    shock per unit and period and one per group and period, all independent
+    and equally variable; ``inf`` when they do not reach the variance, which
+    is then zero for all outcomes, and NaN when rounding error hides it.
+
+    ``parts`` holds coefficients and cohorts of the scores that are summed.
+    The unit totals are ``A @ shocks``. Column ``s`` of ``A`` is ``D[s]`` in
+    the unit ``owner[s]`` that the shock belongs to, minus ``L @ R[:, s]``:
+    ``D`` holds the coefficients times the factors, ``R`` those that enter
+    each mean and ``L`` the weight of each mean in each unit. With ``Q = A @
+    A.T`` and ``M`` the matrix of the reported variance (``form``; the identity
+    without it), the result is ``tr(MQ)^2 / tr((MQ)^2)``. Both matrices are kept as a diagonal
+    plus a product of thin matrices, because there can be as many units as
+    groups. In a unit with most of a cohort, ``D`` and ``L @ R`` nearly
+    cancel, so its rows of ``A`` are written out and leave the diagonal."""
+    n_units = int(unit.max()) + 1
+    scores = [(c, np.where(m.eligible, m.factors, 0.0)) for c, m in parts]
+    shocks = [_Shocks(unit, scores)]
+    # A group that is alone in its unit has the unit's shock already.
+    if any(np.bincount(c[c >= 0]).max(initial=0) > 1 for c in unit.T):
+        shocks.append(_Shocks(unit, scores, of_groups=True))
+    D = np.concatenate([x.totals(scores) for x in shocks])
+    owner = np.concatenate([x.unit for x in shocks])
+    left: List[Any] = []
+    right: List[Any] = []
+    large = np.zeros(n_units, dtype=bool)
+    for coef, m in parts:
+        own = np.ones(len(m.ids), dtype=bool) if m.uses_pooled is None else ~m.uses_pooled
+        for ids, subtracts in ((m.ids, own), (m.pooled, ~own)):
+            if ids is None or not subtracts.any():
+                continue
+            n_columns = unit.shape[1]
+            shape = (n_units, (int(ids.max()) + 1) * n_columns)
+            g, c = np.nonzero((unit >= 0) & (subtracts & (ids >= 0))[:, None])
+            where, p = (unit[g, c], ids[g] * n_columns + c), 1.0 / _cohort_sizes(ids)[g]
+            share = sparse.coo_matrix((p, where), shape=shape).tocsr()
+            large[share.tocoo().row[share.data > 0.5]] = True
+            left.append(sparse.csr_matrix((p * m.factors[g], where), shape=shape))
+            g, t = np.nonzero(coef)
+            j = _unit_of(unit, g, t)
+            g, t, j = (x[(ids[g] >= 0) & (j >= 0)] for x in (g, t, j))
+            mean = ids[g] * n_columns + (t if n_columns > 1 else 0)
+            columns = np.hstack(
+                [shocks[0].index(g, t)] + [len(shocks[0].keys) + x.index(g, t) for x in shocks[1:]]
+            )
+            entries = (np.tile(coef[g, t], len(shocks)), (np.tile(mean, len(shocks)), columns))
+            right.append(sparse.csr_matrix(entries, shape=(shape[1], D.size)))
+    L, R = sparse.hstack(left, format="csr"), sparse.vstack(right, format="csr")
+    RRt = R @ R.T
+    # Per unit, what its rows of ``A`` would hold if nothing cancelled.
+    uncentered = np.bincount(owner, weights=D**2, minlength=n_units)
+    uncentered = uncentered + np.asarray(L.multiply(L @ RRt).sum(axis=1)).ravel()
+    # A rounding error above this share would matter. The rows written out are
+    # differences before they are squared, so their error is squared too.
+    tolerance = np.where(large, 1e-20, 1e-10)
+    if large.any():
+        rows, keep = sparse.identity(n_units, format="csr")[large], sparse.diags(1.0 * ~large)
+        s = np.flatnonzero(D * large[owner])
+        by_unit = sparse.csr_matrix((D[s], (owner[s], s)), shape=(n_units, D.size))
+        L, R = (
+            sparse.hstack([keep @ L, rows.T], format="csr"),
+            sparse.vstack([R, rows @ (L @ R - by_unit)], format="csr"),
+        )
+        RRt = R @ R.T
+    D[large[owner]] = 0.0
+    d = np.bincount(owner, weights=D**2, minlength=n_units)
+    R_coo = R.tocoo()
+    W = sparse.csr_matrix((R_coo.data * D[R_coo.col], (owner[R_coo.col], R_coo.row)), shape=L.shape)
+    X = sparse.hstack([W, L], format="csr")
+    Y = sparse.hstack([-L, L @ RRt - W], format="csr")
+    if form is not None and isinstance(form.left, np.ndarray):
+        # The scale of a replicate form is common to all units. Those outside
+        # this effect do not count, and could be so large that the squares of
+        # the others underflow.
+        B = np.where((uncentered > 0)[:, None], form.left, 0.0)
+        B = np.ldexp(B, -int(np.frexp(np.abs(B).max(initial=0.0))[1]))
+        form = _VarianceForm(form.diagonal, B, B)
+    if form is not None:
+        tolerance *= np.maximum(form.weights, 0.0)
+    error = float((tolerance * uncentered).sum())
+    if form is not None and isinstance(form.left, np.ndarray):
+        # Replicate weights: ``M = B @ B.T``, and both traces follow from
+        # ``B.T @ Q @ B``. Deviations are nonzero in most units and replicates.
+        B = form.left
+        QB = d[:, None] * B + Y @ (X.T @ B)
+        BQB = B.T @ QB
+        return _satterthwaite_ratio(float((B * QB).sum()), float((BQB * BQB.T).sum()), error)
+    if form is not None:
+        weight = sparse.diags(form.diagonal)
+        across = sparse.diags(d) @ form.right + Y @ (X.T @ form.right)
+        Y = sparse.hstack([Y, across], format="csr")
+        X = sparse.hstack([weight @ X, form.left], format="csr")
+        d = form.diagonal * d
+    diagonal = np.asarray(X.multiply(Y).sum(axis=1)).ravel()
+    YX = (Y.T @ X).tocsr()
+    trace = float(d.sum() + diagonal.sum())
+    trace_2 = float((d**2).sum() + 2.0 * (d * diagonal).sum() + YX.multiply(YX.T).sum())
+    return _satterthwaite_ratio(trace, trace_2, error)
+
+
+def _satterthwaite_ratio(trace: float, trace_2: float, error: float) -> float:
+    """``tr(MQ)^2 / tr((MQ)^2)``; ``error`` bounds the rounding error of
+    ``trace``. Each unit counts in it as in the reported variance: scores that
+    this one leaves out (a fully observed stratum) say nothing about its size."""
+    if trace == 0.0:
+        return np.inf
+    if not trace > error or not trace_2 > 0:
+        return np.nan
+    return trace**2 / trace_2
 
 
 # fit() warns about an effect when this share of its switchers has comparison
@@ -6488,122 +6897,140 @@ _FEW_CONTROLS_SHARE = 0.2
 def _control_df(
     controls: np.ndarray,
     cohort_code: np.ndarray,
-    psu: Optional[np.ndarray] = None,
     cohorts: Optional[_VarianceCohorts] = None,
 ) -> int:
     """Degrees of freedom that cohort recentering leaves the control groups
     (integer indices): their number minus the number of their cohorts.
 
-    ``psu`` holds the survey design unit of each group's score for the outcome
-    period (-1 for none). When units hold several groups, the result is at
-    most the rounded Satterthwaite degrees of freedom of the controls' part of the variance, for one equally
-    variable shock per unit: one less than the number of units when they are
-    equally large and share a cohort, fewer when one unit dominates or units
-    are nested in cohorts.
-
-    ``cohorts`` holds the factors and pooled means of ``trends_nonparam``.
-    Groups that are no controls count as well when they subtract a mean that
-    controls enter: cohort members that left the panel, and ``uses_pooled``
-    groups of other state sets. The former can also raise the result, so it
-    is at most the one without them. Without a survey, groups are the units."""
-    pooled, uses_pooled = cohort_code, np.zeros(len(cohort_code), dtype=bool)
-    if cohorts is not None and cohorts.pooled is not None and cohorts.uses_pooled is not None:
-        pooled, uses_pooled = cohorts.pooled, cohorts.uses_pooled
-    df = len(controls) - len(np.unique(cohort_code[controls[~uses_pooled[controls]]]))
-    if psu is None:
-        psu = np.arange(len(cohort_code))
-    else:
-        left = np.isin(cohort_code, cohort_code[controls]) & ~uses_pooled & (psu >= 0)
-        left[controls] = False
-        if left.any():
-            df = min(df, _control_df(controls, cohort_code, np.where(left, -1, psu), cohorts))
-    seen = controls[psu[controls] >= 0]
-    if not len(seen):
-        return 0
-    _, first, cohort = np.unique(cohort_code[seen], return_index=True, return_inverse=True)
-    first = seen[first]
-    near = np.flatnonzero(np.isin(pooled, pooled[first]) & (psu >= 0))
-    units = psu[near]
-    if not uses_pooled[near].any() and len(np.unique(units)) == len(units):
-        return min(df, len(seen) - len(first))
-    member = np.hstack([x[near, None] == x[first] for x in (cohort_code, pooled)])
-    size = member.sum(axis=0)
-    # The groups that subtract each mean, own (first half) or pooled.
-    member[:, : len(first)] &= ~uses_pooled[near, None]
-    member[:, len(first) :] &= uses_pooled[near, None]
-    subtracts = member.any(axis=1)
-    member, reached = member[subtracts], near[subtracts]
-    units = np.unique(psu[reached])
-    # Up to a factor, the units' scores are A @ shocks. For each mean,
-    # ``shocks`` and ``means`` count, per unit, the controls that enter it and
-    # the groups that subtract it, and ``size`` is the number of groups it is
-    # taken over: A is the sum of
-    # diag(keep * shocks) - scale * means @ shocks.T / size.
-    shocks = np.zeros((len(units), len(first)))
-    np.add.at(shocks, (np.searchsorted(units, psu[seen]), cohort), 1.0)
-    shocks = np.hstack([shocks, shocks])
-    means = np.zeros_like(shocks)
-    np.add.at(means, np.searchsorted(units, psu[reached]), member)
-    keep, scale = np.zeros(len(size)), np.ones(len(size))
-    factor = None if cohorts is None else cohorts.factor
-    keep[: len(first)] = scale[: len(first)] = 1.0 if factor is None else factor[first]
-    # The degrees of freedom are tr(A.T @ A)^2 / tr((A.T @ A)^2). A is written
-    # as diag(d) - L @ R.T to avoid a units x units matrix. Where one unit
-    # holds most of a mean, its diagonal entry nearly cancels; it is computed
-    # in d, which leaves only terms of the size of the others.
-    k = np.arange(len(size))
-    top = means.argmax(axis=0)
-    in_top, shocks_top = means[top, k], shocks[top, k]
-    R = np.hstack([shocks / size, shocks * in_top / size])
-    means[top, k] = R[top, len(k) + k] = shocks[top, k] = 0.0
-    d = shocks @ keep
-    np.add.at(d, top, shocks_top * (keep * size - scale * in_top) / size)
-    L = np.hstack([scale * means, scale * (np.arange(len(d))[:, None] == top)])
-    X = np.hstack([d[:, None] * L, R])
-    Y = np.hstack([R, d[:, None] * L - R @ (L.T @ L)])
-    YX = Y.T @ X
-    trace_2 = float((d**2).sum() - np.trace(YX))
-    if trace_2 <= 0:
-        return min(df, 0)
-    trace_4 = float((d**4).sum() - 2.0 * np.trace((d[:, None] ** 2 * Y).T @ X) + (YX * YX.T).sum())
-    return min(df, int(round(trace_2**2 / trace_4)))
+    ``cohorts`` holds the factors and pooled means of ``trends_nonparam``. When
+    controls are centered on pooled means, the result is at most the rounded
+    Satterthwaite degrees of freedom of the controls' part of the variance."""
+    if (
+        cohorts is None
+        or cohorts.pooled is None
+        or cohorts.uses_pooled is None
+        # Groups of other state sets count when controls enter their mean.
+        or not np.isin(cohorts.pooled[cohorts.uses_pooled], cohorts.pooled[controls]).any()
+    ):
+        return len(controls) - len(np.unique(cohort_code[controls]))
+    own = controls[~cohorts.uses_pooled[controls]]
+    enters = np.zeros((len(cohort_code), 1))
+    enters[controls] = 1.0
+    df = _satterthwaite_df([(enters, cohorts)], np.arange(len(cohort_code))[:, None])
+    bound = len(controls) - len(np.unique(cohort_code[own]))
+    return min(bound, int(round(df))) if np.isfinite(df) else min(bound, 0)
 
 
-def _cell_psu_codes(
-    obs_survey_info: Optional[Dict[str, Any]], all_groups: List[Any], all_periods: List[Any]
-) -> Optional[np.ndarray]:
-    """Survey design unit of each (group, period) cell: its PSU or, with
-    replicate weights, its set of weight-averaged replicate factors. Cells
-    with equal factors move together in every replicate, like one PSU. -1
-    without positive-weight rows; None without PSUs or replicates."""
-    resolved = (obs_survey_info or {}).get("resolved")
-    psu = getattr(resolved, "psu", None)
-    columns = None if resolved is None else _variance_replicate_columns(resolved)
-    if obs_survey_info is None or (psu is None and columns is None):
-        return None
-    weights = np.asarray(obs_survey_info["weights"], dtype=np.float64)
-    g = pd.Index(all_groups).get_indexer(np.asarray(obs_survey_info["group_ids"]))
-    t = pd.Index(all_periods).get_indexer(obs_survey_info["time_ids"])
-    rows = np.flatnonzero((g >= 0) & (t >= 0) & (weights > 0))
-    codes = np.full((len(all_groups), len(all_periods)), -1, dtype=np.int64)
-    if psu is not None:
-        codes[g[rows], t[rows]] = pd.factorize(np.asarray(psu)[rows])[0]
-        return codes
-    assert resolved is not None and columns is not None
-    w = weights[rows]
-    cell, used = pd.factorize(g[rows] * len(all_periods) + t[rows])
-    w_cell = np.bincount(cell, weights=w)
-    unit = np.zeros(len(used), dtype=np.int64)
-    for r in columns:
-        factor = np.asarray(resolved.replicate_weights[rows, r], dtype=np.float64)
+# Relative difference up to which two replicate factors count as equal: 0.1%, and
+# a little more, so that rounding does not decide for a difference of exactly 0.1%
+# (0.999 against 1).
+_SAME_FACTOR = 1e-3 * (1 + 1e-9)
+
+
+def _linked(factors: np.ndarray) -> np.ndarray:
+    """Component of each row, where rows are linked that differ in no column by
+    more than ``_SAME_FACTOR`` of the larger value."""
+    label = np.full(len(factors), -1, dtype=np.int64)
+    n_labels = 0
+    for first in range(len(factors)):
+        if label[first] >= 0:
+            continue
+        label[first] = n_labels
+        reached = [first]
+        while reached:
+            row = factors[reached.pop()]
+            near = np.flatnonzero(label < 0)
+            for column, value in enumerate(row):
+                if not len(near):
+                    break
+                other = factors[near, column]
+                near = near[np.abs(other - value) <= _SAME_FACTOR * np.maximum(other, value)]
+            label[near] = n_labels
+            reached.extend(near.tolist())
+        n_labels += 1
+    return label
+
+
+def _replicate_units(
+    resolved: Any, rows: np.ndarray, cell: np.ndarray, weights: np.ndarray
+) -> Tuple[np.ndarray, Any]:
+    """Survey units of a replicate design, for the cells ``cell`` of its
+    ``rows``. Returns the unit of each cell and, per unit and replicate, what
+    one unit of score adds to the root of the replicate's term in the variance,
+    up to a common constant: the largest is between 1/2 and 1, so that powers
+    of these terms neither overflow nor underflow.
+
+    A cell enters a replicate with its weight-averaged factor. Two cells agree
+    when their factors differ by at most ``_SAME_FACTOR`` of the larger one in
+    every replicate, as after rounding of the weights; cells that agree move
+    together, like one PSU. If A agrees with B and B with C, all three form a
+    unit even if A and C do not agree, so the units do not depend on the order
+    of the cells. A unit has the midpoint of its smallest and largest factor."""
+    from diff_diff.survey import _replicate_term_factors
+
+    active = _variance_replicate_columns(resolved)
+    assert active is not None
+    n_rep = resolved.n_replicates
+    all_weights = np.asarray(resolved.replicate_weights, dtype=np.float64)
+    w_cell = np.bincount(cell, weights=weights)
+    n_cells = len(w_cell)
+
+    def cell_factor(r: int) -> np.ndarray:
+        """Computed anew when needed: all replicates together are large."""
+        factor = all_weights[rows, r]
         if not resolved.combined_weights:
-            factor = factor * w
-        mean = np.bincount(cell, weights=factor) / w_cell
-        # Rounded, so that rounding error does not separate equal factors.
-        level = pd.factorize(np.rint(mean / (np.abs(mean).max() or 1.0) * 2**30))[0]
-        unit = pd.factorize(unit * len(used) + level)[0]
-    codes.ravel()[used] = unit
-    return codes
+            factor = factor * weights
+        return np.bincount(cell, weights=factor) / w_cell
+
+    columns = active[np.asarray((all_weights > 0).any(axis=0))[active]]
+    scale = np.ones(len(columns))
+    for f in _replicate_term_factors(resolved, np.ones(n_rep, dtype=bool), n_rep):
+        scale = scale * np.sqrt(f[columns] / (f[columns].max(initial=0.0) or 1.0))
+    # First split at gaps between neighbours, one replicate at a time: cells that
+    # agree are never separated here.
+    unit = np.zeros(n_cells, dtype=np.int64)
+    for r in range(n_rep):
+        factor = cell_factor(r)
+        order = np.lexsort((factor, unit))
+        low, high = factor[order[:-1]], factor[order[1:]]
+        apart = (np.diff(unit[order]) != 0) | (high - low > _SAME_FACTOR * high)
+        unit[order] = np.concatenate([[0], np.cumsum(apart)])
+
+    def ranges(r: int) -> Tuple[np.ndarray, np.ndarray]:
+        """Smallest and largest factor of each unit."""
+        factor = cell_factor(r)[by_unit]
+        return np.minimum.reduceat(factor, starts), np.maximum.reduceat(factor, starts)
+
+    # Then compare pairs, where a unit holds some that do not agree.
+    by_unit = np.argsort(unit, kind="stable")
+    starts = np.flatnonzero(np.diff(unit[by_unit], prepend=-1))
+    mixed = np.zeros(len(starts), dtype=bool)
+    for r in range(n_rep):
+        low, high = ranges(r)
+        mixed |= high - low > _SAME_FACTOR * high
+    if mixed.any():
+        cells = np.flatnonzero(mixed[unit])
+        factors = np.column_stack([cell_factor(r)[cells] for r in range(n_rep)])
+        for u in np.flatnonzero(mixed):
+            inside = np.flatnonzero(unit[cells] == u)
+            unit[cells[inside]] = unit.max() + 1 + _linked(factors[inside])
+        unit = np.unique(unit, return_inverse=True)[1]
+        by_unit = np.argsort(unit, kind="stable")
+        starts = np.flatnonzero(np.diff(unit[by_unit], prepend=-1))
+
+    deviations = np.empty((len(starts), len(columns)))
+    for k, r in enumerate(columns):
+        low, high = ranges(r)
+        deviations[:, k] = low + (high - low) / 2
+    center = np.ones(len(starts))
+    if not resolved.mse and len(columns):
+        center = np.zeros(len(starts))
+        for k in range(len(columns)):
+            center += deviations[:, k] / len(columns)
+    deviations = (deviations - center[:, None]) * scale
+    # A power of two, which leaves the digits as they are.
+    exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
+    return unit, np.ldexp(deviations, -exponent)
 
 
 def _warns_few_controls(few: Tuple[int, int], total: int, any_share: bool = False) -> bool:
@@ -6617,7 +7044,6 @@ def _did_m_few_controls(
     D_mat: np.ndarray,
     N_mat: np.ndarray,
     cohorts: _VarianceCohorts,
-    cell_psu: Optional[np.ndarray] = None,
 ) -> List[Tuple[int, int]]:
     """The two counts of ``_warns_few_controls`` over the joiners and over the
     leavers in ``DID_M``. Switches without any control are reported separately."""
@@ -6631,11 +7057,7 @@ def _did_m_few_controls(
             stable = np.flatnonzero(before & (D_mat[:, t] == d))
             switches = int((before & (D_mat[:, t] != d)).sum())
             if switches and len(stable):
-                df = _control_df(
-                    stable,
-                    cohort_code,
-                    None if cell_psu is None else cell_psu[:, t],
-                )
+                df = _control_df(stable, cohort_code)
                 n_few += switches * (df < _MIN_CONTROL_DF)
                 n_none += switches * (df < 1)
         counts.append((n_few, n_none))
@@ -6673,7 +7095,6 @@ def _compute_multi_horizon_dids(
     L_max: int,
     set_ids: Optional[np.ndarray] = None,
     cohorts: Optional[_VarianceCohorts] = None,
-    cell_psu: Optional[np.ndarray] = None,
 ) -> Dict[int, Dict[str, Any]]:
     """
     Compute the per-group building block ``DID_{g,l}`` and its aggregate
@@ -6809,12 +7230,7 @@ def _compute_multi_horizon_dids(
             if cohorts is not None and cohort_code is not None:
                 pool_key = (d_base, None if set_ids is None else set_ids[g], out_idx, ref_idx)
                 if pool_key not in few_pools:
-                    few_pools[pool_key] = _control_df(
-                        ctrl_pool,
-                        cohort_code,
-                        None if cell_psu is None else cell_psu[:, out_idx],
-                        cohorts,
-                    )
+                    few_pools[pool_key] = _control_df(ctrl_pool, cohort_code, cohorts)
                 few[0] += few_pools[pool_key] < _MIN_CONTROL_DF
                 few[1] += few_pools[pool_key] < 1
 
@@ -6874,36 +7290,6 @@ def _differenced_to_level_coef(coef: np.ndarray) -> np.ndarray:
     return level
 
 
-def _kish_cell_sizes(
-    group_ids: np.ndarray,
-    time_ids: np.ndarray,
-    weights: np.ndarray,
-    all_groups: List[Any],
-    all_periods: List[Any],
-) -> np.ndarray:
-    """
-    Kish effective size ``(sum_i w_i)^2 / sum_i w_i^2`` of each ``(g, t)``
-    cell, over positive-weight rows; 0 for empty cells.
-
-    The weighted cell mean of independent unit-variance outcomes has
-    variance ``sum w^2 / (sum w)^2``, the inverse of this size. Built on a
-    private frame so no caller column name can collide with it.
-    """
-    w = np.asarray(weights, dtype=float)
-    pos = w > 0
-    frame = pd.DataFrame(
-        {
-            "g": np.asarray(group_ids)[pos],
-            "t": np.asarray(time_ids)[pos],
-            "w": w[pos],
-            "w2": np.square(w[pos]),
-        }
-    )
-    sums = frame.groupby(["g", "t"])[["w", "w2"]].sum()
-    n_eff = (np.square(sums["w"]) / sums["w2"]).unstack("t")
-    return n_eff.reindex(index=all_groups, columns=all_periods).fillna(0.0).to_numpy(dtype=float)
-
-
 def _inverse_cell_size(N_mat: np.ndarray) -> np.ndarray:
     """``1 / N_{g,t}`` on observed cells, 0 elsewhere."""
     N_float = np.asarray(N_mat, dtype=float)
@@ -6914,7 +7300,6 @@ def _erased_share(
     level_coef: np.ndarray,
     erased: np.ndarray,
     inv_n: np.ndarray,
-    cell_psu: Optional[np.ndarray] = None,
 ) -> float:
     """
     Share of a score's variance carried by groups flagged in ``erased``.
@@ -6929,10 +7314,6 @@ def _erased_share(
     ``tau^2 / sigma^2``; its largest value over all ratios is the larger of
     the two endpoints, ``sigma^2`` only (``1 / N_{g,t}`` weights) and
     ``tau^2`` only (equal weights on observed cells), which is returned.
-    With ``cell_psu`` (``_cell_psu_codes``), a third endpoint is one shock
-    per survey design unit and period, shared by all groups in the unit:
-    coefficients then add up within a unit before they are squared, so a
-    unit that holds many flagged groups counts with its full weight.
     NaN when the score has no variance.
     """
     sq = level_coef * level_coef
@@ -6942,16 +7323,6 @@ def _erased_share(
         total = float(per_group.sum())
         if total > 0:
             shares.append(float(per_group[erased].sum() / total))
-    if cell_psu is not None:
-        g, t = np.nonzero((inv_n > 0) & (cell_psu >= 0))
-        # Dense codes: the raw keys can far outnumber the observed cells.
-        key = pd.factorize(cell_psu[g, t] * inv_n.shape[1] + t)[0]
-        lost, kept = (
-            float((np.bincount(key[m], weights=level_coef[g[m], t[m]]) ** 2).sum())
-            for m in (erased[g], ~erased[g])
-        )
-        if lost + kept > 0:
-            shares.append(lost / (lost + kept))
     return max(shares) if shares else float("nan")
 
 
@@ -6963,13 +7334,8 @@ class _ErasedShareSpec:
     inv_n: np.ndarray
     differenced: bool
     delta_horizons: Set[int]
-    # Per effect: (cohorts, active cells) -> groups whose cohort's
-    # score lands in one survey design unit; None without a survey.
-    erased_by_design: Optional[Callable[[_VarianceCohorts, Optional[np.ndarray]], np.ndarray]] = (
-        None
-    )
-    # Survey design unit of each cell (``_cell_psu_codes``).
-    cell_psu: Optional[np.ndarray] = None
+    # False in survey fits, which withhold inference instead.
+    shares: bool = True
     horizon_shares: Dict[int, float] = field(default_factory=dict)
     delta_share: float = float("nan")
     # Record the contrasts of the positive-weight horizons (survey fits
@@ -6979,8 +7345,9 @@ class _ErasedShareSpec:
     # or control, a contrast of that horizon between the cells ref and
     # ref + horizon. None until a contrast is recorded.
     delta_pairs: Optional[Dict[Tuple[int, int], np.ndarray]] = None
-    # Recentering spreads a cohort's cells to all of its members.
-    cohorts: Optional[_VarianceCohorts] = None
+    # Per horizon, in survey fits: recentering spreads a cohort's cells to
+    # all groups that subtract its mean.
+    cohorts: Dict[int, _VarianceCohorts] = field(default_factory=dict)
     # Test hook: when a dict, the raw per-horizon coefficient arrays
     # (before the level mapping) are kept here.
     coef_out: Optional[Dict[int, np.ndarray]] = None
@@ -7011,13 +7378,11 @@ def _erased_variance_warning(candidates: List[Tuple[str, float, float]]) -> Opti
         f"ChaisemartinDHaultfoeuille: cohort recentering removes most of the "
         f"variance of {', '.join(listed)}. Each percentage is the share "
         f"carried by groups that are alone in their (D_{{g,1}}, F_g, S_g) "
-        f"cohort, such as a lone never-treated control, or whose cohort's "
-        f"recentered scores for that effect land in one survey PSU (or one "
-        f"set of replicate factors) in each period that carries them (an "
-        f"approximation assuming a shock per PSU and period, a shock per "
+        f"cohort, such as a lone never-treated control (an "
+        f"approximation assuming a shock per "
         f"group and period, and row noise, taking the largest share over "
-        f"their relative sizes). Their influence-function values are zero or cancel inside "
-        f"that unit, so these standard errors omit that variance and can be "
+        f"their relative sizes). Their influence-function values are zero, "
+        f"so these standard errors omit that variance and can be "
         f"far too small. "
         f"Placebo, path and cumulated trend effects built on the same "
         f"comparisons are likely affected too. Point estimates are "
@@ -7040,6 +7405,7 @@ def _compute_per_group_if_multi_horizon(
     switcher_subset_mask: Optional[np.ndarray] = None,
     *,
     erased_share_spec: Optional[_ErasedShareSpec] = None,
+    coef_out: Optional[Dict[int, Tuple[np.ndarray, np.ndarray]]] = None,
 ) -> Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]]:
     """
     Compute per-group influence function ``U^G_{g,l}`` for ``l = 1..L_max``.
@@ -7081,6 +7447,10 @@ def _compute_per_group_if_multi_horizon(
         ``delta_horizons`` are summed into ``delta_share``: every positive-
         weight horizon enters the cost-benefit score with the same factor
         ``1 / total_dose``. One coefficient array is alive per horizon.
+        Survey fits (``shares`` False) use only its ``delta_pairs``.
+    coef_out : dict, optional
+        When a dict, receives for each horizon the coefficients of the score
+        on the outcome cells and on the reference cells (``_SurveyEffects``).
 
     Returns
     -------
@@ -7108,32 +7478,18 @@ def _compute_per_group_if_multi_horizon(
 
     results: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
     delta_coef: Optional[np.ndarray] = None
-    # Periods carrying each group's delta score (any positive-weight
-    # horizon), for the design-unit part of the erased mask.
-    delta_carried: Optional[np.ndarray] = None
-
-    def _erased_for(active: Optional[np.ndarray]) -> np.ndarray:
-        assert erased_share_spec is not None
-        fn = erased_share_spec.erased_by_design
-        if fn is None or erased_share_spec.cohorts is None or active is None:
-            return erased_share_spec.erased
-        return erased_share_spec.erased | fn(erased_share_spec.cohorts, active)
-
     for l in range(1, L_max + 1):  # noqa: E741
         U_l = np.zeros(n_groups, dtype=float)
         U_per_period_l: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float) if compute_per_period else None
         )
         coef_l: Optional[np.ndarray] = (
-            np.zeros((n_groups, n_periods), dtype=float) if erased_share_spec is not None else None
-        )
-        # Coefficients placed where the per-period attribution puts the
-        # score (the outcome cell), for the design-unit erased mask.
-        pcoef_l: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float)
-            if erased_share_spec is not None and erased_share_spec.erased_by_design is not None
+            if coef_out is not None or (erased_share_spec is not None and erased_share_spec.shares)
             else None
         )
+        # The part of the coefficients on the reference cells.
+        rcoef_l = None if coef_l is None else np.zeros_like(coef_l)
         pairs_l: Optional[Dict[Tuple[int, int], np.ndarray]] = None
         if (
             erased_share_spec is not None
@@ -7190,11 +7546,9 @@ def _compute_per_group_if_multi_horizon(
             U_l[g] += S_g * switcher_change
             if U_per_period_l is not None:
                 U_per_period_l[g, out_idx] += S_g * switcher_change
-            if coef_l is not None:
+            if coef_l is not None and rcoef_l is not None:
                 coef_l[g, out_idx] += S_g
-                coef_l[g, ref_idx] -= S_g
-            if pcoef_l is not None:
-                pcoef_l[g, out_idx] += S_g
+                rcoef_l[g, ref_idx] -= S_g
             pair_mask: Optional[np.ndarray] = None
             if pairs_l is not None:
                 pair_mask = pairs_l.setdefault((int(ref_idx), l), np.zeros(n_groups, dtype=bool))
@@ -7208,42 +7562,34 @@ def _compute_per_group_if_multi_horizon(
             U_l[ctrl_pool] -= ctrl_contrib
             if U_per_period_l is not None:
                 U_per_period_l[ctrl_pool, out_idx] -= ctrl_contrib
-            if coef_l is not None:
+            if coef_l is not None and rcoef_l is not None:
                 coef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
-                coef_l[ctrl_pool, ref_idx] += S_g / n_ctrl
-            if pcoef_l is not None:
-                pcoef_l[ctrl_pool, out_idx] -= S_g / n_ctrl
+                rcoef_l[ctrl_pool, ref_idx] += S_g / n_ctrl
             if pair_mask is not None:
                 pair_mask[ctrl_pool] = True
 
         results[l] = (U_l, U_per_period_l)
 
-        if erased_share_spec is not None and coef_l is not None:
+        if coef_l is None or rcoef_l is None:
+            continue
+        if coef_out is not None:
+            coef_out[l] = (coef_l, rcoef_l)
+        if erased_share_spec is not None and erased_share_spec.shares:
+            coef_l = coef_l + rcoef_l
             if erased_share_spec.coef_out is not None:
                 erased_share_spec.coef_out[l] = coef_l.copy()
             level_l = (
                 _differenced_to_level_coef(coef_l) if erased_share_spec.differenced else coef_l
             )
-            active_l = _active_cells(pcoef_l) if pcoef_l is not None else None
             erased_share_spec.horizon_shares[l] = _erased_share(
-                level_l, _erased_for(active_l), erased_share_spec.inv_n, erased_share_spec.cell_psu
+                level_l, erased_share_spec.erased, erased_share_spec.inv_n
             )
             if l in erased_share_spec.delta_horizons:
-                if delta_coef is None:
-                    delta_coef = level_l
-                else:
-                    delta_coef += level_l
-                if active_l is not None:
-                    delta_carried = (
-                        active_l if delta_carried is None else (delta_carried | active_l)
-                    )
+                delta_coef = level_l if delta_coef is None else delta_coef + level_l
 
-    if erased_share_spec is not None and delta_coef is not None:
+    if delta_coef is not None and erased_share_spec is not None:
         erased_share_spec.delta_share = _erased_share(
-            delta_coef,
-            _erased_for(delta_carried),
-            erased_share_spec.inv_n,
-            erased_share_spec.cell_psu,
+            delta_coef, erased_share_spec.erased, erased_share_spec.inv_n
         )
 
     return results
@@ -7433,6 +7779,8 @@ def _compute_path_effects(
     obs_survey_info: Optional[Dict[str, Any]] = None,
     eligible_groups: Optional[List[Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
+    survey_effects: Optional[_SurveyEffects] = None,
+    differenced: bool = False,
     drop_larger_lower: bool = True,
 ) -> Optional[Dict[Tuple[int, ...], Dict[str, Any]]]:
     """
@@ -7459,10 +7807,8 @@ def _compute_path_effects(
         cell allocator unconditionally). Under replicate weights every
         per-(path, l) fit appends ``n_valid`` to
         ``replicate_n_valid_list`` so the final ``df_survey`` reflects
-        all per-path fits; the post-call ``_refresh_path_inference``
-        re-runs ``safe_inference`` on every populated entry so the
-        stored ``t_stat`` / ``p_value`` / ``conf_int`` use the final
-        ``df_survey`` rather than the compute-time snapshot.
+        all per-path fits. ``fit()`` recomputes the inference of every
+        entry at the end (``_SurveyEffects.infer``).
 
     Returns an empty dict ``{}`` when ``by_path`` was requested but no
     switcher group has a complete ``[F_g - 1, F_g - 1 + L_max]`` window
@@ -7542,7 +7888,9 @@ def _compute_path_effects(
         switcher_mask = path_to_group_mask[path]
         n_path_groups = int(switcher_mask.sum())
 
+        coef: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         per_path_if = _compute_per_group_if_multi_horizon(
+            coef_out=None if survey_effects is None else coef,
             D_mat=D_mat,
             Y_mat=Y_mat,
             N_mat=N_mat,
@@ -7588,6 +7936,10 @@ def _compute_path_effects(
             # survey, route through _survey_se_from_group_if (cell-period
             # allocator). Otherwise plug-in with path-specific divisor
             # (joiners/leavers pattern).
+            if survey_effects is not None:
+                cohorts_eligible = survey_effects.cohorts(
+                    (path, l_h), coef[l_h], cohorts, differenced
+                ).select(eligible_mask_var)
             U_centered_path = _cohort_recenter(U_l_path_elig, cohorts_eligible)
             if obs_survey_info is None:
                 se_path = _plugin_se(U_centered=U_centered_path, divisor=n_l_path)
@@ -7802,6 +8154,8 @@ def _compute_path_placebos(
     obs_survey_info: Optional[Dict[str, Any]] = None,
     eligible_groups: Optional[List[Any]] = None,
     replicate_n_valid_list: Optional[List[int]] = None,
+    survey_effects: Optional[_SurveyEffects] = None,
+    differenced: bool = False,
 ) -> Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]]:
     """
     Compute per-path backward-horizon placebos ``DID^{pl}_{path, l}``.
@@ -7820,10 +8174,9 @@ def _compute_path_placebos(
       ``_survey_se_from_group_if`` (analytical Binder TSL cell-period
       allocator; replicate-weight designs use the cell allocator
       unconditionally). Under replicate weights, every per-(path, lag)
-      fit appends ``n_valid`` to ``replicate_n_valid_list``, and the
-      shared post-call ``_refresh_path_inference`` re-runs
-      ``safe_inference`` on every populated entry so the stored
-      inference fields use the final ``df_survey``.
+      fit appends ``n_valid`` to ``replicate_n_valid_list``, and
+      ``fit()`` recomputes the inference of every entry at the end
+      (``_SurveyEffects.infer``).
 
     Inner-dict keys are **negative** ints (-l for lag l) to match the
     overall ``placebo_event_study`` convention, so a unified
@@ -7877,7 +8230,9 @@ def _compute_path_placebos(
     for path in selected_paths:
         switcher_mask = path_to_group_mask[path]
 
+        coef: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         per_path_pl_if = _compute_per_group_if_placebo_horizon(
+            coef_out=None if survey_effects is None else coef,
             D_mat=D_mat,
             Y_mat=Y_mat,
             N_mat=N_mat,
@@ -7919,6 +8274,10 @@ def _compute_path_placebos(
             U_pl_l_path_elig = U_pl_l_path[eligible_mask_var]
             effect_pl_path = float(U_pl_l_path.sum() / n_pl_l_path)
 
+            if survey_effects is not None:
+                cohorts_eligible = survey_effects.cohorts(
+                    (path, -lag_l), coef[lag_l], cohorts, differenced
+                ).select(eligible_mask_var)
             U_centered_pl_path = _cohort_recenter(U_pl_l_path_elig, cohorts_eligible)
             if obs_survey_info is None:
                 se_pl_path = _plugin_se(U_centered=U_centered_pl_path, divisor=n_pl_l_path)
@@ -8311,6 +8670,7 @@ def _compute_per_group_if_placebo_horizon(
     set_ids: Optional[np.ndarray] = None,
     compute_per_period: bool = True,
     switcher_subset_mask: Optional[np.ndarray] = None,
+    coef_out: Optional[Dict[int, Tuple[np.ndarray, np.ndarray]]] = None,
 ) -> Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]]:
     """
     Compute per-group influence function for placebo horizons.
@@ -8337,6 +8697,9 @@ def _compute_per_group_if_placebo_horizon(
         ``by_path`` placebos to zero out switcher contributions for
         groups not in the selected path. Default ``None`` preserves the
         legacy behavior of iterating over all switchers.
+    coef_out : dict, optional
+        As in ``_compute_per_group_if_multi_horizon``, for the backward and
+        the reference cells of each lag.
 
     Returns
     -------
@@ -8363,6 +8726,8 @@ def _compute_per_group_if_placebo_horizon(
 
     for l in range(1, L_max + 1):  # noqa: E741
         U_pl = np.zeros(n_groups, dtype=float)
+        if coef_out is not None:
+            coef_out[l] = (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
         U_per_period_pl: Optional[np.ndarray] = (
             np.zeros((n_groups, n_periods), dtype=float) if compute_per_period else None
         )
@@ -8426,6 +8791,10 @@ def _compute_per_group_if_placebo_horizon(
             U_pl[ctrl_pool] -= ctrl_contrib
             if U_per_period_pl is not None:
                 U_per_period_pl[ctrl_pool, backward_idx] -= ctrl_contrib
+            if coef_out is not None:
+                for sign, coef, idx in zip((1.0, -1.0), coef_out[l], (backward_idx, ref_idx)):
+                    coef[g, idx] += sign * S_g
+                    coef[ctrl_pool, idx] -= sign * S_g / n_ctrl
 
         results[l] = (U_pl, U_per_period_pl)
 
@@ -8441,9 +8810,8 @@ def _compute_multi_horizon_placebos(
     switch_direction: np.ndarray,
     T_g: np.ndarray,
     L_max: int,
-    cohorts: _VarianceCohorts,
+    cohorts: Optional[_VarianceCohorts] = None,
     set_ids: Optional[np.ndarray] = None,
-    cell_psu: Optional[np.ndarray] = None,
 ) -> Dict[int, Dict[str, Any]]:
     """
     Compute dynamic placebo estimators ``DID^{pl}_l`` for ``l = 1..L_pl_max``.
@@ -8481,7 +8849,7 @@ def _compute_multi_horizon_placebos(
 
     results: Dict[int, Dict[str, Any]] = {}
     a11_placebo_warnings: List[str] = []
-    cohort_code = cohorts.codes
+    cohort_code = None if cohorts is None else cohorts.codes
 
     for l in range(1, L_max + 1):  # noqa: E741
         eligible = np.zeros(n_groups, dtype=bool)
@@ -8552,16 +8920,12 @@ def _compute_multi_horizon_placebos(
                 a11_placebo_warnings.append(f"placebo lag {l}, group_idx {g}: no controls")
                 continue
 
-            pool_key = (d_base, None if set_ids is None else set_ids[g], ref_idx)
-            if pool_key not in few_pools:
-                few_pools[pool_key] = _control_df(
-                    ctrl_pool,
-                    cohort_code,
-                    None if cell_psu is None else cell_psu[:, backward_idx],
-                    cohorts,
-                )
-            few[0] += few_pools[pool_key] < _MIN_CONTROL_DF
-            few[1] += few_pools[pool_key] < 1
+            if cohorts is not None and cohort_code is not None:
+                pool_key = (d_base, None if set_ids is None else set_ids[g], ref_idx)
+                if pool_key not in few_pools:
+                    few_pools[pool_key] = _control_df(ctrl_pool, cohort_code, cohorts)
+                few[0] += few_pools[pool_key] < _MIN_CONTROL_DF
+                few[1] += few_pools[pool_key] < 1
 
             ctrl_changes = Y_mat[ctrl_pool, backward_idx] - Y_mat[ctrl_pool, ref_idx]
             ctrl_avg = float(ctrl_changes.mean())
@@ -8785,8 +9149,7 @@ def _compute_full_per_group_contributions(
     a11_minus_zeroed_arr: np.ndarray,
     side: str = "overall",
     compute_per_period: bool = True,
-    level_coef_out: Optional[Tuple[np.ndarray, np.ndarray]] = None,
-    period_coef_out: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    coef_out: Optional[Tuple[np.ndarray, np.ndarray]] = None,
 ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
     """
     Compute the per-group influence function ``U^G_g`` for ``DID_M``,
@@ -8831,15 +9194,11 @@ def _compute_full_per_group_contributions(
           (only the joiners + stable_0 terms)
         - ``"leavers"``: returns ``U^G_g`` such that ``U.sum() == leaver_total * DID_-``
           (only the leavers + stable_1 terms, with the leavers side's sign convention)
-    level_coef_out : tuple of two np.ndarray of shape (n_groups, n_periods), optional
-        When supplied, the joiners-side and leavers-side scores are also
-        accumulated as signed coefficients on the outcome levels: a
-        coefficient ``c`` on ``(Y_{g,t} - Y_{g,t-1})`` adds ``+c`` at ``t``
-        and ``-c`` at ``t - 1`` of the first (joiners) or second (leavers)
-        array. Only the sides included by ``side`` are filled.
-    period_coef_out : tuple of two np.ndarray of shape (n_groups, n_periods), optional
-        The same coefficients placed as the per-period attribution places
-        the score: ``c`` at ``t`` only (joiners side, leavers side).
+    coef_out : tuple of two np.ndarray of shape (n_groups, n_periods), optional
+        When supplied, the score is also accumulated as signed coefficients
+        on the outcome levels: a coefficient ``c`` on ``(Y_{g,t} -
+        Y_{g,t-1})`` adds ``+c`` at ``t`` of the first array and ``-c`` at
+        ``t - 1`` of the second.
 
     Returns
     -------
@@ -8907,15 +9266,10 @@ def _compute_full_per_group_contributions(
             if U_per_period is not None:
                 U_per_period[joiner_mask, t_idx] += y_diff[joiner_mask]
                 U_per_period[stable0_mask, t_idx] -= (n_10_t / n_00_t) * y_diff[stable0_mask]
-            if level_coef_out is not None:
-                coef_j = level_coef_out[0]
-                coef_j[joiner_mask, t_idx] += 1.0
-                coef_j[joiner_mask, t_idx - 1] -= 1.0
-                coef_j[stable0_mask, t_idx] -= n_10_t / n_00_t
-                coef_j[stable0_mask, t_idx - 1] += n_10_t / n_00_t
-            if period_coef_out is not None:
-                period_coef_out[0][joiner_mask, t_idx] += 1.0
-                period_coef_out[0][stable0_mask, t_idx] -= n_10_t / n_00_t
+            if coef_out is not None:
+                for sign, coef, col in zip((1.0, -1.0), coef_out, (t_idx, t_idx - 1)):
+                    coef[joiner_mask, col] += sign
+                    coef[stable0_mask, col] -= sign * n_10_t / n_00_t
 
         # Leavers side (-y_diff for leavers; +(n_01/n_11)*y_diff for stable_1)
         if (
@@ -8929,15 +9283,10 @@ def _compute_full_per_group_contributions(
             if U_per_period is not None:
                 U_per_period[leaver_mask, t_idx] -= y_diff[leaver_mask]
                 U_per_period[stable1_mask, t_idx] += (n_01_t / n_11_t) * y_diff[stable1_mask]
-            if level_coef_out is not None:
-                coef_lv = level_coef_out[1]
-                coef_lv[leaver_mask, t_idx] -= 1.0
-                coef_lv[leaver_mask, t_idx - 1] += 1.0
-                coef_lv[stable1_mask, t_idx] += n_01_t / n_11_t
-                coef_lv[stable1_mask, t_idx - 1] -= n_01_t / n_11_t
-            if period_coef_out is not None:
-                period_coef_out[1][leaver_mask, t_idx] -= 1.0
-                period_coef_out[1][stable1_mask, t_idx] += n_01_t / n_11_t
+            if coef_out is not None:
+                for sign, coef, col in zip((1.0, -1.0), coef_out, (t_idx, t_idx - 1)):
+                    coef[leaver_mask, col] -= sign
+                    coef[stable1_mask, col] += sign * n_01_t / n_11_t
 
     return U, U_per_period
 
@@ -8956,10 +9305,10 @@ def _cohort_recenter(
     grand mean — using a grand mean silently produces a smaller,
     incorrect variance.
 
-    With ``trends_nonparam`` (``_variance_cohorts``) the centered scores are
-    multiplied by ``cohorts.factor``, and the groups flagged in
-    ``cohorts.uses_pooled`` are instead centered, without a factor, on the
-    mean of the cohort that ignores the state set.
+    With ``trends_nonparam`` and in survey fits the centered scores are
+    multiplied by ``cohorts.factor``, and with ``trends_nonparam`` the groups
+    flagged in ``cohorts.uses_pooled`` are instead centered on the mean of the
+    cohort that ignores the state set.
 
     ``U`` holds one score per group, or one row per group (columns are then
     recentered separately).
@@ -8979,6 +9328,9 @@ def _cohort_recenter(
             in_pooled = cohorts.pooled == k
             member = in_pooled & cohorts.uses_pooled
             U_centered[member] = U[member] - U[in_pooled].mean(axis=0)
+            if cohorts.factor is not None:
+                factor = cohorts.factor[member]
+                U_centered[member] *= factor if U.ndim == 1 else factor[:, None]
     return U_centered
 
 
@@ -8998,7 +9350,7 @@ def _cohort_recenter_per_period(
             = U[g] - cohort_mean_of_U[cohort(g)]
             = U_centered[g]
 
-    and also with the factor and the pooled means of ``trends_nonparam``,
+    and also with the factors and the pooled means of ``trends_nonparam``,
     which are the same in every column. Hence the cell-level Binder TSL aggregation telescopes to the same
     group-level sum produced by ``_cohort_recenter`` on ``U``, giving
     byte-identical variance under within-group-constant PSU (old
@@ -9026,11 +9378,7 @@ def _compute_cohort_recentered_inputs(
     cohorts: _VarianceCohorts,
     compute_per_period: bool = True,
     erased_share_out: Optional[Dict[str, float]] = None,
-    erased_share_cell_size: Optional[np.ndarray] = None,
-    erased_by_design: Optional[
-        Callable[[_VarianceCohorts, Optional[np.ndarray]], np.ndarray]
-    ] = None,
-    cell_psu: Optional[np.ndarray] = None,
+    survey_effects: Optional[_SurveyEffects] = None,
 ) -> Tuple[
     np.ndarray,  # U_centered_overall (n_eligible,)
     int,  # n_groups_for_overall
@@ -9092,8 +9440,9 @@ def _compute_cohort_recentered_inputs(
     When ``erased_share_out`` is a dict, it receives the share of each
     score's variance carried by groups that cohort recentering zeroes
     (``"overall"``, ``"joiners"``, ``"leavers"``; see ``_erased_share``),
-    with cells sized by ``erased_share_cell_size`` (default ``N_mat``) and
-    design units ``cell_psu``.
+    with cells sized by ``N_mat``.
+    ``survey_effects`` corrects the three scores in survey fits, under the
+    names ``"DID_M"``, ``"DID_+"`` and ``"DID_-"``.
     """
     n_groups, n_periods = D_mat.shape
 
@@ -9116,133 +9465,55 @@ def _compute_cohort_recentered_inputs(
 
     n_groups_dropped_never_switching = int((switch_direction == 0).sum())
     eligible_mask = cohorts.eligible
-    cohorts_eligible = cohorts.select(eligible_mask)
     n_cohorts = cohorts.n_cohorts
+    inv_n = _inverse_cell_size(N_mat)
 
-    # Level coefficients for the erased-variance share: two transient
-    # arrays (joiners side, leavers side), filled by the overall call.
-    share_coef: Optional[Tuple[np.ndarray, np.ndarray]] = (
-        (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
-        if erased_share_out is not None
-        else None
-    )
-    # Coefficients placed where the per-period attribution puts the score,
-    # for the design-unit part of the erased mask (survey fits only).
-    period_coef: Optional[Tuple[np.ndarray, np.ndarray]] = (
-        (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
-        if erased_share_out is not None and erased_by_design is not None
-        else None
-    )
-
-    # Compute the full IF vectors + per-period attributions via the
-    # helper. Skip the O(n_groups * n_periods) per-period tensor
-    # allocation when the caller won't use it (no survey design).
-    U_overall_full, U_per_period_overall_full = _compute_full_per_group_contributions(
-        D_mat=D_mat,
-        Y_mat=Y_mat,
-        N_mat=N_mat,
-        n_10_t_arr=n_10_t_arr,
-        n_00_t_arr=n_00_t_arr,
-        n_01_t_arr=n_01_t_arr,
-        n_11_t_arr=n_11_t_arr,
-        a11_plus_zeroed_arr=a11_plus_zeroed_arr,
-        a11_minus_zeroed_arr=a11_minus_zeroed_arr,
-        side="overall",
-        compute_per_period=compute_per_period,
-        level_coef_out=share_coef,
-        period_coef_out=period_coef,
-    )
-    U_joiners_full, U_per_period_joiners_full = _compute_full_per_group_contributions(
-        D_mat=D_mat,
-        Y_mat=Y_mat,
-        N_mat=N_mat,
-        n_10_t_arr=n_10_t_arr,
-        n_00_t_arr=n_00_t_arr,
-        n_01_t_arr=n_01_t_arr,
-        n_11_t_arr=n_11_t_arr,
-        a11_plus_zeroed_arr=a11_plus_zeroed_arr,
-        a11_minus_zeroed_arr=a11_minus_zeroed_arr,
-        side="joiners",
-        compute_per_period=compute_per_period,
-    )
-    U_leavers_full, U_per_period_leavers_full = _compute_full_per_group_contributions(
-        D_mat=D_mat,
-        Y_mat=Y_mat,
-        N_mat=N_mat,
-        n_10_t_arr=n_10_t_arr,
-        n_00_t_arr=n_00_t_arr,
-        n_01_t_arr=n_01_t_arr,
-        n_11_t_arr=n_11_t_arr,
-        a11_plus_zeroed_arr=a11_plus_zeroed_arr,
-        a11_minus_zeroed_arr=a11_minus_zeroed_arr,
-        side="leavers",
-        compute_per_period=compute_per_period,
-    )
-
-    if erased_share_out is not None and share_coef is not None:
-        erased = cohorts.erased
-
-        def _erased_for(coef: Optional[np.ndarray]) -> np.ndarray:
-            if erased_by_design is None or coef is None:
-                return erased
-            return erased | erased_by_design(cohorts, _active_cells(coef))
-
-        inv_n = _inverse_cell_size(
-            N_mat if erased_share_cell_size is None else erased_share_cell_size
+    # Per side: the full IF vector and its per-period attribution, restricted
+    # to variance-eligible groups (without singleton-baseline ones) and
+    # cohort-recentered. The per-period tensor serves the cell-period survey
+    # allocator. Column-wise centering preserves sum_t U_centered_pp[g, t] =
+    # U_centered[g], so Binder TSL PSU-level aggregation telescopes to the
+    # same group-level sum under within-group-constant PSU (byte-identical to
+    # the old allocator). Under within-group-varying PSU the per-cell
+    # attribution follows the library's post-period convention - a formal
+    # derivation from the observation-level survey linearization is an open
+    # question tracked in DEFERRED.md. It is not allocated without a survey.
+    centered: Dict[str, Tuple[np.ndarray, Optional[np.ndarray]]] = {}
+    for side, name in (("overall", "DID_M"), ("joiners", "DID_+"), ("leavers", "DID_-")):
+        coef: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        if erased_share_out is not None or survey_effects is not None:
+            coef = (np.zeros((n_groups, n_periods)), np.zeros((n_groups, n_periods)))
+        U_full, U_per_period_full = _compute_full_per_group_contributions(
+            D_mat=D_mat,
+            Y_mat=Y_mat,
+            N_mat=N_mat,
+            n_10_t_arr=n_10_t_arr,
+            n_00_t_arr=n_00_t_arr,
+            n_01_t_arr=n_01_t_arr,
+            n_11_t_arr=n_11_t_arr,
+            a11_plus_zeroed_arr=a11_plus_zeroed_arr,
+            a11_minus_zeroed_arr=a11_minus_zeroed_arr,
+            side=side,
+            compute_per_period=compute_per_period,
+            coef_out=coef,
         )
-        coef_joiners, coef_leavers = share_coef
-        pc_j, pc_lv = period_coef if period_coef is not None else (None, None)
-        erased_share_out["joiners"] = _erased_share(
-            coef_joiners, _erased_for(pc_j), inv_n, cell_psu
+        side_cohorts = cohorts
+        if coef is not None and survey_effects is not None:
+            side_cohorts = survey_effects.cohorts(name, coef, cohorts, differenced=False)
+        elif coef is not None and erased_share_out is not None:
+            erased_share_out[side] = _erased_share(coef[0] + coef[1], cohorts.erased, inv_n)
+        side_cohorts = side_cohorts.select(eligible_mask)
+        centered[side] = (
+            _cohort_recenter(U_full[eligible_mask], side_cohorts),
+            (
+                None
+                if U_per_period_full is None
+                else _cohort_recenter_per_period(U_per_period_full[eligible_mask], side_cohorts)
+            ),
         )
-        erased_share_out["leavers"] = _erased_share(
-            coef_leavers, _erased_for(pc_lv), inv_n, cell_psu
-        )
-        coef_joiners += coef_leavers
-        if pc_j is not None and pc_lv is not None:
-            pc_j += pc_lv
-        erased_share_out["overall"] = _erased_share(
-            coef_joiners, _erased_for(pc_j), inv_n, cell_psu
-        )
-        del share_coef, coef_joiners, coef_leavers, period_coef, pc_j, pc_lv
-
-    # Restrict to variance-eligible groups (drop singleton-baseline groups)
-    U_overall = U_overall_full[eligible_mask]
-    U_joiners = U_joiners_full[eligible_mask]
-    U_leavers = U_leavers_full[eligible_mask]
-
-    # Cohort-recenter each IF vector (group level for plug-in path)
-    U_centered_overall = _cohort_recenter(U_overall, cohorts_eligible)
-    U_centered_joiners = _cohort_recenter(U_joiners, cohorts_eligible)
-    U_centered_leavers = _cohort_recenter(U_leavers, cohorts_eligible)
-
-    # Per-period cohort recentering for the cell-period survey allocator.
-    # Column-wise centering preserves sum_t U_centered_pp[g, t] =
-    # U_centered[g], so Binder TSL PSU-level aggregation telescopes to
-    # the same group-level sum under within-group-constant PSU (byte-
-    # identical to the old allocator). Under within-group-varying PSU
-    # the per-cell attribution follows the library's post-period
-    # convention — a formal derivation from the observation-level
-    # survey linearization is an open question tracked in DEFERRED.md.
-    # Skip entirely when the 2D tensor was not computed.
-    if U_per_period_overall_full is not None:
-        U_centered_pp_overall: Optional[np.ndarray] = _cohort_recenter_per_period(
-            U_per_period_overall_full[eligible_mask], cohorts_eligible
-        )
-    else:
-        U_centered_pp_overall = None
-    if U_per_period_joiners_full is not None:
-        U_centered_pp_joiners: Optional[np.ndarray] = _cohort_recenter_per_period(
-            U_per_period_joiners_full[eligible_mask], cohorts_eligible
-        )
-    else:
-        U_centered_pp_joiners = None
-    if U_per_period_leavers_full is not None:
-        U_centered_pp_leavers: Optional[np.ndarray] = _cohort_recenter_per_period(
-            U_per_period_leavers_full[eligible_mask], cohorts_eligible
-        )
-    else:
-        U_centered_pp_leavers = None
+    U_centered_overall, U_centered_pp_overall = centered["overall"]
+    U_centered_joiners, U_centered_pp_joiners = centered["joiners"]
+    U_centered_leavers, U_centered_pp_leavers = centered["leavers"]
 
     # Eligible group IDs for survey IF expansion
     eligible_group_ids = [all_groups[g] for g in range(n_groups) if eligible_mask[g]]
@@ -9450,11 +9721,14 @@ def _delta_endpoints_differ(
 
     contrasts: List[Tuple[np.ndarray, np.ndarray]] = []
     for (ref, lag), mask in sorted(spec.delta_pairs.items()):
-        if spec.cohorts is not None:
-            entered = mask & spec.cohorts.eligible
-            mask = mask | spec.cohorts.by_reference(
-                lambda ids: np.isin(ids, ids[entered])  # noqa: B023
-            )
+        cohorts = spec.cohorts.get(lag)
+        if cohorts is not None:
+            entered = mask & cohorts.eligible
+            reached = np.isin(cohorts.ids, cohorts.ids[entered])
+            if cohorts.pooled is not None and cohorts.uses_pooled is not None:
+                in_pooled = np.isin(cohorts.pooled, cohorts.pooled[entered])
+                reached = np.where(cohorts.uses_pooled, in_pooled, reached)
+            mask = mask | reached
         g_sel = np.flatnonzero(mask & ~spec.erased)
         c0 = g_sel * n_periods + ref
         c1 = g_sel * n_periods + ref + lag
@@ -9502,7 +9776,6 @@ def _design_constant_by_key(
     codes: np.ndarray,
     rows: np.ndarray,
     w_rows: np.ndarray,
-    cell_codes: Optional[np.ndarray] = None,
     stop_early: bool = False,
 ) -> Optional[np.ndarray]:
     """For each key code ``0..K-1`` of the given rows, whether the survey
@@ -9510,10 +9783,6 @@ def _design_constant_by_key(
     designs) one factor per variance replicate column
     (``_variance_replicate_columns``; ``w_r / w`` for combined weights).
 
-    With ``cell_codes`` (one code per row, each cell inside one key), the
-    replicate factors are first averaged within each cell with the survey
-    weights, the factor a cell's score sees when the allocator spreads it
-    over the cell's rows by weight, and the cells' averages are compared.
     ``stop_early`` returns as soon as some key is found to vary (the
     remaining keys are then left True). None when the design has neither
     a PSU column nor variance replicate columns, so rows are not grouped
@@ -9536,23 +9805,12 @@ def _design_constant_by_key(
         assert cols is not None
         rep_arr = np.asarray(resolved.replicate_weights, dtype=np.float64)
         combined = bool(getattr(resolved, "combined_weights", True))
-        if cell_codes is not None:
-            cell_w = np.bincount(cell_codes, weights=w_rows)
-            cell_key = np.zeros(len(cell_w), dtype=int)
-            cell_key[cell_codes] = codes
-            key_of = cell_key
-        else:
-            key_of = codes
         block = 32
         for start in range(0, len(cols), block):
             factors = rep_arr[np.ix_(rows, cols[start : start + block])]
             if combined:
                 factors = factors / w_rows[:, None]
-            if cell_codes is not None:
-                sums = np.zeros((len(cell_w), factors.shape[1]))
-                np.add.at(sums, cell_codes, factors * w_rows[:, None])
-                factors = sums / cell_w[:, None]
-            grouped = pd.DataFrame(factors).groupby(key_of)
+            grouped = pd.DataFrame(factors).groupby(codes)
             k_max = grouped.max().reindex(range(n_keys)).to_numpy()
             k_min = grouped.min().reindex(range(n_keys)).to_numpy()
             # Relative to each key's own factor size in each column, so a
@@ -9593,109 +9851,6 @@ def _survey_design_splits_groups(
     codes = pd.factorize(np.asarray(group_ids)[pos])[0]
     constant = _design_constant_by_key(resolved, codes, rows, w[pos], stop_early=True)
     return constant is not None and not bool(constant.all())
-
-
-def _cohort_design_constancy(
-    resolved: Any,
-    group_ids: np.ndarray,
-    time_ids: np.ndarray,
-    weights: np.ndarray,
-    all_groups: List[Any],
-    all_periods: List[Any],
-    cohort_ids: np.ndarray,
-) -> Optional[Tuple[str, np.ndarray]]:
-    """Where each variance cohort sits in the survey design, for
-    ``_design_erased_groups``.
-
-    Cohort recentering makes a cohort's scores sum to zero, so when the
-    cohort's score lands in a single design unit (one PSU, or one
-    weight-averaged factor per variance replicate column) its
-    contributions cancel inside that unit's total, inside every replicate
-    estimate and under the PSU-level bootstrap, and none of its outcome
-    variance reaches the standard error, as for a cohort of one.
-
-    When no group's rows differ in design (``_survey_design_splits_groups``
-    is False) the variance works on group-level scores, and the result is
-    ``("group", flags)``: per group, whether its whole cohort shares one
-    design unit. Otherwise the cell allocator places the per-period,
-    per-period-recentered scores on cells, and the result is
-    ``("cell", const)`` with ``const[k, t]`` True when cohort ``k``'s
-    positive-weight cells in period ``t`` share one design unit (or there
-    are none). None without PSUs or replicates. ``cohort_ids`` is per
-    group in ``all_groups`` order, -1 outside the variance-eligible set.
-    """
-    if resolved is None:
-        return None
-    w = np.asarray(weights, dtype=np.float64)
-    g_idx = pd.Index(all_groups).get_indexer(np.asarray(group_ids))
-    row_cohort = np.where(g_idx >= 0, cohort_ids[np.maximum(g_idx, 0)], -1)
-    pos = (w > 0) & (row_cohort >= 0)
-    n_cohorts = int(cohort_ids.max()) + 1 if len(cohort_ids) else 0
-    if not pos.any() or n_cohorts == 0:
-        return None
-    rows = np.flatnonzero(pos)
-    g_pos = np.asarray(group_ids)[pos]
-    t_pos = np.asarray(time_ids)[pos]
-    cell_codes = pd.MultiIndex.from_arrays([g_pos, t_pos]).factorize()[0]
-    if not _survey_design_splits_groups(resolved, group_ids, weights):
-        codes, uniques = pd.factorize(row_cohort[pos])
-        constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
-        if constant is None:
-            return None
-        return "group", np.isin(cohort_ids, np.asarray(uniques)[constant])
-    t_idx = pd.Index(all_periods).get_indexer(t_pos)
-    n_periods = len(all_periods)
-    # A period removed for every group is not in ``all_periods``. Its rows
-    # carry no score, and index -1 would alias another cohort's period.
-    in_sample = t_idx >= 0
-    rows, t_idx = rows[in_sample], t_idx[in_sample]
-    cell_codes = pd.factorize(cell_codes[in_sample])[0]
-    pos = pos.copy()
-    pos[np.flatnonzero(pos)[~in_sample]] = False
-    keys = row_cohort[pos] * n_periods + t_idx
-    codes, uniques = pd.factorize(keys)
-    constant = _design_constant_by_key(resolved, codes, rows, w[pos], cell_codes=cell_codes)
-    if constant is None:
-        return None
-    const = np.ones(n_cohorts * n_periods, dtype=bool)
-    const[np.asarray(uniques)] = constant
-    return "cell", const.reshape(n_cohorts, n_periods)
-
-
-def _active_cells(period_coef: np.ndarray) -> np.ndarray:
-    """Cells whose net coefficient, placed where the per-period attribution
-    puts the score, is nonzero (beyond rounding of the summed fractions)."""
-    mag = np.abs(period_coef)
-    top = float(mag.max()) if mag.size else 0.0
-    return mag > 1e-12 * top
-
-
-def _design_erased_groups(
-    constancy: Optional[Tuple[str, np.ndarray]],
-    cohort_ids: np.ndarray,
-    active: Optional[np.ndarray],
-) -> np.ndarray:
-    """Groups whose cohort's score for one effect lands in a single design
-    unit (``_cohort_design_constancy``). In the cell regime only the
-    periods in which some member of the cohort has an active cell for that
-    effect (``active``, groups x periods: a nonzero net coefficient where
-    the per-period attribution places the score, from ``_active_cells``)
-    are compared, since recentering only moves score within those
-    periods. Decided from coefficients, not realized outcomes."""
-    flagged = np.zeros(len(cohort_ids), dtype=bool)
-    if constancy is None:
-        return flagged
-    mode, arr = constancy
-    if mode == "group":
-        return arr.copy()
-    if active is None:
-        return flagged
-    elig = cohort_ids >= 0
-    carried = np.zeros(arr.shape, dtype=bool)
-    np.logical_or.at(carried, cohort_ids[elig], active[elig])
-    ok = np.asarray(np.all(arr | ~carried, axis=1), dtype=bool)
-    flagged[elig] = ok[cohort_ids[elig]]
-    return flagged
 
 
 def _strata_psu_vary_within_group(
@@ -9803,53 +9958,6 @@ def _validate_cell_constant_strata_psu(
                 f"group (relaxation over the previous within-group "
                 f"constancy rule shipped in earlier releases)."
             )
-
-
-def _refresh_path_inference(
-    path_effects: Optional[Dict[Tuple[int, ...], Dict[str, Any]]],
-    path_placebos: Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]],
-    alpha: float,
-    df_final: Optional[int],
-) -> None:
-    """Refresh per-path inference fields (t_stat, p_value, conf_int) with
-    the final ``df_final`` so they agree with the global surfaces and
-    ``results.survey_metadata.df_survey`` after all replicate-weight
-    ``n_valid`` appends complete.
-
-    Per-path event-study and placebo helpers compute inference using a
-    snapshot of ``_replicate_n_valid_list`` taken at fit-time BEFORE
-    they append their own ``n_valid`` contributions. The final R2 P1b
-    block in ``fit()`` already refreshes the global surfaces (overall /
-    joiners / leavers / multi_horizon_inference / placebo_horizon_inference
-    / heterogeneity / normalized) with the final df; this helper is its
-    per-path counterpart, called from the same final block.
-
-    No-op under TSL (analytical) or non-survey fits — they skip
-    replicate-n_valid bookkeeping entirely. Mutates dicts in place.
-    """
-    from diff_diff.utils import safe_inference
-
-    def _refresh_entry(entry: Dict[str, Any]) -> None:
-        eff = entry.get("effect")
-        se = entry.get("se")
-        if eff is None or se is None:
-            return
-        if not np.isfinite(se):
-            return
-        t_new, p_new, ci_new = safe_inference(eff, se, alpha=alpha, df=df_final)
-        entry["t_stat"] = t_new
-        entry["p_value"] = p_new
-        entry["conf_int"] = ci_new
-
-    if path_effects is not None:
-        for path_data in path_effects.values():
-            horizons = path_data.get("horizons", {})
-            for entry in horizons.values():
-                _refresh_entry(entry)
-    if path_placebos is not None:
-        for path_horizons in path_placebos.values():
-            for entry in path_horizons.values():
-                _refresh_entry(entry)
 
 
 def _inference_df(

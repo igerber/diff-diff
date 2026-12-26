@@ -1654,6 +1654,7 @@ def _from_dcdh(results: Any) -> EventStudyResults:
     # conflate them.
     l_max = getattr(results, "L_max", None)
     dcdh_n_kind = "groups" if (l_max is not None and l_max >= 1) else "switcher_cells"
+    df_map = getattr(results, "event_study_df", None)
 
     return EventStudyResults(
         event_time=np.asarray(keys),
@@ -1673,12 +1674,13 @@ def _from_dcdh(results: Any) -> EventStudyResults:
         cband_crit_value=cband_crit,
         alpha=getattr(results, "alpha", 0.05),
         source=type(results).__name__,
-        # ONE scalar df for both merged surfaces: the effect rows and the
-        # placebo rows are computed from the same design df (and, under
-        # replicate weights, refreshed together to the final effective df),
-        # so a scalar is faithful - the container broadcasts it and NaN-masks
-        # the synthesized reference row at 0 plus any NaN-p rows.
-        df=getattr(results, "event_study_df", None),
+        # Per-row df ({horizon: df}) in survey fits; a scalar in older pickles.
+        # The container NaN-masks the synthesized reference row at 0.
+        df=(
+            np.array([float(df_map.get(k, np.nan)) for k in keys])
+            if isinstance(df_map, dict)
+            else df_map
+        ),
         **_provenance_kwargs(results),
     )
 

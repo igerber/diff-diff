@@ -34,8 +34,10 @@ bootstraps statistically equivalent, and the dispatcher routes to the
 legacy group-level path for bit-identity with pre-cell-level releases.
 Multi-horizon bootstraps draw a single shared ``(n_bootstrap, n_psu)``
 PSU-level weight matrix per block and broadcast per-horizon via each
-horizon's cell-to-PSU map, so the sup-t simultaneous band remains a
-valid joint distribution. The bootstrap is a library extension, not a
+horizon's cell-to-PSU map, so that the draws of a horizon combination
+(``delta``) are joint. Survey fits do not take the critical value of the
+simultaneous band from these draws, but Bonferroni's
+(``_SurveyEffects.update_bootstrap``). The bootstrap is a library extension, not a
 paper requirement, and is documented in ``REGISTRY.md``.
 
 The mixin operates on **pre-computed cohort-centered influence-function
@@ -256,8 +258,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         3. For the **multi-horizon** block, draws a SINGLE shared
            ``(n_bootstrap, n_psu)`` PSU-level weight matrix once and
            broadcasts per-horizon via each horizon's cell-to-PSU map.
-           Preserves the sup-t simultaneous confidence band as a
-           valid joint distribution across horizons.
+           The draws stay joint across horizons, which ``delta`` uses;
+           the simultaneous band of survey fits uses Bonferroni.
 
         Under PSU=group, the row-sum identity
         ``sum_{c in g} u_cell[c] == u_centered[g]`` makes the two
@@ -658,6 +660,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             results.event_study_p_values = es_pvals
 
             # Sup-t simultaneous confidence bands using the shared draws.
+            # Survey fits replace the critical value by Bonferroni's.
             valid_horizons = [
                 l_h
                 for l_h in es_dists

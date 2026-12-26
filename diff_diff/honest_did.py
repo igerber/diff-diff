@@ -1660,6 +1660,32 @@ def _extract_event_study_params(
                     "post-periods remain. Cannot compute HonestDiD bounds."
                 )
 
+            # Rows with an estimate whose inference is undefined or withheld
+            # drop as for the other estimators, but not silently: without a
+            # post horizon the target changes, without a lag the restrictions.
+            unused_post, unused_pre = (
+                sorted(
+                    h
+                    for h, data in rows.items()
+                    if h not in finite and np.isfinite(data.get("effect", np.nan))
+                )
+                for rows, finite in (
+                    (results.event_study_effects, effects_finite),
+                    (results.placebo_event_study, placebo_finite),
+                )
+            )
+            if unused_post or unused_pre:
+                names = [f"horizon {h}" for h in unused_post]
+                names += [f"placebo lag {-h}" for h in reversed(unused_pre)]
+                warnings.warn(
+                    f"HonestDiD leaves out {', '.join(names)}: estimated, but without a "
+                    f"standard error. The bounds are for the effects at horizons "
+                    f"{post_times} only (the default target averages these, and l_vec "
+                    f"has one weight for each), with pre-periods {pre_times}.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
             # Build beta_hat and sigma (diagonal - no full VCV for dCDH)
             effects = []
             ses = []
@@ -1678,6 +1704,11 @@ def _extract_event_study_params(
             # -> ``df_inference`` fallback carrier) - the same order the
             # calendar branch uses, so all branches agree.
             df_survey = resolve_inference_df(results)
+            if isinstance(results.event_study_df, dict):
+                # Survey fits: the bounds combine these rows, so the smallest
+                # of their df governs them.
+                keys = [*pre_times, *post_times]
+                df_survey = min(results.event_study_df.get(h, 0.0) for h in keys)
 
             return (
                 beta_hat,

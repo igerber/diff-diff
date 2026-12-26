@@ -15,6 +15,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 from diff_diff import ChaisemartinDHaultfoeuille, SurveyDesign
 from diff_diff.chaisemartin_dhaultfoeuille import twowayfeweights
@@ -1115,7 +1116,10 @@ class TestInvariants:
         # checking p-value against t(final_df) — would disagree if
         # df=R-1 or df=None was used.
         t_stat = res.att / res.se
-        expected_p = 2 * _stats.t.sf(abs(t_stat), df=final_df)
+        # or the effect's own Satterthwaite df, which the replicates limit.
+        effect_df = res.event_study_df[1]
+        assert 0.5 * final_df < effect_df <= final_df
+        expected_p = 2 * _stats.t.sf(abs(t_stat), df=effect_df)
         assert res.p_value == pytest.approx(expected_p, rel=1e-6)
         # Same check for heterogeneity surface.
         if res.heterogeneity_effects:
@@ -1615,7 +1619,9 @@ class TestPhase1FinalDfSync:
         assert row["p_value"] == res.p_value
         # ...and that inference is the FINAL df's, not an intermediate one.
         t_stat = res.att / res.se
-        expected_p = 2 * _stats.t.sf(abs(t_stat), df=final_df)
+        effect_df = res.event_study_df[1]
+        assert 0.5 * final_df < effect_df <= final_df
+        expected_p = 2 * _stats.t.sf(abs(t_stat), df=effect_df)
         assert row["p_value"] == pytest.approx(expected_p, rel=1e-6)
 
     def test_phase1_surface_df_matches_refreshed_survey_df(self, base_panel):
@@ -1636,9 +1642,11 @@ class TestPhase1FinalDfSync:
                 treatment="treatment",
                 survey_design=sd,
             )
-        final_df = res.survey_metadata.df_survey
-        assert res.event_study_df == float(final_df)
+        final_df = res.event_study_df[1]
+        assert 0 < final_df <= res.survey_metadata.df_survey
         surface = build_event_study_surface(res)
         finite_p = np.isfinite(surface.p_value)
         assert finite_p.any()
-        assert set(surface.df[finite_p].tolist()) == {float(final_df)}
+        assert set(surface.df[finite_p].tolist()) == {final_df}
+        half = (res.conf_int[1] - res.conf_int[0]) / 2
+        assert half == pytest.approx(stats.t.ppf(0.975, final_df) * res.se, rel=1e-8)
