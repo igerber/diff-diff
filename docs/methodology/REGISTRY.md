@@ -151,7 +151,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   limitation below. A coefficient of the last two is in units of `y / x`, so its
   cutoff is `1e-12 * max|y|` divided by the range of its regressor, or by the regressor's
   largest magnitude when it is constant or the design has no constant column. An
-  estimate whose clustered variance is zero by construction is withheld on ordinary data
+  estimate whose clustered variance is zero by construction, and comes out as positive residue, is withheld on ordinary data
   too: a unit dummy in a fit clustered by unit, or the effect when each arm is a single
   cluster (reported before with an SE near `1e-14` and p-values near 0). The cutoff withheld none of 1,908 standard errors of ordinary fits
   with noise of sd 1 (about 55 configurations, both backends), nor any with a constant of
@@ -172,7 +172,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     very small outcome (largest value about 0.01) its error is above the cutoff (#1083).
   - The overall ATT of `StackedDiD` averages the post-period effects. When their errors
     offset each other to about 1 part in `1e7`, its standard error is unreliable and is not
-    withheld.
+    withheld (#1163).
   - An estimate whose inference is already NaN for another reason (undefined survey degrees
     of freedom) keeps its standard error, whatever its size, without this warning. `PreTrendsPower` still reads such a standard error (#1086).
   - A standard error of exactly 0 is not withheld, because a zero variance can be genuine
@@ -310,6 +310,11 @@ inference through 3.x.)
 3. **Bootstrap statistic** `t*(r) = (β*ⱼ − r) / se*`, where each draw refits the full design on
    `y* = (y − ũ(r)) + ũ(r)·w` and `se*` is the CR1 cluster-robust SE of `β*ⱼ`. The observed
    statistic is `t₀ = (τ̂ − r)/se_a` with the analytical CR1 SE `se_a`.
+   - **Note:** the statistics are evaluated from the unrestricted residuals and `r − τ̂`, which is
+     the same algebra: `ũ(r) = û − (r − τ̂)·M₋ⱼ xⱼ`. Expanding `se*²` in `r` itself lost the draw
+     variances when the noise was below about `1e-7` of the outcome's level, with p-values and
+     intervals far too small. `t₀` goes through the same arithmetic as the draws, so that the
+     draws that reproduce it tie with it.
 4. **p-value:** two-tailed `mean(|t*| > |t₀|)` or equal-tailed `2·min(mean(t*<t₀), mean(t*>t₀))`
    — strict `>`, matching boottest (the all-(+1)/all-(−1) enumerated draws reproduce ±t₀ and are
    excluded as boundary ties). Floored at `1/(n_valid+1)` (see Deviation below).

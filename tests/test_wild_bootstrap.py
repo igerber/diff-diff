@@ -4,6 +4,7 @@ Tests for Wild Cluster Bootstrap functionality.
 Tests the wild_bootstrap_se() function and its integration with DiD estimators.
 """
 
+import itertools
 import json
 import re
 from pathlib import Path
@@ -1140,6 +1141,46 @@ _WCB_AVAILABLE = _WCB_GOLDEN.is_file() and _WCB_DATA.is_file()
 
 
 @pytest.mark.skipif(not _WCB_AVAILABLE, reason="fwildclusterboot golden fixture not present")
+@pytest.mark.parametrize("p_val_type", ["two-tailed", "equal-tailed"])
+@pytest.mark.parametrize("noise", [1.0, 1e-7, 1e-9, 3e-10])
+def test_result_is_proportional_to_the_noise(noise, p_val_type):
+    """Exact enumeration on a balanced 2x2 whose noise is tiny next to its level.
+
+    Each of 8 clusters holds the four cells, so cluster g carries the effect
+    estimate 1 + noise * z_g and the ATT is their mean. In units of the noise,
+    every draw is a sign flip of z_g - r, independent of the level.
+    """
+    z = np.array([-4.0, -2, -2, -1, 0, 1, 2, 2])
+    G = len(z)
+    d, post = np.tile([0.0, 0, 1, 1], G), np.tile([0.0, 1, 0, 1], G)
+    X = np.column_stack([np.ones(4 * G), d, post, d * post])
+    y = d * post * (1 + noise * np.repeat(z, 4))
+    cluster = np.repeat(np.arange(G), 4)
+    adjust = np.sqrt(G / (G - 1) * 31 / 28) / G
+    se = adjust * np.sqrt(np.sum((z - z.mean()) ** 2))
+    signs = np.array(list(itertools.product((1.0, -1.0), repeat=G)))
+
+    def exact_p(r):
+        u = signs * (z - r)
+        spread = np.sqrt(np.sum((u - u.mean(axis=1, keepdims=True)) ** 2, axis=1))
+        t, t0 = u.mean(axis=1) / (adjust * spread), (z.mean() - r) / se
+        above, below = np.mean(t > t0 + 1e-9), np.mean(t < t0 - 1e-9)
+        if p_val_type == "equal-tailed":
+            return 2 * min(above, below)
+        return np.mean(np.abs(t) > abs(t0) + 1e-9)
+
+    r = z.mean() + 1.5 * se
+    result = wild_bootstrap_se(
+        X, y, y, cluster, 3, 256, null_hypothesis=1 + noise * r, p_val_type=p_val_type, alpha=0.1
+    )
+    assert result.se == pytest.approx(noise * se, rel=1e-5)
+    assert result.p_value == pytest.approx(exact_p(r), abs=1e-12)
+    # Each endpoint separates rejected from accepted nulls of the exact test.
+    for bound, side in ((result.ci_lower, -1), (result.ci_upper, 1)):
+        end = (bound - 1) / noise
+        assert exact_p(end + side * 1e-3) < 0.1 <= exact_p(end - side * 1e-3)
+
+
 class TestWildBootstrapParityR:
     """Cross-language parity with R fwildclusterboot::boottest (WCR defaults)."""
 

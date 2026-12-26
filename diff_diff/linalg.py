@@ -5260,7 +5260,8 @@ class LinearRegression:
             X, y = self._X, self._y
             if self._fit_weights_ is not None:
                 used = self._fit_weights_ > 0
-                X, y = X[used], y[used]
+                if not used.all():  # no copy of the design otherwise
+                    X, y = X[used], y[used]
             self._rounding_scales = (outcome_scale([y]), _coefficient_units(X))
         return self._rounding_scales
 

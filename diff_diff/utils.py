@@ -1507,7 +1507,7 @@ def _wild_bootstrap(
         return _degenerate()
 
     # Now the cluster-robust (CR1) vcov is well-defined; it studentizes the test.
-    _, _, vcov_original = _solve_ols_linalg(
+    _, resid, vcov_original = _solve_ols_linalg(
         X, y, cluster_ids=cluster_ids, return_vcov=True, cluster_k_adjustment=cluster_k_adjustment
     )
     if vcov_original is None:
@@ -1521,24 +1521,20 @@ def _wild_bootstrap(
     a_vec = X_eff @ XtX_inv[:, j_eff]  # influence of each obs on beta_j: beta*_j = a_vec . y*
     proj = XtX_inv @ X_eff.T  # (k_eff, n) OLS projection onto coefficients
 
-    # Restricted residualization imposing H0: regress y and x_j on X_eff \ {col j}.
-    # The restricted residuals u(r) = M_{-j} y - r * M_{-j} x_j are linear in the
-    # candidate null r, so the whole test can be re-evaluated at any r cheaply.
+    # x_j net of the other regressors. The restricted residuals that impose
+    # beta_j = r are linear in r: u(r) = resid - (r - beta_hat) * m_xj, with
+    # ``resid`` the residuals of the unrestricted fit.
     xj = X_eff[:, j_eff]
     X_reduced = np.delete(X_eff, j_eff, axis=1)
     if X_reduced.shape[1] == 0:
-        # Single-regressor design: the reduced model has no regressors, so the
-        # restricted fit is identically 0 and the residuals are the variables
-        # themselves (solve_ols cannot fit a zero-column design).
-        fit_y_red = np.zeros(n)
-        fit_xj_red = np.zeros(n)
+        # Single-regressor design: the reduced model has no regressors
+        # (solve_ols cannot fit a zero-column design).
+        m_xj = xj
     else:
-        _, _, fit_y_red, _ = _solve_ols_linalg(X_reduced, y, return_vcov=False, return_fitted=True)
         _, _, fit_xj_red, _ = _solve_ols_linalg(
             X_reduced, xj, return_vcov=False, return_fitted=True
         )
-    m_y = y - fit_y_red
-    m_xj = xj - fit_xj_red
+        m_xj = xj - fit_xj_red
 
     # CR1 small-sample correction on the K_reference count (k_eff + adj).
     # NOTE: this constant cancels in |t*| vs |t0| (it scales se* and se_a
@@ -1558,74 +1554,62 @@ def _wild_bootstrap(
     n_boot_eff = int(weights.shape[0])
 
     # ---- r-independent precompute for the test inversion --------------------
-    # The WCR DGP is LINEAR in the candidate null r:
-    #     u_r = m_y - r * m_xj
-    #     y*(r) = y - u_r * (1 - w_obs) = A + r * B,
-    # with A = y - m_y*(1 - w_obs) and B = m_xj*(1 - w_obs) (both (B, n) and
-    # r-independent). Everything downstream is affine in y*, so
-    #     beta_j*(r)      = alpha1 + r * beta1                    ((B,) each)
-    #     scores(r)       = SA + r * SB                           ((G, B))
-    #     se*(r)^2 / corr = qa + r * qb + r^2 * qc                ((B,) each,
-    # the PSD quadratic form sum_g (SA + r SB)^2). The CI inversion calls
-    # _t_star ~O(100) times; precomputing these five (B,) vectors turns each
-    # call from three (B x n)/(n x B) GEMM passes into O(B) arithmetic, and
-    # the ONE precompute pass is chunked over draws so peak memory stays
-    # bounded (the old code materialized fresh (B, n) intermediates on every
-    # call). Not bit-identical to the per-call form (the variance is evaluated
-    # through the expanded quadratic instead of sum(scores^2) at each r —
-    # ~1 ULP reassociation class); the strict-inequality tie guard below
-    # absorbs sub-1e-9 shifts, so the discrete outputs (p-value, CI
-    # endpoints) are unchanged on the regression grid.
+    # The draw y*(r) = X beta(r) + w * u(r) has X beta(r) in the column space of
+    # X with coefficient j equal to r. With d = r - beta_hat, M the residual
+    # maker of X and a = a_vec,
+    #     beta_j*(r) - r  = a . (w * u(r))              = n0 - d * n1
+    #     scores(r)       = sums by cluster of a * M(w * u(r)) = S0 - d * S1
+    #     se*(r)^2 / corr = q0 - d * q1 + d^2 * q2      ((B,) each).
+    # Everything is measured from beta_hat, so each term is of the size of the
+    # noise: neither the outcome's level nor the effect enters, and nothing
+    # large has to cancel after squaring. The CI inversion calls _t_star
+    # ~O(100) times; with these five (B,) vectors each call is O(B).
     # The cluster-level weights matrix is only (B, G); the (B, n)
     # observation-level expansion is built PER CHUNK below so no full
     # (B, n) array is ever materialized.
-    alpha1 = np.empty(n_boot_eff, dtype=np.float64)
-    beta1 = np.empty(n_boot_eff, dtype=np.float64)
-    qa = np.empty(n_boot_eff, dtype=np.float64)
-    qb = np.empty(n_boot_eff, dtype=np.float64)
-    qc = np.empty(n_boot_eff, dtype=np.float64)
+    # Row 0 is the sample itself (all weights 1), so that the observed statistic and
+    # the draws that reproduce it come out of the same arithmetic and tie.
+    draws = np.vstack([np.ones(n_clusters), weights])
+    n0, n1, q0, q1, q2 = np.empty((5, len(draws)), dtype=np.float64)
     # Conservative sizing: up to ~8 (Bc, n) float64 arrays/temporaries can
-    # be live around the residual + score construction (one_minus_w_blk,
-    # A_blk, B_blk, RA_blk, RB_blk, plus elementwise/GEMM temporaries), so
-    # the divisor uses that peak multiplier against the byte cap below
+    # be live around the residual + score construction (w_blk, Z0, Z1, R0,
+    # R1, plus elementwise/GEMM temporaries), so the divisor uses that peak
+    # multiplier against the byte cap below
     # (module constant, read at call time so tests can monkeypatch it to
     # force the multi-chunk branch).
     _rows_per_chunk = max(1, int(_WILD_PRECOMPUTE_CHUNK_BYTES // (8 * 8 * max(n, 1))))
-    for _cs in range(0, n_boot_eff, _rows_per_chunk):
-        blk = slice(_cs, min(_cs + _rows_per_chunk, n_boot_eff))
-        one_minus_w_blk = 1.0 - weights[blk][:, cl_idx]  # (Bc, n)
-        A_blk = y[None, :] - m_y[None, :] * one_minus_w_blk  # (Bc, n)
-        B_blk = m_xj[None, :] * one_minus_w_blk  # (Bc, n)
-        alpha1[blk] = A_blk @ a_vec
-        beta1[blk] = B_blk @ a_vec
+    for _cs in range(0, len(draws), _rows_per_chunk):
+        blk = slice(_cs, min(_cs + _rows_per_chunk, len(draws)))
+        w_blk = draws[blk][:, cl_idx]  # (Bc, n)
+        Z0 = w_blk * resid
+        Z1 = w_blk * m_xj
+        n0[blk] = Z0 @ a_vec
+        n1[blk] = Z1 @ a_vec
         # Residual-maker applied to each draw row: R = Z - (Z @ proj.T) @ X_eff.T
-        RA_blk = A_blk - (A_blk @ proj.T) @ X_eff.T  # (Bc, n)
-        RB_blk = B_blk - (B_blk @ proj.T) @ X_eff.T
-        SA_blk = (a_vec[None, :] * RA_blk) @ cluster_indicator.T  # (Bc, G)
-        SB_blk = (a_vec[None, :] * RB_blk) @ cluster_indicator.T
-        qa[blk] = np.sum(SA_blk * SA_blk, axis=1)
-        qb[blk] = 2.0 * np.sum(SA_blk * SB_blk, axis=1)
-        qc[blk] = np.sum(SB_blk * SB_blk, axis=1)
+        R0 = Z0 - (Z0 @ proj.T) @ X_eff.T  # (Bc, n)
+        R1 = Z1 - (Z1 @ proj.T) @ X_eff.T
+        S0 = (a_vec * R0) @ cluster_indicator.T  # (Bc, G)
+        S1 = (a_vec * R1) @ cluster_indicator.T
+        q0[blk] = np.sum(S0 * S0, axis=1)
+        q1[blk] = 2.0 * np.sum(S0 * S1, axis=1)
+        q2[blk] = np.sum(S1 * S1, axis=1)
 
-    def _t_star(r: float) -> np.ndarray:
-        """Studentized bootstrap statistics t*(r) under H0: beta_j = r."""
+    def _t_star(r: float) -> Tuple[float, np.ndarray]:
+        """Observed statistic and defined draws t*(r) under H0: beta_j = r."""
+        d = r - original_coef
         # PSD quadratic form; roundoff can dip microscopically negative at an
         # interior root — clamp so sqrt is defined, then the se>0 guard NaNs
-        # the degenerate draws exactly as the per-call form did.
-        var_star = corr * np.maximum(qa + r * qb + r * r * qc, 0.0)
-        se_star = np.sqrt(var_star)  # (B,)
+        # the degenerate draws.
+        se_star = np.sqrt(corr * np.maximum(q0 - d * q1 + d * d * q2, 0.0))  # (B,)
         with np.errstate(divide="ignore", invalid="ignore"):
-            t = (alpha1 + r * beta1 - r) / se_star
+            t = (n0 - d * n1) / se_star
         t[~(se_star > 0)] = np.nan
-        return t
+        return float(t[0]), t[1:][np.isfinite(t[1:])]
 
-    t_star = _t_star(null_hypothesis)
-    finite = np.isfinite(t_star)
-    n_valid = int(finite.sum())
-    if n_valid < 2:
+    t0, t_star_valid = _t_star(null_hypothesis)
+    n_valid = len(t_star_valid)
+    if n_valid < 2 or not np.isfinite(t0):
         return _degenerate()
-    t_star_valid = t_star[finite]
-    t0 = (original_coef - null_hypothesis) / se_a
 
     # Strict-inequality tail counts, matching fwildclusterboot/boottest: a
     # bootstrap statistic is counted only if it *exceeds* the observed one. In
@@ -1666,19 +1650,15 @@ def _wild_bootstrap(
     # bisection — robust to the step-function nature of a finite bootstrap
     # (unlike brentq, which assumes a continuous sign change).
     def _reject_two_tailed(r: float) -> float:
-        t = _t_star(r)
-        t = t[np.isfinite(t)]
+        t0_r, t = _t_star(r)
         if t.size < 2:
             return 0.0
-        t0_r = (original_coef - r) / se_a
         return _frac_gt(np.abs(t), abs(t0_r))
 
     def _tail_freq(r: float, upper: bool) -> float:
-        t = _t_star(r)
-        t = t[np.isfinite(t)]
+        t0_r, t = _t_star(r)
         if t.size < 2:
             return 0.0
-        t0_r = (original_coef - r) / se_a
         return _frac_gt(t, t0_r) if upper else _frac_lt(t, t0_r)
 
     def _bisect(f: Any, level: float, direction: int) -> float:
@@ -1703,6 +1683,8 @@ def _wild_bootstrap(
             # exactly when the test fails to reject it, preserving
             # 0 ∈ CI ⟺ p ≥ alpha.
             return float(direction) * np.inf
+        # No coarser than the SE, which can be far smaller than the estimate.
+        tol = min(1e-10 * max(1.0, abs(center)), 1e-6 * scale)
         lo = center  # f(lo) >= level, f(hi) < level
         for _ in range(100):
             mid = 0.5 * (lo + hi)
@@ -1710,7 +1692,7 @@ def _wild_bootstrap(
                 lo = mid
             else:
                 hi = mid
-            if abs(hi - lo) <= 1e-10 * max(1.0, abs(center)):
+            if abs(hi - lo) <= tol:
                 break
         return 0.5 * (lo + hi)
 
@@ -1726,7 +1708,7 @@ def _wild_bootstrap(
     return WildBootstrapResults(
         se=se_a,
         p_value=p_value,
-        t_stat_original=t0,
+        t_stat_original=(original_coef - null_hypothesis) / se_a,
         ci_lower=float(ci_lower),
         ci_upper=float(ci_upper),
         n_clusters=n_clusters,

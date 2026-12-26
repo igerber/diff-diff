@@ -13,12 +13,18 @@
   cannot be told apart from rounding, and typically comes from an outcome the model explains
   exactly: SE, t-statistic, p-value and interval are NaN with one `RuntimeWarning`, and the point
   estimate is kept. The same now happens on ordinary data when one treated and one control cluster
-  leave the clustered variance zero by construction, where p-values near 1e-14 were reported. A
-  withheld period also leaves the event-study covariance, and `simulate_power` counts such a
-  replicate as failed. `LinearRegression` and `wild_bootstrap_se` measure a coefficient in its
-  regressor's units, and also withhold coefficients whose clustered variance is zero by
-  construction, such as unit dummies in a fit clustered by unit. Noiseless data can still give
-  finite inference where the residue is above that cutoff: with a survey design (#1078), or on an
-  unbalanced `TwoWayFixedEffects` panel with a very small outcome (#1083).
+  leave the clustered variance zero by construction and it comes out as positive residue, where
+  p-values near 1e-14 were reported. (A standard error of exactly 0 stays 0, with NaN inference
+  and no warning.) A withheld period also leaves the event-study covariance, and `simulate_power`
+  counts such a replicate as failed. `LinearRegression` and `wild_bootstrap_se` measure a
+  coefficient in its regressor's units, and also withhold coefficients whose clustered variance is
+  zero by construction, such as unit dummies in a fit clustered by unit. Noiseless data can still
+  give finite inference where the residue is above that cutoff: with a survey design (#1078), or
+  on an unbalanced `TwoWayFixedEffects` panel with a very small outcome (#1083).
+- **Wild cluster bootstrap with noise below about 1e-7 of the outcome's level**
+  (`wild_bootstrap_se`, and `inference="wild_bootstrap"` of `DifferenceInDifferences` and
+  `TwoWayFixedEffects`): the variances of the bootstrap draws lost their digits, so p-values and
+  intervals could be far too small (0.02 instead of 0.15 in one exact comparison). They are now
+  computed relative to the estimate. On ordinary data p-values are unchanged.
 - **`wild_bootstrap_se` with a design matrix of a small integer type** (such as `int8`) could
   overflow and return a wrong p-value and interval. The design is now converted to float64.
