@@ -337,9 +337,8 @@ class StackedDiD(BaseEstimator):
     adoption event left without a complete treated unit or clean control
     (including one whose window contains a period no unit observes) is
     dropped with a warning and listed in ``results.trimmed_groups``; if none
-    is left, ``fit`` raises ``ValueError``. Under ``survey_design=`` both the
-    unit-level exclusion and a dropped event are refused
-    (``NotImplementedError``). ``time`` must
+    is left, ``fit`` raises ``ValueError``. Under ``survey_design=`` the same
+    units leave the regression and stay in the survey design. ``time`` must
     be integer-valued with at most one row per unit and period.
 
     References
@@ -487,7 +486,8 @@ class StackedDiD(BaseEstimator):
             contribute zero scores, and their PSUs and strata stay in the
             variance and in ``df_survey``. Replicate weights: the variance and
             its degrees of freedom use the replicate weights of the stacked
-            rows.
+            rows. When all treated units or all clean controls in the stack are
+            in one sampled PSU, inference is NaN, with a warning.
         covariates : list of str, optional
             Covariate column names to balance the clean controls toward the
             treated cohort (requires ``balance="entropy"``; see the constructor
@@ -1291,7 +1291,7 @@ class StackedDiD(BaseEstimator):
                 np.concatenate([composed_weights, np.zeros(len(outside))]),
             )
             vcov = compute_survey_vcov(
-                np.vstack([X, np.zeros((len(outside), X.shape[1]))]),
+                np.vstack([X, np.zeros((len(outside), X.shape[1]))]) if len(outside) else X,
                 np.concatenate([Y - X @ coef, np.zeros(len(outside))]),
                 resolved_domain,
             )
@@ -1321,6 +1321,39 @@ class StackedDiD(BaseEstimator):
                     UserWarning,
                     stacklevel=2,
                 )
+
+        # ---- Withhold inference that rests on one cluster ----
+        # Every unit is in all event times of its window, so an arm that is one
+        # sampled cluster is so in every contrast. The regression then fits that
+        # cluster's means exactly and its shock is in no residual (REGISTRY
+        # StackedDiD, one-cluster Note).
+        _lone_arms: List[str] = []
+        if resolved_survey is not None:
+            from diff_diff.survey import replicates_show_one_cluster, varying_clusters
+
+            for _arm, _name in ((1, "treated"), (0, "clean-control")):
+                _arm_rows = np.flatnonzero((composed_weights > 0) & (d_vals == _arm))
+                if _uses_replicate_sd:
+                    assert resolved_stacked is not None
+                    _lone = replicates_show_one_cluster(resolved_stacked, _arm_rows)
+                else:
+                    _psu_codes = pd.factorize(resolved_domain.psu)[0]
+                    _arm_psus = np.unique(_psu_codes[_arm_rows])
+                    _lone = len(_arm_psus) == 1 and bool(
+                        varying_clusters(resolved_domain, _psu_codes, _arm_psus.tolist(), False)
+                    )
+                if _lone:
+                    _lone_arms.append(_name)
+        if _lone_arms:
+            vcov = np.full_like(vcov, np.nan)
+            warnings.warn(
+                f"StackedDiD: all {' and all '.join(_lone_arms)} units in the stack belong to "
+                "one sampled cluster (PSU), so the data do not show how that side of the "
+                "comparison varies between clusters. The estimates are reported; standard "
+                "errors, t-statistics, p-values and confidence intervals are NaN.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         # ---- Extract event study effects ----
         # 3.9 (row M-024): the surface is ALWAYS materialized - the
@@ -1484,6 +1517,10 @@ class StackedDiD(BaseEstimator):
             # received, recorded iff it governed a t-reference (finite, > 0).
             if _df_overall_eff is not None and np.isfinite(_df_overall_eff) and _df_overall_eff > 0:
                 _overall_df_used = float(_df_overall_eff)
+
+        if _lone_arms:  # no df governed any inference
+            _overall_df_used = None
+            es_df_used = {h: float("nan") for h in es_df_used}
 
         # ---- Withhold standard errors at the rounding level ----
         scale = outcome_scale([Y[composed_weights > 0]])

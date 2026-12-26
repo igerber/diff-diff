@@ -10,7 +10,7 @@ regression with cohort × relative-time interactions.
 """
 
 import warnings
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     AbstractSet,
@@ -840,43 +840,6 @@ def _refuse_units_in_two_clusters(frame: pd.DataFrame, cluster: str, unit: str) 
             f"{moving[0]!r}). Use n_bootstrap=0 for the analytical clustered standard "
             "errors, or a cluster column that is constant within units."
         )
-
-
-def _varying_clusters(
-    resolved_survey: "ResolvedSurveyDesign",
-    clusters: np.ndarray,
-    needed: List[int],
-    bootstrap: bool,
-) -> List[int]:
-    """The clusters in ``needed`` that the survey variance treats as sampled.
-
-    The design fixes the others (a fully enumerated stratum, for example). A cluster's own
-    stratum decides, with the factors of the Taylor variance or the draws of the
-    bootstrap. ``clusters`` are codes 0, 1, ... by row.
-    """
-    from diff_diff.bootstrap_utils import generate_rao_wu_weights
-    from diff_diff.survey import _precompute_psu_scaffolding
-
-    design = resolved_survey
-    if design.psu is None:  # the draws resample units
-        design = replace(design, psu=clusters)
-    if bootstrap:
-        # Every draw changes the weights of every PSU that it resamples.
-        design = replace(design, weights=np.ones(len(clusters)))
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            drawn = generate_rao_wu_weights(design, np.random.default_rng(0))
-        moved = np.bincount(clusters, weights=drawn != 1.0) > 0
-        return [k for k in needed if moved[k]]
-    layout = _precompute_psu_scaffolding(design)
-    if layout.psu_stratum is None:  # no strata
-        return needed if layout.adjustment_only else []
-    assert layout.psu_codes is not None and layout.adjustment_h is not None
-    varies = layout.adjustment_h > 0
-    if design.lonely_psu == "adjust" and layout.singleton_strata is not None:  # whatever the FPC
-        varies = varies | layout.singleton_strata
-    first = np.unique(clusters, return_index=True)[1]
-    return [k for k in needed if varies[layout.psu_stratum[layout.psu_codes[first[k]]]]]
 
 
 def _clusters_an_estimate_may_need(
@@ -3216,7 +3179,9 @@ class SunAbraham(BaseEstimator):
             wt_name = _unused_name("_weight", df)
             rows = rows.assign(**{wt_name: np.asarray(weights, dtype=float)[used]})
         if needed and resolved_survey is not None:
-            needed = _varying_clusters(resolved_survey, clusters, needed, self.n_bootstrap > 0)
+            from diff_diff.survey import varying_clusters
+
+            needed = varying_clusters(resolved_survey, clusters, needed, self.n_bootstrap > 0)
         lost: Set[Optional[int]] = set()
         for k in needed:
             try:

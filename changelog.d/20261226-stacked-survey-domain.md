@@ -7,10 +7,15 @@
   outside the stack. On a panel with 120 sampled units in 3 strata and 44 of them outside the stack, the SE goes
   from 0.2213 to 0.2230 and the df from 73 to 117; with a finite population correction the SE goes from
   0.181 to 0.151. Replicate-weight fits that already ran, fits in which every unit is in the stack, and
-  fits without a design are unchanged.
+  fits without a design are unchanged, apart from the one-PSU rule below.
 - **`StackedDiD` with `survey_design=` and the cohort column as `strata` or `psu`**: never-treated codes
   `0` and `inf` were merged into one stratum or PSU when both occur. They now stay apart, as in a copy of
   the column.
+
+- **`StackedDiD` with `survey_design=` when all treated units, or all clean controls, in the stack are in
+  one sampled PSU**: standard errors, p-values and confidence intervals are now NaN with a warning; the
+  estimates are kept. The standard error was several times too small, since the data do not show how
+  that side varies between PSUs. PSUs of fully sampled strata do not count.
 
 ### Added
 - **`StackedDiD` with `survey_design=` accepts panels it used to refuse** (`NotImplementedError`): units

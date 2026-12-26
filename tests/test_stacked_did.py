@@ -3348,8 +3348,11 @@ class TestStackedDiDSurveyDomain:
             _cw_quiet_fit(d, survey_design=SurveyDesign(weights="w", **{role: c}))
             for c in ("first_treat", "copy")
         )
-        assert named.se == copied.se
-        assert named.p_value == copied.p_value
+        assert named.att == copied.att
+        # As the PSU, cohort 4 is the whole treated arm: inference is withheld.
+        assert np.isfinite(named.se) == (role == "strata")
+        np.testing.assert_equal(named.se, copied.se)
+        np.testing.assert_equal(named.p_value, copied.p_value)
         assert named.survey_metadata.df_survey == (116 if role == "strata" else 3)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -3900,3 +3903,115 @@ def test_se_is_proportional_to_the_noise(vcov_type, unit_step, trend):
         rows = [r for r in res.event_study_effects.values() if not r.get("is_reference")]
         ratios.append([res.se / sd] + [r["se"] / sd for r in rows])
     np.testing.assert_allclose(ratios, [ratios[0]] * 4, rtol=0.01)
+
+
+class TestStackedDiDSurveyOneClusterArm:
+    """An arm in one sampled PSU: estimates kept, inference withheld."""
+
+    WARNING = "belong to one sampled cluster"
+
+    @staticmethod
+    def _panel(arm="treated", complete=1):
+        """21 treated and 20 never-treated units; in ``arm`` only the first
+        ``complete`` units are observed at the reference period."""
+        r = np.random.default_rng(3)
+        rows = []
+        for u in range(41):
+            g = 4 if u < 21 else 0
+            level, shock = r.normal(size=2)
+            first = u if g else u - 21
+            for t in range(1, 7):
+                if (g > 0) == (arm == "treated") and first >= complete and t == 3:
+                    continue
+                y = level + shock * (t >= 4) + 0.1 * r.normal()
+                rows.append((u, t, g, y, 1.0, "T" if g else "C", 21.0 if g else 1000.0))
+        cols = ["unit", "time", "first_treat", "y", "w", "arm", "N"]
+        return pd.DataFrame(rows, columns=cols)
+
+    @staticmethod
+    def _fit(d, **design):
+        from diff_diff.survey import SurveyDesign
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = StackedDiD(kappa_pre=1, kappa_post=1).fit(
+                d,
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="first_treat",
+                survey_design=SurveyDesign(weights="w", **design),
+            )
+        return res, [str(w.message) for w in caught]
+
+    @staticmethod
+    def _with_jackknife(d, clusters, certain=()):
+        """Delete-one-cluster replicate columns; a ``certain`` cluster is never deleted."""
+        d = d.copy()
+        names = [c for c in sorted(set(clusters)) if c not in certain]
+        n = len(names)
+        columns = {}
+        for i, c in enumerate(names):
+            factor = np.where(np.isin(clusters, list(certain)), 1.0, n / (n - 1.0))
+            columns[f"r{i}"] = np.where(clusters == c, 0.0, factor)
+        return pd.concat([d, pd.DataFrame(columns, index=d.index)], axis=1), list(columns)
+
+    def _assert_withheld(self, res, messages, arm):
+        assert np.isfinite(res.att)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+        for h, row in res.event_study_effects.items():
+            if not row.get("is_reference"):
+                assert np.isfinite(row["effect"])
+                assert_nan_inference(row)
+                assert np.isnan(res.event_study_df[h])
+        assert res.inference_df is None
+        hits = [m for m in messages if self.WARNING in m]
+        assert len(hits) == 1 and f"all {arm} units" in hits[0]
+
+    @pytest.mark.parametrize("arm, name", [("treated", "treated"), ("control", "clean-control")])
+    def test_taylor(self, arm, name):
+        res, messages = self._fit(self._panel(arm))
+        self._assert_withheld(res, messages, name)
+        two, messages = self._fit(self._panel(arm, complete=2))
+        assert two.se > 0 and np.isfinite(two.p_value)
+        assert not any(self.WARNING in m for m in messages)
+
+    def test_psu_that_holds_a_whole_arm_of_a_complete_panel(self):
+        d = self._panel(complete=21)
+        d["psu"] = np.where(d["first_treat"] > 0, 0, d["unit"])
+        res, messages = self._fit(d, psu="psu")
+        self._assert_withheld(res, messages, "treated")
+
+    def test_psu_labels_that_repeat_across_strata_are_separate(self):
+        d = self._panel(complete=2)
+        d["h"], d["psu"] = d["unit"] % 2, d["unit"] // 2  # units 0 and 1 share label 0
+        res, messages = self._fit(d, strata="h", psu="psu", nest=True)
+        assert res.se > 0 and not any(self.WARNING in m for m in messages)
+
+    def test_fully_sampled_stratum_is_exempt(self):
+        d = self._panel()
+        res, messages = self._fit(d, strata="arm", fpc="N")
+        assert res.se > 0 and not any(self.WARNING in m for m in messages)
+        res, messages = self._fit(d, strata="arm")
+        self._assert_withheld(res, messages, "treated")
+
+    @pytest.mark.parametrize("arm, name", [("treated", "treated"), ("control", "clean-control")])
+    def test_jackknife_weights(self, arm, name):
+        d = self._panel(arm)
+        d, columns = self._with_jackknife(d, d["unit"].to_numpy())
+        design = dict(replicate_weights=columns, replicate_method="JK1")
+        res, messages = self._fit(d, **design)
+        self._assert_withheld(res, messages, name)
+        d = self._panel(arm, complete=2)
+        d, columns = self._with_jackknife(d, d["unit"].to_numpy())
+        two, messages = self._fit(d, **design)
+        assert two.se > 0 and not any(self.WARNING in m for m in messages)
+
+    def test_jackknife_weights_that_never_move_the_arm(self):
+        """A certainty unit has the same factor in every replicate."""
+        d = self._panel()
+        d, columns = self._with_jackknife(d, d["unit"].to_numpy(), certain=range(21))
+        res, messages = self._fit(d, replicate_weights=columns, replicate_method="JK1")
+        assert res.se > 0 and not any(self.WARNING in m for m in messages)
