@@ -876,7 +876,7 @@ depends on how the covariates are written. Under `reg` the targets it moves are 
 and those whose influence function only it moves keep the estimate with NaN inference (a shift common to
 all treated units withholds levels and keeps slopes, except the lowest dose's ACRT(d) and the overall
 ACRT with discrete doses, measured from the fixed zero-dose baseline; on the spline path any other
-shift withholds the curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17). Covariates so nearly collinear among the controls that the regression drops a direction in which they differ by more than rounding withhold the whole cell under `reg` and `dr`, with their own warning (duplicates up to rounding are still reported; a float32 copy is not a duplicate).
+shift withholds the curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17). Covariates so nearly collinear among the controls that the regression drops a direction in which they differ by more than rounding withhold the whole cell under `reg` and `dr`, with their own warning (duplicates up to rounding are still reported; a copy that float32 storage has changed can count as different).
 
 A (g,t) cell whose control-side variance is not identified (a single positive-weight control, a
 control the covariate regression fits exactly, or every survey control in one PSU or replicate

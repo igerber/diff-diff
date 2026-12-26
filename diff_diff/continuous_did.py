@@ -666,26 +666,28 @@ def _dropped_column_differs(
         scales = _judge(_fit(slice(None), left, np.ones(len(X))), left)[1]
         for k, scale in zip(left, scales.T):
             duplicate[k] = bool((scale > 0).all()) and _some_relation(int(k), scale)
+    left = np.flatnonzero(~duplicate)
+    if not left.size:
+        return []
+
+    def _exactly_dependent(cols: np.ndarray) -> bool:
+        """Whether the kept columns reproduce every dropped column in ``cols``
+        exactly among the controls (integer arithmetic, no tolerance)."""
+        used = np.sort(np.r_[keep, drop[cols]])
+        _, _, piv = scipy.linalg.qr(raw[:n_c, used].T, mode="economic", pivoting=True)
+        ints = _dyadic_ints(np.column_stack([np.ones(n_c), Xc_raw])[:, used])
+        null = _exact_null_space(ints, [int(i) for i in piv[: len(used)]])
+        return null is not None and null.shape[1] >= len(cols)
+
+    if _exactly_dependent(left):
+        return []
     size_c = np.linalg.norm(X[:n_c], axis=0)
     involved = np.zeros(raw.shape[1], dtype=bool)
-    treated_only = []
-    for k in np.flatnonzero(~duplicate):
-        j = int(drop[k])
-        users = np.zeros(raw.shape[1], dtype=bool)
-        users[j] = True
-        users[keep] = np.abs(coef[:, k]) * size_c[keep] > 1e-3 * size_c[j]
-        if close[:n_c, k].all():
-            treated_only.append((j, users))
-        else:
-            involved |= users
-    if treated_only:
-        cols = np.sort(np.r_[keep, [j for j, _ in treated_only]])
-        _, _, piv = scipy.linalg.qr(raw[:n_c, cols].T, mode="economic", pivoting=True)
-        ints = _dyadic_ints(np.column_stack([np.ones(n_c), Xc_raw])[:, cols])
-        null = _exact_null_space(ints, [int(i) for i in piv[: len(cols)]])
-        if null is None or null.shape[1] < len(treated_only):
-            for _, users in treated_only:
-                involved |= users
+    for k in left:
+        if len(left) > 1 and _exactly_dependent(np.array([k])):
+            continue
+        involved[drop[k]] = True
+        involved[keep] |= np.abs(coef[:, k]) * size_c[keep] > 1e-3 * size_c[drop[k]]
     return [str(names[int(j) - 1]) for j in np.flatnonzero(involved) if 0 < j <= len(names)]
 
 
@@ -966,7 +968,8 @@ def _covariate_unidentified_message(
             "dropped a direction in which they differ, so the estimates would "
             f"depend on how the covariates are written. {'; '.join(parts)}. Drop one "
             "of these covariates, or enter their difference in place of one of "
-            "them. A copy stored at lower precision counts as different (REGISTRY ContinuousDiD Note #17)."
+            "them. A copy that storage at lower precision has changed can count as "
+            "different (REGISTRY ContinuousDiD Note #17)."
         )
     text = (
         f"ContinuousDiD: in cell(s) {where}, treated units have covariate values "
@@ -1639,8 +1642,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             With ``covariates=``, when covariates are so nearly collinear among
             the controls that the outcome regression drops a direction
             (singular-value ratio at or below about ``1e-7``) in which they
-            differ by more than rounding (a relative ``1e-12``; a copy of a
-            covariate that float32 storage has changed differs by more): every target of the cell is NaN
+            differ by more than rounding (a relative ``1e-12``; rounding a
+            copy to float32 can exceed that): every target of the cell is NaN
             with NaN inference, under ``reg`` and ``dr``. Under
             ``rank_deficient_action="error"`` a column dropped by the rank
             check raises first; a direction dropped inside the solve is

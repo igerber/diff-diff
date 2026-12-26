@@ -5872,6 +5872,11 @@ class TestDroppedNearlyCollinearCovariate:
                 three, msgs = self._msgs(data, order, **kw)
                 assert not msgs
                 np.testing.assert_allclose([three.att, three.se], [two.att, two.se], rtol=1e-4)
+                np.testing.assert_allclose(
+                    _es(three).loc[0, ["att", "se"]].astype(float),
+                    _es(two).loc[0, ["att", "se"]].astype(float),
+                    rtol=1e-4,
+                )
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     @pytest.mark.parametrize("method", ["reg", "dr"])
@@ -5890,6 +5895,40 @@ class TestDroppedNearlyCollinearCovariate:
         two, msgs = self._msgs(data, ["x", "copy"], **kw)
         assert not msgs and np.isfinite([one.att, one.se]).all()
         np.testing.assert_allclose([two.att, two.se], [one.att, one.se], rtol=1e-8)
+        np.testing.assert_allclose(
+            _es(two).loc[0, ["att", "se"]].astype(float),
+            _es(one).loc[0, ["att", "se"]].astype(float),
+            rtol=1e-8,
+        )
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_an_exact_dependency_floats_miss_keeps_the_rules_by_target(self, method, n_boot):
+        """copy = 2 + x / 2048 exactly among the controls and 0.5 more for every
+        treated unit: the float fit misses the exact relation at the far unit,
+        and the common shift still cancels in ACRT(2) under reg."""
+        profile = np.array([2.0, 36.0, 1012.0]) / 1024
+        xc = np.repeat(profile, [1800, 1800, 1])
+        xt = np.tile(np.repeat(profile, [100, 100, 1]), 2)
+        data = _cid_panel(
+            [
+                (2, np.repeat([1.0, 2.0], 201), {"x": xt, "copy": 2.5 + xt / 2048}),
+                (0, np.zeros(len(xc)), {"x": xc, "copy": 2 + xc / 2048}),
+            ],
+            cov_names=("x", "copy"),
+        )
+        kw = dict(estimation_method=method, n_boot=n_boot)
+        one, _ = self._msgs(data, ["x"], **kw)
+        two, (msg,) = self._msgs(data, ["x", "copy"], **kw)
+        assert _TRUNCATED not in msg and "outside the span" in msg
+        assert np.isnan([two.att, two.se]).all()
+        got, ref = two.dose_response_acrt, one.dose_response_acrt
+        if method == "dr":
+            assert np.isnan(got.effects).all() and np.isnan(got.se).all()
+        else:
+            np.testing.assert_allclose(
+                [got.effects[1], got.se[1]], [ref.effects[1], ref.se[1]], rtol=1e-8
+            )
 
     def test_treated_units_off_a_rounded_dependency(self):
         """x2 = 3 x1 / 7 among the controls (a duplicate up to rounding, not
