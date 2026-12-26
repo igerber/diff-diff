@@ -317,3 +317,36 @@ def test_digit_strings_are_numbers_only_when_consecutive(panel, form, ordered):
     first, fell_back = power([str(2015 + k) for k in range(6)], pre_periods=["2015"])
     assert not fell_back
     np.testing.assert_array_equal(first.violation_weights, [2])
+
+
+@pytest.mark.parametrize("ordered", [False, True], ids=["ints", "ordered"])
+def test_integer_year_month_crossing_year_warns(panel, ordered):
+    """Integer YYYYMM labels crossing a year boundary warn about uneven spacing."""
+
+    def fit_power(labels):
+        values = pd.Series([labels[t] for t in panel["t"]])
+        if ordered:
+            values = pd.Categorical(values, categories=labels, ordered=True)
+        surface = TwoWayFixedEffects().fit(
+            panel.assign(when=values),
+            outcome="y",
+            treatment="treated",
+            unit="unit",
+            time="when",
+            event_study=True,
+            post_periods=labels[-3:],
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            PreTrendsPower(violation_type="linear").fit(surface)
+        return [str(w.message) for w in caught]
+
+    cross_year = [int(m.strftime("%Y%m")) for m in pd.period_range("2023-12", periods=6, freq="M")]
+    msgs = fit_power(cross_year)
+    assert any("YYYYMM" in m for m in msgs)
+
+    same_year = [int(m.strftime("%Y%m")) for m in pd.period_range("2024-01", periods=6, freq="M")]
+    assert not any("YYYYMM" in m for m in fit_power(same_year))
+
+    plain_years = [2015 + k for k in range(6)]
+    assert not any("YYYYMM" in m for m in fit_power(plain_years))

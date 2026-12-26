@@ -344,6 +344,19 @@ def _are_consecutive_whole_numbers(labels: Iterable[Any]) -> bool:
     return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
 
 
+def _is_year_month_crossing_years(labels: Iterable[Any]) -> bool:
+    """Whether all labels are integer YYYYMM codes spanning more than one year."""
+    years: set[int] = set()
+    for label in labels:
+        if isinstance(label, bool) or not isinstance(label, (int, np.integer)):
+            return False
+        year, month = divmod(int(label), 100)
+        if not (1800 <= year <= 2200 and 1 <= month <= 12):
+            return False
+        years.add(year)
+    return len(years) > 1
+
+
 def _coerce_relative_times_from_reference(
     estimated_pre_periods: List[Any],
     reference_period: Any,
@@ -409,6 +422,17 @@ def _coerce_relative_times_from_reference(
                 raise ValueError
             ref_int = int(reference_period)
             return np.asarray([int(p) - ref_int for p in estimated_pre_periods], dtype=float)
+        if _is_year_month_crossing_years(labels):
+            warnings.warn(
+                "PreTrendsPower: integer period labels look like YYYYMM year-month "
+                "codes crossing a year boundary (e.g. 202312 to 202401), so "
+                "numeric differences are not evenly spaced by month. "
+                "Linear-violation weights and MDV will treat them as raw numbers; "
+                "re-fit with pandas.Period labels or sequential integer period "
+                "indices for month-spaced γ units.",
+                UserWarning,
+                stacklevel=3,
+            )
         ref_float = float(reference_period)
         return np.asarray(
             [float(p) - ref_float for p in estimated_pre_periods],
