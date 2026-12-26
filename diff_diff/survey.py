@@ -878,6 +878,18 @@ class SurveyMetadata:
     deff_diagnostics: Optional["DEFFDiagnostics"] = None
 
 
+def _rescale_for_kish(weights: np.ndarray) -> np.ndarray:
+    """
+    Divide weights by the power of two just above the largest one.
+
+    The Kish effective size and design effect do not depend on the scale of
+    the weights, but ``sum(w)**2`` overflows for weights of about 1e150. A
+    power of two leaves ordinary results unchanged to the last bit.
+    """
+    weights = np.asarray(weights, dtype=np.float64)
+    return np.ldexp(weights, -np.frexp(np.max(weights, initial=0.0))[1])
+
+
 def compute_survey_metadata(
     resolved: "ResolvedSurveyDesign",
     raw_weights: np.ndarray,
@@ -896,8 +908,11 @@ def compute_survey_metadata(
     -------
     SurveyMetadata
     """
-    sum_w = float(np.sum(raw_weights))
-    sum_w2 = float(np.sum(raw_weights**2))
+    # The Kish ratios are formed from rescaled weights so that large weights
+    # do not overflow; sum_weights and weight_range stay on the raw scale.
+    scaled_weights = _rescale_for_kish(raw_weights)
+    sum_w = float(np.sum(scaled_weights))
+    sum_w2 = float(np.sum(scaled_weights**2))
     n = len(raw_weights)
 
     effective_n = sum_w**2 / sum_w2 if sum_w2 > 0 else float(n)
@@ -923,7 +938,7 @@ def compute_survey_metadata(
         weight_type=resolved.weight_type,
         effective_n=effective_n,
         design_effect=design_effect,
-        sum_weights=sum_w,
+        sum_weights=float(np.sum(raw_weights)),
         n_strata=n_strata,
         n_psu=n_psu,
         weight_range=(float(np.min(raw_weights)), float(np.max(raw_weights))),

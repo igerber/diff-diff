@@ -1063,6 +1063,17 @@ class TestIntegration:
 
         assert meta.weight_range == (1.0, 5.0)
 
+    def test_survey_metadata_very_large_weights(self):
+        """Kish quantities are finite for weights whose squared sum overflows."""
+        w = np.r_[0.0, np.full(28000, 5e149)]
+        resolved = SurveyDesign(weights="w").resolve(pd.DataFrame({"w": w}))
+        meta = compute_survey_metadata(resolved, w)
+
+        assert meta.effective_n == pytest.approx(28000)
+        assert meta.design_effect == pytest.approx(1.0, rel=1e-3)
+        assert meta.sum_weights == pytest.approx(1.4e154)
+        assert meta.weight_range == (0.0, 5e149)
+
     def test_no_weights_survey_design(self):
         """SurveyDesign without weights resolves to uniform weights."""
         n = 20

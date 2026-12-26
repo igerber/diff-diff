@@ -38,6 +38,7 @@ from diff_diff.survey import (
     _compute_if_variance_fast,
     _precompute_psu_scaffolding,
     _PsuScaffolding,
+    _rescale_for_kish,
     compute_replicate_if_variance,
     compute_survey_if_variance,
 )
@@ -1761,8 +1762,9 @@ def aggregate_survey(
         # Cell-level statistics (Kish ESS is a property of the cell)
         cell_w = full_resolved.weights[cell_mask]
         sum_w = float(np.sum(cell_w))
-        sum_w2 = float(np.sum(cell_w**2))
-        cell_n_eff = (sum_w**2 / sum_w2) if sum_w2 > 0 else 0.0
+        scaled_w = _rescale_for_kish(cell_w)
+        sum_w2 = float(np.sum(scaled_w**2))
+        cell_n_eff = (float(np.sum(scaled_w)) ** 2 / sum_w2) if sum_w2 > 0 else 0.0
 
         # Build row dict with grouping columns
         row: Dict[str, Any] = {}

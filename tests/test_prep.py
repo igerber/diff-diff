@@ -3542,6 +3542,22 @@ class TestAggregateSurvey:
     def design(self):
         return SurveyDesign(weights="wt", strata="stratum", psu="cluster")
 
+    def test_cell_n_eff_very_large_frequency_weights(self):
+        """cell_n_eff is finite when the squared sum of a cell's weights overflows."""
+        n = 28000
+        data = pd.DataFrame(
+            {
+                "state": np.repeat(["CA", "TX"], n),
+                "wt": np.full(2 * n, 5e149),
+                "y": np.tile([0.0, 1.0], n),
+            }
+        )
+        design = SurveyDesign(weights="wt", weight_type="fweight")
+        panel, _ = aggregate_survey(data, by="state", outcomes="y", survey_design=design)
+
+        assert panel["cell_n_eff"].tolist() == pytest.approx([n, n])
+        assert panel["cell_sum_w"].tolist() == pytest.approx([n * 5e149] * 2)
+
     def test_basic_aggregation(self, micro_data, design):
         """Design-weighted means should differ from simple means."""
         panel, _ = aggregate_survey(
