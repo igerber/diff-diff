@@ -2276,6 +2276,35 @@ class TestDiscreteSaturatedAPI:
         )
         np.testing.assert_allclose(r_default.att, r_explicit.att)
 
+    def test_discrete_levels_rescale_invariant(self):
+        """Dose levels and ATT(d) do not depend on the unit the dose is stored in.
+
+        Levels 1..5 stored in kilograms (1e-9..5e-9) must remain five distinct
+        levels with the same ATT(d) as when stored in micrograms. Values that
+        differ only by floating-point rounding (0.1 + 0.2 and 0.3) must still be
+        one level at every scale.
+        """
+        from diff_diff.continuous_did_bspline import saturated_dose_levels
+
+        base = _discrete_panel({float(d): 2.0 * d for d in range(1, 6)}, n_per=40, n_control=70)
+        fits = {}
+        for scale in (1.0, 1e-9):
+            df = base.assign(dose=base["dose"] * scale)
+            fits[scale] = ContinuousDiD(treatment_type="discrete").fit(df, **_DKW)
+            np.testing.assert_allclose(
+                fits[scale].dose_response_att.dose_grid, np.arange(1, 6) * scale, rtol=1e-9
+            )
+        np.testing.assert_allclose(
+            fits[1e-9].dose_response_att.effects,
+            fits[1.0].dose_response_att.effects,
+            rtol=1e-9,
+            atol=1e-9,
+        )
+
+        for scale in (1e-9, 1.0, 1e9):
+            assert len(saturated_dose_levels(np.arange(1, 6) * scale)) == 5
+            assert len(saturated_dose_levels(np.array([0.1 + 0.2, 0.3, 0.6]) * scale)) == 2
+
 
 class TestLowestDoseAPI:
     """API, guards, and metadata for control_group='lowest_dose' (Remark 3.1)."""
