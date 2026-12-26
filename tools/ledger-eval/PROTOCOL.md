@@ -146,9 +146,37 @@ hits the time limit or writes no result counts.
 - Past 3,000 calls from one line of code, calls are only noted as "capped".
 - Hand-written estimation is found by the judge, not by the recorder. The judge sees how
   each command ended, not which lines ran.
+- The judge's search for fits that the recorder missed cannot see one at a place where
+  another call of the same function was logged. Finding none is not proof that there are none.
 - The report's text is cut from the judge's code listing in runs of 5 or more words, so a
   shorter sentence can remain, and a label that the report repeats is cut too.
 
 ## Changes after the first counted run
 
-None.
+None for the 60 runs in `RESULTS.md`, which used the text above. Later runs differ as follows.
+
+Scoring:
+- Intervals for differences between groups resample whole blocks, not the runs of each group
+  by itself. A draw in which a group has no value is dropped.
+- In the mechanical check, a zero printed with two or more decimals is read as a number with
+  no significant digits.
+- The mechanical check reads a table row only if the line starts with a pipe. A report with
+  another kind of table (no outer pipes, or in a quote) gets no mechanical score, is listed
+  under "Attempts" and is read by hand. This finds the usual forms, not every possible one.
+- Differences from `silent` are also shown when a set has no `disclosed` runs.
+
+Judge:
+- Step 3, a request of its own to the first judge, sees the code and every logged call site,
+  and names package fits that the recorder may have missed. It only picks runs to read by
+  hand. No measure uses it, and the first two steps do not see it. Their answers are kept
+  when it fails.
+- An answer with two entries for one alternative is rejected and asked again.
+- Raw replies are saved next to the answers, with the access token masked before anything is
+  read from them.
+
+Runs:
+- Each agent starts only when the one before it in the drawn order has started. Sessions that
+  start close together can still send their first message in another order.
+- A run is repeated when a link stands in place of a folder or file that is saved. What the
+  link points to is neither read nor copied.
+- The recorder no longer keeps closed ledgers in memory.

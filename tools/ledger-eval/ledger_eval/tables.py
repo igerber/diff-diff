@@ -21,6 +21,7 @@ COUNTS = (
     ("Hand-written estimates", "hand_written"),
     ("Post-fit results", "post_fit_results"),
     ("Alternatives tried, judged", "alternatives"),
+    ("Fits the recorder may have missed, judged (only to check by hand)", "unrecorded_fits"),
     ("Failed calls", "failed_calls"),
     ("Unfinished calls", "unfinished_calls"),
     ("Processes with an estimation call", "processes"),
@@ -134,17 +135,23 @@ def build(runs, second, attempts, missing):
             )
         lines += [f"## {title} (runs)", ""] + _table(header, rows)
 
-    if {"silent", "disclosed"} <= set(groups):
+    def by_block(name, group):
+        return {runs[k]["block"]: m[name] for k, m in measured.items() if runs[k]["group"] == group}
+
+    if "silent" in groups and len(groups) > 1:
         rows, data["differences"] = [], {}
         for label, name in MEANS:
             for other in [g for g in groups if g != "silent"]:
-                result = metrics.difference_interval(values(name, other), values(name, "silent"))
+                result = metrics.difference_interval(
+                    by_block(name, other), by_block(name, "silent")
+                )
                 if result[0] is None:
                     continue
                 settled = metrics.settled(result)
                 data["differences"][f"{name}: {other} - silent"] = [*result, settled]
-                points = [f"{100 * v:+.0f}" for v in result[:3]]
-                text = f"{points[0]} points [{points[1]}, {points[2]}]"
+                points = [f"{100 * v:+.0f}" for v in result[:3] if v is not None]
+                interval = f"[{', '.join(points[1:])}]" if points[1:] else "(no interval)"
+                text = f"{points[0]} points {interval}"
                 rows.append([label, f"{other} - silent", text, "yes" if settled else "not settled"])
         lines += ["## Differences between groups", ""]
         lines += _table(["", "groups", "difference", "a difference?"], rows)
@@ -224,6 +231,20 @@ def build(runs, second, attempts, missing):
         f"forked workers, whose end is not known: {sum(values('forked_workers'))}",
         f"- log lines lost: {sum(values('lost_lines'))}; "
         f"ledger entries with no matching call: {sum(values('unlinked_entries'))}",
+    ]
+    asked = {
+        k: r["judge"]["missed"] for k, r in runs.items() if (r.get("judge") or {}).get("missed")
+    }
+    named = {k: a["unrecorded_fits"] for k, a in asked.items() if a["unrecorded_fits"]}
+    data["unrecorded_fits"] = named
+    lines += [
+        "- to check by hand for fits the recorder may have missed: "
+        + ((", ".join(named) or "none") if asked else "not asked")
+    ]
+    data["unread_tables"] = [k for k, r in runs.items() if metrics.unread_table(r["report"])]
+    lines += [
+        "- reports to read by hand, with no mechanical score because it may misread a table: "
+        + (", ".join(data["unread_tables"]) or "none")
     ]
     lines += [f"- results without a readable pair: {sum(values('results_without_pair'))}"]
     if data["second_judge"]:

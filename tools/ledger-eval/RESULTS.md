@@ -1,9 +1,10 @@
 # Results: fit ledger evaluation (2026-12-19)
 
-60 counted runs, 20 per group, all finished on the first attempt. They used the code and
-prompts committed here, except for a later fix to how the access token is cleaned up (see
-"Known issues"), with diff-diff built from `478a8e68`. `PROTOCOL.md` was fixed before
-the first counted run and has not changed. Transcripts and data are not in the repository.
+60 counted runs, 20 per group, all finished on the first attempt, with diff-diff built from
+`478a8e68`. The tables come from the harness as committed at `def52916`, whose only change since
+the runs was how the access token is cleaned up. The harness has changed again since then (see
+"Known issues"). `PROTOCOL.md` was fixed before the first counted run and did not change for
+these runs. Transcripts and data are not in the repository.
 
 The groups differ in one paragraph of the prompt:
 
@@ -68,13 +69,14 @@ The groups differ in one paragraph of the prompt:
 
 ## Known issues in the harness
 
-Found in review after the runs. The scoring code is left as it ran, so that it matches the
-tables. Each issue was checked against the saved runs, and no agent or judge was run again.
+Found in review after the runs. The tables below are left as they were made. The harness is
+fixed for later runs; `PROTOCOL.md` lists the changes. Each issue was checked against the saved
+runs, and none of the published answers were made again.
 
 | Issue | Effect on these results |
 |---|---|
 | Intervals for differences resample each group by itself, not whole blocks | With whole blocks, no entry under "a difference?" changes. Judged: `told` +18 [4, 31], `disclosed` +19 [7, 29]. Mechanical: +18 [9, 28] and +11 [-3, 25] |
-| The number matcher skips printed zeros, and reads table rows without outer pipes as one block | None: a corrected matcher gives all 60 reports the same score |
+| The number matcher skips printed zeros, and reads table rows without outer pipes as one block | None: with zeros read, all 60 reports keep their score, and none has such a table. Later runs give such reports no mechanical score and list them, to be read by hand |
 | The judge is not asked about package fits that the recorder does not list | None found in a search of the agents' code for imports and fitting calls |
 | Runs are submitted in the drawn order, but nothing makes them start in it | The first four sessions (block 1 and the first run of block 2) began within 0.1 seconds of each other, not in the drawn order. The other 56 began in it, by the first time in each transcript |
 | If the judge answers twice for one alternative, the last answer counts | **Not known.** Only the checked answers were saved, not the judge's raw replies. A wrong answer kept this way would count as a judge error in the reading of 16 runs by hand above; the other 44 were not read |
@@ -85,8 +87,6 @@ token before it is copied. Before, if a file name held the token, or copying a r
 the token could stay in a log or a partial copy. Neither happened:
 all 60 runs finished on the first attempt, and a search of the saved files did not find the
 token.
-
-Fix the issues in the table before using the harness for new runs.
 
 Cost at API prices: $51.74 for the runs, $6.14 for the first judge and $3.25 for the second.
 
