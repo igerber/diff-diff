@@ -533,7 +533,14 @@ class TwoStageDiDBootstrapMixin:
                 balanced_cohorts = set()
                 if all_horizons:
                     max_h = max(all_horizons)
-                    required_range = set(range(-balance_e, max_h + 1))
+                    # Only event times that occur in the data: periods two apart
+                    # have no odd event times.
+                    required_range = {
+                        h
+                        for times in cohort_rel_times.values()
+                        for h in times
+                        if -balance_e <= h <= max_h
+                    }
                     for g, horizons in cohort_rel_times.items():
                         if required_range.issubset(horizons):
                             balanced_cohorts.add(g)

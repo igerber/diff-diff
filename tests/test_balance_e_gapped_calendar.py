@@ -1,0 +1,40 @@
+"""balance_e requires only event times that occur in the data (issue #1216)."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from diff_diff import ImputationDiD, TwoStageDiD
+
+
+def _panel(step, n=300):
+    # 8 waves; a third each first treated in wave 4, wave 6, never.
+    rng = np.random.default_rng(1)
+    unit, wave = np.repeat(np.arange(n), 8), np.tile(np.arange(8), n)
+    first = np.array([4, 6, 0])[unit % 3]
+    on = (first > 0) & (wave >= first)
+    y = rng.normal(size=n)[unit] + 0.1 * wave + 0.5 * rng.normal(size=8 * n) + on
+    return pd.DataFrame(
+        {
+            "unit": unit,
+            "year": 2000 + step * wave,
+            "y": y,
+            "cohort": np.where(first > 0, 2000 + step * first, 0),
+        }
+    )
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+@pytest.mark.parametrize("kwargs", [{}, {"pretrends": True}])
+def test_balance_e_on_two_year_labels_matches_yearly(estimator, kwargs):
+    def post_effects(step):
+        result = estimator(**kwargs).fit(_panel(step), "y", "unit", "year", "cohort")
+        table = result.aggregate("event_study", balance_e=2 * step)
+        return {t: a for t, a in zip(table.event_time, table.att) if t >= 0}
+
+    yearly, biennial = post_effects(1), post_effects(2)
+    assert yearly
+    assert sorted(biennial) == [2 * t for t in sorted(yearly)]
+    for t, att in yearly.items():
+        assert biennial[2 * t] == pytest.approx(att)
