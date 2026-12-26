@@ -43,7 +43,7 @@ from diff_diff.continuous_did_aggregation import (
     _share_members,
 )
 from diff_diff.continuous_did_bspline import (
-    SATURATED_TOL,
+    _dose_tolerance,
     bspline_derivative_design_matrix,
     bspline_design_matrix,
     build_bspline_basis,
@@ -865,12 +865,12 @@ def _new_withhold(n_grid: int) -> Dict[str, Any]:
 
 def _modelled_dose_mask(dose: np.ndarray, lowest_dose: Optional[float]) -> np.ndarray:
     """Treated doses the dose regression models: finite and above 0, or above
-    ``d_L`` by more than ``SATURATED_TOL`` under ``control_group="lowest_dose"``
+    ``d_L`` by more than the dose tolerance under ``control_group="lowest_dose"``
     (the same comparison the fit uses to select its treated units)."""
     with np.errstate(invalid="ignore"):
         if lowest_dose is None:
             return np.isfinite(dose) & (dose > 0)
-        return np.isfinite(dose) & (dose - lowest_dose > SATURATED_TOL)
+        return np.isfinite(dose) & (dose - lowest_dose > _dose_tolerance(dose))
 
 
 def _cohort_dose_ranges(
@@ -1767,8 +1767,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # the comparison. Compute d_L ONCE here (from the treated unit doses,
         # before precompute) and thread it via precomp -> every d_L-referencing
         # consumer runs after this, and fit() stays config-idempotent (no fitted
-        # self attr). The d_L cluster (|dose - d_L| <= SATURATED_TOL) is the
-        # single source of truth for both the mask and the modelled dose set.
+        # self attr). The d_L cluster (|dose - d_L| <= the dose tolerance, a
+        # fraction of the dose magnitude) is the single source of truth for both
+        # the mask and the modelled dose set.
         lowest_dose: Optional[float] = None
         if self.control_group == "lowest_dose":
             if n_control > 0:
@@ -1794,7 +1795,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
             dose_arr = treated_unit_doses.to_numpy(dtype=float)
             d_L = float(np.min(dose_arr))
-            n_dL = int(np.sum(np.abs(dose_arr - d_L) <= SATURATED_TOL))
+            dose_tol = _dose_tolerance(dose_arr)
+            n_dL = int(np.sum(np.abs(dose_arr - d_L) <= dose_tol))
             if n_dL < 2:
                 msg = (
                     f"control_group='lowest_dose' requires a lowest-dose *group* — a mass "
@@ -1809,7 +1811,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                         "Remark 3.1 does not apply."
                     )
                 raise ValueError(msg)
-            above = dose_arr[dose_arr - d_L > SATURATED_TOL]
+            above = dose_arr[dose_arr - d_L > dose_tol]
             if len(saturated_dose_levels(above)) < 1:
                 raise ValueError(
                     f"control_group='lowest_dose': no treated dose above the lowest dose "
@@ -1895,11 +1897,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # / levels span only the *modelled* doses strictly above d_L.
         all_treated_doses = precomp["dose_vector"][precomp["dose_vector"] > 0]
         if lowest_dose is not None:
-            modelled_doses = all_treated_doses[all_treated_doses - lowest_dose > SATURATED_TOL]
+            dose_tol = _dose_tolerance(precomp["dose_vector"])
+            modelled_doses = all_treated_doses[all_treated_doses - lowest_dose > dose_tol]
             if self.dvals is not None:
                 # The comparison that selects the modelled doses (above), so a
                 # modelled dose is never refused at the rounding boundary.
-                bad = self.dvals[self.dvals - lowest_dose <= SATURATED_TOL]
+                bad = self.dvals[self.dvals - lowest_dose <= dose_tol]
                 if bad.size:
                     raise ValueError(
                         f"control_group='lowest_dose': dvals contain {int(bad.size)} "
@@ -1917,7 +1920,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             usw0 = precomp.get("unit_survey_weights")
             if usw0 is not None:
                 dv0 = precomp["dose_vector"]
-                dL_w = usw0[np.abs(dv0 - lowest_dose) <= SATURATED_TOL]
+                dL_w = usw0[np.abs(dv0 - lowest_dose) <= dose_tol]
                 n_pos_dL = int(np.count_nonzero(dL_w > 0))
                 if n_pos_dL < 2:
                     raise ValueError(
@@ -1936,8 +1939,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if self.dvals is not None:
                 # A saturated model can only be evaluated at observed dose
                 # levels; reject an off-support request (no silent snapping).
+                level_tol = _dose_tolerance(levels)
                 off_support = np.array(
-                    [not np.any(np.abs(levels - d) <= SATURATED_TOL) for d in self.dvals]
+                    [not np.any(np.abs(levels - d) <= level_tol) for d in self.dvals]
                 )
                 if off_support.any():
                     raise ValueError(
@@ -1963,7 +1967,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     ]
                     g_levels = saturated_dose_levels(g_doses)
                     if g_levels.shape != levels.shape or not np.allclose(
-                        g_levels, levels, atol=SATURATED_TOL
+                        g_levels, levels, atol=_dose_tolerance(levels)
                     ):
                         raise NotImplementedError(
                             "treatment_type='discrete' with multiple treatment cohorts "
@@ -1981,8 +1985,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             usw = precomp.get("unit_survey_weights")
             if usw is not None:
                 dv = precomp["dose_vector"]
+                dv_tol = _dose_tolerance(dv)
                 empty = [
-                    float(d) for d in levels if not np.any(usw[np.abs(dv - d) <= SATURATED_TOL] > 0)
+                    float(d) for d in levels if not np.any(usw[np.abs(dv - d) <= dv_tol] > 0)
                 ]
                 if empty:
                     raise ValueError(
@@ -2794,8 +2799,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # paths the counts and reference_dose are unchanged (byte-stable).
         if lowest_dose is not None:
             _ud = treated_unit_doses.to_numpy(dtype=float)
-            n_treated_units_out = int(np.sum(_ud - lowest_dose > SATURATED_TOL))
-            n_control_units_out = int(np.sum(np.abs(_ud - lowest_dose) <= SATURATED_TOL))
+            _ud_tol = _dose_tolerance(_ud)
+            n_treated_units_out = int(np.sum(_ud - lowest_dose > _ud_tol))
+            n_control_units_out = int(np.sum(np.abs(_ud - lowest_dose) <= _ud_tol))
             reference_dose_out: Optional[float] = lowest_dose
         else:
             n_treated_units_out = int((unit_cohort > 0).sum())
@@ -3838,8 +3844,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # Treated units: first_treat == g and dose > 0. Under lowest_dose
         # (Remark 3.1) the lowest-dose group d_L is the comparison, so treated =
         # doses strictly above d_L and the d_L group is the control.
+        dose_tol = _dose_tolerance(dose_vector)
         if lowest_dose is not None:
-            treated_mask = (unit_cohorts == g) & (dose_vector - lowest_dose > SATURATED_TOL)
+            treated_mask = (unit_cohorts == g) & (dose_vector - lowest_dose > dose_tol)
         else:
             treated_mask = (unit_cohorts == g) & (dose_vector > 0)
         n_treated = int(np.sum(treated_mask))
@@ -3865,7 +3872,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # treated at dose d_L, so subtracting their ΔY removes ATT(d_L) ->
             # ATT(d)-ATT(d_L).
             control_mask = (unit_cohorts == g) & (
-                np.abs(dose_vector - lowest_dose) <= SATURATED_TOL
+                np.abs(dose_vector - lowest_dose) <= dose_tol
             )
         else:  # pragma: no cover - guarded by _validate_constrained_params
             raise ValueError(f"Unhandled control_group: {self.control_group!r}")
