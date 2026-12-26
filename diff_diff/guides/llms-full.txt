@@ -857,7 +857,7 @@ ContinuousDiD(
 
 Covariates give conditional parallel trends: each (g,t) cell's control counterfactual becomes a
 covariate-adjusted prediction. In cells both keep, `reg`/`dr` share the ATT(d) *shape* and ACRT(d) (except at the lowest discrete dose, REGISTRY ContinuousDiD, Note 6); `dr` (doubly-robust,
-default) differs only in the att/ATT(d) level and SE. `att`+SE match DRDID
+default) differs in the att/ATT(d) level and SE, and through that level in the lowest discrete dose's ACRT(d) and the overall ACRT with discrete doses. `att`+SE match DRDID
 reg_did_panel/drdid_panel (except for a cohort's only treated unit, whose error adds a plug-in variance). `covariates=` + `survey_design=` is not yet supported.
 
 When a covariate is collinear among the controls only (constant among them, or a category no control
@@ -866,7 +866,7 @@ depends on how the covariates are written. Under `reg` the targets it moves are 
 and those whose influence function only it moves keep the estimate with NaN inference (a shift common to
 all treated units withholds levels and keeps slopes, except the lowest dose's ACRT(d) and the overall
 ACRT with discrete doses, measured from the fixed zero-dose baseline; on the spline path any other
-shift withholds the curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17).
+shift withholds the curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17). Covariates so nearly collinear among the controls that the regression drops a direction its rank check kept withhold the whole cell under `reg` and `dr`, with their own warning.
 
 A (g,t) cell whose control-side variance is not identified (a single positive-weight control, a
 control the covariate regression fits exactly, or every survey control in one PSU or replicate

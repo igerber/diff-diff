@@ -218,8 +218,7 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   this references the zero-dose baseline, `ACRT(d_1) = ATT(d_1)/d_1`, so a single positive dose
   (`J = 1`, e.g. binary `D in {0,1}`) gives `ACRT(d_1) = ATT(d_1)/d_1` and, for `d_1 = 1`, the
   documented binary identity `ACRT = ATT`. **reg vs dr:** the constant DR augmentation cancels in the
-  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there, the SE unless a nearly
-  collinear covariate pair separates their control influence functions, REGISTRY Note #5), but `ACRT(d_1)` references
+  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there), but `ACRT(d_1)` references
   the fixed baseline `ATT(0) = 0`, so reg and dr differ at `ACRT(d_1)` by `eta_cont/d_1` (the dr
   influence function carries the augmentation variance there). R `contdid` v0.1.0 does not implement
   the discrete path (§9, "Current limitations"), so there is no external R anchor — validated R-free
@@ -459,8 +458,10 @@ decided from those exact shifts and the dose levels and counts:
 A withheld estimate is NaN with NaN inference. Under `dr` the propensity model has no overlap
 there, so such a cell is withheld whole and the propensity model is not fitted. Aggregates,
 event-study bins and `group_time_effects` follow the cells; one warning names the cells and
-covariates. Nearly collinear covariates (a control design numerically rank deficient beyond its
-exact rank, whether or not it is also exactly rank deficient) are not covered yet (issue #1004). See REGISTRY ContinuousDiD Note #17 and
+covariates. A cell is also withheld whole, under `reg` and `dr`, when the control regression drops a
+nearly collinear direction that its rank check had kept, which has its own warning. Nearly collinear
+covariates of which the rank check drops one (with the generic rank-deficiency warning) are not
+covered yet (issue #1004). See REGISTRY ContinuousDiD Note #17 and
 `benchmarks/python/cdid_covariate_identification_repro.py`.
 
 ### Doses outside a cohort's dose range (library rule)
