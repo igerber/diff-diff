@@ -2544,7 +2544,11 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 _cohorts_l = _cohorts
                 if _survey_effects is not None:
                     _cohorts_l = _survey_effects.cohorts(
-                        l_h, _coef.pop(l_h), _cohorts, _is_trends_linear, keep=L_max > 1
+                        l_h,
+                        _coef.pop(l_h),
+                        _cohorts,
+                        _is_trends_linear,
+                        keep=l_h in _erased_spec.delta_horizons,
                     )
                     _erased_spec.cohorts[l_h] = _cohorts_l
                 _cohorts_l = _cohorts_l.select(eligible_mask_var)

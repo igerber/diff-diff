@@ -1268,7 +1268,13 @@ def test_only_pooled_horizons_keep_their_coefficients(monkeypatch):
     paths = [name for name in kept if isinstance(name, tuple)]
     assert {"delta", 1, 2, -1, -2} <= set(kept) and len(paths) >= 4
     assert all(names <= {1, 2} for names in kept.values())
+    assert kept["delta"] == {1, 2}
     assert np.isfinite(r.se)
+    # Without delta, no horizon is pooled.
+    kept.clear()
+    _fit(_panel(TWO_DATES), trends_linear=True)
+    assert {1, 2} <= set(kept) and "delta" not in kept
+    assert not any(kept.values())
 
 
 def test_replicate_memory_follows_one_column():
