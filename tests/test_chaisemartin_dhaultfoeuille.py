@@ -14088,11 +14088,25 @@ class TestHeterogeneityWithinCohorts:
         hits = [m for m in messages if "heterogeneity: no standard error for" in m]
         assert len(hits) == 1 - inference
 
-    @pytest.mark.parametrize("lonely", [None, "certainty", "adjust", "remove"])
-    def test_inference_when_the_one_psu_is_sampled_with_certainty(self, lonely):
+    @pytest.mark.parametrize(
+        "lonely, population, inference",
+        [
+            (None, 2.0, True),
+            ("certainty", 1.0, True),
+            ("certainty", 5.0, True),
+            ("remove", 1.0, True),
+            ("remove", 5.0, False),
+            ("adjust", 1.0, False),
+            ("adjust", 5.0, False),
+        ],
+    )
+    def test_inference_when_the_one_psu_is_sampled_with_certainty(
+        self, lonely, population, inference
+    ):
         """The exposed switchers share a PSU that has no sampling variance by
         design. All of it comes from the six PSUs of the other stratum.
-        Alone in its stratum, that holds under lonely_psu="certainty" only."""
+        Alone in its stratum, that holds under lonely_psu="certainty", and under
+        "remove" when the stratum has no other PSU in the population."""
         from diff_diff import SurveyDesign
 
         change = np.array([4.0, 6, 1, 2, 3, 4, 5, 6, 0, 0, 0])
@@ -14107,11 +14121,11 @@ class TestHeterogeneityWithinCohorts:
         data["st"] = sampled.astype(int)
         if lonely is None:
             data["psu"] = np.where(sampled, g, np.where(g < 2, 0, 1))
-            data["fpc"] = np.where(census, 2.0, 12.0)
+            data["fpc"] = np.where(census, population, 12.0)
             design = SurveyDesign(weights="pw", strata="st", psu="psu", fpc="fpc")
         else:
             data["psu"] = np.where(sampled, g, 0)
-            data["fpc"] = np.where(census, 1.0, 12.0)
+            data["fpc"] = np.where(census, population, 12.0)
             design = SurveyDesign(
                 weights="pw", strata="st", psu="psu", fpc="fpc", lonely_psu=lonely
             )
@@ -14120,13 +14134,13 @@ class TestHeterogeneityWithinCohorts:
         )
         for table in (results.heterogeneity_effects, *results.path_heterogeneity_effects.values()):
             assert table[1]["beta"] == pytest.approx(1.5, rel=1e-10)
-            if lonely in ("adjust", "remove"):
+            if not inference:
                 assert_nan_inference({**table[1], "effect": table[1]["beta"]})
                 continue
             assert table[1]["se"] == pytest.approx(np.sqrt((1 - 6 / 12) * 3.5 / 6), rel=1e-10)
             assert 0 < table[1]["p_value"] < 1
         hits = [m for m in messages if "heterogeneity: no standard error for" in m]
-        assert len(hits) == (lonely in ("adjust", "remove"))
+        assert len(hits) == (not inference)
 
     def test_one_psu_check_matches_leaving_out_every_psu(self):
         from diff_diff.chaisemartin_dhaultfoeuille import _one_psu_identifies

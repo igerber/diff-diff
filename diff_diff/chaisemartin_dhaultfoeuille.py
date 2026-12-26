@@ -5637,8 +5637,9 @@ def _psu_drawn_with_certainty(resolved: Any, psu_codes: np.ndarray) -> np.ndarra
     certain = np.zeros(len(first), dtype=bool)
     if resolved.fpc is not None:
         certain = n_psu >= np.asarray(resolved.fpc)[first]
-    # The only PSU of a stratum follows lonely_psu, whatever its fpc
-    return np.where(n_psu == 1, resolved.lonely_psu == "certainty", certain)
+    # "adjust" gives the only PSU of a stratum a variance, whatever its fpc
+    alone = {"certainty": np.ones_like(certain), "adjust": np.zeros_like(certain)}
+    return np.where(n_psu == 1, alone.get(resolved.lonely_psu, certain), certain)
 
 
 def _net_of_cell_means(values: np.ndarray, codes: np.ndarray) -> np.ndarray:
