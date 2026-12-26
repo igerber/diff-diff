@@ -11,8 +11,10 @@
 # NOTE: This validates survey-weighted regression SEs, not a full DiD.
 #
 # Usage:
-#   python benchmarks/scripts/download_recs.py  # first: download data
-#   Rscript benchmark_realdata_recs.R
+#   Rscript benchmarks/R/benchmark_realdata_recs.R
+#
+# Data: EIA RECS 2020; the extract ships with the
+#   repository in benchmarks/data/real/recs_subset.csv
 #
 # References:
 #   U.S. EIA. Residential Energy Consumption Survey (RECS) 2020.
@@ -28,7 +30,7 @@ if (!file.exists(data_file)) {
   data_file <- file.path(dirname(dirname(getwd())), data_file)
 }
 if (!file.exists(data_file)) {
-  stop("RECS CSV not found. Run: python benchmarks/scripts/download_recs.py")
+  stop("RECS CSV not found. It ships with the repository in benchmarks/data/real/recs_subset.csv")
 }
 
 output_dir <- dirname(data_file)

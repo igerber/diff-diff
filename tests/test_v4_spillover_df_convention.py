@@ -34,7 +34,7 @@ from diff_diff import SpilloverDiD, SurveyDesign
 from diff_diff.spillover import _resolve_inference_df
 from diff_diff.utils import safe_inference
 from tests._dgp_utils import generate_butts_staggered_dgp
-from tests.test_t23_spillover_tva_drift import (
+from tests._spillover_panel import (
     D_BAR_KM,
     _build_t23_panel,
     _silence_spillover_matmul_warnings,

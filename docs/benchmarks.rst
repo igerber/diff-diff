@@ -1017,12 +1017,10 @@ Reproducing Survey Real-Data Validation
    # 1. Generate API golden values (no download needed — data ships with R)
    Rscript benchmarks/R/benchmark_realdata_api.R
 
-   # 2. Download and process NHANES data from CDC
-   python benchmarks/scripts/download_nhanes.py
+   # 2. NHANES (CDC): the extract ships in benchmarks/data/real/nhanes_aca_subset.csv
    Rscript benchmarks/R/benchmark_realdata_nhanes.R
 
-   # 3. Download and subset RECS 2020 from EIA
-   python benchmarks/scripts/download_recs.py
+   # 3. RECS 2020 (EIA): the extract ships in benchmarks/data/real/recs_subset.csv
    Rscript benchmarks/R/benchmark_realdata_recs.R
 
    # 4. Run validation tests
