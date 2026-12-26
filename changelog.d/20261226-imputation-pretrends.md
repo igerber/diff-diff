@@ -33,7 +33,9 @@
   is every test whose covariance passes the numerical rank check.
 - **`ImputationDiD` and `TwoStageDiD`: `aggregate("event_study", balance_e=...)` in survey fits with weights
   of zero**: rows of weight zero could make a cohort count as balanced, or extend the horizons that every
-  cohort must cover. Only rows of positive weight count now.
+  cohort must cover. Only rows of positive weight count now. With or without a survey design, when the
+  last horizon is before `-balance_e` (treated units seen in the anticipation window only), every cohort
+  counted as balanced; now none does, with the existing warning.
 - **`TwoStageDiD` event studies when periods are more than one apart**: the table marked a reference row at
   event time -1 that does not occur, next to the row of the last pre-treatment period. That period is now
   the reference row, as on yearly data. The other rows are unchanged.
