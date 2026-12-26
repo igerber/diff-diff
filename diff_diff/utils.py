@@ -1758,13 +1758,14 @@ def check_parallel_trends(
     dict
         Dictionary with trend statistics and test results.
     """
+    data = without_unordered_categories(data, time)
     if pre_periods is None:
         # Assume treatment happens at median time period
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
         mid_point = len(all_periods) // 2
         pre_periods = all_periods[:mid_point]
 
-    pre_data = data[data[time].isin(pre_periods)]
+    pre_data = data[data[time].isin(pre_periods) & data[time].notna()]
 
     # Compute trends for each group
     treated_data = pre_data[pre_data[treatment_group] == 1]
@@ -1772,7 +1773,10 @@ def check_parallel_trends(
 
     # Simple linear regression for trends
     def compute_trend(group_data: pd.DataFrame) -> Tuple[float, float]:
-        time_values = group_data[time].values
+        if len(group_data) < 2:
+            return np.nan, np.nan
+        times = group_data[time]
+        time_values = (times.cat.codes if is_ordered_categorical(times) else times).values
         outcome_values = group_data[outcome].values
 
         # Normalize time to start at 0
@@ -1780,8 +1784,6 @@ def check_parallel_trends(
 
         # Compute slope using least squares
         n = len(time_norm)
-        if n < 2:
-            return np.nan, np.nan
 
         mean_t = np.mean(time_norm)
         mean_y = np.mean(outcome_values)
@@ -1904,13 +1906,15 @@ def check_parallel_trends_robust(
         data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
     )
 
+    data = without_unordered_categories(data, time)
+
     # Identify pre-treatment periods
     if pre_periods is None:
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
         mid_point = len(all_periods) // 2
         pre_periods = all_periods[:mid_point]
 
-    pre_data = data[data[time].isin(pre_periods)].copy()
+    pre_data = data[data[time].isin(pre_periods) & data[time].notna()].copy()
 
     # Compute outcome changes
     treated_changes, control_changes = _compute_outcome_changes(
@@ -2063,8 +2067,24 @@ def _compute_outcome_changes(
         control_data = data[data[treatment_group] == 0]
 
         # Compute period means
-        treated_means = treated_data.groupby(time)[outcome].mean()
-        control_means = control_data.groupby(time)[outcome].mean()
+        treated_means = treated_data.groupby(time, observed=True)[outcome].mean()
+        control_means = control_data.groupby(time, observed=True)[outcome].mean()
+
+        # Only the periods both groups have: otherwise a two-period change of one group
+        # is compared with a one-period change of the other.
+        treated_means, control_means = treated_means.dropna(), control_means.dropna()
+        shared = treated_means.index.intersection(control_means.index)
+        n_periods = len(treated_means.index.union(control_means.index))
+        if len(shared) < n_periods:
+            warnings.warn(
+                f"{caller_label}: {n_periods - len(shared)} of {n_periods} periods have "
+                "outcomes for only one group and are left out; changes are taken between "
+                "the periods that both groups have.",
+                UserWarning,
+                stacklevel=3,
+            )
+            treated_means = treated_means[treated_means.index.isin(shared)]
+            control_means = control_means[control_means.index.isin(shared)]
 
         # Compute changes between consecutive periods
         treated_changes = np.diff(treated_means.values)
@@ -2121,13 +2141,15 @@ def equivalence_test_trends(
         data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
     )
 
+    data = without_unordered_categories(data, time)
+
     # Get pre-treatment periods
     if pre_periods is None:
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
         mid_point = len(all_periods) // 2
         pre_periods = all_periods[:mid_point]
 
-    pre_data = data[data[time].isin(pre_periods)].copy()
+    pre_data = data[data[time].isin(pre_periods) & data[time].notna()].copy()
 
     # Compute outcome changes
     treated_changes, control_changes = _compute_outcome_changes(
@@ -3795,6 +3817,39 @@ def is_ordered_categorical(column: Any) -> bool:
     """Whether a column declares the order of its labels (``Jan < Feb < Mar``)."""
     dtype = getattr(column, "dtype", None)
     return isinstance(dtype, pd.CategoricalDtype) and bool(dtype.ordered)
+
+
+def sorted_periods(column: pd.Series) -> List[Any]:
+    """The distinct labels of a time column in calendar order.
+
+    An ordered categorical (``Jan < Feb < Mar``) states the order itself; categories without
+    rows are left out, and missing labels are refused: rows without a period would
+    otherwise drop out unnoticed. Any other column is sorted by value, so names sort
+    alphabetically.
+    """
+    if is_ordered_categorical(column):
+        n_missing = int(column.isna().sum())
+        if n_missing:
+            raise ValueError(
+                f"time column '{column.name}' has {n_missing} missing value(s). "
+                "Drop or fill these rows first."
+            )
+        return list(column.cat.remove_unused_categories().cat.categories)
+    return sorted(column.unique())
+
+
+def without_unordered_categories(data: pd.DataFrame, time: str) -> pd.DataFrame:
+    """``data`` with the plain labels of ``time`` if it is an unordered categorical.
+
+    pandas sorts a categorical by its categories, in whatever order they are listed. An
+    unordered one states no order, so its periods sort by value like those of any column.
+    """
+    column = data[time]
+    if not isinstance(column.dtype, pd.CategoricalDtype) or is_ordered_categorical(column):
+        return data
+    data = data.copy()
+    data[time] = column.astype(object).infer_objects()
+    return data
 
 
 def absorbed_fe_rank(
