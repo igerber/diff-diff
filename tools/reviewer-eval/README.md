@@ -275,8 +275,26 @@ a review costs, not how good it is.
 The trial ran on commits before the final one and found three faults, all fixed since. A record of a refused
 command stopped the reading of the first Opus review, which was lost. `agy` was refused its own tool for
 reading files, so neon and carbon read them with shell commands. Of an Opus review with two results, only
-the second was kept; its figures above are computed from the saved transcript. The 11 public cases have
-not been run yet.
+the second was kept; its figures above are computed from the saved transcript.
+
+**The 11 public cases, 2026-12-25 and 26:** one review per arm and case, all on commit `b8db4656`. All 44 reviews
+count: right model and effort, the same prompt for every arm of a case, no web search that went through, and no
+host reached other than the vendor's own. The findings were not graded, so this says nothing about which model
+reviews better.
+
+| Arm | Cost at API prices, sum | Per review, mean (range) | Minutes, median (range) | Cut off by a usage limit |
+|---|---|---|---|---|
+| control | $4.81 | $0.44 ($0.17 to $0.70) | 4.5 (2.1 to 7.1) | 0 |
+| opus | $16.97 | $1.54 ($0.37 to $2.93) | 5.2 (0.8 to 20.7) | 0 |
+| neon | $24.77 | $2.25 ($0.86 to $3.49) | 8.8 (3.2 to 15.0) | 8 |
+| carbon | $41.45 | $3.77 ($0.91 to $5.96) | 15.7 (4.0 to 21.0) | 7 |
+
+- **Google AI Pro was too small for this.** Neon and Carbon share one limit. About $14 of reviews at API prices used up
+  five hours of it, and the weekly limit followed on the second day. The 15 reviews that were cut off had to be
+  repeated; what they had used is not in the table and comes to about $23.
+- **The top Google plan was enough.** The last 12 reviews ran in 51 minutes and used about a fifth of its five-hour
+  limit and 6% of its weekly one.
+- Four reviews ran at a time, except for one resume with two at a time.
 
 Limits:
 

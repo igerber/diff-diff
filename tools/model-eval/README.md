@@ -11,18 +11,24 @@ public. They are in `~/diff-diff-eval-archive/`. `manifest.json` holds their has
 1. **Set the arms** in `model_eval/campaign.py`: full model ids, never an alias.
 2. **Pin Claude Code.** Copy the new version's app into `/Users/Shared/diff-diff-eval/cli/` and set
    `CLI_VERSION` in `model_eval/attempt.py`.
-3. **Restore the tasks** from the archive to `corpus/` and `context/`.
+3. **Restore the tasks** from `model-eval-current` in the archive to `corpus/` and `context/`. An older folder has
+   outdated answer keys, which the manifest check rejects.
 4. **Create a login token** if there is none. In a terminal: `claude setup-token`, copy the
    token, then `(umask 077; pbpaste > ~/.claude-eval-token)`. It uses your subscription.
 5. **Check the isolation**: `python3 run_eval.py preflight`. Every line has to say ok.
    It has to pass again after any change to the harness, the arms or Claude Code. The session tries
    forbidden reads on purpose, so a model's safeguards can stop it (seen once, with Opus 5.5). That is
-   not a pass.
+   not a pass. The preflight itself changed in December 2026 (#1143), so the pass saved before that is out of date.
 6. **Calibrate**, when Claude Code, the tasks, the current model, the code that runs an attempt
    (`attempt.py`, `guard.py`, `gh_stub.py`) or the grading (its code, prompt or instructions) changed:
    - `calibrate NAME`, `grade NAME`
    - `checks NAME` has Codex rule on the doubtful checks, `accept NAME` installs its changes, and
      `grade NAME` regrades the changed tasks. Once more with `--round 2` if graders still differ.
+   - Copy `runs/NAME/grades/` before each `checks`, because regrading overwrites it. When `grade NAME`
+     reports `failed: 0`, compare the grades of all checks with that copy, not only of the checks
+     the review lists. A changed script or reference can affect a check that the review does not find.
+   - Copy `corpus/` and `manifest.json` together before each `accept`. If it is stopped and then ends with
+     `corpus/ differs from the manifest`, restore both from that copy and run it again.
    - List the attempts where graders differ after that in `runs/NAME/reviewed.json`, as a JSON list.
    - Set the numbers in `rule.json` and its status to `final`, run `noise NAME`, and commit
      `rule.json`, `manifest.json` and `calibration.json` before the candidate runs.

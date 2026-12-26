@@ -290,6 +290,11 @@ No past run recorded token use, so these are planning figures. They assume 1.2M 
 - That trial ran on 2026-12-25 (`README.md`, "Cross-lab harness"): $0.53 for the control, $2.36 for opus, $3.34
   for neon and $4.32 for carbon, in 5 to 19 minutes. At those figures the pilot reviews cost about $190 and take
   about 4.5 hours, four at a time. One review per arm is a rough basis.
+- The 11 public cases ran on 2026-12-25 and 26, one review per arm and case: $0.44 per review for the control,
+  $1.54 for opus, $2.25 for neon and $3.77 for carbon. At those figures the pilot reviews cost about $145 and
+  take about 2.5 hours, four at a time. The reviews of the full campaign come to about $145 to $305 with one
+  finalist and $305 to $465 with two. These figures replace the ones above. They cover finished reviews only, not
+  repeats after a usage limit, and not grading.
 
 ## 9. Data and accounts
 
@@ -332,7 +337,7 @@ Otherwise it works only on public ones.
 
 1. **Harness PR:** runners for Claude Code and `agy`, the local-prompt variant, isolated clones, the
    preflight check and token recording. Every public case is built and checked without a model, and one
-   merged pull request is reviewed by each arm. The 11 public cases run after the merge. Cases outside git can be loaded
+   merged pull request is reviewed by each arm. The 11 public cases ran after the merge (`README.md`). Cases outside git can be loaded
    and checked; reviewing them stays refused until a later PR.
 2. **Cases:** the brief, then 9 pilot cases, written and checked outside git.
 3. **Grading code:** section 5 as code, with the lowest acceptable severity for a catch, false blockers
