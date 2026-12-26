@@ -611,14 +611,19 @@ def _dropped_column_differs(
 
     def _fit(rows: slice, cols: np.ndarray, scale: np.ndarray) -> np.ndarray:
         """Least squares over ``rows``, each unit divided by ``scale``."""
-        A = Xk[rows] / scale[rows, np.newaxis]
+        # Relative to the smallest scale, so no weight exceeds 1 (no overflow).
+        w = (scale[rows].min() / scale[rows])[:, np.newaxis]
+        A = Xk[rows] * w
+        size = np.max(np.abs(A), axis=0)
+        size[size == 0] = 1.0
+        A = A / size
         norm = np.linalg.norm(A, axis=0)
         norm[norm == 0] = 1.0
         pinv = np.linalg.pinv(A / norm, rcond=eps * max(A.shape))
         coef = np.zeros((len(keep), len(cols)))
         for _ in range(3):  # the later passes remove the solve's own rounding
             resid = Xd[:, cols] - Xk @ coef
-            coef = coef + (pinv @ (resid[rows] / scale[rows, np.newaxis])) / norm[:, np.newaxis]
+            coef = coef + (pinv @ (resid[rows] * w)) / norm[:, np.newaxis] / size[:, np.newaxis]
         return coef
 
     def _some_relation(k: int, scale: np.ndarray) -> bool:
@@ -630,13 +635,16 @@ def _dropped_column_differs(
         resid, allowed = _judge(coef, cols)
         if (np.abs(resid) <= allowed).all():
             return True
-        ratio = resid[:, 0] / scale
+        with np.errstate(over="ignore"):  # a ratio too large for a float is no match
+            ratio = resid[:, 0] / scale
+            total = ratio @ ratio
         # This fit has the smallest sum of squares: above n, no combination
         # keeps every ratio within 1.
-        if ratio @ ratio > len(ratio) * (1 + 1e-6):
+        if not total <= len(ratio) * (1 + 1e-6):
             return False
         # Otherwise the smallest largest ratio decides (a linear program).
-        A = Xk / scale[:, np.newaxis]
+        least = scale.min()
+        A = Xk * (least / scale)[:, np.newaxis]
         norm = np.max(np.abs(A), axis=0)
         norm[norm == 0] = 1.0
         A = A / norm
@@ -650,7 +658,7 @@ def _dropped_column_differs(
         )
         if best.x is None:
             return False
-        resid, allowed = _judge(coef + (best.x[:-1] / norm)[:, np.newaxis], cols)
+        resid, allowed = _judge(coef + (best.x[:-1] * (least / norm))[:, np.newaxis], cols)
         return bool((np.abs(resid) <= allowed).all())
 
     # One relation for everyone, as the controls give it. Nearly collinear
@@ -682,9 +690,14 @@ def _dropped_column_differs(
         left = np.array([k for k in left if not _dependent(np.array([k]))], dtype=int)
     if left.size:
         scales = _judge(_fit(slice(None), left, np.ones(len(X))), left)[1]
-        # Weights stay finite when a unit's rounding is near the smallest float.
-        scales = np.maximum(scales, 1e-100 * scales.max(axis=0))
-        left = np.array([k for k, w in zip(left, scales.T) if not _some_relation(int(k), w)], int)
+        left = np.array(
+            [
+                k
+                for k, w in zip(left, scales.T)
+                if not ((w > 0).all() and _some_relation(int(k), w))
+            ],
+            int,
+        )
     size_c = np.linalg.norm(X[:n_c], axis=0)
     involved = np.zeros(raw.shape[1], dtype=bool)
     for k in left:

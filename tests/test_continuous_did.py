@@ -5934,9 +5934,10 @@ class TestDroppedNearlyCollinearCovariate:
     @pytest.mark.parametrize("method", ["reg", "dr"])
     @pytest.mark.parametrize("exact", [True, False])
     def test_far_out_values_do_not_overflow_the_check(self, exact, method, n_boot):
-        """2**-495 everywhere but two dose-1 units at +-2**495 (inside IC-23).
-        Constant controls keep the rules by target; controls that vary in
-        the last bit are a real difference. Neither may abort the fit."""
+        """2**-495 everywhere but two dose-1 units at +-2**495.
+        Constant controls keep the rules by target. Controls that vary in the
+        last bit are a real difference (a stress test: the slope it implies is
+        beyond IC-23). Neither may abort the fit."""
         tiny = 2.0**-495
         xt = np.full(32, tiny)
         xt[:2] = 2.0**495, -(2.0**495)
@@ -5953,6 +5954,32 @@ class TestDroppedNearlyCollinearCovariate:
         assert np.isnan([curve.effects[0], curve.se[0]]).all()
         kept = np.isfinite([curve.effects[1], curve.se[1]])
         assert kept.all() if exact and method == "reg" else not kept.any()
+
+    @pytest.mark.parametrize("n_boot", [0, 49])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("seed", [0, 2, 3])
+    def test_a_rounded_sum_of_tiny_values_beside_far_units(self, seed, method, n_boot):
+        """x3 = 2 x1 + 3 x2 at order 2**-430 but for eight treated units at
+        +-0.5: the rounding allowed per unit spans 130 orders of magnitude."""
+        rng, tiny = np.random.default_rng(seed), 2.0**-430
+        x1 = tiny * rng.normal(size=152)
+        x2 = x1 + tiny * np.r_[1e-5 * rng.normal(size=80), rng.normal(size=72)]
+        far = np.r_[80:84, 116:120]
+        x1[far] = np.tile([0.5, -0.5], 4)
+        x2[far] = -x1[far]
+        cov = {"x1": x1, "x2": x2, "x3": 2 * x1 + 3 * x2}
+        data = _cid_panel(
+            [
+                (2, np.repeat([1.0, 2.0], 36), {k: v[80:] for k, v in cov.items()}),
+                (0, np.zeros(80), {k: v[:80] for k, v in cov.items()}),
+            ],
+            cov_names=("x1", "x2", "x3"),
+        )
+        kw = dict(estimation_method=method, n_boot=n_boot)
+        two, _ = self._msgs(data, ["x1", "x2"], **kw)
+        three, msgs = self._msgs(data, ["x1", "x2", "x3"], **kw)
+        assert not msgs and np.isfinite([two.att, two.se]).all()
+        np.testing.assert_allclose([three.att, three.se], [two.att, two.se], rtol=1e-4)
 
     def test_treated_units_off_a_rounded_dependency(self):
         """x2 = 3 x1 / 7 among the controls (a duplicate up to rounding, not
