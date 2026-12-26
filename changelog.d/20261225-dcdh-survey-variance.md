@@ -35,7 +35,8 @@
   which was centered there too, now keeps its own mean.
 - `ChaisemartinDHaultfoeuilleResults.event_study_df` is a dict `{horizon: df}` in survey fits,
   bootstrap fits included (before, one number, and `None` with the bootstrap).
-  A row that is withheld or whose degrees of freedom are unknown has no entry.
+  A row without an estimate or a standard error (withheld, or with unknown degrees of
+  freedom) has no entry.
   `survey_metadata.df_survey` is still the design's. HonestDiD uses the smallest of its rows.
 - HonestDiD on `ChaisemartinDHaultfoeuille` results warns when it leaves out a horizon or
   placebo lag that has an estimate but no standard error, because its default target then

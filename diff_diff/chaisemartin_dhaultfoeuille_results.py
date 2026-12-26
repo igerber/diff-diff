@@ -491,10 +491,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         the smaller of the design's degrees of freedom and the Satterthwaite
         degrees of freedom of the effect, which every route uses, bootstrap
         standard errors included. A row without entry has no inference:
-        its degrees of freedom are unknown or its inference is withheld (the
-        standard error is NaN), or the design has none (the standard error
-        can be finite). An entry does not imply inference: a row with zero
-        variance can have one. The dict is empty when no row has an entry.
+        it has no estimate or standard error (its degrees of freedom are
+        unknown or its inference is withheld, for example), or the design has
+        no degrees of freedom (the standard error can be finite). An entry
+        does not imply inference: a row with zero variance (a census) has one
+        if the design has degrees of freedom. The dict is empty when no row
+        has an entry.
         ``None`` without a survey design: normal theory, or bootstrap
         percentiles.
     normalized_effects : dict, optional

@@ -69,6 +69,22 @@ def _fit(data, L_max=2, design=None, sets=False, est=None, **kwargs):
     return r, [str(w.message) for w in caught]
 
 
+def _pools(seen, first, state, f, horizon):
+    """Outcome period, reference period, and per set the switchers of period
+    ``f`` and their controls; ``seen`` marks the observed cells. A placebo lag
+    compares period ``f - 1 - lag`` with ``f - 1``, for the groups of horizon
+    ``lag``: observed there too, controls not switched by then."""
+    ref, out, forward = f - 1, f - 1 + horizon, f - 1 + abs(horizon)
+    if out < 0 or forward >= seen.shape[1]:
+        return
+    observed = seen[:, [ref, out, forward]].all(axis=1)
+    for s in set(state):
+        switchers = (first == f) & (state == s) & observed
+        controls = (first > forward) & (state == s) & observed
+        if switchers.any() and controls.any():
+            yield out, ref, switchers, controls
+
+
 def _coefficients(data, horizon, sets):
     """Coefficient of each group-period outcome in ``N * DID_horizon``."""
     seen = data.pivot(index="group", columns="period", values="outcome").notna().to_numpy()
@@ -78,19 +94,11 @@ def _coefficients(data, horizon, sets):
     state = by_group["state"].first().to_numpy() * sets
     coef, n = np.zeros(seen.shape), 0
     for f in set(first) - {NEVER}:
-        # A placebo lag compares period f - 1 - lag with f - 1.
-        ref, out = f - 1, f - 1 + horizon
-        if out < 0 or out >= seen.shape[1]:
-            continue
-        observed = seen[:, ref] & seen[:, out]
-        for s in set(state):
-            switchers = (first == f) & (state == s) & observed
-            controls = (first > max(ref, out)) & (state == s) & observed & (first != f)
-            if switchers.any() and controls.any():
-                n += switchers.sum()
-                for rows, w in ((switchers, 1.0), (controls, -switchers.sum() / controls.sum())):
-                    coef[rows, out] += w
-                    coef[rows, ref] -= w
+        for out, ref, switchers, controls in _pools(seen, first, state, f, horizon):
+            n += switchers.sum()
+            for rows, w in ((switchers, 1.0), (controls, -switchers.sum() / controls.sum())):
+                coef[rows, out] += w
+                coef[rows, ref] -= w
     return coef, n, first, state
 
 
@@ -165,20 +173,16 @@ def _dense_reference(data, horizon, sets, form=None):
     y, psu = (
         data.pivot(index="group", columns="period", values=v).to_numpy() for v in ("outcome", "psu")
     )
+    # A group's cells after its exit have no coefficients: any PSU will do.
+    psu = np.where(np.isnan(psu), psu[:, [0]], psu).astype(int)
     n_groups, n_periods = y.shape
     # The score of a contrast: in the cell of its outcome.
     scores, at_outcome = np.zeros(y.shape), np.zeros(y.shape)
     for f in set(first) - {NEVER}:
-        ref, out = f - 1, f - 1 + horizon
-        if 0 <= out < n_periods:
-            switchers = first == f
-            for s in set(state):
-                treated = switchers & (state == s)
-                controls = (first > max(ref, out)) & (state == s) & ~switchers
-                if treated.any() and controls.any():
-                    w = treated - controls * treated.sum() / controls.sum()
-                    scores[:, out] += w * (y[:, out] - y[:, ref])
-                    at_outcome[:, out] += w
+        for out, ref, treated, controls in _pools(~np.isnan(y), first, state, f, horizon):
+            w = treated - controls * treated.sum() / controls.sum()
+            scores[treated | controls, out] += (w * (y[:, out] - y[:, ref]))[treated | controls]
+            at_outcome[:, out] += w
     varies = (psu != psu[:, [0]]).any()
     coef = at_outcome if varies else coef
 
@@ -329,6 +333,38 @@ def test_random_layouts_against_dense_centering(block, n_bootstrap):
             assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6), seed
             compared += 1
     assert compared >= 20 and withheld >= 1
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_second_placebo_lag_uses_the_groups_of_the_second_horizon(moves):
+    """Lag 2 of the adopters of period 3: groups that adopt at 4 are no
+    controls, and an adopter and controls that leave after period 3 do not
+    enter, although all are observed in the periods compared. All stay where
+    PSUs change within groups, which needs a balanced panel."""
+    leaves = 5 if moves else 3
+    rows = _groups(3, (3, 2, 2, 2), 0, last=(5, 5, 5, leaves)) + _groups(4, (2, 2, 1), 4)
+    rows += _groups(NEVER, (3, 2, 2, 2, 2), 6, last=(5, 5, 5, 5, leaves))
+    data = _panel(rows)
+    if moves:
+        data.loc[(data["group"] == 0) & (data["period"] == 0), "psu"] = 6
+    coef = _coefficients(data, -2, False)[0]
+    first = data[data["treatment"] == 1].groupby("group")["period"].min()
+    late = first.index[first == 4]
+    last = data.groupby("group")["period"].max()
+    assert not coef[late, 0].any() and not coef[last.index[last == 3]].any()
+    r, messages = _fit(data)
+    assert not any("No inference" in m for m in messages)
+    y = data.pivot(index="group", columns="period", values="outcome").fillna(0.0).to_numpy()
+    for lag in (1, 2):
+        coef, n, _, _ = _coefficients(data, -lag, False)
+        se, df, share = _dense_reference(data, -lag, False)
+        if not moves:
+            assert (se, df) == pytest.approx(_reference(data, [-lag]), rel=1e-9)
+        row = r.placebo_event_study[-lag]
+        assert share == 0
+        assert row["effect"] == pytest.approx((coef * y).sum() / n, rel=1e-9)
+        assert row["se"] == pytest.approx(se, rel=1e-8)
+        assert r.event_study_df[-lag] == pytest.approx(df, rel=1e-6)
 
 
 def test_mean_over_all_sets_in_periods_without_a_score():
@@ -562,6 +598,40 @@ def test_replicate_units_on_the_scale_of_the_variance():
     assert ses[1] == pytest.approx(ses[0], rel=1e-4)
 
 
+@pytest.mark.parametrize("power", [0, 48, 60])
+def test_scale_of_a_replicate_outside_the_effect(power):
+    """The last replicate moves only two always-treated groups, so its scale
+    is irrelevant to every effect. Four comparison PSUs share one replicate and
+    differ by 1/256 in others: they stay four PSUs."""
+    data = _panel(_groups(2, [1] * 5, 0) + _groups(NEVER, [1] * 5, 5), n_periods=4)
+    always = data[data["group"] < 2].assign(treatment=1)
+    always[["group", "psu"]] += 10
+    data = pd.concat([data, always], ignore_index=True)
+    deviation = np.zeros((12, 12))
+    deviation[:6, :6] = np.eye(6)
+    deviation[6:10, 6] = 1.0
+    deviation[6:10, 7:11] = np.eye(4) / 256
+    deviation[10:, 11] = 1.0
+    scales = np.r_[np.full(11, 0.9), 2.0**power]
+    with_factors, design = _replicates(
+        data,
+        1 + deviation,
+        replicate_method="JK1",
+        replicate_rscales=list(scales),
+        mse=True,
+    )
+    r, messages = _fit(with_factors, L_max=1, design=design)
+    assert not any("No inference" in m for m in messages)
+    form = 0.9 * deviation[:10, :11] @ deviation[:10, :11].T
+    se, df = _reference(data[data["psu"] < 10], [1], form=form)
+    row = r.event_study_effects[1]
+    half = stats.t.ppf(0.975, df) * se
+    assert row["se"] == pytest.approx(se, rel=1e-8)
+    assert r.event_study_df[1] == pytest.approx(df, rel=1e-6)
+    assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
+    assert row["p_value"] == pytest.approx(2 * stats.t.sf(abs(row["effect"] / se), df))
+
+
 @pytest.mark.parametrize("scale", [1e-150, 1e-80, 1.0, 1e80, 1e150])
 def test_common_scale_of_the_replicate_factors(scale):
     """Eight PSUs of one group, four per arm: 6 degrees of freedom, whatever
@@ -648,14 +718,14 @@ def test_unknown_degrees_of_freedom_reach_every_consumer(monkeypatch, route, unk
     """An effect with unknown degrees of freedom has no finite interval in any
     result that uses it, on every variance route. The other effects keep
     theirs."""
-    combine = chaisemartin_dhaultfoeuille._SurveyEffects.combine
+    set_df = chaisemartin_dhaultfoeuille._SurveyEffects._set_df
 
-    def forget(self, name, parts):
-        combine(self, name, parts)
+    def forget(self, name, layers):
+        set_df(self, name, layers)
         if unknown == "all" or unknown in (name, name[1] if isinstance(name, tuple) else None):
             self.df[name] = np.nan
 
-    monkeypatch.setattr(chaisemartin_dhaultfoeuille._SurveyEffects, "combine", forget)
+    monkeypatch.setattr(chaisemartin_dhaultfoeuille._SurveyEffects, "_set_df", forget)
     data = _panel(
         [(first, j % 2, j, 5) for j in range(12) for first in (3, 3, 4, NEVER, NEVER, NEVER)]
     )
@@ -844,6 +914,25 @@ def test_recorded_degrees_of_freedom_without_inference():
         for row in [*r.event_study_effects.values(), *r.placebo_event_study.values()]:
             assert np.isfinite(row["se"]) and (row["se"] > 0) == has_se
             assert np.isnan([row["t_stat"], row["p_value"], *row["conf_int"]]).all()
+
+
+def test_no_recorded_degrees_of_freedom_without_an_estimate():
+    """Adoption in the third of four periods: no group supports lag 2."""
+    data = _panel(_groups(2, [2] * 4, 0) + _groups(NEVER, [2] * 4, 4), n_periods=4)
+    r, _ = _fit(data)
+    assert np.isnan(r.placebo_event_study[-2]["effect"])
+    assert r.event_study_df == pytest.approx({1: 6, 2: 6, -1: 6})
+
+
+def test_census_without_design_degrees_of_freedom():
+    """Each PSU a stratum of its own, observed with certainty: SE zero, and
+    neither the design nor a row has degrees of freedom."""
+    data = _panel(_groups(3, [2] * 4, 0) + _groups(NEVER, [2] * 4, 4))
+    design = SurveyDesign(weights="pw", psu="psu", strata="psu", lonely_psu="certainty")
+    r, _ = _fit(data, design=design)
+    assert r.event_study_effects[1]["se"] == 0
+    assert_nan_inference({**r.event_study_effects[1], "se": np.nan})
+    assert r.event_study_df == {}
 
 
 def test_band_with_a_dominating_comparison_psu():
@@ -1162,6 +1251,24 @@ def test_memory_follows_the_cells():
     assert 0.3 * coef.size < df < coef.size
     assert total == pytest.approx(2 * (coef**2).sum())
     assert peak < 80 * coef.nbytes
+
+
+def test_only_pooled_horizons_keep_their_coefficients(monkeypatch):
+    """The coefficients are as large as the panel: those of the horizons stay
+    until ``delta`` is computed, those of paths and placebo lags never do."""
+    effects = chaisemartin_dhaultfoeuille._SurveyEffects
+    set_df, kept = effects._set_df, {}
+
+    def spy(self, name, layers):
+        set_df(self, name, layers)
+        kept[name] = set(self._parts)
+
+    monkeypatch.setattr(effects, "_set_df", spy)
+    r, _ = _fit(_panel(TWO_DATES), est={"by_path": 2})
+    paths = [name for name in kept if isinstance(name, tuple)]
+    assert {"delta", 1, 2, -1, -2} <= set(kept) and len(paths) >= 4
+    assert all(names <= {1, 2} for names in kept.values())
+    assert np.isfinite(r.se)
 
 
 def test_replicate_memory_follows_one_column():

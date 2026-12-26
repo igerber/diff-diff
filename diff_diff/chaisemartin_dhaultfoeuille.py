@@ -2544,7 +2544,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 _cohorts_l = _cohorts
                 if _survey_effects is not None:
                     _cohorts_l = _survey_effects.cohorts(
-                        l_h, _coef.pop(l_h), _cohorts, _is_trends_linear
+                        l_h, _coef.pop(l_h), _cohorts, _is_trends_linear, keep=L_max > 1
                     )
                     _erased_spec.cohorts[l_h] = _cohorts_l
                 _cohorts_l = _cohorts_l.select(eligible_mask_var)
@@ -4421,15 +4421,20 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # event-study / placebo row's safe_inference received, per row in survey
         # fits, whose effects differ in their degrees of freedom. None without
         # a survey design (normal theory, or bootstrap percentiles). A row whose
-        # df is unknown has no entry; without any, the dict is empty, not None,
-        # so that no consumer takes the design's df instead.
+        # df is unknown, or that has no estimate or standard error, has no entry;
+        # without any, the dict is empty, not None, so that no consumer takes the
+        # design's df instead.
+        _es_rows = {**event_study_effects, **(placebo_event_study_dict or {})}
         _es_df_provenance = (
             None
             if _survey_effects is None
             else {
                 k: float(v)
                 for k, v in _row_df.items()
-                if k != "overall" and v is not None and v > 0
+                if k != "overall"
+                and v is not None
+                and v > 0
+                and np.isfinite([_es_rows[k]["effect"], _es_rows[k]["se"]]).all()
             }
         )
 
@@ -6498,6 +6503,7 @@ class _SurveyEffects:
         coef: Tuple[np.ndarray, np.ndarray],
         cohorts: _VarianceCohorts,
         differenced: bool,
+        keep: bool = False,
     ) -> _VarianceCohorts:
         """``cohorts`` with the factors for the effect ``name``.
 
@@ -6505,7 +6511,8 @@ class _SurveyEffects:
         and on the reference cell of each contrast, of first differences with
         ``differenced``. When PSUs change within
         groups, a contrast's score belongs to the PSU of its outcome cell,
-        and only the shocks of these cells enter."""
+        and only the shocks of these cells enter. ``keep`` retains the
+        coefficients, as large as the panel, for a later ``combine``."""
         at_outcome, at_reference = coef
         level = at_outcome.copy() if self.by_period else at_outcome + at_reference
         if differenced and not self.by_period:
@@ -6517,17 +6524,20 @@ class _SurveyEffects:
             if level.any()
             else _VarianceCohorts(cohorts.ids, cohorts.pooled, omitted=~cohorts.eligible)
         )
-        self._parts[name] = (level, result)
-        self.combine(name, [name])
+        if keep:
+            self._parts[name] = (level, result)
+        self._set_df(name, [(level, result)])
         return result
 
     def combine(self, name: Any, parts: Sequence[Any]) -> None:
         """Set the degrees of freedom of the effect ``name``, whose centered
-        score is the sum of those of the effects in ``parts``; without parts
-        there is no such effect."""
-        if not parts:
-            return
-        layers = [self._parts[p] for p in parts]
+        score is the sum of those of the kept effects in ``parts``, and
+        release these; without parts there is no such effect."""
+        if parts:
+            self._set_df(name, [self._parts[p] for p in parts])
+        self._parts.clear()
+
+    def _set_df(self, name: Any, layers: List[Tuple[np.ndarray, _VarianceCohorts]]) -> None:
         lost, kept = (
             [(coef, m.omitted == flag) for coef, m in layers if m.omitted is not None]
             for flag in (True, False)
@@ -6947,14 +6957,16 @@ def _replicate_units(
     def split(levels: np.ndarray) -> np.ndarray:
         return pd.factorize(unit * n_cells + pd.factorize(levels)[0])[0]
 
-    # Rounded, so that rounding error does not separate equal terms: that of
-    # the largest term, or of the factor where its replicate counts more.
-    largest = max((np.abs(terms(k)).max() for k in range(len(columns))), default=0.0)
+    # Rounded, so that rounding error does not separate equal terms: relative to
+    # the replicate's largest deviation or to the factors subtracted in it, and
+    # before the scales, so that no scale changes which cells are equal.
     still = np.ones(n_cells, dtype=bool)
     for k, r in enumerate(columns):
-        size = np.abs(cell_factor(r)).max()
-        width = max(2.0**-30 * largest, 2.0**-46 * scale[k] * size)
-        levels = np.rint(terms(k) / (width or 1.0))
+        factor = cell_factor(r)
+        deviation = (factor - center) * (scale[k] > 0)
+        size = max(np.abs(factor).max(), np.abs(center).max())
+        width = max(2.0**-30 * np.abs(deviation).max(), 2.0**-46 * size)
+        levels = np.rint(deviation / (width or 1.0))
         still &= levels == 0
         unit = split(levels)
     if still.any():
