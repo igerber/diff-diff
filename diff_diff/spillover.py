@@ -3030,7 +3030,11 @@ class SpilloverDiD(BaseEstimator):
             # anticipation, the same period TwoStageDiD omits (which it
             # labels -1 - anticipation on its unadjusted clock). Subtracting
             # anticipation here as well would shift the reference twice.
-            ref_period = -1
+            # When -1 does not occur (periods two apart), use the last
+            # pre-treatment event time that does.
+            k_all = np.concatenate([K_direct_binned, K_spill_binned])
+            k_pre = k_all[np.isfinite(k_all) & (k_all < 0)]
+            ref_period = int(k_pre.max()) if k_pre.size else -1
             # Event-time grid:
             #   - With horizon_max: [-H, ..., +H].
             #   - With None: auto-detect from observed finite K values across

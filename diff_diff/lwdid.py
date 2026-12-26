@@ -1810,9 +1810,8 @@ class LWDiD(BaseEstimator):
                         f"datetime/Period values."
                     )
                 relative_of[t] = int(round(rel))
-        nominal_anchors = (-1,) if self.rolling in ("demean", "demeanq") else (-2, -1)
-        observed_relative = set(relative_of.values())
-        reference_periods = tuple(r for r in nominal_anchors if r in observed_relative)
+        n_anchors = 1 if self.rolling in ("demean", "demeanq") else 2
+        reference_periods = tuple(sorted(r for r in relative_of.values() if r < 0)[-n_anchors:])
 
         unit_rows = df.drop_duplicates(subset=[unit], keep="first").set_index(unit)
         all_units = unit_rows.index.to_list()

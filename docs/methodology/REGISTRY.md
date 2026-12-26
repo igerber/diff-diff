@@ -3562,6 +3562,9 @@ Event-study/placebo transformations over ALL periods (Appendix D): demeaning (D.
 
 *Edge cases:*
 - Anchor periods: event-study omits `r = -1` (demeaning) / `r = -2, -1` (detrending); bootstrap excludes them. (Raw-effect exclusion; the public results surface emits observed anchors as `is_reference` rows — see the Standard errors note.)
+- **Note (gapped calendars):** when `r = -1` does not occur (periods two apart), the anchors are the last
+  pre-treatment event times that do occur (one for demeaning, two for detrending). `SpilloverDiD`
+  event studies take their reference period the same way.
 - All units eventually treated (LW 2025 Sec. 4.3): drop `D_infinity`; effects defined relative to the last cohort; no effect estimable for the last cohort.
 - **Note:** The PR #588 implementation (merged) REJECTS all-eventually-treated designs with a ValueError under BOTH control strategies, via mutually exclusive branches on `control_group` (the default `not_yet_treated` strategy has an explicit guard; the optional `never_treated` strategy rejects via its fewer-than-two-never-treated-units guard). Sec 4.3's last-cohort-reference mode is deferred — see the DEFERRED.md row.
 - Unbalanced panels (Sec. 4.4): transform observed data; per-cell observability requirements (1 pre-period demeaning / 2 detrending + outcome observed at r); selection may correlate with unit heterogeneity (and trends, under detrending) but not with shocks.
