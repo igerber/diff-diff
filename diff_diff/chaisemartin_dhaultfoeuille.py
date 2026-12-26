@@ -6914,6 +6914,34 @@ def _control_df(
     return min(bound, int(round(df))) if np.isfinite(df) else min(bound, 0)
 
 
+# Relative difference up to which two replicate factors count as equal.
+_SAME_FACTOR = 1e-3
+
+
+def _linked(factors: np.ndarray) -> np.ndarray:
+    """Component of each row, where rows are linked that differ in no column by
+    more than ``_SAME_FACTOR`` of the larger value."""
+    label = np.full(len(factors), -1, dtype=np.int64)
+    n_labels = 0
+    for first in range(len(factors)):
+        if label[first] >= 0:
+            continue
+        label[first] = n_labels
+        reached = [first]
+        while reached:
+            row = factors[reached.pop()]
+            near = np.flatnonzero(label < 0)
+            for column, value in enumerate(row):
+                if not len(near):
+                    break
+                other = factors[near, column]
+                near = near[np.abs(other - value) <= _SAME_FACTOR * np.maximum(other, value)]
+            label[near] = n_labels
+            reached.extend(near.tolist())
+        n_labels += 1
+    return label
+
+
 def _replicate_units(
     resolved: Any, rows: np.ndarray, cell: np.ndarray, weights: np.ndarray
 ) -> Tuple[np.ndarray, Any]:
@@ -6923,10 +6951,12 @@ def _replicate_units(
     up to a common constant: the largest is between 1/2 and 1, so that powers
     of these terms neither overflow nor underflow.
 
-    A cell enters a replicate with its weight-averaged factor. Cells whose
-    terms are equal move together, like one PSU. Cells that no replicate in
-    the variance moves are told apart by the others (those of a fully observed
-    stratum have zero scale)."""
+    A cell enters a replicate with its weight-averaged factor. Two cells agree
+    when their factors differ by at most ``_SAME_FACTOR`` of the larger one in
+    every replicate, as after rounding of the weights; cells that agree move
+    together, like one PSU. If A agrees with B and B with C, all three form a
+    unit even if A and C do not agree, so the units do not depend on the order
+    of the cells. A unit has the midpoint of its smallest and largest factor."""
     from diff_diff.survey import _replicate_term_factors
 
     active = _variance_replicate_columns(resolved)
@@ -6947,40 +6977,48 @@ def _replicate_units(
     scale = np.ones(len(columns))
     for f in _replicate_term_factors(resolved, np.ones(n_rep, dtype=bool), n_rep):
         scale = scale * np.sqrt(f[columns] / (f[columns].max(initial=0.0) or 1.0))
-    center = np.ones(n_cells)
-    if not resolved.mse and len(columns):
-        center = np.zeros(n_cells)
-        for r in columns:
-            center += cell_factor(r) / len(columns)
-
-    def terms(k: int) -> np.ndarray:
-        return (cell_factor(columns[k]) - center) * scale[k]
-
+    # First split at gaps between neighbours, one replicate at a time: cells that
+    # agree are never separated here.
     unit = np.zeros(n_cells, dtype=np.int64)
-
-    def split(levels: np.ndarray) -> np.ndarray:
-        return pd.factorize(unit * n_cells + pd.factorize(levels)[0])[0]
-
-    # Rounded, so that rounding error does not separate equal terms: relative to
-    # the replicate's largest deviation or to the factors subtracted in it, and
-    # before the scales, so that no scale changes which cells are equal.
-    still = np.ones(n_cells, dtype=bool)
-    for k, r in enumerate(columns):
+    for r in range(n_rep):
         factor = cell_factor(r)
-        deviation = (factor - center) * (scale[k] > 0)
-        size = max(np.abs(factor).max(), np.abs(center).max())
-        width = max(2.0**-30 * np.abs(deviation).max(), 2.0**-46 * size)
-        levels = np.rint(deviation / (width or 1.0))
-        still &= levels == 0
-        unit = split(levels)
-    if still.any():
-        for r in range(n_rep):
-            factor = cell_factor(r)
-            unit = split(np.rint(factor / (np.abs(factor).max() or 1.0) * 2.0**30) * still)
-    _, first = np.unique(unit, return_index=True)
-    deviations = np.empty((len(first), len(columns)))
-    for k in range(len(columns)):
-        deviations[:, k] = terms(k)[first]
+        order = np.lexsort((factor, unit))
+        low, high = factor[order[:-1]], factor[order[1:]]
+        apart = (np.diff(unit[order]) != 0) | (high - low > _SAME_FACTOR * high)
+        unit[order] = np.concatenate([[0], np.cumsum(apart)])
+
+    def ranges(r: int) -> Tuple[np.ndarray, np.ndarray]:
+        """Smallest and largest factor of each unit."""
+        factor = cell_factor(r)[by_unit]
+        return np.minimum.reduceat(factor, starts), np.maximum.reduceat(factor, starts)
+
+    # Then compare pairs, where a unit holds some that do not agree.
+    by_unit = np.argsort(unit, kind="stable")
+    starts = np.flatnonzero(np.diff(unit[by_unit], prepend=-1))
+    mixed = np.zeros(len(starts), dtype=bool)
+    for r in range(n_rep):
+        low, high = ranges(r)
+        mixed |= high - low > _SAME_FACTOR * high
+    if mixed.any():
+        cells = np.flatnonzero(mixed[unit])
+        factors = np.column_stack([cell_factor(r)[cells] for r in range(n_rep)])
+        for u in np.flatnonzero(mixed):
+            inside = np.flatnonzero(unit[cells] == u)
+            unit[cells[inside]] = unit.max() + 1 + _linked(factors[inside])
+        unit = np.unique(unit, return_inverse=True)[1]
+        by_unit = np.argsort(unit, kind="stable")
+        starts = np.flatnonzero(np.diff(unit[by_unit], prepend=-1))
+
+    deviations = np.empty((len(starts), len(columns)))
+    for k, r in enumerate(columns):
+        low, high = ranges(r)
+        deviations[:, k] = low + (high - low) / 2
+    center = np.ones(len(starts))
+    if not resolved.mse and len(columns):
+        center = np.zeros(len(starts))
+        for k in range(len(columns)):
+            center += deviations[:, k] / len(columns)
+    deviations = (deviations - center[:, None]) * scale
     # A power of two, which leaves the digits as they are.
     exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
     return unit, np.ldexp(deviations, -exponent)

@@ -577,25 +577,87 @@ def test_quadratic_form_is_the_replicate_variance(method, mse):
     np.testing.assert_allclose(ratios, ratios[0], rtol=1e-10)
 
 
-def test_replicate_units_on_the_scale_of_the_variance():
-    """Six comparison PSUs whose replicate factors differ from one by 2^-36,
-    with scales of 2^72: the same variance as an ordinary JK1 design."""
-    data = _panel(_groups(3, [2] * 6, 0) + _groups(NEVER, [2] * 6, 6))
-    deviation = np.where(np.eye(12) > 0, -1.0, 1 / 11)
-    small = np.arange(12) >= 6
-    ses = []
-    for power in (0, 36):
-        with_factors, design = _replicates(
-            data,
-            1 + deviation * np.where(small, 2.0**-power, 1.0),
-            replicate_method="JK1",
-            replicate_rscales=list(11 / 12 * np.where(small, 4.0**power, 1.0)),
-            mse=True,
+def _rounded(x, digits):
+    if digits == "float32":
+        return x.astype(np.float32).astype(float)
+    return np.array([float(f"%.{digits}g" % v) for v in x.ravel()]).reshape(x.shape)
+
+
+@pytest.mark.parametrize("method", ["JK1", "Fay"])
+def test_rounded_replicate_weights_keep_the_psus(method):
+    """Replicate weights are published with few digits: rounding does not turn
+    the groups of a PSU, whose weights differ, into PSUs of their own."""
+    data = _panel(_groups(3, (6, 3, 4, 2, 5, 4), 0) + _groups(NEVER, (5, 4, 3, 6, 2, 4), 6))
+    if method == "JK1":
+        factors, options = np.where(np.eye(12) > 0, 0, 12 / 11), {}
+    else:
+        half = [[(-1) ** bin(i & j).count("1") for j in range(16)] for i in range(1, 13)]
+        factors, options = 1 + 0.7 * np.array(half), {"fay_rho": 0.3}
+    names = [f"r{i}" for i in range(factors.shape[1])]
+    weights = np.random.default_rng(1).uniform(0.5, 20, data["group"].max() + 1)[data["group"]]
+    replicates = weights[:, None] * factors[data["psu"]]
+    design = SurveyDesign(weights="pw", replicate_weights=names, replicate_method=method, **options)
+
+    def fit(full, columns):
+        columns = pd.DataFrame(columns, columns=names)
+        r, _ = _fit(pd.concat([data.assign(pw=full), columns], axis=1), design=design)
+        return r
+
+    exact = fit(weights, replicates)
+    if method == "JK1":
+        assert exact.event_study_effects[1]["se"] == pytest.approx(
+            _fit(data.assign(pw=weights))[0].event_study_effects[1]["se"], rel=1e-8
         )
-        r, messages = _fit(with_factors, L_max=1, design=design)
-        assert not any("No inference" in m for m in messages)
-        ses.append(r.se)
-    assert ses[1] == pytest.approx(ses[0], rel=1e-4)
+    for digits in (4, 5, 6, 8, "float32"):
+        r = fit(_rounded(weights, digits), _rounded(replicates, digits))
+        error = 1e-3 if digits == 4 else 1e-4
+        assert r.event_study_df == pytest.approx(exact.event_study_df, rel=error)
+        for h in (1, 2):
+            se = exact.event_study_effects[h]["se"]
+            assert r.event_study_effects[h]["se"] == pytest.approx(se, rel=error), (digits, h)
+
+
+def _units(factors):
+    from diff_diff.chaisemartin_dhaultfoeuille import _replicate_units
+
+    n = len(factors)
+    data, design = _replicates(
+        pd.DataFrame({"psu": np.arange(n), "pw": 1.0}), np.asarray(factors), replicate_method="JK1"
+    )
+    unit, terms = _replicate_units(design.resolve(data), np.arange(n), np.arange(n), np.ones(n))
+    return unit, terms[unit]
+
+
+def test_replicate_units_agree_in_every_replicate():
+    """A difference above 0.1% in one replicate separates two groups, also when
+    a third one, which differs elsewhere, lies between them there. A third one
+    that agrees with both in every replicate links them."""
+    same = [1.0, 0.5, 2.0]
+    apart = [same, [1.0015, 0.5, 2.0]]
+    assert len(set(_units(apart)[0])) == 2
+    assert len(set(_units(apart + [[1.0008, 0.6, 2.0]])[0])) == 3
+    assert len(set(_units(apart + [[1.0008, 0.5, 2.0]])[0])) == 1
+    assert len(set(_units([same, [1.0009, 0.5, 2.0]])[0])) == 1
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_replicate_units_do_not_depend_on_the_order(seed):
+    """Close factors with many links; the units are the connected components
+    of the groups that agree."""
+    from scipy.sparse.csgraph import connected_components
+
+    rng = np.random.default_rng(seed)
+    factors = rng.choice([0.5, 1.0], (60, 3)) * (1 + 6e-3 * rng.random((60, 3)))
+    larger = np.maximum(factors[:, None], factors)
+    agree = (np.abs(factors[:, None] - factors) <= 1e-3 * larger).all(axis=2)
+    n_units, expected = connected_components(agree)
+    assert 5 < n_units < 60
+    unit, terms = _units(factors)
+    assert len(set(zip(unit, expected))) == n_units == len(set(unit))
+    order = rng.permutation(60)
+    shuffled, shuffled_terms = _units(factors[order])
+    assert len(set(zip(shuffled, expected[order]))) == n_units == len(set(shuffled))
+    np.testing.assert_allclose(shuffled_terms, terms[order], rtol=1e-12, atol=1e-15)
 
 
 @pytest.mark.parametrize("power", [0, 48, 60])
@@ -630,6 +692,31 @@ def test_scale_of_a_replicate_outside_the_effect(power):
     assert r.event_study_df[1] == pytest.approx(df, rel=1e-6)
     assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
     assert row["p_value"] == pytest.approx(2 * stats.t.sf(abs(row["effect"] / se), df))
+
+
+def test_differences_below_the_tolerance_count_as_rounding():
+    """The documented limit: four comparison PSUs that differ by 2^-12 only, in
+    replicates with scales of 2^24, count as one. The degrees of freedom are
+    those of one PSU and the standard error is off, without a warning."""
+    data = _panel(_groups(2, [1] * 5, 0) + _groups(NEVER, [1] * 5, 5), n_periods=4)
+    deviation = np.zeros((10, 11))
+    deviation[:6, :6] = np.eye(6)
+    deviation[6:, 6] = 1.0
+    deviation[6:, 7:] = np.eye(4) * 2.0**-12
+    scales = 0.9 * np.r_[np.ones(7), np.full(4, 2.0**24)]
+    with_factors, design = _replicates(
+        data, 1 + deviation, replicate_method="JK1", replicate_rscales=list(scales), mse=True
+    )
+    r, messages = _fit(with_factors, L_max=1, design=design)
+    assert not any("No inference" in m for m in messages)
+    distinct, _ = _reference(data, [1], form=(deviation * scales) @ deviation.T)
+    # One PSU, with the midpoint of the factors.
+    merged = np.vstack([deviation[:6], np.r_[np.zeros(6), 1.0, np.full(4, 2.0**-13)]])
+    _, df = _reference(
+        data.assign(psu=data["psu"].clip(upper=6)), [1], form=(merged * scales) @ merged.T
+    )
+    assert r.event_study_df[1] == pytest.approx(df, rel=1e-6)
+    assert abs(r.se / distinct - 1) > 0.1
 
 
 @pytest.mark.parametrize("scale", [1e-150, 1e-80, 1.0, 1e80, 1e150])
@@ -671,10 +758,10 @@ def test_traces_of_a_replicate_form():
 
 
 def test_unknown_degrees_of_freedom_give_no_interval():
-    """Scales that differ by 2^40, with replicate estimates centered on their
-    mean: rounding error hides the variance under the working model. The
-    design's degrees of freedom must not stand in for the effect's, neither in
-    the rows nor in HonestDiD, at fit time or afterwards."""
+    """The comparison PSUs differ by 2^-20 only, with scales of 2^40, and count
+    as one PSU: the variance of that arm is lost. The design's degrees of
+    freedom must not stand in for the effect's, neither in the rows nor in
+    HonestDiD, at fit time or afterwards."""
     data = _panel(_groups(3, [2] * 6, 0) + _groups(NEVER, [2] * 6, 6))
     data["outcome"] += 3 * data["treatment"]
     small = np.arange(12) >= 6
