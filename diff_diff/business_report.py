@@ -1162,6 +1162,10 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         # Set when the small-sample policy replaced the joint Wald test.
         "n_smallest_group": pt.get("n_smallest_group"),
         "smallest_group_kind": pt.get("smallest_group_kind"),
+        # EfficientDiD Hausman pretest cohort coverage (None for other methods
+        # or legacy precomputed objects without ``cohorts_compared``).
+        "cohorts_compared": pt.get("cohorts_compared"),
+        "cohorts_excluded": pt.get("cohorts_excluded"),
         **power,
     }
 
@@ -1976,6 +1980,43 @@ def _build_caveats(
             caveats.append(
                 {"severity": "warning", "topic": "pretrends_small_sample", "message": caution}
             )
+        pt_section = dr_schema.get("parallel_trends") or {}
+        if pt_section.get("method") == "hausman":
+            from diff_diff.diagnostic_report import (
+                _format_cohort_labels,
+                _normalize_cohort_list,
+            )
+
+            excluded = _normalize_cohort_list(pt_section.get("cohorts_excluded"))
+            compared = _normalize_cohort_list(pt_section.get("cohorts_compared"))
+            if excluded:
+                excl_str = _format_cohort_labels(excluded)
+                if compared:
+                    comp_str = _format_cohort_labels(compared)
+                    hausman_msg = (
+                        f"The Hausman PT-All vs PT-Post pretest compares cohort(s) "
+                        f"{comp_str} only and leaves out cohort(s) {excl_str}; it "
+                        "does not speak to the excluded cohort(s)."
+                    )
+                elif compared is not None:
+                    hausman_msg = (
+                        "The Hausman PT-All vs PT-Post pretest compares no cohorts "
+                        f"and leaves out cohort(s) {excl_str}; parallel trends is "
+                        "unassessed."
+                    )
+                else:
+                    hausman_msg = (
+                        f"The Hausman PT-All vs PT-Post pretest leaves out "
+                        f"cohort(s) {excl_str}; it does not speak to the excluded "
+                        "cohort(s)."
+                    )
+                caveats.append(
+                    {
+                        "severity": "warning",
+                        "topic": "hausman_cohorts_excluded",
+                        "message": hausman_msg,
+                    }
+                )
         bacon = dr_schema.get("bacon") or {}
         if bacon.get("status") == "ran":
             fw = bacon.get("forbidden_weight")
@@ -2545,7 +2586,7 @@ def _render_summary(schema: Dict[str, Any]) -> str:
 
         jp_phrase = (
             f" ({stat_label} = {jp:.3g}{_pt_reference_clause(pt)})"
-            if isinstance(jp, (int, float)) and stat_label
+            if isinstance(jp, (int, float)) and np.isfinite(jp) and stat_label
             else ""
         )
         # Only point to "the sensitivity analysis below" when a
@@ -2639,24 +2680,29 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             # identifying-assumption diagnostic. Name the state
             # explicitly and quote the undefined-row count when
             # available.
-            n_dropped = pt.get("n_dropped_undefined")
-            if isinstance(n_dropped, int) and n_dropped > 0:
-                rows_word = "row" if n_dropped == 1 else "rows"
-                sentences.append(
-                    f"The pre-trends test is inconclusive on this fit: "
-                    f"{n_dropped} pre-period {rows_word} had undefined "
-                    "inference (zero / negative SE or a non-finite "
-                    "per-period p-value), so the joint test cannot be "
-                    "formed. Treat parallel trends as unassessed rather "
-                    "than supported."
-                )
+            if method == "hausman":
+                from diff_diff.diagnostic_report import _hausman_inconclusive_sentence
+
+                sentences.append(_hausman_inconclusive_sentence(pt))
             else:
-                sentences.append(
-                    "The pre-trends test is inconclusive on this fit: "
-                    "pre-period inference was undefined, so the joint "
-                    "test cannot be formed. Treat parallel trends as "
-                    "unassessed rather than supported."
-                )
+                n_dropped = pt.get("n_dropped_undefined")
+                if isinstance(n_dropped, int) and n_dropped > 0:
+                    rows_word = "row" if n_dropped == 1 else "rows"
+                    sentences.append(
+                        f"The pre-trends test is inconclusive on this fit: "
+                        f"{n_dropped} pre-period {rows_word} had undefined "
+                        "inference (zero / negative SE or a non-finite "
+                        "per-period p-value), so the joint test cannot be "
+                        "formed. Treat parallel trends as unassessed rather "
+                        "than supported."
+                    )
+                else:
+                    sentences.append(
+                        "The pre-trends test is inconclusive on this fit: "
+                        "pre-period inference was undefined, so the joint "
+                        "test cannot be formed. Treat parallel trends as "
+                        "unassessed rather than supported."
+                    )
 
     # Sensitivity. A ``single_M_precomputed`` sensitivity block has
     # ``breakdown_M=None`` by construction because only one M was evaluated;
@@ -2922,16 +2968,32 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
         # fits and inventing a nonexistent p-value for SDiD / TROP.
         method = pt.get("method")
         stat_label = _pt_method_stat_label(method)
-        if stat_label and isinstance(jp, (int, float)):
+        if stat_label and isinstance(jp, (int, float)) and np.isfinite(jp):
             from diff_diff.diagnostic_report import _pt_reference_clause
 
             lines.append(
                 f"- Verdict: `{verdict}` ({stat_label} = {jp:.3g}{_pt_reference_clause(pt)})"
             )
         elif stat_label:
-            lines.append(f"- Verdict: `{verdict}` ({stat_label} unavailable)")
+            from diff_diff.diagnostic_report import _pt_reference_clause
+
+            ref = _pt_reference_clause(pt)
+            lines.append(f"- Verdict: `{verdict}` ({stat_label} unavailable{ref})")
         else:
             lines.append(f"- Verdict: `{verdict}`")
+        if method == "hausman":
+            from diff_diff.diagnostic_report import (
+                _format_cohort_labels,
+                _normalize_cohort_list,
+            )
+
+            compared = _normalize_cohort_list(pt.get("cohorts_compared"))
+            if compared is not None:
+                comp_label = _format_cohort_labels(compared) if compared else "none"
+                lines.append(f"- Cohorts compared: `{comp_label}`")
+            excluded = _normalize_cohort_list(pt.get("cohorts_excluded"))
+            if excluded:
+                lines.append(f"- Cohorts left out: `{_format_cohort_labels(excluded)}`")
     else:
         lines.append(f"- Pre-trends not computed: {pt.get('reason', 'unavailable')}")
     # The power-skip reason (e.g. a refused Wald result) renders whatever the
