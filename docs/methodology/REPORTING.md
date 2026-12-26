@@ -459,6 +459,11 @@ what is reconciled.
   `EfficientDiDResults` PT runs through `EfficientDiD.hausman_pretest`
   (the estimator's native PT-All vs PT-Post check).
 
+- **Note:** A Hausman rejection is evidence against PT-All only; PT-Post is
+  not tested. Both reports say so, and call the headline tentative only for a
+  fit with `pt_assumption="all"`. The `parallel_trends` block carries the
+  fit's `pt_assumption` for this check.
+
 - **Note:** Pre-trends verdict is a three-bin heuristic, not a field
   convention. DR maps the joint p-value as follows:
 

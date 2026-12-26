@@ -1162,6 +1162,36 @@ class TestMethodAwarePTProse:
         assert "event-study coefficients" not in summary
 
 
+class TestHausmanRejectionNamesPTAll:
+    """A rejected Hausman pretest speaks against PT-All, so only a PT-All
+    fit is tentative (#1150)."""
+
+    @pytest.mark.parametrize("pt_assumption", ["post", "all"])
+    @pytest.mark.parametrize("p_value", [0.01, 0.1])
+    def test_summaries(self, pt_assumption, p_value):
+        from diff_diff import DiagnosticReport, EfficientDiD
+
+        sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+        fit = EfficientDiD(pt_assumption=pt_assumption).fit(
+            sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        precomputed = {"parallel_trends": {"method": "hausman", "p_value": p_value}}
+        summaries = [
+            DiagnosticReport(fit, precomputed=precomputed).summary(),
+            BusinessReport(fit, precomputed=precomputed).summary(),
+        ]
+
+        for summary in summaries:
+            assert "against PT-All" in summary or "rejects PT-All" in summary
+            assert "parallel trends (p" not in summary
+            if pt_assumption == "post":
+                assert "tentative" not in summary
+                assert "only PT-Post, which the test does not question" in summary
+            else:
+                assert "the assumption this fit uses" in summary
+                assert ("tentative" in summary) == (p_value < 0.05)
+
+
 class TestFullReportMethodAwarePTLabel:
     """Round-25 P2 CI review on PR #318: ``BusinessReport.full_report()``
     previously hard-coded ``joint p = ...`` in the Pre-Trends section,
