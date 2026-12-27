@@ -2446,14 +2446,15 @@ class TestLeverageCorrection:
         assert np.isnan(ses[0]) and ses[1] > 0
 
     @pytest.mark.parametrize("n_boot", [0, 199])
-    def test_variation_within_strata_counts_at_any_outcome_level(self, n_boot):
+    @pytest.mark.parametrize("step", [2.0**-10, 2.0**-16, 2.0**-20])
+    def test_variation_within_strata_counts_at_any_outcome_level(self, step, n_boot):
         """A common shift of the outcomes changes nothing, though the variation
         within the treated strata is then tiny against their level."""
         from diff_diff import SurveyDesign
 
         stratum, s = np.repeat(np.arange(4), 12), np.tile([1.0, -1.0], 24)
         data, _, _ = self._panel(np.ones(24), 24, 0, s=stratum, N=np.full(48, 24.0))
-        change = np.array([-15.75, 16.25, 0, 0])[stratum] + s * np.repeat([2.0**-10, 0.5], 24)
+        change = np.array([-15.75, 16.25, 0, 0])[stratum] + s * np.repeat([step, 0.5], 24)
         fits = []
         for shift in (0.0, 2.0**32):
             data["outcome"] = shift + np.r_[np.zeros(48), change]

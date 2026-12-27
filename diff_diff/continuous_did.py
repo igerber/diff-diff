@@ -479,10 +479,10 @@ def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], scale:
     """Whether a pool's residuals show an error the design gives a variance.
 
     Not when all are rounding against ``scale``, the cell's outcome magnitude,
-    nor when the design is stratified and they are constant within every
-    stratum: its variance is within strata. A stratum with one pooled unit
-    cannot show it, so it counts as variation. The second check allows only the
-    rounding of the outcomes themselves: in doubt the term stays.
+    nor when the design is stratified and they are equal within every stratum:
+    its variance is within strata. A stratum with one pooled unit cannot show
+    it, so it counts as variation. The second check is exact: any tolerance
+    would take some real variation for rounding, and in doubt the term stays.
     REGISTRY ContinuousDiD Note #18.
     """
     if np.max(np.abs(resid), initial=0.0) <= ROUNDING_SE_RTOL * scale:
@@ -493,7 +493,7 @@ def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], scale:
     low, high = np.full(len(count), np.inf), np.full(len(count), -np.inf)
     np.minimum.at(low, cell, resid)
     np.maximum.at(high, cell, resid)
-    return bool(np.any((count < 2) | (high - low > 64 * np.finfo(float).eps * scale)))
+    return bool(np.any((count < 2) | (high > low)))
 
 
 def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> np.ndarray:
