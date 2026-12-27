@@ -157,7 +157,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   `1e-12 * max|y|` times the sum of the absolute values of the basis derivatives at `d`
   (about one over the gap to the next dose level, or over the knot spacing), averaged over the
   cells with their aggregation weights; the overall ACRT averages it over the treated doses.
-  Its `max|y|` runs over the units with positive weight at the two periods of the cells each estimate averages. An
+  Its `max|y|` runs over the units with positive weight at the two periods of the cells each estimate averages; for a discrete dose, ATT(d) and ACRT(d)
+  count only the dose levels they use, and the controls unless they cancel. An
   estimate whose clustered variance is zero by construction, and comes out as positive residue, is withheld on ordinary data
   too: a unit dummy in a fit clustered by unit, or the effect when each arm is a single
   cluster (reported before with an SE near `1e-14` and p-values near 0). The cutoff withheld none of 1,908 standard errors of ordinary fits

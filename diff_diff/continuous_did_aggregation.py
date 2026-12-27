@@ -232,8 +232,8 @@ class _DoseRoundingScreen(RoundingScreen):
     _NAMES = {
         **RoundingScreen._NAMES,
         "att_d": "ATT(d) at",
-        "acrt_d": "ACRT(d) at",
-        "overall_acrt": "the overall ACRT",
+        "acrt_d": "ACRT(d) (cutoff per unit of dose) at",
+        "overall_acrt": "the overall ACRT (cutoff per unit of dose)",
     }
 
     def event_rows(

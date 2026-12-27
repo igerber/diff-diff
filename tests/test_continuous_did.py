@@ -8030,7 +8030,11 @@ class TestRoundingLevelStandardErrors:
         assert np.all(np.isnan(res.overall_acrt_conf_int))
         # The doses vary, so the overall ATT has a genuine variance.
         assert res.se > 1e-3 and np.isfinite(res.p_value)
-        assert len(msgs) == 1 and "ACRT(d) at" in msgs[0] and "overall ATT" not in msgs[0]
+        assert (
+            len(msgs) == 1
+            and "ACRT(d) (cutoff per unit of dose) at" in msgs[0]
+            and "overall ATT" not in msgs[0]
+        )
 
     @pytest.mark.parametrize("n_bootstrap", [0, 99])
     def test_constant_effect_withholds_the_overall_att_and_event_study(self, n_bootstrap):
@@ -8130,6 +8134,35 @@ class TestRoundingLevelStandardErrors:
         pd.testing.assert_series_equal(a.loc[0, cols], b.loc[0, cols])
         assert b.loc[1, cols].isna().all() and np.isfinite(b.loc[1, "att"])
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize(
+        "shifted_dose, clean_att, clean_acrt", [(4.0, [0, 1], [0, 1]), (0.0, [], [1, 2])]
+    )
+    def test_a_discrete_dose_counts_its_own_levels(
+        self, shifted_dose, clean_att, clean_acrt, n_bootstrap
+    ):
+        """1e12 added to one group at both dates changes no outcome change."""
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], 30)
+        change = 2 * dose + np.tile([-0.125, 0.125], 60)
+
+        def fit(level):
+            base = np.where(dose == shifted_dose, level, 0.0)
+            df = pd.concat(
+                pd.DataFrame(
+                    dict(unit=np.arange(120), period=t, first_treat=2 * (dose > 0), dose=dose)
+                ).assign(outcome=base + change * (t == 2))
+                for t in (1, 2)
+            )
+            return _rounding_fit(df, treatment_type="discrete", n_bootstrap=n_bootstrap)[0]
+
+        a, b = fit(0.0), fit(1e12)
+        for name, clean in (("dose_response_att", clean_att), ("dose_response_acrt", clean_acrt)):
+            x, y = getattr(a, name), getattr(b, name)
+            assert np.isfinite(x.se).all()
+            assert list(np.flatnonzero(np.isfinite(y.se))) == clean
+            for field in ("effects", "se", "conf_int_lower", "conf_int_upper"):
+                np.testing.assert_array_equal(getattr(x, field)[clean], getattr(y, field)[clean])
+
     def test_an_infinite_bound_does_not_skip_the_screen(self):
         from diff_diff import SurveyDesign
 
@@ -8142,9 +8175,12 @@ class TestRoundingLevelStandardErrors:
         assert "ATT(d) at dose(s) 1, 2" in msgs[0]
 
     def test_a_kit_without_the_scale_is_not_screened(self):
-        res, _ = _rounding_fit(_noiseless_panel(), degree=1)
+        df = _noiseless_panel(y=lambda d: 0.0 * d + 0.7)
+        res, _ = _rounding_fit(df, treatment_type="discrete")
+        with pytest.warns(RuntimeWarning, match="rounding level"):
+            assert np.isnan(_es(res).loc[0, "se"])
+        del res._aggregation_kit.bookkeeping["outcome_scales"]
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            before = _es(res)
-            del res._aggregation_kit.bookkeeping["outcome_scales"]
-            pd.testing.assert_frame_equal(_es(res), before)
+            warnings.simplefilter("error", RuntimeWarning)
+            row = _es(res).loc[0]
+        assert row["se"] > 0 and np.isfinite(row["p_value"])
