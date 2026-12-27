@@ -158,7 +158,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   (about one over the gap to the next dose level, or over the knot spacing), averaged over the
   cells with their aggregation weights; the overall ACRT averages it over the treated doses.
   Its `max|y|` runs over the units with positive weight at the two periods of the cells each
-  estimate averages, and their covariate-predicted counterfactuals (except
+  estimate averages, and the covariate predictions of the treated units,
+  with each term in absolute value because large terms leave residue when they cancel (except
   where Note #17 computes the cell from exact level means, which leave no residue). It is one value for all doses,
   because one regression on all the cell's units produces them: when the outcome level of one dose
   group (or of the controls) is about `1e11` times the noise, inference is withheld at the other

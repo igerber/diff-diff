@@ -4798,7 +4798,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         # The magnitude the cell's arithmetic works at, for the rounding-level SE
         # screen: its positive-weight units' outcomes at the two periods and the
-        # fitted counterfactuals. One value for the cell, since one regression
+        # terms of the fitted counterfactuals, before they cancel. One value for the cell, since one regression
         # on all its units produces every dose estimate.
         scale_parts = [
             outcome_matrix[np.ix_(idx if w is None else idx[w > 0], [col_base, col_t])]
@@ -4806,7 +4806,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         ]
         if cov_adj is not None and "exact_rows" not in cov_adj:
             # (Exact level means carry no residue of the counterfactuals.)
-            scale_parts.append(cov_adj["mu_0_vec"])
+            scale_parts.append(np.abs(cov_adj["Xt"]) @ np.abs(cov_adj["gamma"]))
 
         return {
             "att_d": att_d,

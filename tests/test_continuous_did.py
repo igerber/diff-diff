@@ -8181,6 +8181,28 @@ class TestRoundingLevelStandardErrors:
         np.testing.assert_allclose(acrt.effects[1:], 0, atol=1e-5)
         assert not np.any(acrt.se > 0) and np.isnan(acrt.conf_int_lower).all()
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_covariate_terms_that_cancel_leave_residue(self, method, n_bootstrap):
+        """x - z is small, x and z are near 1e6; the slope at dose 2 is exactly 0."""
+        common = np.random.default_rng(0).integers(-16, 17, (40, 2)) / 8
+        profiles = []
+        for d in (1, 2, 4):
+            far = np.repeat([2.0**19 * d + k for k in (-8, -4, 0, 4, 8)], 8)
+            profiles += [common, np.column_stack([far, far])]
+        x, z = np.vstack(profiles * 2).T  # every treated unit has a matched control
+        dose = np.r_[np.repeat([1.0, 2.0, 4.0], 80), np.zeros(240)]
+        df = pd.concat(
+            pd.DataFrame(
+                dict(unit=np.arange(480), period=t, first_treat=2 * (dose > 0), dose=dose, x=x, z=z)
+            ).assign(outcome=(x - z + 2.0 * (dose > 0)) * (t == 2))
+            for t in (1, 2)
+        )
+        kw = dict(treatment_type="discrete", estimation_method=method)
+        acrt = _cid_fit(df, ["x", "z"], n_bootstrap, **kw).dose_response_acrt
+        assert abs(acrt.effects[1]) < 1e-8
+        assert not acrt.se[1] > 0 and np.isnan(acrt.conf_int_lower[1])
+
     def test_an_infinite_bound_does_not_skip_the_screen(self):
         from diff_diff import SurveyDesign
 
