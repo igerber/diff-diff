@@ -784,47 +784,46 @@ class TestFailurePolicy:
         )
         assert res.power_results["StackedDiD"][0].n_simulations == 10
 
-    def test_draws_that_miss_a_wave_do_not_hide_the_window(self):
-        """A pre-flight draw without the late wave does not show that the window is too long."""
-        from diff_diff.design import _make_placebo_generator, _replicate_seeds
-
+    def test_window_is_refused_when_the_first_draws_miss_the_wave(self):
+        """With this seed the pre-flight draws treat units from period 13 only."""
         panel = make_panel(n_units=24, n_periods=20, seed=49)
-        generator = _make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
-
-        def waves(seed):
-            codes = generator(seed=seed)["_placebo_first_treat"]
-            return set(codes[codes > 0])
-
-        def draws(seed):
-            return [waves(s) for s in _replicate_seeds(seed, 5)]
-
-        def diagnose(seed):
-            return diagnose_design(
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_post can be at most 3"):
+            diagnose_design(
                 panel,
                 "y",
                 "unit",
                 "period",
                 [StackedDiD(kappa_pre=2, kappa_post=6)],
                 cohort_periods=[13, 17],
-                n_treated=2,
+                n_treated=3,
                 resample_units=False,
-                n_simulations=20,
-                seed=seed,
+                n_simulations=10,
+                seed=523600,
                 progress=False,
             )
 
-        # The next draw has both waves: refused.
-        late = next(s for s in range(500) if draws(s)[:2] == [{13}, {13, 17}])
-        with pytest.raises(ValueError, match="adopting at 17,"):
-            diagnose(late)
+    def test_random_draw_whose_fit_leaves_a_wave_out_is_lost(self, monkeypatch):
+        """Draws that never assigned the wave are scored."""
+        from diff_diff import design
 
-        # No draw of the pre-flight has both: the fits that leave a wave out are lost.
-        never = next(s for s in range(500) if {13} in draws(s) and {13, 17} not in draws(s))
-        with pytest.warns(UserWarning, match="simulations .* failed for effect_size=0.0"):
-            result = diagnose(never)
-        null = result.power_results["StackedDiD"][0]
-        assert null.n_simulation_failures > 0
-        assert not result.size_controlled["StackedDiD"]
+        panel = make_panel(n_units=24, n_periods=20, seed=50)
+        generator = design._make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
+        monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
+        adapter = design._PlaceboFit(CallawaySantAnna())
+        columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        seen = set()
+        for seed in range(12):
+            frame = generator(seed=seed)
+            has_wave = bool((frame["_placebo_first_treat"] == 17).any())
+            seen.add(has_wave)
+            before = adapter.n_lost
+            if has_wave:
+                with pytest.raises(ValueError, match="leaves out a wave"):
+                    adapter.fit(frame, **columns)
+            else:
+                adapter.fit(frame, **columns)
+            assert adapter.n_lost - before == has_wave
+        assert seen == {True, False}
 
 
 class TestSizeCheck:
