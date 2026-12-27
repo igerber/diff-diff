@@ -1917,8 +1917,8 @@ class TestNearSingularSplineVariance:
         assert np.isfinite([res.att, res.overall_acrt]).all()
 
     @pytest.mark.parametrize("n_bootstrap", [0, 49])
-    def test_a_huge_zero_weight_dose_does_not_disable_the_check(self, n_bootstrap):
-        """Its cubic power overflows; a zero weight must not turn that into a pass."""
+    def test_a_huge_zero_weight_dose_does_not_move_the_curve(self, n_bootstrap):
+        """Its cubic power overflows; it must not reach the knots or the checks."""
         from diff_diff import SurveyDesign
 
         d = np.r_[np.linspace(1, 2, 65), 2.0**346, np.zeros(20)]
@@ -1945,33 +1945,23 @@ class TestNearSingularSplineVariance:
                 "dose",
                 survey_design=SurveyDesign(weights="w"),
             )
-        assert np.isnan(res.dose_response_att.effects).all()
-        assert np.isnan(res.dose_response_att.se).all()
-        assert np.isfinite([res.att, res.se]).all()
+        np.testing.assert_allclose(res.dose_response_att.effects, [0.0, 1.0], atol=1e-3)
+        assert np.isfinite(res.dose_response_att.se).all()
         assert not any("overflow" in str(c.message) for c in caught)
 
-    def test_many_units_at_the_highest_dose_are_named_as_a_cause(self):
-        """An interior knot on the highest dose: one cohort, the full dose range."""
-        rng = np.random.default_rng(0)
-        d = np.r_[rng.uniform(1, 2, 40), np.full(60, 2.0), np.zeros(40)]
-        n = len(d)
-        data = pd.DataFrame(
-            {
-                "unit": np.repeat(np.arange(n), 2),
-                "period": np.tile([1, 2], n),
-                "dose": np.repeat(d, 2),
-                "first_treat": np.repeat(np.where(d > 0, 2, 0), 2),
-                "outcome": np.column_stack([np.zeros(n), d**2 + 0.1 * rng.normal(size=n)]).ravel(),
-            }
+    def test_an_error_that_is_not_finite_is_a_miss(self):
+        from diff_diff.continuous_did import _local_curve_miss
+
+        op = {"vs": np.eye(1), "basis": np.ones((2, 1)), "sw": np.array([1.0, 0.0]),
+              "col_norm": np.ones(1)}  # fmt: skip
+        miss = _local_curve_miss(
+            op,
+            np.array([True]),
+            np.ones((3, 1)),
+            np.array([[1.0], [np.nan], [2.0]]),
+            np.ones((1, 1)),
         )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            res = ContinuousDiD(num_knots=1).fit(
-                data, "outcome", "unit", "period", "first_treat", "dose"
-            )
-        assert np.isnan(res.dose_response_att.effects).all()
-        msgs = [str(c.message) for c in caught if "cannot be fitted" in str(c.message)]
-        assert len(msgs) == 1 and "share the highest dose" in msgs[0]
+        np.testing.assert_array_equal(miss, [False, True, True])
 
     @pytest.mark.parametrize("degree, times", [(3, 1), (3, 2), (3, 4), (1, 2), (0, 1)])
     def test_the_local_functions_span_the_spline(self, degree, times):
@@ -4612,7 +4602,8 @@ class TestDoseSupport:
         assert msgs_d == []
         assert res_d.dose_grid.max() <= pos_max + 1e-9
         off, _ = _ds_fit(data, rule_off=True, monkeypatch=monkeypatch, survey_design=sd)
-        assert off.dose_grid.max() > pos_max
+        # Zero-weight doses do not place the pooled grid either.
+        assert off.dose_grid.max() <= pos_max + 1e-9
         # With the same units at positive weight the grid is today's.
         data["w"] = 1.0
         res_p, _ = _ds_fit(data, survey_design=sd)
@@ -7768,3 +7759,202 @@ class TestCovariateIdentification:
             got.append([res.dose_response_acrt.effects[0], res.dose_response_acrt.se[0]])
         np.testing.assert_allclose(got[1], got[0], rtol=1e-9)
         np.testing.assert_allclose(got[2], got[0], rtol=1e-9)
+
+
+class TestInteriorKnotsAtASharedDose:
+    """Knot quantiles that fall on the edge of the dose range, or on each other."""
+
+    @staticmethod
+    def _fit(shared, curve=lambda d: 0.1 * d, share=0.6, noise=0.0, **kw):
+        rng = np.random.default_rng(5)
+        m = int(200 * share)
+        dose = np.r_[np.full(m, float(shared)), rng.uniform(10, 100, 198 - m), 10, 100]
+        dose = np.r_[dose, np.zeros(100)]
+        n = len(dose)
+        change = 0.3 + curve(dose) + noise * rng.normal(size=n)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "period": np.tile([1, 2], n),
+                "dose": np.repeat(dose, 2),
+                "first_treat": np.repeat(np.where(dose > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(n), change]).ravel(),
+            }
+        )
+        kw.setdefault("dvals", np.array([20.0, 50.0, 90.0]))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(**kw).fit(data, "outcome", "unit", "period", "first_treat", "dose")
+        return res, [str(c.message) for c in caught]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 199])
+    @pytest.mark.parametrize("degree", [1, 3])
+    @pytest.mark.parametrize("shared", [10, 100])
+    def test_a_knot_on_the_boundary_is_left_out(self, shared, degree, n_bootstrap):
+        kw = dict(degree=degree, n_bootstrap=n_bootstrap, seed=1, noise=1.0)
+        res, msgs = self._fit(shared, num_knots=1, **kw)
+        plain, plain_msgs = self._fit(shared, num_knots=0, **kw)
+        assert len(msgs) == 1 and "only 0 of 1 interior knot(s)" in msgs[0]
+        assert not plain_msgs and res.num_knots == 0
+        for name in ("dose_response_att", "dose_response_acrt"):
+            a, b = getattr(res, name), getattr(plain, name)
+            np.testing.assert_array_equal(a.effects, b.effects)
+            np.testing.assert_array_equal(a.se, b.se)
+        assert np.isfinite(res.dose_response_att.se).all()
+        np.testing.assert_allclose(res.dose_response_att.effects, [2, 5, 9], atol=1.2)
+        assert (res.overall_acrt, res.overall_acrt_se) == (
+            plain.overall_acrt,
+            plain.overall_acrt_se,
+        )
+
+    @pytest.mark.parametrize("shared", [10, 100])
+    def test_the_other_knots_are_kept(self, shared):
+        res, msgs = self._fit(shared, share=0.4, num_knots=2)
+        assert len(msgs) == 1 and "only 1 of 2" in msgs[0] and res.num_knots == 1
+        np.testing.assert_allclose(res.dose_response_att.effects, [2, 5, 9], atol=1e-8)
+        np.testing.assert_allclose(res.dose_response_acrt.effects, 0.1, atol=1e-8)
+
+    @pytest.mark.parametrize(
+        "degree, num_knots, used", [(1, 3, 1), (2, 3, 1), (3, 3, 2), (3, 9, 5)]
+    )
+    def test_repeats_that_leave_no_slope_are_left_out(self, degree, num_knots, used):
+        res, msgs = self._fit(50, degree=degree, num_knots=num_knots)
+        assert res.num_knots == used
+        assert len(msgs) == (used < num_knots)
+        np.testing.assert_allclose(res.dose_response_att.effects, [2, 5, 9], atol=1e-7)
+        np.testing.assert_allclose(res.dose_response_acrt.effects, 0.1, atol=1e-7)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 199])
+    def test_the_curve_has_one_slope_at_the_shared_dose(self, n_bootstrap):
+        """Three cubic knots at one dose left a corner there."""
+        around = np.array([50 - 1e-5, 50.0, 50 + 1e-5])
+        res, _ = self._fit(
+            50, num_knots=3, curve=lambda d: 0.02 * np.abs(d - 50), noise=0.1, dvals=around,
+            n_bootstrap=n_bootstrap, seed=1,
+        )  # fmt: skip
+        slope = res.dose_response_acrt.effects
+        np.testing.assert_allclose(slope, slope[1], atol=1e-5)
+
+    @pytest.mark.parametrize("weight", [None, 1.0])
+    @pytest.mark.parametrize("num_knots", [0, 1])
+    def test_an_infinite_dose_is_refused(self, num_knots, weight):
+        """Also under a survey design, where the knots skip zero weights only."""
+        from diff_diff import SurveyDesign
+
+        dose = np.r_[1.25, 2.25, 3.25, 4.25, 5.25, np.inf, np.zeros(8)]
+        change = np.r_[1, 2, 3, 4, 5, 100, np.tile([-1.0, 1.0], 4)]
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(14), 2),
+                "period": np.tile([1, 2], 14),
+                "dose": np.repeat(dose, 2),
+                "first_treat": np.repeat(np.where(dose > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(14), change]).ravel(),
+                "w": 1.0,
+            }
+        )
+        kw = {} if weight is None else {"survey_design": SurveyDesign(weights="w")}
+        with pytest.raises(ValueError, match="infs or nans"):
+            ContinuousDiD(degree=1, num_knots=num_knots, dvals=np.array([5.25])).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose", **kw
+            )
+
+    def test_a_fractional_knot_count_is_refused(self):
+        with pytest.raises(TypeError):
+            self._fit(50, num_knots=1.9)
+
+    def test_nearly_equal_knots_count_as_one_dose(self):
+        dose = np.r_[
+            np.linspace(10, 40, 20), 50 + np.arange(-30, 31) * 1e-10, np.linspace(60, 100, 20)
+        ]
+        with pytest.warns(UserWarning, match="only 2 of 3"):
+            knots, _ = build_bspline_basis(dose, degree=3, num_knots=3)
+        assert set(knots[4:-4]) <= set(np.quantile(dose, [0.25, 0.5, 0.75]))
+
+    def test_one_dose_for_every_treated_unit(self):
+        d = np.r_[np.full(5, 2.5), np.zeros(10)]
+        rng = np.random.default_rng(0)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(15), 2),
+                "period": np.tile([1, 2], 15),
+                "dose": np.repeat(d, 2),
+                "first_treat": np.repeat(np.where(d > 0, 2, 0), 2),
+                "outcome": rng.normal(size=30),
+            }
+        )
+        fits = []
+        for k in (0, 1):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fits.append(
+                    ContinuousDiD(num_knots=k, dvals=np.array([2.5])).fit(
+                        data, "outcome", "unit", "period", "first_treat", "dose"
+                    )
+                )
+            assert any("only 0 of 1" in str(c.message) for c in caught) == bool(k)
+        a, b = (r.dose_response_att for r in fits)
+        assert np.isfinite([b.effects[0], b.se[0]]).all()
+        assert (a.effects[0], a.se[0]) == (b.effects[0], b.se[0])
+        assert np.isnan(fits[1].dose_response_acrt.effects).all()
+
+    @pytest.mark.parametrize("dvals", [None, np.array([3.0, 5.0, 8.0])])
+    @pytest.mark.parametrize("other", [(1, 3), (7, 9), (9, 9), (0.5, 20)])
+    def test_units_outside_the_subpopulation_place_no_knots(self, other, dvals):
+        from diff_diff import SurveyDesign
+
+        rng = np.random.default_rng(0)
+        n = 200
+        in_a = np.repeat([True, False], n)
+        low, high = np.where(in_a, 1, other[0]), np.where(in_a, 9, other[1])
+        dose = np.where(rng.random(2 * n) < 0.6, low + (high - low) * rng.random(2 * n), 0)
+        change = 1 + 2 * dose + 6 * np.maximum(dose - 5, 0) + rng.normal(size=2 * n)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(2 * n), 2),
+                "period": np.tile([1, 2], 2 * n),
+                "dose": np.repeat(dose, 2),
+                "first_treat": np.repeat(np.where(dose > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(2 * n), change]).ravel(),
+                "in_a": np.repeat(in_a, 2),
+                "w": 1.0,
+            }
+        )
+        args = ("outcome", "unit", "period", "first_treat", "dose")
+        est = ContinuousDiD(degree=1, num_knots=1, dvals=dvals)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            design, sample = SurveyDesign(weights="w").subpopulation(data, "in_a")
+            part = est.fit(sample, *args, survey_design=design)
+            rows = est.fit(data[data.in_a], *args)
+        assert part.num_knots == rows.num_knots == 1
+        np.testing.assert_allclose(part.dose_grid, rows.dose_grid)
+        for name in ("dose_response_att", "dose_response_acrt"):
+            a, b = getattr(part, name), getattr(rows, name)
+            np.testing.assert_allclose(a.effects, b.effects, rtol=1e-9)
+            np.testing.assert_allclose(a.se, b.se, rtol=0.05)
+
+    def test_rounding_does_not_separate_a_knot_from_the_boundary(self):
+        dose = np.r_[np.full(30, 0.1 + 0.2), np.full(30, 0.3), np.linspace(0.1, 0.29, 20)]
+        with pytest.warns(UserWarning, match="only 0 of 1"):
+            knots, _ = build_bspline_basis(dose, degree=3, num_knots=1)
+        assert len(knots) == 8
+
+    def test_the_discrete_path_has_no_knots_to_warn_about(self):
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.full(30, 1.0), np.full(10, 2.0), np.zeros(20)]
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(60), 2),
+                "period": np.tile([1, 2], 60),
+                "dose": np.repeat(dose, 2),
+                "first_treat": np.repeat(np.where(dose > 0, 2, 0), 2),
+                "outcome": rng.normal(size=120),
+            }
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            res = ContinuousDiD(treatment_type="discrete", num_knots=1).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        assert np.isfinite(res.dose_response_att.se).all()
