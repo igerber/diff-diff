@@ -57,6 +57,7 @@ from diff_diff.continuous_did_results import (
     DoseResponseCurve,
 )
 from diff_diff.linalg import solve_logit, solve_ols
+from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
     _resolve_survey_for_fit,
     _validate_unit_constant_survey,
@@ -1048,6 +1049,17 @@ def _modelled_dose_mask(dose: np.ndarray, lowest_dose: Optional[float]) -> np.nd
         return np.isfinite(dose) & (dose - lowest_dose > SATURATED_TOL)
 
 
+def _cohort_treated_mask(precomp: Dict[str, Any], g: Any) -> np.ndarray:
+    """The treated units of cohort ``g``'s cells: first treated at ``g``, dose > 0.
+
+    Under lowest_dose (Remark 3.1) the lowest-dose group d_L is the comparison, so
+    the treated units are those with doses strictly above d_L.
+    """
+    dose, lowest_dose = precomp["dose_vector"], precomp.get("lowest_dose")
+    treated = dose > 0 if lowest_dose is None else dose - lowest_dose > SATURATED_TOL
+    return (precomp["unit_cohorts"] == g) & treated
+
+
 def _cohort_dose_ranges(
     precomp: Dict[str, Any], cohorts: List[Any], lowest_dose: Optional[float]
 ) -> Dict[Any, Tuple[float, float]]:
@@ -1445,7 +1457,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Number of periods of treatment anticipation. Must be a
         non-negative integer; ``bool`` is rejected.
     base_period : str, default="varying"
-        ``"varying"`` or ``"universal"``.
+        Under both options post-treatment cells are measured from the last
+        observed period before ``g - anticipation``. ``"universal"`` uses that
+        period for pre-treatment cells too; ``"varying"`` uses the last
+        observed period before ``t``.
     alpha : float, default=0.05
         Significance level for confidence intervals.
     n_bootstrap : int, default=0
@@ -1671,6 +1686,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         Warns
         -----
+        UserWarning
+            When a cohort has no observed period before ``g - anticipation``
+            and so no base period: none of its effects can be estimated, and
+            the results average the other cohorts. Its doses still help place
+            the spline knots and the default dose grid. The fit raises when no
+            cohort has a valid cell.
+        UserWarning
+            When, on a discrete dose, a cohort treated after the panel ends has
+            no unit with positive survey weight at some dose level: its
+            pre-treatment effects are left out of the event study.
         UserWarning
             When the control-side variance of a ``(g, t)`` cell that a returned
             estimate uses is not identified: the cell has a single
@@ -2324,7 +2349,59 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         gt_results = {}
         gt_bootstrap_info = {}
 
+        # A cohort with no observed period before g - anticipation has no base
+        # period, so none of its cells can be computed.
+        no_base = [g for g in treatment_groups if self._base_period(g, g, time_periods) is None]
+        no_base_text = ""
+        if no_base:
+            before = "treatment" + (
+                f" and its anticipation window (anticipation={self.anticipation})"
+                if self.anticipation
+                else ""
+            )
+            no_base_text = (
+                f"cohort(s) {', '.join(str(g) for g in no_base)} have no observed period "
+                f"before {before}: the panel starts at {time_periods[0]}. Without a base "
+                "period none of their effects can be estimated"
+            )
+            if len(no_base) < len(treatment_groups):
+                warnings.warn(
+                    f"ContinuousDiD: {no_base_text}, so the results average the effects of the "
+                    "remaining cohorts only. Their units still count in the reported numbers of "
+                    "units, and their doses still help place the spline knots and the default "
+                    "dose grid; drop these units before the fit to avoid that.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+        # A cohort treated after the panel ends has only pre-treatment cells,
+        # which no dose effect reads. If survey weights empty one of its dose
+        # levels, the cohort is left out; the cells of the others stay strict.
+        skipped = set(no_base)
+        usw_cells = precomp.get("unit_survey_weights")
+        if self.treatment_type == "discrete" and usw_cells is not None:
+            assert levels is not None
+            for g in treatment_groups:
+                if g in skipped or any(t >= g - self.anticipation for t in time_periods):
+                    continue
+                in_g = precomp["dose_vector"][_cohort_treated_mask(precomp, g) & (usw_cells > 0)]
+                # The columns of the cell regression, so the two always agree.
+                filled = saturated_design_matrix(in_g, levels).sum(axis=0) > 0
+                empty = [float(d) for d, has_units in zip(levels, filled) if not has_units]
+                if empty and len(in_g):
+                    skipped.add(g)
+                    warnings.warn(
+                        f"ContinuousDiD: cohort {g} is treated after the panel ends and has no "
+                        f"unit with positive survey weight at dose level(s) {empty}, so its "
+                        "pre-treatment effects are not estimated and it is left out of the "
+                        "event study. The overall ATT and the dose effects are not affected.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+
         for g in treatment_groups:
+            if g in skipped:
+                continue
             for t in time_periods:
                 result = self._compute_dose_response_gt(
                     precomp,
@@ -2347,7 +2424,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         }
 
         if len(gt_results) == 0:
-            raise ValueError("No valid (g,t) cells computed.")
+            raise ValueError(
+                "No valid (g,t) cells computed." + (f" Note: {no_base_text}." if no_base else "")
+            )
 
         # 4. Aggregate
         post_gt = {(g, t): r for (g, t), r in gt_results.items() if t >= g - self.anticipation}
@@ -3817,13 +3896,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         """
         if self.treatment_type == "discrete" or grid.size == 0:
             return grid
-        # A post cell needs the base period g - 1 - anticipation (either
-        # base_period), so a cohort without it never contributes.
+        # A cohort without a base period never contributes.
         expected = [
             g
             for g in treatment_groups
             if any(t >= g - self.anticipation for t in time_periods)
-            and (g - 1 - self.anticipation) in time_periods
+            and self._base_period(g, g, time_periods) is not None
         ]
         ranges = _cohort_dose_ranges(precomp, expected, lowest_dose)
         if not ranges:
@@ -4107,6 +4185,24 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         c = np.sqrt(c2[in_e])
         return treated_indices[in_e], load * (c * sd)[:, np.newaxis], unidentified
 
+    def _base_period(self, g: Any, t: Any, time_periods: List[Any]) -> Optional[Any]:
+        """Observed base period of cell ``(g, t)``, or None if there is none.
+
+        CallawaySantAnna's positional rule (:func:`select_base_period`): the last
+        observed period before ``g - anticipation``, and under the varying base
+        the last observed period before ``t`` for pre-treatment cells. Unlike
+        there, cells inside the anticipation window count as post-treatment
+        under the varying base, as they do in the overall ATT here.
+        """
+        in_window = t >= g - self.anticipation
+        return select_base_period(
+            "universal" if in_window else self.base_period,
+            self.anticipation,
+            g,
+            t,
+            time_periods,
+        )
+
     def _compute_dose_response_gt(
         self,
         precomp: Dict[str, Any],
@@ -4135,34 +4231,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         time_periods = precomp["time_periods"]
         lowest_dose = precomp.get("lowest_dose")  # d_L reference (Remark 3.1) or None
 
-        # Base period selection
-        is_post = t >= g - self.anticipation
-        if self.base_period == "varying":
-            if is_post:
-                base_t = g - 1 - self.anticipation
-            else:
-                # Pre-treatment: use t-1
-                t_idx = time_periods.index(t)
-                if t_idx == 0:
-                    return None  # No prior period
-                base_t = time_periods[t_idx - 1]
-        else:
-            # Universal base period
-            base_t = g - 1 - self.anticipation
-
-        if base_t not in period_to_col or t not in period_to_col:
+        base_t = self._base_period(g, t, time_periods)
+        if base_t is None:
             return None
 
         col_t = period_to_col[t]
         col_base = period_to_col[base_t]
 
-        # Treated units: first_treat == g and dose > 0. Under lowest_dose
-        # (Remark 3.1) the lowest-dose group d_L is the comparison, so treated =
-        # doses strictly above d_L and the d_L group is the control.
-        if lowest_dose is not None:
-            treated_mask = (unit_cohorts == g) & (dose_vector - lowest_dose > SATURATED_TOL)
-        else:
-            treated_mask = (unit_cohorts == g) & (dose_vector > 0)
+        treated_mask = _cohort_treated_mask(precomp, g)
         n_treated = int(np.sum(treated_mask))
         if n_treated == 0:
             return None
