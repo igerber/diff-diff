@@ -988,6 +988,102 @@ class TestIntegration:
             ]
             assert len(lonely_warnings) >= 1
 
+    @pytest.mark.parametrize(
+        "strata, lonely_psu, expected",
+        [
+            ("s", "remove", ["Stratum 1 has only 1 PSU(s)"]),
+            ("s", "certainty", []),
+            ("s", "adjust", []),
+            (None, "remove", ["Only 1 PSU(s) found (unstratified design)"]),
+            (None, "certainty", ["Only 1 PSU(s) found (unstratified design)"]),
+            (None, "adjust", ["Only 1 PSU(s) found (unstratified design)"]),
+        ],
+    )
+    def test_lonely_psu_warning_same_for_cluster_and_psu(self, strata, lonely_psu, expected):
+        """A cluster injected as the PSU warns as the same column does in psu=."""
+        from diff_diff.survey import _inject_cluster_as_psu
+
+        # Stratum 1 holds cluster 2 only; without strata, one cluster in all.
+        cluster = [0, 0, 1, 1, 2, 2] if strata else [0] * 6
+        df = pd.DataFrame({"w": np.ones(6), "s": [0, 0, 0, 0, 1, 1], "cl": cluster})
+        kw = dict(weights="w", strata=strata, lonely_psu=lonely_psu)
+        with warnings.catch_warnings(record=True) as explicit:
+            warnings.simplefilter("always")
+            SurveyDesign(psu="cl", **kw).resolve(df)
+        with warnings.catch_warnings(record=True) as injected:
+            warnings.simplefilter("always")
+            _inject_cluster_as_psu(SurveyDesign(**kw).resolve(df), df["cl"].to_numpy())
+        messages = [str(w.message) for w in injected]
+        assert len(messages) == len(expected)
+        assert all(m.startswith(e) for m, e in zip(messages, expected))
+        assert messages == [str(w.message) for w in explicit]
+
+    @pytest.mark.parametrize("lonely_psu", ["remove", "certainty", "adjust"])
+    @pytest.mark.parametrize("strata", ["s", None])
+    def test_population_smaller_than_one_cluster_raises(self, strata, lonely_psu):
+        """cluster= refuses an impossible fpc for a single cluster, as psu= does."""
+        cluster = [0, 0, 1, 1, 2, 2, 3, 3] if strata else [0] * 8
+        df = pd.DataFrame({"cl": cluster, "s": [0, 0, 0, 0, 0, 0, 1, 1], "w": 1.0})
+        df["treat"], df["post"] = [0, 0, 1, 1, 1, 1, 0, 0], [0, 1] * 4
+        df["y"] = [0.0, 1.0, 0.0, 3.0, 1.0, 5.0, 0.0, 2.0]
+        df["N"] = np.where(df["s"] == 1, 0.0, 9.0) if strata else 0.0
+        for est_kw, psu in (({}, "cl"), ({"cluster": "cl"}, None)):
+            design = SurveyDesign(
+                weights="w", strata=strata, psu=psu, fpc="N", lonely_psu=lonely_psu
+            )
+            with pytest.raises(
+                ValueError, match=r"FPC \(0\.0\) is less than the number of PSUs \(1\)"
+            ):
+                DifferenceInDifferences(**est_kw).fit(
+                    df, outcome="y", treatment="treat", post="post", survey_design=design
+                )
+
+    def test_no_lonely_psu_warning_with_replicate_weights(self):
+        """Replicate weights give the SE without PSUs, so one cluster is no problem."""
+        rng = np.random.default_rng(0)
+        unit = np.repeat(np.arange(24), 2)
+        df = pd.DataFrame({"unit": unit, "post": np.tile([0, 1], 24), "w": 1.0, "cl": 0})
+        df["treat"] = unit % 2
+        df["y"] = df["treat"] * df["post"] + rng.normal(size=len(df))
+        reps = [f"r{j}" for j in range(12)]
+        for j, col in enumerate(reps):
+            df[col] = np.where(unit % 12 == j, 0.0, 12 / 11)
+        design = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        kw = dict(outcome="y", treatment="treat", post="post", survey_design=design)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = DifferenceInDifferences(cluster="cl").fit(df, **kw)
+        assert np.isfinite(res.se) and res.se > 0
+        assert not [str(x.message) for x in w if "PSU(s)" in str(x.message)]
+
+    @pytest.mark.parametrize("name", ["DifferenceInDifferences", "CallawaySantAnna"])
+    def test_lonely_psu_warning_from_a_fit_with_cluster(self, name):
+        """cluster= names the stratum it leaves out of the SE, once, as psu= does."""
+        import diff_diff
+
+        rng = np.random.default_rng(0)
+        unit = np.repeat(np.arange(48), 4)
+        df = pd.DataFrame({"unit": unit, "time": np.tile(np.arange(4), 48), "w": 1.0})
+        df["cl"] = unit % 8
+        df["s"] = (df["cl"] == 7).astype(int)  # stratum 1 holds cluster 7 only
+        df["g"] = np.where(unit // 8 % 2 == 0, 0, 2)
+        df["treat"] = (df["g"] > 0).astype(int)
+        df["post"] = (df["time"] >= 2).astype(int)
+        df["y"] = df["treat"] * df["post"] + rng.normal(size=len(df))
+        fit_kw = {
+            "DifferenceInDifferences": dict(outcome="y", treatment="treat", post="post"),
+            "CallawaySantAnna": dict(outcome="y", unit="unit", time="time", first_treat="g"),
+        }[name]
+        fits = []
+        for est_kw, psu in (({}, "cl"), ({"cluster": "cl"}, None)):
+            design = SurveyDesign(weights="w", strata="s", psu=psu)
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                res = getattr(diff_diff, name)(**est_kw).fit(df, survey_design=design, **fit_kw)
+            fits.append((res.se, [str(x.message) for x in w if "has only" in str(x.message)]))
+        assert fits[0] == fits[1]
+        assert len(fits[1][1]) == 1
+
     def test_aweight_type(self):
         """aweight type resolves and normalises correctly."""
         n = 40
