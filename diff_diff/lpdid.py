@@ -1,13 +1,14 @@
 import warnings
-from typing import Dict, Iterable, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 import numpy as np
 import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._working_names import _unused_names
-from diff_diff.linalg import InvalidClusterKAdjustment, _rank_guarded_inv, solve_ols
+from diff_diff.linalg import _RANK_GUARD_SE_NOTE, InvalidClusterKAdjustment, solve_ols
 from diff_diff.lpdid_results import LPDiDResults
 from diff_diff.utils import (
     ClusterArg,
@@ -760,7 +761,8 @@ class LPDiD(BaseEstimator):
         # ("error" still raises inside solve_ols before returning.)
         # Kept nuisance-parameter count for the "residual" df, captured
         # BEFORE the zero-fill below erases the dropped-column NaN markers.
-        k0_kept = int(np.count_nonzero(np.isfinite(control_coef)))
+        control_kept = np.isfinite(control_coef)
+        k0_kept = int(np.count_nonzero(control_kept))
         control_coef = np.where(np.isfinite(control_coef), control_coef, 0.0)
 
         treated_design = np.column_stack(
@@ -768,6 +770,25 @@ class LPDiD(BaseEstimator):
         )
         untreated_prediction = treated_design @ control_coef
         treated_residual = treated[response_column].to_numpy(dtype=float) - untreated_prediction
+
+        # Before the variance branch: with one cluster there is no standard error,
+        # but the effect still rests on the truncated fit. Only the kept columns go
+        # in, so ``truncated`` ignores dropped ones, which solve_ols reports itself.
+        truncated: List[float] = []
+        control_score = first_stage_score(
+            control_design[:, control_kept],
+            np.ones(len(controls)),
+            np.ones(k0_kept, dtype=bool),
+            _OUTCOME_SOLVE_COND,
+            truncated,
+        )
+        if truncated and self.rank_deficient_action != "silent":
+            warnings.warn(
+                "LPDiD: rank-deficient first-stage fit in the regression adjustment "
+                "(a covariate direction was dropped). " + _RANK_GUARD_SE_NOTE,
+                UserWarning,
+                stacklevel=2,
+            )
 
         effect = float(treated_residual.mean())
         se = np.nan
@@ -780,10 +801,7 @@ class LPDiD(BaseEstimator):
         n_total = len(sample)
         if (unclustered or (n_clusters is not None and n_clusters >= 2)) and np.isfinite(effect):
             n_treated = len(treated)
-            q0_inv, _, _ = _rank_guarded_inv(control_design.T @ control_design)
-            mu_treated = treated_design.mean(axis=0)
-            control_projection = control_design @ (q0_inv @ mu_treated)
-
+            control_projection = control_score @ treated_design[:, control_kept].mean(axis=0)
             phi = np.zeros(n_total, dtype=float)
             treated_mask = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
             phi[treated_mask] = (n_total / n_treated) * (treated_residual - effect)

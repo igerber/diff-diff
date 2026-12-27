@@ -712,13 +712,10 @@ class TestAggregationReturnContract:
 
 
 class TestRankGuardedAnalyticalSE:
-    """Rank-guarded influence-function SE under a constant/collinear covariate.
+    """Influence-function SE under a constant/collinear covariate.
 
-    The per-pair outcome-regression bread and propensity-score Hessian are
-    near-singular when a covariate is constant/collinear. Previously
-    np.linalg.solve / np.linalg.inv returned a garbage inverse (the headline
-    ``se`` inflated 30-100x); the rank-guarded inverse drops the redundant direction,
-    giving a finite SE equal to fitting without the redundant covariate.
+    The estimation effect of a fit covers the directions that fit used, so a
+    covariate every fit dropped gives the SE of the fit without it.
     """
 
     def _data(self):
@@ -760,7 +757,7 @@ class TestRankGuardedAnalyticalSE:
         np.testing.assert_allclose(with_const.se, drop_one.se, rtol=1e-9)
 
     def test_constant_covariate_emits_rank_guard_warning(self):
-        # reg uses the OR bread only -> exactly one OR-path rank-guard warning.
+        # reg has outcome fits only -> exactly one warning.
         data = self._data()
         data["xc"] = 5.0
         with warnings.catch_warnings(record=True) as caught:
@@ -774,7 +771,7 @@ class TestRankGuardedAnalyticalSE:
                 partition="eligibility",
                 covariates=["x1", "xc"],
             )
-        rank_guard = [w for w in caught if "rank-guarded inverse" in str(w.message)]
+        rank_guard = [w for w in caught if "rank-deficient first-stage fit" in str(w.message)]
         assert len(rank_guard) == 1
 
     def test_well_conditioned_no_rank_guard_warning(self):
@@ -790,13 +787,12 @@ class TestRankGuardedAnalyticalSE:
                 partition="eligibility",
                 covariates=["x1", "x2"],
             )
-        assert not any("rank-guarded inverse" in str(w.message) for w in caught)
+        assert not any("rank-deficient first-stage fit" in str(w.message) for w in caught)
         assert np.isfinite(res.se)
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_survey_weighted_constant_covariate_finite_se(self, method):
-        # Exercises the *survey-weighted* OR bread / PS Hessian branches
-        # (`or_x = PAa*survey_weights*covX`, `W *= survey_weights`), distinct
+        # Exercises the *survey-weighted* outcome and propensity fits, distinct
         # from the unweighted path above. Panel estimator -> weights must be
         # constant within unit.
         data = self._data()
@@ -842,7 +838,7 @@ class TestRankGuardedAnalyticalSE:
         # The not-yet-treated control group exercises the GMM-combination path
         # (multiple comparison cohorts). Confirm a constant covariate still
         # yields a finite SE and that rank_deficient_action="silent" suppresses
-        # the rank-guard warning on this control group too.
+        # the first-stage warning on this control group too.
         data = self._data()
         data["xc"] = 5.0
         with warnings.catch_warnings(record=True) as caught:
@@ -862,17 +858,14 @@ class TestRankGuardedAnalyticalSE:
             )
         assert np.isfinite(res.se)
         assert res.se < 1.0
-        assert not any("rank-guarded inverse" in str(w.message) for w in caught)
+        assert not any("rank-deficient first-stage fit" in str(w.message) for w in caught)
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_error_mode_raises_before_rank_guard(self, method):
         # rank_deficient_action="error" raises upstream at the point-estimate
         # solve when the covariate DESIGN is rank-deficient at its 1e-7 threshold
-        # (here an EXACT duplicate), before the IF rank-guard. It does not promise
-        # every near-singular IF bread raises: a design-full-rank but near-singular
-        # cell can pass this gate and still be IF-column-dropped (the IF guard's
-        # 1e-10 equilibrated-Gram threshold is stricter than the 1e-7 design check);
-        # see REGISTRY "rank_deficient_action enforcement".
+        # (here an EXACT duplicate). The influence functions have no rank rule of
+        # their own.
         data = self._data()
         data["x1c"] = 2.0 * data["x1"]  # exactly collinear with x1
         with pytest.raises(ValueError, match="(?i)rank-deficient"):
@@ -892,14 +885,13 @@ class TestRankGuardedAnalyticalSE:
 
     @pytest.mark.parametrize("method", ["reg", "dr"])
     def test_control_cell_aliasing_close_to_drop_one(self, method):
-        # Column-drop rank-guard: a covariate collinear ONLY within the
+        # A covariate collinear ONLY within the
         # never-treated control cell (x2d == 2*x1 there, varying in treated) is
         # dropped from the central control OR regression (column-drop, matching
         # the point estimate / R), so the SE is FINITE (not the prior 1e13
         # garbage) and ≈ dropping the covariate. The small residual (< a few %)
         # is the covariate's genuine effect in the treated-side / propensity
-        # terms, where it is full-rank. See the CallawaySantAnna "rank-guarded
-        # IF standard errors" Note.
+        # terms, where it is full-rank.
         data = self._data()
         rng = np.random.default_rng(0)
         nt = (data["first_treat"] == 0).to_numpy()
