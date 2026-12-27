@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bootstrap fits included (before, one number, and `None` with the bootstrap).
   A row without an estimate or a standard error (withheld, or with unknown degrees of
   freedom) has no entry.
-  `survey_metadata.df_survey` is still the design's, lower when replicates fail. HonestDiD uses the smallest of its rows.
+  `survey_metadata.df_survey` is still the design's, lower when too few replicates are valid. HonestDiD uses the smallest of its rows.
 - HonestDiD on `ChaisemartinDHaultfoeuille` results warns when it leaves out a horizon or
   placebo lag that has an estimate but no standard error, because its default target then
   averages fewer horizons. The warning itself does not change the bounds; those of survey
@@ -148,9 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fits). This applies to results objects, tables, DataFrames and `effects=`/`se=`; for the
   last two, a period with a positive standard error counts as an estimate. For intervals,
   refit with that period as the reference, or omit `reference_period`. Naming the
-  reference that the fit used shifts nothing and now keeps the stored intervals. An `ImputationDiD`
-  result or an `aggregate("event_study")` table with several reference rows, and any `ChainedDiD`
-  result, cannot be shifted to another period and raises `ValueError`. For
+  reference that the fit used shifts nothing and now keeps the stored intervals. An event study
+  with several reference rows, or of `ChainedDiD`, cannot be shifted to another period: the plot
+  raises `ValueError`. For
   `LWDiD(rolling="detrend")`, plot the `aggregate("event_study")` table: a direct plot does not
   mark its reference periods and does not refuse (#1198).
 
@@ -376,7 +376,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with doses 1 and 2 and covariates `z` and `z + 2**-26 u`, `ACRT(2)` was 6.97 (SE 0.97), against 1.96
   (SE 0.03) with `z` and `u`. At a singular-value ratio of about `1e-7` there was no warning at all, because
   the solver's rank check passed but the solve dropped a direction. Such a cell is now withheld whole under `reg` and `dr`, with a warning
-  naming the cell and the covariates. A covariate that duplicates others up to rounding (the same
+  naming the cell and the covariates (`rank_deficient_action="error"` still raises when the rank check finds it). A covariate that duplicates others up to rounding (the same
   variable in other units, standardized, or a sum of the others) is still dropped without effect, unless
   it tips the rank check near its `1e-7` cutoff, which withholds the cell with the warning; a
   copy that float32 storage has changed can count as different. A difference near the rounding of the covariates' own
@@ -484,7 +484,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ImputationDiD.pretrend_test()` with a survey design without degrees of freedom** (one PSU in every
   stratum and `lonely_psu="adjust"`): `f_stat` is now NaN with a warning; before, a number was returned next
   to a NaN p-value, which could be rounding error only (F = 1e21).
-- **`plot_event_study` on an `ImputationDiD` result with several reference rows**: every reference row is
+- **`plot_event_study` on a bootstrapped `ImputationDiD` result with several reference rows**: every reference row is
   drawn hollow and without an interval, as already for an `EventStudyResults` container; only the first one was.
 - **Standard errors with covariates of a large level, or nearly collinear, in `CallawaySantAnna`,
   `TripleDifference` and `LPDiD`**: the influence functions now cover the directions the propensity
