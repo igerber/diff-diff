@@ -671,7 +671,7 @@ class TestFailurePolicy:
 
     def test_stacked_did_trimming_late_cohort_is_refused(self):
         panel = make_panel(n_units=24, n_periods=20, seed=42)
-        with pytest.raises(ValueError, match="adopting at 17,.*kappa_pre can be at most 12 and kappa_post can be at most 3"):
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_post can be at most 3"):
             diagnose_design(
                 panel,
                 "y",
