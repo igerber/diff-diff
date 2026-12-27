@@ -348,7 +348,7 @@ def _are_calendar_codes_with_gaps(labels: Iterable[Any]) -> bool:
     """Whether whole numbers read as calendar codes whose differences do not count periods.
 
     True for 202312, 202401 (89 apart, one month), False for 202401, 202402. Covers the
-    codes ``HonestDiD`` reads: months, ISO weeks, quarters and days.
+    codes ``HonestDiD`` reads: months, ISO weeks and quarters of 1800 to 2200, and days.
     """
     from diff_diff.honest_did import _code_positions
 
@@ -360,8 +360,11 @@ def _are_calendar_codes_with_gaps(labels: Iterable[Any]) -> bool:
     if any(label != code for label, code in zip(labels, codes)):
         return False
     steps = np.diff(codes).tolist()
-    readings = list(_code_positions(codes))
-    return bool(readings) and all(np.diff(r).tolist() != steps for r in readings)
+    readings = [np.diff(positions) for positions in _code_positions(codes)]
+    # Days are also read as elapsed nanoseconds.
+    return bool(readings) and all(
+        steps not in (r.tolist(), (r / _NS_PER_DAY).tolist()) for r in readings
+    )
 
 
 def _coerce_relative_times_from_reference(
@@ -386,7 +389,7 @@ def _coerce_relative_times_from_reference(
     - Numeric (``int`` / ``float`` / ``np.int64``): direct ``float()``
       coercion gives the correct relative offset. Calendar codes whose
       differences do not count periods (202312, 202401) are subtracted as
-      numbers too, with a ``UserWarning``.
+      numbers too; the caller warns.
     - Strings: read as numbers only when all periods from the tested ones to
       the reference (``calendar``, in calendar order; default the labels
       given) are consecutive whole numbers, such as years. ``"202312", "202401"`` are one month
@@ -431,16 +434,6 @@ def _coerce_relative_times_from_reference(
                 raise ValueError
             ref_int = int(reference_period)
             return np.asarray([int(p) - ref_int for p in estimated_pre_periods], dtype=float)
-        if _are_calendar_codes_with_gaps(labels):
-            warnings.warn(
-                "PreTrendsPower: the period labels look like calendar codes (such as "
-                "202312, 202401 for months), whose differences as numbers do not count "
-                "periods. The linear violation uses these differences, so its weights and "
-                "the MDV do not describe a trend per period. Fit the event study again "
-                "with pandas.Period labels, or number the periods 0, 1, 2, ...",
-                UserWarning,
-                stacklevel=3,
-            )
         ref_float = float(reference_period)
         return np.asarray(
             [float(p) - ref_float for p in estimated_pre_periods],
@@ -2318,6 +2311,20 @@ class PreTrendsPower(BaseEstimator):
                     stacklevel=3,
                 )
                 relative_times = None
+        if (
+            self.violation_type == "linear"
+            and relative_times is not None
+            and _are_calendar_codes_with_gaps([*estimated_pre_periods, ref])
+        ):
+            warnings.warn(
+                "PreTrendsPower: the period labels look like calendar codes (such as "
+                "202312, 202401 for months), whose differences as numbers do not count "
+                "periods. The linear violation uses these differences, so its weights and "
+                "the MDV do not describe a trend per period. Fit the event study again "
+                "with pandas.Period labels, or number the periods 0, 1, 2, ...",
+                UserWarning,
+                stacklevel=2,
+            )
         return effects, ses, vcov, n_pre, relative_times, covariance_source
 
     def _extract_container_pre_period_params(

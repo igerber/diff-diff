@@ -507,6 +507,8 @@ def test_digit_strings_are_numbers_only_when_consecutive(panel, form, ordered):
         ([202310, 202311, 202312, 202401, 202402, 202403], False),  # new year is not used
         ([202401, 202402, 202403, 202404, 202405, 202406], False),
         ([20240101, 20240102, 20240103, 20240104, 20240105, 20240106], False),
+        ([20240105, 20240106, 20240107, 20240108, 20240109, 20240110], False),  # weekend
+        ([20240101, 20240201, 20240301, 20240401, 20240501, 20240601], True),  # month starts
         ([2015, 2016, 2017, 2018, 2019, 2020], False),
         ([0, 1, 2, 3, 4, 5], False),
     ],
@@ -531,3 +533,8 @@ def test_calendar_codes_with_gaps_warn(panel, labels, warns, ordered):
     assert any("calendar codes" in str(w.message) for w in caught) == warns
     ref = labels[2]
     np.testing.assert_array_equal(res.violation_weights, [ref - labels[0], ref - labels[1]])
+
+    # Other violations do not use the differences.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        PreTrendsPower(violation_type="constant").fit(surface)
