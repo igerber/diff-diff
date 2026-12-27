@@ -25,6 +25,7 @@ from diff_diff import (
     SunAbraham,
     TwoStageDiD,
     TwoWayFixedEffects,
+    WooldridgeDiD,
     diagnose_design,
 )
 from diff_diff.design import (
@@ -469,7 +470,15 @@ class TestLostWaves:
         ],
         ids=["stacked", "efficient"],
     )
-    def test_refused_with_the_declared_period(self, estimator, advice, periods):
+    def test_refused_with_the_declared_period(self, estimator, advice, periods, monkeypatch):
+        fits = []
+        original = type(estimator).fit
+
+        def counted(self, *args, **kwargs):
+            fits.append(1)
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(estimator), "fit", counted)
         panel = make_panel(periods=periods)
         first, second = (int(p) for p in np.unique(panel["period"])[[36, 38]])
         with pytest.raises(ValueError, match=rf"units adopting at {second}, .*{advice}"):
@@ -479,6 +488,7 @@ class TestLostWaves:
                 cohort_periods=[first, second],
                 treated_units={first: WAVES[37], second: WAVES[39]},
             )
+        assert len(fits) == 1  # the settings decide it, so no other date is tried
 
     def test_a_wave_with_no_weight_is_refused(self):
         """StackedDiD lists the wave among its groups, but its population is zero."""
@@ -946,6 +956,39 @@ class TestFitAndReconcile:
         timing = {"n_treated", "n_cohorts", "n_post_by_cohort", "treated_units", "n_pre"}
         assert deviating(reconciliation) & timing == expected
         assert reason in str(rows(reconciliation)["n_pre"]["realized"])
+
+    @pytest.mark.parametrize(
+        "periods, reason",
+        [
+            ([101, 102, 103, 104, 105, 106, 108, 109], "not evenly spaced"),
+            (range(101, 117, 2), "2 apart, and 1 apart in the diagnosis"),
+            (range(101, 109), None),
+        ],
+    )
+    def test_the_calendar_is_checked_without_first_treat(self, lock, periods, reason):
+        frame = real_frame({103: WAVES[37]}, periods=list(periods))
+        reconciliation = self.reconcile(lock, frame)
+        timing = {"n_post_by_cohort", "n_pre"}
+        assert deviating(reconciliation) & timing == (timing if reason else set())
+        if reason:
+            assert reason in rows(reconciliation)["n_pre"]["realized"]
+
+    def test_another_estimator_deviates_by_name(self, lock):
+        """Its results may store their effects differently; the waves are not read."""
+        frame = real_frame()
+        estimator = WooldridgeDiD()
+        results = estimator.fit(frame, outcome="y", unit="unit", time="period", first_treat="g")
+        reconciliation = lock.reconcile(
+            estimator,
+            results=results,
+            data=frame,
+            outcome="y",
+            unit="unit",
+            time="period",
+            first_treat="g",
+        )
+        assert "estimator_name" in deviating(reconciliation)
+        assert "n_cohorts" not in deviating(reconciliation)
 
     def test_treatment_and_post_cannot_show_waves(self, lock):
         frame = real_frame()

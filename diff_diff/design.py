@@ -3650,8 +3650,12 @@ def _lost_wave_refusal(
     lost_codes: Sequence[Any],
     treated_periods: Sequence[Any],
     periods: Sequence[Any],
-) -> str:
-    """Why an estimator that leaves a declared wave out at every date is refused."""
+) -> Tuple[str, bool]:
+    """Why an estimator that leaves a declared wave out at every date is refused.
+
+    The second value is whether its settings alone decide that, so that no
+    other date can be different.
+    """
     schedule = sorted(set(treated_periods))
     codes = window[_FIRST_TREAT_COLUMN].to_numpy()
     lost = [
@@ -3659,6 +3663,7 @@ def _lost_wave_refusal(
     ]
     name = type(estimator).__name__
     longest = _count_post(periods, schedule[-1]) - 1
+    by_settings = True
     if name == "StackedDiD" and estimator.kappa_post > longest:
         advice = (
             f"Its event window (kappa_pre periods before each adoption, kappa_post after) "
@@ -3671,14 +3676,16 @@ def _lost_wave_refusal(
             "estimate this rollout; use another control_group."
         )
     else:
+        by_settings = False
         advice = (
             "Check its configuration, and any weights or populations of those units, or "
             "drop it from estimators."
         )
-    return (
+    message = (
         f"Estimator '{label}' ({name}) leaves out the units adopting at "
         f"{_shown(lost)}, so it would not estimate the declared rollout. {advice}"
     )
+    return message, by_settings
 
 
 def _preflight_dates(
@@ -3720,9 +3727,11 @@ def _preflight_dates(
                 lost_codes = _lost_waves(window, result)
                 if lost_codes:
                     if lost_wave is None:
-                        lost_wave = _lost_wave_refusal(
+                        lost_wave, by_settings = _lost_wave_refusal(
                             label, estimator, window, lost_codes, treated_periods, periods
                         )
+                        if by_settings:
+                            break
                     continue
                 return
             n_noiseless += 1
@@ -6110,7 +6119,11 @@ class DesignLock(Diagnostic):
         else:
             checks.append(_compare("alpha", self.alpha, getattr(results, "alpha", _ABSENT)))
         checks.extend(_design_checks(self, data, unit, time, first_treat, treatment, post, outcome))
-        if self._n_waves > 1 and results is not None:
+        if (
+            self._n_waves > 1
+            and results is not None
+            and type(estimator).__name__ == self.estimator_name
+        ):
             _check_fitted_waves(checks, self._n_waves, results)
 
         deviates = any(check["status"] == _DEVIATES for check in checks)
@@ -6640,6 +6653,15 @@ def _realized_design(
             # A 0/1 group column says who is treated, not in which wave.
             for item in ("treated_units", "n_cohorts", "n_post_by_cohort", "n_pre"):
                 problems[item] = "cannot be read from treatment= and post=; pass first_treat="
+    if n_waves > 1 and first_treat is None:
+        # The calendar can be checked without knowing who adopted when.
+        try:
+            reason = _calendar_problem(np.sort(np.asarray(periods)), period_step)
+        except (TypeError, ValueError) as exc:
+            reason = f"the periods could not be read: {exc}"
+        if reason is not None:
+            problems.setdefault("n_post_by_cohort", reason)
+            problems.setdefault("n_pre", reason)
 
 
 def _codes_by_wave(periods: Sequence[Any], codes: Sequence[Any]) -> List[Any]:
@@ -6654,6 +6676,22 @@ def _codes_by_wave(periods: Sequence[Any], codes: Sequence[Any]) -> List[Any]:
     ]
 
 
+def _calendar_problem(ordered: np.ndarray, step: Optional[int]) -> Optional[str]:
+    """Why sorted periods are another calendar than the diagnosed one, or None.
+
+    ``step`` is the distance between consecutive diagnosed periods. Event
+    times and an estimator's windows are differences between period labels, so
+    a calendar with another step is another design, although the number of
+    periods is the same.
+    """
+    reason = _uneven_periods_problem(ordered)
+    if reason is None and step is not None and len(ordered) > 1:
+        found = int(ordered[1] - ordered[0])
+        if found != step:
+            reason = f"consecutive periods are {found} apart, and {step} apart in the diagnosis"
+    return reason
+
+
 def _realized_rollout(
     periods: Any,
     values: List[float],
@@ -6663,13 +6701,7 @@ def _realized_rollout(
     realized: Dict[str, Any],
     problems: Dict[str, str],
 ) -> None:
-    """The timing items of a lock with several declared adoption periods.
-
-    ``step`` is the distance between consecutive diagnosed periods. Event
-    times and an estimator's windows are differences between period labels, so
-    a calendar with another step is another design, although the number of
-    periods is the same.
-    """
+    """The timing items of a lock with several declared adoption periods."""
     ordered = np.sort(np.asarray(periods))
     cohorts = sorted(set(values))
     realized["n_post_by_cohort"] = [int(np.sum(ordered >= cohort)) for cohort in cohorts]
@@ -6683,12 +6715,8 @@ def _realized_rollout(
     reason = (
         f"adoption period(s) {_shown(unobserved)} are not periods of the data"
         if unobserved
-        else _uneven_periods_problem(ordered)
+        else _calendar_problem(ordered, step)
     )
-    if reason is None and step is not None and len(ordered) > 1:
-        found = int(ordered[1] - ordered[0])
-        if found != step:
-            reason = f"consecutive periods are {found} apart, and {step} apart in the diagnosis"
     if reason is not None:
         problems["n_post_by_cohort"] = reason
         problems.setdefault("n_pre", reason)
