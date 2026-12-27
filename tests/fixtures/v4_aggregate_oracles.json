@@ -414,7 +414,7 @@
     "event_study_vcov_index": null,
     "group": null,
     "overall": {"att": 4.529321090618209, "ci_hi": 4.975980040395859, "ci_lo": 4.08266214084056, "p_value": 1.846046871296954e-62, "se": 0.2715493600518579, "t_stat": 16.67954986067079},
-    "ref_labels": [],
+    "ref_labels": ["-1"],
     "reference_event_times": null
    },
    "not_yet_treated_eventstudy": {
