@@ -163,6 +163,15 @@ def test_simulated_panel_runs_through_diagnosis_planning_and_lock(simulated):
     assert "size check passed" in run(cell_with("lock_text = "), namespace)
 
 
+def test_planning_cell_without_an_event_study():
+    class NoEventStudy:
+        size_controlled = {"cs": True}
+        event_study_results: dict = {}
+
+    printed_line = run(cell_with("can_plan = "), {"result": NoEventStudy()})
+    assert "has no event study" in printed_line and "nothing is planned with it" in printed_line
+
+
 def test_failed_lock_is_repeated_at_the_final_fit(simulated):
     namespace, _ = simulated
     for text in ("def long_panel", "def growth", "MUST_HAVE = "):
@@ -248,9 +257,9 @@ QUOTES = [
     ("found at 85% of the past dates", r"0\.0 .*0\.179 +0\.854"),
     ("at 34% with `M = 0.5`", r"0\.5 .*0\.337 +0\.337"),
     ("estimate is **0.160**, with an interval from **0.039** to **0.282**", r"Estimate 0\.160, 95% interval 0\.039 to 0\.282"),
-    ("smallest detectable effect was 0.179", r"smallest detectable effect 0\.179"),
+    ("smallest\ndetectable effect was 0.179", r"smallest detectable effect 0\.179"),
     ("**-0.040** with p = **0.522**", r"No campaign: estimate -0\.040, .* p = 0\.522"),
-    ("`did` finds a false effect **10.5%**", r"did .*random units 10\.5% .*FAILS"),
+    ("`did` finds a false effect\n**10.5%**", r"did .*random units 10\.5% .*FAILS"),
     ("`cs` **13.5%**", r"cs .*random units 13\.5% .*FAILS"),
     ("smallest detectable effect is **0.425**", r"did_corrected .*passes, MDE 0\.425"),
     ("in 33.2% of the weeks without a campaign. At random it was 5.3%", r"\nweak growth +4\.8 +33\.2\n"),
@@ -266,8 +275,8 @@ def test_prose_matches_the_committed_output(quote, output):
 def test_percentages_derived_from_log_points():
     prose = notebook_markdown(NB)
     for text, log_points in (
-        ("log points, about 20%", 0.184),
-        ("**0.20 log points** (about\n22%)", 0.20),
+        ("log points (100 times the difference in logs), about 20%", 0.184),
+        ("**0.20 in logs** (about\n22%)", 0.20),
         ("0.20 means about 22% more", 0.20),
         ("about 23% and 20%", 0.207),
         ("from 4% to 33% more", 0.282),
