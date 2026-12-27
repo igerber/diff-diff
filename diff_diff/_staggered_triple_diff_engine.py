@@ -408,9 +408,8 @@ class _StaggeredTripleDiffEngineMixin:
                         continue
 
                     att_vec = []
-                    inf_raw = []  # unrescaled IFs
+                    inf_matrix = []
                     gc_labels = []
-                    gc_cell_sizes = []  # size_gt_ctrl per surviving gc
 
                     for gc in valid_gc:
                         result = self._compute_ddd_gt_gc(
@@ -425,61 +424,39 @@ class _StaggeredTripleDiffEngineMixin:
                         )
                         if result is None:
                             continue
-                        att_gc, inf_gc, size_gt_ctrl = result
+                        att_gc, inf_gc = result
                         if not np.isfinite(att_gc):
                             continue
 
                         att_vec.append(att_gc)
-                        inf_raw.append(inf_gc)
+                        inf_matrix.append(inf_gc)
                         gc_labels.append(gc)
-                        gc_cell_sizes.append(size_gt_ctrl)
 
                     if not att_vec:
                         continue
 
-                    # Compute size_gt from SURVIVING comparison cohorts only
-                    # (not from all initially valid gc's)
+                    # The units that enter this cell: SURVIVING comparison cohorts only.
                     surviving_units = treated_mask.copy()
                     for gc in gc_labels:
                         surviving_units |= (unit_cohorts == gc) | (unit_cohorts == g)
-                    survey_w = precomputed.get("survey_weights")
-                    if survey_w is not None:
-                        size_gt = float(np.sum(survey_w[surviving_units]))
-                    else:
-                        size_gt = float(np.sum(surviving_units))
-
-                    # Apply IF rescaling now that size_gt is known.
-                    # Scale to the full sample (n_units) before covariance so
-                    # GMM, single-comparison, and fallback SEs all divide by
-                    # n_units on the matching scale (matches R triplediff 0.3.0).
-                    inf_matrix = []
-                    for inf_gc, size_gt_ctrl in zip(inf_raw, gc_cell_sizes):
-                        if size_gt_ctrl > 0:
-                            inf_gc = inf_gc * (size_gt / size_gt_ctrl)
-                        inf_matrix.append(inf_gc)
-                    inf_matrix_full = np.array(inf_matrix) * (n_units / size_gt)
 
                     att_gmm, inf_gmm, gmm_w, se_gt = self._combine_gmm(
                         np.array(att_vec),
-                        inf_matrix_full,
+                        np.array(inf_matrix),
                         n_units,
                     )
 
                     if not np.isfinite(att_gmm):
                         continue
 
-                    # inf_gmm is already at full-sample (n_units) scale; divide
-                    # by n_units so mixin's sqrt(sum(psi^2)) matches the SE.
-                    inf_gmm_scaled = inf_gmm / n_units
-
                     # INVARIANT: np.where over boolean masks -> duplicate-free
                     # index arrays (fancy-+= scatter contract, see
                     # staggered_aggregation._combined_if_fast).
                     treated_idx = np.where(treated_mask)[0]
-                    treated_inf = inf_gmm_scaled[treated_idx]
-                    nonzero_mask = (inf_gmm_scaled != 0) & ~treated_mask
+                    treated_inf = inf_gmm[treated_idx]
+                    nonzero_mask = (inf_gmm != 0) & ~treated_mask
                     control_idx = np.where(nonzero_mask)[0]
-                    control_inf = inf_gmm_scaled[control_idx]
+                    control_inf = inf_gmm[control_idx]
                     n_control = int(np.sum(nonzero_mask))
                     inf_info_gt = {
                         "treated_idx": treated_idx,
@@ -497,7 +474,7 @@ class _StaggeredTripleDiffEngineMixin:
                     # cell-local df, or CR1 on the PSU totals (NaN = clustered
                     # variance unidentified, propagated). Every other fit
                     # keeps `se_gt` bit-identically - R's GMM formula for
-                    # multi-comparison-group cells, sqrt(sum(IF^2))/size_gt
+                    # multi-comparison-group cells, sqrt(sum(IF^2))/n
                     # for single-comparison-group ones.
                     se_gt, cell_df = _design_se_for_cell(
                         inf_info_gt,
@@ -1023,11 +1000,12 @@ class _StaggeredTripleDiffEngineMixin:
         covariates: Optional[List[str]],
         pscore_cache: Dict,
         epv_diagnostics: Optional[Dict] = None,
-    ) -> Optional[Tuple[float, np.ndarray, float]]:
+    ) -> Optional[Tuple[float, np.ndarray]]:
         """
         Compute DDD ATT for one (g, g_c, t) triple.
 
-        Returns (att_ddd, inf_full_n_units, size_gt_ctrl) or None.
+        Returns (att_ddd, inf_full) or None. ``inf_full`` is by unit and on the scale of
+        its contribution to the estimate: SE = sqrt(sum(inf_full^2)).
         """
         outcome_matrix = precomputed["outcome_matrix"]
         time_to_col = precomputed["time_to_col"]
@@ -1168,30 +1146,13 @@ class _StaggeredTripleDiffEngineMixin:
 
         att_ddd = att_a + att_b - att_c
 
-        # Three-DiD IF combination: w_j = n_cell / n_pair_j (R's att_dr convention)
-        # With survey weights, use survey-weighted cell sizes
-        if survey_weights is not None:
-            sw_4 = float(np.sum(survey_weights[treated_mask]))
-            sw_3 = float(np.sum(survey_weights[sub_a_mask]))
-            sw_2 = float(np.sum(survey_weights[sub_b_mask]))
-            sw_1 = float(np.sum(survey_weights[sub_c_mask]))
-            n_cell_w = sw_4 + sw_3 + sw_2 + sw_1
-            n_pair_a_w = sw_4 + sw_3
-            n_pair_b_w = sw_4 + sw_2
-            n_pair_c_w = sw_4 + sw_1
-            w_3 = n_cell_w / n_pair_a_w if n_pair_a_w > 0 else 1.0
-            w_2 = n_cell_w / n_pair_b_w if n_pair_b_w > 0 else 1.0
-            w_1 = n_cell_w / n_pair_c_w if n_pair_c_w > 0 else 1.0
-            size_gt_ctrl = n_cell_w
-        else:
-            n_cell = n_treated + n_a + n_b + n_c
-            n_pair_a = n_treated + n_a
-            n_pair_b = n_treated + n_b
-            n_pair_c = n_treated + n_c
-            w_3 = n_cell / n_pair_a if n_pair_a > 0 else 1.0
-            w_2 = n_cell / n_pair_b if n_pair_b > 0 else 1.0
-            w_1 = n_cell / n_pair_c if n_pair_c > 0 else 1.0
-            size_gt_ctrl = float(n_cell)
+        # A pairwise influence function divided by its number of units is the derivative of
+        # the estimate in the unit's (log) weight. Unit counts, with survey weights too. R
+        # keeps the factor n: (n_cell / n_pair_j) in att_dr, times n / n_cell in att_gt
+        # (triplediff 0.3.0).
+        w_3 = 1.0 / (n_treated + n_a)
+        w_2 = 1.0 / (n_treated + n_b)
+        w_1 = 1.0 / (n_treated + n_c)
 
         # Scatter pair-level IFs into n_units-length vector
         inf_full = np.zeros(n_units)
@@ -1203,7 +1164,7 @@ class _StaggeredTripleDiffEngineMixin:
         inf_full[pair_b_idx] += w_2 * inf_b
         inf_full[pair_c_idx] -= w_1 * inf_c
 
-        return att_ddd, inf_full, size_gt_ctrl
+        return att_ddd, inf_full
 
     # ------------------------------------------------------------------
     # Pairwise DiD (matches R's compute_did)
@@ -1545,6 +1506,9 @@ class _StaggeredTripleDiffEngineMixin:
         """
         Combine comparison-group-specific estimates via GMM-optimal weights.
 
+        ``inf_func_matrix`` holds contributions to the estimates (R's influence
+        functions divided by ``n_units``), so SE = sqrt(sum(psi^2)).
+
         Returns (att_gmm, inf_gmm, weights, se_gmm).
         """
         k = len(att_vec)
@@ -1552,8 +1516,7 @@ class _StaggeredTripleDiffEngineMixin:
         if k == 1:
             att_gmm = float(att_vec[0])
             inf_gmm = inf_func_matrix[0].copy()
-            # R's SE: sqrt(sum(IF^2) / n^2)
-            se_gmm = float(np.sqrt(np.sum(inf_gmm**2) / n_units**2))
+            se_gmm = float(np.sqrt(np.sum(inf_gmm**2)))
             return att_gmm, inf_gmm, np.array([1.0]), se_gmm
 
         # R: OMEGA <- cov(inf_mat_local) — sample covariance, ddof=1
@@ -1575,12 +1538,12 @@ class _StaggeredTripleDiffEngineMixin:
             weights = np.full(k, 1.0 / k)
             att_gmm = float(weights @ att_vec)
             inf_gmm = weights @ inf_func_matrix
-            se_gmm = float(np.sqrt(np.sum(inf_gmm**2) / n_units**2))
+            se_gmm = float(np.sqrt(np.sum(inf_gmm**2)))
         else:
             weights = (Omega_inv @ ones) / denom
             att_gmm = float(weights @ att_vec)
             inf_gmm = weights @ inf_func_matrix
-            # R: gmm_se <- sqrt(1 / (n * sum(inv_OMEGA)))
-            se_gmm = float(np.sqrt(1.0 / (n_units * denom)))
+            # R: gmm_se <- sqrt(1 / (n * sum(inv_OMEGA))), Omega = n^2 * cov(psi)
+            se_gmm = float(np.sqrt(n_units / denom))
 
         return att_gmm, inf_gmm, weights, se_gmm

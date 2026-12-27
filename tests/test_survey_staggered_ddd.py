@@ -14,6 +14,7 @@ import pytest
 
 from diff_diff import TripleDifference
 from diff_diff.survey import SurveyDesign
+from tests.conftest import derivative_se
 
 # ---------------------------------------------------------------------------
 # Data generation
@@ -1093,3 +1094,86 @@ class TestSurveyOverallAttEs:
         es_warns = [m for m in msgs if "weights='event_time'))" in m]
         assert es_warns, "expected the Eq. 4.14 overall warning under single-PSU bootstrap"
         assert all("unidentified" in m for m in es_warns)
+
+
+@pytest.mark.parametrize("covariates", [None, ["x1"]])
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+def test_unequal_weights_match_derivatives(method, covariates):
+    """#1248: one cohort weighs three times as much. Overall effect and cells, each with
+    one comparison cohort, so that no GMM weights move with the survey weights."""
+    n = 60
+    data = _make_staggered_ddd_data(n_units=n, n_periods=4, seed=3)
+    units = data["unit"].to_numpy()
+    first = data.drop_duplicates("unit")
+    weights = first["weight"].to_numpy() * np.where(first["first_treat"] == 3, 3.0, 1.0)
+
+    def fit(k):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return TripleDifference(estimation_method=method, control_group="never_treated").fit(
+                data.assign(w=(weights * k)[units]),
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                partition="eligibility",
+                covariates=covariates,
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+    result = fit(np.ones(n))
+    for cell in [(3, 3), (4, 2)]:
+        expected = derivative_se(lambda k: fit(k).group_time_effects[cell]["effect"], n)
+        assert result.group_time_effects[cell]["se"] == pytest.approx(expected, rel=1e-4)
+    assert result.se == pytest.approx(derivative_se(lambda k: fit(k).att, n), rel=0.01)
+
+
+def test_gmm_combination_does_not_depend_on_the_scale_of_cohort_weights():
+    """Weights that differ between cohorts only: with several comparison cohorts the
+    effect is the one without weights, because each comparison is unchanged."""
+    data = _make_staggered_ddd_data(seed=5)
+    data["w"] = np.where(data["first_treat"] == 0, 3.0, 1.0)
+    kwargs = dict(
+        outcome="outcome",
+        unit="unit",
+        time="period",
+        first_treat="first_treat",
+        partition="eligibility",
+    )
+    plain = TripleDifference().fit(data, **kwargs).group_time_effects[(3, 3)]
+    weighted = TripleDifference().fit(data, survey_design=SurveyDesign(weights="w"), **kwargs)
+    weighted = weighted.group_time_effects[(3, 3)]
+    assert weighted["effect"] == pytest.approx(plain["effect"], rel=1e-10)
+    assert weighted["se"] == pytest.approx(plain["se"], rel=1e-10)
+
+
+@pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+def test_cells_with_units_outside_keep_their_se_at_any_outcome_scale(control_group):
+    """Cohort 1 takes part in no cell of cohort 3. Its size and weight must not move them,
+    and influence functions of a large outcome must not overflow."""
+    data = _make_staggered_ddd_data(n_units=80, seed=5)
+    first = data["unit"].max() + 1
+    extra = [data.assign(unit=data["unit"] + first * k, first_treat=1) for k in (1, 2, 3)]
+    padded = pd.concat([data.assign(w=1.0), pd.concat(extra).assign(w=2.0)], ignore_index=True)
+
+    def cell(frame, **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            fit = TripleDifference(control_group=control_group).fit(
+                frame,
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                partition="eligibility",
+                **kwargs,
+            )
+        return fit.group_time_effects[(3, 3)]
+
+    alone, inside = cell(data), cell(padded, survey_design=SurveyDesign(weights="w"))
+    assert inside["effect"] == pytest.approx(alone["effect"], rel=1e-10)
+    assert inside["se"] == pytest.approx(alone["se"], rel=0.01)  # n - 1 in the covariance
+    large = cell(padded.assign(outcome=padded["outcome"] * 1e149))
+    plain = cell(padded)
+    assert large["effect"] == pytest.approx(plain["effect"] * 1e149, rel=1e-10)
+    assert large["se"] == pytest.approx(plain["se"] * 1e149, rel=1e-10)

@@ -5273,8 +5273,8 @@ confidence bands (sup-t) for event study.
   in aggregate (next Note).
 - **Note:** Full survey design support (pweight only). Survey weights enter
   propensity score estimation (weighted IRLS), outcome regression (WLS), and
-  Riesz representer computation. IF combination weights (w1/w2/w3) use
-  survey-weighted cell sizes. Aggregated SEs use `compute_survey_if_variance()`
+  Riesz representer computation. IF combination weights (w1/w2/w3) use unit
+  counts, as without weights (#1248). Aggregated SEs use `compute_survey_if_variance()`
   (TSL) or `compute_replicate_if_variance()` (replicate weights). Per-(g,t)
   SEs follow the CallawaySantAnna per-cell contract
   (`staggered._design_se_for_cell`), applied to the GMM-combined influence
@@ -5291,8 +5291,8 @@ confidence bands (sup-t) for event study.
   or negative variance to `0.0`. Through 4.0.0 the per-(g,t) SE ignored PSU
   and replicate designs (it stayed on the non-design formulas while the
   aggregates were design-based). Bootstrap uses PSU-level multiplier
-  weights. The R `triplediff` package does not support survey weights, so the
-  design-based per-(g,t) SE is a library extension.
+  weights. The R `triplediff` package takes observation weights but no survey
+  design, so the design-based per-(g,t) SE is a library extension.
 
 *Edge cases:*
 - Single comparison group: GMM reduces to w=[1], no matrix inversion

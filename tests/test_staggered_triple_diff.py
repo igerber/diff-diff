@@ -1079,6 +1079,7 @@ class TestStaggeredGmmCellSEScaling:
 
         assert np.isclose(cell_with["effect"], cell_without["effect"], rtol=1e-12)
         # Previously shrunk by size_gt / n_units = 300 / 400 = 0.75.
-        # Only the ddof=1 sample-covariance factor sqrt((399/400) / (299/300)) differs.
-        assert np.isclose(cell_with["se"], cell_without["se"], rtol=1e-3)
+        # Only the ddof=1 sample-covariance factor sqrt((299/300) / (399/400)) differs.
+        factor = np.sqrt((299 / 300) / (399 / 400))
+        assert np.isclose(cell_with["se"], cell_without["se"] * factor, rtol=1e-10)
         assert cell_with["se"] > 0.99 * cell_without["se"]
