@@ -1912,8 +1912,8 @@ class TestDCDHDynRParityHeterogeneityNeedsControls:
             py = results.heterogeneity_effects[int(horizon)]
             assert py["n_obs"] == entry["n_obs"] == 16
             assert py["beta"] == pytest.approx(entry["beta"], rel=1e-6, abs=1e-8)
-            # HC1 here, HC2 in R
-            assert py["se"] == pytest.approx(entry["se"], rel=0.03)
+            assert py["se"] == pytest.approx(entry["se"], rel=1e-8)
+            assert py["p_value"] == pytest.approx(entry["p_value"], rel=1e-6)
 
 
 class TestDCDHDynRParityCovariatesWithTrends:

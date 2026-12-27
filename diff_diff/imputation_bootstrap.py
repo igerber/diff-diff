@@ -71,6 +71,7 @@ class ImputationDiDBootstrapMixin:
             df: pd.DataFrame,
             first_treat: str,
             working_cols: Optional[Mapping[str, str]] = None,
+            survey_weights: Optional[np.ndarray] = None,
         ) -> Dict[Any, Set[int]]: ...
 
         @staticmethod
@@ -164,20 +165,21 @@ class ImputationDiDBootstrapMixin:
             # Balanced cohort mask (same logic as _aggregate_event_study)
             balanced_mask = None
             if balance_e is not None:
-                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc)
+                survey_weights = None
+                if survey_weights_0 is not None and survey_weights_1 is not None:
+                    survey_weights = np.empty(len(df))
+                    survey_weights[omega_0_mask.values] = survey_weights_0
+                    survey_weights[omega_1_mask.values] = survey_weights_1
+                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
                 balanced_mask = self._compute_balanced_cohort_mask(
                     df_1, first_treat, all_horizons, balance_e, cohort_rel_times
                 )
-
-            ref_period = -1 - self.anticipation
 
             for h in event_study_effects:
                 if event_study_effects[h].get("is_reference", False):
                     continue  # the normalization anchor carries no draws
                 if event_study_effects[h].get("n_obs", 0) == 0:
                     continue  # genuine zero-observation horizon
-                if h == ref_period:
-                    continue
                 if not np.isfinite(event_study_effects[h].get("effect", np.nan)):
                     continue
 

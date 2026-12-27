@@ -1541,7 +1541,7 @@ class TestLock:
             lock.label = "twfe"
         assert lock.label == "did" and lock.estimator_name == "DifferenceInDifferences"
         assert lock.params == _json_value(DifferenceInDifferences().get_params(), "params")
-        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.1"
+        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.2"
         text = lock.summary()
         assert "did (DifferenceInDifferences)" in text and lock.sha256 in text
         assert "rerun of the chosen estimator (new placebo draws, same panel)" in text
@@ -1563,7 +1563,7 @@ class TestLockSerialization:
         assert payload["schema_version"] == DESIGN_LOCK_SCHEMA_VERSION
         # A lock of random assignment leaves out the declared-units fields.
         assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - set(
-            _DECLARED_LOCK_FIELDS
+            _DECLARED_LOCK_FIELDS + ("treated_periods",)
         )
         # The rerun rows are part of what is serialized and hashed.
         assert len(payload["rerun_results"]) == 2
@@ -2640,7 +2640,7 @@ class TestTreatedUnitsRefusals:
             ({"n_pre": 39}, ValueError, "leaves no placebo date"),
             ({"n_pre": 20}, ValueError, "Too few periods.*holds 19 placebo"),
             ({"n_simulations": 50}, ValueError, "n_simulations must be at least 81"),
-            ({"cohort_periods": [30, 39]}, NotImplementedError, "several adoption periods"),
+            ({"cohort_periods": [30, 39]}, ValueError, "2 adoption periods.*pass a dict"),
             ({"resample_units": True}, ValueError, "resample_units=True cannot"),
             ({"alpha": 0.5}, ValueError, "alpha must be below 1/3"),
             ({"alpha": 1 / 3}, ValueError, "alpha must be below 1/3"),
@@ -3592,7 +3592,7 @@ class TestTreatedUnitsLock:
         lock = declared_cs_lock
         label = "CallawaySantAnna"
         assert lock.rerun_results == []
-        assert lock.schema_version == "1.1"
+        assert lock.schema_version == "1.2"
         assert lock.treated_units == [_encode_cell(unit) for unit in DECLARED]
         assert lock.n_pre == 4
         assert lock.period_sha256 == result._period_sha256
@@ -3621,7 +3621,10 @@ class TestTreatedUnitsLock:
             expected["placebo_dates"]["passed"] and expected["random_units"]["passed"]
         )
         payload = json.loads(lock.to_json())
-        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)}
+        # One adoption period: every field but the periods of a rollout's units.
+        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - {
+            "treated_periods"
+        }
         assert DesignLock.from_json(lock.to_json()) == lock
 
     def test_summary(self, declared_cs_lock):

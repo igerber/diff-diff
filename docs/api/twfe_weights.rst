@@ -84,6 +84,9 @@ built with as ``.level``.
 Example Usage
 -------------
 
+:doc:`/tutorials/37_twfe_weights` works through these functions on a simulated
+panel with a known effect and on ``mpdta``.
+
 Inspecting what a TWFE regression weights
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -153,6 +156,11 @@ Separating treatment effects from the pre-period contribution
    print(decomposition.covariate_balance())
 
    diff_diff.plot_twfe_weights(decomposition)
+
+In the published ``mpdta`` data ``lpop`` is constant within each county, so the
+county fixed effects absorb it: the call warns, drops it from the regression, and
+the balance table shows the same difference with and without the weights. Only
+covariates that vary within units over time change a TWFE regression.
 
 Validation
 ----------
