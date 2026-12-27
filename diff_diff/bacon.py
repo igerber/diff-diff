@@ -1203,7 +1203,7 @@ class BaconDecomposition(BaseEstimator):
             if not pre_periods or not post_periods:
                 return None
 
-            time_window = (g_early, max(time_periods))
+            time_window = (min(pre_periods), max(time_periods))
 
         # Compute 2x2 DiD estimate using weighted means if survey weights provided
         w = weights if weights is not None else np.ones(len(df))
