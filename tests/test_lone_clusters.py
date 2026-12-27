@@ -1031,7 +1031,7 @@ def test_a_long_chain_of_places_does_not_hide_a_single_unit(effects):
     def add(a, b, c, cells):
         rows.extend((len(rows), t, tr, a, b, c) for tr, t in cells)
 
-    length, comparison = 14, ((0, 0), (0, 1), (1, 0))
+    length, comparison = 18, ((0, 0), (0, 1), (1, 0))
     for i in range(1, length):
         add(i + 1, i, i, comparison)
     for i in range(1, length + 1):
@@ -1053,11 +1053,14 @@ def test_a_long_chain_of_places_does_not_hide_a_single_unit(effects):
 
 @pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
 @pytest.mark.parametrize("sampled", [False, True])
-def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled):
+@pytest.mark.parametrize("others", ["BC", ""])
+def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled, others):
     """The treated unit that stays in place A gives the estimate. Its rows there are in a
-    fully enumerated stratum (or not); a third row of it, elsewhere, is always sampled."""
-    rows = [(u, t, 1, "A" if u == 0 else "BC"[t]) for u in range(5) for t in (0, 1)]
-    rows += [(0, 0, 1, "Z")] + [(u, t, 0, "D") for u in range(5, 25) for t in (0, 1)]
+    fully enumerated stratum (or not); a third row of it, elsewhere, is always sampled.
+    Without the other treated units it is also the only one by count."""
+    rows = [(0, 0, 1, "A"), (0, 1, 1, "A"), (0, 1, 1, "Z")]
+    rows += [(u, t, 1, others[t]) for u in range(1, 5) for t in (0, 1) if others]
+    rows += [(u, t, 0, "D") for u in range(5, 25) for t in (0, 1)]
     data = pd.DataFrame(rows, columns=["unit", "post", "tr", "place"])
     census = (data["unit"] == 0) & (data["place"] == "A") & (not sampled)
     data["stratum"], data["fpc"] = np.where(census, 1, 0), np.where(census, census.sum(), 9000)
@@ -1075,4 +1078,4 @@ def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled):
         )
     assert np.isfinite(result.att)
     assert np.isnan(result.se) == sampled
-    assert any("once the fixed effects" in str(w.message) for w in caught) == sampled
+    assert any("treated side" in str(w.message) for w in caught) == sampled

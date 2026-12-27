@@ -350,8 +350,13 @@ def two_by_two(
         codes = _codes(unit_effects)
         side = _present(codes, effect & used)[codes]
     lone = LoneSides(side, levels, weights=weights, unit_effects=unit_effects, design=design)
-    if not lone.check("overall", target, ~target) and effects:
-        lone.check_effects("overall", side, target, effects)
+    lone.check("overall", target, ~target)
+    if effects and (design is not None or not lone.withheld):
+        # The effects can also absorb the sampled rows of a cluster whose other rows the
+        # design fixes. Only this check sees that, so it decides, and the count explains.
+        counted = lone.withheld.pop("overall", None)
+        if lone.check_effects("overall", side, target, effects) and counted is not None:
+            lone.withheld["overall"] = counted
     return lone
 
 
