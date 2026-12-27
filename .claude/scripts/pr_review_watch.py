@@ -369,7 +369,7 @@ def read_verdict(body: str) -> Optional[str]:
     title of a review without that heading. Reviews write all three. More than one such heading,
     or other words there, are unclear.
     """
-    lines = _prose(re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL))
+    lines = _prose(re.sub(r"^ {0,3}<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL | re.MULTILINE))
     found = []
     for index, line in enumerate(lines):
         heading = re.fullmatch(
@@ -379,9 +379,14 @@ def read_verdict(body: str) -> Optional[str]:
             continue
         rest = heading[1] if re.search(r"[^\W_]", heading[1]) else ""
         found.append(rest or next((below for below in lines[index + 1 :] if below), ""))
+    titles = [line for line in lines if line.startswith("# ")]
     if not found:
-        found = [line for line in lines if line.startswith("# ")]
-    return _verdict_in(found[0]) if len(found) == 1 else None
+        found = titles
+    verdict = _verdict_in(found[0]) if len(found) == 1 else None
+    # A title that says something else: one of the two may be an excerpt.
+    if any(_verdict_in(title) not in (None, verdict) for title in titles):
+        return None
+    return verdict
 
 
 def review_revision(review: Dict[str, Any]) -> str:
@@ -606,7 +611,7 @@ class Watcher:
                 unchecked = ""
                 try:
                     drop_superseded_ready(self.run, self.number, self.sha or "")
-                except CommandError as exc:
+                except (CommandError, OSError) as exc:
                     # What was found is still reported; the next look or `ready` checks again.
                     unchecked = f"\nnote: the ready file was not checked: {exc}"
                 if outcome is None and once:
@@ -729,6 +734,8 @@ def standing(run: Runner, number: int, sha: str) -> Standing:
         return Standing(pr, None, f"the PR is {pr['state'].lower()}")
     if pr["headRefOid"] != sha:
         return Standing(pr, None, f"the PR head is {pr['headRefOid']}, not {sha}")
+    if pr["mergeable"] == "CONFLICTING":
+        return Standing(pr, None, "GitHub reports mergeable: CONFLICTING")
     # Read after the review, so that what came during that look is seen.
     comments = fetch_comments(run, number)
     if pr["isCrossRepository"] and review is not None:
@@ -781,13 +788,7 @@ def _drop_unless_current(run: Runner, number: int, sha: str, now: Standing) -> N
     if now.pr["headRefOid"] != sha or not _has_record(run, number, sha):
         return
     recorded = _load_dict(ready_path(run, number)).get("review")
-    is_conflicting = now.pr["mergeable"] == "CONFLICTING"
-    if (
-        now.problem
-        or is_conflicting
-        or now.review is None
-        or recorded != review_revision(now.review)
-    ):
+    if now.problem or now.review is None or recorded != review_revision(now.review):
         with contextlib.suppress(FileNotFoundError):
             os.remove(ready_path(run, number))
 

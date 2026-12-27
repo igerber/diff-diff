@@ -702,6 +702,9 @@ def _ready_file(tmp_path):
         ("## Overall assessment\n\n> ✅ Looks good\n\n⚠️ Needs changes", None),
         ("# ⛔ Blocker\n\n<!--\n## Overall assessment\n\nLooks good\n-->", "blocker"),
         ("## Overall assessment\n\n<!-- Looks good --> Blocker", "blocker"),
+        ("# ⛔ Blocker\n\n- before:\n\n  ## Overall assessment\n\n  Looks good", None),
+        ("# ⛔ Blocker\n\n`<!--` is left\n\n## Overall assessment\n\nLooks good\n-->", None),
+        ("# ✅ Looks good\n\n## Overall assessment\n\nLooks good", "looks_good"),
         ("Overall *assessment*\n---\n\n\u26d4 Blocker", "blocker"),
         ("**Overall assessment**\n---\n\n\u26d4 Blocker", "blocker"),
         (
@@ -962,12 +965,22 @@ def test_a_conflict_ends_a_record(github, mod, tmp_path, state, stays):
     assert _ready_file(tmp_path).exists() is stays
 
 
-def test_a_review_is_reported_when_the_record_cannot_be_checked(github, mod, tmp_path, capsys):
+@pytest.mark.parametrize("broken", ["gh", "file"])
+def test_a_review_is_reported_when_the_record_cannot_be_checked(
+    github, mod, tmp_path, capsys, monkeypatch, broken
+):
     gh = github(comments=[_review()])
     _record(mod, gh)
 
     def look(argv, timeout):
-        return mod.Result(1, "", "HTTP 502") if "/events" in argv[-1] else gh(argv, timeout)
+        is_out = broken == "gh" and "/events" in argv[-1]
+        return mod.Result(1, "", "HTTP 502") if is_out else gh(argv, timeout)
+
+    def no_lock(run, number):
+        raise PermissionError("the lock")
+
+    if broken == "file":
+        monkeypatch.setattr(mod, "ready_lock", no_lock)
 
     assert mod.main(["watch", "--pr", "7", "--sha", SHA, "--once"], run=look) == 0
     printed = capsys.readouterr().out
