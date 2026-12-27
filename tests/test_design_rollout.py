@@ -466,9 +466,10 @@ class TestLostWaves:
         "estimator, advice",
         [
             (StackedDiD(kappa_pre=2, kappa_post=2), "kappa_post can be at most 1"),
+            (StackedDiD(kappa_pre=5, kappa_post=1), "kappa_pre can be at most 4"),
             (EfficientDiD(control_group="last_cohort"), "use another control_group"),
         ],
-        ids=["stacked", "efficient"],
+        ids=["stacked", "stacked-pre", "efficient"],
     )
     def test_refused_with_the_declared_period(self, estimator, advice, periods, monkeypatch):
         fits = []
@@ -481,7 +482,8 @@ class TestLostWaves:
         monkeypatch.setattr(type(estimator), "fit", counted)
         panel = make_panel(periods=periods)
         first, second = (int(p) for p in np.unique(panel["period"])[[36, 38]])
-        with pytest.raises(ValueError, match=rf"units adopting at {second}, .*{advice}"):
+        lost = first if "kappa_pre can" in advice else second
+        with pytest.raises(ValueError, match=rf"units adopting at {lost}, .*{advice}"):
             run(
                 panel,
                 [estimator],
@@ -1001,6 +1003,15 @@ class TestFitAndReconcile:
             assert checks[item]["status"] == "deviates", item
             assert "pass first_treat=" in checks[item]["realized"], item
         assert checks["n_treated"]["status"] == "match"
+
+    def test_an_uneven_calendar_is_named_beside_the_missing_first_treat(self, lock):
+        frame = real_frame({103: WAVES[37]}, periods=[101, 102, 103, 104, 105, 106, 108, 109])
+        frame["d"] = (frame["g"] > 0).astype(int)
+        frame["post"] = (frame["period"] >= 103).astype(int)
+        checks = rows(self.reconcile(lock, frame, treatment="d", post="post"))
+        for item in ("n_post_by_cohort", "n_pre"):
+            assert "pass first_treat=" in checks[item]["realized"], item
+            assert "not evenly spaced" in checks[item]["realized"], item
 
     def test_one_period_lock_against_two_waves_is_unchanged(self):
         """Only the count, the windows and n_pre deviate; the set of units matches."""

@@ -3649,7 +3649,7 @@ def _lost_wave_refusal(
     window: pd.DataFrame,
     lost_codes: Sequence[Any],
     treated_periods: Sequence[Any],
-    periods: Sequence[Any],
+    time: str,
 ) -> Tuple[str, bool]:
     """Why an estimator that leaves a declared wave out at every date is refused.
 
@@ -3662,13 +3662,18 @@ def _lost_wave_refusal(
         period for period, code in zip(schedule, np.unique(codes[codes > 0])) if code in lost_codes
     ]
     name = type(estimator).__name__
-    longest = _count_post(periods, schedule[-1]) - 1
     by_settings = True
-    if name == "StackedDiD" and estimator.kappa_post > longest:
+    # Event windows are distances between period labels.
+    first, last = int(window[time].min()), int(window[time].max())
+    if name == "StackedDiD" and not all(
+        estimator._window_fits(int(code), first, last) for code in lost_codes
+    ):
+        before = int(codes[codes > 0].min()) - first - estimator.anticipation
+        after = last - int(codes.max())
         advice = (
-            f"Its event window (kappa_pre periods before each adoption, kappa_post after) "
-            f"must fit around every wave: here kappa_post can be at most {longest}, the "
-            f"periods after the last adoption period."
+            f"Its event window (kappa_pre before each adoption, kappa_post after) must fit "
+            f"around every wave: here kappa_pre can be at most {before} and kappa_post can be "
+            f"at most {after}, the time after the last adoption period."
         )
     elif name == "EfficientDiD" and getattr(estimator, "control_group", None) == "last_cohort":
         advice = (
@@ -3728,7 +3733,12 @@ def _preflight_dates(
                 if lost_codes:
                     if lost_wave is None:
                         lost_wave, by_settings = _lost_wave_refusal(
-                            label, estimator, window, lost_codes, treated_periods, periods
+                            label,
+                            estimator,
+                            window,
+                            lost_codes,
+                            treated_periods,
+                            fit_kwargs["time"],
                         )
                         if by_settings:
                             break
@@ -6660,8 +6670,9 @@ def _realized_design(
         except (TypeError, ValueError) as exc:
             reason = f"the periods could not be read: {exc}"
         if reason is not None:
-            problems.setdefault("n_post_by_cohort", reason)
-            problems.setdefault("n_pre", reason)
+            for item in ("n_post_by_cohort", "n_pre"):
+                known = problems.get(item)
+                problems[item] = reason if known is None else f"{known}; {reason}"
 
 
 def _codes_by_wave(periods: Sequence[Any], codes: Sequence[Any]) -> List[Any]:
