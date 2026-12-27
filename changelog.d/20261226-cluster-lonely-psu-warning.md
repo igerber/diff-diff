@@ -6,4 +6,5 @@
   `SunAbraham`, `ImputationDiD`, `TwoStageDiD` and `LPDiD`, which cluster by unit by default, also
   warn without `cluster=` about a stratum with a single unit. A design without strata whose rows
   are all in one cluster now warns too, as with `psu=`. Estimates and standard errors do not
-  change.
+  change. A population size (`fpc=`) below 1 for a stratum with a single cluster now raises a
+  `ValueError`, also as with `psu=`; before, the fit reported a standard error.

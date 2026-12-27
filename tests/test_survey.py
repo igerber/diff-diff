@@ -1018,6 +1018,44 @@ class TestIntegration:
         assert all(m.startswith(e) for m, e in zip(messages, expected))
         assert messages == [str(w.message) for w in explicit]
 
+    @pytest.mark.parametrize("lonely_psu", ["remove", "certainty", "adjust"])
+    @pytest.mark.parametrize("strata", ["s", None])
+    def test_population_smaller_than_one_cluster_raises(self, strata, lonely_psu):
+        """cluster= refuses an impossible fpc for a single cluster, as psu= does."""
+        cluster = [0, 0, 1, 1, 2, 2, 3, 3] if strata else [0] * 8
+        df = pd.DataFrame({"cl": cluster, "s": [0, 0, 0, 0, 0, 0, 1, 1], "w": 1.0})
+        df["treat"], df["post"] = [0, 0, 1, 1, 1, 1, 0, 0], [0, 1] * 4
+        df["y"] = [0.0, 1.0, 0.0, 3.0, 1.0, 5.0, 0.0, 2.0]
+        df["N"] = np.where(df["s"] == 1, 0.0, 9.0) if strata else 0.0
+        for est_kw, psu in (({}, "cl"), ({"cluster": "cl"}, None)):
+            design = SurveyDesign(
+                weights="w", strata=strata, psu=psu, fpc="N", lonely_psu=lonely_psu
+            )
+            with pytest.raises(
+                ValueError, match=r"FPC \(0\.0\) is less than the number of PSUs \(1\)"
+            ):
+                DifferenceInDifferences(**est_kw).fit(
+                    df, outcome="y", treatment="treat", post="post", survey_design=design
+                )
+
+    def test_no_lonely_psu_warning_with_replicate_weights(self):
+        """Replicate weights give the SE without PSUs, so one cluster is no problem."""
+        rng = np.random.default_rng(0)
+        unit = np.repeat(np.arange(24), 2)
+        df = pd.DataFrame({"unit": unit, "post": np.tile([0, 1], 24), "w": 1.0, "cl": 0})
+        df["treat"] = unit % 2
+        df["y"] = df["treat"] * df["post"] + rng.normal(size=len(df))
+        reps = [f"r{j}" for j in range(12)]
+        for j, col in enumerate(reps):
+            df[col] = np.where(unit % 12 == j, 0.0, 12 / 11)
+        design = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        kw = dict(outcome="y", treatment="treat", post="post", survey_design=design)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = DifferenceInDifferences(cluster="cl").fit(df, **kw)
+        assert np.isfinite(res.se) and res.se > 0
+        assert not [str(x.message) for x in w if "PSU(s)" in str(x.message)]
+
     @pytest.mark.parametrize("name", ["DifferenceInDifferences", "CallawaySantAnna"])
     def test_lonely_psu_warning_from_a_fit_with_cluster(self, name):
         """cluster= names the stratum it leaves out of the SE, once, as psu= does."""

@@ -387,15 +387,6 @@ class SurveyDesign:
                             f"FPC values must be constant within each stratum. "
                             f"Stratum {h} has values: {np.unique(fpc_vals)}"
                         )
-                    fpc_h = fpc_vals[0]
-                    # Validate FPC >= n_PSU when explicit PSU is declared
-                    if psu_arr is not None:
-                        n_psu_h = len(np.unique(psu_arr[mask_h]))
-                        if fpc_h < n_psu_h:
-                            raise ValueError(
-                                f"FPC ({fpc_h}) is less than the number of PSUs "
-                                f"({n_psu_h}) in stratum {h}. FPC must be >= n_PSU."
-                            )
             else:
                 # No strata: require FPC is a single constant value
                 if len(np.unique(fpc_arr)) > 1:
@@ -403,15 +394,10 @@ class SurveyDesign:
                         "FPC values must be constant when no strata are specified. "
                         f"Found {len(np.unique(fpc_arr))} distinct values."
                     )
-                # Validate FPC >= n_PSU when explicit PSU is declared
-                if psu_arr is not None and fpc_arr[0] < n_psu:
-                    raise ValueError(
-                        f"FPC ({fpc_arr[0]}) is less than the number of PSUs "
-                        f"({n_psu}). FPC must be >= number of PSUs."
-                    )
 
-        # With cluster= and no psu, _inject_cluster_as_psu runs this check
+        # With cluster= and no psu, _inject_cluster_as_psu runs these checks
         if psu_arr is not None:
+            _check_fpc_covers_psus(fpc_arr, strata_arr, psu_arr)
             _warn_lonely_psu(strata_arr, psu_arr, self.lonely_psu)
 
         return ResolvedSurveyDesign(
@@ -1407,6 +1393,31 @@ def _resolve_effective_cluster(resolved_survey, cluster_ids, cluster_name=None):
     return resolved_survey.psu
 
 
+def _check_fpc_covers_psus(
+    fpc: Optional[np.ndarray], strata: Optional[np.ndarray], psu: np.ndarray
+) -> None:
+    """Raise when a population size is smaller than the number of sampled PSUs."""
+    if fpc is None:
+        return
+    if strata is None:
+        n_psu = len(np.unique(psu))
+        if fpc[0] < n_psu:
+            raise ValueError(
+                f"FPC ({fpc[0]}) is less than the number of PSUs "
+                f"({n_psu}). FPC must be >= number of PSUs."
+            )
+        return
+    for h in np.unique(strata):
+        mask_h = strata == h
+        fpc_h = fpc[mask_h][0]
+        n_psu_h = len(np.unique(psu[mask_h]))
+        if fpc_h < n_psu_h:
+            raise ValueError(
+                f"FPC ({fpc_h}) is less than the number of PSUs "
+                f"({n_psu_h}) in stratum {h}. FPC must be >= n_PSU."
+            )
+
+
 def _warn_lonely_psu(strata: Optional[np.ndarray], psu: np.ndarray, lonely_psu: str) -> None:
     """Warn about strata, or an unstratified design, with fewer than 2 PSUs.
 
@@ -1508,7 +1519,10 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
         codes, _ = pd.factorize(cluster_ids)
     n_clusters = len(np.unique(codes))
 
-    _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu)
+    # The variance of a replicate-weight fit does not use the PSUs
+    if not resolved.uses_replicate_variance:
+        _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes)
+        _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu)
     return replace(resolved, psu=codes, n_psu=n_clusters)
 
 
