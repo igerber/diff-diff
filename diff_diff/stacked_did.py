@@ -27,7 +27,12 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._treated_support import SUPPORT_ATTR, EventSupport, smallest_group
+from diff_diff._treated_support import (
+    ESTIMATED_COHORTS_ATTR,
+    SUPPORT_ATTR,
+    EventSupport,
+    smallest_group,
+)
 from diff_diff._working_names import _unused_names
 from diff_diff.balancing import BalanceError, entropy_balance
 from diff_diff.linalg import effective_cluster_count, solve_ols
@@ -1587,6 +1592,12 @@ class StackedDiD(BaseEstimator):
             _codes = resolved_survey.psu[_stack_design_rows]
         _cells: Dict[Any, List[List[np.ndarray]]] = {}
         _used = np.flatnonzero(composed_weights > 0)
+        _treated_used = _used[d_vals[_used] == 1]
+        setattr(
+            self.results_,
+            ESTIMATED_COHORTS_ATTR,
+            np.unique(stacked_df[sub_col].to_numpy()[_treated_used]).tolist(),
+        )
         for (h, _), _rows in pd.Series(_used).groupby(
             [et_vals[_used], stacked_df[sub_col].to_numpy()[_used]]
         ):

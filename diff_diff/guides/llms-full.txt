@@ -2768,8 +2768,19 @@ test inference (size, power) on the panel's error structure, not parallel trends
 
 **Declared treated units (experimental):** when the treated units are known,
 pass `treated_units=[...]` (values of `unit`) with `n_pre=` (baseline periods
-per fit) and one adoption period. `cohort_periods=[P]` is still a period of the
+per fit). `cohort_periods=[P]` is still a period of the
 panel: the one that begins the last stretch as long as the planned campaign.
+For a rollout in waves pass a dict with the same periods,
+`cohort_periods=[97, 101], treated_units={97: ["A", "B"], 101: ["C"]}`: the whole
+schedule moves through the history, a placebo date is the start of the first
+wave, `n_pre` counts the periods before it, the window runs from there to as many
+periods after it as the panel has, and the random-units check keeps the wave
+sizes. A rollout needs evenly spaced periods (number them 1, 2, 3, ...) and an
+estimator for staggered adoption that uses every wave: `StackedDiD` needs
+`kappa_post` at most the periods from the last wave on, minus one, and
+`EfficientDiD(control_group="last_cohort")` is refused. On the result
+`treated_units` stays one list, in adoption order, and `treated_periods` (`None`
+with one adoption period) holds the period of each entry.
 Every other unit is a control, and each period where `n_pre` earlier periods
 and the post window fit is used once as a placebo adoption date (Doudchenko,
 Gilinson, Taylor & Wernerfelt 2019). One call runs two checks and
@@ -2800,8 +2811,9 @@ weaker direction, and the MDV is exact (no Roth formula; the set's placebo
 lean is included). `PreTrendsPower.alpha` must equal the diagnosis `alpha`;
 the Wald form is refused. `HonestDiD.power_by_M` scores each date's robust
 interval with the effective count. Both raise `ValueError`, with the cause,
-when the estimator failed either size check. Not yet supported there
-(`NotImplementedError`): several adoption periods.
+when the estimator failed either size check. In a rollout the earliest
+pre-periods of `CallawaySantAnna` rest on some of the waves only; plan on the
+nearer ones with `pre_periods=` or `power_by_pre_periods`.
 `resample_units=True` is refused, and so is an estimator whose `cluster` names
 a column other than `unit`. Limit of the two checks: random units are typical
 sets, so declared units that differ from the others (more variable outcomes,
@@ -2847,16 +2859,21 @@ fingerprint per diagnosed period) and `size_checks`; `lock.fit` fits the
 window of each placebo fit (`n_pre` periods before the real adoption and the
 post periods from it, by position) and warns when it leaves periods out, and
 the reconciliation adds `treated_units` and `n_pre` and compares the
-fingerprint on the diagnosed periods the analysis holds.
+fingerprint on the diagnosed periods the analysis holds. The lock of a rollout
+also records `treated_periods`; its units are compared wave by wave (pass
+`first_treat=`), the window starts `n_pre` periods before the first real wave,
+and `lock.fit` raises `ValueError` for another number of waves, a wave outside
+the window, an adoption period the data does not have, or uneven periods.
 
 **`DesignLock`:** plain JSON data. Fields include `label`, `estimator_name`,
 `params`, `estimator_kwargs`, the declared design, `time_periods`,
 `data_sha256`, `comparison_results` (every estimator compared),
 `rerun_results` (the chosen one's rerun; empty with one estimator),
 `size_controlled`, `mde`,
-`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.1"; 1.0 files still load),
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.2"; 1.0 and 1.1 files still load),
 `sha256`, and with declared treated units `treated_units`, `n_pre`,
-`period_sha256`, `size_checks` (left out otherwise). Methods:
+`period_sha256`, `size_checks` (left out otherwise), and with several adoption
+periods for them `treated_periods`. Methods:
 `to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
 `to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
 

@@ -127,15 +127,59 @@ only the rows of the periods that the choice did not use. Chen, Longfils and
 Remy (2021) split the pre-period the same way, because "if the pairing data
 ... is reused for the RMSE evaluation, RMSE may be under-estimated".
 
-One adoption period only, and ``resample_units=True`` is refused. Both checks
+**A rollout in waves.** When the declared units start at different times, pass a
+dict from each adoption period to its units, with the same periods in
+``cohort_periods``:
+
+.. code-block:: python
+
+   result = diagnose_design(
+       panel,
+       outcome="sales",
+       unit="market",
+       time="week",
+       estimators=[CallawaySantAnna()],
+       cohort_periods=[97, 101],
+       treated_units={97: ["A", "B"], 101: ["C", "D", "E"]},
+       n_pre=12,
+       power=0.8,
+       seed=1,
+   )
+
+The whole schedule moves through the history: a placebo date is the start of the
+first wave, and the other waves follow at their declared distance. ``n_pre``
+counts the periods before the first wave, and the window ends as many periods
+after it as the panel does, so a rollout needs a longer history than a single
+start with the same ``n_pre``. The random-units check draws as many units as you
+declared and assigns them to waves of the same sizes. Four things to know:
+
+- The periods must be evenly spaced. Otherwise the distance between waves would
+  change from one placebo date to the next; number the periods 1, 2, 3, ...
+  (``YYYYMM`` labels that cross a year need this).
+- Only the estimators for staggered adoption apply. An estimator whose settings
+  leave a wave out is refused, with the setting to change: ``StackedDiD`` when
+  its event window does not fit around every wave, and
+  ``EfficientDiD(control_group="last_cohort")``, which uses the last wave as
+  controls.
+- What counts for the standard errors is the number of treated units in total and
+  per wave. A few units spread over two waves are still a few units, and the
+  random-units check is there to show it.
+- On the result, ``treated_units`` is one list in adoption order and
+  ``treated_periods`` holds the adoption period of each entry.
+
+``resample_units=True`` is refused with declared units. Both checks
 are shown by ``summary()`` and returned by ``to_dict()["size_checks"]``: per
 estimator, each check's rejection rate, scored and lost fits, its ``bound``
 and whether it passed. ``bound`` is the rate above which the check fails; it
 can also fail on lost fits or a bound at its ceiling, so ``passed`` can be
 ``False`` with a rate below ``bound``. What each estimator
 estimates inside the window is set by its own configuration: for
-``StackedDiD``, ``kappa_post`` one less than the number of post periods covers
-the declared post window.
+``StackedDiD``, ``kappa_post`` can be at most the number of periods from the last
+adoption period on, minus one; with one adoption period that value covers the
+declared post window. With several adoption periods,
+``StackedDiD(weighting="population")`` also needs one population per unit for all
+periods. The lock does not record these values: use the same ones in the real
+analysis.
 
 **Planned pre-trend power.** With ``event_study=True`` the diagnosis also keeps,
 for each ``CallawaySantAnna`` and ``StackedDiD`` estimator, a placebo event
@@ -192,7 +236,11 @@ the placebo event study is recorded from the no-effect fit of the declared
 units at every placebo date, laid out like the fit at the declared adoption
 period (the random-units draws record none). There is no surface when that fit
 fails, when more than 10% of the dates are lost, or when fewer usable dates
-are left than twice the window length or the covariance needs. Planned
+are left than twice the window length or the covariance needs. In a rollout
+later waves add event times, so the covariance needs more dates the further apart
+the waves are. For ``CallawaySantAnna`` the earliest and latest event times then
+rest on some of the waves only; test the nearer pre-periods
+(``power_by_pre_periods`` or ``pre_periods``) to leave them out. Planned
 pre-trend power is then counted over the dates, with no formula: each date's
 pre-trend test, as its fit reports it (a pre-period rejects when its pointwise
 confidence interval excludes zero, the date when any tested pre-period does),
@@ -204,7 +252,8 @@ declared set's own lean before treatment; it is noisy with few effective dates
 (dates sharing data count as dates / window length). ``PreTrendsPower`` must
 use the diagnosis ``alpha``, and only the default pre-test form is planned.
 ``HonestDiD.power_by_M`` scores each date's robust interval, with the
-effective number of dates in its size rule. Both report nothing, and say why,
+effective number of dates in its size rule; it needs event times one unit apart,
+so number the periods 1, 2, 3, ... for it. Both report nothing, and say why,
 when the estimator failed either size check of the diagnosis: with one or a
 few treated units, default standard errors over-reject, and a synthetic-control
 design is usually the better tool.
@@ -237,7 +286,15 @@ rerun with declared units)``). The lock also records the declared units,
 placebo fit used - ``n_pre`` periods before the real adoption and the post
 periods from it - and warns when it leaves periods of the data out; the
 reconciliation adds the declared units and ``n_pre`` to its checks and compares
-the fingerprint on the diagnosed periods the analysis holds.
+the fingerprint on the diagnosed periods the analysis holds. For a rollout the
+window is set by the first real wave. ``fit`` refuses data with another number of
+waves, a wave that starts after the window ends, an adoption period that is not a
+period of the data, and unevenly spaced periods inside the window (a gap in
+earlier periods does not matter); other changes to the schedule deviate, periods
+another distance apart than the diagnosed ones included.
+:meth:`~diff_diff.DesignLock.reconcile` checks the spacing of all periods in the
+data you pass. The units are compared wave by wave, so pass ``first_treat=``:
+``treatment=`` and ``post=`` cannot show who started when.
 
 **Fit from the lock.** Once the study has run, :meth:`~diff_diff.DesignLock.fit`
 builds the locked estimator, fits it on the analysis data with the locked
@@ -390,8 +447,8 @@ An analysis fitted by hand is reconciled by declaring what was used:
    )
    check.declared                           # True: the configuration was declared
 
-A staggered design declares several adoption periods; each placebo-treated unit
-draws its period from the list:
+With units drawn at random, a staggered design declares several adoption periods;
+each placebo-treated unit draws its period from the list:
 
 .. code-block:: python
 
