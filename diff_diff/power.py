@@ -2073,7 +2073,9 @@ def simulate_power(
         Standard deviation of the random noise added to each observation
         (``noise_sd`` of the data generator). The built-in panel generators
         also add stable unit effects; the cross-sectional generator behind
-        two-period ``TripleDifference`` simulations does not.
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=500
         Number of Monte Carlo simulations.
     alpha : float, default=0.05
@@ -2905,7 +2907,9 @@ def simulate_mde(
         Standard deviation of the random noise added to each observation
         (``noise_sd`` of the data generator). The built-in panel generators
         also add stable unit effects; the cross-sectional generator behind
-        two-period ``TripleDifference`` simulations does not.
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=200
         Simulations per bisection step.
     power : float, default=0.80
@@ -3140,7 +3144,9 @@ def simulate_sample_size(
         Standard deviation of the random noise added to each observation
         (``noise_sd`` of the data generator). The built-in panel generators
         also add stable unit effects; the cross-sectional generator behind
-        two-period ``TripleDifference`` simulations does not.
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=200
         Simulations per bisection step.
     power : float, default=0.80

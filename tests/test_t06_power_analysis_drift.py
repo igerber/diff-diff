@@ -136,6 +136,24 @@ class TestClosedForm:
         assert resid.std() / 5 == pytest.approx(np.sqrt(0.5), abs=0.01)
         assert np.sqrt((resid**2).sum() / (20_000 - 1)) == pytest.approx(5, abs=0.1)
 
+    def test_noise_sd_needs_group_by_period_effects(self):
+        # Two groups whose means drift apart by 10 before any treatment, noise SD 5.
+        rng = np.random.default_rng(1)
+        n = 10_000  # per group
+        y = rng.normal(0, 2, (2 * n, 1)) + rng.normal(0, 5, (2 * n, 2))
+        y[n:, 1] += 10
+        within = y - y.mean(axis=1, keepdims=True)
+        common = within - within.mean(axis=0)
+        by_group = within.copy()
+        for rows in (slice(0, n), slice(n, None)):
+            by_group[rows] -= within[rows].mean(axis=0)
+        # residual standard errors: 2n - 1 and 2n - 2 degrees of freedom
+        assert np.sqrt((common**2).sum() / (2 * n - 1)) == pytest.approx(6.12, abs=0.1)
+        assert np.sqrt((by_group**2).sum() / (2 * n - 2)) == pytest.approx(5, abs=0.1)
+        assert_quotes_in_rendered(
+            NB, ["unit and group-by-period fixed effects"], surface="markdown"
+        )
+
     def test_matching_and_default_designs(self, pa):
         assert pa.sample_size(effect_size=5.0, sigma=NOISE_SD, n_pre=2, n_post=2).required_n == 32
         assert pa.sample_size(effect_size=5.0, sigma=NOISE_SD).required_n == 63
@@ -264,7 +282,7 @@ class TestNotebookSurface:
             "removes the unit component twice",
             "the same variance in both groups and in all periods",
             "in data from before any treatment",
-            "at least\ntwo periods per unit",
+            "at\nleast two periods per unit",
             "with exactly two periods, the plain SD of the residuals is about 30% too small",
             "**`sigma` is the SD of the period-to-period noise**",
             "The MDEs agree: 2.80 and 2.81. The sample sizes are 32 and 35.",
