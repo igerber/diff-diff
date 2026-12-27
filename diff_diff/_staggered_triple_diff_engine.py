@@ -442,11 +442,7 @@ class _StaggeredTripleDiffEngineMixin:
                     surviving_units = treated_mask.copy()
                     for gc in gc_labels:
                         surviving_units |= (unit_cohorts == gc) | (unit_cohorts == g)
-                    survey_w = precomputed.get("survey_weights")
-                    if survey_w is not None:
-                        size_gt = float(np.sum(survey_w[surviving_units]))
-                    else:
-                        size_gt = float(np.sum(surviving_units))
+                    size_gt = float(np.sum(surviving_units))
 
                     # Apply IF rescaling now that size_gt is known
                     inf_matrix = []
@@ -1175,30 +1171,13 @@ class _StaggeredTripleDiffEngineMixin:
 
         att_ddd = att_a + att_b - att_c
 
-        # Three-DiD IF combination: w_j = n_cell / n_pair_j (R's att_dr convention)
-        # With survey weights, use survey-weighted cell sizes
-        if survey_weights is not None:
-            sw_4 = float(np.sum(survey_weights[treated_mask]))
-            sw_3 = float(np.sum(survey_weights[sub_a_mask]))
-            sw_2 = float(np.sum(survey_weights[sub_b_mask]))
-            sw_1 = float(np.sum(survey_weights[sub_c_mask]))
-            n_cell_w = sw_4 + sw_3 + sw_2 + sw_1
-            n_pair_a_w = sw_4 + sw_3
-            n_pair_b_w = sw_4 + sw_2
-            n_pair_c_w = sw_4 + sw_1
-            w_3 = n_cell_w / n_pair_a_w if n_pair_a_w > 0 else 1.0
-            w_2 = n_cell_w / n_pair_b_w if n_pair_b_w > 0 else 1.0
-            w_1 = n_cell_w / n_pair_c_w if n_pair_c_w > 0 else 1.0
-            size_gt_ctrl = n_cell_w
-        else:
-            n_cell = n_treated + n_a + n_b + n_c
-            n_pair_a = n_treated + n_a
-            n_pair_b = n_treated + n_b
-            n_pair_c = n_treated + n_c
-            w_3 = n_cell / n_pair_a if n_pair_a > 0 else 1.0
-            w_2 = n_cell / n_pair_b if n_pair_b > 0 else 1.0
-            w_1 = n_cell / n_pair_c if n_pair_c > 0 else 1.0
-            size_gt_ctrl = float(n_cell)
+        # Three-DiD IF combination: w_j = n_cell / n_pair_j (R's att_dr convention).
+        # Row counts for survey-weighted fits too: a pairwise IF is its number of
+        # rows times the derivative of the pairwise ATT in a row's relative weight.
+        n_cell = n_treated + n_a + n_b + n_c
+        w_3 = n_cell / (n_treated + n_a)
+        w_2 = n_cell / (n_treated + n_b)
+        w_1 = n_cell / (n_treated + n_c)
 
         # Scatter pair-level IFs into n_units-length vector
         inf_full = np.zeros(n_units)
@@ -1210,7 +1189,7 @@ class _StaggeredTripleDiffEngineMixin:
         inf_full[pair_b_idx] += w_2 * inf_b
         inf_full[pair_c_idx] -= w_1 * inf_c
 
-        return att_ddd, inf_full, size_gt_ctrl
+        return att_ddd, inf_full, float(n_cell)
 
     # ------------------------------------------------------------------
     # Pairwise DiD (matches R's compute_did)
