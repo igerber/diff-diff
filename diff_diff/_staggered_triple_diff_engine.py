@@ -31,7 +31,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 import numpy as np
 import pandas as pd
 
-from diff_diff._dr_scores import _LOGIT_SOLVE_COND, _OUTCOME_SOLVE_COND, first_stage_score
+from diff_diff._dr_scores import (
+    _LOGIT_SOLVE_COND,
+    _OUTCOME_SOLVE_COND,
+    first_stage_score,
+    logit_working_weights,
+    odds_move,
+)
 from diff_diff._treated_support import record_no_influence
 from diff_diff.linalg import (
     _RANK_GUARD_SE_NOTE,
@@ -1281,7 +1287,7 @@ class _StaggeredTripleDiffEngineMixin:
         PA4 : treated indicator (n_pair,)
         PAa : control indicator (n_pair,)
         covX : covariate matrix with intercept (n_pair, p) or None
-        pscore : propensity scores (n_pair,) or None
+        pscore : fitted (not clipped) propensity scores (n_pair,) or None
         ps_score : first_stage_score of the propensity fit (n_pair, p) or None
         or_score : first_stage_score of the outcome fit (n_pair, p) or None
         or_delta : OR predictions (n_pair,), zeros if no covariates
@@ -1300,7 +1306,9 @@ class _StaggeredTripleDiffEngineMixin:
             w_control = PAa.copy()
         else:
             w_treat = PA4.copy()
-            pscore_safe = np.clip(pscore, self.pscore_trim, 1 - self.pscore_trim)
+            # Clipped for the weights only: the logit score keeps the fitted values
+            trim = max(self.pscore_trim, 1e-6)
+            pscore_safe = np.clip(pscore, trim, 1 - trim)
             w_control = pscore_safe * PAa / (1 - pscore_safe)
 
         # Incorporate survey weights into Riesz representers
@@ -1330,11 +1338,13 @@ class _StaggeredTripleDiffEngineMixin:
         # PS correction (R lines 262-273) — IPW and DR only
         inf_control_pscore = 0.0
         if est != "reg" and ps_score is not None and covX is not None:
-            M2 = np.mean((w_control * (resid - att_control))[:, None] * covX, axis=0)
+            # A clipped weight does not move with the logit coefficients
+            moves = w_control * odds_move(pscore_safe, pscore)
+            M2 = np.mean((moves * (resid - att_control))[:, None] * covX, axis=0)
             if survey_weights is not None:
-                score_ps = survey_weights * (PA4 - pscore_safe)
+                score_ps = survey_weights * (PA4 - pscore)
             else:
-                score_ps = PA4 - pscore_safe
+                score_ps = PA4 - pscore
             inf_control_pscore = score_ps * n_pair * (ps_score @ M2)
 
         # OR correction (R lines 278-300) — reg and DR only
@@ -1435,9 +1445,7 @@ class _StaggeredTripleDiffEngineMixin:
             if epv_diagnostics_out is not None and diag:
                 epv_diagnostics_out.update(diag)
 
-        pscore = np.clip(pscore, 1e-6, 1 - 1e-6)
-
-        W = pscore * (1 - pscore)
+        W = logit_working_weights(pscore)
         if survey_weights is not None:
             W = W * survey_weights
         return pscore, first_stage_score(

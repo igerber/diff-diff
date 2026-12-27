@@ -39,7 +39,13 @@ from diff_diff._deprecation import (
     NOT_SUPPLIED,
     require_arg,
 )
-from diff_diff._dr_scores import _LOGIT_SOLVE_COND, _OUTCOME_SOLVE_COND, first_stage_score
+from diff_diff._dr_scores import (
+    _LOGIT_SOLVE_COND,
+    _OUTCOME_SOLVE_COND,
+    first_stage_score,
+    logit_working_weights,
+    odds_move,
+)
 from diff_diff._staggered_triple_diff_engine import _StaggeredTripleDiffEngineMixin
 from diff_diff.linalg import _RANK_GUARD_SE_NOTE, solve_logit, solve_ols
 from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
@@ -1160,7 +1166,7 @@ class TripleDifference(
                 # --- Propensity scores ---
                 if est_method == "reg":
                     # RA: no propensity scores needed
-                    pscore_sub = np.ones(n_sub)
+                    pscore_sub = pscore_fit = np.ones(n_sub)
                     ps_score = None
                 elif has_covariates:
                     # Logistic regression: P(subgroup=4 | X) within {j, 4}
@@ -1201,6 +1207,8 @@ class TripleDifference(
                     if diag:
                         epv_all[j] = diag
 
+                    # Clipped for the weights; the logit score keeps the fitted values
+                    pscore_fit = pscore_sub
                     pscore_sub = np.clip(pscore_sub, self.pscore_trim, 1 - self.pscore_trim)
                     all_pscores[j] = pscore_sub
 
@@ -1218,7 +1226,7 @@ class TripleDifference(
 
                     # Logit score only when PS was actually estimated
                     if ps_estimated:
-                        W_ps = pscore_sub * (1 - pscore_sub)
+                        W_ps = logit_working_weights(pscore_fit)
                         if w_sub is not None:
                             W_ps = W_ps * w_sub
                         ps_score = first_stage_score(
@@ -1232,8 +1240,8 @@ class TripleDifference(
                         ps_score = None
                 else:
                     # No covariates: unconditional probability
-                    pscore_sub = np.full(n_sub, np.mean(PA4))
-                    pscore_sub = np.clip(pscore_sub, self.pscore_trim, 1 - self.pscore_trim)
+                    pscore_fit = np.full(n_sub, np.mean(PA4))
+                    pscore_sub = np.clip(pscore_fit, self.pscore_trim, 1 - self.pscore_trim)
                     # Check overlap (same logic as covariate branch)
                     n_trimmed = int(
                         np.sum(
@@ -1283,6 +1291,7 @@ class TripleDifference(
                     PA4,
                     PAa,
                     pscore_sub,
+                    pscore_fit,
                     covX_sub,
                     or_ctrl_pre,
                     or_ctrl_post,
@@ -1519,6 +1528,7 @@ class TripleDifference(
         PA4: np.ndarray,
         PAa: np.ndarray,
         pscore: np.ndarray,
+        pscore_fit: np.ndarray,
         covX: np.ndarray,
         or_ctrl_pre: np.ndarray,
         or_ctrl_post: np.ndarray,
@@ -1535,6 +1545,9 @@ class TripleDifference(
 
         Returns ATT and per-observation influence function.
         Matches R's triplediff::compute_did_rc().
+
+        ``pscore`` holds the clipped propensities (the weights), ``pscore_fit``
+        those they were clipped from (the logit score).
         """
         if est_method == "ipw":
             return self._compute_did_rc_ipw(
@@ -1543,6 +1556,7 @@ class TripleDifference(
                 PA4,
                 PAa,
                 pscore,
+                pscore_fit,
                 covX,
                 ps_score,
                 n,
@@ -1570,6 +1584,7 @@ class TripleDifference(
                 PA4,
                 PAa,
                 pscore,
+                pscore_fit,
                 covX,
                 or_ctrl_pre,
                 or_ctrl_post,
@@ -1588,6 +1603,7 @@ class TripleDifference(
         PA4: np.ndarray,
         PAa: np.ndarray,
         pscore: np.ndarray,
+        pscore_fit: np.ndarray,
         covX: np.ndarray,
         ps_score: Optional[np.ndarray],
         n: int,
@@ -1639,18 +1655,20 @@ class TripleDifference(
 
         # Propensity score correction for influence function
         if ps_score is not None:
-            score_ps = PA4 - pscore
+            score_ps = PA4 - pscore_fit
             if weights is not None:
                 score_ps = score_ps * weights
 
             # Riesz representers already incorporate survey weights,
             # so use np.mean (not np.average with weights) to avoid double-weighting.
+            # A clipped weight does not move with the logit coefficients.
+            moves = odds_move(pscore, pscore_fit)
             M2_pre = np.mean(
-                (riesz_control_pre * (y - att_control_pre))[:, None] * covX,
+                (moves * riesz_control_pre * (y - att_control_pre))[:, None] * covX,
                 axis=0,
             ) / np.mean(riesz_control_pre)
             M2_post = np.mean(
-                (riesz_control_post * (y - att_control_post))[:, None] * covX,
+                (moves * riesz_control_post * (y - att_control_post))[:, None] * covX,
                 axis=0,
             ) / np.mean(riesz_control_post)
             inf_control_ps = score_ps * n * (ps_score @ (M2_post - M2_pre))
@@ -1730,6 +1748,7 @@ class TripleDifference(
         PA4: np.ndarray,
         PAa: np.ndarray,
         pscore: np.ndarray,
+        pscore_fit: np.ndarray,
         covX: np.ndarray,
         or_ctrl_pre: np.ndarray,
         or_ctrl_post: np.ndarray,
@@ -1808,9 +1827,6 @@ class TripleDifference(
         ols_w_pre_treat = PA4 * (1 - post) if weights is None else PA4 * (1 - post) * weights
         ols_w_post_treat = PA4 * post if weights is None else PA4 * post * weights
 
-        # Propensity score linear representation
-        score_ps = PA4 - pscore if weights is None else (PA4 - pscore) * weights
-
         # Treat influence function components
         m_riesz_treat_pre = np.mean(riesz_treat_pre)
         m_riesz_treat_post = np.mean(riesz_treat_post)
@@ -1855,11 +1871,14 @@ class TripleDifference(
             else np.zeros(n)
         )
 
-        # PS correction for control
+        # PS correction for control. A clipped weight does not move with the
+        # logit coefficients.
+        moves = odds_move(pscore, pscore_fit)
         M2_pre = (
             (
                 np.mean(
-                    (riesz_control_pre * (y - or_ctrl - att_control_pre))[:, None] * covX, axis=0
+                    (moves * riesz_control_pre * (y - or_ctrl - att_control_pre))[:, None] * covX,
+                    axis=0,
                 )
                 / m_riesz_control_pre
             )
@@ -1869,7 +1888,8 @@ class TripleDifference(
         M2_post = (
             (
                 np.mean(
-                    (riesz_control_post * (y - or_ctrl - att_control_post))[:, None] * covX, axis=0
+                    (moves * riesz_control_post * (y - or_ctrl - att_control_post))[:, None] * covX,
+                    axis=0,
                 )
                 / m_riesz_control_post
             )
@@ -1878,6 +1898,7 @@ class TripleDifference(
         )
         inf_control_ps = np.zeros(n)
         if ps_score is not None:
+            score_ps = PA4 - pscore_fit if weights is None else (PA4 - pscore_fit) * weights
             inf_control_ps = score_ps * n * (ps_score @ (M2_post - M2_pre))
 
         # OR correction for control

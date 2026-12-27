@@ -1304,7 +1304,9 @@ double-weight).
 - Requires never-treated units as comparison group (identified by `first_treat=0` or `never_treated=True`)
 - Warns if no never-treated units exist (suggests alternative comparison strategies)
 - Limited pre-treatment periods reduce ability to test parallel trends
-- **Note (first-stage directions in the influence functions):** An influence function carries the estimation error of a propensity or outcome fit as `w_i * r_i * x_i' (X'WX)^+ m`: weight, residual, design row, and the gradient `m` of the estimate in the coefficients. `(X'WX)^+` covers exactly the directions that fit used (`first_stage_score` in `diff_diff/_dr_scores.py`): the columns it kept and, among them, the singular values of the weighted unit-norm design above the cutoff of that fit (`1e-7` for least squares, machine precision for the logit). The standard error is therefore that of the reported estimate, except where propensities are clipped: the correction does not include the derivative of the clipping (#1265).
+- **Note (first-stage directions in the influence functions):** An influence function carries the estimation error of a propensity or outcome fit as `w_i * r_i * x_i' (X'WX)^+ m`: weight, residual, design row, and the gradient `m` of the estimate in the coefficients. `(X'WX)^+` covers exactly the directions that fit used (`first_stage_score` in `diff_diff/_dr_scores.py`): the columns it kept and, among them, the singular values of the weighted unit-norm design above the cutoff of that fit (`1e-7` for least squares, machine precision for the logit). The standard error is therefore that of the reported estimate.
+  - Clipped propensities (`ipw` and `dr`, panel and repeated cross-sections): `pscore_trim` changes the weights, not the logit fit. The logit residual and Hessian use the fitted probabilities, and a comparison unit whose propensity was clipped contributes nothing to `m`, because its weight does not move with the coefficients (`odds_move` in `diff_diff/_dr_scores.py`; `TripleDifference` and `ContinuousDiD` use the same rule). R has no such rows: it drops comparison units instead. The standard error equals the numerical derivative of the ATT in the unit weights (`tests/test_staggered.py::TestRankGuardedAnalyticalSE::test_clipped_propensities`). Through 4.3.0 clipped probabilities entered the residual and Hessian and `m` had the unclipped derivative, which made the standard error too small or too large (#1265).
+  - Two limits of that rule. The estimate has a kink where a fitted propensity equals a bound; one on it up to rounding (relative `1e-9` of its odds) counts as not clipped. Where a fitted propensity comes within `1e-10` of 0 or 1, the logit solver's internal floor, and the covariate is huge there, the linearized standard error is approximate: two comparison units at `x = -1e5` gave 0.345 against 0.352 from refits, and at `-1000` they agreed. With a `pscore_trim` above `1e-10` such a propensity is always clipped, and `CallawaySantAnna` warns that it is.
   - A covariate the fit dropped (constant or collinear) gives the standard error of the fit without it. A covariate dropped only in one group, such as a pair that is collinear among the comparison units, still enters the other fits, and the standard error includes the resulting error of the prediction. It equals the numerical derivative of the ATT in the unit weights (`tests/test_staggered.py::TestRankGuardedAnalyticalSE`).
   - A covariate the fit kept is never dropped, whatever its level or its correlation with another. The Gram matrix squares the condition number of `X`, so a rank rule on it cannot follow the fit. Through 4.3.0 `_rank_guarded_inv` dropped directions below `1e-10` in the eigenvalue ratio (about `1e-5` in singular values), which changed the standard error for a level of `4e4` standard deviations or more, and for near-identical covariates.
   - The Gram matrix of the kept columns is inverted directly when its unit-diagonal eigenvalue ratio is above `1e-8`; every direction is then above both cutoffs. Otherwise the singular value decomposition of the design is used.
@@ -4962,9 +4964,10 @@ contract changes.
 - [x] ATT and SE match R within <0.001% for all methods and DGP types (`dr` with covariates: `triplediff` >= 0.3.0, see the deviation below)
 - [x] Survey design support: all methods (reg, IPW, DR) with weighted OLS/logit + TSL on combined influence functions. Weighted solve_logit() for propensity scores in IPW/DR paths.
 - **Note:** TripleDifference survey SE: the influence function of a row is the derivative of the ATT in
-  the row's relative weight, for every method, unless `pscore_trim` clips fitted propensities: then
-  the SE of `ipw` and `dr` is only approximate, weighted or not (known defect, #1265). A pairwise influence function is the number of rows of
-  its pair times that derivative, so the three are combined with row counts (`w_j = n / n_j`), not
+  the row's relative weight, for every method. Where `pscore_trim` clips fitted propensities, the logit
+  score and Hessian keep the fitted ones and a clipped weight has no derivative; the rule and its two
+  limits are in the CallawaySantAnna Note on first-stage directions (#1265). A pairwise influence function
+  is the number of rows of its pair times that derivative, so the three are combined with row counts (`w_j = n / n_j`), not
   weight totals. The survey weight is then already included: `inf / n` goes to
   `compute_survey_if_variance()` or `compute_replicate_if_variance()` as it is. Without covariates the
   Taylor-linearized SE of `reg` equals that of R's `svyglm` three-way interaction. With replicate
@@ -5372,10 +5375,11 @@ confidence bands (sup-t) for event study.
   (`n / n_cell`) before Omega is formed, as in R since 0.3.0; earlier R versions
   understate the SE when other cohorts are in the panel (#1256).
 - **Deviation from R:** Propensity scores are clipped to `[pscore_trim, 1-pscore_trim]`
-  (default 0.01). R's `triplediff` uses hard exclusion (`keep_ps`) for control units
+  (default 0.01; a `pscore_trim` below `1e-6` acts as `1e-6` in this design). R's `triplediff` uses hard exclusion (`keep_ps`) for control units
   with `pscore >= 0.995` but does not apply a lower bound. The soft-clipping approach
   retains all observations with bounded weights, which is more conservative under
-  moderate overlap violations.
+  moderate overlap violations. The PS correction therefore has a term that R's does
+  not: the derivative of a clipped weight is zero (see the survey Note below).
 - **Note:** On the surviving staggered surface `cluster=` raises (see the
   TripleDifference section); the removed class accepted it without wiring it to
   the analytical SE computation. The multiplier bootstrap provides unit-level
@@ -5391,8 +5395,11 @@ confidence bands (sup-t) for event study.
   groups use unit counts, not weight totals. The GMM weights are held fixed in the
   influence function of a cell, as in R. Through 4.3.0 the factors were weight
   totals, which distorted the SE and, through the GMM weights, the ATT (#1248).
-  Where `pscore_trim` clips fitted propensities, the influence
-  functions of `ipw` and `dr` are only approximately that derivative (#1265).
+  Where `pscore_trim` clips fitted propensities, the logit score and Hessian keep the
+  fitted ones and a clipped weight has no derivative, as in the CallawaySantAnna Note
+  on first-stage directions. The GMM weights are built from these influence functions,
+  so through 4.3.0 clipping could also distort the effect of a cell with several
+  comparison groups (#1265).
   Aggregated SEs use `compute_survey_if_variance()`
   (TSL) or `compute_replicate_if_variance()` (replicate weights). Per-(g,t)
   SEs follow the CallawaySantAnna per-cell contract

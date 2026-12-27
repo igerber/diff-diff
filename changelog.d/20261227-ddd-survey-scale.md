@@ -6,8 +6,6 @@
   - In simulations without an effect, with one group weighted three times as much, the 95% interval
     covered 85% (staggered), 90% to 91% (`dr` and `ipw`) and 99.8% (`reg`, far too wide). It now
     covers 94% to 95%.
-  - Where `pscore_trim` clips fitted propensities, the standard errors of `ipw` and `dr` are still
-    only approximate, in both designs (#1265).
   - For 2x2x2 `reg` fits without covariates, the Taylor-linearized standard error now equals that of
     the three-way interaction in R's `svyglm` (#1248).
 - **`TripleDifference` (2x2x2) with `estimation_method="dr"` and covariates**: one term of the standard
