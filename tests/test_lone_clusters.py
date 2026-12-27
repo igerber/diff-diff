@@ -939,3 +939,24 @@ def test_simulate_power_asks_which_column_of_a_custom_generator_is_the_unit():
     assert result.n_simulation_failures == 0 and result.power > 0.5
     with pytest.raises(RuntimeError, match="treated side rests on a single unit"):
         power(unit="shop")
+
+
+@pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
+@pytest.mark.parametrize("psu", ["shop", "local"])
+@pytest.mark.parametrize("by_cluster", [False, True])
+def test_the_unit_effect_is_matched_with_the_psus_of_the_design(effects, psu, by_cluster):
+    """PSU labels that start again in every stratum describe the same design."""
+    rng = np.random.default_rng(3)
+    rows = [(0, 0, 1), (0, 1, 1), (1, 0, 1), (2, 0, 1), (3, 1, 1), (4, 1, 1)]
+    rows += [(u, t, 0) for u in range(5, 25) for t in (0, 1)]
+    data = pd.DataFrame(rows, columns=["shop", "post", "tr"])
+    data["stratum"], data["local"], data["w"] = data["shop"] % 2, data["shop"] // 2, 1.0
+    data["y"] = rng.normal(size=len(data))
+    design = SurveyDesign(weights="w", strata="stratum", psu=None if by_cluster else psu, nest=True)
+    did = DifferenceInDifferences(
+        cluster=psu if by_cluster else None, rank_deficient_action="silent"
+    )
+    with pytest.warns(UserWarning, match="treated side .* single"):
+        result = did.fit(data, "y", "tr", "post", survey_design=design, **{effects: ["shop"]})
+    assert np.isfinite(result.att)
+    assert_nan_inference(result.__dict__)

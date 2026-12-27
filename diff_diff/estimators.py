@@ -1101,6 +1101,8 @@ class DifferenceInDifferences(BaseEstimator):
         _effects = [*(absorb or []), *(fixed_effects or [])]
         _psu = getattr(survey_design, "psu", None)
         _samplers = [data[c] for c in (_unit, user_cluster, _psu) if c is not None]
+        if resolved_survey is not None and resolved_survey.psu is not None:
+            _samplers.append(resolved_survey.psu)  # labels may repeat across strata
         lone = two_by_two(
             data[treatment].to_numpy(),
             data[time].to_numpy(),
