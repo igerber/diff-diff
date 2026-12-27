@@ -21,11 +21,27 @@ __all__ = [
     "SATURATED_TOL",
 ]
 
-# Tolerance used consistently for BOTH discrete dose-level construction and
-# level matching in the saturated (discrete-treatment) basis. Using the same
-# value in both places guarantees a dose can never fall between two
-# near-duplicate levels or double-match one.
+# Relative tolerance used consistently for BOTH discrete dose-level construction
+# and level matching in the saturated (discrete-treatment) basis. It is a
+# fraction of the largest dose magnitude (see ``_dose_tolerance``), not an
+# absolute distance, so the same doses give the same levels whatever unit they
+# are stored in. Using the same value in both places guarantees a dose can never
+# fall between two near-duplicate levels or double-match one.
 SATURATED_TOL = 1e-9
+
+
+def _dose_tolerance(dose, tol=SATURATED_TOL):
+    """Absolute dose-matching tolerance: ``tol`` times the largest finite ``|dose|``.
+
+    Scaling by the dose magnitude keeps level clustering invariant to the unit
+    the dose is stored in (e.g. micrograms vs kilograms), while still treating
+    values that differ only by floating-point rounding (such as ``0.1 + 0.2``
+    and ``0.3``) as one level. Returns ``0.0`` when there is no finite dose.
+    """
+    dose = np.asarray(dose, dtype=float)
+    finite = np.abs(dose[np.isfinite(dose)])
+    scale = float(finite.max()) if finite.size else 0.0
+    return tol * scale
 
 
 def build_bspline_basis(dose, degree=3, num_knots=0):
@@ -254,7 +270,7 @@ def saturated_dose_levels(dose, tol=SATURATED_TOL):
     dose : array-like
         Dose values from treated units (only positive values are used).
     tol : float, default=:data:`SATURATED_TOL`
-        Clustering tolerance.
+        Relative clustering tolerance: a fraction of the largest positive dose.
 
     Returns
     -------
@@ -263,9 +279,10 @@ def saturated_dose_levels(dose, tol=SATURATED_TOL):
     """
     dose = np.asarray(dose, dtype=float)
     positive = np.sort(dose[dose > 0])
+    abs_tol = _dose_tolerance(positive, tol)
     levels: list = []
     for v in positive:
-        if not levels or (v - levels[-1]) > tol:
+        if not levels or (v - levels[-1]) > abs_tol:
             levels.append(float(v))
     return np.array(levels)
 
@@ -276,14 +293,15 @@ def _match_levels(x, levels, tol):
     levels = np.asarray(levels, dtype=float)
     if len(levels) == 0:
         raise ValueError("saturated basis requires at least one dose level.")
+    abs_tol = _dose_tolerance(levels, tol)
     diff = np.abs(x[:, np.newaxis] - levels[np.newaxis, :])
     idx = np.argmin(diff, axis=1)
     nearest = diff[np.arange(len(x)), idx]
-    if np.any(nearest > tol):
-        bad = x[nearest > tol]
+    if np.any(nearest > abs_tol):
+        bad = x[nearest > abs_tol]
         raise ValueError(
-            f"{int(np.sum(nearest > tol))} dose value(s) match no observed dose "
-            f"level within tol={tol} (e.g. {float(bad[0])}). The saturated "
+            f"{int(np.sum(nearest > abs_tol))} dose value(s) match no observed dose "
+            f"level within tol={abs_tol} (e.g. {float(bad[0])}). The saturated "
             "(discrete) basis can only be evaluated at observed dose levels."
         )
     return idx
@@ -306,7 +324,7 @@ def saturated_design_matrix(x, levels, tol=SATURATED_TOL):
     levels : array-like
         Distinct dose levels (from :func:`saturated_dose_levels`), shape ``(J,)``.
     tol : float, default=:data:`SATURATED_TOL`
-        Matching tolerance.
+        Relative matching tolerance: a fraction of the largest dose level.
 
     Returns
     -------
@@ -353,7 +371,7 @@ def saturated_derivative_design_matrix(x, levels, tol=SATURATED_TOL, base=0.0):
     levels : array-like
         Distinct modelled dose levels (excluding ``base``), shape ``(J,)``.
     tol : float, default=:data:`SATURATED_TOL`
-        Matching tolerance.
+        Relative matching tolerance: a fraction of the largest dose level.
     base : float, default=0.0
         The omitted reference dose (``ATT(base) = 0``). ``0.0`` for the D=0
         control path; the lowest dose ``d_L`` for the lowest-dose-as-control
