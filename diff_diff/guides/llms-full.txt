@@ -926,6 +926,11 @@ and event-study SEs for a cohort's only treated unit, on the analytical and boot
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
 gets NaN inference; under PSU clustering or
 replicate weights no variance is imputed and those SEs are usually understated. The fit warns.
+Where a few units determine the curve without being fitted exactly (the highest of skewed doses, an
+isolated dose, a dose level with few units), the SEs of ATT(d), ACRT(d) and overall ACRT are corrected for
+leverage: unit error variance `r^2 / (1 - h) + h * s^2`, `s^2` pooled as above, HC3 where nothing estimates
+it. This assumes the same noise at all doses; if noise is larger at those doses, intervals there are too narrow.
+The overall ATT and event study do not use the dose regression.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
 

@@ -21,6 +21,7 @@ from diff_diff.continuous_did_bspline import (
 from diff_diff.continuous_did_results import ContinuousDiDResults
 from diff_diff.prep_dgp import generate_continuous_did_data
 from diff_diff.utils import rounding_screen_off
+from tests._cdid_leverage_oracle import absorbed, dose_fit, hc2
 from tests.conftest import assert_nan_inference
 
 # =============================================================================
@@ -1932,21 +1933,24 @@ class TestNearSingularSplineVariance:
         P = u[:, None] ** np.arange(4)
         dP = np.column_stack([0 * u, 1 + 0 * u, 2 * u, 3 * u**2]) / 0.1
         P, dP = P[:, : degree + 1], dP[:, : degree + 1]
-        A = np.linalg.inv(P.T @ (w[T][:, None] * P))
         M = np.linalg.inv(X[C].T @ (w[C][:, None] * X[C]))
         gamma = M @ X[C].T @ (w[C] * dy[C])
         ty = dy[T] - X[T] @ gamma
-        beta = A @ P.T @ (w[T] * ty)
+        A, resid, h, s2 = dose_fit(P, ty, w[T])
+        beta = A @ ty
         slope = dP @ beta
         mean_dp = np.average(dP, axis=0, weights=w[T])
         rows = np.vstack([np.array([[1.0, 0, 0, 0], [0, 10.0, 0, 0]])[:, : degree + 1], mean_dp])
-        score_t = (w[T] * (ty - P @ beta))[:, None] * P @ A @ rows.T
+        score_t = hc2(resid, h)[:, None] * (A.T @ rows.T)
         score_t[:, 2] += w[T] * (slope - mean_dp @ beta) / w[T].sum()
-        cross = X[T].T @ (w[T][:, None] * P) @ A @ rows.T
+        cross = X[T].T @ (A.T @ rows.T)
         score_c = -(w[C] * (dy[C] - X[C] @ gamma))[:, None] * X[C] @ M @ cross
         var = (score_t**2).sum(axis=0) + (score_c**2).sum(axis=0)
         if weighted:
-            var *= len(g) / (len(g) - 1)
+            # The survey variance centers the scores; corrected ones do not sum to 0.
+            total = score_t.sum(axis=0) + score_c.sum(axis=0)
+            var = (var - total**2 / len(g)) * len(g) / (len(g) - 1)
+        var += absorbed([(A.T @ rows.T, resid, h, s2)])
         return rows @ beta, np.sqrt(var)
 
     @pytest.mark.parametrize("covariate,weighted", [(False, False), (True, False), (False, True)])
@@ -2277,6 +2281,320 @@ class TestNearSingularSplineVariance:
             )
         got = [res.dose_response_att.se[0], res.dose_response_acrt.se[0], res.overall_acrt_se]
         np.testing.assert_allclose(got, se, rtol=0.12)
+
+
+class TestLeverageCorrection:
+    """Standard errors where a few units determine the curve (REGISTRY
+    ContinuousDiD Note #18, issue #1211)."""
+
+    @staticmethod
+    def _panel(dose, n_control, seed, noise=1.0, **unit_columns):
+        rng = np.random.default_rng(seed)
+        d = np.r_[dose, np.zeros(n_control)]
+        n, on = len(d), d > 0
+        y0 = rng.normal(size=n)
+        y1 = y0 + 0.5 + on * (1 + 2 * d) + noise * rng.normal(size=n)
+        data = pd.DataFrame(
+            dict(
+                unit=np.tile(np.arange(n), 2),
+                period=np.repeat([1, 2], n),
+                first_treat=np.tile(np.where(on, 2, 0), 2),
+                dose=np.tile(d, 2),
+                outcome=np.r_[y0, y1],
+                **{k: np.tile(v, 2) for k, v in unit_columns.items()},
+            )
+        )
+        return data, (y1 - y0)[on], (y1 - y0)[~on]
+
+    @staticmethod
+    def _fit(data, dvals, survey_design=None, **kw):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return ContinuousDiD(num_knots=0, dvals=dvals, **kw).fit(
+                data,
+                "outcome",
+                "unit",
+                "period",
+                "first_treat",
+                "dose",
+                survey_design=survey_design,
+            )
+
+    @staticmethod
+    def _cubic(dose, at):
+        return ((np.asarray(dose)[:, None] - at) / 4) ** np.arange(4)
+
+    # One unit far below the others: its leverage is above 0.99 but below 1.
+    ISOLATED = np.r_[np.full(60, 8.1), np.linspace(5.5, 7.9, 39), 1.1]
+
+    @pytest.mark.parametrize("n_boot", [0, 999])
+    def test_a_unit_that_nearly_determines_the_curve(self, n_boot):
+        data, dy, dy0 = self._panel(self.ISOLATED, 60, seed=0)
+        res = self._fit(data, [1.1], n_bootstrap=n_boot, seed=1)
+        A, r, h, s2 = dose_fit(self._cubic(self.ISOLATED, 1.1), dy - dy0.mean())
+        assert 0.99 < h[-1] < 1 - 1e-8
+        control = dy0.var() / len(dy0)
+        want = np.sqrt((A[0] * hc2(r, h)) @ (A[0] * hc2(r, h)) + h * s2 @ A[0] ** 2 + control)
+        se = res.dose_response_att.se[0]
+        assert se == pytest.approx(want, rel=0.1 if n_boot else 1e-7)
+        # The estimate there is about that unit's own outcome. Uncorrected, the
+        # SE misses its error; HC3 multiplies it.
+        raw = np.sqrt((A[0] * r) @ (A[0] * r) + control)
+        hc3 = np.sqrt((A[0] * r / (1 - h)) @ (A[0] * r / (1 - h)) + control)
+        assert raw < 0.4 * np.sqrt(s2) < 0.9 * np.sqrt(s2) < se < hc3 / 3
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_coverage_at_the_largest_dose(self, n_boot):
+        """Skewed doses, the curve read at the largest: 0.6 without the correction."""
+        hits = []
+        for seed in range(150):
+            dose = np.random.default_rng(1000 + seed).lognormal(0.5, 0.5, 75)
+            data, _, _ = self._panel(dose, 38, seed)
+            curve = self._fit(data, [dose.max()], n_bootstrap=n_boot, seed=1).dose_response_att
+            hits.append(curve.conf_int_lower[0] <= 1 + 2 * dose.max() <= curve.conf_int_upper[0])
+        assert np.mean(hits) >= 0.88
+
+    def test_without_an_error_pool_the_correction_is_hc3(self):
+        """12 treated and 12 controls: neither side has 20 residual df."""
+        dose = np.linspace(1, 4, 12)
+        data, dy, dy0 = self._panel(dose, 12, seed=2)
+        A, r, h, _ = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
+        want = np.sqrt(((A[0] * r / (1 - h)) ** 2).sum() + dy0.var() / 12)
+        assert self._fit(data, [4.0]).dose_response_att.se[0] == pytest.approx(want, rel=1e-8)
+
+    def test_the_controls_pool_the_error_of_a_small_cohort(self):
+        dose = np.linspace(1, 4, 12)
+        data, dy, dy0 = self._panel(dose, 40, seed=3)
+        A, r, h, _ = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
+        s2 = dy0.var(ddof=1)
+        want = np.sqrt((A[0] ** 2 * (r**2 / (1 - h) + h * s2)).sum() + dy0.var() / 40)
+        assert self._fit(data, [4.0]).dose_response_att.se[0] == pytest.approx(want, rel=1e-8)
+
+    def test_finite_population_and_psu_designs(self):
+        """A sampling fraction scales both parts. With PSUs the pooled part is in
+        the score, so it is summed within them."""
+        from diff_diff import SurveyDesign
+
+        dose = np.linspace(1, 4, 40)
+        psu = np.arange(80) // 2
+        data, dy, dy0 = self._panel(dose, 40, 4, fpc=np.full(80, 160.0), psu=psu)
+        A, r, h, s2 = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
+        control = -(dy0 - dy0.mean()) / 40
+
+        def variance(psi):
+            return len(psi) / (len(psi) - 1) * ((psi - psi.mean()) ** 2).sum()
+
+        got = self._fit(data, [4.0], SurveyDesign(fpc="fpc")).dose_response_att.se[0]
+        want = variance(np.r_[A[0] * hc2(r, h), control]) + h * s2 @ A[0] ** 2
+        assert got == pytest.approx(np.sqrt(want / 2), rel=1e-8)
+        got = self._fit(data, [4.0], SurveyDesign(psu="psu")).dose_response_att.se[0]
+        score = np.r_[A[0] * np.sign(r) * np.sqrt(r**2 / (1 - h) + h * s2), control]
+        assert got == pytest.approx(np.sqrt(variance(np.bincount(psu, score))), rel=1e-8)
+
+    def test_errors_across_periods(self):
+        """The terms follow the residuals' correlation across a cohort's cells;
+        with no pooled unit in common they move together."""
+        from diff_diff.continuous_did import _absorbed_error_rows
+
+        load = np.array([[1.0, 2.0], [0.5, 0.0], [0.0, 3.0]])
+
+        def cell(resid, units):
+            return {
+                "absorbed_error": dict(
+                    unit=load, target=np.eye(3)[1:], pool_units=units, pool_resid=resid
+                )
+            }
+
+        u = np.arange(4)
+        x, y = np.array([1.0, -1.0, 1.0, -1.0]), np.array([1.0, 1.0, -1.0, -1.0])
+        one = (load**2).sum(axis=0)
+        for other, units, factor in (
+            (3 * x, u, 4.0),
+            (y, u, 2.0),
+            (-x, u, 0.0),
+            (x, u + 9, 4.0),
+            (0 * x, u, 4.0),
+            # Another mean over the common units: control pools that change.
+            (x + 5, u, 4.0),
+        ):
+            rows = _absorbed_error_rows([cell(x, u), cell(other, units)], [1.0, 1.0])
+            np.testing.assert_allclose((rows**2).sum(axis=0), np.r_[0, factor * one], atol=1e-12)
+        assert _absorbed_error_rows([{"absorbed_error": None}], [1.0]).size == 0
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_rounding_residuals_are_not_corrected(self, n_boot):
+        """Without noise the residuals are rounding, which 1 / (1 - h) would lift
+        over the screen, and whose signs would decide a PSU variance."""
+        from diff_diff import SurveyDesign
+
+        dose = np.r_[1, np.linspace(4.7, 5.3, 11)]
+        data, _, _ = self._panel(dose, 12, seed=0)
+        on = data["first_treat"] > 0
+        data["outcome"] = np.where(on & (data["period"] == 2), 1 + 2 * data["dose"], 0.0)
+        with pytest.warns(RuntimeWarning, match="rounding level"):
+            res = ContinuousDiD(num_knots=0, dvals=[1.0, 5.0], n_bootstrap=n_boot, seed=1).fit(
+                data, "outcome", "unit", "period", "first_treat", "dose"
+            )
+        np.testing.assert_allclose(res.dose_response_att.effects, [3, 11], atol=1e-6)
+        assert np.isnan(res.dose_response_att.se).all() and np.isnan(res.overall_acrt_se)
+        assert np.isnan(res.dose_response_att.conf_int_lower).all()
+
+        # Two units per dose with equal changes, one of each dose in each PSU.
+        ses = []
+        for order in ([0, 1, 2, 3], [0, 2, 1, 3]):
+            dose, psu, change = (
+                np.array(v)[order] for v in ([1, 1, 2, 2], [0, 1] * 2, [2, 2, 3, 3])
+            )
+            data, _, _ = self._panel(
+                dose,
+                24,
+                1,
+                psu=np.r_[psu, 2 + np.arange(24) // 2],
+                change=np.r_[change, np.zeros(24)],
+            )
+            treated = data["first_treat"] > 0
+            data.loc[treated, "outcome"] = (data["change"] * (data["period"] == 2))[treated]
+            res = self._fit(
+                data,
+                None,
+                SurveyDesign(psu="psu"),
+                treatment_type="discrete",
+                n_bootstrap=n_boot,
+                seed=1,
+            )
+            ses.append(np.r_[res.dose_response_att.se, res.dose_response_acrt.se[0]])
+            # The controls cancel from ACRT(2), which leaves only rounding.
+            assert res.dose_response_acrt.effects[1] == pytest.approx(1)
+            assert np.isnan(res.dose_response_acrt.se[1])
+        assert np.isfinite(ses).all()
+        np.testing.assert_allclose(ses[0], ses[1], rtol=1e-10)
+
+    def test_a_period_without_noise_leaves_the_others_correlation(self):
+        """Residuals of opposite sign in two periods, none in a third: whatever
+        the order of the units, the third adds nothing."""
+        dose = np.r_[np.ones(7), np.full(17, 2.0), np.zeros(30)]
+        s = np.where(np.arange(54) % 2, 1.0, -1.0)
+        on = dose > 0
+        later = [2 + on * (dose + k * s) for k in (1, -0.5, 0)]
+        ses = []
+        for swap in (False, True):
+            label = np.arange(54)
+            if swap:
+                label[[0, 7]] = [7, 0]
+            data = pd.concat(
+                pd.DataFrame(dict(unit=label, period=t, first_treat=2 * on, dose=dose, outcome=y))
+                for t, y in enumerate([np.zeros(54), *later], start=1)
+            ).sort_values(["unit", "period"])
+            ses.append(self._fit(data, None, treatment_type="discrete").dose_response_att.se)
+        np.testing.assert_allclose(ses[0], ses[1], rtol=1e-10)
+        # Mean over three periods of errors s and -s/2: those of a sixth of s.
+        A, r, h, s2 = dose_fit(np.eye(2)[(dose[on] - 1).astype(int)], s[on] / 6)
+        want = np.sqrt(A[0] ** 2 @ (r**2 / (1 - h) + h * s2))
+        assert ses[0][0] == pytest.approx(want, rel=1e-8)
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_small_precision_weights_are_not_rounding(self, n_boot):
+        """A common shift of the outcomes raises the rounding cutoff, which applies
+        to the residuals themselves, not to their products with the weights."""
+        from diff_diff import SurveyDesign
+
+        dose = np.r_[1.0, 1.0, np.full(22, 2.0)]
+        s = np.tile([1.0, -1.0], 27)
+        w = np.r_[np.full(24, 2.0**-20), np.ones(30)]
+        ses = []
+        for shift in (0.0, 2.0**32):
+            data, _, _ = self._panel(dose, 30, 0, w=w, s=s)
+            data["outcome"] = shift + (data["period"] == 2) * (data["dose"] + data["s"])
+            design = SurveyDesign(weights="w", weight_type="aweight")
+            res = self._fit(
+                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
+            )
+            ses.append(res.dose_response_att.se)
+        assert np.isfinite(ses).all()
+        np.testing.assert_allclose(ses[0], ses[1], rtol=1e-6)
+        if n_boot == 0:
+            A, r, h, s2 = dose_fit(np.eye(2)[(dose - 1).astype(int)], s[:24])
+            score = np.r_[A[0] * hc2(r, h), -s[24:] / 30]
+            want = np.sqrt(54 / 53 * score @ score + h * s2 @ A[0] ** 2)
+            assert ses[1][0] == pytest.approx(want, rel=1e-6)
+
+    @pytest.mark.parametrize("weight_type", ["pweight", "aweight", "fweight"])
+    def test_replicate_designs_use_the_weight_type(self, weight_type):
+        """The pooled variance and the leverage follow what the weights mean."""
+        from diff_diff import SurveyDesign
+
+        w = np.resize([1.0, 2, 3, 4, 6, 10, 20, 35], 64)
+        group = np.arange(64) % 8
+        reps = {f"r{j}": np.where(group == j, 0.0, w * 8 / 7) for j in range(8)}
+        dose = np.repeat([1.0, 2.0], 16)
+        data, dy, dy0 = self._panel(dose, 32, 7, w=w, **reps)
+        res = self._fit(
+            data,
+            None,
+            SurveyDesign(
+                weights="w",
+                weight_type=weight_type,
+                replicate_weights=list(reps),
+                replicate_method="JK1",
+            ),
+            treatment_type="discrete",
+        )
+        wt, wc = w[:32], w[32:]
+        mu0 = wc @ dy0 / wc.sum()
+        X = np.eye(2)[(dose - 1).astype(int)]
+        A, r, h, s2 = dose_fit(X, dy - mu0, wt)
+        sd = np.full(32, np.sqrt(s2))
+        if weight_type != "pweight":
+            # Error variance sigma^2 / w; one observation of a frequency
+            # weight has leverage h / w, and there are sum(w) of them.
+            df = wt.sum() - 2 if weight_type == "fweight" else 30
+            sd = np.sqrt(wt @ r**2 / df / wt)
+            h = h / wt if weight_type == "fweight" else h
+        psi = np.zeros(64)
+        psi[:32] = A[0] * np.sign(r) * np.sqrt(r**2 / (1 - h) + h * sd**2)
+        psi[32:] = -wc * (dy0 - mu0) / wc.sum()
+        theta = np.array([(rep / w) @ psi for rep in reps.values()])
+        want = np.sqrt(7 / 8 * ((theta - theta.mean()) ** 2).sum())
+        assert res.dose_response_att.se[0] == pytest.approx(want, rel=1e-8)
+
+    def test_bootstrap_draws_of_the_exact_fit_terms_keep_their_order(self, monkeypatch):
+        """The overall ATT and event study of a lone adopter give the same seeded
+        inference whether or not another cohort adds rows for its dose fit."""
+        import diff_diff.continuous_did as module
+
+        rng = np.random.default_rng(4)
+        first = np.r_[2, np.full(30, 3), np.zeros(30, int)]
+        data = pd.DataFrame(
+            dict(
+                unit=np.tile(np.arange(61), 3),
+                period=np.repeat([1, 2, 3], 61),
+                first_treat=np.tile(first, 3),
+                dose=np.tile((first > 0) * 1.0, 3),
+                outcome=rng.normal(size=183),
+            )
+        )
+        seen = []
+
+        def fit():
+            res = self._fit(data, None, treatment_type="discrete", n_bootstrap=199, seed=1)
+            table = res.aggregate("event_study").to_dataframe()
+            seen.append(res.dose_response_att.se[0])
+            return np.r_[res.se, res.conf_int, table["se"], table["conf_int_lower"]]
+
+        with_rows = fit()
+        monkeypatch.setattr(module, "_absorbed_error_rows", lambda infos, weights: np.zeros((0, 0)))
+        np.testing.assert_array_equal(with_rows, fit())
+        assert seen[0] != seen[1]
+
+    def test_overall_att_and_event_study_do_not_move(self):
+        """They average the outcome changes and do not use the dose regression."""
+        data, dy, dy0 = self._panel(self.ISOLATED, 60, seed=0)
+        res = self._fit(data, [1.1])
+        want = np.sqrt(dy.var() / len(dy) + dy0.var() / len(dy0))
+        assert res.se == pytest.approx(want, rel=1e-10)
+        assert res.aggregate("event_study").to_dataframe()["se"].dropna().iloc[-1] == pytest.approx(
+            want, rel=1e-10
+        )
 
 
 # =============================================================================
@@ -6618,61 +6936,62 @@ def test_dr_se_with_a_propensity_on_the_clipping_bound():
 # Golden values for TestCovariateIdentification, captured from the tree before
 # the covariate identification guard (REGISTRY ContinuousDiD Note #17). Order:
 # ATT(d), SE ATT(d), ACRT(d), SE ACRT(d) at dvals [1.2, 1.8, 2.4]; overall ATT,
-# its SE, overall ACRT, its SE.
+# its SE, overall ACRT, its SE. The SEs of the dose curve and overall ACRT were
+# recaptured with the leverage correction (Note #18); nothing else moved.
 _COVID_ANALYTICAL = {
     None: [
         2.1939912777552992,
         3.4554229457502785,
         4.615246937072434,
-        0.3416452004009287,
-        0.2612420755980955,
-        0.2896209971945402,
+        0.388436406080595,
+        0.27874452638232844,
+        0.30775427108125064,
         2.7198009236764964,
         1.75134217620219,
         2.381108668100419,
-        1.469959639469268,
-        0.4896585962040835,
-        0.3972963477666665,
+        1.7451762194009057,
+        0.5410514768444176,
+        0.45622408312879736,
         3.9120856659755727,
         0.2511981195822505,
         2.5615474191538676,
-        0.4351713343343089,
+        0.5292645528733719,
     ],
     "reg": [
         2.205197335496984,
         3.436794470498701,
         4.574272511075985,
-        0.29786472126677943,
-        0.246046569320854,
-        0.26500869571337,
+        0.33796261268911554,
+        0.2616269095489513,
+        0.2818600346966608,
         2.6225143431747115,
         1.7285193765734215,
         2.3087840284266057,
-        1.2629499916299611,
-        0.46440905293129126,
-        0.39720065486301237,
+        1.4991186484553831,
+        0.5121607656835486,
+        0.4489495783102797,
         3.8804273301317163,
         0.23423296527704074,
         2.4756633194976496,
-        0.39599260462302194,
+        0.4779244171335397,
     ],
     "dr": [
         2.208274194169263,
         3.4398713291709795,
         4.577349369748263,
-        0.29903048157244705,
-        0.24540186913759948,
-        0.26468463465336106,
+        0.3391170895253467,
+        0.2609631773919485,
+        0.28155861826293455,
         2.6225143431747133,
         1.7285193765734204,
         2.3087840284266052,
-        1.2629499916299614,
-        0.4644090529312912,
-        0.3972006548630123,
+        1.4991186484553831,
+        0.5121607656835486,
+        0.4489495783102797,
         3.8835041888039963,
         0.23404701917900422,
         2.4756633194976496,
-        0.39599260462302205,
+        0.4779244171335397,
     ],
 }
 _COVID_BOOTSTRAP = {
@@ -6681,55 +7000,55 @@ _COVID_BOOTSTRAP = {
             2.1939912777552992,
             3.4554229457502785,
             4.615246937072434,
-            0.40182293955570714,
-            0.2764677392671189,
-            0.2986990744431459,
+            0.4364851872699964,
+            0.3053017461127839,
+            0.2923273905186189,
             2.7198009236764964,
             1.75134217620219,
             2.381108668100419,
-            1.5483621653196165,
-            0.4574618040324881,
-            0.36746430836845684,
+            1.9113496819173932,
+            0.43958973612978136,
+            0.4379698969242112,
             3.9120856659755727,
             0.27429550287014226,
             2.5615474191538676,
-            0.48698245142137236,
+            0.6193941323793312,
         ],
         "reg": [
             2.205197335496984,
             3.436794470498701,
             4.574272511075985,
-            0.3534150357092678,
-            0.2510683476987036,
-            0.2737095487881166,
+            0.3751020251401735,
+            0.276842452493529,
+            0.2738151091959714,
             2.6225143431747115,
             1.7285193765734215,
             2.3087840284266057,
-            1.2818027895572544,
-            0.42070261240823853,
-            0.34233582022533404,
+            1.619221624101355,
+            0.4213068065928864,
+            0.40543773166865194,
             3.8804273301317163,
             0.2602493829626445,
             2.4756633194976496,
-            0.42237047302275155,
+            0.5448847458609243,
         ],
         "dr": [
             2.208274194169263,
             3.4398713291709795,
             4.577349369748263,
-            0.3537081038197169,
-            0.2497918430434254,
-            0.27211478149380164,
+            0.3760429994880569,
+            0.2757576808591013,
+            0.2717620831092329,
             2.6225143431747133,
             1.7285193765734204,
             2.3087840284266052,
-            1.2818027895572544,
-            0.42070261240823853,
-            0.34233582022533415,
+            1.6192216241013553,
+            0.4213068065928864,
+            0.40543773166865194,
             3.8835041888039963,
             0.25921478899916545,
             2.4756633194976496,
-            0.42237047302275177,
+            0.5448847458609243,
         ],
     },
     "rust": {
@@ -6737,55 +7056,55 @@ _COVID_BOOTSTRAP = {
             2.193991277755292,
             3.4554229457502688,
             4.615246937072434,
-            0.3603858299869449,
-            0.23431801809082373,
-            0.2424173376719836,
+            0.37458758487832344,
+            0.2558301775173168,
+            0.25259159440700707,
             2.719800923676478,
             1.751342176202198,
             2.38110866810044,
-            1.4682767773471932,
-            0.4407233712506692,
-            0.3708670200975546,
+            1.6629440187456974,
+            0.4830677690566058,
+            0.42751760463253063,
             3.9120856659755727,
             0.24537254846505357,
             2.5615474191538743,
-            0.44203694167495144,
+            0.5073670569076518,
         ],
         "reg": [
             2.205197335496977,
             3.4367944704986906,
             4.574272511075984,
-            0.3038705566479128,
-            0.20508548130589246,
-            0.21311360901821866,
+            0.3201200908591594,
+            0.22803918667791773,
+            0.2216785733844316,
             2.6225143431746916,
             1.7285193765734292,
             2.3087840284266266,
-            1.2515612230182647,
-            0.4043190266621588,
-            0.3620640560768468,
+            1.4112680748234074,
+            0.44756887649813126,
+            0.40121363267636734,
             3.8804273301317163,
             0.22484318583217552,
             2.4756633194976563,
-            0.3977063087148828,
+            0.4551924410725109,
         ],
         "dr": [
             2.208274194169257,
             3.43987132917097,
             4.577349369748264,
-            0.3042047309348666,
-            0.20345521178563492,
-            0.21223207106521813,
+            0.32024729477834996,
+            0.2261938261452609,
+            0.22096146679813947,
             2.6225143431746916,
             1.7285193765734288,
             2.308784028426626,
-            1.2515612230182647,
-            0.4043190266621587,
-            0.36206405607684666,
+            1.4112680748234079,
+            0.44756887649813126,
+            0.4012136326763674,
             3.8835041888039963,
             0.2242643671387889,
             2.475663319497656,
-            0.3977063087148828,
+            0.4551924410725109,
         ],
     },
 }
@@ -7803,10 +8122,12 @@ class TestCovariateIdentification:
                 rtol=1e-9,
             )
         if n_boot == 0:
-            # The direct SE: the two within-dose residual scores.
-            sd = [dy[dose == d].std() for d in (1.0, 2.0)]
+            # The direct SE: the two within-dose scores, leverage 1 / 32 each,
+            # with the error variance pooled over the three doses.
+            v = [dy[dose == d].var() for d in (1.0, 2.0, 3.0)]
+            pooled = sum(v) * 32 / 93
             assert fits[0].dose_response_acrt.se[1] == pytest.approx(
-                np.sqrt(sum(v**2 / 32 for v in sd)), rel=1e-9
+                np.sqrt((v[0] + v[1]) / 31 + 2 * pooled / 32**2), rel=1e-9
             )
 
     @pytest.mark.parametrize("n_boot", [0, 199])
@@ -7816,8 +8137,10 @@ class TestCovariateIdentification:
     def test_overall_acrt_inference_ignores_a_zero_loading_level(self, levels, counts, n_boot):
         # x = u only at the middle treated level, whose loading in the overall
         # ACRT is zero; controls' z spread 2**-52 and z = x among treated. The
-        # overall ACRT and its SE equal the fit that leaves x out (the recoded
-        # z - x is in the controls' span), before and after the exact recoding.
+        # overall ACRT equals the fit that leaves x out (the recoded z - x is in
+        # the controls' span), before and after the exact recoding. So does its
+        # SE, up to the error variance pooled for Note #18: with x that pool
+        # leaves the middle level out.
         rng = np.random.default_rng(4)
         dose = np.repeat(levels, counts).astype(float)
         n = len(dose)
@@ -7833,13 +8156,14 @@ class TestCovariateIdentification:
             rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z", "zr"]
         )
         ref = _cid_fit(df, ["zr"], n_boot, treatment_type="discrete")
-        for cov in (["x", "z"], ["x", "zr"]):
-            res = _cid_fit(df, cov, n_boot, treatment_type="discrete")
-            np.testing.assert_allclose(
-                [res.overall_acrt, res.overall_acrt_se],
-                [ref.overall_acrt, ref.overall_acrt_se],
-                rtol=1e-7,
-            )
+        fits = [
+            _cid_fit(df, cov, n_boot, treatment_type="discrete")
+            for cov in (["x", "z"], ["x", "zr"])
+        ]
+        for res in fits:
+            assert res.overall_acrt == pytest.approx(ref.overall_acrt, rel=1e-7)
+            assert res.overall_acrt_se == pytest.approx(ref.overall_acrt_se, rel=0.01)
+        assert fits[0].overall_acrt_se == pytest.approx(fits[1].overall_acrt_se, rel=1e-7)
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_withheld_score_beyond_float_range_does_not_abort(self, n_boot):
@@ -7909,8 +8233,12 @@ class TestCovariateIdentification:
                 rows.append((i, t, 2 if dose[i] else 0, dose[i], y, float(dose[i] > 0)))
         df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x"])
         kw = dict(degree=1, num_knots=1, dvals=np.array([1.5]))
-        ref = _cid_fit(df, None, n_boot, **kw)
-        res = _cid_fit(df, ["x"], n_boot, **kw)
+        # The noise is below the rounding cutoff at this level (#1080), which
+        # would withhold both SEs and leave nothing to compare.
+        with rounding_screen_off():
+            ref = _cid_fit(df, None, n_boot, **kw)
+            res = _cid_fit(df, ["x"], n_boot, **kw)
+        assert ref.dose_response_acrt.se[0] > 0
         direct = dy[dose == 2].mean() - dy[dose == 1].mean()
         assert ref.dose_response_acrt.effects[0] == pytest.approx(direct, abs=2e-3)
         np.testing.assert_allclose(

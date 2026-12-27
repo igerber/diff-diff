@@ -64,7 +64,7 @@ def test_overall_parameters_cover_truth(data, results):
         [
             "Overall ATT        4.547       [4.238, 4.855]    4.675",
             "4.55 [4.24, 4.86] against a true overall ATT of 4.68",
-            "2.15 [1.96, 2.34]",
+            "2.15 [1.95, 2.35]",
         ],
     )
 
@@ -114,10 +114,10 @@ def test_bootstrap_agrees_with_analytical(results, data):
     boot = ContinuousDiD(n_bootstrap=999, seed=42).fit(data, **FIT)
     assert boot.se == pytest.approx(results.se, rel=0.06)
     assert boot.overall_acrt_se == pytest.approx(results.overall_acrt_se, rel=0.06)
-    assert_quotes_in_rendered(NB, ["0.157 and 0.164", "0.098\nand 0.097"], surface="markdown")
+    assert_quotes_in_rendered(NB, ["0.157 and 0.164", "0.100\nand 0.099"], surface="markdown")
     assert_quotes_in_rendered(
         NB,
-        ["Bootstrap           4.547   0.164", "Bootstrap           2.149   0.097"],
+        ["Bootstrap           4.547   0.164", "Bootstrap           2.149   0.099"],
         surface="output",
     )
 
