@@ -279,6 +279,13 @@ class TestLWDiDInputValidation:
         with pytest.raises(ValueError, match="[Nn]o control"):
             LWDiD().fit(df, outcome="y", unit="unit", time="time", treatment="treat")
 
+    def test_unbalanced_panel_warning_when_every_unit_misses_one_period(self):
+        """Equal row counts per unit do not make a panel balanced."""
+        data = _make_common_timing_panel()
+        data = data[data["time"] != data["unit"] % 8 + 1]
+        with pytest.warns(UserWarning, match="80 of 80 units have fewer than 8 time periods"):
+            LWDiD().fit(data, outcome="y", unit="unit", time="time", treatment="treat")
+
 
 # ─── Treatment Design Validation Tests ──────────────────────────────────────
 

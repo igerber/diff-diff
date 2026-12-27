@@ -1187,11 +1187,12 @@ class LWDiD(BaseEstimator):
 
         # Panel balance check
         obs_per_unit = df.groupby(unit)[time].nunique()
-        if obs_per_unit.nunique() > 1:
-            n_short = (obs_per_unit < obs_per_unit.max()).sum()
+        n_periods = df[time].nunique()
+        n_short = (obs_per_unit < n_periods).sum()
+        if n_short > 0:
             warnings.warn(
                 f"Unbalanced panel: {n_short} of {obs_per_unit.shape[0]} units have "
-                f"fewer than {obs_per_unit.max()} time periods. LWDiD assumes balanced "
+                f"fewer than {n_periods} time periods. LWDiD assumes balanced "
                 "panels for optimal performance.",
                 UserWarning,
                 stacklevel=2,

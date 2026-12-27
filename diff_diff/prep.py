@@ -562,10 +562,12 @@ def validate_did_data(
 
         # Check panel balance
         periods_per_unit = data.groupby(unit)[time].nunique()
-        if periods_per_unit.min() != periods_per_unit.max():
+        n_periods = data[time].nunique()
+        n_short = (periods_per_unit < n_periods).sum()
+        if n_short > 0:
             warnings.append(
-                f"Unbalanced panel detected. Units have between "
-                f"{periods_per_unit.min()} and {periods_per_unit.max()} periods. "
+                f"Unbalanced panel detected. {n_short} of {len(periods_per_unit)} units have "
+                f"fewer than {n_periods} periods. "
                 "Consider using balance_panel() to balance the data."
             )
 
