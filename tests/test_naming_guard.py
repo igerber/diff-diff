@@ -1534,6 +1534,7 @@ CONSUMER_ALLOWLIST = {
     # EfficientDiD's treated cohorts, for the cohorts that the Hausman pretest leaves out
     ("groups", "diff_diff/diagnostic_report.py"): _CS_GROUPS_READER,
     ("groups", "docs/methodology/REPORTING.md"): _CS_GROUPS_READER,
+    ("groups", "diff_diff/design.py"): _CS_GROUPS_READER,
     **{
         ("groups", f): _CS_GROUPS_READER
         for f in (
