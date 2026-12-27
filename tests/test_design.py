@@ -820,7 +820,7 @@ class TestFailurePolicy:
 
         # No draw of the pre-flight has both: the fits that leave a wave out are lost.
         never = next(s for s in range(500) if {13} in draws(s) and {13, 17} not in draws(s))
-        with pytest.warns(UserWarning, match="leaves out a wave"):
+        with pytest.warns(UserWarning, match="simulations .* failed for effect_size=0.0"):
             result = diagnose(never)
         null = result.power_results["StackedDiD"][0]
         assert null.n_simulation_failures > 0
