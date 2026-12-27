@@ -803,7 +803,7 @@ class TestFailurePolicy:
             )
 
     @pytest.mark.parametrize("first_period", [1, -5])
-    def test_window_with_a_skipped_period_is_refused(self, first_period):
+    def test_skipped_period_that_loses_every_trial_fit_is_refused(self, first_period):
         """The window around the second wave needs a period that the calendar skips."""
         start = first_period - 1
         panel = make_panel(n_units=24, n_periods=20, seed=51, first_period=first_period)
@@ -823,6 +823,28 @@ class TestFailurePolicy:
                 seed=7,
                 progress=False,
             )
+
+    def test_draws_affected_by_a_skipped_period_are_lost(self):
+        """Two of these ten draws treat units from period 12 only, whose window is complete."""
+        panel = make_panel(n_units=24, n_periods=20, seed=53)
+        panel = panel[panel["period"] != 16]
+        with pytest.warns(UserWarning, match="8/10 simulations .* failed for effect_size=0.0"):
+            result = diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=3)],
+                cohort_periods=[12, 17],
+                n_treated=3,
+                resample_units=False,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+        null = result.power_results["StackedDiD"][0]
+        assert (null.n_simulations, null.n_simulation_failures) == (2, 8)
+        assert not result.size_controlled["StackedDiD"]
 
     def test_estimator_that_always_leaves_a_wave_out_is_refused(self, monkeypatch):
         """Also when its settings do not show it."""

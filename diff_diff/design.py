@@ -2899,11 +2899,14 @@ def _refuse_settings_that_lose_a_wave(
     """Refuse an estimator whose settings leave one of several declared waves out.
 
     Read from the settings and not from the placebo fits: a random draw can miss the wave.
+    A window that needs a period the calendar skips is left to the fits (REGISTRY.md,
+    DesignDiagnosis, "calendar gaps"): the draws it affects are lost.
     """
     name = type(estimator).__name__
     lost: List[Any] = []
     if name == "StackedDiD":
-        lost = [c for c in waves if _absent_window_periods(estimator, c, frame[time])]
+        first, last = int(frame[time].min()), int(frame[time].max())
+        lost = [code for code in waves if not estimator._window_fits(int(code), first, last)]
     elif name == "EfficientDiD" and estimator.control_group == "last_cohort":
         lost = [max(waves)]
     if lost:
