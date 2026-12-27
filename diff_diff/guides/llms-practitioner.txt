@@ -619,10 +619,12 @@ print(section)
 End the report with this section. It is Markdown: every fit with its data, estimate and
 interval and the settings in which the fits differ, then checks and failed calls. A fit
 without one overall estimate (an event study only, a regression) shows how many
-coefficients it has: report those from `ledger.to_dataframe()["coefficients"]`. In records
-made by diff-diff 4.3.0 or earlier, a `LinearRegression` SE near 1e-16 is rounding residue:
-report it as undefined. The section says how many entries the filter left out. Mark the fits behind the headline, and say how the
-headline follows from them if it is not one of the estimates itself:
+coefficients it has: report those from `ledger.to_dataframe()["coefficients"]`. Records
+made by diff-diff 4.3.0 or earlier can hold a `LinearRegression` SE that is only rounding
+residue, and `verify()` does not show it: take the SE from `get_se()` of the fit, run again
+if needed, or leave it out. The section says how many entries the filter left out. Mark the
+fits behind the headline, and say how the headline follows from them if it is not one of
+the estimates itself:
 ```python
 rows = [0]                             # the row numbers in the section, or the results
 section = ledger.report(rows, "The estimate of row 0.", label="wage-2026-12-22/*")
