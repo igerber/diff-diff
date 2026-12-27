@@ -3452,7 +3452,7 @@ class TestEfficientInternalCallers:
 
 # --------------------------------------------------------------------------- #
 # ImputationDiD (rows M-021/M-118): fit(aggregate=/balance_e=) removal pins + the
-# PANEL-BACKED recompute aggregate() (kit refs = the _fit_data objects) on
+# PANEL-BACKED recompute aggregate() (kit refs = the per-fit objects) on
 # analytic fits; bootstrapped fits RELAY the fit-time percentile surfaces
 # --------------------------------------------------------------------------- #
 
@@ -3528,7 +3528,7 @@ def imputation_panel():
 
 @pytest.fixture(scope="module")
 def imputation_fitted(imputation_panel):
-    """Plain fit - the kit (refs to _fit_data) powers aggregate()."""
+    """Plain fit - the kit (refs to the fit's own panel) powers aggregate()."""
     return _fit_imputation(imputation_panel)
 
 
@@ -3655,6 +3655,11 @@ def _assert_cohort_zero_rows(fit, panel, design):
         assert table.loc[~estimated, ["t_stat", "p_value"]].isna().all().all()
         assert table["att"].notna().all()
     assert emptied > 0
+
+
+# The lead regression removes the fixed effects more precisely than when the oracle was
+# captured: SEs moved by up to about 1e-11, towards a direct dummy-variable regression.
+_IM_LEAD_TOL = dict(rtol=1e-10, atol=1e-10)
 
 
 class TestImputationAggregate:
@@ -3801,7 +3806,7 @@ class TestImputationAggregate:
             imputation_panel, est_kw={"pretrends": True, "df_convention": "residual"}
         )
         es = plain.aggregate("event_study")
-        _assert_es_matches_oracle(es, _im_oracle("pretrends_all"), **ANALYTIC_TOL, name="imp/pre")
+        _assert_es_matches_oracle(es, _im_oracle("pretrends_all"), **_IM_LEAD_TOL, name="imp/pre")
         assert (np.asarray(es.event_time) < -1).any()  # leads present
         _assert_post_att_is_tau_mean(plain, es, name="imp/pre")  # leads are oracle-only
 
@@ -3869,7 +3874,11 @@ class TestImputationAggregate:
         )
         es = res.aggregate("event_study")
         _assert_es_matches_oracle(
-            es, _im_boot_oracle("pretrends_all"), **BOOT_TOL, p_atol=_IM_P_ATOL, name="imp/boot/pre"
+            es,
+            _im_boot_oracle("pretrends_all"),
+            **_IM_LEAD_TOL,
+            p_atol=_IM_P_ATOL,
+            name="imp/boot/pre",
         )
         # Lead rows ride the lead regression (analytical) but the relay still
         # publishes NO df (identical to the pre-removal bootstrapped surface).
@@ -6328,7 +6337,7 @@ class TestTotalImputation:
                 res.aggregate("total")
 
     def test_live_frame_mutation_immunity(self):
-        """The kit's 'df' is a live _fit_data reference; the mass must come
+        """The kit's 'df' is a live reference to the fit's frame; the mass must come
         from the fit-time total_support stash, not a frame recompute."""
         res = self._fit(_imputation_panel())
         n_before = res.aggregate("total").n[0]
