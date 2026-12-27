@@ -2046,8 +2046,9 @@ def check_parallel_trends_robust(
     treatment_group : str
         Name of treatment group indicator column (0/1).
     unit : str, optional
-        Name of unit identifier column. If provided, computes unit-level
-        changes. Otherwise uses observation-level data.
+        With a unit identifier, compare within-unit changes between consecutive
+        shared periods, using only intervals represented in both groups.
+        Otherwise compare changes in group means.
     pre_periods : list, optional
         List of pre-treatment time periods. If None, uses first half of periods.
     n_permutations : int, default=1000
@@ -2226,10 +2227,23 @@ def _compute_outcome_changes(
         data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
     )
     if unit is not None:
-        # Unit-level changes: compute change for each unit across periods
-        data_sorted = data.sort_values([unit, time])
+        # Use the same calendar for both groups before taking within-unit differences.
+        observed = data.dropna(subset=[unit, time, outcome])
+        groups = observed.groupby(time, observed=True)[treatment_group].nunique()
+        shared = groups.index[groups == 2]
+        if len(shared) < len(groups):
+            warnings.warn(
+                f"{caller_label}: {len(groups) - len(shared)} of {len(groups)} periods have "
+                "outcomes for only one group and are left out.",
+                UserWarning,
+                stacklevel=3,
+            )
+        data_sorted = data[data[time].isin(shared)].sort_values([unit, time])
         change_col = _unused_name("_outcome_change", data_sorted)
-        data_sorted[change_col] = data_sorted.groupby(unit)[outcome].diff()
+        # A unit missing a shared period must not bridge the gap.
+        positions = pd.Series(shared.get_indexer(data_sorted[time]), index=data_sorted.index)
+        consecutive = positions.groupby(data_sorted[unit]).diff() == 1
+        data_sorted[change_col] = data_sorted.groupby(unit)[outcome].diff().where(consecutive)
 
         # Remove NaN from first period of each unit. The first period per unit
         # has no prior observation to diff against, so n_units drops are
@@ -2250,6 +2264,15 @@ def _compute_outcome_changes(
                 stacklevel=3,
             )
         changes_data = data_sorted.dropna(subset=[change_col])
+        # Both groups can have observations at each endpoint but no matched unit in one.
+        support = changes_data.groupby(time, observed=True)[treatment_group].transform("nunique")
+        if (support < 2).any():
+            warnings.warn(
+                f"{caller_label}: omitted intervals with within-unit changes in only one group.",
+                UserWarning,
+                stacklevel=3,
+            )
+            changes_data = changes_data[support == 2]
 
         treated_changes = changes_data[changes_data[treatment_group] == 1][change_col].values
 
@@ -2312,7 +2335,9 @@ def equivalence_test_trends(
     treatment_group : str
         Name of treatment group indicator column.
     unit : str, optional
-        Name of unit identifier column.
+        With a unit identifier, compare within-unit changes between consecutive
+        shared periods, using only intervals represented in both groups.
+        Otherwise compare changes in group means.
     pre_periods : list, optional
         List of pre-treatment time periods.
     equivalence_margin : float, optional
