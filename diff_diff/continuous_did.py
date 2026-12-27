@@ -4808,15 +4808,26 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         cell_scale = outcome_scale([y_treated, y_control])
         curve_scales = np.full((2, Psi_eval.shape[0]), cell_scale or 0.0)
         if self.treatment_type == "discrete":
-            # A saturated target uses its own dose levels, plus the controls
-            # unless they cancel (a difference of two levels, no covariates).
+            # A saturated target uses the outcomes at its own dose levels, and
+            # the controls' unless they cancel: a difference of two levels whose
+            # units share one covariate profile. Every outcome change in the
+            # cell counts, since all pass through the regression.
             level_scales = (np.abs(Psi) * y_treated[:, np.newaxis]).max(axis=0)
             control_scale = outcome_scale([y_control]) or 0.0
-            for row, weights in zip(curve_scales, (Psi_eval, dPsi_eval)):
-                uses_control = (weights.sum(axis=1) != 0) | (cov_adj is not None)
-                row[:] = np.maximum(
-                    np.where(weights != 0, level_scales, 0.0).max(axis=1),
-                    np.where(uses_control, control_scale, 0.0),
+            change = max(
+                float(np.max(np.abs(delta) * (1.0 if w is None else w > 0)))
+                for delta, w in ((delta_y_treated, w_treated), (delta_y_control, w_control))
+            )
+            for k in np.ndindex(curve_scales.shape):
+                row = (Psi_eval, dPsi_eval)[k[0]][k[1]]
+                used = Psi[:, row != 0].any(axis=1)
+                cancels = row.sum() == 0 and (
+                    cov_adj is None or not np.ptp(cov_adj["Xt"][used], axis=0).any()
+                )
+                curve_scales[k] = max(
+                    level_scales[row != 0].max(initial=0.0),
+                    change,
+                    0.0 if cancels else control_scale,
                 )
 
         return {

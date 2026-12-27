@@ -8163,6 +8163,53 @@ class TestRoundingLevelStandardErrors:
             for field in ("effects", "se", "conf_int_lower", "conf_int_upper"):
                 np.testing.assert_array_equal(getattr(x, field)[clean], getattr(y, field)[clean])
 
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_a_large_control_change_counts_for_every_dose(self, n_bootstrap):
+        """The control mean cancels from ACRT(2), but its rounding does not."""
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], [30, 31, 32, 30])
+        change = np.where(dose > 0, 2.0, 1e9)
+        df = pd.concat(
+            pd.DataFrame(
+                dict(unit=np.arange(123), period=t, first_treat=2 * (dose > 0), dose=dose)
+            ).assign(outcome=change * (t == 2))
+            for t in (1, 2)
+        )
+        res, _ = _rounding_fit(df, treatment_type="discrete", n_bootstrap=n_bootstrap)
+        acrt = res.dose_response_acrt
+        np.testing.assert_allclose(acrt.effects[1:], 0, atol=1e-5)
+        assert not np.any(acrt.se > 0) and np.isnan(acrt.conf_int_lower).all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("same_profile", [True, False])
+    def test_controls_cancel_only_with_one_covariate_profile(
+        self, same_profile, method, n_bootstrap
+    ):
+        rng = np.random.default_rng(2)
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], 30)
+        x = rng.normal(size=120)
+        if same_profile:
+            x[dose > 0] = 0.25
+        change = 2 * dose + np.round(rng.normal(size=120) * 64) / 64
+
+        def fit(level):
+            df = pd.concat(
+                pd.DataFrame(
+                    dict(unit=np.arange(120), period=t, first_treat=2 * (dose > 0), dose=dose, x=x)
+                ).assign(outcome=np.where(dose == 0, level, 0.0) + change * (t == 2))
+                for t in (1, 2)
+            )
+            kw = dict(treatment_type="discrete", estimation_method=method)
+            return _cid_fit(df, ["x"], n_bootstrap, **kw).dose_response_acrt
+
+        a, b = fit(0.0), fit(1e13)
+        assert np.isfinite(a.se).all() and np.isnan(b.se[0])
+        if same_profile:
+            np.testing.assert_array_equal(a.se[1:], b.se[1:])
+            np.testing.assert_array_equal(a.conf_int_lower[1:], b.conf_int_lower[1:])
+        else:
+            assert np.isnan(b.se).all()
+
     def test_an_infinite_bound_does_not_skip_the_screen(self):
         from diff_diff import SurveyDesign
 
