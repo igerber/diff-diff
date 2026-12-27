@@ -774,17 +774,21 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   larger count is used. The primes are drawn from about 270,000 with a seed from the data, so
   repeated fits agree. The count is never too high; it is too low only if both primes divide
   determinants of the design, which has a negligible probability.
-  `absorb=` and `fixed_effects=` then agree, and the count equals `fixest`'s with
-  `ssc(K.exact = TRUE)`
+  `absorb=` and `fixed_effects=` then agree wherever the fit with explicit dummies is possible
+  (it raises when the dummies, redundant ones included, make more columns than there are rows),
+  and the count equals `fixest`'s with `ssc(K.exact = TRUE)`
   (`tests/test_variance_conventions.py::TestFixestKExactParity::test_three_effects_match_k_exact`).
   The former `sum(levels - 1)` counted redundant levels twice: SEs were too large with
   `absorb=`, and too small or NaN with `fixed_effects=` when three or more effects were nested in the
   cluster. **Limits:** with more than two effects left and more than 2,000 levels in those
   besides the largest within one connected part of the data, a bound is used that can only make the
-  SE larger, or withhold it (NaN) when the effects use up nearly the whole sample: added ranks subtract the
+  SE larger. When it leaves no residual degrees of freedom, inference that needs them is
+  withheld: the SE is NaN if its scale uses them, and otherwise (clustered fits with
+  `df_convention="residual"`, Conley) the t-statistic, p-value and interval are, with a warning,
+  instead of the usual fallback to the normal distribution. Added ranks subtract the
   pairwise connected components along the best tree connecting the effects, and subtracted
   ranks (dummies nested in the cluster) use the best pair. `absorb=` and `fixed_effects=` can then
-  differ slightly. No warning is issued.
+  differ slightly.
 - **Note (absorbed-FE variance scale = fixest full-K):** for the *non-clustered* `classical`
   and `hc1` (hetero) variance families, the finite-sample scale (`sse/(n-k)` / `n/(n-k)`) now
   counts the absorbed FE in `k` -- i.e. `K_full = k_visible + df_adjustment` -- matching

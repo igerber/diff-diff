@@ -40,6 +40,7 @@ from diff_diff.utils import (
     _AbsorbedProjection,
     _wild_absorbed_projection,
     _wild_bootstrap,
+    absorbed_fe_bound_leaves_no_df,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
@@ -933,6 +934,23 @@ class DifferenceInDifferences(BaseEstimator):
             cluster_k_adjustment=_cr1_k_adj,
             _effect_cols=[att_idx],
         )
+
+        if (
+            absorbed_vars
+            and self.inference != "wild_bootstrap"
+            and resolved_survey is None
+            # Only where the inference uses the residual df.
+            and self.df_convention != "normal"
+            and (
+                self.df_convention == "residual"
+                or effective_cluster_ids is None
+                or _fit_vcov_type == "conley"
+            )
+        ):
+            assert reg.df_ is not None
+            reg._residual_df_unknown = absorbed_fe_bound_leaves_no_df(
+                _fe_cols_raw, absorbed_vars, survey_weights, reg.df_
+            )
 
         coefficients = reg.coefficients_
         residuals = reg.residuals_

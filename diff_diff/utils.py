@@ -4110,6 +4110,30 @@ def absorbed_fe_rank(
     return rank - 1 if has_intercept_col else rank
 
 
+def absorbed_fe_bound_leaves_no_df(
+    data: pd.DataFrame, group_vars: List[str], weights: Optional[np.ndarray], df: int
+) -> bool:
+    """Whether a residual df is used up only as far as we know, and warn if so.
+
+    Above the level limit :func:`absorbed_fe_rank` is an upper bound, so a non-positive
+    ``df`` does not show that the fit is saturated. The normal distribution, the usual
+    fallback, would then understate the p-value: callers report NaN inference instead.
+    """
+    if df > 0 or len(group_vars) < 3:
+        return False
+    codes_list, levels, _ = _factorize_fe_codes(data, group_vars, weights)
+    if sum(levels) == 0 or _fe_rank_exact(codes_list, levels) is not None:
+        return False
+    warnings.warn(
+        f"The absorbed fixed effects {list(group_vars)} have too many levels to count their "
+        "degrees of freedom exactly, and the upper bound used instead leaves no residual degrees "
+        "of freedom. The t-statistic, p-value and confidence interval will be NaN.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return True
+
+
 def _factorize_fe_codes(
     data: pd.DataFrame,
     group_vars: List[str],

@@ -1519,6 +1519,55 @@ class TestThreeOrMoreAbsorbedEffects:
         fit, two = _did(d, absorb=effects), _did(d, fixed_effects=["unit", "time"])
         assert np.isfinite(_inference(fit)).all()
         np.testing.assert_allclose(_inference(fit), _inference(two), rtol=1e-7)
+        # Explicit dummies for the same effects are 14 columns, which 12 rows cannot take.
+        with pytest.raises(ValueError, match="Fewer observations"):
+            _did(d, fixed_effects=effects)
+
+    def test_bound_without_df_left_withholds_inference(self, monkeypatch):
+        """2,006 rows, rank 2,002, bound 2,288. With 3 degrees of freedom left p is 0.096;
+        the normal distribution, the fallback for a df that is not positive, gave 0.028."""
+        import diff_diff.utils as du
+
+        block, a, b, c = (z.ravel() for z in np.indices((286, 2, 2, 2)))
+        keep = (a * b * c == 0) | (block < 4)
+        block, a, b, c = block[keep], a[keep], b[keep], c[keep]
+        d = pd.DataFrame(
+            {
+                "block": block,
+                "ab": np.where(2 * a + b == 0, 0, 3 * block + 2 * a + b),
+                "ac": 4 * block + 2 * a + c,
+                "bc": 4 * block + 2 * b + c,
+                "treated": ((a == 0) & (b == 0)).astype(int),
+                "post": c,
+            }
+        )
+        slope = np.where(block < 2, 0.3, np.where(block < 4, 2.3, 1.3))
+        d["y"] = d["treated"] * d["post"] * slope
+        effects = ["ab", "ac", "bc"]
+
+        def fit(convention):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = diff_diff.DifferenceInDifferences(
+                    cluster="block", df_convention=convention
+                ).fit(d, outcome="y", treatment="treated", post="post", absorb=effects)
+            return np.array(_inference(r)), [str(w.message) for w in caught]
+
+        bounded, messages = fit("residual")
+        assert any("too many levels to count" in m for m in messages)
+        assert not any("Using normal distribution" in m for m in messages)
+        assert bounded[0] == pytest.approx(1.3)
+        assert np.isnan(bounded[2:]).all()
+        # The default takes its df from the clusters, so only the SE is affected.
+        by_cluster, messages = fit("cluster")
+        assert np.isfinite(by_cluster).all()
+        assert not any("too many levels to count" in m for m in messages)
+
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 10_000)
+        exact, messages = fit("residual")
+        assert not any("too many levels to count" in m for m in messages)
+        assert exact[3] == pytest.approx(0.0957, abs=1e-4)
+        assert exact[1] < by_cluster[1]
 
     def test_saturated_fit_stays_nan(self):
         d = pd.DataFrame({"unit": [0, 0, 1, 1], "time": [0, 1, 0, 1], "y": [0.0, 1.0, 0.5, 4.0]})
