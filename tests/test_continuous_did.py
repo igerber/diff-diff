@@ -2445,6 +2445,28 @@ class TestLeverageCorrection:
             ses.append(res.dose_response_att.se[0])
         assert np.isnan(ses[0]) and ses[1] > 0
 
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_variation_within_strata_counts_at_any_outcome_level(self, n_boot):
+        """A common shift of the outcomes changes nothing, though the variation
+        within the treated strata is then tiny against their level."""
+        from diff_diff import SurveyDesign
+
+        stratum, s = np.repeat(np.arange(4), 12), np.tile([1.0, -1.0], 24)
+        data, _, _ = self._panel(np.ones(24), 24, 0, s=stratum, N=np.full(48, 24.0))
+        change = np.array([-15.75, 16.25, 0, 0])[stratum] + s * np.repeat([2.0**-10, 0.5], 24)
+        fits = []
+        for shift in (0.0, 2.0**32):
+            data["outcome"] = shift + np.r_[np.zeros(48), change]
+            design = SurveyDesign(strata="s", fpc="N")
+            res = self._fit(
+                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
+            )
+            row = res.dose_response_att.to_dataframe().iloc[0]
+            fits.append(row[["se", "conf_int_lower", "conf_int_upper", "p_value"]].astype(float))
+        assert np.isfinite(fits).all()
+        np.testing.assert_allclose(fits[0], fits[1], rtol=1e-6)
+        assert fits[0]["se"] == pytest.approx(0.4874, rel=0.2 if n_boot else 1e-3)
+
     def test_a_stratum_with_one_pooled_unit_is_not_constant(self):
         """Matched pairs, one treated unit per stratum: nothing shows that their
         errors do not vary, so the pooled part stays."""
@@ -2599,9 +2621,9 @@ class TestLeverageCorrection:
             design = SurveyDesign(weights="w", weight_type="aweight")
             res = self._fit(scaled, [1.1], design, n_bootstrap=n_boot, seed=1)
             curve = res.dose_response_att
-            fits.append(
-                [curve.se[0] / unit, curve.conf_int_lower[0] / unit, curve.conf_int_upper[0] / unit]
-            )
+            row = curve.to_dataframe().iloc[0]
+            ends = [curve.conf_int_lower[0] / unit, curve.conf_int_upper[0] / unit]
+            fits.append([curve.se[0] / unit, *ends, float(row["p_value"])])
         assert np.isfinite(fits).all()
         np.testing.assert_allclose(fits[0], fits[1], rtol=1e-6)
         if n_boot == 0:

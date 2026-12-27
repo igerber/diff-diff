@@ -475,15 +475,17 @@ def _leverage_corrected(resid: np.ndarray, h: np.ndarray, pooled: bool, scale: f
     return resid / (np.sqrt(share) if pooled else share)
 
 
-def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], cutoff: float) -> bool:
+def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], scale: float) -> bool:
     """Whether a pool's residuals show an error the design gives a variance.
 
-    Not when all are rounding (at most ``cutoff``), nor when the design is
-    stratified and they are constant within every stratum: its variance is
-    within strata. A stratum with one pooled unit cannot show it, so it counts
-    as variation. REGISTRY ContinuousDiD Note #18.
+    Not when all are rounding against ``scale``, the cell's outcome magnitude,
+    nor when the design is stratified and they are constant within every
+    stratum: its variance is within strata. A stratum with one pooled unit
+    cannot show it, so it counts as variation. The second check allows only the
+    rounding of the outcomes themselves: in doubt the term stays.
+    REGISTRY ContinuousDiD Note #18.
     """
-    if np.max(np.abs(resid), initial=0.0) <= cutoff:
+    if np.max(np.abs(resid), initial=0.0) <= ROUNDING_SE_RTOL * scale:
         return False
     if strata is None:
         return True
@@ -491,7 +493,7 @@ def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], cutoff
     low, high = np.full(len(count), np.inf), np.full(len(count), -np.inf)
     np.minimum.at(low, cell, resid)
     np.maximum.at(high, cell, resid)
-    return bool(np.any((count < 2) | (high - low > cutoff)))
+    return bool(np.any((count < 2) | (high - low > 64 * np.finfo(float).eps * scale)))
 
 
 def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> np.ndarray:
@@ -4827,7 +4829,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 and _has_error_variation(
                     pool_resid,
                     strata[pool_units] if strata is not None else None,
-                    ROUNDING_SE_RTOL * (cutoff_scale or 0.0),
+                    cutoff_scale or 0.0,
                 )
             ):
                 absorbed_error = {
