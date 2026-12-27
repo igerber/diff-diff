@@ -277,6 +277,21 @@ def two_by_two(
     return lone
 
 
+def own_effects(
+    effects: Sequence[Any], levels: Sequence[Any], weights: Optional[np.ndarray] = None
+) -> List[Any]:
+    """The absorbed ``effects`` (labels by row) that group the rows with a positive weight
+    exactly as one of ``levels`` does, whatever the columns are called."""
+
+    def grouping(labels: Any) -> np.ndarray:
+        labels = np.asarray(labels)
+        return _codes(labels if weights is None else labels[np.asarray(weights) > 0])
+
+    known = [grouping(labels) for labels in levels]
+    # Codes follow the order of first appearance, so the same groups have the same codes.
+    return [e for e in effects if any(np.array_equal(grouping(e), k) for k in known)]
+
+
 def sampling_levels(
     *,
     unit: Optional[Tuple[Optional[str], Any]] = None,

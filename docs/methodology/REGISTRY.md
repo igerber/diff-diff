@@ -162,8 +162,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     the same side outside the target. In a fit with unit effects a unit counts only if it has
     both a target and a baseline row, since its own effect absorbs it otherwise. An effect
     coarser than the unit (a state) with rows of both sides always counts.
-    When a static fit absorbs several of the `unit=`, `cluster=` and survey PSU columns, each
-    is judged on its own. Limit: if two of them cross, a side can rest on one PSU only through
+    When a static fit absorbs several of the `unit=`, `cluster=` and survey PSU columns (or
+    columns that group the rows in the same way), each is judged on its own. Limit: if two of them cross, a side can rest on one PSU only through
     both together, and the standard error is then still reported (0.8% of such cases in small
     simulated panels; none with one effect or nested ones).
   - Periods: `StackedDiD` and `LPDiD(reweight=True)` average effects over sub-experiments or

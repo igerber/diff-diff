@@ -899,3 +899,43 @@ def test_placebo_tests_tell_the_fit_what_the_units_are():
     plain = d.placebo_timing_test(data, **timing)
     named = d.placebo_timing_test(data, unit="u", **timing)
     assert plain.to_dict() == named.to_dict() and np.isfinite(plain.se)
+
+
+@pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
+@pytest.mark.parametrize("name", ["unit", "label"])
+def test_the_unit_effect_is_known_by_its_groups_not_its_name(effects, name):
+    """Five treated units, only one of them seen before and after."""
+    rng = np.random.default_rng(3)
+    rows = [(0, 0, 1), (0, 1, 1), (1, 0, 1), (2, 0, 1), (3, 1, 1), (4, 1, 1)]
+    rows += [(u, t, 0) for u in range(5, 25) for t in (0, 1)]
+    data = pd.DataFrame(rows, columns=["unit", "post", "tr"])
+    data["label"] = "shop " + (90 - data["unit"]).astype(str)
+    data["y"] = rng.normal(size=len(data))
+    fit = DifferenceInDifferences(rank_deficient_action="silent").fit
+    with pytest.warns(UserWarning, match="treated side .* single"):
+        result = fit(data, "y", "tr", "post", unit="unit", **{effects: [name]})
+    assert np.isfinite(result.att)
+    assert_nan_inference(result.__dict__)
+
+
+def test_simulate_power_asks_which_column_of_a_custom_generator_is_the_unit():
+    def sales(seed=None, **_):  # independent customers; "unit" is the currency
+        rng = np.random.default_rng(seed)
+        data = pd.DataFrame({"treated": np.repeat([0, 1], 40), "post": np.tile([0, 1], 40)})
+        data["outcome"] = rng.normal(size=80) + 2 * data["treated"] * data["post"]
+        return data.assign(unit="USD", shop=np.where(data["treated"] == 1, 0, data.index + 1))
+
+    def power(**estimator_kwargs):
+        return simulate_power(
+            DifferenceInDifferences(),
+            data_generator=sales,
+            estimator_kwargs=estimator_kwargs,
+            n_simulations=5,
+            seed=1,
+            progress=False,
+        )
+
+    result = power()
+    assert result.n_simulation_failures == 0 and result.power > 0.5
+    with pytest.raises(RuntimeError, match="treated side rests on a single unit"):
+        power(unit="shop")

@@ -2080,6 +2080,9 @@ def simulate_power(
         ``DifferenceInDifferences`` or ``TwoWayFixedEffects`` fit with
         ``vcov_type="conley"`` whose units have several rows with one ``post`` value
         needs the generator's calendar column here, for example ``{"time": "period"}``.
+        With a ``data_generator`` that returns a panel, name its unit column for
+        ``DifferenceInDifferences``, for example ``{"unit": "unit"}``: the fit then
+        recognizes a side that is a single unit.
     result_extractor : callable, optional
         Custom function to extract results from the estimator output.
         Takes the estimator result object and returns a tuple of
@@ -2519,6 +2522,10 @@ def simulate_power(
                         fit_kwargs = profile.fit_kwargs_builder(
                             data, n_units, n_periods, treatment_period
                         )
+                        if estimator_name == "DifferenceInDifferences":
+                            # Optional there, and a "unit" column of the caller's own
+                            # generator may mean something else.
+                            fit_kwargs.pop("unit", None)
                         fit_kwargs.update(est_kwargs)
                     else:
                         fit_kwargs = dict(est_kwargs)
