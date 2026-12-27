@@ -253,7 +253,9 @@ Treated-unit event time is measured from the anticipation-adjusted onset
 ``g - anticipation`` (``g`` the first treatment period), and the reference
 period is ``-1`` on that clock: calendar period ``g - 1 - anticipation``, the
 last period before the anticipation window (the reference row is listed even
-when no observation falls in that bin). ``TwoStageDiD`` measures event time
+when no observation falls in that bin). When ``-1`` does not occur, for example
+because periods are two apart, the reference is the last negative event time in
+the data (``-2``). ``TwoStageDiD`` measures event time
 from ``g``, so for raw (unbinned) treated-unit event times
 ``K_SpilloverDiD = K_TwoStageDiD + anticipation``. For example, with adoption
 at period 4 and ``anticipation = 1``, period 2 is ``-1`` in SpilloverDiD and

@@ -1775,10 +1775,10 @@ class LWDiD(BaseEstimator):
         follows the staggered storage contract (integer event-time keys,
         position-difference convention).
 
-        Reference anchors are the transformation's nominal anchors
-        (``-1`` for demean/demeanq, ``-2, -1`` for detrend/detrendq)
-        restricted to genuinely observed relative times: an unobserved
-        anchor is never synthesized.
+        Reference anchors are the last pre-treatment event times that occur
+        in the data: one for demean/demeanq, two for detrend/detrendq
+        (``-1``, or ``-2, -1``, on consecutive periods). An unobserved
+        event time is never synthesized.
 
         Returns
         -------

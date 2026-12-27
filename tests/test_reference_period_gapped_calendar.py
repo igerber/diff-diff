@@ -38,12 +38,14 @@ def test_lwdid_staggered_reference_on_two_year_labels(rolling, anchors):
     assert [t for t, ref in zip(table.event_time, table.is_reference) if ref] == anchors
 
 
-def test_lwdid_common_timing_reference_on_two_year_labels():
+@pytest.mark.parametrize("rolling, anchors", [("demean", [-2]), ("detrend", [-4, -2])])
+def test_lwdid_common_timing_reference_on_two_year_labels(rolling, anchors):
+    # No first_treat: with it, one cohort would still take the staggered path.
     data = _panel(2)
     data = data[data["cohort"] != 2012].copy()
-    fit = LWDiD().fit(data, "y", "unit", "year", "treated", first_treat="cohort")
+    fit = LWDiD(rolling=rolling).fit(data, "y", "unit", "year", "treated")
     table = fit.aggregate("event_study")
-    assert [t for t, ref in zip(table.event_time, table.is_reference) if ref] == [-2]
+    assert [t for t, ref in zip(table.event_time, table.is_reference) if ref] == anchors
 
 
 @pytest.mark.filterwarnings("ignore")
