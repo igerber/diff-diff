@@ -3714,7 +3714,9 @@ print(ledger.report(cs))       # Markdown section for the write-up: every fit, c
 `report(presented=NOT_SUPPLIED, derivation=None, *, label=None, script=None, since=None)`
 returns a string: the settings in which the fits differ, data, estimates and
 intervals, robustness checks, failed calls, and what the list can miss. End the
-report with it.
+report with it. A fit without one overall estimate (an event study only, a
+`LinearRegression`) shows its number of coefficients: report those from
+`to_dataframe()["coefficients"]`.
 - `presented`: the fits behind the headline, as results, entries, row numbers
   (position in `entries`, from 0) or a list of these. A result of `aggregate()`
   stands for its fit if it was computed while fits were recorded. In another process, or for

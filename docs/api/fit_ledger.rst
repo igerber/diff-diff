@@ -93,7 +93,8 @@ estimator are listed once below the table. A robustness check stands in a table
 of its own, with the row it was run on, and is not counted as a specification.
 Of a failed call and of a recorder error only the type is shown, since the message can
 quote data. An entry that cannot be read, because the record was edited, is
-listed as such. ``report()`` writes no file.
+listed as such, and the section starts by saying that entries can be missing when
+the records do not verify or a file is incomplete. ``report()`` writes no file.
 
 Project ledger
 --------------

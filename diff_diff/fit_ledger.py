@@ -4347,7 +4347,7 @@ class FitLedger:
         ]
         if earliest is not None:
             filters.append(f"recorded since {_ledger_report.code(earliest.isoformat())}")
-        lines_unread, notes = self._report_notes(status)
+        lines_unread, notes, sound = self._report_notes(status)
         return _ledger_report.section(
             entries,
             set(readable),
@@ -4358,6 +4358,7 @@ class FitLedger:
             derivation,
             filters,
             notes,
+            sound and not unreadable,
         )
 
     def _presented(self, presented: Any) -> "List[_Wanted]":
@@ -4430,17 +4431,21 @@ class FitLedger:
             raise _ledger_report.ArgumentError(_not_found(what))
         return _Wanted(what, links=links, remark=remark)
 
-    def _report_notes(self, status: Union[None, str, object]) -> Tuple[List[str], List[str]]:
-        """(lines of record files that are no entry, what the list can miss).
-        Never raises: records can have been edited."""
+    def _report_notes(self, status: Union[None, str, object]) -> Tuple[List[str], List[str], bool]:
+        """(lines of record files that are no entry, what the list can miss,
+        whether every check of the records passed). Never raises: records can
+        have been edited."""
         code = _ledger_report.code
         lines: List[str] = []
+        sound = True
         notes = [
             "Only work done through diff-diff while recording was on is listed. Results from "
             "other packages or from other code are not."
         ]
 
         def damaged() -> None:
+            nonlocal sound
+            sound = False
             text = "Some checks of the records could not be made, because a record is damaged."
             if text not in notes:
                 notes.append(text)
@@ -4453,6 +4458,7 @@ class FitLedger:
             if status is NOT_SUPPLIED:
                 status = self.verify()
             if status is not None:
+                sound = False
                 notes.append(f"The records do not verify: {code(str(status))}.")
         except _ledger_report.UNREADABLE:
             damaged()
@@ -4476,6 +4482,7 @@ class FitLedger:
                         ):
                             lines.append(f"{name}, line {index + 1}")
                     if run.get("cut_off"):
+                        sound = False
                         notes.append(f"The last line of {name} is incomplete.")
                 seen = _ledger_files.overview(runs)
                 errors = seen.recorder_errors
@@ -4505,7 +4512,9 @@ class FitLedger:
                 )
             except _ledger_report.UNREADABLE:
                 damaged()
-            notes.extend(f"Missing from the records: {code(text)}." for text in self._missing())
+            missing = [f"Missing from the records: {code(text)}." for text in self._missing()]
+            sound = sound and not missing
+            notes.extend(missing)
         count(
             errors,
             "fit was recorded only in part, or left no entry (a recorder error).",
@@ -4513,7 +4522,7 @@ class FitLedger:
         )
         if self._runs is not None and len(notes) > 1:
             notes.append("These notes cover the whole project, whatever the filters.")
-        return lines, notes
+        return lines, notes, sound and not lines
 
     def summary(self) -> str:
         """A short text summary of the ledger."""

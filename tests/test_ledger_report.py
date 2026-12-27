@@ -21,6 +21,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(dd.__file__)))
 VARIABLE = _ledger_files.VARIABLE
 LABEL = _ledger_files.LABEL_VARIABLE
 DID = dict(outcome="outcome", treatment="treated", post="post")
+DAMAGED = "**The records are damaged or incomplete, so entries can be missing here**"
 STAG = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
 needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 pytestmark = pytest.mark.filterwarnings("ignore")
@@ -763,6 +764,7 @@ class TestNotes:
             lambda e: e.update(result={"att": 1.0, "conf_int": 3}),
             lambda e: e.update(result={"vector": True}),
             lambda e: e.update(result={"grid": {"n": 3, "columns": {"M": [1]}}}),
+            lambda e: e.update(kind="diagnostic", result={"grid": {"n": 3, "columns": {}}}),
             lambda e: e.update(result={"grid": {"n": 0, "columns": {"M": [1, 2]}}}),
             lambda e: e.update(result={"vector": True, "n": 1, "coefficients": {"key": [0, 1]}}),
             lambda e: e.update(params="x"),
@@ -820,8 +822,33 @@ class TestNotes:
         text = FitLedger.from_project().report()
         listed = part(text, "Entries that cannot be read")
         assert f"`{path.name}`, line 2" in listed and f"`{path.name}`, line 3" in listed
-        assert "1 entry: every one that was recorded and can be read." in text
+        assert text.splitlines()[2].startswith(f"1 entry. {DAMAGED}")
         assert own_rows(text) == [0]
+
+    @pytest.mark.parametrize("damage", ["relabelled", "cut off", "file gone"])
+    def test_never_called_complete_when_a_check_fails(self, project, two_period, damage):
+        for alpha in (0.05, 0.1, 0.2):
+            fit(two_period, alpha=alpha)
+        (path,) = files(project)
+        assert "3 entries: every one that was recorded." in FitLedger.from_project().report()
+        whole = path.read_text()
+        kept = 3
+        if damage == "relabelled":
+            lines = [json.loads(line) for line in whole.splitlines()]
+            lines[2]["line"], lines[3]["line"] = "limit", "end"
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+            kept = 1
+        elif damage == "cut off":
+            path.write_text(whole + '{"line": "en')
+        else:
+            lines = [json.loads(line) for line in whole.splitlines()]
+            lines[0]["continues"] = {"run": "0" * 12, "lost": 0}
+            path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        for given in ({}, {"since": "2020-01-01"}):
+            text = FitLedger.from_project().report(**given)
+            assert DAMAGED in text.splitlines()[2]
+            assert "every one that was recorded" not in text
+            assert own_rows(text) == list(range(kept))
 
     def test_a_line_that_is_not_json(self, project, two_period):
         fit(two_period)

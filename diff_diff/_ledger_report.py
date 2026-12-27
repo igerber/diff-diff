@@ -424,6 +424,8 @@ def _read_result(out: _Entry, result: Dict[str, Any]) -> None:
         lengths = {len(values) for values in columns.values() if isinstance(values, list)}
         if type(grid["n"]) is not int or not all(isinstance(v, list) for v in columns.values()):
             raise ValueError("not a grid")
+        if grid["n"] and not columns:
+            raise ValueError("not a grid")
         # As many rows as it says, or the first of them when it was cut.
         if len(lengths) > 1 or any(
             not min(grid["n"], _MAX_GRID) <= length <= grid["n"] for length in lengths
@@ -779,12 +781,14 @@ def section(
     derivation: Optional[str],
     filters: Sequence[str],
     notes: Sequence[str],
+    sound: bool,
 ) -> str:
     """The section as Markdown.
 
     ``listed`` holds the rows the filters keep, ``readable`` what :func:`read`
     gave for them, ``marked`` the presented rows with a remark on each, and
-    ``filters`` and ``notes`` are finished text.
+    ``filters`` and ``notes`` are finished text. ``sound`` is whether every
+    check of the records passed: only then can the list be called complete.
     """
     sources = _Sources(entries, listed | set(unreadable))
     merged = _merge([readable[row] for row in sorted(listed)], entries, sources)
@@ -803,8 +807,12 @@ def section(
             "recorded are left out."
         )
     else:
-        more = " and can be read" if unreadable or lines_unread else ""
-        out.append(f"{count}: every one that was recorded{more}.")
+        out.append(f"{count}: every one that was recorded." if sound else f"{count}.")
+    if not sound:
+        out[-1] += (
+            " **The records are damaged or incomplete, so entries can be missing here**: see "
+            "the end of this section."
+        )
     rows = {row for row, _remark in marked}
     if marked:
         texts = [f"row {row}{f' ({remark})' if remark else ''}" for row, remark in marked]
