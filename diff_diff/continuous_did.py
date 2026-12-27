@@ -175,7 +175,6 @@ def _control_design_info(
             "rep_full_weights": unit_resolved.weights,
             "rep_combined": bool(unit_resolved.combined_weights),
             "rep_active": active,
-            "weight_type": unit_resolved.weight_type,
         }
     strata = unit_resolved.strata
     psu = unit_resolved.psu
@@ -447,31 +446,23 @@ def _observation_leverage(lev: np.ndarray, w: np.ndarray, weight_type: Optional[
     return lev / np.where(w > 0, w, 1.0) if weight_type == "fweight" else lev
 
 
-def _leverage_corrected(
-    resid: np.ndarray, h: np.ndarray, pooled_sd: Optional[np.ndarray], scale: float
-) -> np.ndarray:
+def _leverage_corrected(resid: np.ndarray, h: np.ndarray, pooled: bool, scale: float) -> np.ndarray:
     """Treated dose-fit residuals as the influence function uses them.
 
     The fit follows a unit of leverage ``h_i``, so its residual is smaller than
     its error. The variance of its error is taken as ``r_i^2 / (1 - h_i) +
     h_i s_i^2`` with ``s_i`` the pooled error SD. The first part is this
-    score. The second is a term of ``_absorbed_error_load``, or part of the
-    score too when ``pooled_sd`` is given (PSU and replicate designs, which
-    have no such terms). Where no pool estimates ``s_i`` (NaN) the unit's own
-    ``r_i^2 / (1 - h_i)^2`` replaces ``s_i^2``, which gives HC3. A unit the fit
+    score, the second a term of ``_absorbed_error_load``. Where no pool
+    estimates ``s_i`` (``pooled`` False) the unit's own ``r_i^2 / (1 - h_i)^2``
+    replaces ``s_i^2``, which gives HC3, all in the score. A unit the fit
     reproduces exactly keeps its zero residual, and a residual that is only
     rounding (against ``scale``, the cell's outcome magnitude) is not corrected:
-    dividing it by ``1 - h_i`` would lift it over the rounding screen, and its
-    sign means nothing. REGISTRY ContinuousDiD Note #18.
+    dividing it by ``1 - h_i`` would lift it over the rounding screen.
+    REGISTRY ContinuousDiD Note #18.
     """
     exact = (h >= _EXACT_FIT_LEVERAGE) | (np.abs(resid) <= ROUNDING_SE_RTOL * scale)
-    h = np.where(exact, 0.0, h)
-    score = resid / np.sqrt(1.0 - h)
-    if pooled_sd is not None:
-        sd = np.where(np.isfinite(pooled_sd), pooled_sd, np.abs(resid) / (1.0 - h))
-        # hypot: the squares of a large outcome could overflow.
-        score = np.copysign(np.hypot(score, np.sqrt(h) * sd), resid)
-    return np.where(exact, resid, score)
+    share = 1.0 - np.where(exact, 0.0, h)
+    return resid / (np.sqrt(share) if pooled else share)
 
 
 def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> np.ndarray:
@@ -4781,50 +4772,53 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         cutoff_scale = _DoseRoundingScreen(cell_scale).scale
 
         # Residuals of the dose fit as the variance uses them: corrected for
-        # each unit's leverage (REGISTRY ContinuousDiD Note #18).
-        sigma2, pool_units, pool_resid, pool_scale = self._error_variance(
-            {
-                "moved_units": moved_units,
-                "treated_indices": np.flatnonzero(treated_mask),
-                "control_indices": np.flatnonzero(control_mask),
-                "dose_op": dose_op,
-                "residuals": residuals,
-                "w_treated": w_treated,
-                "w_control": w_control,
-                "delta_y_control": delta_y_control,
-                "mu_0": mu_0,
-                "cov_adj": cov_adj,
-            },
-            _wt,
-        )
-        unit_sd = _unit_error_sd(sigma2, _w_t, _wt)
-        # Under PSU clustering and replicate weights, which have no per-unit
-        # terms, and without a pool, the correction is all in the score.
-        _factor2 = _f2_all[np.flatnonzero(treated_mask)] if _f2_all is not None else 1.0
-        separate = np.isfinite(sigma2) and (_ctrl_design is None or _f2_all is not None)
-        score_resid = _leverage_corrected(
-            residuals, _per_obs, None if separate else unit_sd, cutoff_scale or 0.0
-        )
-        absorbed_error = None
-        # A pool that is only rounding has no error to add, and no correlation.
-        noisy = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (cutoff_scale or 0.0)
-        if separate and noisy and t != base_t:
-            absorbed_error = {
-                **self._absorbed_error_load(
-                    {
-                        "beta_hat": beta_hat,
-                        "dpsi_bar": np.average(dPsi_treated, axis=0, weights=w_treated),
-                        "Psi_eval": Psi_eval,
-                        "dPsi_eval": dPsi_eval,
-                        "dose_op": dose_op,
-                        "factor2": _factor2,
-                        "sd": unit_sd,
-                    },
-                    _per_obs,
-                ),
-                "pool_units": pool_units,
-                "pool_resid": pool_resid * pool_scale,
-            }
+        # each unit's leverage (REGISTRY ContinuousDiD Note #18). Under PSU
+        # clustering and replicate weights they enter as they are: the variance
+        # there is between PSUs, and a correction per unit is not one of it.
+        score_resid, sigma2, absorbed_error = residuals, float("nan"), None
+        if _ctrl_design is None or _f2_all is not None:
+            sigma2, pool_units, pool_resid, pool_scale = self._error_variance(
+                {
+                    "moved_units": moved_units,
+                    "treated_indices": np.flatnonzero(treated_mask),
+                    "control_indices": np.flatnonzero(control_mask),
+                    "dose_op": dose_op,
+                    "residuals": residuals,
+                    "w_treated": w_treated,
+                    "w_control": w_control,
+                    "delta_y_control": delta_y_control,
+                    "mu_0": mu_0,
+                    "cov_adj": cov_adj,
+                },
+                _wt,
+            )
+            pooled = bool(np.isfinite(sigma2))
+            score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
+            # A pool that is only rounding has no error to add, and no correlation.
+            noisy = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
+                cutoff_scale or 0.0
+            )
+            if pooled and noisy and t != base_t:
+                absorbed_error = {
+                    **self._absorbed_error_load(
+                        {
+                            "beta_hat": beta_hat,
+                            "dpsi_bar": np.average(dPsi_treated, axis=0, weights=w_treated),
+                            "Psi_eval": Psi_eval,
+                            "dPsi_eval": dPsi_eval,
+                            "dose_op": dose_op,
+                            "factor2": (
+                                _f2_all[np.flatnonzero(treated_mask)]
+                                if _f2_all is not None
+                                else 1.0
+                            ),
+                            "sd": _unit_error_sd(sigma2, _w_t, _wt),
+                        },
+                        _per_obs,
+                    ),
+                    "pool_units": pool_units,
+                    "pool_resid": pool_resid * pool_scale,
+                }
 
         # ee_treated: per-unit estimating equation vectors (K-vector per unit)
         # For WLS (survey weights), the score is w_i * X_i * u_i to match the

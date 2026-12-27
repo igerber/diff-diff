@@ -48,6 +48,7 @@ DESIGNS = {
     "same, bootstrap": (_isolated, 60, {"num_knots": 0, "n_bootstrap": 199}, {"at": 1.1}),
     "covariate (dr)": (_skewed(75), 75, {"estimation_method": "dr"}, {"x": True}),
     "sampling weights": (_skewed(75), 75, {}, {"weights": True}),
+    # Not corrected (issue #1290): the three versions agree.
     "40 PSUs": (_skewed(100), 100, {}, {"psu": True}),
     "15 treated, 15 controls (HC3)": (lambda rng: rng.uniform(1, 4, 15), 15, {}, {}),
     "5 units at each of 3 doses": (

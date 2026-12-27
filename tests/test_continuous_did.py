@@ -2370,26 +2370,60 @@ class TestLeverageCorrection:
         want = np.sqrt((A[0] ** 2 * (r**2 / (1 - h) + h * s2)).sum() + dy0.var() / 40)
         assert self._fit(data, [4.0]).dose_response_att.se[0] == pytest.approx(want, rel=1e-8)
 
-    def test_finite_population_and_psu_designs(self):
-        """A sampling fraction scales both parts. With PSUs the pooled part is in
-        the score, so it is summed within them."""
+    def test_a_sampling_fraction_scales_both_parts(self):
         from diff_diff import SurveyDesign
 
         dose = np.linspace(1, 4, 40)
-        psu = np.arange(80) // 2
-        data, dy, dy0 = self._panel(dose, 40, 4, fpc=np.full(80, 160.0), psu=psu)
+        data, dy, dy0 = self._panel(dose, 40, 4, fpc=np.full(80, 160.0))
         A, r, h, s2 = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
-        control = -(dy0 - dy0.mean()) / 40
-
-        def variance(psi):
-            return len(psi) / (len(psi) - 1) * ((psi - psi.mean()) ** 2).sum()
-
+        psi = np.r_[A[0] * hc2(r, h), -(dy0 - dy0.mean()) / 40]
+        want = 80 / 79 * ((psi - psi.mean()) ** 2).sum() + h * s2 @ A[0] ** 2
         got = self._fit(data, [4.0], SurveyDesign(fpc="fpc")).dose_response_att.se[0]
-        want = variance(np.r_[A[0] * hc2(r, h), control]) + h * s2 @ A[0] ** 2
         assert got == pytest.approx(np.sqrt(want / 2), rel=1e-8)
-        got = self._fit(data, [4.0], SurveyDesign(psu="psu")).dose_response_att.se[0]
-        score = np.r_[A[0] * np.sign(r) * np.sqrt(r**2 / (1 - h) + h * s2), control]
-        assert got == pytest.approx(np.sqrt(variance(np.bincount(psu, score))), rel=1e-8)
+
+    @pytest.mark.parametrize("n_treated", [40, 12])
+    def test_psu_and_replicate_designs_are_not_corrected(self, n_treated):
+        """Their variance is between PSUs: it sums the raw residuals within them
+        (12 treated and 12 controls would get HC3 without a design)."""
+        from diff_diff import SurveyDesign
+
+        n = 2 * n_treated
+        dose = np.linspace(1, 4, n_treated)
+        psu = np.arange(n) // 2
+        G = n // 2
+        reps = {f"r{j}": np.where(psu == j, 0.0, G / (G - 1)) for j in range(G)}
+        data, dy, dy0 = self._panel(dose, n_treated, 4, psu=psu, w=np.ones(n), **reps)
+        A, r, _, _ = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
+        psi = np.bincount(psu, np.r_[A[0] * r, -(dy0 - dy0.mean()) / n_treated])
+        jk1 = SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+        # Every total of the scores is zero, so a JK1 replicate is -G/(G-1) psi_j.
+        want = np.sqrt(G / (G - 1) * (psi**2).sum())
+        for design in (SurveyDesign(psu="psu"), jk1):
+            got = self._fit(data, [4.0], design).dose_response_att.se[0]
+            assert got == pytest.approx(want, rel=1e-8)
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_no_variance_where_every_psu_agrees(self, n_boot):
+        """Four PSUs with the same weighted mean outcome change: leaving any one
+        out gives the same estimate, so there is no variation to report."""
+        from diff_diff import SurveyDesign
+
+        psu = np.repeat(np.arange(4), 2)
+        w = np.array([1.0, 2, 1, 1, 1, 1, 1, 1])
+        reps = {f"r{j}": np.where(psu == j, 0.0, w * 4 / 3) for j in range(4)}
+        data, _, _ = self._panel(np.ones(4), 4, 0, psu=psu, w=w, **reps)
+        data["outcome"] = np.r_[np.zeros(8), 0.0, 3, 1, 3, 0, 0, 0, 0]
+        designs = [SurveyDesign(weights="w", psu="psu")]
+        if not n_boot:
+            designs.append(
+                SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+            )
+        for design in designs:
+            res = self._fit(
+                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
+            )
+            assert res.dose_response_att.effects[0] == pytest.approx(2.0)
+            assert np.isnan(res.dose_response_att.se[0])
 
     def test_errors_across_periods(self):
         """The terms follow the residuals' correlation across a cohort's cells;
@@ -2517,45 +2551,6 @@ class TestLeverageCorrection:
             score = np.r_[A[0] * hc2(r, h), -s[24:] / 30]
             want = np.sqrt(54 / 53 * score @ score + h * s2 @ A[0] ** 2)
             assert ses[1][0] == pytest.approx(want, rel=1e-6)
-
-    @pytest.mark.parametrize("weight_type", ["pweight", "aweight", "fweight"])
-    def test_replicate_designs_use_the_weight_type(self, weight_type):
-        """The pooled variance and the leverage follow what the weights mean."""
-        from diff_diff import SurveyDesign
-
-        w = np.resize([1.0, 2, 3, 4, 6, 10, 20, 35], 64)
-        group = np.arange(64) % 8
-        reps = {f"r{j}": np.where(group == j, 0.0, w * 8 / 7) for j in range(8)}
-        dose = np.repeat([1.0, 2.0], 16)
-        data, dy, dy0 = self._panel(dose, 32, 7, w=w, **reps)
-        res = self._fit(
-            data,
-            None,
-            SurveyDesign(
-                weights="w",
-                weight_type=weight_type,
-                replicate_weights=list(reps),
-                replicate_method="JK1",
-            ),
-            treatment_type="discrete",
-        )
-        wt, wc = w[:32], w[32:]
-        mu0 = wc @ dy0 / wc.sum()
-        X = np.eye(2)[(dose - 1).astype(int)]
-        A, r, h, s2 = dose_fit(X, dy - mu0, wt)
-        sd = np.full(32, np.sqrt(s2))
-        if weight_type != "pweight":
-            # Error variance sigma^2 / w; one observation of a frequency
-            # weight has leverage h / w, and there are sum(w) of them.
-            df = wt.sum() - 2 if weight_type == "fweight" else 30
-            sd = np.sqrt(wt @ r**2 / df / wt)
-            h = h / wt if weight_type == "fweight" else h
-        psi = np.zeros(64)
-        psi[:32] = A[0] * np.sign(r) * np.sqrt(r**2 / (1 - h) + h * sd**2)
-        psi[32:] = -wc * (dy0 - mu0) / wc.sum()
-        theta = np.array([(rep / w) @ psi for rep in reps.values()])
-        want = np.sqrt(7 / 8 * ((theta - theta.mean()) ** 2).sum())
-        assert res.dose_response_att.se[0] == pytest.approx(want, rel=1e-8)
 
     def test_bootstrap_draws_of_the_exact_fit_terms_keep_their_order(self, monkeypatch):
         """The overall ATT and event study of a lone adopter give the same seeded

@@ -1780,10 +1780,6 @@ class TestSurveyAnalyticalSE:
         psi, _ = _once_weighted_2x2_if(dy, w, tr)
         se = np.sqrt(_jk1_var(psi, cols, w))
         np.testing.assert_allclose(res.se, se, rtol=self.RTOL)
-        # Replicate weights have no separate term: the pooled part is in the score.
-        A, resid, h, s2 = dose_fit(np.ones((tr.sum(), 1)), dy[tr], w[tr])
-        psi[tr] = A[0] * np.sign(resid) * np.sqrt(hc2(resid, h) ** 2 + h * s2)
-        se = np.sqrt(_jk1_var(psi, cols, w))
         np.testing.assert_allclose(res.dose_response_att.se[0], se, rtol=self.RTOL)
 
     def test_small_residual_heavy_weights(self):
