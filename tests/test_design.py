@@ -802,6 +802,47 @@ class TestFailurePolicy:
                 progress=False,
             )
 
+    @pytest.mark.parametrize("first_period", [1, -5])
+    def test_window_with_a_skipped_period_is_refused(self, first_period):
+        """The window around the second wave needs a period that the calendar skips."""
+        start = first_period - 1
+        panel = make_panel(n_units=24, n_periods=20, seed=51, first_period=first_period)
+        panel = panel[panel["period"] != start + 18]
+        with pytest.raises(
+            ValueError, match=rf"adopting at {start + 17},.* needs period\(s\) {start + 18},"
+        ):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=3)],
+                cohort_periods=[start + 13, start + 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_estimator_that_always_leaves_a_wave_out_is_refused(self, monkeypatch):
+        """Also when its settings do not show it."""
+        from diff_diff import design
+
+        monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
+        with pytest.raises(ValueError, match="'CallawaySantAnna'.*adopting at 17,"):
+            diagnose_design(
+                make_panel(n_units=24, n_periods=20, seed=52),
+                "y",
+                "unit",
+                "period",
+                [CallawaySantAnna()],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
     def test_random_draw_whose_fit_leaves_a_wave_out_is_lost(self, monkeypatch):
         """Draws that never assigned the wave are scored."""
         from diff_diff import design

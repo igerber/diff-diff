@@ -2882,26 +2882,34 @@ def _replicate_seeds(seed: int, count: int) -> List[int]:
     return [int(rng.integers(0, 2**31)) for _ in range(count)]
 
 
+def _wave_codes(panel: pd.DataFrame, time: str, declared: Sequence[Any]) -> Dict[Any, Any]:
+    """The declared adoption period behind each label that the placebo frames use."""
+    return dict(zip(_labels_from_zero(panel, time, declared)[1].tolist(), declared))
+
+
+def _absent_window_periods(estimator: Any, code: Any, calendar: pd.Series) -> List[int]:
+    """Periods of the ``StackedDiD`` event window around ``code`` that no unit has."""
+    first = int(code) - estimator.kappa_pre - estimator.anticipation
+    return sorted(set(range(first, int(code) + estimator.kappa_post + 1)) - set(calendar))
+
+
 def _refuse_settings_that_lose_a_wave(
-    label: str, estimator: Any, panel: pd.DataFrame, time: str, declared: Sequence[Any]
+    label: str, estimator: Any, frame: pd.DataFrame, waves: Dict[Any, Any], time: str
 ) -> None:
     """Refuse an estimator whose settings leave one of several declared waves out.
 
-    Read from the settings and not from placebo fits: a random draw can miss the wave.
+    Read from the settings and not from the placebo fits: a random draw can miss the wave.
     """
-    if len(declared) < 2:
+    if len(waves) < 2:
         return
-    panel, codes = _labels_from_zero(panel, time, declared)
-    waves = dict(zip(codes.tolist(), declared))
     name = type(estimator).__name__
     lost: List[Any] = []
     if name == "StackedDiD":
-        first, last = int(panel[time].min()), int(panel[time].max())
-        lost = [code for code in waves if not estimator._window_fits(int(code), first, last)]
+        lost = [c for c in waves if _absent_window_periods(estimator, c, frame[time])]
     elif name == "EfficientDiD" and estimator.control_group == "last_cohort":
         lost = [max(waves)]
     if lost:
-        raise ValueError(_lost_wave_refusal(label, estimator, panel, lost, waves, time)[0])
+        raise ValueError(_lost_wave_refusal(label, estimator, frame, lost, waves, time)[0])
 
 
 def _preflight(
@@ -2910,13 +2918,20 @@ def _preflight(
     data_generator: Callable[..., pd.DataFrame],
     fit_kwargs: Dict[str, Any],
     seed: int,
+    waves: Dict[Any, Any],
 ) -> None:
-    """Refuse an estimator that cannot fit any of the first placebo replicates."""
+    """Refuse an estimator that cannot fit any of the first placebo replicates.
+
+    ``waves`` maps the label of each wave in the frames to its declared period. A fit that
+    leaves out a wave of its draw does not count, as in the simulation.
+    """
+    lost_wave: Optional[str] = None
     first_error: Optional[str] = None
     name = type(estimator).__name__
     n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
+        _refuse_settings_that_lose_a_wave(label, estimator, frame, waves, fit_kwargs["time"])
         try:
             with rounding_screen_off():
                 result = _clone(estimator).fit(frame, **fit_kwargs)
@@ -2932,7 +2947,14 @@ def _preflight(
             )
         if _has_finite_inference(result):
             if _rounding_problem(frame, result, estimator, fit_kwargs) is None:
-                return
+                lost_codes = _lost_waves(frame, result)
+                if not lost_codes:
+                    return
+                if lost_wave is None:
+                    lost_wave, _ = _lost_wave_refusal(
+                        label, estimator, frame, lost_codes, waves, fit_kwargs["time"]
+                    )
+                continue
             n_noiseless += 1
             continue
         if _is_noiseless_window(frame):
@@ -2940,6 +2962,8 @@ def _preflight(
             continue
         if first_error is None:
             first_error = "non-finite inference"
+    if lost_wave is not None:
+        raise ValueError(lost_wave)
     if n_noiseless == _PREFLIGHT_ATTEMPTS:
         raise ValueError(_noiseless_refusal(f"the first {_PREFLIGHT_ATTEMPTS} placebo replicates"))
     raise ValueError(
@@ -3702,6 +3726,17 @@ def _lost_wave_refusal(
         advice = (
             "control_group='last_cohort' uses the last wave as controls, so it cannot "
             "estimate this rollout; use another control_group."
+        )
+    elif name == "StackedDiD" and (
+        absent := {
+            t + waves[code] - code
+            for code in lost_codes
+            for t in _absent_window_periods(estimator, code, window[time])
+        }
+    ):
+        advice = (
+            f"Its event window needs period(s) {_shown(sorted(absent))}, which the data do not "
+            f"have. Shorten kappa_pre or kappa_post, or number the periods 1, 2, 3, ..."
         )
     else:
         by_settings = False
@@ -4753,11 +4788,11 @@ def diagnose_design(
             shared,
         )
     data_generator = _make_placebo_generator(panel, outcome, unit, time, count, declared, resample)
+    waves = _wave_codes(panel, time, declared)
 
     for label, est in resolved.items():
-        _refuse_settings_that_lose_a_wave(label, est, panel, time, declared)
         with _WarningCapture() as capture:
-            _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed)
+            _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed, waves)
         _reemit(label, capture.records)
 
     results: Dict[str, List[SimulationPowerResults]] = {}
@@ -5073,11 +5108,9 @@ def _lock(
                 )
                 null = diagnosis.power_results[label][0]
                 n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
-                _refuse_settings_that_lose_a_wave(
-                    label, chosen, panel, time, list(diagnosis.cohort_periods)
-                )
+                waves = _wave_codes(panel, time, list(diagnosis.cohort_periods))
                 with _WarningCapture() as capture:
-                    _preflight(label, chosen, generator, fit_kwargs, lock_seed)
+                    _preflight(label, chosen, generator, fit_kwargs, lock_seed, waves)
                 _reemit(label, capture.records, stacklevel=4)
                 cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
                     "lock",
