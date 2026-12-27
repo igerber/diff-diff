@@ -1899,33 +1899,48 @@ def test_dcdh_survey_df_on_surface_covers_placebos():
         res = ChaisemartinDHaultfoeuille().fit(
             _dcdh_df_panel(), survey_design=design, **_dcdh_kwargs()
         )
-    assert res.event_study_df == float(res.survey_metadata.df_survey)
+    dfs = res.event_study_df
+    assert set(dfs) == {*res.event_study_effects, *res.placebo_event_study}
+    assert all(0 < df <= res.survey_metadata.df_survey for df in dfs.values())
     surface = build_event_study_surface(res)
-    # Placebo rows (negative keys) are merged into the same surface and share
-    # the ONE design df - that is why a scalar is faithful here.
+    # Placebo rows (negative keys) are merged into the same surface. Each row
+    # has the degrees of freedom of its effect.
     assert (surface.event_time < 0).any()
     finite_p = np.isfinite(surface.p_value)
     assert finite_p.any()
-    assert set(surface.df[finite_p].tolist()) == {float(res.event_study_df)}
+    rows = zip(surface.event_time[finite_p], surface.df[finite_p])
+    assert {int(h): df for h, df in rows} == dfs
     assert np.isnan(surface.df[surface.is_reference]).all()
 
 
-def test_dcdh_survey_bootstrap_clears_df():
-    # TSL survey + bootstrap is a LIVE mode (only replicate + bootstrap is
-    # rejected): the df expression evaluates finite while the stored p/CIs
-    # are bootstrap percentiles, so the clear is load-bearing here.
+def test_dcdh_survey_bootstrap_keeps_df():
+    """Survey fits combine the bootstrap SE with the degrees of freedom of the
+    effect. The draws ignore strata, so these are those of the analytical fit
+    without strata, up to the degrees of freedom of the design."""
+    from scipy import stats
+
     from diff_diff.chaisemartin_dhaultfoeuille import ChaisemartinDHaultfoeuille
     from diff_diff.survey import SurveyDesign
 
-    design = SurveyDesign(weights="w", weight_type="pweight", strata="strat", psu="psu_id")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = ChaisemartinDHaultfoeuille(n_bootstrap=20, seed=1).fit(
-            _dcdh_df_panel(), survey_design=design, **_dcdh_kwargs()
+        no_strata, res = (
+            ChaisemartinDHaultfoeuille(n_bootstrap=n_boot, seed=1).fit(
+                _dcdh_df_panel(),
+                survey_design=SurveyDesign(weights="w", strata=strata, psu="psu_id"),
+                **_dcdh_kwargs(),
+            )
+            for n_boot, strata in ((0, None), (20, "strat"))
         )
-    assert res.survey_metadata is not None and res.survey_metadata.df_survey is not None
-    assert res.event_study_df is None
-    assert np.isnan(build_event_study_surface(res).df).all()
+    assert res.survey_metadata.df_survey == 56
+    assert res.event_study_df == pytest.approx(
+        {h: min(df, 56) for h, df in no_strata.event_study_df.items()}
+    )
+    surface = build_event_study_surface(res)
+    rows = np.isfinite(surface.p_value)
+    assert rows.any()
+    half = stats.t.ppf(0.975, surface.df[rows]) * surface.se[rows]
+    np.testing.assert_allclose(surface.att[rows] + half, surface.conf_int_upper[rows])
 
 
 def test_lpdid_pooled_df_threaded():

@@ -53,7 +53,7 @@ from diff_diff.visualization import plot_event_study
 REMOVED_NAMES = ("MultiPeriodDiD", "MultiPeriodDiDResults", "PeriodEffect", "EventStudy")
 STATIC_TIME_MSG = (
     "TwoWayFixedEffects.fit: in static mode (event_study=False) time= is "
-    "the event-study calendar column only; pass the 0/1 "
+    "the calendar column only; pass the 0/1 "
     "post-treatment indicator as post=."
 )
 ES_WILD_MSG = (

@@ -69,11 +69,7 @@ Wild Cluster Bootstrap
 
 - **Djogbenou, A. A., MacKinnon, J. G., & Nielsen, M. Ø. (2019).** "Asymptotic Theory and Wild Bootstrap Inference with Clustered Errors." *Journal of Econometrics*, 212(2), 393-412. https://doi.org/10.1016/j.jeconom.2019.04.035
 
-  Section 3 establishes the cluster wild bootstrap for studentized linear-regression contrasts with independent cluster multipliers. It motivates, but does not cover, the stratified survey Stute CvM bootstrap in :func:`diff_diff.had_pretests.stute_test` / :func:`stute_joint_pretest`, for which the only size evidence is a Monte Carlo of the single-horizon ``stute_test`` on one stratified design; the joint test has no size study (see the Methodology Registry).
-
-- **Hlávka, Z., & Hušková, M. (2020).** "Multivariate Tests of Independence and the Wild Bootstrap." *Computational Statistics & Data Analysis*, 152, 107048. https://doi.org/10.1016/j.csda.2020.107048
-
-  Vector-valued wild bootstrap consistency for empirical-process functionals (§3 condition on shared per-replicate multipliers preserving cross-component dependence). It motivates sharing the same ``psu_mults[b, :]`` row across horizons in :func:`diff_diff.had_pretests.stute_joint_pretest`, which preserves cross-horizon empirical-process dependence; it does not cover survey weights or multipliers that are dependent within a stratum, and the joint survey test has no size study yet.
+  Section 3 establishes the cluster wild bootstrap for studentized linear-regression contrasts with independent cluster multipliers. It motivates, but does not cover, the stratified survey Stute CvM bootstrap in :func:`diff_diff.had_pretests.stute_test` / :func:`stute_joint_pretest`, for which the size evidence is a Monte Carlo study of the single-horizon and joint tests over several designs (see the Methodology Registry).
 
 Nonparametric Bias-Corrected Inference
 --------------------------------------
@@ -257,7 +253,7 @@ Multi-Period and Staggered Adoption
 
 - **Butts, K. (2023).** "Difference-in-Differences with Spatial Spillovers." *arXiv:2105.03737v3* (originally posted 2021). https://arxiv.org/abs/2105.03737
 
-  Identifies the ring-indicator estimator implemented in our ``SpilloverDiD`` class. Section 2-3 covers non-staggered timing (Equations 5/6/8); Section 5 covers staggered timing via two-stage Gardner (Table 2). Section 3.1 (page 13) recommends Conley spatial-HAC for inference with cutoff = ``d_bar``. Section 4 Table 1 Panel A (TVA agriculture) is the empirical anchor for tutorial ``docs/tutorials/23_spillover_tva.ipynb`` (~40% understatement direction).
+  Identifies the ring-indicator estimator implemented in our ``SpilloverDiD`` class. Section 2-3 covers non-staggered timing (Equations 5/6/8); Section 5 covers staggered timing via two-stage Gardner (Table 2). Section 3.1 (page 13) recommends Conley spatial-HAC for inference and names ``d_bar`` as a natural cutoff. Section 4 (Table 1, Panel A) revisits the Tennessee Valley Authority, the motivating study in ``docs/tutorials/23_spillover_tva.ipynb``.
 
 - **Kline, P., & Moretti, E. (2014).** "Local Economic Development, Agglomeration Economies, and the Big Push: 100 Years of Evidence from the Tennessee Valley Authority." *The Quarterly Journal of Economics*, 129(1), 275-331. https://doi.org/10.1093/qje/qjt034
 

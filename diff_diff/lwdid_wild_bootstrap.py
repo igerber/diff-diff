@@ -81,8 +81,10 @@ class WildClusterBootstrapResult:
     alpha : float
         Significance level used for the CI.
     bootstrap_distribution : np.ndarray or None
-        Bootstrap t* distribution (finite-filtered, so its length may be
-        below ``n_bootstrap``); ``None`` when the degenerate guard fired.
+        Bootstrap t* distribution. A draw without variance has a signed
+        infinite statistic; one without variance and numerator has none and
+        is left out, so the length may be below ``n_bootstrap``. ``None``
+        when the degenerate guard fired.
     n_dropped : int
         Observations dropped for non-finite ``y`` (warned).
     """

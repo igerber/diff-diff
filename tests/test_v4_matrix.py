@@ -1388,9 +1388,9 @@ def _changes_at_4_0(row):
       AT 4.0 but remove/deprecate nothing, so they appear in the guide's
       "Remaining 4.0 changes" prose, not the ledger-derived appendix.
     - ``M-062``, ``M-063``: aliases, introduce-only / all lifecycle fields null.
-    - ``M-031``, ``M-082``: ``deprecated_in: 3.9`` with ``removed_in: null``, because
+    - ``M-030``, ``M-031``, ``M-082``: ``deprecated_in: 3.9`` with ``removed_in: null``, because
       the NAME ``time`` survives with a new meaning. Their 4.0 enforcement rows
-      (``M-085`` and ``M-083`` respectively) DO qualify and carry the raise.
+      (``M-158``, ``M-085`` and ``M-083`` respectively) DO qualify and carry the raise.
     - ``M-008``: ``decision_due: 4.0``, decided at the 4.0-cut framing (``status: done``,
       ``decided_default: off`` - evaluated, kept off). ``decision_due`` is deliberately NOT
       part of this predicate: a kept-off decision changes nothing a user must act on, so

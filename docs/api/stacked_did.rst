@@ -28,6 +28,13 @@ StackedDiD
 
 Main estimator class for Stacked Difference-in-Differences.
 
+A standard error at the rounding level of the outcome (positive, but at most
+``1e-12`` of its largest magnitude, as on data without noise) is reported as NaN
+with its t-statistic, p-value and confidence interval, and one
+``RuntimeWarning`` names the affected estimates. The point estimates are kept.
+A withheld event time also leaves the event-study covariance. With
+``survey_design=``, data without noise can still give finite inference.
+
 .. autoclass:: diff_diff.StackedDiD
    :no-index:
    :members:

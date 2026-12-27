@@ -533,7 +533,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 )
             if boot_replay is None and jackknife is None:
                 screen.rows(effects, "group")
-            screen.warn(estimator, ("group",), stacklevel=3)
+            screen.warn(estimator, ("group",))
             return self._group_effects_to_aggregation(effects, kit)
 
         # event_study -> the unified EventStudyResults container (row M-092)
@@ -585,7 +585,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
             es_vcov, es_vcov_index = drop_withheld_horizons(
                 es_vcov, es_vcov_index, screen.rows(es.effects, "event")
             )
-        screen.warn(estimator, ("event",), stacklevel=3)
+        screen.warn(estimator, ("event",))
         # `build_event_study_surface` reads the surface off a RESULTS object.
         # Under the immutability contract we cannot populate `self`, so a
         # throwaway carrier holds the freshly computed values.

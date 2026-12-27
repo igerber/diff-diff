@@ -45,15 +45,16 @@ as the synthetic is forced sparse. All leave the analytical inference fields NaN
 **Confidence sets by test inversion (Firpo & Possebom 2018 §4, opt-in):**
 :meth:`~diff_diff.SyntheticControlResults.test_sharp_null` tests a sharp null
 ``H_0: alpha_1t = f(t)`` (a scalar constant effect, or a post-period effect path) by
-re-ranking the stored in-space placebo gaps — no refits, and ``test_sharp_null(0)`` is
-identically ``placebo_p_value`` — and
+re-ranking the stored in-space placebo gaps, shifted as the null implies — no refits, and
+``test_sharp_null(0)`` is identically ``placebo_p_value`` — and
 :meth:`~diff_diff.SyntheticControlResults.confidence_set` (``family="constant"`` or
 ``"linear"``) inverts that test into a confidence set for the effect path: a
 constant-effect interval (Eqs. 15–16) or a linear-slope set (Eqs. 17–18), with the
 paper's strict ``p > gamma`` membership (Eq. 14), computed by exact piecewise-constant
 breakpoint inversion (or a fixed grid when ``bounds=`` is supplied). The set is
-summarized on ``effect_confidence_set`` and returned by
-:meth:`~diff_diff.SyntheticControlResults.get_confidence_set_df`; the analytical
+summarized on ``effect_confidence_set`` (endpoints, contiguity, status);
+:meth:`~diff_diff.SyntheticControlResults.get_confidence_set_df` returns an inspection
+grid of p-values, whose accepted points need not reach the endpoints. The analytical
 ``conf_int`` stays NaN (this is a separate permutation set at level ``1 - gamma``,
 possibly a set / unbounded / non-contiguous).
 

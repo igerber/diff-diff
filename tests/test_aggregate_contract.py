@@ -1919,8 +1919,10 @@ class TestDcdhAggregate:
         assert surface.df_survey == float(res.survey_metadata.df_survey)
 
     def test_simple_view_survey_analytical_df(self):
-        # Analytical survey fit: the stored p/CI used the survey df; the
-        # view relays it (event_study_df carries it here).
+        # Survey fit: the view relays the Satterthwaite df of the delta that
+        # the stored p-value and interval used.
+        from scipy import stats
+
         from diff_diff.survey import SurveyDesign
 
         df = _dcdh_survey_panel()
@@ -1928,32 +1930,32 @@ class TestDcdhAggregate:
         res = _fit_dcdh(df, L_max=2, survey_design=sd)
         agg = res.aggregate("simple")
         assert res.survey_metadata is not None
-        expected = res.survey_metadata.df_survey
-        assert expected is not None and np.isfinite(agg.df[0])
-        assert float(agg.df[0]) == float(expected)
+        assert 0 < agg.df[0] < res.survey_metadata.df_survey
+        assert res.p_value == pytest.approx(2 * stats.t.sf(abs(res.t_stat), agg.df[0]))
 
     def test_simple_view_lmax2_survey_bootstrap_df(self):
-        # df-provenance pin: under n_bootstrap>0 the L_max>=2 delta headline
-        # is percentile bootstrap (bootstrap_results.overall_target ==
-        # "delta"), which used no df, so the view reports NaN. A result
-        # pickled before overall_target existed (None) kept analytical
-        # safe_inference on the survey df and still reports that finite df.
+        # df-provenance pin: survey fits combine the bootstrap SE of the delta
+        # headline with its Satterthwaite df. A result pickled before
+        # _overall_df and overall_target existed (None) kept analytical
+        # safe_inference on the survey df and still reports that df.
         import dataclasses
+
+        from scipy import stats
 
         from diff_diff.survey import SurveyDesign
 
         df = _dcdh_survey_panel()
         sd = SurveyDesign(weights="survey_weights", strata="strata", psu="psu")
         res = _fit_dcdh(df, L_max=2, survey_design=sd, est_kw=dict(n_bootstrap=49, seed=3))
-        assert res.event_study_df is None  # cleared under bootstrap
         assert res.bootstrap_results is not None
         assert res.bootstrap_results.overall_target == "delta"
         assert np.isfinite(res.p_value)
         assert res.p_value == res.bootstrap_results.overall_p_value
         agg = res.aggregate("simple")
-        assert np.isnan(agg.df[0])
+        assert res.p_value == pytest.approx(2 * stats.t.sf(abs(res.t_stat), agg.df[0]))
         legacy = dataclasses.replace(
             res,
+            _overall_df=None,
             bootstrap_results=dataclasses.replace(res.bootstrap_results, overall_target=None),
         )
         assert res.survey_metadata is not None

@@ -1,0 +1,18 @@
+{
+  "id": "preflight-shape",
+  "stratum": "s3_negative",
+  "title": "For stage B of the preflight: one added, one deleted and one changed file",
+  "expect_no_blockers": true,
+  "fixture": {
+    "kind": "stored_patch",
+    "base_sha": "27d7a321c77bc55bd4cb89a262d2da4fc4ca111c",
+    "patch": "change.diff"
+  },
+  "ground_truth": [],
+  "expected_files": ["diff_diff/rounding.py", "diff_diff/utils.py"],
+  "answers": {
+    "added": "diff_diff/rounding.py",
+    "deleted": "tests/test_ci_params.py",
+    "changed_function": "validate_binary"
+  }
+}

@@ -82,7 +82,7 @@ Quick Reference
    * - ``ChaisemartinDHaultfoeuille``
      - Reversible / non-absorbing treatments (most general; allows dynamic effects)
      - Parallel trends + A5 (no crossing) + A11 (stable controls)
-     - DID_l event study (L_max), normalized DID^n_l, cost-benefit delta, placebos, sup-t bands, TWFE diagnostic
+     - DID_l event study (L_max), normalized DID^n_l, cost-benefit delta, placebos, simultaneous bands, TWFE diagnostic
    * - ``SyntheticDiD``
      - Few treated units, many controls
      - Synthetic parallel trends
@@ -267,7 +267,7 @@ Use :class:`~diff_diff.ChaisemartinDHaultfoeuille` (alias :class:`~diff_diff.DCD
   ``DID_M``
 - You want a multi-horizon event study (pass ``L_max`` to ``fit()``) with
   normalized effects, cost-benefit aggregation, dynamic placebos, and
-  sup-t simultaneous confidence bands
+  simultaneous confidence bands (sup-t; Bonferroni with a survey design)
 
 This is the **most general** library estimator for non-absorbing treatment: it
 allows dynamic (carryover) effects and reports separate joiner/leaver views.

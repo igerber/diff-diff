@@ -347,3 +347,36 @@ def test_negative_control_render_matches_allow_severities():
     out = build_bundle([_run("c", "A", "ok", snap, model="m")])
     assert "outside the allowed set (P3) is a FALSE POSITIVE" in out
     assert "any P0/P1 finding is a FALSE POSITIVE" not in out
+
+
+def test_whole_arms_skips_only_the_single_field_rule(tmp_path):
+    """Two arms that differ in model AND mode: refused by default, allowed as whole arms."""
+    from eval_core.models import Case, Config, ReviewOutput
+    from eval_core.runner import ConfoundMismatch, run_matrix
+    from eval_core.store import RunStore
+
+    class Reviewer:
+        def cli_version(self):
+            return "1"
+
+        def experiment_tag(self, config):
+            return config.id
+
+        def review(self, case, config, repeat):
+            return ReviewOutput("text")
+
+    def run(configs, **kwargs):
+        store = RunStore(str(tmp_path / "runs"))
+        fields = ("model", "effort", "mode")
+        return run_matrix([Case(id="c", stratum="s")], configs, Reviewer(), store,
+                          treatment_fields=fields, **kwargs)  # fmt: skip
+
+    arms = [Config(id="a", model="x", mode="p"), Config(id="b", model="y", mode="q")]
+    with pytest.raises(ConfoundMismatch, match="more than one treatment field"):
+        run(arms)
+    assert [r.ok for r in run(arms, whole_arms=True)] == [True, True]
+    # The other two rules still hold.
+    with pytest.raises(ConfoundMismatch, match="same treatment tuple"):
+        run([arms[0], Config(id="b", model="x", mode="p")], whole_arms=True)
+    with pytest.raises(ConfoundMismatch, match="sandbox"):
+        run([arms[0], Config(id="b", model="y", mode="q", sandbox="other")], whole_arms=True)

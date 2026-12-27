@@ -1,0 +1,26 @@
+{
+  "read": "2026-12-24",
+  "unit": "US dollars per million tokens, standard tier",
+  "models": {
+    "gpt-6.2-sol": {
+      "input": 2.0, "cache_read": 0.1, "cache_write": 5.0, "output": 10.0,
+      "long": {"above": 272000, "input": 4.0, "cache_read": 0.2, "cache_write": 10.0, "output": 15.0},
+      "note": "Cache writes cost 2.50 for 30 minutes and 5.00 for 12 hours. Codex does not say which, so the higher one is used.",
+      "source": "https://developers.openai.com/api/docs/pricing"
+    },
+    "claude-opus-5-6": {
+      "input": 4.0, "cache_read": 0.2, "cache_write": 8.0, "cache_write_5m": 5.0, "output": 20.0,
+      "source": "https://platform.claude.com/docs/en/models/opus-5-6/overview"
+    },
+    "gemini-4-neon": {
+      "input": 3.0, "cache_read": 0.15, "cache_write": 3.0, "output": 15.0,
+      "note": "From 2027-01-12 a cache write costs 1.25 times the input price.",
+      "source": "https://aistudio.google.com/docs/pricing"
+    },
+    "gemini-4-carbon": {
+      "input": 4.0, "cache_read": 0.2, "cache_write": 4.0, "output": 20.0,
+      "note": "From 2027-01-12 a cache write costs 1.25 times the input price.",
+      "source": "https://aistudio.google.com/docs/pricing"
+    }
+  }
+}

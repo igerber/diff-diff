@@ -116,9 +116,7 @@ _EM_DASH = "—"
 
 # Rules each notebook violated when the guard was introduced. See the module
 # docstring: entries are deleted as notebooks are repaired, never added.
-KNOWN_VIOLATIONS: Dict[str, FrozenSet[str]] = {
-    "23_spillover_tva": frozenset({EXECUTED, EM_DASH}),
-}
+KNOWN_VIOLATIONS: Dict[str, FrozenSet[str]] = {}
 
 
 # --------------------------------------------------------------------------

@@ -5,11 +5,13 @@ import pandas as pd
 import pytest
 
 from diff_diff import (
+    CallawaySantAnna,
     DEFFDiagnostics,
     DifferenceInDifferences,
     SurveyDesign,
     compute_deff_diagnostics,
 )
+from diff_diff.survey import compute_survey_metadata
 
 # =============================================================================
 # Shared Fixtures
@@ -138,6 +140,85 @@ class TestSubpopulationAnalysis:
 
         # Subpopulation preserves the full PSU count
         assert resolved_subpop.n_psu >= resolved_subset.n_psu
+
+    def test_subpopulation_design_effect_ignores_excluded_rows(self, basic_did_data):
+        """The Kish design effect is that of the rows inside the subpopulation (#1101)."""
+        data = basic_did_data.copy()
+        data["treated"] = (data["first_treat"] > 0).astype(int)
+        data["post"] = (data["time"] >= 3).astype(int)
+        mask = data["unit"] < 60
+        sd = SurveyDesign(weights="weight", strata="stratum", psu="psu")
+        new_sd, new_data = sd.subpopulation(data, mask)
+
+        def fit(frame, design):
+            return (
+                DifferenceInDifferences()
+                .fit(
+                    frame,
+                    outcome="outcome",
+                    treatment="treated",
+                    post="post",
+                    survey_design=design,
+                )
+                .survey_metadata
+            )
+
+        subpop = fit(new_data, new_sd)
+        filtered = fit(data[mask], sd)
+        w = data.loc[mask, "weight"].to_numpy()
+        np.testing.assert_allclose(
+            subpop.design_effect, len(w) * np.sum(w**2) / np.sum(w) ** 2, rtol=1e-12
+        )
+        np.testing.assert_allclose(subpop.design_effect, filtered.design_effect, rtol=1e-12)
+        np.testing.assert_allclose(subpop.effective_n, filtered.effective_n, rtol=1e-12)
+
+    @pytest.mark.parametrize("route", ["subpopulation", "missing_outcome"])
+    def test_staggered_design_effect_ignores_zero_weight_units(self, basic_did_data, route):
+        """Units outside the domain, or without an outcome, do not raise the DEFF (#1101)."""
+        data = basic_did_data.copy()
+        mask = data["unit"] % 4 != 0
+        sd = SurveyDesign(weights="weight", strata="stratum", psu="psu")
+
+        def fit(frame, design):
+            return (
+                CallawaySantAnna()
+                .fit(
+                    frame,
+                    outcome="outcome",
+                    unit="unit",
+                    time="time",
+                    first_treat="first_treat",
+                    survey_design=design,
+                )
+                .survey_metadata
+            )
+
+        if route == "subpopulation":
+            new_sd, new_data = sd.subpopulation(data, mask)
+            meta = fit(new_data, new_sd)
+        else:
+            unobserved = data.copy()
+            unobserved.loc[~mask, "outcome"] = np.nan
+            with pytest.warns(UserWarning, match="outcome"):
+                meta = fit(unobserved, sd)
+        filtered = fit(data[mask], sd)
+        np.testing.assert_allclose(meta.design_effect, filtered.design_effect, rtol=1e-12)
+        np.testing.assert_allclose(meta.effective_n, filtered.effective_n, rtol=1e-12)
+
+    @pytest.mark.parametrize("scale", [1.0, 1e-160, 1e155])
+    @pytest.mark.parametrize(
+        "weights, deff",
+        [([2.0, 2.0, 2.0, 0.0], 1.0), ([3.0, 3.0, 1.0, 1.0, 0.0], 4 * 20 / 8**2)],
+    )
+    def test_kish_design_effect_does_not_depend_on_the_weight_scale(self, weights, deff, scale):
+        raw = np.array(weights) * scale
+        resolved = SurveyDesign(weights="w").resolve(pd.DataFrame({"w": weights}))
+        meta = compute_survey_metadata(resolved, raw)
+        n_positive = np.count_nonzero(raw)
+        np.testing.assert_allclose(meta.design_effect, deff, rtol=1e-12)
+        np.testing.assert_allclose(meta.effective_n, n_positive / deff, rtol=1e-12)
+        assert meta.sum_weights == np.sum(raw)
+        assert meta.weight_range == (0.0, raw.max())
 
     def test_subpopulation_mask_as_column_name(self, basic_did_data):
         """Mask can be a column name string."""

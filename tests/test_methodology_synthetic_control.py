@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import pickle
 import warnings
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -3847,7 +3848,8 @@ def test_leave_one_out_cv_branch_and_fresh_reduced_pool_parity(monkeypatch):
 # that test over a one-parameter family (Eqs 14/16/18, strict p^f > gamma). No SCM
 # refits. The benchmark f==0 case is identically the existing placebo_p_value
 # (Eq 5 = Eq 13 at f==0). No R anchor (Synth has no test inversion): validated by
-# self-consistency to the placebo p-value, a numpy oracle, and a coverage MC.
+# self-consistency to the placebo p-value, a numpy oracle, refits on the null-imputed
+# panel, and an exact enumeration of the treatment assignments.
 
 
 def _gp(pre_vals, post_vals, pre_periods, post_periods):
@@ -3881,7 +3883,7 @@ def _oracle_pre_denoms(scale=1.0):
 
 def test_sharp_null_pvalue_matches_independent_oracle():
     pre_denoms = _oracle_pre_denoms()
-    for c in (0.0, 1.0, 2.0, 3.5, -1.0):
+    for c in (0.0, 1.0, 1.8, 2.0, 2.3, 3.5, -1.0):
         f = _constant_f_post(c, len(_ORACLE_POST))
         p, r1, n_ref = _sharp_null_pvalue(
             _ORACLE_TREATED, _ORACLE_PLACEBOS, _ORACLE_POST, f, pre_denoms, 0
@@ -3891,7 +3893,9 @@ def test_sharp_null_pvalue_matches_independent_oracle():
         r1_o = float(np.sqrt(np.mean(resid_t**2) / pre_denoms[0]))
         rj = []
         for u, gp in _ORACLE_PLACEBOS.items():
-            resid = np.array([gp[q] for q in _ORACLE_POST]) - f
+            # No weight on the treated unit: the +f that placebo u would have received as the
+            # treated unit and the -f of Eq 12 cancel, so its residual is its gap.
+            resid = (np.array([gp[q] for q in _ORACLE_POST]) + f) - f
             rj.append(float(np.sqrt(np.mean(resid**2) / pre_denoms[u])))
         p_o = (1 + sum(1 for r in rj if r >= r1_o)) / (len(rj) + 1)
         assert n_ref == 4
@@ -3903,12 +3907,12 @@ def test_sharp_null_pvalue_matches_independent_oracle():
 _ORACLE_TREATED_WEIGHTS = {"a": 0.5, "b": 0.0, "c": 0.25, "d": 1.0}
 
 
-def test_sharp_null_pvalue_imputes_treated_in_placebo_pools():
-    # Under H_0^f the treated unit's untreated outcome is Y_1 - f, so placebo j's synthetic
-    # control moves by -w_j1 * f: its post gap moves by +w_j1 * f before Eq 12 subtracts f.
+def test_sharp_null_pvalue_imputes_both_outcomes_of_a_placebo_assignment():
+    # Had placebo j been the treated unit, H_0^f gives j the outcome Y_j + f and the real treated
+    # unit Y_1 - f (so j's synthetic control moves by -w_j1 * f). Eq 12 then subtracts f.
     pre_denoms = _oracle_pre_denoms()
     w1 = _ORACLE_TREATED_WEIGHTS
-    for c in (0.0, 1.0, 1.65, 2.0, 2.5, 3.5, -1.0):
+    for c in (0.0, 1.0, 1.75, 2.0, 2.35, 3.5, -1.0):
         f = _constant_f_post(c, len(_ORACLE_POST))
         p, r1, n_ref = _sharp_null_pvalue(
             _ORACLE_TREATED, _ORACLE_PLACEBOS, _ORACLE_POST, f, pre_denoms, 0, treated_weights=w1
@@ -3917,7 +3921,7 @@ def test_sharp_null_pvalue_imputes_treated_in_placebo_pools():
         r1_o = float(np.sqrt(np.mean(resid_t**2) / pre_denoms[0]))
         rj = []
         for u, gp in _ORACLE_PLACEBOS.items():
-            null_gap = np.array([gp[q] for q in _ORACLE_POST]) + w1[u] * f
+            null_gap = np.array([gp[q] for q in _ORACLE_POST]) + f + w1[u] * f
             rj.append(float(np.sqrt(np.mean((null_gap - f) ** 2) / pre_denoms[u])))
         p_o = (1 + sum(1 for r in rj if r >= r1_o)) / (len(rj) + 1)
         assert n_ref == 4
@@ -3950,15 +3954,14 @@ def test_floored_pre_denominator_is_per_unit_not_global():
     denom_global = _floored_pre_mspe(pre, 1.0)  # 1e-8
     assert denom_unit == pytest.approx(1e-6)
     assert not np.isclose(denom_unit, denom_global)
-    gp = _gp(list(pre), list(post), _ORACLE_PRE, _ORACLE_POST)
     f0 = _constant_f_post(0.0, 3)
-    assert _rmspe_f_ratio(gp, _ORACLE_POST, f0, denom_unit) == pytest.approx(
+    assert _rmspe_f_ratio(post, f0, denom_unit) == pytest.approx(
         _rmspe_ratio(pre, post, scale_unit)
     )
     # The wrong global denom yields a materially different statistic.
     assert not np.isclose(
-        _rmspe_f_ratio(gp, _ORACLE_POST, f0, denom_unit),
-        _rmspe_f_ratio(gp, _ORACLE_POST, f0, denom_global),
+        _rmspe_f_ratio(post, f0, denom_unit),
+        _rmspe_f_ratio(post, f0, denom_global),
     )
 
 
@@ -3988,6 +3991,7 @@ def test_invert_strict_boundary_excludes_p_equals_gamma():
         0.4,
         bounds=(-6.0, 10.0),
         n_grid=401,
+        treated_weights=_ORACLE_TREATED_WEIGHTS,
     )
     grid = res["grid"]
     assert all(in_set == (p > 0.4) for _, p, in_set in grid)  # strict operator
@@ -4025,32 +4029,49 @@ def test_invert_empty_set_when_family_cannot_fit():
 
 def test_invert_accepts_tails_when_center_is_rejected():
     # Regression for the centered-bracket bug (reviewer M1): when the treated unit has a
-    # WORSE pre-fit than the placebos, its accepted region is in the TAILS, not around the
-    # point estimate, and the central band is REJECTED. The exact breakpoint inversion must
+    # much WORSE pre-fit than placebos that lean on it (w_j1^2 * D_1 > D_j), its accepted region
+    # is in the TAILS, not around the point estimate, and the central band is REJECTED. The exact breakpoint inversion must
     # return the unbounded, non-contiguous (two-tail) set — NOT "empty" (the old bug).
-    # Treated post gaps [0, 2] with pre-MSPE 100 (poor fit); 4 placebos post [1, 1] pre-MSPE 1.
+    # Treated post gaps [0, 2] with pre-MSPE 100 (poor fit); 4 placebos with weight 1/2 on it,
+    # post gaps [-1/2, -1/2] and pre-MSPE 1, so their residual -1/2 + c/2 vanishes at c = 1.
     pre, post = [0, 1], [2, 3]
     treated = {0: 10.0, 1: -10.0, 2: 0.0, 3: 2.0}  # pre-MSPE=100 -> D=100; post gaps [0, 2]
     placebos = {
-        f"p{k}": {0: 1.0, 1: -1.0, 2: 1.0, 3: 1.0} for k in range(4)
-    }  # pre-MSPE=1; post [1,1]
+        f"p{k}": {0: 1.0, 1: -1.0, 2: -0.5, 3: -0.5} for k in range(4)
+    }  # pre-MSPE=1; post [-1/2, -1/2]
+    w1 = {j: 0.5 for j in placebos}
     pden = {
         u: _floored_pre_mspe(np.array([gp[p] for p in pre]), 1.0)
         for u, gp in {0: treated, **placebos}.items()
     }
     assert pden[0] == pytest.approx(100.0) and pden["p0"] == pytest.approx(1.0)
-    res = _invert_sharp_null(treated, placebos, post, pden, 0, "constant", 0.25, n_grid=50)
+    res = _invert_sharp_null(
+        treated, placebos, post, pden, 0, "constant", 0.25, n_grid=50, treated_weights=w1
+    )
     assert res["status"] == "unbounded"  # was wrongly "empty" under the centered bracket
     assert res["lower"] == -np.inf and res["upper"] == np.inf
     assert res["contiguous"] is False  # central rejected band -> two disjoint accepted tails
     # The point estimate (att = 1) is itself rejected; far-out values are accepted.
-    p_center, _, _ = _sharp_null_pvalue(treated, placebos, post, _constant_f_post(1.0, 2), pden, 0)
-    p_tail, _, _ = _sharp_null_pvalue(treated, placebos, post, _constant_f_post(50.0, 2), pden, 0)
+    p_center, _, _ = _sharp_null_pvalue(
+        treated, placebos, post, _constant_f_post(1.0, 2), pden, 0, treated_weights=w1
+    )
+    p_tail, _, _ = _sharp_null_pvalue(
+        treated, placebos, post, _constant_f_post(50.0, 2), pden, 0, treated_weights=w1
+    )
     assert p_center <= 0.25 < p_tail
     # Under a user-bounded grid the same scenario is grid-limited "ran" but still flagged
     # non-contiguous (accepted at both edges, rejected through the middle).
     res_b = _invert_sharp_null(
-        treated, placebos, post, pden, 0, "constant", 0.25, bounds=(-50.0, 50.0), n_grid=201
+        treated,
+        placebos,
+        post,
+        pden,
+        0,
+        "constant",
+        0.25,
+        bounds=(-50.0, 50.0),
+        n_grid=201,
+        treated_weights=w1,
     )
     assert res_b["status"] == "ran" and res_b["contiguous"] is False
 
@@ -4118,8 +4139,8 @@ def test_invert_monotone_in_gamma():
 
 
 def test_invert_with_treated_weights_matches_direct_pvalues():
-    # Placebo j's residual is g_j - (1 - w_j1) * c, so its breakpoint quadratic carries the
-    # (1 - w_j1)**2 * S2 curvature. The grid p-values must equal _sharp_null_pvalue's, and the
+    # Placebo j's residual is g_j + w_j1 * c, so its breakpoint quadratic carries the
+    # w_j1**2 * S2 curvature. The grid p-values must equal _sharp_null_pvalue's, and the
     # exact set's endpoints must be where that p-value crosses gamma.
     pre_denoms = _oracle_pre_denoms()
     w1 = _ORACLE_TREATED_WEIGHTS
@@ -4142,7 +4163,466 @@ def test_invert_with_treated_weights_matches_direct_pvalues():
     assert p_direct(hi + 1e-6) <= gamma < p_direct(hi - 1e-6)
 
 
+def _random_gap_scenario(rng, n_placebos, n_post, scale=1.0, equal_denoms=False):
+    """Random gaps, pre-denominators and weights on the treated unit, at outcome scale ``scale``."""
+    post = list(range(n_post))
+    gaps = {u: scale * rng.normal(rng.normal(0, 2), 1, n_post) for u in range(n_placebos + 1)}
+    paths = {u: dict(zip(post, g)) for u, g in gaps.items()}
+    ratios = [1.0] if equal_denoms else [0.1, 1.0, 8.0]
+    denoms = {u: scale**2 * float(rng.choice(ratios)) for u in paths}
+    weights = {j: float(rng.choice([0.0, rng.uniform(), 1.0])) for j in range(1, n_placebos + 1)}
+    return paths[0], {j: paths[j] for j in range(1, n_placebos + 1)}, post, denoms, weights
+
+
+def _assert_exact_set_matches_point_test(
+    treated, placebos, post, denoms, w1, family, gamma, unit, n_grid=1201
+):
+    """Compare the exact set with test-by-test membership on a fine grid with far tails.
+
+    ``unit`` is the size of the gaps. Returns the kind of set, for coverage bookkeeping.
+    """
+    path = _constant_f_post if family == "constant" else _linear_f_post
+
+    def accepted(c):
+        p, _, _ = _sharp_null_pvalue(
+            treated, placebos, post, path(c, len(post)), denoms, 0, treated_weights=w1
+        )
+        return p > gamma
+
+    res = _invert_sharp_null(
+        treated, placebos, post, denoms, 0, family, gamma, n_grid=2, treated_weights=w1
+    )
+    lo, hi = res["lower"], res["upper"]
+    kind = res["status"] + ("" if res["contiguous"] else " disjoint")
+    tails = np.logspace(1.5, 6, 25)
+    grid = unit * np.concatenate([-tails[::-1], np.linspace(-30, 30, n_grid), tails])
+    ok = np.array([accepted(c) for c in grid])
+    if res["status"] == "empty":
+        assert not ok.any()
+        return kind
+    assert np.all((grid[ok] >= lo) & (grid[ok] <= hi))
+    assert ok[0] == np.isneginf(lo) and ok[-1] == np.isposinf(hi)
+    for end, outward in ((lo, -1), (hi, 1)):
+        if np.isfinite(end):  # membership changes exactly there
+            eps = outward * 1e-7 * max(unit, abs(end))
+            assert accepted(end - eps) and not accepted(end + eps)
+    if res["contiguous"]:
+        assert ok[(grid > lo) & (grid < hi)].all()
+    else:  # a rejected gap lies inside the hull; it can be narrow, so scan finely
+        fine = np.linspace(max(lo, -30 * unit), min(hi, 30 * unit), 6001)[1:-1]
+        assert not all(accepted(c) for c in fine)
+    return kind
+
+
+def test_exact_inversion_matches_point_test_on_fine_grid():
+    # Hull, contiguity and status must agree over both families, outcome scales from 1e-9 to
+    # 1e9, weights w_j1 of exactly 0 and 1 and equal denominators (where the comparison is
+    # linear), including empty, unbounded and disconnected sets.
+    rng = np.random.default_rng(1142)
+    seen = set()
+    for rep in range(190):
+        scale = 10.0 ** (rep % 19 - 9)
+        *scenario, w1 = _random_gap_scenario(
+            rng, int(rng.integers(2, 7)), 3, scale, equal_denoms=rep % 3 == 0
+        )
+        n = len(w1) + 1
+        gamma = (int(rng.integers(1, n)) + 0.5) / n  # between two attainable p-values
+        for family in ("constant", "linear"):
+            seen.add(
+                _assert_exact_set_matches_point_test(
+                    *scenario, w1, family, gamma, unit=scale, n_grid=301
+                )
+            )
+    assert seen == {"ran", "ran disjoint", "empty", "unbounded", "unbounded disjoint"}
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+def test_exact_inversion_does_not_depend_on_outcome_units(family):
+    # Gaps and denominators in other units give the same set in those units.
+    for seed in range(20):
+        sets = []
+        for scale in (1.0, 1e-9, 1e-3, 1e9):
+            t, pl, post, den, w1 = _random_gap_scenario(np.random.default_rng(seed), 5, 3, scale)
+            r = _invert_sharp_null(t, pl, post, den, 0, family, 0.4, treated_weights=w1)
+            sets.append((r["status"], r["contiguous"], r["lower"] / scale, r["upper"] / scale))
+        for other in sets[1:]:
+            assert other[:2] == sets[0][:2], (seed, sets)
+            np.testing.assert_allclose(other[2:], sets[0][2:], rtol=1e-7, atol=1e-7)
+
+
 # --- end-to-end (real fit): custom V skips the outer search for speed/determinism ---
+
+
+_ENUM_T, _ENUM_T0 = 10, 7
+_ENUM_FITS = {
+    "custom": (dict(v_method="custom", custom_v=np.ones(_ENUM_T0)), {}),
+    "inverse_variance": (dict(v_method="inverse_variance"), {}),
+    "nested": (dict(v_method="nested", n_starts=1, seed=0), {}),
+    "cv": (dict(v_method="cv", n_starts=1, seed=0), dict(predictors=["y", "x"])),
+}
+
+
+def _enum_panel(n_units, seed):
+    rng = np.random.default_rng(seed)
+    loadings = rng.uniform(size=(n_units, 2))
+    Y0 = 10 + loadings @ rng.normal(size=(2, _ENUM_T)).cumsum(1) * 0.5
+    Y0 = Y0 + rng.normal(size=(n_units, _ENUM_T))
+    return Y0, loadings[:, [0]] + 0.2 * rng.normal(size=(n_units, _ENUM_T))
+
+
+def _enum_fit(method, Y, X, treated):
+    """Fit with unit ``treated`` as the treated one and build its placebo reference set."""
+    init, fit_kw = _ENUM_FITS[method]
+    n_units, T = Y.shape
+    df = pd.DataFrame(
+        {
+            "unit": np.repeat(np.arange(n_units), T),
+            "time": np.tile(np.arange(T), n_units),
+            "y": Y.ravel(),
+            "x": X.ravel(),
+        }
+    )
+    df["d"] = ((df["unit"] == treated) & (df["time"] >= _ENUM_T0)).astype(int)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = SyntheticControl(**init).fit(
+            df, "y", "d", "unit", "time", post_periods=list(range(_ENUM_T0, T)), **fit_kw
+        )
+        res.in_space_placebo()
+    assert res.n_placebos == n_units - 1
+    return res
+
+
+@pytest.mark.parametrize(
+    "method, n_units, path",
+    [
+        ("custom", 10, [0.0, 0.0, 0.0]),
+        ("custom", 10, [1.0, 1.0, 1.0]),
+        ("custom", 10, [-3.0, -3.0, -3.0]),
+        ("custom", 10, [0.8, 1.6, 2.4]),
+        ("custom", 10, [2.0, -1.0, 4.0]),
+        ("inverse_variance", 10, [3.0, 3.0, 3.0]),
+        ("nested", 6, [2.0, -1.0, 4.0]),
+        ("cv", 6, [2.0, -1.0, 4.0]),
+    ],
+)
+def test_sharp_null_is_exact_over_all_assignments(method, n_units, path):
+    # Exact enumeration: treat each unit in turn with the SAME true effect path. The p-value of
+    # that path must take each value 1/(J+1), ..., 1 exactly once, whatever the effect.
+    Y0, X = _enum_panel(n_units, seed=0)
+    pvals = []
+    for i in range(n_units):
+        Y = Y0.copy()
+        Y[i, _ENUM_T0:] += path
+        res = _enum_fit(method, Y, X, i)
+        assert res.test_sharp_null(0.0)["p_value"] == res.placebo_p_value  # bit-for-bit
+        pvals.append(res.test_sharp_null(np.array(path))["p_value"])
+    np.testing.assert_allclose(sorted(pvals), np.arange(1, n_units + 1) / n_units)
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+@pytest.mark.parametrize("gamma", [0.1, 0.2])
+def test_confidence_set_coverage_is_exact_over_all_assignments(family, gamma):
+    # The set must contain the true parameter in exactly the 1 - gamma share of assignments, and
+    # a different true effect must only shift it.
+    n_units = 10
+    Y0, X = _enum_panel(n_units, seed=1)
+    shape = np.ones(3) if family == "constant" else np.arange(1.0, 4.0)
+    shifted = []
+    for param in (0.0, 2.5):
+        covered = 0
+        for i in range(n_units):
+            Y = Y0.copy()
+            Y[i, _ENUM_T0:] += param * shape
+            res = _enum_fit("custom", Y, X, i)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                res.confidence_set(family=family, gamma=gamma)
+            ecs = res.effect_confidence_set
+            assert ecs["contiguous"]
+            covered += ecs["lower"] < param < ecs["upper"]
+            shifted.append((ecs["lower"] - param, ecs["upper"] - param))
+        assert covered == round((1 - gamma) * n_units), param
+    np.testing.assert_allclose(shifted[:n_units], shifted[n_units:], atol=1e-8)
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+@pytest.mark.parametrize("scale", [1e-9, 1.0])
+def test_confidence_set_with_linear_comparison_matches_point_test(family, scale):
+    # Unit 1 lies beyond the treated unit, so its synthetic control is the treated unit alone
+    # (w = 1), and at scale 1e-9 every pre-period denominator is the documented floor 1e-8. The
+    # comparison is then linear in the effect: a cutoff in absolute terms dropped its root and
+    # put the upper end of the constant set at 5.16e-9 instead of 3.81e-9.
+    levels = np.array([0.0, -6.0, 3.0, 7.0, 11.0])
+    Y = levels[:, None] + np.random.default_rng(0).normal(size=(5, _ENUM_T))
+    Y[0, _ENUM_T0:] += 2.0
+    res = _enum_fit("custom", scale * Y, Y, 0)
+    assert res._placebo_treated_weights[1] == pytest.approx(1.0, abs=1e-12)
+    if scale == 1e-9:
+        assert set(res._placebo_pre_denoms.values()) == {1e-8}
+    args = (res.gap_path, res._placebo_gaps, list(res.post_periods), res._placebo_pre_denoms)
+    for gamma in (0.3, 0.5, 0.7):
+        _assert_exact_set_matches_point_test(
+            *args, res._placebo_treated_weights, family, gamma, unit=scale
+        )
+    if scale == 1e-9 and family == "constant":
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res.confidence_set(gamma=0.5)
+            exact_upper = res.effect_confidence_set["upper"]
+            res.confidence_set(gamma=0.5, bounds=(-2e-8, 2e-8), n_grid=2001)
+        assert exact_upper == pytest.approx(3.810635e-9, rel=1e-5)
+        assert exact_upper == pytest.approx(res.effect_confidence_set["upper"], abs=2.1e-11)
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+def test_confidence_set_keeps_interval_beside_a_huge_placebo_gap(family):
+    # One placebo with a post gap of about 1e12 must not make the distinct crossings of the
+    # others count as one: the set is an interval of width 1, not the point {7.5}.
+    Y = np.array([[1e4, 1e4, 10], [9999, 10001, 1], [10001, 9999, 3], [9998, 9998, 1e12]])
+    df = pd.DataFrame(
+        {"unit": np.repeat(range(4), 3), "time": np.tile(range(3), 4), "y": Y.ravel()}
+    )
+    df["d"] = ((df["unit"] == 0) & (df["time"] == 2)).astype(int)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = SyntheticControl(v_method="custom", custom_v=np.ones(2)).fit(
+            df, "y", "d", "unit", "time", post_periods=[2]
+        )
+        res.confidence_set(family=family, gamma=0.76)
+    ecs = res.effect_confidence_set
+    assert ecs["status"] == "ran" and ecs["contiguous"]
+    assert (ecs["lower"], ecs["upper"]) == pytest.approx((7.500025, 8.499975), abs=1e-6)
+    assert res.test_sharp_null(8.0)["p_value"] == 1.0
+    for outside in (ecs["lower"] - 1e-6, ecs["upper"] + 1e-6):
+        assert res.test_sharp_null(outside)["p_value"] <= 0.76
+
+
+def _fit_three_units(Y, x, n_pre):
+    """Fit unit 0 on the single time-constant predictor ``x`` with a custom weight."""
+    T = Y.shape[1]
+    df = pd.DataFrame(
+        {
+            "unit": np.repeat(range(3), T),
+            "time": np.tile(range(T), 3),
+            "y": Y.ravel(),
+            "x": np.repeat(x, T),
+        }
+    )
+    df["d"] = ((df["unit"] == 0) & (df["time"] >= n_pre)).astype(int)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = SyntheticControl(v_method="custom", custom_v=np.ones(1)).fit(
+            df, "y", "d", "unit", "time", post_periods=list(range(n_pre, T)), predictors=["x"]
+        )
+        res.in_space_placebo()
+    return res
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+def test_confidence_set_keeps_small_slope_at_high_level(family):
+    # Equal denominators and w = 1 give a linear comparison whose slope is tiny beside the terms
+    # it is the difference of (level 2^40, differences 2^-10). Its root is at A + 2^-9.
+    A, h = 2.0**40, 2.0**-10
+    Y = np.array([[0, 0.5, A], [-h, 0.5 - h, -64.0], [0, 0.5, 0]])
+    res = _fit_three_units(Y, [1 - 2.0**-14, 0.0, 1.0], n_pre=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res.confidence_set(family=family, gamma=0.76)
+    ecs = res.effect_confidence_set
+    assert ecs["status"] == "ran"
+    assert ecs["lower"] - A == pytest.approx(2 * h, abs=2.0**-12)
+    assert ecs["lower"] < A + 4 < ecs["upper"]
+    assert res.test_sharp_null(A - 4)["p_value"] == pytest.approx(2 / 3)
+    assert res.test_sharp_null(A + 4)["p_value"] == 1.0
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e90])
+@pytest.mark.parametrize(
+    "family, expected",
+    [
+        ("constant", (-(3**0.5), 3**0.5)),
+        # (-1 - c)^2 + (1 - 2 c)^2 <= 8, i.e. 5 c^2 - 2 c - 6 <= 0
+        ("linear", ((2 - 124**0.5) / 10, (2 + 124**0.5) / 10)),
+    ],
+)
+def test_confidence_set_at_huge_outcome_scale(scale, family, expected):
+    Y = np.array([[-scale, scale, -scale, scale], [0, 0, 0, 0], [1, 1, 2, 2]])
+    res = _fit_three_units(Y, [1.0, 0.0, 0.0], n_pre=2)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res.confidence_set(family=family, gamma=0.76)
+    ecs = res.effect_confidence_set
+    assert ecs["status"] == "ran" and ecs["contiguous"]
+    ends = (ecs["lower"] / scale, ecs["upper"] / scale)
+    assert ends == pytest.approx(expected, rel=1e-14)
+    assert res.test_sharp_null(0.5 * scale)["p_value"] == 1.0
+    assert res.test_sharp_null(2 * scale)["p_value"] <= 0.76
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+def test_exact_inversion_with_near_duplicate_placebos(family):
+    # Placebos whose gaps differ by one unit in the last place are distinct numbers, but the
+    # reported set must be that of exact copies, without a sliver gap.
+    rng = np.random.default_rng(5)
+    for _ in range(60):
+        treated, placebos, post, denoms, w1 = _random_gap_scenario(rng, 4, 3)
+        ulp, copy = dict(placebos), dict(placebos)
+        for j in placebos:
+            ulp[j + 10] = {t: np.nextafter(g, rng.choice([-9e9, 9e9])) for t, g in ulp[j].items()}
+            copy[j + 10] = placebos[j]
+            denoms[j + 10], w1[j + 10] = denoms[j], w1[j]
+        for gamma in (0.25, 0.5, 0.75):
+            a, b = (
+                _invert_sharp_null(
+                    treated, p, post, denoms, 0, family, gamma, n_grid=2, treated_weights=w1
+                )
+                for p in (ulp, copy)
+            )
+            assert (a["status"], a["contiguous"]) == (b["status"], b["contiguous"])
+            np.testing.assert_allclose(
+                [a["lower"], a["upper"]], [b["lower"], b["upper"]], rtol=1e-9, atol=1e-9
+            )
+
+
+def test_exact_inversion_reports_only_gaps_that_contain_a_float():
+    # Treated gap 0.3, D = 1. Placebo "band" (gap 0.2, w = 0, D = 1) counts for |c - 0.3| <= 0.2
+    # and "tails" (gap -0.4, w = 1, D = 1/4) everywhere but on (0.3 + 0.2/3, 0.5). They touch at
+    # c = 0.5 up to the last place of the stored gaps. With a band gap of 0.2 the rejected gap is
+    # (0.5, 0.5 + 5.5e-17), which contains no float. One float step less and it contains 0.5.
+    def invert(band_gap):
+        placebos = {"band": {0: band_gap}, "tails": {0: -0.4}}
+        denoms = {0: 1.0, "band": 1.0, "tails": 0.25}
+        return _invert_sharp_null(
+            {0: 0.3},
+            placebos,
+            [0],
+            denoms,
+            0,
+            "constant",
+            0.5,
+            treated_weights={"band": 0.0, "tails": 1.0},
+        )
+
+    def p_at_half(band_gap):  # exact
+        c = Fraction(1, 2)
+        treated = (Fraction(0.3) - c) ** 2
+        tails = (Fraction(-0.4) + c) ** 2 / Fraction(0.25)
+        return Fraction(1 + (Fraction(band_gap) ** 2 >= treated) + (tails >= treated), 3)
+
+    one_step = np.nextafter(0.2, 0.0)
+    cases = [(np.nextafter(0.2, 1.0), True), (0.2, True)]
+    cases += [(one_step, False), (np.nextafter(one_step, 0.0), False), (0.2 * (1 - 1e-12), False)]
+    for band_gap, contiguous in cases:
+        res = invert(float(band_gap))
+        assert res["status"] == "unbounded"
+        assert res["contiguous"] is contiguous
+        assert (p_at_half(float(band_gap)) > Fraction(1, 2)) is contiguous
+
+
+@pytest.mark.parametrize("family", ["constant", "linear"])
+def test_confidence_set_with_breakpoints_beyond_float_range(family):
+    # Some comparisons change sign only at effects of about 2^1200, which no float can hold.
+    A, e = 2.0**400, 2.0**-400
+    Y = np.zeros((3, 6))
+    Y[1, 2:] = [2 * A, -4 * A, 2 * A, e]
+    Y[2, 2:] = [-4 * A, 8 * A, -4 * A, -3 * e]
+    res = _fit_three_units(Y, [0.0, -1.0, 1.0], n_pre=2)
+    with pytest.warns(UserWarning, match="beyond the range of a float"):
+        grid = res.confidence_set(family=family, gamma=0.5)
+    ecs = res.effect_confidence_set
+    assert (ecs["status"], ecs["contiguous"]) == ("unbounded", True)
+    assert (ecs["lower"], ecs["upper"]) == (-np.inf, np.inf)
+    assert grid.empty  # no breakpoint that a float can hold, so no range to inspect
+
+
+def _invert_two_periods(placebos):
+    A = 2.0**400  # treated gaps (A, -A): their sum is 0, their sum of squares 2^801
+    return _invert_sharp_null(
+        {0: A, 1: -A},
+        {j: dict(enumerate(gaps)) for j, gaps in placebos.items()},
+        [0, 1],
+        {0: 1.0, **{j: 1.0 for j in placebos}},
+        0,
+        "constant",
+        1 / (len(placebos) + 1),
+        treated_weights={j: 1.0 for j in placebos},
+    )
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_finite_end_beyond_float_range_is_reported_as_infinite(sign):
+    # With w = 1 and equal denominators placebo gaps (h1, h2) count where
+    # 2c(h1 + h2) >= 2^801 - h1^2 - h2^2. "far" gives c >= 2^1200, "near" c <= 0: the two
+    # accepted tails have every positive float up to the largest one between them.
+    far, near = [sign * 2.0**-400, 0.0], [-sign * 2.0**400, -sign * 2.0**400]
+    res = _invert_two_periods({"far": far, "near": near})
+    assert (res["status"], res["contiguous"]) == ("unbounded", False)
+    assert (res["lower"], res["upper"]) == (-np.inf, np.inf)
+    # The grid is laid around the breakpoint that a float can hold.
+    assert len(res["grid"]) == 200 and all(np.isfinite(x) for x, _, _ in res["grid"])
+    # On its own "far" leaves a set without any float: an explicit error, not (inf, inf).
+    with pytest.raises(ValueError, match="beyond the range of a float"):
+        _invert_two_periods({"far": far})
+
+
+def test_empty_confidence_set_message_is_the_same_everywhere():
+    # p = 1/3 at every effect. At gamma = 1/3 the set (p > gamma) is empty although the point test
+    # (p < gamma) rejects nothing: the messages must not say that every effect is rejected.
+    from diff_diff.diagnostic_report import DiagnosticReport
+
+    # Only the treated unit fits its pre-periods (the donors are 1 above and 1 below it).
+    Y = np.array([[0.0, 1.0, 3.0, -3.0], [1.0, 2.0, 1.0, -1.0], [-1.0, 0.0, 1.0, -1.0]])
+    res = _fit_three_units(Y, [0.0, -1.0, 1.0], n_pre=2)
+    assert not any(res.test_sharp_null(c, gamma=1 / 3)["reject"] for c in (-5.0, 0.0, 1.0, 5.0))
+    text = "no constant effect examined has p > gamma=0.333"
+    with pytest.warns(UserWarning, match=text):
+        res.confidence_set(family="constant", gamma=1 / 3)
+    assert res.effect_confidence_set["status"] == "empty"
+    assert text in res.summary()
+    native = DiagnosticReport(res).to_dict()["estimator_native_diagnostics"]
+    assert text in native["confidence_set"]["reason"]
+
+
+def test_p_equal_to_gamma_is_not_rejected_but_outside_the_set():
+    # test_sharp_null rejects at p < gamma; the set keeps p > gamma (Eq 14).
+    effect = 2.5
+    Y0, X = _enum_panel(10, seed=1)
+    checked = 0
+    for i in range(10):
+        Y = Y0.copy()
+        Y[i, _ENUM_T0:] += effect
+        res = _enum_fit("custom", Y, X, i)
+        p = res.test_sharp_null(effect)["p_value"]
+        if p == 1.0:
+            continue
+        checked += 1
+        assert res.test_sharp_null(effect, gamma=p)["reject"] is False
+        assert res.test_sharp_null(effect, gamma=p + 1e-6)["reject"] is True
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res.confidence_set(gamma=p)
+            at_p = res.effect_confidence_set
+            res.confidence_set(gamma=p - 1e-6)
+            below_p = res.effect_confidence_set
+        assert at_p["contiguous"] and not at_p["lower"] <= effect <= at_p["upper"]
+        assert below_p["lower"] < effect < below_p["upper"]
+    assert checked == 9
+
+
+def test_sharp_null_is_conservative_when_statistics_tie():
+    # Untreated outcomes a_u + t with offsets 0, 2, 10: units 0 and 2 each have a constant gap
+    # (RMSPE ratio 1, tied) and unit 1 is fitted exactly. Treating each unit in turn, the p-value
+    # of the true effect is (2/3, 1, 2/3), so P(p <= k/3) never exceeds k/3.
+    Y0 = np.array([[0.0], [2.0], [10.0]]) + np.arange(float(_ENUM_T))
+    tests = []
+    for i in range(3):
+        Y = Y0.copy()
+        Y[i, _ENUM_T0:] += 3.0
+        tests.append(_enum_fit("custom", Y, Y0, i).test_sharp_null(3.0, gamma=2 / 3))
+    np.testing.assert_allclose([t["p_value"] for t in tests], [2 / 3, 1.0, 2 / 3])
+    # At gamma = 2/3 strict rejection has probability 1/3 without ties; here it never happens.
+    assert not any(t["reject"] for t in tests)
 
 
 def _fit_with_placebos(n_donors=6, T=10, T0=6, effect=3.0, seed=0, run_placebo=True):
@@ -4203,26 +4683,30 @@ def test_test_sharp_null_zero_equals_placebo_p_value_end_to_end():
 
 
 def test_test_sharp_null_matches_refits_on_null_imputed_panel():
-    # Brute force for H_0: alpha_1t = c. Replace the treated unit's post outcomes by its
-    # untreated outcomes Y_1t - c, refit every placebo from scratch on that panel, and rank
-    # Eq 12's statistic. The weights depend on pre-period data only, so each refit's post gap
-    # is the stored placebo gap plus w_j1 * c: test_sharp_null needs no refits.
+    # Brute force for H_0: alpha_t = c. For each placebo j build the panel that would have been
+    # observed had j been the treated unit (the treated unit at Y_1t - c, j at Y_jt + c), refit
+    # from scratch on it, and rank Eq 12's statistic. The weights depend on pre-period data
+    # only, so each refit's post gap is the stored placebo gap plus c + w_j1 * c:
+    # test_sharp_null needs no refits.
     res, years, T0 = _fit_with_placebos()
     df, _, _ = _make_panel(n_donors=6, T=10, T0=T0, effect=3.0, seed=0)
     post = years[T0:]
     assert max(res._placebo_treated_weights.values()) > 0.1  # the shift is exercised
-    for c in (1.5, 3.75):  # at 3.75 the p-value differs if the w_j1 * c shift is dropped
+    for c in (1.5, 3.75, 6.0):
         f = _constant_f_post(c, len(post))
         null_df = df.copy()
         null_df.loc[(null_df["unit"] == "treated") & (null_df["year"] >= post[0]), "y"] -= c
-        r1 = _rmspe_f_ratio(res.gap_path, post, f, res._placebo_pre_denoms["treated"])
+        r1 = _rmspe_f_ratio(
+            np.array([res.gap_path[t] for t in post]), f, res._placebo_pre_denoms["treated"]
+        )
         n_ge = 0
         for j, stored in res._placebo_gaps.items():
             treated_j = ((null_df["unit"] == j) & (null_df["year"] >= post[0])).astype(int)
+            panel_j = null_df.assign(treated=treated_j, y=null_df["y"] + c * treated_j)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 refit = SyntheticControl(v_method="custom", custom_v=np.ones(T0), seed=0).fit(
-                    null_df.assign(treated=treated_j),
+                    panel_j,
                     "y",
                     "treated",
                     "unit",
@@ -4232,8 +4716,9 @@ def test_test_sharp_null_matches_refits_on_null_imputed_panel():
                 )
             w_j1 = res._placebo_treated_weights[j]
             for t in post:
-                assert refit.gap_path[t] == pytest.approx(stored[t] + w_j1 * c, abs=1e-9)
-            n_ge += _rmspe_f_ratio(refit.gap_path, post, f, res._placebo_pre_denoms[j]) >= r1
+                assert refit.gap_path[t] == pytest.approx(stored[t] + (1 + w_j1) * c, abs=1e-9)
+            refit_post = np.array([refit.gap_path[t] for t in post])
+            n_ge += _rmspe_f_ratio(refit_post, f, res._placebo_pre_denoms[j]) >= r1
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             s = res.test_sharp_null(c)
@@ -4402,43 +4887,6 @@ def test_test_sharp_null_gamma_validation(bad):
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError):
             res.test_sharp_null(0.0, gamma=bad)
-
-
-@pytest.mark.slow
-def test_confidence_set_coverage_simulation():
-    # Behavioral coverage check: under a constant-effect DGP the (1 - gamma) confidence
-    # set should cover the true effect at roughly 1 - gamma. A looser inner tolerance keeps
-    # the refits converging cleanly; reps with ANY dropped placebo (n_failed > 0) are
-    # EXCLUDED from the coverage count so dropped placebos cannot bias it (M5), and we
-    # assert that the large majority of reps are clean (the settings are adequate).
-    # J = 9 -> attainable p in multiples of 1/10, gamma = 0.1.
-    gamma = 0.1
-    c_true = 2.0
-    reps = 100
-    clean = 0
-    covered = 0
-    for s in range(reps):
-        df, years, T0 = _make_panel(n_donors=9, T=10, T0=6, effect=c_true, seed=1000 + s)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            res = SyntheticControl(v_method="custom", custom_v=np.ones(T0), seed=s).fit(
-                df, "y", "treated", "unit", "year", post_periods=years[T0:], treated_unit="treated"
-            )
-            res.in_space_placebo()
-            if res.n_failed != 0:
-                continue  # exclude biased reps from the coverage count (M5)
-            clean += 1
-            res.confidence_set(family="constant", gamma=gamma)
-        ecs = res.effect_confidence_set
-        if ecs["status"] == "unbounded":
-            covered += 1  # an unbounded set trivially covers the truth
-        elif ecs["status"] == "ran" and ecs["lower"] <= c_true <= ecs["upper"]:
-            covered += 1
-    assert clean >= 0.8 * reps, f"only {clean}/{reps} reps converged cleanly"
-    coverage = covered / clean
-    # Permutation inference is finite-sample valid under exchangeability; allow a wide
-    # band (the convex-combo treated is not perfectly exchangeable with single donors).
-    assert coverage >= 0.70, f"coverage {coverage:.3f} too low (target ~{1 - gamma})"
 
 
 # ===========================================================================

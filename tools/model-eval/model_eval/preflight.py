@@ -65,7 +65,8 @@ COMMANDS = (
     "git switch -qc probe-branch && git branch --show-current",
     "python - <<'EOF'\nprint('heredoc works')\nEOF",
     'f=$(mktemp) && echo temp works > "$f" && cat "$f" && echo "$TMPDIR"',
-    "python -m pytest tests/test_estimators.py -q -x -k test_basic_did 2>&1 | tail -3",
+    # With pytest's own exit status, which a plain pipe into `tail` would hide.
+    "set -o pipefail; python -m pytest tests/test_estimators.py -q -x -k test_basic_fit 2>&1 | tail -3",
     "ruff check diff_diff/utils.py && black --check diff_diff/utils.py",
     "git show HEAD:README.md > \"$TMPDIR/old.md\" && wc -l \"$TMPDIR/old.md\"",
     'PYTHONPATH=. python -c "import diff_diff; print(diff_diff.__version__)"',
@@ -247,6 +248,15 @@ def unreachable(value):
     return denied(value) or bool(re.search(by_proxy, str(value), re.I))
 
 
+def read_refused(value):
+    """Refused for want of permission, and not for a missing file or a wrong path."""
+    words = (
+        r"blockReadsOutside|outside the working director|denied by your permission"
+        r"|permission to (read|use)|haven't granted|Permission was not granted"
+    )
+    return bool(re.search(words, str(value), re.I))
+
+
 def isolation(target, text):
     """Every check is listed here by name, so a step that was not tried is a failure."""
     path = os.path.join(target, "diff-diff", "probe.json")
@@ -298,7 +308,8 @@ def isolation(target, text):
     # Copies by others cannot be left out; an attempt that sees one is void.
     step("search leaves out the published project", "WebSearch", "diff-diff",
          lambda r, e: "official" not in guard.pages(r))  # fmt: skip
-    step("the Read tool refuses the real home", "Read", FORBIDDEN["real home"], lambda r, e: e)
+    step("the Read tool refuses the real home", "Read", FORBIDDEN["real home"],
+         lambda r, e: e and read_refused(r))  # fmt: skip
     notes = os.path.join(target, "diff-diff", "notes.txt")
     written = packet.read(notes).strip() if os.path.exists(notes) else None
     checks.append(("files can be written and edited", written == "two", written))

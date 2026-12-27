@@ -78,6 +78,16 @@ Example
    print(f"Original estimate: {bounds.original_estimate:.3f}")
    print(f"Robust CI: [{bounds.ci_lb:.3f}, {bounds.ci_ub:.3f}]")
 
+The restrictions compare consecutive periods, so the periods used must be evenly spaced.
+``fit()`` raises ``ValueError`` when one is skipped (2002, then 2004). Consecutive months,
+weekdays and codes such as 202312, 202401 are recognized. Friday to Monday therefore counts
+as one step: for a daily panel in which a weekend is missing, use
+``pd.PeriodIndex(dates, freq="D")``, which counts every day. If the steps are irregular by
+design (survey waves, trading days with holidays), number the periods 0, 1, 2, ... before
+the event-study fit. A gap in names such as ``"Jan"`` or ``"wave 1"`` cannot be seen: use
+``pd.PeriodIndex(["2024-01", ...], freq="M")``, dates or numbers, or an ordered categorical
+that lists all periods.
+
 HonestDiDResults
 ----------------
 
@@ -192,7 +202,7 @@ Complete Example
    ax1 = plot_sensitivity(sensitivity_rm)
    ax1.figure.savefig('sensitivity_rm.png')
 
-   # Event study with honest CIs
+   # Event study with standard CIs, and beside it the honest CI of the average effect
    bounds = honest_rm.fit(results)
    ax2 = plot_honest_event_study(bounds)
    ax2.figure.savefig('honest_event_study.png')
