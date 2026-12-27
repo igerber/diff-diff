@@ -615,26 +615,36 @@ row measures. Report all the ones you ran; do not pick one by its results.
 The report lists every specification this analysis fitted, not only the one it
 presents. A `with FitLedger() as ledger:` block holds only this analysis: use all
 its entries. A project ledger also holds earlier work, so select this analysis's
-fits by `label`, `script` or `recorded_at`. A process of the analysis that did
+fits by `label`, `script` or `since`. A process of the analysis that did
 not record to the project has its fits only in its own `with` block: report
 those too, and each fit once.
 ```python
 from diff_diff import FitLedger
 
 ledger = FitLedger.from_project()
-fits = ledger.to_dataframe()           # one row per entry: class_name, status, att, ..., label
-mine = fits[fits["label"].fillna("").str.startswith("wage-2026-12-22/")]  # its agents
-# or by script, or recorded_at >= the start of this analysis
-entries = ledger.entries                      # a copy: read it once
-for i in mine.index:                          # what each specification was
-    entry = entries[i]
-    print(entry["class_name"], entry["source"], entry["params"], entry["arguments"])
+section = ledger.report(label="wage-2026-12-22/*")   # its agents; or script=, since=
+print(section)
 ```
+End the report with this section. It is Markdown: every fit with its data, estimate and
+interval and the settings in which the fits differ, then checks and failed calls. A fit
+without one overall estimate (an event study only, a regression) shows how many
+coefficients it has: report those from `ledger.to_dataframe()["coefficients"]`. Records
+made by diff-diff 4.3.0 or earlier can hold a `LinearRegression` SE that is only rounding
+residue, and `verify()` does not show it: take the SE from `get_se()` of the fit, run again
+if needed, or leave it out. The section says how many entries the filter left out. Mark the
+fits behind the headline, and say how the headline follows from them if it is not one of
+the estimates itself:
+```python
+rows = [0]                             # the row numbers in the section, or the results
+section = ledger.report(rows, "The estimate of row 0.", label="wage-2026-12-22/*")
+```
+For a `with` block, call `ledger.report(cs)` with the result itself. `ledger.entries` holds
+each entry in full.
 An entry whose `source` is a robustness helper (`run_placebo_test`,
 `HonestDiD.sensitivity_analysis`, ...) is a check, not another specification of
-the effect: report it as the check it is.
-From a terminal, `python -m diff_diff ledger show` lists the entries (time,
-script, label, class, estimate), without their settings.
+the effect: the section lists it under "Checks".
+From a terminal, `python -m diff_diff ledger report` prints the same section, and
+`python -m diff_diff ledger show` one line per entry.
 
 ### Report with and without covariates — REQUIRED
 

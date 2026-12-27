@@ -349,8 +349,8 @@ Assess identifying assumptions and size your study before committing to it.
       :link: 36_project_ledger
       :link-type: doc
 
-      Record every fit of every script and agent in a project, read them
-      back as one ledger, and see what an edited record shows.
+      Record every fit of every script and agent in a project, list them
+      all in the write-up, and see what an edited record shows.
 
 .. toctree::
    :maxdepth: 1

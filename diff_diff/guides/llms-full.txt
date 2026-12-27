@@ -3718,7 +3718,28 @@ ledger.to_dataframe()          # one row per entry: class_name, source, status, 
 ledger.entry_for(cs)           # the entry whose fit returned cs
 text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
+print(ledger.report(cs))       # Markdown section for the write-up: every fit, cs marked
 ```
+
+`report(presented=NOT_SUPPLIED, derivation=None, *, label=None, script=None, since=None)`
+returns a string: the settings in which the fits differ, data, estimates and
+intervals, robustness checks, failed calls, and what the list can miss. End the
+report with it. A fit without one overall estimate (an event study only, a
+`LinearRegression`) shows its number of coefficients: report those from
+`to_dataframe()["coefficients"]`. Records made by diff-diff 4.3.0 or earlier can
+hold a `LinearRegression` SE that is only rounding residue, and `verify()` does not
+show it: take the SE from `get_se()` of the fit, run again if needed, or leave it out.
+- `presented`: the fits behind the headline, as results, entries, row numbers
+  (position in `entries`, from 0) or a list of these. A result of `aggregate()`
+  stands for its fit if it was computed while fits were recorded. In another process, or for
+  a ledger loaded from JSON, use row numbers.
+- `derivation`: one sentence on how the headline was computed from them, printed
+  as the author's statement.
+- `label`, `script` (project only; `*` and `?` are wildcards) and `since` (ISO
+  text, UTC without an offset, or a `datetime` with a time zone) select fits. The
+  section says how many are left out.
+- `ValueError` for an object the ledger did not record, a failed call, or a row
+  the filters leave out.
 
 Project ledger: when the user has turned it on, the processes in the project that
 import diff-diff record their fits; each that records prints one line on stderr
@@ -3734,9 +3755,11 @@ ledger.verify()                     # None, or the first problem (edited, missin
 FitLedger.project_off()             # stops recording, keeps the records
 ```
 
-From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show`
+From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show` / `report`
 (the project folder as an optional last argument). `show` prints the summary and
-one line per entry, and exits 1 when the records do not verify.
+one line per entry with its row number; `report` prints the section of `report()`
+(`--label`, `--script`, `--since`, `--presented ROW`, `--derivation TEXT`). Both exit
+1 when the records do not verify.
 
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
 afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
