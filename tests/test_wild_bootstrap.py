@@ -2058,17 +2058,19 @@ class TestAbsorbedProjection:
         import diff_diff.utils as du
 
         effects = self._doubling(steps)
-        D = np.column_stack([pd.get_dummies(e).to_numpy(float) for e in effects])
-        U, _, _ = np.linalg.svd(D, full_matrices=False)
-        U = U[:, : D.shape[1] - 2]  # the constant is in all three effects
-        z = np.random.default_rng(2).normal(size=(len(D), 1)) + 500 * U[:, -1:]
+        # One dummy per distinct combination spans the same space and is well
+        # conditioned. An SVD of the three sets of dummies is not: at 42 steps it
+        # is off by more than the tolerance, depending on the BLAS.
+        cell = pd.DataFrame(effects.T).groupby([0, 1, 2]).ngroup()
+        first = (effects == [[1], [0], [0]]).all(axis=0)
+        z = np.random.default_rng(2).normal(size=(effects.shape[1], 1)) + 500 * first[:, None]
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             out = du._AbsorbedProjection(list(effects))(z)
-        expected = z - U @ (U.T @ z)
+        expected = z - pd.DataFrame(z).groupby(cell).transform("mean").to_numpy()
         if accurate:
             assert not caught
-            np.testing.assert_allclose(out, expected, atol=1e-4)
+            np.testing.assert_allclose(out, expected, atol=1e-7)
         else:
             assert np.abs(out - expected).max() < 5  # of the 500 put in
             assert len(caught) == 1 and "removed accurately" in str(caught[0].message)
