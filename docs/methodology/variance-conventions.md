@@ -36,8 +36,8 @@ rings=[0, 100].
 | `stacked_did_hc1` | 6 | 309, 309, 309 | **legitimate** | L1: k_total is clubSandwich CR1S by construction (stacked_did.py pins vcovCR(type='CR1S') at atol=1e-10); tail df converged in 3.9 (M-127): t(pooled residual df n_eff - k_kept) via the df_convention knob (was silent normal theory; stacked rows make the residual df large, so z -> t is a convention alignment) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
 | `lpdid_pre2_post2` | 4, 4, 5, 5, 5, 6 | 59, 59, 59, 59, 59, 59 | **legitimate** | L2: G-1 tail df (Stata/fixest convention) — since 3.9 the df_convention='cluster' DEFAULT on LPDiD (bit-identical; adopted at 3.9, the library-wide default since the 4.0 flip) |
 | `twfe_es_within_hc1_cluster_unit` | 11 | 290, 290, 290, 290, 290 | **legitimate** | TWFE event-study, within spec (4.0 cut, PR 4c-i): K_reference = 6 visible (intercept + 5 interactions) + rank(time given the absorbed, cluster-nested unit FE) = 5, i.e. 11; the full-dummy form would read 70 visible minus the 59 cluster-nested unit dummies = 11 Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
-| `twfe_es_pooled_hc1_cluster_time` | 7 | 348, 348, 348, 348, 348 | **legitimate** | TWFE event-study, pooled spec (4.0 cut, PR 4c-i): the NESTED orientation of the built-in period dummies under a time cluster - 12 visible minus their rank 5 = 7 (under-subtraction is caught here; the unit-cluster within row catches over-) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
-| `lpdid_absorb_nested_cluster_grp` | 4, 4, 5, 5, 5, 6 | 1, 1, 1, 1, 1, 1 | **legitimate** | LPDiD absorb dummies nested in the cluster subtract their rank (adj -1 per horizon: region == grp here); _event_time stays counted (unit-level cluster does not nest time); G-1 tail df (L2) |
+| `twfe_es_pooled_hc1_cluster_time` | 7 | 348, 348, 348, 348, 348, None, None, None, None, None | **legitimate** | TWFE event-study, pooled spec (4.0 cut, PR 4c-i): the NESTED orientation of the built-in period dummies under a time cluster - 12 visible minus their rank 5 = 7 (under-subtraction is caught here; the unit-cluster within row catches over-) Explicit df_convention='residual' since the 4.0 default is G-1 (see the _default_df twin). |
+| `lpdid_absorb_nested_cluster_grp` | 4, 4, 5, 5, 5, 6 | 1, 1, 1, 1, 1, 1, None, None | **legitimate** | LPDiD absorb dummies nested in the cluster subtract their rank (adj -1 per horizon: region == grp here); _event_time stays counted (unit-level cluster does not nest time); G-1 tail df (L2) |
 | `imputation_default` | — | None | **legitimate** | L3: BJS imputation variance, not the shared CR1 sandwich |
 | `imputation_pretrends_event_study` | unpinned | 157, 157, 157, None, None, None, None, None | **legitimate** | pretrends lead regression: CR1 k = K_reference (D2 fixed); tail df converged in 3.9 (M-127): leads use t(residual df) via the df_convention knob (was silent normal theory); the None calls are the knob-independent BJS aggregates (L3) |
 | `two_stage_default` | — | None | **legitimate** | L3: Gardner two-stage variance, not the shared CR1 sandwich |
@@ -53,7 +53,7 @@ rings=[0, 100].
 | `sun_abraham_hc1_default_df` | 21 | 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `stacked_did_hc1_default_df` | 6 | 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `twfe_es_within_hc1_cluster_unit_default_df` | 11 | 59, 59, 59, 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
-| `twfe_es_pooled_hc1_cluster_time_default_df` | 7 | 5, 5, 5, 5, 5 | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
+| `twfe_es_pooled_hc1_cluster_time_default_df` | 7 | 5, 5, 5, 5, 5, None, None, None, None, None | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `imputation_pretrends_event_study_default_df` | unpinned | 59, 59, 59, None, None, None, None, None | **legitimate** | t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - same CR1 k as the explicit-'residual' twin, tail df G-1 |
 | `spillover_cluster_unit_default_df` | — | 59, 59 | **legitimate** | t(G-1): the 4.0 df_convention default (M-154 - SpilloverDiD gained the knob at the cut) - no shared-CR1 call, as the explicit-'residual' twin; tail df G-1 |
 
@@ -197,7 +197,11 @@ cluster=False - with
 "residual" restoring the 3.x residual df. Survey/replicate df and hc2_bm Bell-McCaffrey
 DOF keep precedence under every value; "cluster" fails closed warn+NaN at
 G<=1 and is inert on unclustered/conley fits; "normal" is deliberate z at
-the fallback level everywhere. Per-surface residual-df definitions: the
+the fallback level everywhere. With one cluster or unit on the treated or comparison
+side no family and no df gives a usable SE: DiD, TWFE, StackedDiD, LPDiD and SunAbraham
+withhold it, except with replicate weights, which are not checked, and for a survey PSU
+that the design fixes (a fully enumerated stratum, for example)
+(REGISTRY "Numerical conventions (all estimators)"). Per-surface residual-df definitions: the
 fit's `n_eff − K_full` (visible kept columns + absorbed rank where the
 design absorbs FE; positive-weight n_eff on weighted lanes; on the LPDiD RA
 path `n_total − k0_kept − 1`, the pooled M-estimator count). The pre-fix

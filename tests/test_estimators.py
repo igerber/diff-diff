@@ -2390,9 +2390,9 @@ class TestSingleTreatedUnit:
         did = DifferenceInDifferences()
         results = did.fit(df, outcome="outcome", treatment="treated", post="post")
 
-        # Should produce valid results
+        # The estimate is reported; one treated row after treatment has no usable SE (#1133)
         assert np.isfinite(results.att)
-        assert results.se > 0
+        assert np.isnan([results.se, results.t_stat, results.p_value, *results.conf_int]).all()
         assert results.n_treated == 2  # 1 unit × 2 periods
 
     def test_sdid_single_treated_unit(self):

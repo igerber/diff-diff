@@ -484,9 +484,9 @@ sa.fit(
 An event time or overall ATT that cannot be computed without one of the clusters (the units by default,
 or the survey PSUs) keeps its estimate and gets NaN SE, t, p-value and CI, with a UserWarning that names
 it, with or without a bootstrap: for example an event time that a single unit reaches, or a single treated
-cluster. Not checked: replicate weights, and analytical fits without clusters (`cluster=False`, `"hc2"`,
-`"classical"`, Conley without `cluster=`). With `n_bootstrap > 0` the first three resample units and are
-checked over them; Conley has no bootstrap. The SEs in `cohort_effects` are not withheld.
+cluster. Fits without clusters (`cluster=False`, `"hc2"`, `"classical"`, Conley) and clusters finer than the
+unit are checked over the units. A `cohort_effects` cell that one cluster or unit identifies has a NaN SE; the
+warning gives the number of such cells. Not checked: replicate weights.
 
 **Usage:**
 
@@ -1136,7 +1136,7 @@ StackedDiD(
 
 **Weighting schemes (Wing et al. 2024, Table 1):** each scheme fixes the share `pi_a` with which sub-experiment `a` enters the aggregate `sum_a pi_a ATT(a, a+e)`: the share of treated units (`"aggregate"`), of the treated units' population (`"population"`, needs `fit(population=...)`: finite, non-negative, constant within a unit) or of all units (`"sample_share"`). Treated AND control rows are weighted so that each arm carries `pi_a`; treated rows have weight 1 only under `"aggregate"`. Under `survey_design=` the shares are formed from survey-weighted unit masses (the design-weighted aggregate), survey columns must be constant within a unit, and replicate refits recompute the weights. A sub-experiment with no treated or control unit of positive weight, or a zero treated population, carries zero weight and is named in a `UserWarning`.
 
-**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` the same units leave the regression and stay in the design: every sampled unit without a row in the stack (a trimmed cohort included) has a zero score, so its PSU and stratum still count in the Taylor-linearized variance and `df_survey`. With replicate weights such a unit changes no replicate estimate, and the variance and its df use the replicate weights of the stacked rows. Under Taylor linearization, when all treated units, or all clean controls, in the stack belong to one sampled PSU, the estimates are kept and inference is NaN, with a warning. Replicate weights do not name their PSUs: such a fit is not recognized and its SE is too small. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
+**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` the same units leave the regression and stay in the design: every sampled unit without a row in the stack (a trimmed cohort included) has a zero score, so its PSU and stratum still count in the Taylor-linearized variance and `df_survey`. With replicate weights such a unit changes no replicate estimate, and the variance and its df use the replicate weights of the stacked rows. When the treated units of the stack, or the clean controls of any sub-experiment, are a single unit (under `survey_design=`: a single sampled PSU), the estimates are kept and inference is NaN, with a warning. Replicate weights do not name their PSUs: such a fit is not recognized and its SE is too small. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
 
 **Clean controls under anticipation:** with `anticipation=k` a later adopter is a clean control for event `a` only if it starts responding after the window closes: `A_s > a + kappa_post + k` (`"not_yet_treated"`), `A_s > a + kappa_post + kappa_pre + k` (`"strict"`). With the default `anticipation=0` these are the paper's rules.
 
@@ -1831,6 +1831,15 @@ staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `
 and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
 (with `survey_design=`, noiseless data can still give finite inference there).
 
+When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
+`DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
+study), `StackedDiD`, `LPDiD` and `SunAbraham` keeps the estimate and returns NaN SE, t, p and CI with one
+UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
+fully enumerated stratum, is exempt). Do not
+work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
+`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical")`. The other estimators still report an SE
+there that is far too small.
+
 ### ChainedDiDResults
 
 Returned by `ChainedDiD.fit()`.
@@ -2472,7 +2481,7 @@ all_results = run_all_placebo_tests(
 ```python
 # Fake timing test
 placebo_timing_test(data, outcome, treatment, time,
-                    fake_treatment_period, post_periods=None, alpha=0.05)
+                    fake_treatment_period, post_periods=None, alpha=0.05, unit=None)
 
 # Fake group test
 placebo_group_test(data, outcome, time, unit,

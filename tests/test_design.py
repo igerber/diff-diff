@@ -2786,6 +2786,17 @@ class TestTreatedUnitsNoiselessOutcome:
         with pytest.raises(ValueError, match="at the rounding level of the outcome"):
             runner(panel, [estimator], **kwargs)
 
+    @pytest.mark.filterwarnings("ignore")
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_one_treated_unit_is_the_reason_given(self, declared):
+        """No noise and one treated unit: recentering the outcome would not help."""
+        kwargs = {"treated_units": DECLARED[:1]}
+        if not declared:
+            kwargs = {"cohort_periods": [36], "n_treated": 1}
+        runner = run_dates if declared else run
+        with pytest.raises(ValueError, match="the treated side rests on a single unit"):
+            runner(self.common_trend(20.0), [TwoWayFixedEffects()], **kwargs)
+
     @pytest.mark.parametrize("declared", [True, False])
     def test_small_genuine_noise_is_scored(self, declared):
         panel = self.common_trend(20.0)

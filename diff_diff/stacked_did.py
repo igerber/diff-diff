@@ -27,6 +27,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import LoneSides
 from diff_diff._treated_support import (
     ESTIMATED_COHORTS_ATTR,
     SUPPORT_ATTR,
@@ -491,10 +492,8 @@ class StackedDiD(BaseEstimator):
             contribute zero scores, and their PSUs and strata stay in the
             variance and in ``df_survey``. Replicate weights: the variance and
             its degrees of freedom use the replicate weights of the stacked
-            rows. Under Taylor linearization, when all treated units or all
-            clean controls in the stack are in one sampled PSU, inference is
-            NaN, with a warning. Replicate weights do not name their PSUs, so
-            such a fit is not recognized and its standard error is too small.
+            rows. Replicate weights do not name their PSUs, so a fit with one
+            PSU on a side is not recognized and its standard error is too small.
         covariates : list of str, optional
             Covariate column names to balance the clean controls toward the
             treated cohort (requires ``balance="entropy"``; see the constructor
@@ -1329,33 +1328,34 @@ class StackedDiD(BaseEstimator):
                     stacklevel=2,
                 )
 
-        # ---- Withhold inference that rests on one cluster ----
-        # Every unit is in all event times of its window, so an arm that is one
-        # sampled cluster is so in every contrast. The regression then fits that
-        # cluster's means exactly and its shock is in no residual (REGISTRY
-        # StackedDiD, one-cluster Note).
-        _lone_arms: List[str] = []
-        if resolved_survey is not None and not _uses_replicate_sd:
-            from diff_diff.survey import varying_clusters
-
-            _psu_codes = pd.factorize(resolved_domain.psu)[0]
-            for _arm, _name in ((1, "treated"), (0, "clean-control")):
-                _arm_rows = np.flatnonzero((composed_weights > 0) & (d_vals == _arm))
-                _arm_psus = np.unique(_psu_codes[_arm_rows]).tolist()
-                if len(_arm_psus) == 1 and varying_clusters(
-                    resolved_domain, _psu_codes, _arm_psus, False
-                ):
-                    _lone_arms.append(_name)
-        if _lone_arms:
-            vcov = np.full_like(vcov, np.nan)
-            warnings.warn(
-                f"StackedDiD: all {' and all '.join(_lone_arms)} units in the stack belong to "
-                "one sampled cluster (PSU), so the data do not show how that side of the "
-                "comparison varies between clusters. The estimates are reported; standard "
-                "errors, t-statistics, p-values and confidence intervals are NaN.",
-                UserWarning,
-                stacklevel=2,
+        # ---- Withhold inference that rests on one cluster or unit ----
+        # Every unit is in all event times of its window, so all estimates share
+        # one answer. Each sub-experiment's comparison mean carries its treated
+        # share in the Q-weights, so one with a single comparison unit is enough.
+        withheld_reason = None
+        if not _uses_replicate_sd:
+            # The domain design also has a row for every unit outside the stack.
+            _pad = 0 if resolved_survey is None else len(resolved_domain.weights) - n_stacked
+            if resolved_survey is None:
+                _lone_levels = {"unit": stacked_df[unit].to_numpy()}
+            else:
+                _level = "unit" if _implicit_unit_psu else "sampled cluster (PSU)"
+                _lone_levels = {_level: resolved_domain.psu}
+            lone = LoneSides(
+                np.pad(d_vals == 1, (0, _pad)),
+                _lone_levels,
+                weights=np.pad(composed_weights, (0, _pad)),
+                design=None if resolved_survey is None else resolved_domain,
             )
+            if lone.check(
+                "all",
+                np.ones(n_stacked + _pad, dtype=bool),
+                periods=np.pad(pd.factorize(stacked_df[sub_col])[0], (0, _pad)),
+                part="sub-experiment",
+            ):
+                vcov = np.full_like(vcov, np.nan)
+                withheld_reason = lone.withheld["all"].reason
+                lone.warn(type(self).__name__, {"all": "every estimate"})
 
         # ---- Extract event study effects ----
         # 3.9 (row M-024): the surface is ALWAYS materialized - the
@@ -1520,7 +1520,7 @@ class StackedDiD(BaseEstimator):
             if _df_overall_eff is not None and np.isfinite(_df_overall_eff) and _df_overall_eff > 0:
                 _overall_df_used = float(_df_overall_eff)
 
-        if _lone_arms:  # no df governed any inference
+        if withheld_reason is not None:  # no df governed any inference
             _overall_df_used = None
             es_df_used = {h: float("nan") for h in es_df_used}
 
@@ -1579,7 +1579,8 @@ class StackedDiD(BaseEstimator):
             inference_df=_overall_df_used,
             control_cutoff_includes_anticipation=True,
         )
-        self.results_._headline_se_withheld = bool(headline.withheld)
+        self.results_._headline_se_withheld = bool(headline.withheld) or withheld_reason is not None
+        self.results_._inference_withheld_reason = withheld_reason
         # The rows the regression used: complete windows with positive weight.
         # Original units count under either clustering: a unit reused across
         # sub-experiments is one independent unit.

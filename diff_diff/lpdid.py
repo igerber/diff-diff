@@ -7,6 +7,7 @@ import pandas as pd
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
+from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import _RANK_GUARD_SE_NOTE, InvalidClusterKAdjustment, solve_ols
 from diff_diff.lpdid_results import LPDiDResults
@@ -115,6 +116,7 @@ class LPDiD(BaseEstimator):
         bases = [
             "_treated",
             "_cluster",
+            "_unit",
             "_observed",
             "_first_treat",
             "_entry",
@@ -554,6 +556,7 @@ class LPDiD(BaseEstimator):
         # horizons; pre-treatment placebos use whatever pre-period data exists.
         if self.no_composition and apply_no_composition and horizon >= 0:
             sample = sample.loc[sample[wn["_common_event_ok"]]].copy()
+        sample[wn["_unit"]] = sample[unit]
         sample[wn["horizon"]] = horizon
         sample[wn["_event_time"]] = sample[time]
         sample[wn["_long_diff"]] = sample[wn["_target_outcome"]] - sample[baseline_column]
@@ -566,6 +569,7 @@ class LPDiD(BaseEstimator):
                         wn["_long_diff"],
                         wn["_entry"],
                         wn["_cluster"],
+                        wn["_unit"],
                         *rhs_columns,
                         *(absorb or []),
                         *self._survey_columns(survey_design),
@@ -633,6 +637,57 @@ class LPDiD(BaseEstimator):
         if not feature_blocks:
             return pd.DataFrame(index=sample.index)
         return pd.concat(feature_blocks, axis=1)
+
+    def _withhold_lone_side(
+        self, estimate, sample, *, weights=None, design=None, psu=None, by_period, wn
+    ):
+        """``estimate`` without inference if a side of ``sample`` is one cluster or unit.
+
+        Every row is a long difference, so it holds its own baseline. ``by_period``: the
+        treated effects are averaged with weights that do not depend on how many clean
+        controls an event time has (``reweight=True``), so one event time with a single
+        control is enough. The variance-weighted regression gives such a time little weight.
+        Event times without a treated entry, or without a clean control, of positive weight
+        identify nothing and do not count.
+        """
+        units, clusters = (sample[wn[c]].to_numpy() for c in ("_unit", "_cluster"))
+        # As codes: labels of different types can compare equal without being the same
+        same = np.array_equal(pd.factorize(units)[0], pd.factorize(clusters)[0])
+        named = isinstance(self.cluster, str) and not same
+        treated = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
+        periods = pd.factorize(sample[wn["_event_time"]])[0]
+        lone = LoneSides(
+            treated,
+            sampling_levels(
+                unit=(None, units),
+                cluster=(self.cluster, clusters) if named else None,
+                psu=psu,
+                survey=design is not None,
+            ),
+            weights=weights,
+            design=design,
+        )
+        used = np.ones(len(sample), dtype=bool) if weights is None else np.asarray(weights) > 0
+        both = np.intersect1d(periods[used & treated], periods[used & ~treated])
+        if np.isfinite(estimate["coefficient"]) and lone.check(
+            "it",
+            np.isin(periods, both),
+            periods=periods if by_period else None,
+            part="event period",
+        ):
+            t_stat, p_value, conf_int = safe_inference(
+                estimate["coefficient"], np.nan, alpha=self.alpha
+            )
+            estimate.update(
+                se=np.nan,
+                t_stat=t_stat,
+                p_value=p_value,
+                conf_low=conf_int[0],
+                conf_high=conf_int[1],
+                df=np.nan,
+                lone_side=lone.withheld["it"],
+            )
+        return estimate
 
     def _estimate_regression_adjustment_sample(
         self,
@@ -841,7 +896,7 @@ class LPDiD(BaseEstimator):
         else:
             df = None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
-        return {
+        estimate = {
             "coefficient": effect,
             "se": se,
             "t_stat": t_stat,
@@ -854,6 +909,7 @@ class LPDiD(BaseEstimator):
             # to safe_inference above (NaN when None -> normal theory).
             "df": float(df) if df is not None else np.nan,
         }
+        return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn)
 
     def _estimate_sample(
         self,
@@ -974,7 +1030,7 @@ class LPDiD(BaseEstimator):
                 column_names=column_names,
                 weights=weights,
             )
-            return {
+            saturated = {
                 "coefficient": float(coef[1]),
                 "se": np.nan,
                 "t_stat": np.nan,
@@ -985,6 +1041,7 @@ class LPDiD(BaseEstimator):
                 "n_clusters": None if unclustered else len(pd.unique(cluster_ids)),
                 "df": np.nan,
             }
+            return self._withhold_lone_side(saturated, sample, by_period=self.reweight, wn=wn)
 
         use_cluster_vcov = (not unclustered) and len(pd.unique(cluster_ids)) >= 2
         vcov = None
@@ -1088,7 +1145,7 @@ class LPDiD(BaseEstimator):
         else:
             df = None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
-        return {
+        estimate = {
             "coefficient": effect,
             "se": se,
             "t_stat": t_stat,
@@ -1101,6 +1158,7 @@ class LPDiD(BaseEstimator):
             # to safe_inference above (NaN when None -> normal theory).
             "df": float(df) if df is not None else np.nan,
         }
+        return self._withhold_lone_side(estimate, sample, by_period=self.reweight, wn=wn)
 
     def _estimate_survey_sample(
         self, sample, design, response, column_names, n_obs, survey_design, *, wn
@@ -1182,7 +1240,7 @@ class LPDiD(BaseEstimator):
 
         df = resolved.df_survey
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
-        return {
+        estimate = {
             "coefficient": effect,
             "se": se,
             "t_stat": t_stat,
@@ -1196,6 +1254,20 @@ class LPDiD(BaseEstimator):
             # None both yield non-t inference).
             "df": (float(df) if df is not None and np.isfinite(df) and df > 0 else np.nan),
         }
+        return self._withhold_lone_side(
+            estimate,
+            sample,
+            weights=weights,
+            design=resolved,
+            # The default clustering is by unit, which is checked as such.
+            psu=(
+                resolved.psu
+                if survey_design.psu is not None or isinstance(self.cluster, str)
+                else None
+            ),
+            by_period=False,
+            wn=wn,
+        )
 
     def _estimate_horizon(
         self,
@@ -1342,6 +1414,7 @@ class LPDiD(BaseEstimator):
             sample[wn["_entry"]] = treated_mask.loc[sample.index].astype(float)
         if self.no_composition and kind == "post":
             sample = sample.loc[sample[wn["_common_pooled_ok"]]].copy()
+        sample[wn["_unit"]] = sample[unit]
         sample[wn["_event_time"]] = sample[time]
         sample[wn["_pooled_diff"]] = sample[target_columns].mean(axis=1) - sample[baseline_column]
         return sample[
@@ -1352,6 +1425,7 @@ class LPDiD(BaseEstimator):
                         wn["_pooled_diff"],
                         wn["_entry"],
                         wn["_cluster"],
+                        wn["_unit"],
                         *rhs_columns,
                         *(absorb or []),
                         *self._survey_columns(survey_design),
@@ -1730,6 +1804,7 @@ class LPDiD(BaseEstimator):
         treatment_by_unit = panel.groupby(unit)[wn["_treated"]].max()
         event_study = None
         pooled = None
+        lone_sides: Dict[Union[int, str], LoneSide] = {}
 
         event_study_df: Optional[Dict[int, float]] = None
         pooled_df: Optional[Dict[str, float]] = None
@@ -1764,6 +1839,9 @@ class LPDiD(BaseEstimator):
                 # Pop the df provenance BEFORE building the frame row so the
                 # native event_study schema is unchanged; the synthetic
                 # horizon == -1 base row carries no df key and gets no entry.
+                _lone = estimate.pop("lone_side", None)
+                if _lone is not None:
+                    lone_sides[horizon] = _lone
                 _df_h = estimate.pop("df", None)
                 if _df_h is not None:
                     event_study_df[horizon] = float(_df_h)
@@ -1809,6 +1887,10 @@ class LPDiD(BaseEstimator):
             # summary()'s table). Each value is the df that window's
             # safe_inference actually received; NaN when it used normal
             # theory or the df was undefined.
+            for _window, _estimate in (("pre", pre_estimate), ("post", post_estimate)):
+                _lone = _estimate.pop("lone_side", None)
+                if _lone is not None:
+                    lone_sides[_window] = _lone
             _pre_df = pre_estimate.pop("df", None)
             _post_df = post_estimate.pop("df", None)
             pooled_df = {
@@ -1827,6 +1909,15 @@ class LPDiD(BaseEstimator):
                     },
                 ]
             )
+
+        warn_lone_sides(
+            type(self).__name__,
+            lone_sides,
+            {
+                key: f"horizon {key}" if isinstance(key, int) else f"the pooled {key} window"
+                for key in lone_sides
+            },
+        )
 
         # Headline G = realized clusters in the pooled-post (headline ATT) sample
         # when computed; otherwise the panel-level cluster count. Per-horizon rows
@@ -1885,6 +1976,9 @@ class LPDiD(BaseEstimator):
             n_strata=survey_n_strata,
             n_psu=survey_n_psu,
         )
+        if "post" in lone_sides:
+            self.results_._headline_se_withheld = True
+            self.results_._inference_withheld_reason = lone_sides["post"].reason
         self._fit_meta = {"cluster": cluster, "outcome": outcome, "unit": unit, "time": time}
         self.is_fitted_ = True
         return self.results_
