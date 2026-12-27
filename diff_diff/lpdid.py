@@ -883,17 +883,26 @@ class LPDiD(BaseEstimator):
             # comparisons, so drop those unsupported treated observations (and
             # surface the drop) rather than emit a spurious estimate. Mirrors the
             # regression-adjustment path's event-time identification check.
-            control_event_times = set(
-                sample.loc[sample[wn["_entry"]].eq(0.0), wn["_event_time"]].unique()
-            )
-            unsupported = sample[wn["_entry"]].eq(1.0) & ~sample[wn["_event_time"]].isin(
-                control_event_times
-            )
+            event_time = sample[wn["_event_time"]]
+            treated = sample[wn["_entry"]].eq(1.0)
+            if survey_design is not None and survey_design.weights is not None:
+                # Zero-weight rows belong to the survey design but cannot supply
+                # either side of a within-period comparison.
+                positive = sample[survey_design.weights].astype(float).gt(0)
+                supported = set(event_time[positive & treated].unique()) & set(
+                    event_time[positive & ~treated].unique()
+                )
+                reason = "missing positive weight on treated entries or clean controls"
+            else:
+                supported = set(event_time[~treated].unique())
+                reason = "no clean control"
+            unsupported = treated & ~event_time.isin(supported)
             if bool(unsupported.any()):
                 n_drop = int(unsupported.sum())
+                periods = sorted(event_time[unsupported].unique().tolist())
                 warnings.warn(
-                    f"LPDiD: dropped {n_drop} treated observation(s) at event time(s) with no "
-                    "clean control (the treatment effect is unidentified at that event time).",
+                    f"LPDiD: dropped {n_drop} treated observation(s) with {reason} "
+                    f"at event time(s) {periods} (the treatment effect is unidentified there).",
                     UserWarning,
                     stacklevel=2,
                 )

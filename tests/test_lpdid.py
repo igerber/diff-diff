@@ -1794,6 +1794,35 @@ class TestLPDiDSurvey:
     # ``survey_design`` is a fit()-time argument (data-binding), matching the
     # library-wide convention (CallawaySantAnna / SpilloverDiD / ...).
 
+    @pytest.mark.parametrize("positive_cohort", [5, np.inf])
+    def test_no_positive_weight_comparison(self, positive_cohort):
+        df = make_lpdid_panel(cohorts=(3, 5), n_per_cohort=8, n_never=8, n_periods=8)
+        df["weight"] = df["first_treat"].eq(positive_cohort).astype(float)
+        # Either only the last cohort has weight, or only the never-treated do.
+        with pytest.warns(UserWarning, match="positive weight.*5"):
+            result = LPDiD(pre_window=2, post_window=1, rank_deficient_action="silent").fit(
+                df, survey_design=SurveyDesign(weights="weight"), **_FIT_KW
+            )
+        assert np.isnan([result.att, result.se, result.p_value]).all()
+        estimated = result.event_study.query("horizon != -1")
+        assert estimated["coefficient"].isna().all()
+
+    def test_zero_weight_controls_leave_supported_cohort(self):
+        df = make_lpdid_panel(cohorts=(3, 5), n_per_cohort=8, n_never=8, n_periods=8)
+        # Cohort 5 can still serve as a control for cohort 3, but not vice versa.
+        df["weight"] = np.isfinite(df["first_treat"]).astype(float)
+        design = SurveyDesign(weights="weight")
+        model = LPDiD(pre_window=2, post_window=1, rank_deficient_action="silent")
+        with pytest.warns(UserWarning, match="positive weight.*5"):
+            result = model.fit(df, survey_design=design, **_FIT_KW)
+        with pytest.warns(UserWarning, match="positive weight.*5"):
+            expected = model.fit(df[df["weight"] > 0], survey_design=design, **_FIT_KW)
+        assert np.isfinite(result.att)
+        assert result.att == pytest.approx(expected.att)
+        np.testing.assert_allclose(
+            result.event_study["coefficient"], expected.event_study["coefficient"]
+        )
+
     # --- reduction / clustering ---
     def test_weights_only_clusters_at_unit(self):
         # Constant weights + weights-only design injects the unit as the PSU, so the

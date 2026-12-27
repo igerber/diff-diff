@@ -45,7 +45,9 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    :class:`~diff_diff.SurveyDesign`); ``df = n_PSU - n_strata``. The
    reweighted / regression-adjustment path, replicate-weight designs, and
    non-pweight (fweight/aweight) types are not supported with a survey
-   design.
+   design. Each event period needs positive survey weight on both a treated
+   entry and a clean control. The fit warns and drops unsupported entries.
+   If none remain, the effect and its inference are ``NaN``.
    Covariates and absorbed fixed
    effects are supported; under ``reweight=False`` they enter by direct
    inclusion, which preserves the non-negative weighting result only under
