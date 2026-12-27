@@ -152,8 +152,8 @@ The part "Locked design" gives, each with its row numbers:
 Its limits:
 
 - An entry is recorded when its call ends, by the local clock of its process. The
-  order does not prove when the design was fixed. If the lock was made while
-  nothing recorded, the section says so and gives one count.
+  order does not prove when the design was fixed. If the records hold
+  no entry for the making of the lock, the section says so and gives one count.
 - Settings are compared: the parameters and the other ``fit()`` arguments. The data
   and the realized design are not; :meth:`~diff_diff.DesignLock.reconcile` does that.
   The columns that name the treatment are not in the lock and are not compared.
