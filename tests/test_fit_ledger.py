@@ -4250,6 +4250,21 @@ class TestLinearRegression:
         assert ledger.to_dataframe()["n_coefficients"].tolist() == [3]
         assert FitLedger.from_json(ledger.to_json()).verify() is None
 
+    def test_an_se_that_is_rounding_residue(self):
+        # One cluster per arm: the cluster scores sum to zero, and get_se() is NaN.
+        arm = np.repeat([0.0, 1.0], 50)
+        y = 2 * arm + np.random.default_rng(0).normal(size=100)
+        with FitLedger() as ledger:
+            fitted = dd.LinearRegression(cluster_ids=arm.astype(int)).fit(arm[:, None], y)
+        assert np.isnan([fitted.get_se(0), fitted.get_se(1)]).all()
+        (entry,) = ledger.entries
+        assert entry["result"]["coefficients"] == {
+            "key": [0, 1],
+            "estimate": fitted.coefficients_.tolist(),
+            "se": [{"$float": "nan"}] * 2,
+        }
+        assert "recorder_error" not in entry
+
     def test_fits_inside_estimators_are_not_recorded(self, two_period, staggered):
         with _quiet(), FitLedger() as ledger:
             dd.DifferenceInDifferences().fit(two_period, **DID)

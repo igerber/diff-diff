@@ -166,7 +166,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wave out is refused. `StackedDiD(weighting="population")` needs one population per unit for all periods.
   - `DesignDiagnosisResults` and `DesignLock` gain `treated_periods`, the adoption period of each entry of
     `treated_units` (`None` with one adoption period).
-  - The lock file schema is 1.2; files of 1.0 and 1.1 load unchanged.
   - The warning of a lock of declared units now says that choosing among estimators on the same placebo
     dates overstated power by 5 percentage points or less in the simulations (2 before). In the simulated
     rollouts the estimate was up to 2.3 points, and its upper 95% bound 4.6.
@@ -174,10 +173,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not observed at every event time of their window, adoption events left without complete units, and
   later cohorts that the `anticipation` cutoff keeps out of every sub-experiment. The same units leave
   the regression as without a survey design, with the same warnings.
+- **Recent gap of declared treated units** (experimental): `diagnose_design(treated_units=...)` reports the
+  declared units' average minus the other units', over the last `n_pre` periods and over the periods before.
+  Units chosen for recent results partly revert, which moves the estimate although both size checks can
+  pass. It is a plain description: no test, no warning, and no other number changes.
+  - `DesignDiagnosisResults` and `DesignLock` gain `recent_gap`, shown in both summaries.
+  - The lock file schema is 1.3; files of 1.0 and 1.1 load unchanged.
+  - Two simulation studies and a replay on two real panels (Iowa liquor sales, U.S. state unemployment
+    claims) show what common ways of choosing markets can cost (Methodology Registry, `Note (recent gap of
+    declared units)`).
+- **`FitLedger.report()` lists every recorded fit for a write-up**: a Markdown section with the
+  settings in which the fits differ, the data, the estimates and intervals, robustness checks,
+  failed calls, and what the list can miss. A fit without one overall estimate shows its number of
+  coefficients, which `to_dataframe()` holds. `presented=` marks the fits behind the headline and
+  `derivation=` adds the author's own sentence on how it follows from them. For a project ledger,
+  `label=`, `script=` and `since=` select fits, and the section says how many are left out.
+  `python -m diff_diff ledger report` prints the same section. Nothing is written to a file.
 
 ### Changed
 - **`PowerResults.summary()`** labels `sigma` "Outcome SD" instead of "Residual SD", and the
   error for an invalid `sigma` says the same. No number changes.
+- The advice for declared units chosen on the same history now says which part to use for what: choose on the
+  earlier part and diagnose on the later part, up to the launch.
+- `python -m diff_diff ledger show` starts each line with the row number that
+  `ledger report --presented` takes.
 
 ### Fixed
 - **Replicate-weight standard errors with `weight_type="fweight"`** are no longer
@@ -662,9 +681,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - In simulations without an effect, with one group weighted three times as much, the 95% interval
     covered 85% (staggered), 90% to 91% (`dr` and `ipw`) and 99.8% (`reg`, far too wide). It now
     covers 94% to 95%.
-  - The standard error of a single staggered cell can still be too small when the panel has cohorts
-    that take no part in it, with or without weights (#1256). Where `pscore_trim` clips fitted propensities, the standard
-    errors of `ipw` and `dr` are still only approximate, in both designs (#1265).
+  - Where `pscore_trim` clips fitted propensities, the standard errors of `ipw` and `dr` are still
+    only approximate, in both designs (#1265).
   - For 2x2x2 `reg` fits without covariates, the Taylor-linearized standard error now equals that of
     the three-way interaction in R's `svyglm` (#1248).
 - **`TripleDifference` (2x2x2) with `estimation_method="dr"` and covariates**: one term of the standard
@@ -684,6 +702,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   small, without a warning. The numbers do not change. Recognized are months (`202312`), ISO weeks
   (`202352`) and quarters (`20234`) of the years 1800 to 2200, and days (`20231231`). Other codes are
   still subtracted as numbers without a warning, so use `pandas.Period` labels or number the periods.
+- **`WooldridgeDiD(cohort_trends=True)` with a categorical unit column**: when already-treated units
+  were left out of the sample, `cohort_trend_coefs` held wrong or NaN slopes, because the categories
+  of those units still got a dummy column each. The slopes now match those of a fit with integer
+  unit ids.
+- **BaconDecomposition: comparison windows now start and end in a period of the data.** For
+  "earlier vs later" comparisons, `time_end` was the later cohort's first treatment period minus 1,
+  a year without data when periods are more than one apart: 2005 for waves in 2000, 2002, 2004 and
+  2006. It is now the last period before that cohort is treated (2004). For "later vs earlier"
+  comparisons, `time_start` was the earlier cohort's treatment year even when that year has no data
+  (treated in 2003, between two waves); it is now the first period from then on (2004). Estimates
+  and weights do not change.
+- **Staggered `TripleDifference`: standard errors of single cells no longer shrink when other
+  cohorts are in the panel** (#1256): a group-time effect that combines several comparison
+  cohorts had an analytical standard error too small by the share of units that take part in
+  the cell (25% too small when a quarter of the units do not). Estimates, event-study, group
+  and overall standard errors and the bootstrap are unchanged.
+  R's `triplediff` made the same correction in 0.3.0.
+- **Staggered `TripleDifference`: comparison cohorts that agree exactly** now always take the
+  documented fallback with its warning. Rounding error could hide that their covariance is
+  singular, and the standard error of the cell was then too small without a warning.
+- `FitLedger` records the standard errors of a `LinearRegression` as its `get_se()` gives them. With
+  one cluster per treatment arm, for example, it recorded rounding residue (about 1e-16) where
+  `get_se()` is NaN. Records made before this version keep the old values.
 
 ### Performance
 - **Wild cluster bootstrap**: the draws are computed from one projection per cluster instead of one
@@ -722,6 +763,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Methodology notes**: the notes on the `ChaisemartinDHaultfoeuille` heterogeneity test say
   HC2 where they still said HC1, and the statements that `nprobust` has no weight argument are
   limited to version 0.5.0.
+- Tutorial 36 shows a `with FitLedger()` block, its export and check, and the new section.
 
 ### Testing
 - **HonestDiD plot test**: the survey fit in `test_withheld_intervals_are_not_drawn` has standard

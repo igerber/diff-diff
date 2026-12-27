@@ -34,6 +34,7 @@ from diff_diff.design import (
     _encode_cell,
     _lock_digest,
     _make_units_generator,
+    _recent_gap,
     _uneven_periods_problem,
     _wave_offsets,
     _waves_in_estimate,
@@ -78,6 +79,67 @@ LOCK_1_1 = (
     'ound":0.35205628614547985,"passed":true},"random_units":{"rejection_rate":0.111111111111'
     '1111,"n_scored":90,"n_lost":0,"bound":0.0950278925901614,"passed":false}},"sha256":"c8c9'
     'c6d1131aa892e482eb73c5a0abea9942cc25379a2228d33b72dd77d19aa7"}'
+)
+
+# A lock of random placebo units, as version 4.1.0 wrote it.
+LOCK_1_0 = (
+    '{"schema_version":"1.0","diff_diff_version":"4.1.0","label":"CallawaySantAnna","estimato'
+    'r_name":"CallawaySantAnna","params":{"control_group":"never_treated","anticipation":0,"e'
+    'stimation_method":"dr","alpha":0.05,"cluster":null,"n_bootstrap":0,"bootstrap_weights":"'
+    'rademacher","seed":null,"rank_deficient_action":"warn","base_period":"varying","cband":t'
+    'rue,"pscore_trim":0.01,"panel":true,"allow_unbalanced_panel":false,"epv_threshold":10,"p'
+    'score_fallback":"error","vcov_type":"hc1"},"estimator_kwargs":{},"outcome":"y","unit":"u'
+    'nit","time":"period","first_treat":null,"alpha":0.05,"target_power":null,"effect_sizes":'
+    '[0.0],"n_treated":4,"treatment_fraction":null,"cohort_periods":[3],"resample_units":true'
+    ',"seed":1,"n_units":12,"n_periods":4,"n_obs":48,"time_periods":[1,2,3,4],"data_sha256":"'
+    '564c9ebca0f4b18b9bf6eff9eab5510a998453049ed20fe0beec02b7de1d1d23","data_columns":["perio'
+    'd","unit","y"],"comparison_results":[{"label":"CallawaySantAnna","power":0.05,"power_se"'
+    ':0.04873397172404482,"power_ci_lower":0.0,"power_ci_upper":0.1455168294027212,"rejection'
+    '_rate":0.05,"mean_estimate":0.01812500000000001,"std_estimate":0.9946825936805432,"bias"'
+    ':0.01812500000000001,"rmse":0.9948477158822111,"mean_se":0.8251753061515066,"coverage":0'
+    '.95,"n_simulations":20,"n_simulation_failures":0,"true_effect":0.0,"alpha":0.05,"estimat'
+    'or_name":"CallawaySantAnna","effective_n_units":null,"mean_deff":null,"mean_icc_realized'
+    '":null,"size_controlled":true,"n_nan_inference":0,"mde":null}],"rerun_results":[],"size_'
+    'controlled":true,"mde":null,"sha256":"e7ea2e370f75c41993c38008f32bd28513e4750b742e112c24'
+    '4fda256cf0dac5"}'
+)
+
+# A lock of a rollout, as the library wrote it before schema 1.3.
+LOCK_1_2 = (
+    '{"schema_version":"1.2","diff_diff_version":"4.3.0","label":"CallawaySantAnna","estimato'
+    'r_name":"CallawaySantAnna","params":{"control_group":"never_treated","anticipation":0,"e'
+    'stimation_method":"dr","alpha":0.05,"cluster":null,"n_bootstrap":0,"bootstrap_weights":"'
+    'rademacher","seed":null,"rank_deficient_action":"warn","base_period":"varying","cband":t'
+    'rue,"pscore_trim":0.01,"panel":true,"allow_unbalanced_panel":false,"epv_threshold":10,"p'
+    'score_fallback":"error","vcov_type":"hc1"},"estimator_kwargs":{},"outcome":"y","unit":"u'
+    'nit","time":"period","first_treat":null,"alpha":0.05,"target_power":null,"effect_sizes":'
+    '[0.0],"n_treated":4,"treatment_fraction":null,"cohort_periods":[12,13],"resample_units":'
+    'false,"seed":1,"n_units":12,"n_periods":14,"n_obs":168,"time_periods":[1,2,3,4,5,6,7,8,9'
+    ',10,11,12,13,14],"data_sha256":"8c85bdc497a9fbcb9087b7f82a16a21bad94322b6f8568beda4aa1c3'
+    'c0d8b013","data_columns":["period","unit","y"],"comparison_results":[{"label":"CallawayS'
+    'antAnna","power":0.1,"power_se":null,"power_ci_lower":null,"power_ci_upper":null,"reject'
+    'ion_rate":0.1,"mean_estimate":0.09137500000000003,"std_estimate":0.6489991894576346,"bia'
+    's":0.09137500000000003,"rmse":0.6554001362081538,"mean_se":0.6645611109296312,"coverage"'
+    ':0.9,"n_simulations":10,"n_simulation_failures":0,"true_effect":0.0,"alpha":0.05,"estima'
+    'tor_name":"CallawaySantAnna","effective_n_units":null,"mean_deff":null,"mean_icc_realize'
+    'd":null,"size_controlled":false,"n_nan_inference":0,"mde":null}],"rerun_results":[],"siz'
+    'e_controlled":false,"mde":null,"treated_units":[["i","0"],["i","1"],["i","2"],["i","3"]]'
+    ',"n_pre":2,"period_sha256":["818c309566552ce0a0987a3da9f20aa70c0f62b32fa3c592ec47d6959e9'
+    'dcbcd","cd11ce9c8b0e4ed3e52330680be633608047d16f39d4d3165c14e192cca380f4","91375368d3675'
+    '679cb52a3bcf30358ead680481b8bf56eca12c10a5948a02829","48eed614453c65ef28363b0f3d6dacb608'
+    '8e12734c91b32a102419698e5f75d8","65057081f28014746be5fc930b12540f903b7f5e34bdde488a38c73'
+    'c95ae8877","e8c12851bb8ddf3b9b66e2d542545105ebecb546b6383518ffbeab069a698737","898354450'
+    'c979991c1310ee9d50c8d64112ca939fcb535d93d8db73f4db546f7","bd05c1cd697d6bfc8b51542e9820e3'
+    '190bb978209b1f9035d1fca055ef2be45f","de205fa06336449fe36791130318a800ff76561d2e72c9996bd'
+    '4b9b027fe1d81","bf5d647ceae65519bece90e06c446487381c2078db9d082b424e6d03a10c6e13","4ebd7'
+    '1a72289e0ab750d884508d9a75068c697f280215d4c96fa7c6c2d8268e7","02e13c0846b5c6c1751ec7d1f3'
+    'eb1012f9e47e272e56e6923620d367e0c5b401","d8e747a7f970afc0602fff3220018a1cf472ef58bad7474'
+    '6b427da32ba0c1697","d82857bf7c121371ae24af7721253abcc6065e815077f377191bcd71431d0f9b"],"'
+    'size_checks":{"placebo_dates":{"rejection_rate":0.1,"n_scored":10,"n_lost":0,"n_effectiv'
+    'e":2.0,"bound":0.35205628614547985,"passed":true},"random_units":{"rejection_rate":0.188'
+    '88888888888888,"n_scored":90,"n_lost":0,"bound":0.0950278925901614,"passed":false}},"tre'
+    'ated_periods":[12,12,13,13],"sha256":"071c87e9664d93c7193c679cbdb00a5670dee6b7f1ee8ea059'
+    'dba14a1cc30cfb"}'
 )
 
 
@@ -742,7 +804,7 @@ class TestEventStudyAndPlanning:
 
 class TestLock:
     def test_round_trip(self, lock):
-        assert lock.schema_version == "1.2"
+        assert lock.schema_version == "1.3"
         assert lock.treated_units == [_encode_cell(unit) for unit in UNITS]
         assert lock.treated_periods == [37] * 5 + [39] * 3
         assert lock.n_pre == 4 and lock._n_post() == 4
@@ -785,8 +847,8 @@ class TestLock:
     def test_older_locks_load(self, version):
         """One adoption period: the payload of an older file has no new key."""
         made = run(make_panel(), cohort_periods=[39], treated_units=UNITS).lock(progress=False)
-        old = self._resealed(made, schema_version=version)
-        assert "treated_periods" not in old
+        old = self._resealed(made, schema_version=version, recent_gap=None)
+        assert not {"treated_periods", "recent_gap"} & set(old)
         loaded = DesignLock.from_dict(old)
         assert loaded.sha256 == old["sha256"] and loaded.treated_periods is None
 
@@ -795,6 +857,21 @@ class TestLock:
         assert loaded.schema_version == "1.1" and loaded.treated_periods is None
         assert json.loads(loaded.to_json()) == json.loads(LOCK_1_1)
         assert loaded.n_pre == 2 and loaded._n_post() == 1
+
+    @pytest.mark.parametrize("text, version", [(LOCK_1_0, "1.0"), (LOCK_1_2, "1.2")])
+    def test_files_written_by_earlier_versions_load(self, text, version):
+        loaded = DesignLock.from_json(text)
+        assert loaded.schema_version == version and loaded.recent_gap is None
+        assert json.loads(loaded.to_json()) == json.loads(text)
+        declared = version == "1.2"
+        assert loaded.treated_periods == ([12, 12, 13, 13] if declared else None)
+        assert ("not recorded" in loaded.summary()) is declared
+
+    def test_recent_gap_pools_the_waves(self, rollout, lock):
+        panel, result = rollout
+        values = panel["y"].to_numpy().reshape(N_UNITS, -1).T
+        assert result.recent_gap == _recent_gap(values, UNITS, N_PRE)
+        assert lock.recent_gap == result.recent_gap
 
     def test_rerun_repeats_the_dates(self, rollout):
         panel, result = rollout

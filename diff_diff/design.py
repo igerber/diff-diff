@@ -89,7 +89,7 @@ __all__ = [
     "DESIGN_LOCK_SCHEMA_VERSION",
 ]
 
-DESIGN_LOCK_SCHEMA_VERSION = "1.2"
+DESIGN_LOCK_SCHEMA_VERSION = "1.3"
 
 # Estimators that need one common post indicator (common timing only).
 _COMMON_TIMING_ESTIMATORS = ("DifferenceInDifferences", "TwoWayFixedEffects")
@@ -188,7 +188,10 @@ _DATES_SCOPE_LINES = (
     "differ from the others (more variable outcomes, say) can reject more often",
     "than either check shows. If this set was chosen by comparing sets on this",
     "same history, the rates and the MDE are in-sample and optimistic: choose on",
-    "one part of the history and diagnose the chosen set on another.",
+    "the earlier part of the history and diagnose on the later part, up to the",
+    "launch. 'Size OK' describes these placebo runs and does not vouch for the",
+    "campaign: a set chosen for its recent results can pass both checks and still",
+    "find effects that are not there far too often (see 'Recent gap' above).",
     "Experimental: this mode may change in a later release.",
 )
 
@@ -211,6 +214,8 @@ _DATES_SELECTION_PP = 5
 # None otherwise, and left out of the lock's JSON and digest when None, so a
 # lock of random assignment keeps the schema-1.0 keys.
 _DECLARED_LOCK_FIELDS = ("treated_units", "n_pre", "period_sha256", "size_checks")
+# Further DesignLock fields that are left out when None, each with its own rule.
+_OPTIONAL_LOCK_FIELDS = ("treated_periods", "recent_gap")
 # The effect injected to check a minimum detectable effect lies this far (in
 # relative terms) above the value read from the no-effect intervals, past the
 # interval endpoint that sits exactly on zero at that value.
@@ -290,6 +295,16 @@ class DesignDiagnosisResults(Diagnostic):
     n_pre : int or None
         Periods before the placebo date in each fit, when ``treated_units``
         was given. With several adoption periods, before the first one.
+    recent_gap : dict or None
+        The declared units' average outcome minus the other units' average:
+        ``"recent"`` over the last ``n_pre`` periods of the panel and
+        ``"earlier"`` over the periods before them (all adoption periods
+        together); ``None`` when placebo-treated units were drawn at random
+        or a gap is too large for a floating-point number. If the gap went
+        back to its earlier level by itself, a plain 2x2 DiD on all ``n_pre``
+        pre-periods would move by about ``earlier - recent`` without any
+        effect; an estimator with another baseline can move differently. A
+        description of the panel, not a test.
     n_units, n_periods, n_obs : int
         Shape of the panel actually used.
     n_dropped : int
@@ -350,6 +365,7 @@ class DesignDiagnosisResults(Diagnostic):
     treated_units: Optional[List[Any]] = None
     n_pre: Optional[int] = None
     treated_periods: Optional[List[Any]] = None
+    recent_gap: Optional[Dict[str, Any]] = None
     # The configuration as diagnosed (lock() refuses one that was changed
     # afterwards) and the labels lock() has rerun.
     _classes: Dict[str, type] = field(default_factory=dict, repr=False, compare=False)
@@ -401,6 +417,7 @@ class DesignDiagnosisResults(Diagnostic):
         self.__dict__.setdefault("treated_units", None)
         self.__dict__.setdefault("n_pre", None)
         self.__dict__.setdefault("treated_periods", None)
+        self.__dict__.setdefault("recent_gap", None)
         self.__dict__.setdefault("_n_effective", {})
         self.__dict__.setdefault("_units_cells", {})
         self.__dict__.setdefault("_size_checks", {})
@@ -459,7 +476,8 @@ class DesignDiagnosisResults(Diagnostic):
             ``False`` with a rate below ``bound``. The placebo-date
             check also has ``n_effective``. A value that does not exist (no
             draw scored) is ``None``. ``"size_checks"`` is ``None`` when
-            placebo-treated units were drawn at random.
+            placebo-treated units were drawn at random, and so is
+            ``"recent_gap"`` (see the class attributes).
         """
         return {
             "estimators": {
@@ -488,6 +506,7 @@ class DesignDiagnosisResults(Diagnostic):
                 None if self.treated_periods is None else list(self.treated_periods)
             ),
             "n_pre": self.n_pre,
+            "recent_gap": copy.deepcopy(self.recent_gap),
             "n_units": self.n_units,
             "n_periods": self.n_periods,
             "n_obs": self.n_obs,
@@ -616,6 +635,7 @@ class DesignDiagnosisResults(Diagnostic):
             lines.extend(_event_study_lines(self, width))
         if dates:
             lines.extend(_size_check_lines(self, width))
+            lines.extend(_recent_gap_lines(self.recent_gap, self.time_periods, self.n_pre))
         lines.extend(
             [
                 "",
@@ -669,8 +689,8 @@ class DesignDiagnosisResults(Diagnostic):
         addition, both runs report it (the rerun passed). A
         warning says so with the overstatement the library's simulations
         found. The lock also records the declared units, ``n_pre``, one
-        fingerprint per diagnosed period and the two size checks
-        (``size_checks``).
+        fingerprint per diagnosed period, the two size checks
+        (``size_checks``) and ``recent_gap``.
 
         Parameters
         ----------
@@ -4130,6 +4150,46 @@ def _run_dates_estimator(
     return cells, nan_counts, size_ok, value, effective, units_cell, checks, recent, captured
 
 
+def _recent_gap(values: np.ndarray, named_positions: Any, n_pre: int) -> Optional[Dict[str, float]]:
+    """The declared units' average minus the others', recently and before.
+
+    ``values`` is periods by units, in time order. None when a gap, or the
+    difference between the two, is outside the range of floating-point numbers.
+    """
+    named = np.zeros(values.shape[1], dtype=bool)
+    named[named_positions] = True
+    # Scaled first, so that the averages of very large outcomes do not overflow.
+    scale = float(np.abs(values).max()) or 1.0
+    scaled = values / scale
+    gap = scaled[:, named].mean(axis=1) - scaled[:, ~named].mean(axis=1)
+    recent = float(gap[-n_pre:].mean()) * scale
+    earlier = float(gap[:-n_pre].mean()) * scale
+    if not math.isfinite(earlier - recent):
+        return None
+    return {"recent": recent, "earlier": earlier}
+
+
+def _recent_gap_lines(
+    record: Optional[Mapping[str, Any]], periods: Sequence[Any], n_pre: Optional[int]
+) -> List[str]:
+    """The recent gap of declared units, for the summaries."""
+    if record is None or n_pre is None:
+        return ["", f"{'Recent gap:':<32} not recorded (earlier version, or too large)"]
+    recent, earlier = record["recent"], record["earlier"]
+    return [
+        "",
+        "Recent gap (declared minus other units, average outcome):",
+        f"  {f'periods {periods[-n_pre]!s} to {periods[-1]!s}':<40} {recent:>12.4g}",
+        f"  {f'periods {periods[0]!s} to {periods[-n_pre - 1]!s}':<40} {earlier:>12.4g}",
+        "  If the gap went back to its earlier level by itself, a plain 2x2 DiD on",
+        f"  all {n_pre} pre-periods would move by about {earlier - recent:+.4g} without any effect. An",
+        "  estimator with another baseline (the last pre-period, say) can move",
+        "  differently, even the other way. Compare the size of this with the MDE,",
+        "  above all if the units were chosen for recent results. It describes the",
+        "  panel; it is not a test and does not say what will happen.",
+    ]
+
+
 def _diagnose_dates(
     resolved: Dict[str, Any],
     effects: List[float],
@@ -4168,6 +4228,12 @@ def _diagnose_dates(
                 label, est, frame, positions, fit_kwargs[label], treated_periods, periods
             )
         _reemit(label, capture.records, stacklevel=4)
+
+    recent_gap = _recent_gap(
+        panel[outcome].to_numpy(dtype=np.float64).reshape(n_units, len(periods)).T,
+        declared_positions,
+        n_pre,
+    )
 
     results: Dict[str, List[SimulationPowerResults]] = {}
     n_nan_inference: Dict[str, List[int]] = {}
@@ -4285,6 +4351,7 @@ def _diagnose_dates(
         treated_units=list(treated_units),
         treated_periods=list(treated_periods) if len(sizes) > 1 else None,
         n_pre=n_pre,
+        recent_gap=recent_gap,
         _n_effective=n_effective,
         _units_cells=units_cells,
         _size_checks=size_checks,
@@ -4558,9 +4625,19 @@ def diagnose_design(
     candidate sets on the same history (keeping the set with the smallest
     minimum detectable effect, say), the rejection rates and the minimum
     detectable effect are in-sample and optimistic, although both checks and
-    the injected check pass. Choose on one part of the history and diagnose
-    the chosen set on another: pass ``diagnose_design`` only the rows of the
-    periods that the choice did not use.
+    the injected check pass. Choose on the earlier part of the history and
+    diagnose the chosen set on the later part, up to the launch: pass
+    ``diagnose_design`` only the rows of those later periods.
+
+    Units chosen for their recent results are a separate problem: part of a
+    recent dip or rise often reverses on its own, both checks can pass, and
+    the campaign estimate then includes the reversal. No check on the panel
+    can tell why the units were chosen. ``recent_gap`` therefore only shows
+    how far the declared units' average was from the others' in the last
+    ``n_pre`` periods and before, in outcome units, to be read beside the
+    minimum detectable effect. It changes no other number. Whole regions
+    whose units share shocks are risky too: standard errors clustered on the
+    unit are then too small, and random units do not show it.
 
     With several adoption periods the schedule moves as a whole. The window
     is ``n_pre`` periods before the first wave and every period from it on, so
@@ -4905,7 +4982,7 @@ _DEVIATES = "deviates"
 _NOT_CHECKED = "not_checked"
 # Lock fields whose NaN entries (a cell that could not be scored, an MDE that
 # was not reported) are stored as None.
-_RECORD_FIELDS = ("comparison_results", "rerun_results", "mde", "size_checks")
+_RECORD_FIELDS = ("comparison_results", "rerun_results", "mde", "size_checks", "recent_gap")
 
 
 def _size_facts(run: str, null: Any, verdict: bool) -> str:
@@ -5245,6 +5322,8 @@ def _lock(
         )
         if diagnosis.treated_periods is not None:
             payload["treated_periods"] = diagnosis.treated_periods
+        if diagnosis.recent_gap is not None:
+            payload["recent_gap"] = diagnosis.recent_gap
     converted = {
         key: _json_value(value, key, "none" if key in _RECORD_FIELDS else "raise")
         for key, value in payload.items()
@@ -5332,6 +5411,22 @@ def _treated_periods_problem(data: Mapping[str, Any]) -> Optional[str]:
         return "treated_periods must hold one adoption period for each entry of treated_units"
     if any(period not in cohorts for period in given) or any(c not in given for c in cohorts):
         return "treated_periods and cohort_periods do not name the same periods"
+    return None
+
+
+def _recent_gap_problem(data: Mapping[str, Any]) -> Optional[str]:
+    """Why ``recent_gap`` is not a record this library writes, or None."""
+    given = data.get("recent_gap")
+    if given is None:
+        return None
+    if data.get("treated_units") is None:
+        return "recent_gap applies only to declared treated_units"
+    if not isinstance(given, Mapping) or set(given) != {"recent", "earlier"}:
+        return "recent_gap must hold exactly recent and earlier"
+    if not all(isinstance(value, float) and math.isfinite(value) for value in given.values()):
+        return "recent_gap: recent and earlier must be finite decimal numbers"
+    if not math.isfinite(given["earlier"] - given["recent"]):
+        return "recent_gap: the difference of recent and earlier must be a finite decimal number"
     return None
 
 
@@ -5432,6 +5527,12 @@ class DesignLock(Diagnostic):
         The two size checks behind ``size_controlled`` in the run the lock
         reports: ``{"placebo_dates": {...}, "random_units": {...}}``, as in
         :meth:`DesignDiagnosisResults.to_dict`.
+    recent_gap : dict or None
+        The declared units' average minus the other units', in the last
+        ``n_pre`` periods of the diagnosed panel and before, as in
+        :class:`DesignDiagnosisResults`. ``None``, and left out of the JSON,
+        in a lock made before schema 1.3. :meth:`reconcile` does not compare
+        it: it describes the plan, not the realized design.
     """
 
     schema_version: str
@@ -5470,6 +5571,8 @@ class DesignLock(Diagnostic):
     size_checks: Optional[Dict[str, Dict[str, Any]]] = None
     # Declared treated units with several adoption periods only.
     treated_periods: Optional[List[Any]] = None
+    # Declared treated units only; None in a lock made before schema 1.3.
+    recent_gap: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         """Concise string representation."""
@@ -5491,7 +5594,7 @@ class DesignLock(Diagnostic):
             for f in dataclasses.fields(self)
             if f.name != "sha256"
             and not (
-                f.name in _DECLARED_LOCK_FIELDS + ("treated_periods",)
+                f.name in _DECLARED_LOCK_FIELDS + _OPTIONAL_LOCK_FIELDS
                 and getattr(self, f.name) is None
             )
         }
@@ -5527,7 +5630,8 @@ class DesignLock(Diagnostic):
         Dict[str, Any]
             Every field, as a deep copy. The fields of declared treated units
             (``treated_units``, ``n_pre``, ``period_sha256``,
-            ``size_checks``, ``treated_periods``) are left out when unset.
+            ``size_checks``, ``treated_periods``, ``recent_gap``) are left
+            out when unset.
         """
         result = copy.deepcopy(self._payload())
         result["sha256"] = self.sha256
@@ -5552,7 +5656,9 @@ class DesignLock(Diagnostic):
             raise TypeError("A design lock is read from a dictionary.")
         names = [f.name for f in dataclasses.fields(cls)]
         unknown = sorted(str(key) for key in set(data) - set(names))
-        missing = sorted(set(names) - set(data) - set(_DECLARED_LOCK_FIELDS) - {"treated_periods"})
+        missing = sorted(
+            set(names) - set(data) - set(_DECLARED_LOCK_FIELDS + _OPTIONAL_LOCK_FIELDS)
+        )
         if unknown or missing:
             raise ValueError(
                 f"Not a design lock: unknown key(s) {unknown}, missing key(s) {missing}."
@@ -5564,7 +5670,7 @@ class DesignLock(Diagnostic):
                 f"together ({', '.join(_DECLARED_LOCK_FIELDS)}); found only "
                 f"{', '.join(given)}."
             )
-        problem = _treated_periods_problem(data)
+        problem = _treated_periods_problem(data) or _recent_gap_problem(data)
         if problem is not None:
             raise ValueError(f"Not a design lock: {problem}.")
         version = str(data["schema_version"])
@@ -5719,6 +5825,11 @@ class DesignLock(Diagnostic):
             *self._no_effect_range_line(),
             f"{'MDE:':<32} {mde_text}",
             *self._size_check_summary(),
+            *(
+                _recent_gap_lines(self.recent_gap, self.time_periods, self.n_pre)
+                if self._declared
+                else []
+            ),
             "",
             "-" * width,
             f"{'Effect':>10}{'Rejects':>10}{'Bias':>12}{'RMSE':>12}{'Coverage':>10}"
