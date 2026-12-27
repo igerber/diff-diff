@@ -1032,3 +1032,53 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+class TestStaggeredGmmCellSEScaling:
+    """Single-cell GMM SE must not shrink when unrelated cohorts are present (#1256)."""
+
+    def test_non_participating_cohort_preserves_cell_se(self):
+        r = np.random.default_rng(0)
+        m, periods = 50, 6
+        cohort = np.repeat([3, 5, 0, 1], 2 * m)
+        n = len(cohort)
+        unit = np.repeat(np.arange(n), periods)
+        time = np.tile(np.arange(periods), n)
+        eligible = np.tile(np.repeat([0, 1], m), 4)
+        df = pd.DataFrame(
+            {
+                "unit": unit,
+                "time": time,
+                "cohort": cohort[unit],
+                "eligible": eligible[unit],
+                "y": r.normal(size=n)[unit] + r.normal(size=n * periods),
+            }
+        )
+
+        # Cell (3, 3) compares cohort 3 against never-treated (0) and cohort 5.
+        # Cohort 1 is treated before the cell's base period and does not participate.
+        res_without = TripleDifference().fit(
+            df[df["cohort"] != 1],
+            outcome="y",
+            partition="eligible",
+            time="time",
+            unit="unit",
+            first_treat="cohort",
+        )
+        res_with = TripleDifference().fit(
+            df,
+            outcome="y",
+            partition="eligible",
+            time="time",
+            unit="unit",
+            first_treat="cohort",
+        )
+
+        cell_without = res_without.group_time_effects[(3, 3)]
+        cell_with = res_with.group_time_effects[(3, 3)]
+
+        assert np.isclose(cell_with["effect"], cell_without["effect"], rtol=1e-12)
+        # Previously shrunk by size_gt / n_units = 300 / 400 = 0.75.
+        # Only the ddof=1 sample-covariance factor sqrt((399/400) / (299/300)) differs.
+        assert np.isclose(cell_with["se"], cell_without["se"], rtol=1e-3)
+        assert cell_with["se"] > 0.99 * cell_without["se"]

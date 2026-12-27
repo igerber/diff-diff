@@ -456,36 +456,29 @@ class _StaggeredTripleDiffEngineMixin:
                     else:
                         size_gt = float(np.sum(surviving_units))
 
-                    # Apply IF rescaling now that size_gt is known
+                    # Apply IF rescaling now that size_gt is known.
+                    # Scale to the full sample (n_units) before covariance so
+                    # GMM, single-comparison, and fallback SEs all divide by
+                    # n_units on the matching scale (matches R triplediff 0.3.0).
                     inf_matrix = []
                     for inf_gc, size_gt_ctrl in zip(inf_raw, gc_cell_sizes):
                         if size_gt_ctrl > 0:
                             inf_gc = inf_gc * (size_gt / size_gt_ctrl)
                         inf_matrix.append(inf_gc)
+                    inf_matrix_full = np.array(inf_matrix) * (n_units / size_gt)
 
                     att_gmm, inf_gmm, gmm_w, se_gt = self._combine_gmm(
                         np.array(att_vec),
-                        np.array(inf_matrix),
+                        inf_matrix_full,
                         n_units,
                     )
 
                     if not np.isfinite(att_gmm):
                         continue
 
-                    # R's single-gc SE uses size_gt in denominator, not n_total.
-                    # For multi-gc (GMM), the size_gt factor is already in Omega
-                    # via the per-gc rescaling, so n_total is correct.
-                    if len(gc_labels) == 1:
-                        se_gt = float(np.sqrt(np.sum(inf_gmm**2) / size_gt**2))
-
-                    # Rescale IF for mixin compatibility.
-                    # R stores IF * (n/size_gt) in inf_func_mat, then uses
-                    # SE = sqrt(sum(IF^2)/n^2) = sqrt(sum(psi^2)) with psi = IF/n.
-                    # We need psi = IF_rescaled / n so mixin's sqrt(sum(psi^2)) works.
-                    # IF is already at size_gt/size_gt_ctrl scale from above.
-                    # Apply the final n/size_gt factor, then divide by n for mixin.
-                    inf_gmm_rescaled = inf_gmm * (n_units / size_gt)
-                    inf_gmm_scaled = inf_gmm_rescaled / n_units
+                    # inf_gmm is already at full-sample (n_units) scale; divide
+                    # by n_units so mixin's sqrt(sum(psi^2)) matches the SE.
+                    inf_gmm_scaled = inf_gmm / n_units
 
                     # INVARIANT: np.where over boolean masks -> duplicate-free
                     # index arrays (fancy-+= scatter contract, see
