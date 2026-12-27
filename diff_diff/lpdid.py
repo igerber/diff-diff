@@ -772,18 +772,17 @@ class LPDiD(BaseEstimator):
         treated_residual = treated[response_column].to_numpy(dtype=float) - untreated_prediction
 
         # Before the variance branch: with one cluster there is no standard error,
-        # but the effect still rests on the truncated fit.
+        # but the effect still rests on the truncated fit. Only the kept columns go
+        # in, so ``truncated`` ignores dropped ones, which solve_ols reports itself.
         truncated: List[float] = []
         control_score = first_stage_score(
-            control_design,
+            control_design[:, control_kept],
             np.ones(len(controls)),
-            control_kept,
+            np.ones(k0_kept, dtype=bool),
             _OUTCOME_SOLVE_COND,
             truncated,
         )
-        # solve_ols reports dropped columns itself, but not a direction it
-        # truncated among the columns it kept.
-        if truncated and np.all(control_kept) and self.rank_deficient_action != "silent":
+        if truncated and self.rank_deficient_action != "silent":
             warnings.warn(
                 "LPDiD: rank-deficient first-stage fit in the regression adjustment "
                 "(a covariate direction was dropped). " + _RANK_GUARD_SE_NOTE,
@@ -802,7 +801,7 @@ class LPDiD(BaseEstimator):
         n_total = len(sample)
         if (unclustered or (n_clusters is not None and n_clusters >= 2)) and np.isfinite(effect):
             n_treated = len(treated)
-            control_projection = control_score @ treated_design.mean(axis=0)
+            control_projection = control_score @ treated_design[:, control_kept].mean(axis=0)
             phi = np.zeros(n_total, dtype=float)
             treated_mask = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
             phi[treated_mask] = (n_total / n_treated) * (treated_residual - effect)

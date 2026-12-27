@@ -271,13 +271,18 @@ def test_a_dropped_direction_is_reported(fit, method):
 
 def test_lpdid_reports_a_truncated_direction():
     """At 7e6 standard deviations least squares keeps every column but truncates a direction."""
-    data = _panel(spread=1.7e9 / 7e6).assign(one=1)
+    data = _panel(spread=1.7e9 / 7e6).assign(one=1, twice=lambda d: 2.0 * d["seen"])
 
-    def fit(action, cluster=None):
+    def fit(action, cluster=None, covariates=("seen",)):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             result = dd.LPDiD(reweight=True, rank_deficient_action=action, cluster=cluster).fit(
-                data, outcome="y", unit="unit", time="time", treatment="on", covariates=["seen"]
+                data,
+                outcome="y",
+                unit="unit",
+                time="time",
+                treatment="on",
+                covariates=list(covariates),
             )
         return result, [str(c.message) for c in caught if RANK_WARNING in str(c.message)]
 
@@ -290,6 +295,9 @@ def test_lpdid_reports_a_truncated_direction():
     assert np.isfinite(result.att)
     assert_nan_inference({k: getattr(result, k) for k in ("se", "t_stat", "p_value", "conf_int")})
     assert messages
+
+    # A dropped column does not hide the truncation among the columns that were kept.
+    assert fit("warn", covariates=("seen", "twice"))[1]
 
 
 def test_lpdid_dropped_column_is_reported_once_by_the_fit():
