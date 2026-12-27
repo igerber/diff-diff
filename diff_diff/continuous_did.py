@@ -37,6 +37,7 @@ from diff_diff.continuous_did_aggregation import (
     _cohort_share_influence,
     _ContinuousDiDAggregationMixin,
     _domain_unit_design,
+    _DoseRoundingScreen,
     _event_study_influence,
     _missing_error_units,
     _pad_to_design,
@@ -65,6 +66,7 @@ from diff_diff.survey import (
     compute_survey_if_variance,
 )
 from diff_diff.utils import (
+    outcome_scale,
     safe_inference,
     validate_anticipation,
     validate_n_bootstrap,
@@ -1331,6 +1333,7 @@ def _build_continuous_aggregation_kit(
     survey_df: Optional[int],
     survey_metadata: Optional[Any],
     design_unit_rows: Optional[np.ndarray] = None,
+    cell_scales: Optional[Dict[Tuple, Optional[float]]] = None,
 ) -> AggregationKit:
     """Build the post-fit aggregation kit for ContinuousDiD (row M-025).
 
@@ -1396,6 +1399,8 @@ def _build_continuous_aggregation_kit(
         # unit_first_panel_row, matching the design they stored.
         "design_unit_rows": None if is_bootstrap else design_unit_rows,
         "has_post_cells": has_post_cells,
+        # Largest |outcome| per cell, for the rounding-level SE screen.
+        "outcome_scales": None if is_bootstrap else cell_scales,
         "survey_df": survey_df,
         "n_bootstrap": estimator.n_bootstrap,
         "base_period": estimator.base_period,
@@ -1796,6 +1801,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             (the solver's numerical floor): the standard errors
             linearize that model and may be wrong. See REGISTRY ContinuousDiD
             Note #5.
+        RuntimeWarning
+            When a standard error is positive but at most ``1e-12`` of the
+            outcome's largest magnitude (for ACRT, in outcome units per dose):
+            it cannot be told from rounding, as on an outcome without noise.
+            The estimate is kept; its inference is NaN. See REGISTRY,
+            "Numerical conventions (all estimators)".
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -2430,6 +2441,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         # 4. Aggregate
         post_gt = {(g, t): r for (g, t), r in gt_results.items() if t >= g - self.anticipation}
+        # For the rounding-level SE screen: each estimate counts its own cells only.
+        cell_scales = {gt: r["_outcome_scale"] for gt, r in gt_results.items()}
+        y_scale = outcome_scale([cell_scales[gt] for gt in post_gt if cell_scales[gt] is not None])
 
         # Dose-response aggregation
         n_grid = len(dvals)
@@ -2822,6 +2836,49 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 # continuous_did_aggregation._compute_event_study_inference
                 # and runs ONLY on the post-fit aggregate('event_study')
                 # kit recompute - analytic fits materialize no ES surface.)
+
+            # Inference at the rounding level of the outcome is withheld, on both
+            # routes (REGISTRY, "Numerical conventions (all estimators)"). A
+            # slope is in outcome units per dose: its cutoff is multiplied by
+            # the size of its derivative weights on the basis coefficients.
+            screen = _DoseRoundingScreen(y_scale)
+            overall_att_se, overall_att_t, overall_att_p, overall_att_ci = screen.scalar(
+                "overall", overall_att_se, overall_att_t, overall_att_p, overall_att_ci
+            )
+            w_cells = np.array([cell_weights.get(gt, 0.0) for gt in post_gt])
+            units_d = np.array([post_gt[gt]["_slope_units"][0] for gt in post_gt])
+            units_glob = np.array([post_gt[gt]["_slope_units"][1] for gt in post_gt])
+            w_cells = w_cells / w_cells.sum()
+            if np.isfinite(overall_acrt_p) and np.isnan(
+                screen.se([overall_acrt_se], [("overall_acrt", None)], float(w_cells @ units_glob))
+            ):
+                overall_acrt_se = overall_acrt_t = overall_acrt_p = np.nan
+                overall_acrt_ci = (np.nan, np.nan)
+            for kind, se_d, lo_d, hi_d, p_d, units in (
+                ("att_d", att_d_se, att_d_ci_lower, att_d_ci_upper, att_d_p, np.ones(n_grid)),
+                (
+                    "acrt_d",
+                    acrt_d_se,
+                    acrt_d_ci_lower,
+                    acrt_d_ci_upper,
+                    acrt_d_p,
+                    w_cells @ units_d,
+                ),
+            ):
+                live = np.flatnonzero(~np.isnan(lo_d))
+                # A curve is one entry of the warning, not one per grid dose.
+                hit = live[np.isnan(_DoseRoundingScreen(y_scale).se(se_d[live], [], units[live]))]
+                for arr in (se_d, lo_d, hi_d) + ((p_d,) if p_d is not None else ()):
+                    arr[hit] = np.nan
+                if len(hit):
+                    doses = ", ".join(f"{d:g}" for d in dvals[hit])
+                    where = f"dose(s) {doses}" if len(hit) <= 5 else f"{len(hit)} grid doses"
+                    screen.withheld.append((kind, where))
+            if self.n_bootstrap > 0 and event_study_effects is not None:
+                screen.event_rows(event_study_effects, cell_scales)
+            screen.warn(
+                type(self).__name__, ("overall", "overall_acrt", "att_d", "acrt_d", "event")
+            )
 
         # Storage rule: the legacy field holds a surface IFF the fit carries
         # bootstrap inference. When no post-treatment cells exist the
@@ -3243,6 +3300,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             survey_df=_survey_df,
             survey_metadata=survey_metadata,
             design_unit_rows=_design_rows,
+            cell_scales=cell_scales,
         )
         return results
 
@@ -4814,6 +4872,18 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "n_doses": int(np.unique(treated_doses[pos]).size),
             }
 
+        # The magnitude the cell's arithmetic works at, for the rounding-level SE
+        # screen: its positive-weight units' outcomes at the two periods and the
+        # terms of the fitted counterfactuals, before they cancel. One value for the cell, since one regression
+        # on all its units produces every dose estimate.
+        scale_parts = [
+            outcome_matrix[np.ix_(idx if w is None else idx[w > 0], [col_base, col_t])]
+            for idx, w in ((treated_indices, w_treated), (control_indices, w_control))
+        ]
+        if cov_adj is not None and "exact_rows" not in cov_adj:
+            # (Exact level means carry no residue of the counterfactuals.)
+            scale_parts.append(np.abs(cov_adj["Xt"]) @ np.abs(cov_adj["gamma"]))
+
         return {
             "att_d": att_d,
             "acrt_d": acrt_d,
@@ -4824,6 +4894,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
+            "_outcome_scale": outcome_scale(scale_parts),
+            # The size of a unit of ACRT(d) and of the overall ACRT in outcome
+            # units, for the same screen.
+            "_slope_units": (
+                np.abs(dPsi_eval).sum(axis=1),
+                float(np.average(np.abs(dPsi_treated).sum(axis=1), weights=w_treated)),
+            ),
             "_covariate_cell": (
                 None
                 if covariate_unidentified is None or cov_adj is None

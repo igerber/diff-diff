@@ -20,6 +20,7 @@ from diff_diff.continuous_did_bspline import (
 )
 from diff_diff.continuous_did_results import ContinuousDiDResults
 from diff_diff.prep_dgp import generate_continuous_did_data
+from diff_diff.utils import rounding_screen_off
 from tests.conftest import assert_nan_inference
 
 # =============================================================================
@@ -7860,7 +7861,8 @@ class TestCovariateIdentification:
         df = pd.DataFrame(
             rows, columns=["unit", "period", "first_treat", "dose", "outcome", "x", "z"]
         )
-        res = _cid_fit(df, ["x", "z"], n_boot, treatment_type="discrete", dvals=np.array([1.0]))
+        with rounding_screen_off():  # the outcome's scale is 2**380 (#1080)
+            res = _cid_fit(df, ["x", "z"], n_boot, treatment_type="discrete", dvals=np.array([1.0]))
         eff, inf = _curve_row(res.dose_response_acrt, 0)
         assert np.isfinite(eff) and np.isfinite(inf[0])
         assert np.isnan(res.overall_acrt_se)
@@ -7949,7 +7951,10 @@ class TestCovariateIdentification:
                 )
                 for t, y in ((1, np.zeros(4 * n)), (2, dy))
             )
-            res = _cid_fit(df, cov, n_boot, degree=1, num_knots=1, dvals=np.array([1.5]))
+            # The trend puts the noise below 1e-12 of the outcome (#1080); this
+            # test is about the arithmetic, so it reads the computed SE.
+            with rounding_screen_off():
+                res = _cid_fit(df, cov, n_boot, degree=1, num_knots=1, dvals=np.array([1.5]))
             got.append([res.dose_response_acrt.effects[0], res.dose_response_acrt.se[0]])
         np.testing.assert_allclose(got[1], got[0], rtol=1e-9)
         np.testing.assert_allclose(got[2], got[0], rtol=1e-9)
@@ -7979,7 +7984,8 @@ class TestInteriorKnotsAtASharedDose:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             res = ContinuousDiD(**kw).fit(data, "outcome", "unit", "period", "first_treat", "dose")
-        return res, [str(c.message) for c in caught]
+        # Without noise the standard errors are rounding residue (#1080).
+        return res, [str(c.message) for c in caught if "rounding level" not in str(c.message)]
 
     @pytest.mark.parametrize("n_bootstrap", [0, 199])
     @pytest.mark.parametrize("degree", [1, 3])
@@ -8152,3 +8158,263 @@ class TestInteriorKnotsAtASharedDose:
                 data, "outcome", "unit", "period", "first_treat", "dose"
             )
         assert np.isfinite(res.dose_response_att.se).all()
+
+
+def _noiseless_panel(y=lambda d: 2.0 * d, level=100.0, noise=1e-12, n=60, doses=(1.0, 2.0, 4.0)):
+    """Two periods, a quarter never treated; the change is y(dose) plus noise.
+
+    The default noise is at the rounding level of the outcome (100), but above
+    float64 resolution, so no standard error is exactly 0 on any platform.
+    """
+    rng = np.random.default_rng(11)
+    dose = np.array([(0.0, *doses)[u % (len(doses) + 1)] for u in range(n * 2)])
+    unit = np.arange(len(dose))
+    change = np.where(dose > 0, y(dose), 0.0) + 0.3 + noise * rng.normal(size=len(dose))
+    base = level + rng.normal(size=len(dose))
+    return pd.concat(
+        pd.DataFrame(
+            {
+                "unit": unit,
+                "period": t,
+                "first_treat": np.where(dose > 0, 2, 0),
+                "dose": dose,
+                "outcome": base + (t == 2) * change,
+                "w": 1.0 + unit % 3,
+                "psu": unit // 4,
+            }
+        )
+        for t in (1, 2)
+    )
+
+
+_ROUNDING_KW = dict(
+    outcome="outcome", unit="unit", time="period", first_treat="first_treat", dose="dose"
+)
+
+
+def _rounding_fit(df, survey_design=None, **kw):
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        res = ContinuousDiD(seed=1, **kw).fit(df, survey_design=survey_design, **_ROUNDING_KW)
+    return res, [str(w.message) for w in rec if "at the rounding level" in str(w.message)]
+
+
+class TestRoundingLevelStandardErrors:
+    """#1080: an SE that is only rounding residue gives no inference."""
+
+    @staticmethod
+    def _assert_curve_withheld(curve, expected):
+        np.testing.assert_allclose(curve.effects, expected, rtol=1e-9)
+        for arr in (curve.se, curve.conf_int_lower, curve.conf_int_upper):
+            assert np.all(np.isnan(arr))
+        frame = curve.to_dataframe()
+        assert frame["p_value"].isna().all() and frame["t_stat"].isna().all()
+
+    @pytest.mark.parametrize("unit_of_dose", [1.0, 1e-6, 1e6])
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("kw", [dict(degree=1), dict(treatment_type="discrete")])
+    def test_curves_of_an_outcome_without_noise(self, kw, n_bootstrap, unit_of_dose):
+        df = _noiseless_panel()
+        df["dose"] *= unit_of_dose
+        res, msgs = _rounding_fit(df, n_bootstrap=n_bootstrap, **kw)
+        self._assert_curve_withheld(res.dose_response_att, 2.0 * res.dose_grid / unit_of_dose)
+        self._assert_curve_withheld(res.dose_response_acrt, 2.0 / unit_of_dose)
+        assert res.overall_acrt == pytest.approx(2.0 / unit_of_dose)
+        assert np.isnan(res.overall_acrt_p_value)
+        assert np.all(np.isnan(res.overall_acrt_conf_int))
+        # The doses vary, so the overall ATT has a genuine variance.
+        assert res.se > 1e-3 and np.isfinite(res.p_value)
+        assert (
+            len(msgs) == 1
+            and "ACRT(d) (cutoff per unit of dose) at" in msgs[0]
+            and "overall ATT" not in msgs[0]
+        )
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_constant_effect_withholds_the_overall_att_and_event_study(self, n_bootstrap):
+        df = _noiseless_panel(y=lambda d: 0.0 * d + 0.7)
+        res, msgs = _rounding_fit(df, n_bootstrap=n_bootstrap, treatment_type="discrete")
+        assert res.att == pytest.approx(0.7)
+        assert np.isnan(res.p_value) and np.all(np.isnan(res.conf_int))
+        assert np.isnan(res.se) and "the overall ATT" in msgs[0]
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            es = _es(res)
+        assert es.loc[0, "att"] == pytest.approx(0.7)
+        assert es.loc[0, ["se", "p_value", "conf_int_lower", "conf_int_upper"]].isna().all()
+        named = [w for w in rec if "event time 0" in str(w.message)]
+        # A bootstrapped fit relays its event study, which the fit warned about.
+        assert len(named) == int(n_bootstrap == 0)
+        assert n_bootstrap == 0 or "event time 0" in msgs[0]
+
+    @pytest.mark.parametrize("design", ["weights", "psu"])
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_survey_designs(self, design, n_bootstrap):
+        from diff_diff import SurveyDesign
+
+        sd = SurveyDesign(weights="w", psu="psu" if design == "psu" else None)
+        res, msgs = _rounding_fit(_noiseless_panel(), sd, degree=1, n_bootstrap=n_bootstrap)
+        self._assert_curve_withheld(res.dose_response_acrt, 2.0)
+        assert len(msgs) == 1
+
+    @pytest.mark.parametrize("level", [0.0, 1e6])
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("kw", [dict(degree=3), dict(treatment_type="discrete")])
+    def test_ordinary_noise_is_untouched(self, monkeypatch, kw, n_bootstrap, level):
+        import diff_diff.utils as utils
+
+        df = _noiseless_panel(level=level, noise=0.01, doses=(1.0, 2.0, 2.5, 3.0, 4.0))
+        res, msgs = _rounding_fit(df, n_bootstrap=n_bootstrap, **kw)
+        monkeypatch.setattr(utils, "ROUNDING_SE_RTOL", 0.0)
+        ref, _ = _rounding_fit(df, n_bootstrap=n_bootstrap, **kw)
+        assert not msgs and np.isfinite([res.se, res.overall_acrt_se]).all()
+        for a, b in (
+            (res.dose_response_att, ref.dose_response_att),
+            (res.dose_response_acrt, ref.dose_response_acrt),
+        ):
+            assert np.isfinite(a.se).all()
+            np.testing.assert_array_equal(a.se, b.se)
+            np.testing.assert_array_equal(a.conf_int_lower, b.conf_int_lower)
+        assert (res.se, res.overall_acrt_se) == (ref.se, ref.overall_acrt_se)
+
+    def test_an_unused_cohort_does_not_set_the_scale(self):
+        """A cohort treated from the first period enters no estimate, so its
+        huge outcome must not raise the cutoff."""
+        df = _noiseless_panel(noise=1e-3)
+        early = df[df["dose"] > 0].assign(
+            unit=lambda x: x["unit"] + 1000, first_treat=1, outcome=1e12
+        )
+        res, msgs = _rounding_fit(pd.concat([df, early]), degree=1)
+        assert not msgs and res.se > 0 and np.isfinite(res.dose_response_acrt.se).all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_an_unused_period_does_not_set_the_scale(self, n_bootstrap):
+        """Period 1 enters no returned estimate, whatever its level."""
+        two = _noiseless_panel(noise=0.1)
+        first, last = two[two["period"] == 1], two[two["period"] == 2]
+        rng = np.random.default_rng(3)
+        df = pd.concat(
+            src.assign(period=t, first_treat=4 * (src["dose"] > 0)).assign(
+                outcome=lambda x: x["outcome"] + 0.1 * rng.normal(size=len(x))
+            )
+            for t, src in ((1, first), (2, first), (3, first), (4, last), (5, last))
+        )
+        shifted = df.assign(outcome=df["outcome"] + 1e12 * (df["period"] == 1))
+        kw = dict(degree=1, base_period="universal", anticipation=1, n_bootstrap=n_bootstrap)
+        (a, _), (b, msgs) = _rounding_fit(df, **kw), _rounding_fit(shifted, **kw)
+        assert not msgs and np.isfinite([b.se, b.overall_acrt_se]).all()
+        assert (a.se, a.overall_acrt_se) == (b.se, b.overall_acrt_se)
+        for name in ("dose_response_att", "dose_response_acrt"):
+            np.testing.assert_array_equal(getattr(a, name).se, getattr(b, name).se)
+            assert np.isfinite(getattr(b, name).se).all()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            pd.testing.assert_frame_equal(_es(a), _es(b))
+        assert _es(b).loc[[0, 1], "p_value"].notna().all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_each_event_time_has_its_own_cutoff(self, n_bootstrap):
+        """A huge outcome in the last period withholds that event time only."""
+        two = _noiseless_panel(noise=0.1)
+        last = two[two["period"] == 2]
+        df = pd.concat([two, last.assign(period=3, outcome=last["outcome"] + 3.0)])
+        shifted = df.assign(outcome=df["outcome"] + 1e12 * (df["period"] == 3))
+        kw = dict(degree=1, n_bootstrap=n_bootstrap)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            a, b = (_es(_rounding_fit(d, **kw)[0]) for d in (df, shifted))
+        cols = ["se", "p_value", "conf_int_lower", "conf_int_upper"]
+        assert a[cols].loc[[0, 1]].notna().all(axis=None)
+        pd.testing.assert_series_equal(a.loc[0, cols], b.loc[0, cols])
+        assert b.loc[1, cols].isna().all() and np.isfinite(b.loc[1, "att"])
+
+    @staticmethod
+    def _discrete_fit(dose, base, change, n_bootstrap, x=None):
+        n = len(dose)
+        df = pd.concat(
+            pd.DataFrame(
+                dict(unit=np.arange(n), period=t, first_treat=2 * (dose > 0), dose=dose)
+            ).assign(outcome=base + change * (t == 2), x=0.0 if x is None else x)
+            for t in (1, 2)
+        )
+        record = []
+        covariates = None if x is None else ["x"]
+        res = _cid_fit(df, covariates, n_bootstrap, record, treatment_type="discrete")
+        return res, [m for m in record if "rounding level" in m]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_one_cutoff_for_all_doses(self, n_bootstrap):
+        """An outcome level of 1e9 at one dose is harmless; 1e12 withholds all."""
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], 30)
+        change = 2 * dose + np.tile([-0.125, 0.125], 60)
+        plain, large, extreme = (
+            self._discrete_fit(dose, np.where(dose == 4, level, 0.0), change, n_bootstrap)
+            for level in (0.0, 1e9, 1e12)
+        )
+        assert not plain[1] and not large[1] and len(extreme[1]) == 1
+        for name in ("dose_response_att", "dose_response_acrt"):
+            a, b, c = (getattr(r[0], name) for r in (plain, large, extreme))
+            assert np.isfinite(a.se).all()
+            np.testing.assert_array_equal(a.se, b.se)
+            np.testing.assert_array_equal(a.effects, c.effects)
+            assert np.isnan(c.se).all() and np.isnan(c.conf_int_lower).all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("source", ["control change", "counterfactual"])
+    def test_a_large_value_that_cancels_still_leaves_residue(self, source, n_bootstrap):
+        """ACRT(2) is exactly 0, computed as a difference of large numbers."""
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], [30, 31, 32, 30])
+        control = dose == 0
+        if source == "control change":
+            x, change = None, np.where(control, 1e9, 2.0)
+        else:
+            sign = np.tile([-1.0, 1.0], 62)[: len(dose)]
+            x, change = np.where(control, sign, 1e6), np.where(control, sign, 2.0)
+        res, _ = self._discrete_fit(dose, np.zeros(len(dose)), change, n_bootstrap, x)
+        acrt = res.dose_response_acrt
+        np.testing.assert_allclose(acrt.effects[1:], 0, atol=1e-5)
+        assert not np.any(acrt.se > 0) and np.isnan(acrt.conf_int_lower).all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    def test_covariate_terms_that_cancel_leave_residue(self, method, n_bootstrap):
+        """x - z is small, x and z are near 1e6; the slope at dose 2 is exactly 0."""
+        common = np.random.default_rng(0).integers(-16, 17, (40, 2)) / 8
+        profiles = []
+        for d in (1, 2, 4):
+            far = np.repeat([2.0**19 * d + k for k in (-8, -4, 0, 4, 8)], 8)
+            profiles += [common, np.column_stack([far, far])]
+        x, z = np.vstack(profiles * 2).T  # every treated unit has a matched control
+        dose = np.r_[np.repeat([1.0, 2.0, 4.0], 80), np.zeros(240)]
+        df = pd.concat(
+            pd.DataFrame(
+                dict(unit=np.arange(480), period=t, first_treat=2 * (dose > 0), dose=dose, x=x, z=z)
+            ).assign(outcome=(x - z + 2.0 * (dose > 0)) * (t == 2))
+            for t in (1, 2)
+        )
+        kw = dict(treatment_type="discrete", estimation_method=method)
+        acrt = _cid_fit(df, ["x", "z"], n_bootstrap, **kw).dose_response_acrt
+        assert abs(acrt.effects[1]) < 1e-8
+        assert not acrt.se[1] > 0 and np.isnan(acrt.conf_int_lower[1])
+
+    def test_an_infinite_bound_does_not_skip_the_screen(self):
+        from diff_diff import SurveyDesign
+
+        df = _noiseless_panel().assign(psu=lambda x: x["unit"] // 30)
+        res, msgs = _rounding_fit(
+            df, SurveyDesign(psu="psu"), degree=1, dvals=np.array([1.0, 2.0]), alpha=1e-240
+        )
+        self._assert_curve_withheld(res.dose_response_att, [2.0, 4.0])
+        self._assert_curve_withheld(res.dose_response_acrt, 2.0)
+        assert "ATT(d) at dose(s) 1, 2" in msgs[0]
+
+    def test_a_kit_without_the_scale_is_not_screened(self):
+        df = _noiseless_panel(y=lambda d: 0.0 * d + 0.7)
+        res, _ = _rounding_fit(df, treatment_type="discrete")
+        with pytest.warns(RuntimeWarning, match="rounding level"):
+            assert np.isnan(_es(res).loc[0, "se"])
+        del res._aggregation_kit.bookkeeping["outcome_scales"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            row = _es(res).loc[0]
+        assert row["se"] > 0 and np.isfinite(row["p_value"])
