@@ -2318,7 +2318,8 @@ class PreTrendsPower(BaseEstimator):
             and _are_calendar_codes_with_gaps([*estimated_pre_periods, ref])
         ):
             # Naming the labels also makes Python show the warning for each set of them.
-            shown = ", ".join(str(p) for p in [*estimated_pre_periods, ref])
+            names = [str(p) for p in [*estimated_pre_periods, ref]]
+            shown = ", ".join(names if len(names) <= 6 else [*names[:3], "...", *names[-2:]])
             warnings.warn(
                 f"PreTrendsPower: the period labels {shown} look like calendar codes (such "
                 "as 202312, 202401 for months), whose differences as numbers do not count "
