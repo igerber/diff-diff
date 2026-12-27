@@ -146,12 +146,18 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   Covered so far: `CallawaySantAnna`, staggered `TripleDifference`,
   `DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study), `StackedDiD`,
   `WooldridgeDiD` (analytical inference only: cells, headline and every aggregation),
+  `ContinuousDiD` (overall ATT, overall ACRT, dose curves and event study),
   the pre-treatment leads of `ImputationDiD`
   and the public `LinearRegression` and `wild_bootstrap_se`
   (`RoundingScreen` in `diff_diff/utils.py`); the other estimators are under the known
   limitation below. A coefficient of the last two is in units of `y / x`, so its
   cutoff is `1e-12 * max|y|` divided by the range of its regressor, or by the regressor's
-  largest magnitude when it is constant or the design has no constant column. An
+  largest magnitude when it is constant or the design has no constant column.
+  `ContinuousDiD` slopes are in units of `y / dose`: the cutoff of ACRT(d) is
+  `1e-12 * max|y|` times the sum of the absolute values of the basis derivatives at `d`
+  (about one over the gap to the next dose level, or over the knot spacing), averaged over the
+  cells with their aggregation weights; the overall ACRT averages it over the treated doses.
+  Its `max|y|` runs over the units with positive weight at the two periods of the cells each estimate averages. An
   estimate whose clustered variance is zero by construction, and comes out as positive residue, is withheld on ordinary data
   too: a unit dummy in a fit clustered by unit, or the effect when each arm is a single
   cluster (reported before with an SE near `1e-14` and p-values near 0). The cutoff withheld none of 1,908 standard errors of ordinary fits

@@ -1338,9 +1338,11 @@ class TestDiscreteSaturated:
             effects, n_per_level=40, n_control=90, noise=0.0, seed=5, cohorts=(2, 3)
         )
         res = ContinuousDiD(treatment_type="discrete", n_bootstrap=0).fit(df, **self._KW)
-        # Homogeneous effects across cohorts + no noise -> exact recovery.
+        # Homogeneous effects across cohorts + no noise -> exact recovery. With
+        # no noise there is no inference (an SE of exactly 0 stays 0).
         assert np.allclose(res.dose_response_att.effects, [0.5, 1.5, 2.5], atol=1e-9)
-        assert np.all(np.isfinite(res.dose_response_att.se))
+        assert np.all(np.isnan(res.dose_response_att.conf_int_lower))
+        assert not np.any(res.dose_response_att.se > 0)
 
     @pytest.mark.slow
     def test_coverage(self, ci_params):

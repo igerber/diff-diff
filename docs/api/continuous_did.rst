@@ -32,6 +32,14 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    ATT\ :sup:`glob` only when SPT holds. See Callaway, Goodman-Bacon & Sant'Anna
    (2024), Assumptions 1–2.
 
+**Standard errors at rounding level.** When the model explains the outcome
+exactly (for example simulated data without noise), a standard error can be pure
+floating-point rounding. A positive standard error of at most ``1e-12`` of the outcome's
+largest magnitude (for ACRT, converted to outcome units per dose) is reported as
+NaN, with its p-value and confidence interval, and one ``RuntimeWarning`` names
+the affected estimates. The point estimates are kept. This applies to ``fit()``,
+with or without the bootstrap, and to ``aggregate("event_study")``.
+
 **When to use Continuous DiD:**
 
 - Treatment varies in **intensity or dose** across units (not just binary on/off)
