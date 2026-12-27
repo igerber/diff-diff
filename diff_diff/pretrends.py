@@ -389,7 +389,8 @@ def _coerce_relative_times_from_reference(
     - Numeric (``int`` / ``float`` / ``np.int64``): direct ``float()``
       coercion gives the correct relative offset. Calendar codes whose
       differences do not count periods (202312, 202401) are subtracted as
-      numbers too; the caller warns.
+      numbers too; the caller warns about the codes that
+      ``_are_calendar_codes_with_gaps`` recognizes.
     - Strings: read as numbers only when all periods from the tested ones to
       the reference (``calendar``, in calendar order; default the labels
       given) are consecutive whole numbers, such as years. ``"202312", "202401"`` are one month
