@@ -224,7 +224,9 @@ doubt, yes), start with `python3 -I <script> git merge --no-edit origin/main`, s
 6. Wait for the checks by running triage every 4 minutes or so. It lists runs that wait for approval as
    they appear: report them. It lists every run of the commit, oldest first: a newer one that skipped or was
    cancelled does not replace an older result. When CI's AI review of the `head` that triage prints leaves nothing to fix, Lint is green and triage shows no conflict,
-   report "ready for your label", with the rulings. If a new run would test with an `OLD` main by then, say so: a new push would need a
+   record it from the worktree with `python3 -I <watch> ready --pr "$PR" --sha "$SHA" --review "$REVIEW"` (`SHA` is that `head`, `REVIEW` the `review id` printed in item 5;
+   `/address-ci-review` step 9 says when it needs `--reason-file`, and what goes in it). If it
+   prints `not recorded`, say so and why in the report. Otherwise report "ready for your label", with the rulings. If a new run would test with an `OLD` main by then, say so: a new push would need a
    new review, so propose it only when something on `main` since then matters to this PR or fixes a failing test. Adding the label
    again or re-running does not bring a newer `main`. After
    the label, wait in the same way until all checks are done, look at **every** failed job, not only the required ones, and report. A

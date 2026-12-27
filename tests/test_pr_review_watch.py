@@ -1,4 +1,4 @@
-"""Tests for .claude/scripts/pr_review_watch.py — the CI review watcher and its push.
+"""Tests for .claude/scripts/pr_review_watch.py — the CI review watcher, its push and `ready`.
 
 ``watch`` runs against canned GitHub answers and a fake clock. ``push`` runs real git in a
 temporary repository with a local bare remote; only the ``gh`` calls are canned. Skipped
@@ -43,6 +43,7 @@ SHA = "a" * 40
 OTHER = "b" * 40
 BRANCH = "fix/thing"
 LATER = "2026-12-19T10:05:00Z"
+LATEST = "2026-12-19T10:30:00Z"
 
 
 @pytest.fixture(scope="module")
@@ -128,6 +129,9 @@ class GitHub:
         self.events = []
         self.errors = 0
         self.hang = False
+        self.started = "Sat Dec 26 18:40:28 2026"
+        self.diff_comments = []
+        self.timeline = [{"event": "labeled", "created_at": "2030-01-01T00:00:00Z"}]
 
     def clock(self):
         return self.now
@@ -141,6 +145,9 @@ class GitHub:
         self.events.append((when, lambda: [setattr(self, k, v) for k, v in attrs.items()]))
 
     def __call__(self, argv, timeout):
+        if argv[0] == "env":
+            assert argv[1:5] == ["LC_ALL=C", "ps", "-o", "lstart="]
+            return self.mod.Result(0, f"{self.started}    \n", "")
         if argv[0] == "git":
             answer = {
                 "--git-common-dir": self.tmp_path / ".git",
@@ -156,6 +163,12 @@ class GitHub:
             data = self.pr
         elif argv[-1] == "repos/{owner}/{repo}":
             data = {"default_branch": "main"}
+        elif "/events" in argv[-1]:
+            assert "--paginate" in argv
+            data = self.timeline
+        elif "/pulls/7/comments" in argv[-1]:
+            assert "--paginate" in argv
+            data = self.diff_comments
         elif "/comments" in argv[-1]:
             assert "--paginate" in argv
             data = self.comments
@@ -201,7 +214,9 @@ def test_review_arriving_later_is_reported_and_saved(github, capsys, tmp_path):
     assert out["eligible"] == "yes"
     assert out["review url"] == "https://example.test/9"
     saved = pathlib.Path(out["review file"])
-    assert saved == tmp_path / ".claude" / "reviews" / f"ci-review-pr7-{SHA[:8]}.md"
+    assert saved == tmp_path / ".claude" / "reviews" / (
+        f"ci-review-pr7-{SHA[:8]}-{out['review id']}.md"
+    )
     assert "## Overall assessment" in saved.read_text(encoding="utf-8")
 
 
@@ -633,6 +648,495 @@ def test_unreadable_count_is_not_zero(mod, tmp_path, text):
     assert mod.load_autonomous(str(path)) == []
     path.write_text(text)
     assert mod.load_autonomous(str(path)) is None
+
+
+# ---------------------------------------------------------------------------
+# ready, and the files AgentSpire reads
+# ---------------------------------------------------------------------------
+
+
+def _review(text="## Overall assessment\n\n\u2705 Looks good", **over):
+    return _comment(SHA, cid=9, text=text, **over)
+
+
+def _record(mod, gh, *args, review=None):
+    """`ready` for the review that `gh` has now, or for ``review``."""
+    if review is None:
+        found = mod.Watcher(gh, 7, SHA).check()[2]
+        review = mod.review_revision(found) if found else "none"
+    return mod.ready(gh, 7, SHA, review, *args)
+
+
+def _ready_file(tmp_path):
+    return tmp_path / ".git" / "agentspire" / "ready-7.json"
+
+
+@pytest.mark.parametrize(
+    "text, verdict",
+    [
+        ("## Overall assessment\n\n\u2705 Looks good. One P2 finding.", "looks_good"),
+        ("## Overall Assessment\n\n\u26a0\ufe0f **Needs changes** \u2014 One P1.", "needs_changes"),
+        ("# Overall assessment\n\n\u26d4 **Blocker** \u2014 It looks good, but", "blocker"),
+        ("# Overall assessment \u2014 \u26d4 Blocker\n\n## Executive summary", "blocker"),
+        ("**Overall assessment:** \u2705 Looks good", "looks_good"),
+        ("## Overall assessment\n\nProvisional: \u2705 Looks good", None),
+        ("## Overall assessment", None),
+        ("## Overall assessment\n\n\u2705 Looks goodish", None),
+        ("## **Overall Assessment**\n\n\u2705 Looks good", "looks_good"),
+        ("## _Overall assessment_\n\u26d4 Blocker", "blocker"),
+        ("## Overall assessment\n\u26d4 Blocker\n```md\n## Overall assessment\n```", "blocker"),
+        ("````\n```\n## Overall assessment\nLooks good\n````", None),
+        ("# \u26d4 Blocker\n\n## Findings\n\n## Looks good otherwise", "blocker"),
+        ("# Review\n\n## \u26d4 Blocker", None),
+        ("# \u26d4 Blocker\n# \u2705 Looks good", None),
+        ("Overall assessment\n---\n\n\u26d4 Blocker", "blocker"),
+        ("Overall assessment\n===\n\u2705 Looks good\n\n---\n\nMore", "looks_good"),
+        ("## Overall assessment\n\u26d4 Blocker\n\n    ## Overall assessment\n", "blocker"),
+        ("## Overall assessment\n\n    Looks good", None),
+        ("## Overall assessment\n\n~~Looks good~~ **Needs changes**", None),
+        ("## Overall assessment: ~~Looks good~~ Blocker", None),
+        ("## Overall assessment\n\n~Looks good~ **Blocker**", None),
+        ("## Overall assessment\n\n~~Looks good\npending tests~~ **Blocker**", None),
+        ("## Overall assessment\n\n✅ **~~Looks good~~** Blocker", None),
+        ("## Overall assessment\n\nLooks good (~3 notes)", "looks_good"),
+        ("Overall *assessment*\n---\n\n\u26d4 Blocker", "blocker"),
+        ("**Overall assessment**\n---\n\n\u26d4 Blocker", "blocker"),
+        (
+            "## Overall assessment\n\u26d4 Blocker\n```\nx\n```\n    ## Overall assessment",
+            "blocker",
+        ),
+        ("The overall assessment is \u2705 Looks good", None),
+        ("## Overall assessment\n\u2705 Looks good\n## Overall assessment\n\u26d4 Blocker", None),
+    ],
+)
+def test_verdict_of_a_review(mod, text, verdict):
+    assert mod.read_verdict(_review(text)["body"]) == verdict
+
+
+def test_verdicts_are_the_words_the_reviewer_is_told_to_use(mod):
+    path = _SCRIPT.parent.parent.parent / ".github" / "codex" / "prompts" / "pr_review.md"
+    section = path.read_text(encoding="utf-8").split("## Assessment Criteria", 1)[1]
+    section = section.split("\n## ", 1)[0]
+    said = re.findall(r"^\W+(\w[\w ]+?) \u2014 ", section, re.MULTILINE)
+    assert sorted(said) == sorted(mod.VERDICTS)
+
+
+def test_ready_is_recorded_whole(github, mod, tmp_path):
+    said = _record(mod, github(comments=[_review()]))
+    value = json.loads(_ready_file(tmp_path).read_text(encoding="utf-8"))
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value.pop("at"))
+    assert value == {
+        "v": 1,
+        "pr": 7,
+        "sha": SHA,
+        "base": "main",
+        "verdict": "looks_good",
+        "reason": "",
+        "url": "https://example.test/9",
+        "review": mod.review_revision(_review()),
+    }
+    assert "verdict: looks_good" in said
+    assert [f.name for f in _ready_file(tmp_path).parent.iterdir()] == ["ready-7.json"]
+
+
+@pytest.mark.parametrize("words", ["Needs changes", "Blocker"])
+def test_ready_without_looks_good_needs_the_reason(github, mod, tmp_path, words):
+    gh = github(comments=[_review(f"## Overall assessment\n\n{words}")])
+    with pytest.raises(mod.Refused, match=f'says "{words}".*--reason-file'):
+        _record(mod, gh, " \n\u200b\n")
+    assert not _ready_file(tmp_path).exists()
+    _record(mod, gh, "Not from\tthis PR:\x1b[31m main does it too.\r\n\n\n\nFiled.\u202e\n")
+    value = json.loads(_ready_file(tmp_path).read_text(encoding="utf-8"))
+    assert value["reason"] == "Not from this PR:[31m main does it too.\n\nFiled."
+
+
+@pytest.mark.parametrize(
+    "case, match",
+    [
+        ({"pr": _pr(state="MERGED"), "comments": [_review()]}, "merged"),
+        ({"pr": _pr(headRefOid=OTHER), "comments": [_review()]}, "the PR head is b{40}"),
+        ({"comments": []}, "posted no review"),
+        ({"comments": [_comment(OTHER, text="Looks good")]}, "posted no review"),
+        ({"comments": [_review(login="someone")]}, "posted no review"),
+        ({"comments": [], "runs": [_run("failure")]}, "review_failed"),
+        ({"pr": _pr(mergeable="CONFLICTING"), "comments": [_review()]}, "CONFLICTING"),
+        ({"pr": _pr(mergeable="UNKNOWN"), "comments": [_review()]}, "UNKNOWN"),
+        ({"comments": [_review("Findings")]}, "cannot be read"),
+    ],
+)
+def test_ready_is_refused(github, mod, tmp_path, case, match):
+    with pytest.raises(mod.Refused, match=match):
+        _record(mod, github(**case), "It is ready.")
+    assert not _ready_file(tmp_path).exists()
+
+
+def test_ready_waits_for_the_newer_review_of_the_same_commit(github, mod):
+    old = _review(updated="2026-12-18T10:00:00Z")
+    with pytest.raises(mod.Refused, match="posted no review"):
+        _record(mod, github(comments=[old], runs=[_run(None)]))
+
+
+BLOCKER = "## Overall assessment\n\nBlocker"
+
+
+@pytest.mark.parametrize("newer", ["another comment", "the same comment"])
+def test_a_ruling_is_never_recorded_for_a_later_review(github, mod, tmp_path, newer):
+    ruled_on = mod.review_revision(_review("## Overall assessment\n\nNeeds changes"))
+    comments = [_review(BLOCKER)]
+    if newer == "another comment":
+        old = _review("## Overall assessment\n\nNeeds changes", updated="2026-12-18T10:00:00Z")
+        comments = [old, _comment(SHA, cid=10, text=BLOCKER)]
+    with pytest.raises(mod.Refused, match="rule on it"):
+        _record(mod, github(comments=comments), "Main does it too.", review=ruled_on)
+    assert not _ready_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("by", ["ready", "watch"])
+def test_a_record_goes_with_its_review(github, mod, tmp_path, capsys, by):
+    _record(mod, github(comments=[_review()]))
+    _watch(github(comments=[_review()]), capsys, once=True)
+    assert _ready_file(tmp_path).exists()
+    gh = github(comments=[_review(BLOCKER)])
+    if by == "watch":
+        _watch(gh, capsys, once=True)
+    else:
+        with pytest.raises(mod.Refused, match="--reason-file"):
+            _record(mod, gh)
+    assert not _ready_file(tmp_path).exists()
+
+
+def test_a_record_goes_when_the_commit_is_being_reviewed_again(github, mod, tmp_path, capsys):
+    old = _review(updated="2026-12-18T10:00:00Z")
+    _record(mod, github(comments=[old], runs=[]))
+    _watch(github(comments=[old], runs=[_run(None)]), capsys, once=True)
+    assert not _ready_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("by", ["ready", "watch"])
+def test_an_older_commit_leaves_the_record_of_the_new_one(github, mod, tmp_path, capsys, by):
+    _record(mod, github(comments=[_review()]))
+    gh = github(comments=[_review()])
+    if by == "watch":
+        _watch(gh, capsys, sha=OTHER, once=True)
+    else:
+        with pytest.raises(mod.Refused, match="the PR head is"):
+            mod.ready(gh, 7, OTHER, "9-0")
+    assert _ready_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("event", ["base_ref_changed", "automatic_base_change_succeeded"])
+@pytest.mark.parametrize(
+    "retargeted, is_refused",
+    [
+        ("2026-12-19T10:00:05Z", True),
+        ("2026-12-19T10:06:00Z", True),
+        ("2026-12-19T10:00:04Z", False),
+    ],
+)
+def test_only_a_commit_ci_first_saw_after_a_retarget_counts(
+    github, mod, tmp_path, event, retargeted, is_refused
+):
+    """However late its review comes: that says nothing about the base it was made against."""
+    gh = github(comments=[_review(updated="2026-12-20T10:00:00Z")], runs=[_run()])
+    gh.timeline.append({"event": event, "created_at": retargeted})
+    if is_refused:
+        with pytest.raises(mod.Refused, match="another base"):
+            _record(mod, gh)
+    else:
+        _record(mod, gh)
+    assert _ready_file(tmp_path).exists() is not is_refused
+
+
+def test_a_look_that_agrees_leaves_the_record(github, mod, tmp_path):
+    seen = _review(updated="2026-12-19T10:01:00Z")
+    gh = github(comments=[seen, _comment(SHA, cid=10, text="## Overall assessment\n\nLooks good")])
+    _record(mod, gh)
+    mod.drop_superseded_ready(gh, 7, SHA)
+    mod.drop_superseded_ready(gh, 7, "b" * 40)
+    assert _ready_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("where", ["conversation", "diff"])
+def test_watch_drops_a_record_once_another_review_is_asked_for(
+    github, mod, capsys, tmp_path, where
+):
+    gh = github(comments=[_review()])
+    _record(mod, gh)
+    asked = {**_comment(SHA, cid=20, login="x"), "body": "/AI-Review"}
+    asked.update(created_at="2026-12-19T10:06:00Z", author_association="OWNER")
+    (gh.comments if where == "conversation" else gh.diff_comments).append(asked)
+    _watch(gh, capsys, once=True)
+    assert not _ready_file(tmp_path).exists()
+
+
+ASKED = {
+    **_comment(SHA, cid=20, login="x"),
+    "body": "/ai-review",
+    "created_at": "2026-12-19T10:06:00Z",
+    "author_association": "OWNER",
+}
+
+
+@pytest.mark.parametrize(
+    "then",
+    [
+        [_review(), _comment(SHA, cid=10, text=BLOCKER, updated=LATEST)],
+        [_review(), _comment(SHA, cid=10, text=BLOCKER)],  # in the same second
+        [_review(), ASKED],
+        [],
+    ],
+    ids=["newer", "same second", "asked for", "deleted"],
+)
+@pytest.mark.parametrize("at_read", [1, 2])
+def test_ready_goes_by_what_it_read_last(github, mod, tmp_path, then, at_read):
+    """What comes during the look neither leaves the old record nor writes it again."""
+    gh = github(comments=[_review()])
+    _record(mod, gh)
+    reads = []
+
+    def look(argv, timeout):
+        if "/issues/7/comments" in argv[-1]:
+            reads.append(argv)
+            if len(reads) == at_read:
+                gh.comments = then
+        return gh(argv, timeout)
+
+    with pytest.raises(mod.Refused):
+        mod.ready(look, 7, SHA, mod.review_revision(_review()))
+    assert len(reads) == 2 or not then
+    assert not _ready_file(tmp_path).exists()
+
+
+@pytest.mark.parametrize("by", ["watch", "ready"])
+@pytest.mark.parametrize(
+    "events",
+    [
+        [("reopened", "2026-12-19T10:20:00Z")],
+        [
+            ("base_ref_changed", "2026-12-19T10:20:00Z"),
+            ("base_ref_changed", "2026-12-19T10:21:00Z"),
+        ],
+    ],
+    ids=["reopened", "retargeted and back"],
+)
+def test_a_record_does_not_outlive_a_reopening_or_a_retarget(
+    github, mod, capsys, tmp_path, by, events
+):
+    gh = github(comments=[_review()])
+    _record(mod, gh)
+    gh.timeline += [{"event": event, "created_at": when} for event, when in events]
+    if by == "watch":
+        _watch(gh, capsys, once=True)
+    else:
+        with pytest.raises(mod.Refused):
+            _record(mod, gh)
+    assert not _ready_file(tmp_path).exists()
+
+
+def test_after_a_retarget_a_run_has_to_name_the_pr(github, mod):
+    gh = github(comments=[_review()], runs=[_run(prs=())])
+    gh.timeline.append({"event": "base_ref_changed", "created_at": "2026-12-19T09:00:00Z"})
+    with pytest.raises(mod.Refused, match="another base"):
+        _record(mod, gh)
+
+
+def test_a_record_written_during_the_look_is_the_one_compared(github, mod, tmp_path):
+    """The lock is held from the look to the removal, so a writer waits for both."""
+    import fcntl
+
+    _record(mod, github(comments=[_review()]))
+    gh = github(comments=[_review(BLOCKER)])
+    held = []
+
+    def look(argv, timeout):
+        lock = tmp_path / ".git" / "ci-review-watch" / "ready-7.lock"
+        if argv[0] == "gh":
+            with open(lock, "w") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(False)
+                except OSError:
+                    held.append(True)
+        return gh(argv, timeout)
+
+    mod.drop_superseded_ready(look, 7, SHA)
+    assert held and all(held)
+    assert not _ready_file(tmp_path).exists()
+
+
+def test_a_reopened_pr_does_not_hide_that_ci_saw_the_commit_before_the_retarget(github, mod):
+    runs = [_run(), _run(run_id=2, created="2026-12-19T10:30:00Z")]
+    gh = github(comments=[_review(updated="2026-12-19T10:40:00Z", first=True)], runs=runs)
+    gh.timeline.append({"event": "base_ref_changed", "created_at": "2026-12-19T10:20:00Z"})
+    with pytest.raises(mod.Refused, match="another base"):
+        _record(mod, gh)
+
+
+@pytest.mark.parametrize("where", ["conversation", "diff"])
+@pytest.mark.parametrize(
+    "who, words, created, is_refused",
+    [
+        ("OWNER", "/ai-review", "2026-12-19T10:06:00Z", True),
+        ("MEMBER", "/AI-Review please", "2026-12-19T10:06:00Z", True),
+        ("NONE", "/ai-review", "2026-12-19T10:06:00Z", False),
+        ("OWNER", "see /ai-review", "2026-12-19T10:06:00Z", False),
+        ("OWNER", "/ai-review", "2026-12-19T10:04:00Z", False),
+    ],
+)
+def test_ready_waits_for_a_review_asked_for_since(
+    github, mod, tmp_path, where, who, words, created, is_refused
+):
+    asked = {**_comment(SHA, cid=20, login="x"), "body": words, "created_at": created}
+    asked["author_association"] = who
+    _record(mod, github(comments=[_review()]))
+    gh = github(comments=[_review()])
+    if where == "diff":
+        gh.diff_comments = [asked]
+    else:
+        gh.comments.append(asked)
+    if is_refused:
+        with pytest.raises(mod.Refused, match="asked for since"):
+            _record(mod, gh)
+    else:
+        _record(mod, gh)
+    assert _ready_file(tmp_path).exists() is not is_refused
+
+
+def test_a_review_saved_twice_is_never_half_there(github, mod, capsys, monkeypatch):
+    gh = github(comments=[_review()])
+    _, out = _watch(gh, capsys, once=True)
+    path = pathlib.Path(out["review file"])
+    whole, seen = path.read_text(encoding="utf-8"), []
+    replace = mod.os.replace
+
+    def look_first(source, target):
+        seen.append(path.read_text(encoding="utf-8"))
+        replace(source, target)
+
+    monkeypatch.setattr(mod.os, "replace", look_first)
+    _watch(gh, capsys, once=True)
+    assert seen == [whole] and path.read_text(encoding="utf-8") == whole
+
+
+def test_a_slower_watch_does_not_overwrite_what_another_printed(github, mod, capsys):
+    _, newer = _watch(github(comments=[_review(BLOCKER)]), capsys, once=True)
+    _, older = _watch(github(comments=[_review()]), capsys, once=True)
+    assert newer["review file"] != older["review file"]
+    assert "Blocker" in pathlib.Path(newer["review file"]).read_text(encoding="utf-8")
+
+
+def test_watch_prints_what_ready_asks_for(github, mod, capsys):
+    gh = github(comments=[_review()])
+    _, out = _watch(gh, capsys, once=True)
+    assert mod.main(["ready", "--pr", "7", "--sha", SHA, "--review", out["review id"]], run=gh) == 0
+
+
+def test_ready_for_a_contributors_pr(github, mod, tmp_path):
+    review = dict(_fork_comment(1))
+    review["body"] += "\n## Overall assessment\n\nLooks good"
+    gh = github(pr=FORK, runs=[_fork_run(1, "success")], comments=[_request(), review])
+    _record(mod, gh)
+    assert json.loads(_ready_file(tmp_path).read_text(encoding="utf-8"))["sha"] == SHA
+
+
+def test_a_reason_is_never_cut(github, mod, tmp_path):
+    gh = github(comments=[_review()])
+    with pytest.raises(mod.Refused, match="1201 characters"):
+        _record(mod, gh, "x" * 1201)
+    _record(mod, gh, "x" * 1200)
+
+
+def test_cli_ready(github, mod, tmp_path, capsys):
+    gh = github(comments=[_review("## Overall assessment\n\nBlocker")])
+    review = mod.review_revision(_review("## Overall assessment\n\nBlocker"))
+    argv = ["ready", "--pr", "7", "--sha", SHA, "--review", review]
+    assert mod.main(argv, run=gh) == 1
+    assert "not recorded: the review says" in capsys.readouterr().err
+    assert mod.main([*argv, "--reason-file", str(tmp_path / "none")], run=gh) == 1
+    reason = tmp_path / "reason.txt"
+    reason.write_text("Main does the same.", encoding="utf-8")
+    assert mod.main([*argv, "--reason-file", str(reason)], run=gh) == 0
+    assert "verdict: blocker" in capsys.readouterr().out
+
+
+def _watching_file(tmp_path, pid):
+    return tmp_path / ".git" / "agentspire" / f"watching-7-{pid}.json"
+
+
+def test_watching_is_said_while_it_lasts(github, mod, tmp_path):
+    path = _watching_file(tmp_path, mod.os.getpid())
+    gh = github()
+    with mod.said_to_agentspire(gh, 7):
+        value = json.loads(path.read_text(encoding="utf-8"))
+        assert value["pid"] == mod.os.getpid() and value["v"] == 1 and value["pr"] == 7
+        begun = mod.time.strptime("2026-12-26 18:40:28", "%Y-%m-%d %H:%M:%S")
+        assert value["started"] == int(mod.time.mktime(begun))
+    assert not path.exists()
+    with pytest.raises(KeyboardInterrupt):
+        with mod.said_to_agentspire(gh, 7):
+            raise KeyboardInterrupt
+    assert not path.exists()
+
+
+def test_two_watches_each_have_their_own_file(github, mod, tmp_path, monkeypatch):
+    first, second = _watching_file(tmp_path, 101), _watching_file(tmp_path, 102)
+    monkeypatch.setattr(mod.os, "kill", lambda pid, signal: None)
+    monkeypatch.setattr(mod.os, "getpid", lambda: 101)
+    a = mod.said_to_agentspire(github(), 7)
+    a.__enter__()
+    monkeypatch.setattr(mod.os, "getpid", lambda: 102)
+    b = mod.said_to_agentspire(github(), 7)
+    b.__enter__()
+    assert first.exists() and second.exists()
+    b.__exit__(None, None, None)
+    assert first.exists() and not second.exists()
+    a.__exit__(None, None, None)
+    assert not first.exists()
+
+
+@pytest.mark.parametrize(
+    "state, stays", [("gone", False), ("used again", False), ("no answer", True)]
+)
+def test_what_a_killed_watch_left_is_removed(github, mod, tmp_path, monkeypatch, state, stays):
+    left = _watching_file(tmp_path, 101)
+    left.parent.mkdir(parents=True)
+    left.write_text('{"v": 1, "pr": 7, "pid": 101, "started": 5}', encoding="utf-8")
+    other = left.with_name("watching-77-101.json")
+    other.write_text("{}", encoding="utf-8")
+    gh = github()
+
+    def kill(pid, signal):
+        assert (pid, signal) == (101, 0)
+        if state == "gone":
+            raise ProcessLookupError
+
+    def run(argv, timeout):
+        if state == "no answer" and argv[-1] == "101":
+            raise mod.CommandError("timed out")
+        return gh(argv, timeout)
+
+    monkeypatch.setattr(mod.os, "kill", kill)
+    with mod.said_to_agentspire(run, 7):
+        assert left.exists() is stays and other.exists()
+
+
+@pytest.mark.parametrize("broken", ["ps", "folder"])
+def test_a_watch_goes_on_when_it_cannot_be_said(github, mod, tmp_path, capsys, broken):
+    gh = github(comments=[_review()])
+    if broken == "ps":
+        gh.started = "no such process"
+    else:
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "agentspire").write_text("a file", encoding="utf-8")
+    assert mod.main(["watch", "--pr", "7", "--sha", SHA], run=gh) == 0
+    assert "outcome: review" in capsys.readouterr().out
+
+
+def test_the_real_start_of_this_process(mod):
+    if mod.sys.platform == "win32":
+        pytest.skip("no ps")
+    began = mod.process_start(mod.run_command, mod.os.getpid())
+    assert 0 <= mod.time.time() - began < 24 * 3600
 
 
 # ---------------------------------------------------------------------------
