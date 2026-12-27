@@ -3731,7 +3731,7 @@ def _lost_wave_refusal(
         )
     elif name == "StackedDiD" and (
         absent := {
-            t + waves[code] - code
+            t + int(waves[code]) - int(code)
             for code in lost_codes
             for t in _absent_window_periods(estimator, code, window[time])
         }

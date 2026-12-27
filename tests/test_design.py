@@ -766,23 +766,23 @@ class TestFailurePolicy:
                 progress=False,
             )
 
-    def test_random_draw_missing_declared_cohort_does_not_refuse_valid_estimator(self):
-        # With n_treated=1, every draw contains only one of the two declared cohorts,
-        # so the draw itself has no dropped cohort and valid estimators must run.
+    def test_random_draw_without_a_declared_wave_is_scored(self):
+        """The fit uses every wave of its own draw, so nothing is left out."""
+        from diff_diff.design import _make_placebo_generator, _PlaceboFit
+
         panel = make_panel(n_units=24, n_periods=20, seed=48)
-        res = diagnose_design(
-            panel,
-            "y",
-            "unit",
-            "period",
-            [StackedDiD(kappa_pre=2, kappa_post=3)],
-            cohort_periods=[13, 17],
-            n_treated=1,
-            n_simulations=10,
-            seed=7,
-            progress=False,
-        )
-        assert res.power_results["StackedDiD"][0].n_simulations == 10
+        generator = _make_placebo_generator(panel, "y", "unit", "period", 3, [13, 17], False)
+        adapter = _PlaceboFit(StackedDiD(kappa_pre=2, kappa_post=3))
+        columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        missing = set()
+        for seed in range(30):
+            frame = generator(seed=seed)
+            absent = {13, 17} - set(frame["_placebo_first_treat"])
+            if absent:
+                missing |= absent
+                adapter.fit(frame, **columns)
+        assert missing == {13, 17}
+        assert adapter.n_fits > 0 and adapter.n_lost == 0
 
     def test_window_is_refused_when_the_first_draws_miss_the_wave(self):
         """With this seed the pre-flight draws treat units from period 13 only."""
@@ -801,6 +801,22 @@ class TestFailurePolicy:
                 seed=523600,
                 progress=False,
             )
+
+    def test_skipped_period_is_named_on_a_calendar_of_large_floats(self):
+        """Labels near 2**52, where a float sum in the wrong order is one off."""
+        from diff_diff.design import _lost_wave_refusal
+
+        base = 2.0**52
+        frame = pd.DataFrame({"period": [float(t) for t in range(20) if t != 17]})
+        message, _ = _lost_wave_refusal(
+            "s",
+            StackedDiD(kappa_pre=2, kappa_post=3),
+            frame,
+            [16.0],
+            {12.0: base + 13, 16.0: base + 17},
+            "period",
+        )
+        assert f"needs period(s) {2**52 + 18}," in message
 
     @pytest.mark.parametrize("first_period", [1, -5])
     def test_skipped_period_that_loses_every_trial_fit_is_refused(self, first_period):
