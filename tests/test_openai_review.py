@@ -3120,12 +3120,23 @@ class TestToolingTestList:
 
     def test_the_workflow_runs_the_list(self, root):
         text = (root / ".github" / "workflows" / "tooling-tests.yml").read_text(encoding="utf-8")
-        step = text.split("- name: Run the tooling tests\n", 1)[1]
+        step = text.split("- name: Run the tooling tests\n", 1)[1].split("\n      - name: ", 1)[0]
         script = _block_scalar(step, "run")
         assert "< <(grep -E '^tests/test_.*\\.py$' .github/tooling-tests.txt)" in script
         # This file checks the list, so the list must not be able to drop it.
         assert '!= *" tests/test_openai_review.py "*' in script
         assert 'pytest "${suites[@]}" -q -rs' in script
+
+    def test_the_workflow_also_runs_the_list_without_the_repository(self, root):
+        """The matrix copies tests/ away, and a tooling PR skips the matrix: main broke once."""
+        text = (root / ".github" / "workflows" / "tooling-tests.yml").read_text(encoding="utf-8")
+        name = "- name: Run them again without the rest of the repository\n"
+        step = text.split(name, 1)[1].split("\n      - name: ", 1)[0]
+        script = _block_scalar(step, "run")
+        assert "< <(grep -E '^tests/test_.*\\.py$' .github/tooling-tests.txt)" in script
+        copy = script.index('cp -r tests diff_diff "$RUNNER_TEMP/isolated"\n')
+        leave = script.index('cd "$RUNNER_TEMP/isolated"\n')
+        assert copy < leave < script.index('PYTHONPATH=. pytest "${suites[@]}"')
 
 
 def test_link_inventories_match_the_sphinx_configuration():
