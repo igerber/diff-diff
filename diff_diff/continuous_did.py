@@ -1200,11 +1200,10 @@ def _spline_truncated_message(cohorts: Dict[Any, int], cells_only: bool = False)
     return (
         f"ContinuousDiD: the dose-response spline of {who} cannot be fitted "
         "numerically: the solver dropped part of it, and the curve that is left can "
-        "be far from the spline. Either the doses are too close together relative to "
-        "the pooled dose range, or so many units share the highest dose "
-        f"that an interior knot falls on it. {withheld} A lower degree or fewer knots "
-        "can restore them; so can fitting a cohort with a narrow dose range on its "
-        "own (REGISTRY ContinuousDiD Deviation #16)."
+        "be far from the spline. The doses are too close together relative to the "
+        f"pooled dose range. {withheld} A lower degree or fewer knots can restore "
+        "them; so can fitting the cohort on its own (REGISTRY ContinuousDiD "
+        "Deviation #16)."
     )
 
 
@@ -1417,7 +1416,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     degree : int, default=3
         B-spline degree (3 = cubic).
     num_knots : int, default=0
-        Number of interior knots for the B-spline basis.
+        Number of interior knots for the B-spline basis, placed at quantiles
+        of the treated doses (of units with positive survey weight). When many
+        units share a dose, a knot that falls on the lowest or highest dose, or
+        repeats one dose more than ``degree - 1`` times (once for a linear
+        spline), is left out with a warning; the results report the number used.
     dvals : array-like, optional
         Custom dose evaluation grid. If None, uses the quantile-based default
         (10th to 99th percentile of the treated doses), restricted on the
@@ -2195,6 +2198,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     )
         else:
             modelled_doses = all_treated_doses
+        usw_all = precomp.get("unit_survey_weights")
+        if self.treatment_type != "discrete" and usw_all is not None:
+            # Knots and default grid: units outside a subpopulation (weight 0)
+            # do not enter the fit, so their doses must not place them. An
+            # infinite dose with positive weight stays in: the knots refuse it.
+            weighted = precomp["dose_vector"][(precomp["dose_vector"] > 0) & (usw_all > 0)]
+            if lowest_dose is not None:
+                weighted = weighted[weighted - lowest_dose > SATURATED_TOL]
+            if weighted.size:
+                modelled_doses = weighted
         levels: Optional[np.ndarray] = None
         if self.treatment_type == "discrete":
             levels = saturated_dose_levels(modelled_doses)
@@ -2268,12 +2281,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 lowest_dose,
             )
 
-        # Build B-spline knots from the modelled treated doses (excludes the d_L
-        # reference group under lowest_dose; unused on the discrete branch, but
-        # harmless to construct).
-        knots, degree = build_bspline_basis(
-            modelled_doses, degree=self.degree, num_knots=self.num_knots
-        )
+        # Build B-spline knots from the modelled treated doses (excludes zero
+        # survey weights and the d_L
+        # reference group under lowest_dose; unused on the discrete branch).
+        num_knots = 0 if self.treatment_type == "discrete" else self.num_knots
+        knots, degree = build_bspline_basis(modelled_doses, degree=self.degree, num_knots=num_knots)
+        num_knots = len(knots) - 2 * (degree + 1)
 
         # Unit-level survey design, built ONCE and threaded into the cell
         # control-variance rule and the analytical/bootstrap helpers (they
@@ -2554,7 +2567,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                             new_glob_inf,
                             dvals,
                             degree,
-                            int(self.num_knots),
+                            num_knots,
                         ),
                         UserWarning,
                         stacklevel=2,
@@ -3123,7 +3136,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             pscore_fallback=self.pscore_fallback,
             treatment_type=self.treatment_type,
             degree=self.degree,
-            num_knots=self.num_knots,
+            num_knots=self.num_knots if self.treatment_type == "discrete" else num_knots,
             base_period=self.base_period,
             anticipation=self.anticipation,
             n_bootstrap=self.n_bootstrap,

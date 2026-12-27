@@ -845,7 +845,7 @@ Continuous Difference-in-Differences estimator (Callaway, Goodman-Bacon & Sant'A
 ```python
 ContinuousDiD(
     degree: int = 3,                          # B-spline degree (3 = cubic)
-    num_knots: int = 0,                       # Interior knots
+    num_knots: int = 0,                       # Interior knots at dose quantiles; one on the lowest/highest dose is left out, with a warning
     dvals: np.ndarray | None = None,          # Custom dose evaluation grid
     control_group: str = "never_treated",     # "never_treated", "not_yet_treated", or "lowest_dose" (Remark 3.1, P(D=0)=0)
     anticipation: int = 0,  # non-negative integer; bool rejected
