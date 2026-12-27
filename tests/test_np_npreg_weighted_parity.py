@@ -14,9 +14,10 @@ drift across Linux/macOS/Windows runners without giving up the
 cross-language check.
 
 This is NOT third-party validation of the weighted-CCF methodology —
-no public weighted-CCF reference exists in any language (nprobust has
-no weight argument; np::npreg's local-linear algorithm diverges from a
-straightforward weighted-OLS at the intercept). See REGISTRY "Weighted
+nprobust 0.5.0, the ported version, has no weight argument, and the
+``weights`` argument of nprobust 1.0.0 has not been compared
+(np::npreg's local-linear algorithm diverges from a straightforward
+weighted-OLS at the intercept). See REGISTRY "Weighted
 extension (Phase 4.5)" for the parity-gap acknowledgement. Methodology
 confidence under informative weights comes from the uniform-weights
 bit-parity lock + Monte Carlo oracle consistency, not this fixture.

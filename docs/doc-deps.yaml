@@ -1308,6 +1308,9 @@ sources:
   diff_diff/twfe_weights.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/methodology/REGISTRY.md
         section: "TWFE Weight Diagnostics"
         type: methodology
@@ -1330,6 +1333,9 @@ sources:
   diff_diff/twfe_weights_results.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/api/twfe_weights.rst
         type: api_reference
       - path: docs/methodology/REGISTRY.md
@@ -1926,6 +1932,9 @@ sources:
   diff_diff/prep_dgp.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/methodology/REGISTRY.md
         section: "Survey DGP (`generate_survey_did_data`)"
         type: methodology
@@ -1946,6 +1955,9 @@ sources:
   diff_diff/datasets.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/api/datasets.rst
         type: api_reference
       - path: docs/tutorials/09_real_world_examples.ipynb
