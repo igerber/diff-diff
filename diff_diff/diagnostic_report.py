@@ -5267,8 +5267,8 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 )
             elif pt.get("pt_assumption") != "all":
                 sentences.append(
-                    f"{subject} {found}{jp_str}. This matters for the headline only if "
-                    "it relies on PT-All."
+                    f"{subject} {found}{jp_str}. It does not show whether the "
+                    "assumption behind this headline fails."
                 )
             else:
                 sentences.append(

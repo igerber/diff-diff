@@ -2620,8 +2620,8 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 )
             elif pt.get("pt_assumption") != "all":
                 sentences.append(
-                    f"{subject} {found}{jp_phrase}. This matters for the headline only if "
-                    "it relies on PT-All."
+                    f"{subject} {found}{jp_phrase}. It does not show whether the "
+                    "assumption behind this headline fails."
                 )
             elif verdict == "clear_violation":
                 sentences.append(
@@ -3019,6 +3019,7 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
                 _normalize_cohort_list,
             )
 
+            lines.append("- Assumption tested: PT-All (PT-Post is not tested)")
             compared = _normalize_cohort_list(pt.get("cohorts_compared"))
             if compared is not None:
                 comp_label = _format_cohort_labels(compared) if compared else "none"

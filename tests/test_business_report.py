@@ -1209,6 +1209,7 @@ class TestHausmanRejectionNamesPTAll:
         report = BusinessReport(post, diagnostics=DiagnosticReport(all_, precomputed=precomputed))
         assert report.to_dict()["pre_trends"]["pt_assumption"] == "post"
         assert "tentative" not in report.summary()
+        assert "- Assumption tested: PT-All" in report.full_report()
 
         # CallawaySantAnna has no pt_assumption, so neither report names one.
         for report, block in (
@@ -1216,7 +1217,7 @@ class TestHausmanRejectionNamesPTAll:
             (BusinessReport(cs_fit[0], precomputed=precomputed), "pre_trends"),
         ):
             assert report.to_dict()[block]["pt_assumption"] is None
-            assert "only if it relies on PT-All" in report.summary()
+            assert "does not show whether the assumption behind this headline" in report.summary()
             assert "the assumption this fit uses" not in report.summary()
 
 
