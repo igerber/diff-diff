@@ -176,6 +176,9 @@ def read_token(path=TOKEN_FILE):
     token = read_text(path).strip()
     if len(token) < 20:
         raise HarnessFailure("no token", "the token file is empty")
+    if not re.fullmatch(r"[!-~]+", token) or set(token) & set('"/\\'):
+        # JSON has more spellings for these than ``judging._masked`` looks for
+        raise HarnessFailure("no token", "the token holds a character that cannot be masked")
     return token
 
 

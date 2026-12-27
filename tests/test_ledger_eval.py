@@ -1320,6 +1320,33 @@ def test_a_reply_of_an_unknown_form_fails_only_its_run(judge_process, reply):
         ask("p", {}, "m", "fake-token-1234567890123")
 
 
+def test_a_reply_nested_too_deep_fails_only_its_run(judge_process):
+    ask, replies = judge_process
+    replies[:] = [("[" * 200_000, "too deep", 0, False)]
+    with pytest.raises(agent_run.HarnessFailure, match="too deep"):
+        ask("p", {}, "m", "fake-token-1234567890123")
+
+
+def test_a_token_that_json_can_spell_in_another_way_is_refused(tmp_path):
+    def read(token):
+        path = tmp_path / "token"
+        path.write_text(token + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        return agent_run.read_token(str(path))
+
+    every = "".join(c for c in map(chr, range(33, 127)) if c not in '"/\\')
+    assert read(every) == every
+    for char in every:
+        try:  # after a backslash JSON refuses it, or reads another character
+            assert json.loads(f'"\\{char}"') != char
+        except ValueError:
+            pass
+    for char in '"/\\ \té':
+        with pytest.raises(agent_run.HarnessFailure, match="cannot be masked") as failure:
+            read(f"fake-token-{char}1234567890")
+        assert "fake" not in str(failure.value)
+
+
 @pytest.mark.parametrize("char", ["\\u0066", "\\\\u0066"])  # escaped once, and in a nested reply
 def test_an_escaped_token_is_masked_before_it_is_decoded(judge_process, char):
     ask, replies = judge_process

@@ -401,7 +401,10 @@ def check_report_answer(answer, alternatives, report):
 
 
 def _masked(text, token):
-    """Without the token, also where a character of it is written as a JSON escape."""
+    """Without the token, also where a character of it is written as a JSON escape.
+
+    ``read_token`` accepts only characters whose one JSON escape is ``\\uXXXX``.
+    """
     either = (rf"(?:{re.escape(c)}|\\+u(?i:{ord(c):04x}))" for c in token)
     return re.sub("".join(either), agent_run.MASK, text)
 
@@ -431,7 +434,7 @@ def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900, ke
         raise agent_run.HarnessFailure("judge failed", "time limit")
     try:
         reply = json.loads(output)
-    except ValueError:
+    except (RecursionError, ValueError):
         raise agent_run.HarnessFailure("judge failed", f"exit {code}: {errors[:300]}") from None
     try:
         return _answer(reply, model)
