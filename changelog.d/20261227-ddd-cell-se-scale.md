@@ -10,3 +10,6 @@
   bootstrap change. With one cohort weighted 3:1, 95% intervals of single cells covered 80% of
   simulated panels, now 95%. With several comparison cohorts the effects change too, because
   the influence functions weight them.
+- **Staggered `TripleDifference`: comparison cohorts that agree exactly** now always take the
+  documented fallback with its warning. Rounding error could hide that their covariance is
+  singular, and the standard error of the cell was then too small without a warning.
