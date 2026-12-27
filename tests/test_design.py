@@ -671,7 +671,7 @@ class TestFailurePolicy:
 
     def test_stacked_did_trimming_late_cohort_is_refused(self):
         panel = make_panel(n_units=24, n_periods=20, seed=42)
-        with pytest.raises(ValueError, match=r"\[17\].*kappa_pre.*kappa_post"):
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_pre can be at most 12 and kappa_post can be at most 3"):
             diagnose_design(
                 panel,
                 "y",
@@ -687,7 +687,7 @@ class TestFailurePolicy:
 
     def test_stacked_did_trimming_early_cohort_is_refused(self):
         panel = make_panel(n_units=24, n_periods=20, seed=43)
-        with pytest.raises(ValueError, match=r"\[13\].*kappa_pre.*kappa_post"):
+        with pytest.raises(ValueError, match="adopting at 13,.*kappa_pre can be at most 12"):
             diagnose_design(
                 panel,
                 "y",
@@ -719,7 +719,7 @@ class TestFailurePolicy:
 
     def test_efficient_did_last_cohort_staggered_is_refused(self):
         panel = make_panel(n_units=24, n_periods=20, seed=45)
-        with pytest.raises(ValueError, match=r"control_group.*\[17\]"):
+        with pytest.raises(ValueError, match="adopting at 17,.*control_group='last_cohort'"):
             diagnose_design(
                 panel,
                 "y",
@@ -752,7 +752,7 @@ class TestFailurePolicy:
     def test_dropped_cohort_refusal_reports_original_shifted_labels(self):
         panel = make_panel(n_units=24, n_periods=20, seed=47, first_period=-5)
         # Periods are -5..14; shifted to 0..19 internally, so 8 and 12 are >= 0.
-        with pytest.raises(ValueError, match=r"\[12\]"):
+        with pytest.raises(ValueError, match="adopting at 12,"):
             diagnose_design(
                 panel,
                 "y",
@@ -783,6 +783,32 @@ class TestFailurePolicy:
             progress=False,
         )
         assert res.power_results["StackedDiD"][0].n_simulations == 10
+
+    def test_draws_that_miss_a_wave_do_not_end_the_check(self):
+        """The first draw has one wave, on which the unfit window goes unnoticed."""
+        from diff_diff.design import _make_placebo_generator, _preflight, _replicate_seeds
+
+        panel = make_panel(n_units=24, n_periods=20, seed=49)
+        generator = _make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
+
+        def waves(seed):
+            codes = generator(seed=seed)["_placebo_first_treat"]
+            return set(codes[codes > 0])
+
+        def first_draws(seed):
+            return [waves(s) for s in _replicate_seeds(seed, 5)]
+
+        seed = next(s for s in range(200) if first_draws(s)[:2] == [{13}, {13, 17}])
+        kwargs = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        with pytest.raises(ValueError, match="adopting at 17,"):
+            _preflight(
+                "s",
+                StackedDiD(kappa_pre=2, kappa_post=6),
+                generator,
+                kwargs,
+                seed,
+                {13: 13, 17: 17},
+            )
 
 
 class TestSizeCheck:

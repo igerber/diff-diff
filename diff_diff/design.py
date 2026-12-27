@@ -1251,9 +1251,12 @@ def _waves_in_estimate(result: Any) -> Set[Any]:
 
 def _lost_waves(window: pd.DataFrame, result: Any) -> List[Any]:
     """Waves of a declared rollout that a placebo fit leaves out ([] for other frames)."""
-    if not window.attrs.get(_ROLLOUT_KEY, False):
-        return []
-    codes = window[_FIRST_TREAT_COLUMN]
+    return _left_out_waves(window, result) if window.attrs.get(_ROLLOUT_KEY, False) else []
+
+
+def _left_out_waves(frame: pd.DataFrame, result: Any) -> List[Any]:
+    """Adoption periods present in a placebo frame that a staggered fit leaves out."""
+    codes = frame[_FIRST_TREAT_COLUMN]
     return sorted(set(codes[codes > 0].tolist()) - _waves_in_estimate(result))
 
 
@@ -2878,85 +2881,9 @@ def _replicate_seeds(seed: int, count: int) -> List[int]:
     return [int(rng.integers(0, 2**31)) for _ in range(count)]
 
 
-def _normalize_period_key(value: Any) -> Any:
-    """Normalize numeric period labels so int/float/numpy scalars compare equal."""
-    if isinstance(value, (bool, np.bool_)):
-        return value
-    if isinstance(value, (int, np.integer)):
-        return int(value)
-    if isinstance(value, (float, np.floating)):
-        if np.isfinite(value) and float(value).is_integer():
-            return int(value)
-        return float(value)
-    return value
-
-
-def _draw_adoption_periods(frame: pd.DataFrame) -> set[Any]:
-    """Positive finite adoption periods present in a placebo frame."""
-    if _FIRST_TREAT_COLUMN not in frame.columns:
-        return set()
-    values = pd.to_numeric(frame[_FIRST_TREAT_COLUMN], errors="coerce").to_numpy(dtype=float)
-    positive = values[np.isfinite(values) & (values > 0)]
-    return {_normalize_period_key(v) for v in np.unique(positive)}
-
-
-def _estimated_adoption_periods(result: Any) -> Optional[set[Any]]:
-    """Normalized adoption periods from ``result.groups``, or ``None`` if absent."""
-    groups = getattr(result, "groups", None)
-    if groups is None:
-        return None
-    return {_normalize_period_key(g) for g in groups}
-
-
-def _sorted_period_labels(values: Any, label_map: Dict[Any, Any]) -> List[Any]:
-    """Map shifted keys back to original labels and sort numerically when possible."""
-    labels = [label_map.get(g, g) for g in values]
-    try:
-        return sorted(labels)
-    except TypeError:
-        return sorted(labels, key=str)
-
-
-def _cohort_label_map(panel: pd.DataFrame, time: str, declared: Sequence[Any]) -> Dict[Any, Any]:
-    """Map internally shifted cohort keys back to the caller's period labels."""
-    _, shifted_cohorts = _labels_from_zero(panel, time, declared)
-    return {
-        _normalize_period_key(shifted): orig
-        for shifted, orig in zip(shifted_cohorts.tolist(), declared)
-    }
-
-
-def _dropped_cohorts_message(
-    label: str,
-    estimator: Any,
-    dropped: List[Any],
-    estimated: set[Any],
-    label_map: Dict[Any, Any],
-) -> str:
-    """Build an actionable refusal naming the setting to change."""
-    name = type(estimator).__name__
-    dropped_labels = _sorted_period_labels(dropped, label_map)
-    used_labels = _sorted_period_labels(estimated, label_map)
-    if name == "StackedDiD":
-        return (
-            f"Estimator '{label}' ({name}) left out adoption period(s) "
-            f"{dropped_labels} present in the placebo draw (estimated {used_labels}) "
-            f"because its kappa_pre={estimator.kappa_pre}, "
-            f"kappa_post={estimator.kappa_post} window does not fit around every "
-            f"adoption period. Reduce kappa_pre or kappa_post, or adjust cohort_periods."
-        )
-    if name == "EfficientDiD" and getattr(estimator, "control_group", None) == "last_cohort":
-        return (
-            f"Estimator '{label}' ({name}) with control_group='last_cohort' uses the "
-            f"last adoption period as controls and left out adoption period(s) "
-            f"{dropped_labels} present in the placebo draw (estimated {used_labels}). "
-            f"Use another control_group (such as 'never_treated') or drop this estimator."
-        )
-    return (
-        f"Estimator '{label}' ({name}) left out adoption period(s) {dropped_labels} "
-        f"present in the placebo draw (estimated {used_labels}). Adjust its "
-        f"configuration or cohort_periods."
-    )
+def _wave_codes(panel: pd.DataFrame, time: str, declared: Sequence[Any]) -> Dict[Any, Any]:
+    """The declared adoption period behind each label that the placebo frames use."""
+    return dict(zip(_labels_from_zero(panel, time, declared)[1].tolist(), declared))
 
 
 def _preflight(
@@ -2965,15 +2892,19 @@ def _preflight(
     data_generator: Callable[..., pd.DataFrame],
     fit_kwargs: Dict[str, Any],
     seed: int,
-    expected_cohorts: Optional[Sequence[Any]] = None,
-    label_map: Optional[Dict[Any, Any]] = None,
+    waves: Dict[Any, Any],
 ) -> None:
-    """Refuse an estimator that cannot fit or drops an adoption period in preflight."""
+    """Refuse an estimator that cannot fit the first placebo replicates or leaves a wave out.
+
+    ``waves`` maps the label of each wave in the frames to its declared period. A random
+    draw can itself miss a wave: the fit is compared with the waves of its own draw, and
+    such a draw does not end the check, since the estimator could leave out the missing one.
+    """
+    lost_wave: Optional[str] = None
     first_error: Optional[str] = None
     name = type(estimator).__name__
     n_noiseless = 0
-    passed_partial = False
-    mapping = label_map or {}
+    fitted = False
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
         try:
@@ -2991,18 +2922,21 @@ def _preflight(
             )
         if _has_finite_inference(result):
             if _rounding_problem(frame, result, estimator, fit_kwargs) is None:
-                draw_cohorts = _draw_adoption_periods(frame)
-                estimated = _estimated_adoption_periods(result)
-                if estimated is not None and draw_cohorts:
-                    dropped = [g for g in draw_cohorts if g not in estimated]
-                    if dropped:
-                        raise ValueError(
-                            _dropped_cohorts_message(label, estimator, dropped, estimated, mapping)
-                        )
-                if expected_cohorts is not None and len(draw_cohorts) < len(expected_cohorts):
-                    passed_partial = True
+                if len(waves) == 1:
+                    return
+                lost_codes = _left_out_waves(frame, result)
+                if lost_codes:
+                    message, by_settings = _lost_wave_refusal(
+                        label, estimator, frame, lost_codes, waves, fit_kwargs["time"]
+                    )
+                    if by_settings:
+                        raise ValueError(message)
+                    lost_wave = lost_wave or message
                     continue
-                return
+                if set(waves) <= set(frame[_FIRST_TREAT_COLUMN]):
+                    return
+                fitted = True
+                continue
             n_noiseless += 1
             continue
         if _is_noiseless_window(frame):
@@ -3010,8 +2944,10 @@ def _preflight(
             continue
         if first_error is None:
             first_error = "non-finite inference"
-    if passed_partial:
+    if fitted:
         return
+    if lost_wave is not None:
+        raise ValueError(lost_wave)
     if n_noiseless == _PREFLIGHT_ATTEMPTS:
         raise ValueError(_noiseless_refusal(f"the first {_PREFLIGHT_ATTEMPTS} placebo replicates"))
     raise ValueError(
@@ -3746,19 +3682,16 @@ def _lost_wave_refusal(
     estimator: Any,
     window: pd.DataFrame,
     lost_codes: Sequence[Any],
-    treated_periods: Sequence[Any],
+    waves: Dict[Any, Any],
     time: str,
 ) -> Tuple[str, bool]:
-    """Why an estimator that leaves a declared wave out at every date is refused.
+    """Why an estimator that leaves a declared wave out is refused.
 
+    ``waves`` maps the label of each declared wave in ``window`` to its declared period.
     The second value is whether its settings alone decide that, so that no
-    other date can be different.
+    other date or draw can be different.
     """
-    schedule = sorted(set(treated_periods))
-    codes = window[_FIRST_TREAT_COLUMN].to_numpy()
-    lost = [
-        period for period, code in zip(schedule, np.unique(codes[codes > 0])) if code in lost_codes
-    ]
+    lost = [waves[code] for code in lost_codes]
     name = type(estimator).__name__
     by_settings = True
     # Event windows are distances between period labels.
@@ -3766,8 +3699,8 @@ def _lost_wave_refusal(
     if name == "StackedDiD" and not all(
         estimator._window_fits(int(code), first, last) for code in lost_codes
     ):
-        before = int(codes[codes > 0].min()) - first - estimator.anticipation
-        after = last - int(codes.max())
+        before = int(min(waves)) - first - estimator.anticipation
+        after = last - int(max(waves))
         advice = (
             f"Its event window (kappa_pre before each adoption, kappa_post after) must fit "
             f"around every wave: here kappa_pre can be at most {before} and kappa_post can be "
@@ -3830,12 +3763,14 @@ def _preflight_dates(
                 lost_codes = _lost_waves(window, result)
                 if lost_codes:
                     if lost_wave is None:
+                        codes = window[_FIRST_TREAT_COLUMN]
+                        schedule = sorted(set(treated_periods))
                         lost_wave, by_settings = _lost_wave_refusal(
                             label,
                             estimator,
                             window,
                             lost_codes,
-                            treated_periods,
+                            dict(zip(np.unique(codes[codes > 0]).tolist(), schedule)),
                             fit_kwargs["time"],
                         )
                         if by_settings:
@@ -4826,19 +4761,11 @@ def diagnose_design(
             shared,
         )
     data_generator = _make_placebo_generator(panel, outcome, unit, time, count, declared, resample)
-    cohort_label_map = _cohort_label_map(panel, time, declared)
+    waves = _wave_codes(panel, time, declared)
 
     for label, est in resolved.items():
         with _WarningCapture() as capture:
-            _preflight(
-                label,
-                est,
-                data_generator,
-                fit_kwargs[label],
-                resolved_seed,
-                expected_cohorts=declared,
-                label_map=cohort_label_map,
-            )
+            _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed, waves)
         _reemit(label, capture.records)
 
     results: Dict[str, List[SimulationPowerResults]] = {}
@@ -5154,17 +5081,9 @@ def _lock(
                 )
                 null = diagnosis.power_results[label][0]
                 n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
-                cohort_label_map = _cohort_label_map(panel, time, list(diagnosis.cohort_periods))
+                waves = _wave_codes(panel, time, list(diagnosis.cohort_periods))
                 with _WarningCapture() as capture:
-                    _preflight(
-                        label,
-                        chosen,
-                        generator,
-                        fit_kwargs,
-                        lock_seed,
-                        expected_cohorts=list(diagnosis.cohort_periods),
-                        label_map=cohort_label_map,
-                    )
+                    _preflight(label, chosen, generator, fit_kwargs, lock_seed, waves)
                 _reemit(label, capture.records, stacklevel=4)
                 cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
                     "lock",

@@ -160,7 +160,7 @@ declared and assigns them to waves of the same sizes. Four things to know:
   leave a wave out is refused, with the setting to change: ``StackedDiD`` when
   its event window does not fit around every wave, and
   ``EfficientDiD(control_group="last_cohort")``, which uses the last wave as
-  controls.
+  controls. The same holds for several ``cohort_periods`` with units drawn at random.
 - What counts for the standard errors is the number of treated units in total and
   per wave. A few units spread over two waves are still a few units, and the
   random-units check is there to show it.
