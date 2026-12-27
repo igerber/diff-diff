@@ -344,17 +344,24 @@ def _are_consecutive_whole_numbers(labels: Iterable[Any]) -> bool:
     return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
 
 
-def _is_year_month_crossing_years(labels: Iterable[Any]) -> bool:
-    """Whether all labels are integer YYYYMM codes spanning more than one year."""
-    years: set[int] = set()
-    for label in labels:
-        if isinstance(label, bool) or not isinstance(label, (int, np.integer)):
-            return False
-        year, month = divmod(int(label), 100)
-        if not (1800 <= year <= 2200 and 1 <= month <= 12):
-            return False
-        years.add(year)
-    return len(years) > 1
+def _are_calendar_codes_with_gaps(labels: Iterable[Any]) -> bool:
+    """Whether whole numbers read as calendar codes whose differences do not count periods.
+
+    True for 202312, 202401 (89 apart, one month), False for 202401, 202402. Covers the
+    codes ``HonestDiD`` reads: months, ISO weeks, quarters and days.
+    """
+    from diff_diff.honest_did import _code_positions
+
+    labels = list(labels)
+    try:
+        codes = [int(label) for label in labels]
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if any(label != code for label, code in zip(labels, codes)):
+        return False
+    steps = np.diff(codes).tolist()
+    readings = list(_code_positions(codes))
+    return bool(readings) and all(np.diff(r).tolist() != steps for r in readings)
 
 
 def _coerce_relative_times_from_reference(
@@ -377,7 +384,9 @@ def _coerce_relative_times_from_reference(
     Supported regimes:
 
     - Numeric (``int`` / ``float`` / ``np.int64``): direct ``float()``
-      coercion gives the correct relative offset.
+      coercion gives the correct relative offset. Calendar codes whose
+      differences do not count periods (202312, 202401) are subtracted as
+      numbers too, with a ``UserWarning``.
     - Strings: read as numbers only when all periods from the tested ones to
       the reference (``calendar``, in calendar order; default the labels
       given) are consecutive whole numbers, such as years. ``"202312", "202401"`` are one month
@@ -422,14 +431,13 @@ def _coerce_relative_times_from_reference(
                 raise ValueError
             ref_int = int(reference_period)
             return np.asarray([int(p) - ref_int for p in estimated_pre_periods], dtype=float)
-        if _is_year_month_crossing_years(labels):
+        if _are_calendar_codes_with_gaps(labels):
             warnings.warn(
-                "PreTrendsPower: integer period labels look like YYYYMM year-month "
-                "codes crossing a year boundary (e.g. 202312 to 202401), so "
-                "numeric differences are not evenly spaced by month. "
-                "Linear-violation weights and MDV will treat them as raw numbers; "
-                "re-fit with pandas.Period labels or sequential integer period "
-                "indices for month-spaced γ units.",
+                "PreTrendsPower: the period labels look like calendar codes (such as "
+                "202312, 202401 for months), whose differences as numbers do not count "
+                "periods. The linear violation uses these differences, so its weights and "
+                "the MDV do not describe a trend per period. Fit the event study again "
+                "with pandas.Period labels, or number the periods 0, 1, 2, ...",
                 UserWarning,
                 stacklevel=3,
             )

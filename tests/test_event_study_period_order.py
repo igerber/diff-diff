@@ -496,33 +496,38 @@ def test_digit_strings_are_numbers_only_when_consecutive(panel, form, ordered):
 
 
 @pytest.mark.parametrize("ordered", [False, True], ids=["ints", "ordered"])
-def test_integer_year_month_crossing_year_warns(panel, ordered):
-    """Integer YYYYMM labels crossing a year boundary warn about uneven spacing."""
-
-    def fit_power(labels):
-        values = pd.Series([labels[t] for t in panel["t"]])
-        if ordered:
-            values = pd.Categorical(values, categories=labels, ordered=True)
-        surface = TwoWayFixedEffects().fit(
-            panel.assign(when=values),
-            outcome="y",
-            treatment="treated",
-            unit="unit",
-            time="when",
-            event_study=True,
-            post_periods=labels[-3:],
-        )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            PreTrendsPower(violation_type="linear").fit(surface)
-        return [str(w.message) for w in caught]
-
-    cross_year = [int(m.strftime("%Y%m")) for m in pd.period_range("2023-12", periods=6, freq="M")]
-    msgs = fit_power(cross_year)
-    assert any("YYYYMM" in m for m in msgs)
-
-    same_year = [int(m.strftime("%Y%m")) for m in pd.period_range("2024-01", periods=6, freq="M")]
-    assert not any("YYYYMM" in m for m in fit_power(same_year))
-
-    plain_years = [2015 + k for k in range(6)]
-    assert not any("YYYYMM" in m for m in fit_power(plain_years))
+@pytest.mark.parametrize(
+    "labels, warns",
+    [
+        ([202312, 202401, 202402, 202403, 202404, 202405], True),
+        ([202312.0, 202401.0, 202402.0, 202403.0, 202404.0, 202405.0], True),
+        ([202351, 202352, 202401, 202402, 202403, 202404], True),  # ISO weeks
+        ([20233, 20234, 20241, 20242, 20243, 20244], True),  # quarters
+        ([20231230, 20231231, 20240101, 20240102, 20240103, 20240104], True),  # days
+        ([202310, 202311, 202312, 202401, 202402, 202403], False),  # new year is not used
+        ([202401, 202402, 202403, 202404, 202405, 202406], False),
+        ([20240101, 20240102, 20240103, 20240104, 20240105, 20240106], False),
+        ([2015, 2016, 2017, 2018, 2019, 2020], False),
+        ([0, 1, 2, 3, 4, 5], False),
+    ],
+)
+def test_calendar_codes_with_gaps_warn(panel, labels, warns, ordered):
+    """Codes such as 202312, 202401 are subtracted as numbers, with a warning."""
+    values = pd.Series([labels[t] for t in panel["t"]])
+    if ordered:
+        values = pd.Categorical(values, categories=labels, ordered=True)
+    surface = TwoWayFixedEffects().fit(
+        panel.assign(when=values),
+        outcome="y",
+        treatment="treated",
+        unit="unit",
+        time="when",
+        event_study=True,
+        post_periods=labels[-3:],
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = PreTrendsPower(violation_type="linear").fit(surface)
+    assert any("calendar codes" in str(w.message) for w in caught) == warns
+    ref = labels[2]
+    np.testing.assert_array_equal(res.violation_weights, [ref - labels[0], ref - labels[1]])
