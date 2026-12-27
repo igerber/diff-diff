@@ -8134,81 +8134,52 @@ class TestRoundingLevelStandardErrors:
         pd.testing.assert_series_equal(a.loc[0, cols], b.loc[0, cols])
         assert b.loc[1, cols].isna().all() and np.isfinite(b.loc[1, "att"])
 
-    @pytest.mark.parametrize("n_bootstrap", [0, 99])
-    @pytest.mark.parametrize(
-        "shifted_dose, clean_att, clean_acrt", [(4.0, [0, 1], [0, 1]), (0.0, [], [1, 2])]
-    )
-    def test_a_discrete_dose_counts_its_own_levels(
-        self, shifted_dose, clean_att, clean_acrt, n_bootstrap
-    ):
-        """1e12 added to one group at both dates changes no outcome change."""
-        dose = np.repeat([0.0, 1.0, 2.0, 4.0], 30)
-        change = 2 * dose + np.tile([-0.125, 0.125], 60)
-
-        def fit(level):
-            base = np.where(dose == shifted_dose, level, 0.0)
-            df = pd.concat(
-                pd.DataFrame(
-                    dict(unit=np.arange(120), period=t, first_treat=2 * (dose > 0), dose=dose)
-                ).assign(outcome=base + change * (t == 2))
-                for t in (1, 2)
-            )
-            return _rounding_fit(df, treatment_type="discrete", n_bootstrap=n_bootstrap)[0]
-
-        a, b = fit(0.0), fit(1e12)
-        for name, clean in (("dose_response_att", clean_att), ("dose_response_acrt", clean_acrt)):
-            x, y = getattr(a, name), getattr(b, name)
-            assert np.isfinite(x.se).all()
-            assert list(np.flatnonzero(np.isfinite(y.se))) == clean
-            for field in ("effects", "se", "conf_int_lower", "conf_int_upper"):
-                np.testing.assert_array_equal(getattr(x, field)[clean], getattr(y, field)[clean])
-
-    @pytest.mark.parametrize("n_bootstrap", [0, 99])
-    def test_a_large_control_change_counts_for_every_dose(self, n_bootstrap):
-        """The control mean cancels from ACRT(2), but its rounding does not."""
-        dose = np.repeat([0.0, 1.0, 2.0, 4.0], [30, 31, 32, 30])
-        change = np.where(dose > 0, 2.0, 1e9)
+    @staticmethod
+    def _discrete_fit(dose, base, change, n_bootstrap, x=None):
+        n = len(dose)
         df = pd.concat(
             pd.DataFrame(
-                dict(unit=np.arange(123), period=t, first_treat=2 * (dose > 0), dose=dose)
-            ).assign(outcome=change * (t == 2))
+                dict(unit=np.arange(n), period=t, first_treat=2 * (dose > 0), dose=dose)
+            ).assign(outcome=base + change * (t == 2), x=0.0 if x is None else x)
             for t in (1, 2)
         )
-        res, _ = _rounding_fit(df, treatment_type="discrete", n_bootstrap=n_bootstrap)
+        record = []
+        covariates = None if x is None else ["x"]
+        res = _cid_fit(df, covariates, n_bootstrap, record, treatment_type="discrete")
+        return res, [m for m in record if "rounding level" in m]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    def test_one_cutoff_for_all_doses(self, n_bootstrap):
+        """An outcome level of 1e9 at one dose is harmless; 1e12 withholds all."""
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], 30)
+        change = 2 * dose + np.tile([-0.125, 0.125], 60)
+        plain, large, extreme = (
+            self._discrete_fit(dose, np.where(dose == 4, level, 0.0), change, n_bootstrap)
+            for level in (0.0, 1e9, 1e12)
+        )
+        assert not plain[1] and not large[1] and len(extreme[1]) == 1
+        for name in ("dose_response_att", "dose_response_acrt"):
+            a, b, c = (getattr(r[0], name) for r in (plain, large, extreme))
+            assert np.isfinite(a.se).all()
+            np.testing.assert_array_equal(a.se, b.se)
+            np.testing.assert_array_equal(a.effects, c.effects)
+            assert np.isnan(c.se).all() and np.isnan(c.conf_int_lower).all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 99])
+    @pytest.mark.parametrize("source", ["control change", "counterfactual"])
+    def test_a_large_value_that_cancels_still_leaves_residue(self, source, n_bootstrap):
+        """ACRT(2) is exactly 0, computed as a difference of large numbers."""
+        dose = np.repeat([0.0, 1.0, 2.0, 4.0], [30, 31, 32, 30])
+        control = dose == 0
+        if source == "control change":
+            x, change = None, np.where(control, 1e9, 2.0)
+        else:
+            sign = np.tile([-1.0, 1.0], 62)[: len(dose)]
+            x, change = np.where(control, sign, 1e6), np.where(control, sign, 2.0)
+        res, _ = self._discrete_fit(dose, np.zeros(len(dose)), change, n_bootstrap, x)
         acrt = res.dose_response_acrt
         np.testing.assert_allclose(acrt.effects[1:], 0, atol=1e-5)
         assert not np.any(acrt.se > 0) and np.isnan(acrt.conf_int_lower).all()
-
-    @pytest.mark.parametrize("n_bootstrap", [0, 99])
-    @pytest.mark.parametrize("method", ["reg", "dr"])
-    @pytest.mark.parametrize("same_profile", [True, False])
-    def test_controls_cancel_only_with_one_covariate_profile(
-        self, same_profile, method, n_bootstrap
-    ):
-        rng = np.random.default_rng(2)
-        dose = np.repeat([0.0, 1.0, 2.0, 4.0], 30)
-        x = rng.normal(size=120)
-        if same_profile:
-            x[dose > 0] = 0.25
-        change = 2 * dose + np.round(rng.normal(size=120) * 64) / 64
-
-        def fit(level):
-            df = pd.concat(
-                pd.DataFrame(
-                    dict(unit=np.arange(120), period=t, first_treat=2 * (dose > 0), dose=dose, x=x)
-                ).assign(outcome=np.where(dose == 0, level, 0.0) + change * (t == 2))
-                for t in (1, 2)
-            )
-            kw = dict(treatment_type="discrete", estimation_method=method)
-            return _cid_fit(df, ["x"], n_bootstrap, **kw).dose_response_acrt
-
-        a, b = fit(0.0), fit(1e13)
-        assert np.isfinite(a.se).all() and np.isnan(b.se[0])
-        if same_profile:
-            np.testing.assert_array_equal(a.se[1:], b.se[1:])
-            np.testing.assert_array_equal(a.conf_int_lower[1:], b.conf_int_lower[1:])
-        else:
-            assert np.isnan(b.se).all()
 
     def test_an_infinite_bound_does_not_skip_the_screen(self):
         from diff_diff import SurveyDesign

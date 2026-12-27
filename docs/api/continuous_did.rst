@@ -37,7 +37,10 @@ exactly (for example simulated data without noise), a standard error can be pure
 floating-point rounding. A positive standard error of at most ``1e-12`` of the outcome's
 largest magnitude (for ACRT, converted to outcome units per dose) is reported as
 NaN, with its p-value and confidence interval, and one ``RuntimeWarning`` names
-the affected estimates. The point estimates are kept. This applies to ``fit()``,
+the affected estimates. The point estimates are kept. One cutoff applies to all
+doses, so an extreme outcome level in one dose group (about ``1e11`` times the
+noise) withholds inference at the others too; subtracting a constant from that
+group's outcomes at every date avoids it. This applies to ``fit()``,
 with or without the bootstrap, and to ``aggregate("event_study")``.
 
 **When to use Continuous DiD:**

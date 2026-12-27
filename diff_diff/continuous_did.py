@@ -2775,22 +2775,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             ):
                 overall_acrt_se = overall_acrt_t = overall_acrt_p = np.nan
                 overall_acrt_ci = (np.nan, np.nan)
-            # Each point of a curve counts only the outcomes behind it.
-            scales_att, scales_acrt = np.max([r["_curve_scales"] for r in post_gt.values()], axis=0)
             for kind, se_d, lo_d, hi_d, p_d, units in (
-                ("att_d", att_d_se, att_d_ci_lower, att_d_ci_upper, att_d_p, scales_att),
+                ("att_d", att_d_se, att_d_ci_lower, att_d_ci_upper, att_d_p, np.ones(n_grid)),
                 (
                     "acrt_d",
                     acrt_d_se,
                     acrt_d_ci_lower,
                     acrt_d_ci_upper,
                     acrt_d_p,
-                    scales_acrt * (w_cells @ units_d),
+                    w_cells @ units_d,
                 ),
             ):
                 live = np.flatnonzero(~np.isnan(lo_d))
                 # A curve is one entry of the warning, not one per grid dose.
-                hit = live[np.isnan(_DoseRoundingScreen(1.0).se(se_d[live], [], units[live]))]
+                hit = live[np.isnan(_DoseRoundingScreen(y_scale).se(se_d[live], [], units[live]))]
                 for arr in (se_d, lo_d, hi_d) + ((p_d,) if p_d is not None else ()):
                     arr[hit] = np.nan
                 if len(hit):
@@ -4798,37 +4796,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "n_doses": int(np.unique(treated_doses[pos]).size),
             }
 
-        # Largest |outcome| per positive-weight unit at the cell's two periods,
-        # for the rounding-level SE screen.
-        y_treated, y_control = (
-            np.abs(outcome_matrix[np.ix_(idx, [col_base, col_t])]).max(axis=1)
-            * (1.0 if w is None else w > 0)
+        # The magnitude the cell's arithmetic works at, for the rounding-level SE
+        # screen: its positive-weight units' outcomes at the two periods and the
+        # fitted counterfactuals. One value for the cell, since one regression
+        # on all its units produces every dose estimate.
+        scale_parts = [
+            outcome_matrix[np.ix_(idx if w is None else idx[w > 0], [col_base, col_t])]
             for idx, w in ((treated_indices, w_treated), (control_indices, w_control))
-        )
-        cell_scale = outcome_scale([y_treated, y_control])
-        curve_scales = np.full((2, Psi_eval.shape[0]), cell_scale or 0.0)
-        if self.treatment_type == "discrete":
-            # A saturated target uses the outcomes at its own dose levels, and
-            # the controls' unless they cancel: a difference of two levels whose
-            # units share one covariate profile. Every outcome change in the
-            # cell counts, since all pass through the regression.
-            level_scales = (np.abs(Psi) * y_treated[:, np.newaxis]).max(axis=0)
-            control_scale = outcome_scale([y_control]) or 0.0
-            change = max(
-                float(np.max(np.abs(delta) * (1.0 if w is None else w > 0)))
-                for delta, w in ((delta_y_treated, w_treated), (delta_y_control, w_control))
-            )
-            for k in np.ndindex(curve_scales.shape):
-                row = (Psi_eval, dPsi_eval)[k[0]][k[1]]
-                used = Psi[:, row != 0].any(axis=1)
-                cancels = row.sum() == 0 and (
-                    cov_adj is None or not np.ptp(cov_adj["Xt"][used], axis=0).any()
-                )
-                curve_scales[k] = max(
-                    level_scales[row != 0].max(initial=0.0),
-                    change,
-                    0.0 if cancels else control_scale,
-                )
+        ]
+        if cov_adj is not None and "exact_rows" not in cov_adj:
+            # (Exact level means carry no residue of the counterfactuals.)
+            scale_parts.append(cov_adj["mu_0_vec"])
 
         return {
             "att_d": att_d,
@@ -4840,8 +4818,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
-            "_outcome_scale": cell_scale,
-            "_curve_scales": curve_scales,
+            "_outcome_scale": outcome_scale(scale_parts),
             # The size of a unit of ACRT(d) and of the overall ACRT in outcome
             # units, for the same screen.
             "_slope_units": (
