@@ -33,7 +33,7 @@ PARALLEL = 4
 
 
 def launch_order(blocks, seed=20261219):
-    """The groups of each block in the order they start: balanced and fixed.
+    """The groups of each block in the order their agents start: balanced and fixed.
 
     Every six blocks use each of the six orders once, so no group is always
     first when a usage limit or the time of day matters.
@@ -83,17 +83,30 @@ def run_set(name, runner=None, runs_root=RUNS, progress=print, blocks=None, para
             )
             for group in agent_run.GROUPS
         ]
+        store = RunStore(os.path.join(results_dir, "results"))
+        # Sorted as text, as run_matrix does with the key ``order`` below.
+        names = [f"{case}.{group}" for case in sorted(groups) for group in groups[case]]
+
+        def plan(keys):
+            """Called with every run, in the drawn order, before the first one starts."""
+            write_json(os.path.join(results_dir, "matrix.json"), keys)
+            saved = [store.load(key) for key in keys]
+            # The same rule as run_matrix: a run it skips must not be waited for.
+            runner.start_in_order(
+                [n for n, r in zip(names, saved) if not (r and r.ok and r.prompt_sha)]
+            )
+
         return run_matrix(
             cases,
             configs,
             runner,
-            RunStore(os.path.join(results_dir, "results")),
+            store,
             k=1,
             max_parallel=parallel,
             progress=progress,
             treatment_fields=("variant",),
             order=lambda case, config, _: (case.id, groups[case.id].index(config.id)),
-            on_plan=lambda keys: write_json(os.path.join(results_dir, "matrix.json"), keys),
+            on_plan=plan,
         )
 
 
@@ -135,11 +148,18 @@ def judge_path(name, key, model, runs_root=RUNS):
 
 
 def load_judge(path, model):
-    """A stored answer, if it was made by the current judge."""
+    """A stored answer, if it was made by the current judge.
+
+    The answer about missed fits is left out when its own prompt has changed.
+    """
     if not os.path.exists(path):
         return None
     answer = json.loads(agent_run.read_text(path))
-    return answer if answer.get("identity") == judging.identity(model) else None
+    if answer.get("identity") != judging.identity(model):
+        return None
+    if (answer.get("missed") or {}).get("prompt") != judging.missed_prompt_sha():
+        answer.pop("missed", None)
+    return answer
 
 
 # --------------------------------------------------------------------------- #
@@ -257,15 +277,30 @@ def cmd_judge(args):
     def one(item):
         key, run = item
         path = judge_path(args.set, key, model)
-        if load_judge(path, model):
+        answer, cost = load_judge(path, model), 0.0
+        # Only the first judge is asked about missed fits: they are read by hand anyway.
+        if answer and (args.second or answer.get("missed")):
             return key, "already judged", 0.0
         transcript = agent_run.read_jsonl(os.path.join(run["folder"], "transcript.jsonl"))
+
+        def keep(reply):
+            with open(path[: -len(".json")] + ".replies.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"time": time.time(), **reply}) + "\n")
+
         try:
-            answer = judging.judge_run(run, transcript, model, token)
+            if not answer:
+                answer = judging.judge_run(run, transcript, model, token, keep=keep)
+                cost = answer["cost_usd"]
+                answer = {**answer, "identity": judging.identity(model), "model": model}
+                judging.save(path, answer)  # now: the next request can fail
+                if args.second:
+                    return key, "judged", cost
+            missed = judging.find_missed(run, transcript, model, token, keep=keep)
         except agent_run.HarnessFailure as exc:
-            return key, str(exc), 0.0
-        judging.save(path, {**answer, "identity": judging.identity(model), "model": model})
-        return key, "judged", answer["cost_usd"]
+            done = "scored, but not asked about missed fits: " if answer else ""
+            return key, f"{done}{exc}", cost
+        judging.save(path, {**answer, "missed": missed})
+        return key, "judged", cost + missed["cost_usd"]
 
     with exclusive(os.path.join(RUNS, args.set)), ThreadPoolExecutor(PARALLEL) as pool:
         done = list(pool.map(one, jobs.items()))
@@ -273,7 +308,7 @@ def cmd_judge(args):
         print(f"{key}: {outcome}" + (f" (${cost:.3f})" if cost else ""))
     print(f"${sum(cost for _, _, cost in done):.2f} at API prices")
     if any(outcome not in ("judged", "already judged") for _, outcome, _ in done):
-        sys.exit("some runs were not judged: run the command again")
+        sys.exit("some runs are not finished: run the command again")
 
 
 def cmd_analyze(args):

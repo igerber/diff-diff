@@ -177,7 +177,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
     alpha: float = 0.05
     control_group: str = "never_treated"
     degree: int = 3
-    num_knots: int = 0
+    num_knots: int = 0  # interior knots used (requested, on discrete fits)
     base_period: str = "varying"
     anticipation: int = 0
     n_bootstrap: int = 0

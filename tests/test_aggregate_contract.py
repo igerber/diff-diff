@@ -1919,8 +1919,10 @@ class TestDcdhAggregate:
         assert surface.df_survey == float(res.survey_metadata.df_survey)
 
     def test_simple_view_survey_analytical_df(self):
-        # Analytical survey fit: the stored p/CI used the survey df; the
-        # view relays it (event_study_df carries it here).
+        # Survey fit: the view relays the Satterthwaite df of the delta that
+        # the stored p-value and interval used.
+        from scipy import stats
+
         from diff_diff.survey import SurveyDesign
 
         df = _dcdh_survey_panel()
@@ -1928,32 +1930,32 @@ class TestDcdhAggregate:
         res = _fit_dcdh(df, L_max=2, survey_design=sd)
         agg = res.aggregate("simple")
         assert res.survey_metadata is not None
-        expected = res.survey_metadata.df_survey
-        assert expected is not None and np.isfinite(agg.df[0])
-        assert float(agg.df[0]) == float(expected)
+        assert 0 < agg.df[0] < res.survey_metadata.df_survey
+        assert res.p_value == pytest.approx(2 * stats.t.sf(abs(res.t_stat), agg.df[0]))
 
     def test_simple_view_lmax2_survey_bootstrap_df(self):
-        # df-provenance pin: under n_bootstrap>0 the L_max>=2 delta headline
-        # is percentile bootstrap (bootstrap_results.overall_target ==
-        # "delta"), which used no df, so the view reports NaN. A result
-        # pickled before overall_target existed (None) kept analytical
-        # safe_inference on the survey df and still reports that finite df.
+        # df-provenance pin: survey fits combine the bootstrap SE of the delta
+        # headline with its Satterthwaite df. A result pickled before
+        # _overall_df and overall_target existed (None) kept analytical
+        # safe_inference on the survey df and still reports that df.
         import dataclasses
+
+        from scipy import stats
 
         from diff_diff.survey import SurveyDesign
 
         df = _dcdh_survey_panel()
         sd = SurveyDesign(weights="survey_weights", strata="strata", psu="psu")
         res = _fit_dcdh(df, L_max=2, survey_design=sd, est_kw=dict(n_bootstrap=49, seed=3))
-        assert res.event_study_df is None  # cleared under bootstrap
         assert res.bootstrap_results is not None
         assert res.bootstrap_results.overall_target == "delta"
         assert np.isfinite(res.p_value)
         assert res.p_value == res.bootstrap_results.overall_p_value
         agg = res.aggregate("simple")
-        assert np.isnan(agg.df[0])
+        assert res.p_value == pytest.approx(2 * stats.t.sf(abs(res.t_stat), agg.df[0]))
         legacy = dataclasses.replace(
             res,
+            _overall_df=None,
             bootstrap_results=dataclasses.replace(res.bootstrap_results, overall_target=None),
         )
         assert res.survey_metadata is not None
@@ -3450,7 +3452,7 @@ class TestEfficientInternalCallers:
 
 # --------------------------------------------------------------------------- #
 # ImputationDiD (rows M-021/M-118): fit(aggregate=/balance_e=) removal pins + the
-# PANEL-BACKED recompute aggregate() (kit refs = the _fit_data objects) on
+# PANEL-BACKED recompute aggregate() (kit refs = the per-fit objects) on
 # analytic fits; bootstrapped fits RELAY the fit-time percentile surfaces
 # --------------------------------------------------------------------------- #
 
@@ -3526,7 +3528,7 @@ def imputation_panel():
 
 @pytest.fixture(scope="module")
 def imputation_fitted(imputation_panel):
-    """Plain fit - the kit (refs to _fit_data) powers aggregate()."""
+    """Plain fit - the kit (refs to the fit's own panel) powers aggregate()."""
     return _fit_imputation(imputation_panel)
 
 
@@ -3653,6 +3655,11 @@ def _assert_cohort_zero_rows(fit, panel, design):
         assert table.loc[~estimated, ["t_stat", "p_value"]].isna().all().all()
         assert table["att"].notna().all()
     assert emptied > 0
+
+
+# The lead regression removes the fixed effects more precisely than when the oracle was
+# captured: SEs moved by up to about 1e-11, towards a direct dummy-variable regression.
+_IM_LEAD_TOL = dict(rtol=1e-10, atol=1e-10)
 
 
 class TestImputationAggregate:
@@ -3799,7 +3806,7 @@ class TestImputationAggregate:
             imputation_panel, est_kw={"pretrends": True, "df_convention": "residual"}
         )
         es = plain.aggregate("event_study")
-        _assert_es_matches_oracle(es, _im_oracle("pretrends_all"), **ANALYTIC_TOL, name="imp/pre")
+        _assert_es_matches_oracle(es, _im_oracle("pretrends_all"), **_IM_LEAD_TOL, name="imp/pre")
         assert (np.asarray(es.event_time) < -1).any()  # leads present
         _assert_post_att_is_tau_mean(plain, es, name="imp/pre")  # leads are oracle-only
 
@@ -3867,7 +3874,11 @@ class TestImputationAggregate:
         )
         es = res.aggregate("event_study")
         _assert_es_matches_oracle(
-            es, _im_boot_oracle("pretrends_all"), **BOOT_TOL, p_atol=_IM_P_ATOL, name="imp/boot/pre"
+            es,
+            _im_boot_oracle("pretrends_all"),
+            **_IM_LEAD_TOL,
+            p_atol=_IM_P_ATOL,
+            name="imp/boot/pre",
         )
         # Lead rows ride the lead regression (analytical) but the relay still
         # publishes NO df (identical to the pre-removal bootstrapped surface).
@@ -6326,7 +6337,7 @@ class TestTotalImputation:
                 res.aggregate("total")
 
     def test_live_frame_mutation_immunity(self):
-        """The kit's 'df' is a live _fit_data reference; the mass must come
+        """The kit's 'df' is a live reference to the fit's frame; the mass must come
         from the fit-time total_support stash, not a frame recompute."""
         res = self._fit(_imputation_panel())
         n_before = res.aggregate("total").n[0]

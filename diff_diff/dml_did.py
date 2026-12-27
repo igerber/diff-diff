@@ -235,6 +235,18 @@ def _validate_seed(seed: Any) -> Optional[int]:
     return int(seed)
 
 
+def _fold_clusters(psu: np.ndarray, has_weight: np.ndarray) -> np.ndarray:
+    """PSU labels of a cell's units for :func:`assign_folds`.
+
+    ``has_weight`` says, per unit, whether its PSU holds a positive-weight unit
+    anywhere in the design. A PSU without one adds nothing to a training set, so
+    it must not count as a fold member: its units join another PSU's fold.
+    """
+    if has_weight.all():
+        return psu
+    return np.where(has_weight, psu, psu[has_weight][0])
+
+
 class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, BaseEstimator):
     """Chang (2020) DML DiD: staggered ATT(g,t) with cross-fitted ML nuisances.
 
@@ -1220,7 +1232,10 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     n_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
                     rng=rng,
-                    cluster_ids=np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    cluster_ids=_fold_clusters(
+                        np.asarray(resolved_survey_unit.psu)[cell_idx],
+                        precomputed["psu_has_weight"][cell_idx],
+                    ),
                 )
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell)
@@ -2293,7 +2308,10 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     n_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
                     rng=rng,
-                    cluster_ids=np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    cluster_ids=_fold_clusters(
+                        np.asarray(resolved_survey_unit.psu)[cell_idx],
+                        precomputed["psu_has_weight"][cell_idx],
+                    ),
                 )
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell + 2.0 * T_cell)
@@ -2548,7 +2566,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             without it is rejected up front). Two variance lanes:
             full-design TSL (weights/strata/PSU/FPC) switches cross-fitting
             to PSU-cohesive folds when the PSU is strictly coarser than the
-            sampling unit and routes the per-cell and aggregate variances
+            sampling unit (at most as many folds as PSUs with a
+            positive-weight unit) and routes the per-cell and aggregate variances
             through the design-based kernels with ``df = n_PSU - n_strata``
             t-inference; replicate-weight designs (BRR / Fay / JK1 / JKn /
             SDR) compute per-cell AND aggregate variances by IF-reweighting
@@ -2863,18 +2882,35 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # Only the single-PSU design falls back to stratified unit folds:
         # cohesive splitting is impossible and the clustered variance is
         # NaN either way (the <2-PSU contract; REGISTRY Note).
+        # The coarser-than-unit decision reads the full design; the fold count
+        # is capped by the PSUs that hold a positive-weight unit.
         use_psu_folds = False
         effective_n_folds = self.n_folds
         if resolved_survey_unit is not None and resolved_survey_unit.psu is not None:
             _n_psu_global = int(np.unique(resolved_survey_unit.psu).size)
             if _n_psu_global < len(resolved_survey_unit.psu) and _n_psu_global >= 2:
                 use_psu_folds = True
-                if _n_psu_global < self.n_folds:
-                    effective_n_folds = _n_psu_global
+                _weighted_psus = np.unique(
+                    resolved_survey_unit.psu[resolved_survey_unit.weights > 0]
+                )
+                _n_psu_weighted = int(_weighted_psus.size)
+                precomputed["psu_has_weight"] = np.isin(resolved_survey_unit.psu, _weighted_psus)
+                if _n_psu_weighted < 2:
+                    raise ValueError(
+                        f"DMLDiD: only one of the {_n_psu_global} PSUs of the "
+                        "survey design holds a unit with a positive weight "
+                        "(units with no observed outcome have zero weight), so "
+                        "no PSU is left to train the nuisance models on. "
+                        "Cross-fitting needs at least 2 PSUs with a positive "
+                        "weight."
+                    )
+                if _n_psu_weighted < self.n_folds:
+                    effective_n_folds = _n_psu_weighted
+                    _which = " with a positive weight" if _n_psu_weighted < _n_psu_global else ""
                     warnings.warn(
-                        f"DMLDiD survey/cluster design has only {_n_psu_global} "
-                        f"PSU(s), fewer than n_folds={self.n_folds}; "
-                        f"cross-fitting uses {_n_psu_global} PSU-cohesive folds "
+                        f"DMLDiD survey/cluster design has only {_n_psu_weighted} "
+                        f"PSU(s){_which}, fewer than n_folds={self.n_folds}; "
+                        f"cross-fitting uses {_n_psu_weighted} PSU-cohesive folds "
                         "instead (fold count reduced to preserve cluster "
                         "cohesion — unit-level folds would leak information "
                         "within PSUs while the clustered variance is "

@@ -32,6 +32,8 @@ which the interval excludes zero too often are shown with that rate and without
 planned numbers. With declared treated units the placebo draws are the
 placebo dates, and the size rule uses the effective number of dates; nothing
 is planned when the estimator failed a size check of the diagnosis.
+The sensitivity analysis needs event times one unit apart, so number the periods
+of the panel 1, 2, 3, ... before the diagnosis.
 ``fit``, ``sensitivity_analysis`` and ``breakdown_value``
 describe an estimate and refuse a placebo event study. See
 :doc:`design` and the ``HonestDiD`` section of the methodology registry.
@@ -77,6 +79,16 @@ Example
 
    print(f"Original estimate: {bounds.original_estimate:.3f}")
    print(f"Robust CI: [{bounds.ci_lb:.3f}, {bounds.ci_ub:.3f}]")
+
+The restrictions compare consecutive periods, so the periods used must be evenly spaced.
+``fit()`` raises ``ValueError`` when one is skipped (2002, then 2004). Consecutive months,
+weekdays and codes such as 202312, 202401 are recognized. Friday to Monday therefore counts
+as one step: for a daily panel in which a weekend is missing, use
+``pd.PeriodIndex(dates, freq="D")``, which counts every day. If the steps are irregular by
+design (survey waves, trading days with holidays), number the periods 0, 1, 2, ... before
+the event-study fit. A gap in names such as ``"Jan"`` or ``"wave 1"`` cannot be seen: use
+``pd.PeriodIndex(["2024-01", ...], freq="M")``, dates or numbers, or an ordered categorical
+that lists all periods.
 
 HonestDiDResults
 ----------------

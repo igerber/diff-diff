@@ -39,8 +39,9 @@ from diff_diff._deprecation import (
     NOT_SUPPLIED,
     require_arg,
 )
+from diff_diff._dr_scores import _LOGIT_SOLVE_COND, _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._staggered_triple_diff_engine import _StaggeredTripleDiffEngineMixin
-from diff_diff.linalg import _rank_guarded_inv, solve_logit, solve_ols
+from diff_diff.linalg import _RANK_GUARD_SE_NOTE, solve_logit, solve_ols
 from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
 from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
 
@@ -1135,10 +1136,10 @@ class TripleDifference(
         all_pscores = {}  # Collect pscores for diagnostics
         overlap_issues = []  # Collect overlap diagnostics across comparisons
         any_nonfinite_if = False
-        # Tracker for rank-guarded inverse truncations in the OR bread / PS
-        # Hessian across the three DiD comparisons. Reset per fit; surfaced as
-        # ONE aggregate warning below rather than fanning out per comparison.
-        self._lstsq_fallback_tracker: list = []
+        # One entry per influence-function term whose nuisance fit dropped a
+        # column or a direction, across the three DiD comparisons. Reset per fit;
+        # surfaced as ONE aggregate warning below.
+        self._first_stage_tracker: list = []
         epv_all = {}  # Collect EPV diagnostics per subgroup comparison
 
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
@@ -1160,13 +1161,13 @@ class TripleDifference(
                 if est_method == "reg":
                     # RA: no propensity scores needed
                     pscore_sub = np.ones(n_sub)
-                    hessian = None
+                    ps_score = None
                 elif has_covariates:
                     # Logistic regression: P(subgroup=4 | X) within {j, 4}
                     ps_estimated = True
                     diag = {}
                     try:
-                        _, pscore_sub = solve_logit(
+                        beta_ps, pscore_sub = solve_logit(
                             covX_sub[:, 1:],
                             PA4,
                             rank_deficient_action=self.rank_deficient_action,
@@ -1215,22 +1216,20 @@ class TripleDifference(
                     if frac_trimmed > 0.05:
                         overlap_issues.append((j, frac_trimmed))
 
-                    # Hessian only when PS was actually estimated
+                    # Logit score only when PS was actually estimated
                     if ps_estimated:
                         W_ps = pscore_sub * (1 - pscore_sub)
                         if w_sub is not None:
                             W_ps = W_ps * w_sub
-                        XWX = covX_sub.T @ (W_ps[:, None] * covX_sub)
-                        # Rank-guarded inverse: a near-singular X'WX does not
-                        # raise, so np.linalg.inv would return a garbage Hessian
-                        # that inflates the IPW/DR influence function.
-                        XWX_inv, _, _ = _rank_guarded_inv(
-                            XWX,
-                            tracker=getattr(self, "_lstsq_fallback_tracker", None),
+                        ps_score = first_stage_score(
+                            covX_sub,
+                            W_ps,
+                            np.isfinite(beta_ps),
+                            _LOGIT_SOLVE_COND,
+                            self._first_stage_tracker,
                         )
-                        hessian = XWX_inv * n_sub
                     else:
-                        hessian = None
+                        ps_score = None
                 else:
                     # No covariates: unconditional probability
                     pscore_sub = np.full(n_sub, np.mean(PA4))
@@ -1245,9 +1244,10 @@ class TripleDifference(
                     frac_trimmed = n_trimmed / len(pscore_sub)
                     if frac_trimmed > 0.05:
                         overlap_issues.append((j, frac_trimmed))
-                    hessian = None
+                    ps_score = None
 
                 # --- Outcome regression ---
+                or_scores: Dict[str, np.ndarray] = {}
                 if est_method == "ipw":
                     # IPW: no outcome regression
                     or_ctrl_pre = np.zeros(n_sub)
@@ -1256,38 +1256,25 @@ class TripleDifference(
                     or_trt_post = np.zeros(n_sub)
                 else:
                     # Fit separate OLS per subgroup-time cell, predict for all
-                    or_ctrl_pre = self._fit_predict_mu(
-                        y_sub,
-                        covX_sub,
-                        sg_sub == j,
-                        post_sub == 0,
-                        n_sub,
-                        weights=w_sub,
-                    )
-                    or_ctrl_post = self._fit_predict_mu(
-                        y_sub,
-                        covX_sub,
-                        sg_sub == j,
-                        post_sub == 1,
-                        n_sub,
-                        weights=w_sub,
-                    )
-                    or_trt_pre = self._fit_predict_mu(
-                        y_sub,
-                        covX_sub,
-                        sg_sub == 4,
-                        post_sub == 0,
-                        n_sub,
-                        weights=w_sub,
-                    )
-                    or_trt_post = self._fit_predict_mu(
-                        y_sub,
-                        covX_sub,
-                        sg_sub == 4,
-                        post_sub == 1,
-                        n_sub,
-                        weights=w_sub,
-                    )
+                    mu = {}
+                    for cell, group, period in (
+                        ("ctrl_pre", j, 0),
+                        ("ctrl_post", j, 1),
+                        ("trt_pre", 4, 0),
+                        ("trt_post", 4, 1),
+                    ):
+                        in_group, in_period = sg_sub == group, post_sub == period
+                        mu[cell], kept = self._fit_predict_mu(
+                            y_sub, covX_sub, in_group, in_period, n_sub, weights=w_sub
+                        )
+                        # "reg" predicts from the control fits only
+                        if est_method == "dr" or group == j:
+                            fit_weights = (in_group & in_period).astype(float)
+                            if w_sub is not None:
+                                fit_weights = fit_weights * w_sub
+                            or_scores[cell] = self._outcome_fit_score(covX_sub, fit_weights, kept)
+                    or_ctrl_pre, or_ctrl_post = mu["ctrl_pre"], mu["ctrl_post"]
+                    or_trt_pre, or_trt_post = mu["trt_pre"], mu["trt_post"]
 
                 # --- Compute DiD ATT and influence function ---
                 att_j, inf_j = self._compute_did_rc(
@@ -1301,7 +1288,8 @@ class TripleDifference(
                     or_ctrl_post,
                     or_trt_pre,
                     or_trt_post,
-                    hessian,
+                    ps_score,
+                    or_scores,
                     est_method,
                     n_sub,
                     weights=w_sub,
@@ -1416,21 +1404,21 @@ class TripleDifference(
             )
             se = np.nan
 
-        # Consolidated rank-guard warning: a near-singular OR bread / PS Hessian
-        # (constant/collinear covariate) had a redundant direction truncated by
-        # the rank-guarded inverse. Surfaced once per fit rather than per cell;
-        # suppressed under rank_deficient_action="silent".
-        if self._lstsq_fallback_tracker and self.rank_deficient_action != "silent":
-            n_cells = len(self._lstsq_fallback_tracker)
-            finite_conds = [c for c in self._lstsq_fallback_tracker if np.isfinite(c)]
+        # A nuisance fit that dropped a covariate direction (constant, collinear
+        # or with a level far beyond its spread): one warning per fit, none
+        # under rank_deficient_action="silent".
+        if self._first_stage_tracker and self.rank_deficient_action != "silent":
+            n_cells = len(self._first_stage_tracker)
+            finite_conds = [c for c in self._first_stage_tracker if np.isfinite(c)]
             max_cond = max(finite_conds) if finite_conds else float("inf")
             warnings.warn(
                 f"Rank-deficient covariate design encountered {n_cells} time(s) "
                 f"in the influence-function SE (outcome-regression bread or "
-                f"propensity-score Hessian); dropped redundant direction(s) via "
-                f"a rank-guarded inverse. Max condition number of affected "
-                f"matrix: {max_cond:.2e}. Standard errors use the identified "
-                f"covariate subset; consider dropping collinear covariates.",
+                f"propensity-score Hessian): rank-deficient first-stage fit, "
+                f"redundant direction(s) dropped. Max condition number of affected "
+                f"matrix: {max_cond:.2e}. Standard errors use the directions the "
+                f"fit kept; consider dropping collinear covariates. "
+                f"{_RANK_GUARD_SE_NOTE}",
                 UserWarning,
                 stacklevel=3,
             )
@@ -1480,13 +1468,17 @@ class TripleDifference(
         time_mask: np.ndarray,
         n_total: int,
         weights: Optional[np.ndarray] = None,
-    ) -> np.ndarray:
-        """Fit OLS (or WLS with survey weights) on a subgroup-time cell, predict for all observations."""
+    ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        """Fit OLS (or WLS with survey weights) on a subgroup-time cell, predict for all observations.
+
+        Returns the predictions and the mask of the columns the fit kept; None in
+        its place when a (weighted) mean replaced the regression.
+        """
         fit_mask = subgroup_mask & time_mask
         n_fit = int(np.sum(fit_mask))
 
         if n_fit == 0:
-            return np.zeros(n_total)
+            return np.zeros(n_total), None
 
         X_fit = covX[fit_mask]
         y_fit = y[fit_mask]
@@ -1501,8 +1493,8 @@ class TripleDifference(
                 n_cols = X_fit.shape[1]
                 if n_eff <= n_cols:
                     if np.sum(w_fit) > 0:
-                        return np.full(n_total, np.average(y_fit, weights=w_fit))
-                    return np.full(n_total, np.mean(y_fit))
+                        return np.full(n_total, np.average(y_fit, weights=w_fit)), None
+                    return np.full(n_total, np.mean(y_fit)), None
                 sqrt_w = np.sqrt(w_fit)
                 beta, _, _ = solve_ols(
                     X_fit * sqrt_w[:, np.newaxis],
@@ -1515,21 +1507,35 @@ class TripleDifference(
                     y_fit,
                     rank_deficient_action=self.rank_deficient_action,
                 )
+            kept = np.isfinite(beta)
             # Replace NaN coefficients (dropped columns) with 0 for prediction
             beta = np.where(np.isnan(beta), 0.0, beta)
         except ValueError:
             if self.rank_deficient_action == "error":
                 raise
             if weights is not None:
-                return np.full(n_total, np.average(y_fit, weights=weights[fit_mask]))
-            return np.full(n_total, np.mean(y_fit))
+                return np.full(n_total, np.average(y_fit, weights=weights[fit_mask])), None
+            return np.full(n_total, np.mean(y_fit)), None
         except np.linalg.LinAlgError:
             if weights is not None:
-                return np.full(n_total, np.average(y_fit, weights=weights[fit_mask]))
-            return np.full(n_total, np.mean(y_fit))
+                return np.full(n_total, np.average(y_fit, weights=weights[fit_mask])), None
+            return np.full(n_total, np.mean(y_fit)), None
 
         # Prediction uses original-scale X (unchanged)
-        return covX @ beta
+        return covX @ beta, kept
+
+    def _outcome_fit_score(
+        self, covX: np.ndarray, fit_weights: np.ndarray, kept: Optional[np.ndarray]
+    ) -> np.ndarray:
+        """:func:`first_stage_score` of one :meth:`_fit_predict_mu` fit.
+
+        A mean in place of the regression is a fit on the intercept alone, and
+        drops nothing from a regression: no rank warning.
+        """
+        tracker = self._first_stage_tracker
+        if kept is None:
+            kept, tracker = np.arange(covX.shape[1]) == 0, None
+        return first_stage_score(covX, fit_weights, kept, _OUTCOME_SOLVE_COND, tracker)
 
     def _compute_did_rc(
         self,
@@ -1543,7 +1549,8 @@ class TripleDifference(
         or_ctrl_post: np.ndarray,
         or_trt_pre: np.ndarray,
         or_trt_post: np.ndarray,
-        hessian: Optional[np.ndarray],
+        ps_score: Optional[np.ndarray],
+        or_scores: Dict[str, np.ndarray],
         est_method: str,
         n: int,
         weights: Optional[np.ndarray] = None,
@@ -1562,7 +1569,7 @@ class TripleDifference(
                 PAa,
                 pscore,
                 covX,
-                hessian,
+                ps_score,
                 n,
                 weights=weights,
             )
@@ -1577,6 +1584,7 @@ class TripleDifference(
                 or_ctrl_post,
                 or_trt_pre,
                 or_trt_post,
+                or_scores,
                 n,
                 weights=weights,
             )
@@ -1592,7 +1600,8 @@ class TripleDifference(
                 or_ctrl_post,
                 or_trt_pre,
                 or_trt_post,
-                hessian,
+                ps_score,
+                or_scores,
                 n,
                 weights=weights,
             )
@@ -1605,7 +1614,7 @@ class TripleDifference(
         PAa: np.ndarray,
         pscore: np.ndarray,
         covX: np.ndarray,
-        hessian: Optional[np.ndarray],
+        ps_score: Optional[np.ndarray],
         n: int,
         weights: Optional[np.ndarray] = None,
     ) -> Tuple[float, np.ndarray]:
@@ -1654,11 +1663,10 @@ class TripleDifference(
         inf_control = inf_control_post - inf_control_pre
 
         # Propensity score correction for influence function
-        if hessian is not None:
-            score_ps = (PA4 - pscore)[:, None] * covX
+        if ps_score is not None:
+            score_ps = PA4 - pscore
             if weights is not None:
-                score_ps = score_ps * weights[:, None]
-            asy_lin_rep_ps = score_ps @ hessian
+                score_ps = score_ps * weights
 
             # Riesz representers already incorporate survey weights,
             # so use np.mean (not np.average with weights) to avoid double-weighting.
@@ -1670,7 +1678,7 @@ class TripleDifference(
                 (riesz_control_post * (y - att_control_post))[:, None] * covX,
                 axis=0,
             ) / np.mean(riesz_control_post)
-            inf_control_ps = asy_lin_rep_ps @ (M2_post - M2_pre)
+            inf_control_ps = score_ps * n * (ps_score @ (M2_post - M2_pre))
             inf_control = inf_control + inf_control_ps
 
         inf_func = inf_treat - inf_control
@@ -1687,6 +1695,7 @@ class TripleDifference(
         or_ctrl_post: np.ndarray,
         or_trt_pre: np.ndarray,
         or_trt_post: np.ndarray,
+        or_scores: Dict[str, np.ndarray],
         n: int,
         weights: Optional[np.ndarray] = None,
     ) -> Tuple[float, np.ndarray]:
@@ -1718,33 +1727,8 @@ class TripleDifference(
         # OLS asymptotic linear representation for pre/post
         # When survey weights present, include them in both score and bread
         # for consistency with the weighted OLS fit
-        weights_ols_pre = PAa * (1 - post)
-        if weights is not None:
-            wols_x_pre = (weights_ols_pre * weights)[:, None] * covX
-            wols_eX_pre = (weights_ols_pre * weights * (y - or_ctrl_pre))[:, None] * covX
-            XpX_pre = wols_x_pre.T @ covX / n
-        else:
-            wols_x_pre = weights_ols_pre[:, None] * covX
-            wols_eX_pre = (weights_ols_pre * (y - or_ctrl_pre))[:, None] * covX
-            XpX_pre = wols_x_pre.T @ covX / n
-        XpX_inv_pre, _, _ = _rank_guarded_inv(
-            XpX_pre, tracker=getattr(self, "_lstsq_fallback_tracker", None)
-        )
-        asy_lin_rep_ols_pre = wols_eX_pre @ XpX_inv_pre
-
-        weights_ols_post = PAa * post
-        if weights is not None:
-            wols_x_post = (weights_ols_post * weights)[:, None] * covX
-            wols_eX_post = (weights_ols_post * weights * (y - or_ctrl_post))[:, None] * covX
-            XpX_post = wols_x_post.T @ covX / n
-        else:
-            wols_x_post = weights_ols_post[:, None] * covX
-            wols_eX_post = (weights_ols_post * (y - or_ctrl_post))[:, None] * covX
-            XpX_post = wols_x_post.T @ covX / n
-        XpX_inv_post, _, _ = _rank_guarded_inv(
-            XpX_post, tracker=getattr(self, "_lstsq_fallback_tracker", None)
-        )
-        asy_lin_rep_ols_post = wols_eX_post @ XpX_inv_post
+        ols_w_pre = PAa * (1 - post) if weights is None else PAa * (1 - post) * weights
+        ols_w_post = PAa * post if weights is None else PAa * post * weights
 
         inf_treat_pre = (reg_att_treat_pre - riesz_treat_pre * eta_treat_pre) / _wmean(
             riesz_treat_pre
@@ -1759,8 +1743,8 @@ class TripleDifference(
             M1 = np.average(riesz_control[:, None] * covX, axis=0, weights=weights)
         else:
             M1 = np.mean(riesz_control[:, None] * covX, axis=0)
-        inf_control_2_post = asy_lin_rep_ols_post @ M1
-        inf_control_2_pre = asy_lin_rep_ols_pre @ M1
+        inf_control_2_post = ols_w_post * (y - or_ctrl_post) * n * (or_scores["ctrl_post"] @ M1)
+        inf_control_2_pre = ols_w_pre * (y - or_ctrl_pre) * n * (or_scores["ctrl_pre"] @ M1)
         inf_control = (inf_control_1 + inf_control_2_post - inf_control_2_pre) / _wmean(
             riesz_control
         )
@@ -1780,7 +1764,8 @@ class TripleDifference(
         or_ctrl_post: np.ndarray,
         or_trt_pre: np.ndarray,
         or_trt_post: np.ndarray,
-        hessian: Optional[np.ndarray],
+        ps_score: Optional[np.ndarray],
+        or_scores: Dict[str, np.ndarray],
         n: int,
         weights: Optional[np.ndarray] = None,
     ) -> Tuple[float, np.ndarray]:
@@ -1845,73 +1830,15 @@ class TripleDifference(
 
         # --- Influence function ---
         # OLS asymptotic linear representations (control subgroup)
-        weights_ols_pre = PAa * (1 - post)
-        if weights is not None:
-            wols_x_pre = (weights_ols_pre * weights)[:, None] * covX
-            wols_eX_pre = (weights_ols_pre * weights * (y - or_ctrl_pre))[:, None] * covX
-            XpX_pre = wols_x_pre.T @ covX / n
-        else:
-            wols_x_pre = weights_ols_pre[:, None] * covX
-            wols_eX_pre = (weights_ols_pre * (y - or_ctrl_pre))[:, None] * covX
-            XpX_pre = wols_x_pre.T @ covX / n
-        XpX_inv_pre, _, _ = _rank_guarded_inv(
-            XpX_pre, tracker=getattr(self, "_lstsq_fallback_tracker", None)
-        )
-        asy_lin_rep_ols_pre = wols_eX_pre @ XpX_inv_pre
-
-        weights_ols_post = PAa * post
-        if weights is not None:
-            wols_x_post = (weights_ols_post * weights)[:, None] * covX
-            wols_eX_post = (weights_ols_post * weights * (y - or_ctrl_post))[:, None] * covX
-            XpX_post = wols_x_post.T @ covX / n
-        else:
-            wols_x_post = weights_ols_post[:, None] * covX
-            wols_eX_post = (weights_ols_post * (y - or_ctrl_post))[:, None] * covX
-            XpX_post = wols_x_post.T @ covX / n
-        XpX_inv_post, _, _ = _rank_guarded_inv(
-            XpX_post, tracker=getattr(self, "_lstsq_fallback_tracker", None)
-        )
-        asy_lin_rep_ols_post = wols_eX_post @ XpX_inv_post
+        ols_w_pre = PAa * (1 - post) if weights is None else PAa * (1 - post) * weights
+        ols_w_post = PAa * post if weights is None else PAa * post * weights
 
         # OLS representations (treated subgroup)
-        weights_ols_pre_treat = PA4 * (1 - post)
-        if weights is not None:
-            wols_x_pre_treat = (weights_ols_pre_treat * weights)[:, None] * covX
-            wols_eX_pre_treat = (weights_ols_pre_treat * weights * (y - or_trt_pre))[:, None] * covX
-            XpX_pre_treat = wols_x_pre_treat.T @ covX / n
-        else:
-            wols_x_pre_treat = weights_ols_pre_treat[:, None] * covX
-            wols_eX_pre_treat = (weights_ols_pre_treat * (y - or_trt_pre))[:, None] * covX
-            XpX_pre_treat = wols_x_pre_treat.T @ covX / n
-        XpX_inv_pre_treat, _, _ = _rank_guarded_inv(
-            XpX_pre_treat, tracker=getattr(self, "_lstsq_fallback_tracker", None)
-        )
-        asy_lin_rep_ols_pre_treat = wols_eX_pre_treat @ XpX_inv_pre_treat
-
-        weights_ols_post_treat = PA4 * post
-        if weights is not None:
-            wols_x_post_treat = (weights_ols_post_treat * weights)[:, None] * covX
-            wols_eX_post_treat = (weights_ols_post_treat * weights * (y - or_trt_post))[
-                :, None
-            ] * covX
-            XpX_post_treat = wols_x_post_treat.T @ covX / n
-        else:
-            wols_x_post_treat = weights_ols_post_treat[:, None] * covX
-            wols_eX_post_treat = (weights_ols_post_treat * (y - or_trt_post))[:, None] * covX
-            XpX_post_treat = wols_x_post_treat.T @ covX / n
-        XpX_inv_post_treat, _, _ = _rank_guarded_inv(
-            XpX_post_treat, tracker=getattr(self, "_lstsq_fallback_tracker", None)
-        )
-        asy_lin_rep_ols_post_treat = wols_eX_post_treat @ XpX_inv_post_treat
+        ols_w_pre_treat = PA4 * (1 - post) if weights is None else PA4 * (1 - post) * weights
+        ols_w_post_treat = PA4 * post if weights is None else PA4 * post * weights
 
         # Propensity score linear representation
-        score_ps = (PA4 - pscore)[:, None] * covX
-        if weights is not None:
-            score_ps = score_ps * weights[:, None]
-        if hessian is not None:
-            asy_lin_rep_ps = score_ps @ hessian
-        else:
-            asy_lin_rep_ps = np.zeros_like(score_ps)
+        score_ps = PA4 - pscore if weights is None else (PA4 - pscore) * weights
 
         # Treat influence function components
         m_riesz_treat_pre = np.mean(riesz_treat_pre)
@@ -1941,8 +1868,6 @@ class TripleDifference(
             if m_riesz_treat_pre > 0
             else np.zeros(covX.shape[1])
         )
-        inf_treat_or_post = asy_lin_rep_ols_post @ M1_post
-        inf_treat_or_pre = asy_lin_rep_ols_pre @ M1_pre
 
         # Control influence function components
         m_riesz_control_pre = np.mean(riesz_control_pre)
@@ -1980,7 +1905,9 @@ class TripleDifference(
             if m_riesz_control_post > 0
             else np.zeros(covX.shape[1])
         )
-        inf_control_ps = asy_lin_rep_ps @ (M2_post - M2_pre)
+        inf_control_ps = np.zeros(n)
+        if ps_score is not None:
+            inf_control_ps = score_ps * n * (ps_score @ (M2_post - M2_pre))
 
         # OR correction for control
         M3_post = (
@@ -1996,8 +1923,6 @@ class TripleDifference(
             if m_riesz_control_pre > 0
             else np.zeros(covX.shape[1])
         )
-        inf_control_or_post = asy_lin_rep_ols_post @ M3_post
-        inf_control_or_pre = asy_lin_rep_ols_pre @ M3_pre
 
         # Efficiency correction
         m_riesz_d = np.mean(riesz_d)
@@ -2033,15 +1958,22 @@ class TripleDifference(
             if (m_riesz_d > 0 and m_riesz_dt0 > 0)
             else np.zeros(covX.shape[1])
         )
-        inf_or_post = (asy_lin_rep_ols_post_treat - asy_lin_rep_ols_post) @ mom_post
-        inf_or_pre = (asy_lin_rep_ols_pre_treat - asy_lin_rep_ols_pre) @ mom_pre
+        # One projection per regression, on the sum of its gradients.
+        inf_or = (
+            ols_w_post
+            * (y - or_ctrl_post)
+            * n
+            * (or_scores["ctrl_post"] @ (M1_post - M3_post - mom_post))
+            + ols_w_pre
+            * (y - or_ctrl_pre)
+            * n
+            * (or_scores["ctrl_pre"] @ (M1_pre - M3_pre + mom_pre))
+            + ols_w_post_treat * (y - or_trt_post) * n * (or_scores["trt_post"] @ mom_post)
+            - ols_w_pre_treat * (y - or_trt_pre) * n * (or_scores["trt_pre"] @ mom_pre)
+        )
 
-        inf_treat_or = inf_treat_or_post + inf_treat_or_pre
-        inf_control_or = inf_control_or_post + inf_control_or_pre
-        inf_or = inf_or_post - inf_or_pre
-
-        inf_treat = inf_treat_post - inf_treat_pre + inf_treat_or
-        inf_control = inf_control_post - inf_control_pre + inf_control_ps + inf_control_or
+        inf_treat = inf_treat_post - inf_treat_pre
+        inf_control = inf_control_post - inf_control_pre + inf_control_ps
 
         inf_func = inf_treat - inf_control + inf_eff + inf_or
         return att, inf_func

@@ -14,6 +14,7 @@ References
   Journal of Human Resources 50(2).
 """
 
+import hashlib
 import warnings
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, List, Optional, Sequence, Tuple
@@ -69,6 +70,21 @@ def validate_raw_weights(raw_weights: np.ndarray, weight_type: Optional[str] = N
                     "Frequency weights (fweight) must be non-negative integers. "
                     "Fractional values detected. Use pweight for non-integer weights."
                 )
+
+
+def _nested_label_codes(strata_codes: np.ndarray, labels: Any) -> np.ndarray:
+    """Code ``(stratum, label)`` pairs, numbering labels by value first.
+
+    Joining the raw labels into strings would split labels that are equal
+    but print differently, such as the float PSU labels ``0.0`` and
+    ``-0.0``, into two PSUs. Factorizing by value first and combining the
+    integer codes keeps one code per pair.
+    """
+    label_codes = _factorize_cluster_ids(np.asarray(labels))
+    if label_codes.size == 0:
+        return label_codes
+    combined = strata_codes.astype(np.int64) * (int(label_codes.max()) + 1) + label_codes
+    return _factorize_cluster_ids(combined)
 
 
 @dataclass
@@ -324,9 +340,9 @@ class SurveyDesign:
                 )
 
             if self.nest and strata_arr is not None:
-                # Make PSU IDs unique within strata by combining
-                combined = np.array([f"{s}_{p}" for s, p in zip(strata_arr, psu_raw)])
-                psu_arr = _factorize_cluster_ids(combined)
+                # Make PSU IDs unique within strata, numbering labels by
+                # value so 0.0 and -0.0 stay one PSU (see _nested_label_codes).
+                psu_arr = _nested_label_codes(strata_arr, psu_raw)
             else:
                 psu_arr = _factorize_cluster_ids(psu_raw)
                 # Validate PSU labels are globally unique when nest=False
@@ -372,15 +388,6 @@ class SurveyDesign:
                             f"FPC values must be constant within each stratum. "
                             f"Stratum {h} has values: {np.unique(fpc_vals)}"
                         )
-                    fpc_h = fpc_vals[0]
-                    # Validate FPC >= n_PSU when explicit PSU is declared
-                    if psu_arr is not None:
-                        n_psu_h = len(np.unique(psu_arr[mask_h]))
-                        if fpc_h < n_psu_h:
-                            raise ValueError(
-                                f"FPC ({fpc_h}) is less than the number of PSUs "
-                                f"({n_psu_h}) in stratum {h}. FPC must be >= n_PSU."
-                            )
             else:
                 # No strata: require FPC is a single constant value
                 if len(np.unique(fpc_arr)) > 1:
@@ -388,52 +395,11 @@ class SurveyDesign:
                         "FPC values must be constant when no strata are specified. "
                         f"Found {len(np.unique(fpc_arr))} distinct values."
                     )
-                # Validate FPC >= n_PSU when explicit PSU is declared
-                if psu_arr is not None and fpc_arr[0] < n_psu:
-                    raise ValueError(
-                        f"FPC ({fpc_arr[0]}) is less than the number of PSUs "
-                        f"({n_psu}). FPC must be >= number of PSUs."
-                    )
 
-        # --- Validate PSU counts per stratum ---
-        if psu_arr is not None and strata_arr is not None:
-            for h in np.unique(strata_arr):
-                mask_h = strata_arr == h
-                n_psu_h = len(np.unique(psu_arr[mask_h]))
-                if n_psu_h < 2:
-                    if self.lonely_psu == "remove":
-                        warnings.warn(
-                            f"Stratum {h} has only {n_psu_h} PSU(s). "
-                            "It will be excluded from variance estimation "
-                            "(lonely_psu='remove').",
-                            UserWarning,
-                            stacklevel=3,
-                        )
-                    elif self.lonely_psu == "certainty":
-                        pass  # Handled in compute_survey_vcov
-                    elif self.lonely_psu == "adjust":
-                        pass  # Handled in compute_survey_vcov
-
-        # Validate PSU count for unstratified designs
-        if psu_arr is not None and strata_arr is None:
-            if n_psu < 2:
-                if self.lonely_psu == "remove":
-                    msg = (
-                        f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Variance cannot be estimated (lonely_psu='remove')."
-                    )
-                elif self.lonely_psu == "certainty":
-                    msg = (
-                        f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Treated as certainty PSU; zero variance contribution."
-                    )
-                else:
-                    msg = (
-                        f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Cannot adjust with a single cluster and no strata; "
-                        "variance will be NaN."
-                    )
-                warnings.warn(msg, UserWarning, stacklevel=3)
+        # With cluster= and no psu, _inject_cluster_as_psu runs these checks
+        if psu_arr is not None:
+            _check_fpc_covers_psus(fpc_arr, strata_arr, psu_arr)
+            _warn_lonely_psu(strata_arr, psu_arr, self.lonely_psu)
 
         return ResolvedSurveyDesign(
             weights=weights,
@@ -852,7 +818,8 @@ class SurveyMetadata:
     effective_n : float
         Kish effective sample size: (sum(w))^2 / sum(w^2).
     design_effect : float
-        DEFF: n * sum(w^2) / (sum(w))^2.
+        Kish DEFF: n * sum(w^2) / (sum(w))^2, where n counts the rows with
+        positive weight. Equals n / effective_n.
     sum_weights : float
         Sum of original (pre-normalization) weights.
     n_strata : int or None
@@ -897,11 +864,17 @@ def compute_survey_metadata(
     SurveyMetadata
     """
     sum_w = float(np.sum(raw_weights))
-    sum_w2 = float(np.sum(raw_weights**2))
-    n = len(raw_weights)
-
-    effective_n = sum_w**2 / sum_w2 if sum_w2 > 0 else float(n)
-    design_effect = n * sum_w2 / (sum_w**2) if sum_w > 0 else 1.0
+    # Relative to the largest weight, so that squares of extreme weights stay finite
+    w_max = float(np.max(raw_weights))
+    relative = raw_weights / w_max if w_max > 0 else raw_weights
+    sum_rel2 = float(np.sum(relative**2))
+    effective_n = (
+        float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else float(len(raw_weights))
+    )
+    # Zero-weight rows (outside a subpopulation, or without an outcome) are not
+    # part of the sample whose weights vary, so they do not count here.
+    n_positive = int(np.count_nonzero(raw_weights > 0))
+    design_effect = n_positive / effective_n if sum_rel2 > 0 else 1.0
 
     n_strata = resolved.n_strata if resolved.strata is not None else None
     if resolved.uses_replicate_variance:
@@ -1421,16 +1394,84 @@ def _resolve_effective_cluster(resolved_survey, cluster_ids, cluster_name=None):
     return resolved_survey.psu
 
 
+def _check_fpc_covers_psus(
+    fpc: Optional[np.ndarray], strata: Optional[np.ndarray], psu: np.ndarray
+) -> None:
+    """Raise when a population size is smaller than the number of sampled PSUs."""
+    if fpc is None:
+        return
+    if strata is None:
+        n_psu = len(np.unique(psu))
+        if fpc[0] < n_psu:
+            raise ValueError(
+                f"FPC ({fpc[0]}) is less than the number of PSUs "
+                f"({n_psu}). FPC must be >= number of PSUs."
+            )
+        return
+    for h in np.unique(strata):
+        mask_h = strata == h
+        fpc_h = fpc[mask_h][0]
+        n_psu_h = len(np.unique(psu[mask_h]))
+        if fpc_h < n_psu_h:
+            raise ValueError(
+                f"FPC ({fpc_h}) is less than the number of PSUs "
+                f"({n_psu_h}) in stratum {h}. FPC must be >= n_PSU."
+            )
+
+
+def _warn_lonely_psu(strata: Optional[np.ndarray], psu: np.ndarray, lonely_psu: str) -> None:
+    """Warn about strata, or an unstratified design, with fewer than 2 PSUs.
+
+    The stack level points past the caller of ``SurveyDesign.resolve()`` or
+    ``_inject_cluster_as_psu()``.
+    """
+    if strata is not None:
+        # "certainty" and "adjust" are handled in compute_survey_vcov
+        if lonely_psu != "remove":
+            return
+        for h in np.unique(strata):
+            n_psu_h = len(np.unique(psu[strata == h]))
+            if n_psu_h < 2:
+                warnings.warn(
+                    f"Stratum {h} has only {n_psu_h} PSU(s). "
+                    "It will be excluded from variance estimation "
+                    "(lonely_psu='remove').",
+                    UserWarning,
+                    stacklevel=4,
+                )
+        return
+
+    n_psu = len(np.unique(psu))
+    if n_psu < 2:
+        if lonely_psu == "remove":
+            msg = (
+                f"Only {n_psu} PSU(s) found (unstratified design). "
+                "Variance cannot be estimated (lonely_psu='remove')."
+            )
+        elif lonely_psu == "certainty":
+            msg = (
+                f"Only {n_psu} PSU(s) found (unstratified design). "
+                "Treated as certainty PSU; zero variance contribution."
+            )
+        else:
+            msg = (
+                f"Only {n_psu} PSU(s) found (unstratified design). "
+                "Cannot adjust with a single cluster and no strata; "
+                "variance will be NaN."
+            )
+        warnings.warn(msg, UserWarning, stacklevel=4)
+
+
 def _inject_cluster_as_psu(resolved, cluster_ids):
     """
     When survey design has no PSU but cluster_ids are provided,
     inject cluster_ids as the effective PSU for TSL variance estimation.
 
     Honors ``resolved.nest`` matching the explicit-PSU resolver at
-    ``SurveyDesign.resolve()`` (L299-L318):
-      - ``nest=True`` (or no strata): nest cluster IDs within strata via
-        ``f"{s}_{c}"`` so repeated cluster labels across strata become
-        distinct PSUs.
+    ``SurveyDesign.resolve()``:
+      - ``nest=True`` (or no strata): nest cluster IDs within strata by
+        numbering labels by value (see ``_nested_label_codes``), so
+        repeated cluster labels across strata become distinct PSUs.
       - ``nest=False`` AND strata present: cluster labels must be
         globally unique (no overlap across strata); raise if they
         repeat, mirroring the explicit-PSU `nest=False` contract.
@@ -1453,12 +1494,12 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
     if resolved.strata is not None:
         if resolved.nest:
             # Nest cluster IDs within strata: combined `(stratum, cluster)`
-            # labels are globally unique by construction.
-            combined = np.array([f"{s}_{c}" for s, c in zip(resolved.strata, cluster_ids)])
-            codes, uniques = pd.factorize(combined)
+            # codes are globally unique by construction, and labels are
+            # numbered by value so 0.0 and -0.0 stay one PSU.
+            codes = _nested_label_codes(resolved.strata, cluster_ids)
         else:
             # nest=False contract: cluster labels must be globally unique
-            # across strata (same gate as `SurveyDesign.resolve()` L305-L316).
+            # across strata (same gate as `SurveyDesign.resolve()`).
             # Validate by checking that each cluster label appears in
             # exactly one stratum.
             df_check = pd.DataFrame({"stratum": resolved.strata, "cluster": cluster_ids})
@@ -1474,11 +1515,15 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
                     f"unique within strata, or pass an explicit unique "
                     f"`psu=<col>` to SurveyDesign."
                 )
-            codes, uniques = pd.factorize(cluster_ids)
+            codes, _ = pd.factorize(cluster_ids)
     else:
-        codes, uniques = pd.factorize(cluster_ids)
-    n_clusters = len(uniques)
+        codes, _ = pd.factorize(cluster_ids)
+    n_clusters = len(np.unique(codes))
 
+    # The variance of a replicate-weight fit does not use the PSUs
+    if not resolved.uses_replicate_variance:
+        _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes)
+        _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu)
     return replace(resolved, psu=codes, n_psu=n_clusters)
 
 
@@ -1627,6 +1672,45 @@ def _compute_stratified_psu_meat(
             _variance_computed = True
 
     return meat, _variance_computed, legitimate_zero_count
+
+
+def _design_variance_rank(resolved: "ResolvedSurveyDesign", rows: np.ndarray) -> int:
+    """Largest rank the Taylor-linearization variance can have for regression scores.
+
+    The scores are nonzero on ``rows`` only and sum to zero over them, as the
+    scores of a regression with an intercept or fixed effects do. A score vector
+    with one total per PSU has zero variance in :func:`_compute_stratified_psu_meat`
+    when it is constant within each stratum that contributes to the variance, zero
+    on single PSUs under ``lonely_psu="adjust"`` (their deviation from the global
+    mean, which is zero) and arbitrary in strata that contribute nothing (fully
+    sampled, or a single PSU removed or taken as certain). The rank is the number
+    of free PSU totals minus the number of such vectors.
+    """
+    n = len(resolved.weights)
+    supported = np.zeros(n, dtype=bool)
+    supported[rows] = True
+    layout = pd.DataFrame(
+        {
+            "stratum": 0 if resolved.strata is None else resolved.strata,
+            "psu": np.arange(n) if resolved.psu is None else resolved.psu,
+            "supported": supported,
+            "fpc": np.inf if resolved.fpc is None else resolved.fpc,
+        }
+    )
+    psus = layout.groupby(["stratum", "psu"], sort=False).agg({"supported": "any", "fpc": "first"})
+    strata = psus.groupby(level="stratum", sort=False).agg(
+        n_psu=("supported", "size"), n_supported=("supported", "sum"), fpc=("fpc", "first")
+    )
+    single = strata.n_psu < 2
+    centered = ~single & (strata.n_psu < strata.fpc)
+    adjusted = single & (resolved.strata is not None and resolved.lonely_psu == "adjust")
+    no_variance = ~centered & ~adjusted
+    zero_directions = int(
+        (centered & (strata.n_supported == strata.n_psu)).sum()
+        + strata.n_supported[no_variance].sum()
+    )
+    # The totals sum to zero: one restriction on the PSUs, and on these vectors.
+    return max(int(strata.n_supported.sum()) - 1, 0) - max(zero_directions - 1, 0)
 
 
 @dataclass(frozen=True)
@@ -2458,6 +2542,12 @@ def _weighted_sum_of_squares(diffs: np.ndarray, factors: List[np.ndarray]):
     return float(V[0, 0]) if one_d else V
 
 
+_FAILED_REPLICATE_CAUTION = (
+    " The standard error can be far too small if a failed replicate left out the only "
+    "PSU (or unit) on one side of the comparison: that side's variation is then missing."
+)
+
+
 def _replicate_center(
     est_valid: np.ndarray,
     resolved: "ResolvedSurveyDesign",
@@ -2481,13 +2571,104 @@ def _replicate_center(
     return np.mean(est_valid, axis=0)
 
 
+#: A replicate's design whose smallest singular value (weighted, unit columns) is
+#: at or below this fraction of the largest is too close to singular to count.
+_REPLICATE_CLEAR = 1e-6
+
+
+def _prime_for(M: np.ndarray) -> int:
+    """A prime between 2**30 and 2**31 that depends on every entry of ``M``.
+
+    Products of two residues then fit in int64. With a fixed prime, one could write
+    down data in which a nonzero number is a multiple of it.
+    """
+    digest = hashlib.blake2b(M.tobytes(), digest_size=8).digest()
+    n = 2**30 + int.from_bytes(digest, "little") % (2**30 - 2**10) | 1
+    divisors = np.arange(3, 46341, 2)  # up to sqrt(2**31)
+    while not np.all(n % divisors):
+        n += 2
+    return n
+
+
+def _residues(M: np.ndarray, prime: int) -> np.ndarray:
+    """The finite floats of ``M``, each an exact fraction ``m * 2**e``, modulo ``prime``."""
+    mantissa, exponent = np.frexp(M)
+    powers, index = np.unique(exponent, return_inverse=True)
+    factor = np.array([pow(2, int(e) - 53, prime) for e in powers], dtype=np.int64)
+    whole = np.ldexp(mantissa, 53).astype(np.int64) % prime
+    return whole * factor[index].reshape(M.shape) % prime
+
+
+def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
+    """Columns of ``M`` that take part in a linear dependency, and its rank.
+
+    Gauss-Jordan elimination in exact arithmetic modulo a prime, so no cutoff
+    decides whether a small entry is zero. (A nonzero number that is a multiple
+    of the prime would be taken for zero; the chance is about 1 in 1e9.)
+    """
+    k = M.shape[1]
+    prime = _prime_for(M)
+    A = _residues(np.unique(M, axis=0) if len(M) <= 2 * k else M, prime)
+    pivots: List[int] = []
+    for c in range(k):
+        r = len(pivots)
+        if r == len(A):
+            break
+        candidates = np.flatnonzero(A[r:, c])
+        if len(candidates) == 0:
+            continue
+        A[[r, r + candidates[0]]] = A[[r + candidates[0], r]]
+        A[r] = A[r] * pow(int(A[r, c]), -1, prime) % prime
+        others = np.flatnonzero(A[:, c])
+        others = others[others != r]
+        A[others] = (A[others] - A[others, c][:, np.newaxis] * A[r]) % prime
+        pivots.append(c)
+    dependent = np.ones(k, dtype=bool)
+    dependent[pivots] = np.any(A[: len(pivots)][:, np.setdiff1d(np.arange(k), pivots)], axis=1)
+    return dependent, len(pivots)
+
+
+def _identified_coefficients(X: np.ndarray, weights: np.ndarray, coef: np.ndarray) -> np.ndarray:
+    """Which coefficients of a weighted fit the positive-weight rows identify.
+
+    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out.
+    A finite coefficient is not always identified: if ``x_1 = x_2`` on these
+    rows, one of the two is left out and the other takes the sum of both
+    effects. A coefficient is identified when no linear dependency among the
+    columns involves its column.
+
+    The dependencies are found in exact arithmetic. Nothing counts as identified,
+    and the caller discards the replicate with a warning, when they do not
+    explain every column left out (a column can be collinear up to rounding only,
+    or have a very large level) or when the remaining design is close to singular.
+    """
+    kept = np.isfinite(coef)
+    if kept.all() or not kept.any():
+        return kept
+    none = np.zeros(len(coef), dtype=bool)
+    rows = weights > 0
+    Z = X[rows]
+    solved = Z[:, kept] * np.sqrt(weights[rows])[:, np.newaxis]
+    norms = np.linalg.norm(solved, axis=0)
+    solved = solved / np.where(norms > 0, norms, 1.0)
+    sv = np.linalg.svd(np.linalg.qr(solved, mode="r"), compute_uv=False)
+    if sv[-1] <= _REPLICATE_CLEAR * sv[0]:
+        return none
+    dependent, rank = _dependent_columns(Z)
+    if rank != kept.sum():
+        return none
+    return kept & ~dependent
+
+
 def compute_replicate_vcov(
     X: np.ndarray,
     y: np.ndarray,
     full_sample_coef: np.ndarray,
     resolved: "ResolvedSurveyDesign",
     weight_type: str = "pweight",
-) -> np.ndarray:
+    effect_cols: Optional[Sequence[int]] = None,
+    left_out: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, int]:
     """Compute replicate-weight variance-covariance matrix.
 
     Re-runs WLS for each replicate weight column and computes variance
@@ -2505,20 +2686,44 @@ def compute_replicate_vcov(
         Must have ``uses_replicate_variance == True``.
     weight_type : str, default "pweight"
         Weight type for per-replicate WLS.
+        "fweight" is solved as "pweight": replicate weights are rescaled, so
+        they are not frequency counts. The coefficients are the same.
+    effect_cols : sequence of int, optional
+        Columns of ``X`` whose coefficients are the reported effects. A
+        replicate then counts when its weights identify all of these, even if
+        they do not identify another coefficient (the dummy of a fixed-effect
+        level that the replicate leaves out). ``None`` or empty: a replicate
+        counts only when it identifies every coefficient.
+    left_out : np.ndarray, optional
+        Columns of the design that the full-sample fit left out as collinear.
+        ``effect_cols`` applies only if they are exact combinations of the columns
+        of ``X`` other than the effects. Otherwise the fit of ``X`` is not the
+        specified regression (an effect is collinear with a covariate, or the
+        solver left out an independent column), and a replicate counts only when
+        it identifies every coefficient.
 
     Returns
     -------
-    np.ndarray
-        Variance-covariance matrix of shape (k, k).
+    tuple of (np.ndarray, int)
+        ``(vcov, n_valid)``: the variance-covariance matrix of shape (k, k) and
+        the number of replicates that count. With ``effect_cols``, a coefficient
+        that some counted replicate does not identify has NaN rows and columns.
     """
-    from diff_diff.linalg import solve_ols
+    from diff_diff.linalg import _expand_vcov_with_nan, solve_ols
 
+    if weight_type == "fweight":
+        weight_type = "pweight"
     rep_weights = resolved.replicate_weights
     # Replicate-variance entry points are only reached on replicate designs.
     assert rep_weights is not None
     method = resolved.replicate_method
     R = resolved.n_replicates
     k = X.shape[1]
+
+    if effect_cols is not None and left_out is not None and left_out.shape[1] > 0:
+        dependent, rank = _dependent_columns(np.column_stack([X, left_out])[resolved.weights > 0])
+        if rank != k or np.any(dependent[list(effect_cols)]):
+            effect_cols = None
 
     # Collect replicate coefficient vectors
     coef_reps = np.full((R, k), np.nan)
@@ -2540,17 +2745,22 @@ def compute_replicate_vcov(
                 return_vcov=False,
                 check_finite=False,
             )
+            if effect_cols is not None:
+                identified = _identified_coefficients(X, w_r, coef_r)
+                coef_r = np.where(identified, coef_r, np.nan)
             coef_reps[r] = coef_r
         except (np.linalg.LinAlgError, ValueError):
             pass  # NaN row for singular/degenerate replicate solve
 
-    # Remove replicates with NaN coefficients
-    valid = np.all(np.isfinite(coef_reps), axis=1)
+    # Remove replicates that do not identify every required coefficient
+    required = slice(None) if effect_cols is None or len(effect_cols) == 0 else list(effect_cols)
+    valid = np.all(np.isfinite(coef_reps[:, required]), axis=1)
     n_invalid = int(R - np.sum(valid))
     if n_invalid > 0:
         warnings.warn(
             f"{n_invalid} of {R} replicate solves failed (singular or degenerate). "
-            f"Variance computed from {int(np.sum(valid))} valid replicates.",
+            f"Variance computed from {int(np.sum(valid))} valid replicates."
+            + (_FAILED_REPLICATE_CAUTION if np.sum(valid) >= 2 else ""),
             UserWarning,
             stacklevel=2,
         )
@@ -2570,8 +2780,12 @@ def compute_replicate_vcov(
                 stacklevel=2,
             )
         return np.full((k, k), np.nan), n_valid
+    # Other coefficients keep a variance only if every counted replicate has them
     coef_valid = coef_reps[valid]
     c = full_sample_coef
+    has_var = np.all(np.isfinite(coef_valid), axis=0)
+    if not has_var.all():
+        coef_valid, c = coef_valid[:, has_var], c[has_var]
 
     # Compute variance by method
     # mse=False centres on the mean of the positive-scale replicates
@@ -2591,7 +2805,10 @@ def compute_replicate_vcov(
     # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
     # replicate_scale and per-replicate scales folded into w_r before squaring.
     factors = _replicate_term_factors(resolved, valid, R)
-    return _weighted_sum_of_squares(diffs, factors), n_valid
+    vcov = _weighted_sum_of_squares(diffs, factors)
+    if not has_var.all():
+        vcov = _expand_vcov_with_nan(vcov, k, np.where(has_var)[0])
+    return vcov, n_valid
 
 
 def compute_replicate_if_variance(
@@ -2819,7 +3036,8 @@ def _variance_from_replicate_estimates(
     if n_invalid > 0:
         warnings.warn(
             f"{n_invalid} of {R} replicate refits failed. "
-            f"Variance computed from {int(np.sum(valid))} valid replicates.",
+            f"Variance computed from {int(np.sum(valid))} valid replicates."
+            + (_FAILED_REPLICATE_CAUTION if np.sum(valid) >= 2 else ""),
             UserWarning,
             stacklevel=2,
         )
@@ -2953,6 +3171,42 @@ def compute_replicate_refit_variance_by_row(
         est_reps[:, kept], full[kept], resolved
     )
     return vcov, min(n_valid, int(n_est[kept].min())), n_lost, n_partial
+
+
+def varying_clusters(
+    resolved_survey: ResolvedSurveyDesign,
+    clusters: np.ndarray,
+    needed: List[int],
+    bootstrap: bool,
+) -> List[int]:
+    """The clusters in ``needed`` that the survey variance treats as sampled.
+
+    The design fixes the others (a fully enumerated stratum, for example). A cluster's own
+    stratum decides, with the factors of the Taylor variance or the draws of the
+    bootstrap. ``clusters`` are codes 0, 1, ... by row.
+    """
+    from diff_diff.bootstrap_utils import generate_rao_wu_weights
+
+    design = resolved_survey
+    if design.psu is None:  # the draws resample units
+        design = replace(design, psu=clusters)
+    if bootstrap:
+        # Every draw changes the weights of every PSU that it resamples.
+        design = replace(design, weights=np.ones(len(clusters)))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            drawn = generate_rao_wu_weights(design, np.random.default_rng(0))
+        moved = np.bincount(clusters, weights=drawn != 1.0) > 0
+        return [k for k in needed if moved[k]]
+    layout = _precompute_psu_scaffolding(design)
+    if layout.psu_stratum is None:  # no strata
+        return needed if layout.adjustment_only else []
+    assert layout.psu_codes is not None and layout.adjustment_h is not None
+    varies = layout.adjustment_h > 0
+    if design.lonely_psu == "adjust" and layout.singleton_strata is not None:  # whatever the FPC
+        varies = varies | layout.singleton_strata
+    first = np.unique(clusters, return_index=True)[1]
+    return [k for k in needed if varies[layout.psu_stratum[layout.psu_codes[first[k]]]]]
 
 
 def aggregate_to_psu(

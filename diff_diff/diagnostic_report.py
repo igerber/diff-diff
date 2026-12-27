@@ -43,8 +43,9 @@ constant below. The schema is marked experimental in v3.2.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -3717,18 +3718,26 @@ class DiagnosticReport:
         if isinstance(fit_cluster, str) and fit_cluster:
             hausman_kwargs["cluster"] = fit_cluster
 
+        import warnings as _warnings
+
+        caught: List[Any] = []
         try:
             from diff_diff.efficient_did import EfficientDiD
 
-            pt = EfficientDiD.hausman_pretest(
-                data,
-                outcome=outcome,
-                unit=unit,
-                time=time,
-                first_treat=first_treat,
-                alpha=self._alpha,
-                **hausman_kwargs,
-            )
+            with _warnings.catch_warnings(record=True) as caught:
+                _warnings.simplefilter("always")
+                pt = EfficientDiD.hausman_pretest(
+                    data,
+                    outcome=outcome,
+                    unit=unit,
+                    time=time,
+                    first_treat=first_treat,
+                    alpha=self._alpha,
+                    **hausman_kwargs,
+                )
+            # The report keeps them, and they still reach the user (few clusters, say)
+            for w in caught:
+                _warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
         except Exception as exc:  # noqa: BLE001
             return {
                 "status": "error",
@@ -3741,7 +3750,13 @@ class DiagnosticReport:
         # ``test_statistic``); keep a fallback in case a precomputed
         # passthrough object uses the alternate name.
         test_stat = _to_python_float(getattr(pt, "statistic", getattr(pt, "test_statistic", None)))
-        return {
+        captured = [str(w.message) for w in caught if issubclass(w.category, Warning)]
+        compared, excluded, section_warnings = _hausman_cohort_fields(
+            self._results,
+            getattr(pt, "cohorts_compared", None),
+            existing_warnings=captured,
+        )
+        out: Dict[str, Any] = {
             "status": "ran",
             "method": "hausman",
             "joint_p_value": p_value,
@@ -3749,6 +3764,13 @@ class DiagnosticReport:
             "df": _to_python_scalar(getattr(pt, "df", None)),
             "verdict": _pt_verdict(p_value),
         }
+        if compared is not None:
+            out["cohorts_compared"] = compared
+        if excluded is not None:
+            out["cohorts_excluded"] = excluded
+        if section_warnings:
+            out["warnings"] = section_warnings
+        return out
 
     def _pt_synthetic_fit(self) -> Dict[str, Any]:
         """SDiD weighted pre-treatment-fit PT analogue.
@@ -3952,8 +3974,26 @@ class DiagnosticReport:
             out["n_smallest_group"] = int(few)
             out["smallest_group_kind"] = _read("smallest_group_kind")
         section_warnings = _read("warnings")
-        if isinstance(section_warnings, (list, tuple)) and section_warnings:
-            out["warnings"] = [str(message) for message in section_warnings]
+        warnings_list: List[str] = (
+            [str(message) for message in section_warnings if message is not None]
+            if isinstance(section_warnings, (list, tuple))
+            else []
+        )
+        raw_compared = _read("cohorts_compared")
+        raw_excluded = _read("cohorts_excluded")
+        if method == "hausman" or raw_compared is not None or raw_excluded is not None:
+            compared, excluded, warnings_list = _hausman_cohort_fields(
+                self._results,
+                raw_compared,
+                raw_excluded,
+                existing_warnings=warnings_list,
+            )
+            if compared is not None:
+                out["cohorts_compared"] = compared
+            if excluded is not None:
+                out["cohorts_excluded"] = excluded
+        if warnings_list:
+            out["warnings"] = warnings_list
         return out
 
     # -- Headline metric extraction ----------------------------------------
@@ -4843,10 +4883,184 @@ def _small_group_caution(pt: Dict[str, Any]) -> Optional[str]:
     )
 
 
+def _normalize_cohort_list(raw: Any) -> Optional[List[float]]:
+    """Normalize a cohort sequence into sorted unique finite Python floats.
+
+    Returns ``None`` when ``raw`` is absent or malformed (non-sequence, or any
+    entry that is a bool, string, ``None``, or non-finite float — rejecting the
+    whole sequence on a single bad entry so malformed payloads fail closed),
+    and ``[]`` for a valid empty sequence.
+    """
+    if raw is None or not isinstance(raw, (list, tuple, np.ndarray)):
+        return None
+    vals: List[float] = []
+    for item in raw:
+        if isinstance(item, (bool, np.bool_)) or isinstance(item, str) or item is None:
+            return None
+        try:
+            f = float(item)
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(f):
+            return None
+        vals.append(f)
+    return sorted(set(vals))
+
+
+def _format_cohort_labels(values: Sequence[float]) -> str:
+    """Format numeric cohort labels concisely (``4.0`` -> ``'4'``, ``3.5`` -> ``'3.5'``)."""
+    return ", ".join(str(int(v)) if float(v).is_integer() else str(float(v)) for v in values)
+
+
+def _fitted_cohorts(results: Any) -> Optional[List[float]]:
+    """Return sorted treated cohorts from ``results.groups`` when numeric and finite."""
+    return _normalize_cohort_list(getattr(results, "groups", None))
+
+
+def _hausman_warning_names_excluded(
+    warnings_list: Sequence[str], excluded: Sequence[float]
+) -> bool:
+    """True when an existing Hausman warning explicitly names every excluded cohort."""
+    needed = {float(g) for g in excluded}
+    excluded_clause_re = re.compile(
+        r"cohort\(s\)\s+([-+]?\d+(?:\.\d+)?(?:\s*,\s*[-+]?\d+(?:\.\d+)?)*)"
+        r"\s+(?:are estimated under|are left out of the pretest)"
+    )
+    for msg in warnings_list:
+        if "Hausman pretest" not in msg:
+            continue
+        named: set[float] = set()
+        for match in excluded_clause_re.findall(msg):
+            for tok in match.split(","):
+                try:
+                    named.add(float(tok.strip()))
+                except ValueError:
+                    continue
+        if needed.issubset(named):
+            return True
+    return False
+
+
+def _hausman_cohort_fields(
+    results: Any,
+    raw_compared: Any,
+    raw_excluded: Any = None,
+    existing_warnings: Optional[Sequence[str]] = None,
+) -> Tuple[Optional[List[float]], Optional[List[float]], List[str]]:
+    """Derive ``(cohorts_compared, cohorts_excluded, warnings)`` for Hausman PT blocks.
+
+    When both ``cohorts_compared`` and ``results.groups`` are available,
+    ``cohorts_excluded`` is computed against the current fit's ``results.groups``
+    (avoiding stale exclusions when replaying a schema dict onto a different fit).
+    When ``results.groups`` is absent, an explicit ``cohorts_excluded`` from a
+    replayed schema dict is preserved.
+    """
+    warnings_out = list(dict.fromkeys(str(m) for m in (existing_warnings or ()) if m))
+    compared = _normalize_cohort_list(raw_compared)
+    explicit_excluded = _normalize_cohort_list(raw_excluded)
+    if compared is None and explicit_excluded is None:
+        return None, None, warnings_out
+
+    fit_cohorts = _fitted_cohorts(results)
+    excluded: Optional[List[float]] = None
+    unexpected: List[float] = []
+    if compared is not None and fit_cohorts is not None:
+        compared_set = set(compared)
+        fit_set = set(fit_cohorts)
+        excluded = sorted(g for g in fit_cohorts if g not in compared_set)
+        unexpected = sorted(g for g in compared if g not in fit_set)
+    elif explicit_excluded is not None:
+        if compared is not None:
+            compared_set = set(compared)
+            excluded = sorted(g for g in explicit_excluded if g not in compared_set)
+        else:
+            excluded = explicit_excluded
+
+    if excluded:
+        if not _hausman_warning_names_excluded(warnings_out, excluded):
+            excl_str = _format_cohort_labels(excluded)
+            if compared:
+                comp_str = _format_cohort_labels(compared)
+                warnings_out.append(
+                    f"Hausman pretest compares cohort(s) {comp_str} only; "
+                    f"cohort(s) {excl_str} are left out of the pretest."
+                )
+            elif compared is not None:
+                warnings_out.append(
+                    f"Hausman pretest compares no cohorts; "
+                    f"cohort(s) {excl_str} are left out of the pretest."
+                )
+            else:
+                warnings_out.append(
+                    f"Hausman pretest: cohort(s) {excl_str} are left out of the pretest."
+                )
+    elif compared is not None and len(compared) == 0:
+        if not any(
+            "no group-time effect can be estimated" in msg
+            or "compared no cohorts" in msg
+            or "compares no cohorts" in msg
+            for msg in warnings_out
+        ):
+            warnings_out.append(
+                "Hausman pretest compared no cohorts; parallel trends is inconclusive."
+            )
+
+    if unexpected:
+        unexp_str = _format_cohort_labels(unexpected)
+        mismatch_msg = (
+            f"Hausman pretest includes cohort(s) {unexp_str} not present in "
+            "the fitted result's groups."
+        )
+        if mismatch_msg not in warnings_out:
+            warnings_out.append(mismatch_msg)
+
+    return compared, excluded, warnings_out
+
+
+def _hausman_inconclusive_sentence(pt: Dict[str, Any]) -> str:
+    """Plain-English sentence when a Hausman PT-All vs PT-Post pretest is inconclusive."""
+    compared = _normalize_cohort_list(pt.get("cohorts_compared"))
+    excluded = _normalize_cohort_list(pt.get("cohorts_excluded"))
+    if compared is not None and len(compared) == 0:
+        if excluded:
+            excl_str = _format_cohort_labels(excluded)
+            return (
+                "The Hausman PT-All vs PT-Post pretest is inconclusive on this fit: "
+                "no treated cohorts could be compared under both assumptions "
+                f"(cohort(s) {excl_str} left out). Treat parallel trends as unassessed."
+            )
+        return (
+            "The Hausman PT-All vs PT-Post pretest is inconclusive on this fit: "
+            "no treated cohorts could be compared under both assumptions. "
+            "Treat parallel trends as unassessed."
+        )
+    if excluded:
+        excl_str = _format_cohort_labels(excluded)
+        if compared:
+            comp_str = _format_cohort_labels(compared)
+            return (
+                "The Hausman PT-All vs PT-Post pretest is inconclusive on this fit "
+                f"(comparing cohort(s) {comp_str} only; cohort(s) {excl_str} left out): "
+                "the two specifications could not be contrasted. "
+                "Treat parallel trends as unassessed."
+            )
+        return (
+            "The Hausman PT-All vs PT-Post pretest is inconclusive on this fit "
+            f"(cohort(s) {excl_str} left out): the two specifications could not "
+            "be contrasted. Treat parallel trends as unassessed."
+        )
+    return (
+        "The Hausman PT-All vs PT-Post pretest is inconclusive on this fit: "
+        "the two specifications could not be contrasted. "
+        "Treat parallel trends as unassessed."
+    )
+
+
 def _pt_reference_clause(pt: Dict[str, Any]) -> str:
     """``", F reference with D denominator df"`` for a survey-design joint
     Wald verdict, the reason for a Bonferroni check chosen by the small-sample
-    policy, else empty.
+    policy, or the excluded-cohort caveat on an EfficientDiD Hausman pretest,
+    else empty.
 
     The survey verdict compares the Wald statistic with an ``F(k, df_survey)``
     reference, while a Wald power benchmark uses a chi-square reference, so
@@ -4865,6 +5079,15 @@ def _pt_reference_clause(pt: Dict[str, Any]) -> str:
     if method == "bonferroni" and isinstance(few, int):
         kind = pt.get("smallest_group_kind") or "units"
         return f", Bonferroni over the pre-periods because the smallest group has {few} {kind}"
+    if method == "hausman":
+        excluded = _normalize_cohort_list(pt.get("cohorts_excluded"))
+        compared = _normalize_cohort_list(pt.get("cohorts_compared"))
+        if excluded:
+            excl_str = _format_cohort_labels(excluded)
+            if compared:
+                comp_str = _format_cohort_labels(compared)
+                return f", comparing cohort(s) {comp_str} only; cohort(s) {excl_str} left out"
+            return f", cohort(s) {excl_str} left out"
     return ""
 
 
@@ -5008,7 +5231,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
         stat_label = _pt_stat_label(method)
         jp_str = (
             f" ({stat_label} = {jp:.3g}{_pt_reference_clause(pt)})"
-            if isinstance(jp, (int, float)) and stat_label
+            if isinstance(jp, (int, float)) and np.isfinite(jp) and stat_label
             else ""
         )
         sens_tail_pending = " pending sensitivity analysis" if sens_ran else ""
@@ -5104,22 +5327,25 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             # stakeholders reading the summary could not tell that the
             # joint test had been attempted but yielded undefined
             # inference.
-            n_dropped = pt.get("n_dropped_undefined")
-            if isinstance(n_dropped, int) and n_dropped > 0:
-                rows_word = "row" if n_dropped == 1 else "rows"
-                sentences.append(
-                    f"Pre-trends is inconclusive on this fit: "
-                    f"{n_dropped} pre-period {rows_word} had undefined "
-                    "inference (zero / negative SE or a non-finite "
-                    "per-period p-value), so the joint test cannot be "
-                    "formed. Treat parallel trends as unassessed."
-                )
+            if method == "hausman":
+                sentences.append(_hausman_inconclusive_sentence(pt))
             else:
-                sentences.append(
-                    "Pre-trends is inconclusive on this fit: pre-period "
-                    "inference was undefined, so the joint test cannot "
-                    "be formed. Treat parallel trends as unassessed."
-                )
+                n_dropped = pt.get("n_dropped_undefined")
+                if isinstance(n_dropped, int) and n_dropped > 0:
+                    rows_word = "row" if n_dropped == 1 else "rows"
+                    sentences.append(
+                        f"Pre-trends is inconclusive on this fit: "
+                        f"{n_dropped} pre-period {rows_word} had undefined "
+                        "inference (zero / negative SE or a non-finite "
+                        "per-period p-value), so the joint test cannot be "
+                        "formed. Treat parallel trends as unassessed."
+                    )
+                else:
+                    sentences.append(
+                        "Pre-trends is inconclusive on this fit: pre-period "
+                        "inference was undefined, so the joint test cannot "
+                        "be formed. Treat parallel trends as unassessed."
+                    )
 
     # Sentence 3: sensitivity. The "across the entire grid" phrasing is reserved
     # for genuine SensitivityResults grids; a precomputed single-M HonestDiDResults
@@ -5317,6 +5543,14 @@ def _render_dr_full_report(results: "DiagnosticReportResults") -> str:
                 if isinstance(v, (dict, list)):
                     continue
                 lines.append(f"- {k}: `{v}`")
+            if key == "parallel_trends" and section.get("method") == "hausman":
+                compared = _normalize_cohort_list(section.get("cohorts_compared"))
+                if compared is not None:
+                    comp_label = _format_cohort_labels(compared) if compared else "none"
+                    lines.append(f"- cohorts_compared: `{comp_label}`")
+                excluded = _normalize_cohort_list(section.get("cohorts_excluded"))
+                if excluded:
+                    lines.append(f"- cohorts_excluded: `{_format_cohort_labels(excluded)}`")
         lines.append("")
 
     if schema.get("next_steps"):
