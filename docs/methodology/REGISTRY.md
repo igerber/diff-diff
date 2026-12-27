@@ -4863,7 +4863,8 @@ contract changes.
 - [x] ATT and SE match R within <0.001% for all methods and DGP types (`dr` with covariates: `triplediff` >= 0.3.0, see the deviation below)
 - [x] Survey design support: all methods (reg, IPW, DR) with weighted OLS/logit + TSL on combined influence functions. Weighted solve_logit() for propensity scores in IPW/DR paths.
 - **Note:** TripleDifference survey SE: the influence function of a row is the derivative of the ATT in
-  the row's relative weight, for every method. A pairwise influence function is the number of rows of
+  the row's relative weight, for every method, unless `pscore_trim` clips fitted propensities: then
+  the SE of `ipw` and `dr` is only approximate, weighted or not (known defect, #1265). A pairwise influence function is the number of rows of
   its pair times that derivative, so the three are combined with row counts (`w_j = n / n_j`), not
   weight totals. The survey weight is then already included: `inf / n` goes to
   `compute_survey_if_variance()` or `compute_replicate_if_variance()` as it is. Without covariates the
@@ -5288,7 +5289,9 @@ confidence bands (sup-t) for event study.
   totals, which distorted the SE and, through the GMM weights, the ATT (#1248).
   Known defect, weighted or not: the analytical SE of a single cell with several
   comparison groups is too small when the panel has cohorts that take no part in
-  the cell (#1256). Aggregated SEs use `compute_survey_if_variance()`
+  the cell (#1256). Where `pscore_trim` clips fitted propensities, the influence
+  functions of `ipw` and `dr` are only approximately that derivative (#1265).
+  Aggregated SEs use `compute_survey_if_variance()`
   (TSL) or `compute_replicate_if_variance()` (replicate weights). Per-(g,t)
   SEs follow the CallawaySantAnna per-cell contract
   (`staggered._design_se_for_cell`), applied to the GMM-combined influence

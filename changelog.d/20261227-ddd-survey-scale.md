@@ -7,7 +7,8 @@
     covered 85% (staggered), 90% to 91% (`dr` and `ipw`) and 99.8% (`reg`, far too wide). It now
     covers 94% to 95%.
   - The standard error of a single staggered cell can still be too small when the panel has cohorts
-    that take no part in it, with or without weights (#1256).
+    that take no part in it, with or without weights (#1256). Where `pscore_trim` clips fitted propensities, the standard
+    errors of `ipw` and `dr` are still only approximate, in both designs (#1265).
   - Without covariates, the standard error of `reg` now equals that of R's `svyglm` (#1248).
 - **`TripleDifference` (2x2x2) with `estimation_method="dr"` and covariates**: one term of the standard
   error had the wrong sign. It matters most when the treated group's covariates shift between the
