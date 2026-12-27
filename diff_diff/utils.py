@@ -1400,7 +1400,9 @@ class _AbsorbedProjection:
         # Its own warning lists the internal columns, once per block.
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            frame, _ = demean_by_groups(frame, names, effects, inplace=True, rescaled_pass=True)
+            frame, _ = demean_by_groups(
+                frame, names, effects, inplace=True, rescaled_pass=True, residuals=True
+            )
         # A copy: pandas 3 hands out a single column as a read-only view.
         return frame[names].to_numpy(copy=True), not caught
 
@@ -3989,6 +3991,330 @@ def _demean_map_rust(
 _RESCALED_TOL = 1e-12
 
 
+# Limits of _FixedEffectSystem, relative to the size of what it works on: the residual at
+# which the first solve ends, and how far a repeat solve may still move an accepted result
+# (a demeaned column, or the effects themselves).
+_FE_SYSTEM_TOL = 1e-13
+_FE_SYSTEM_COLUMN_LIMIT = 1e-9
+_FE_SYSTEM_EFFECT_LIMIT = 1e-7
+# Largest ratio of two positive weights. Beyond it, a part of the data that is almost
+# unlinked can pass the check while its effects are wrong.
+_FE_SYSTEM_WEIGHT_RATIO = 1e9
+# Largest ratio of two nonzero values of a column. Beyond it, removing the large ones can cost
+# the small ones their digits, in the solver or in what callers do with its result.
+_FE_SYSTEM_VALUE_RATIO = 1e9
+
+
+def _inverse(total: np.ndarray) -> np.ndarray:
+    """``1 / total``, and 0 for levels without weight."""
+    return np.divide(1.0, total, out=np.zeros_like(total), where=total > 0)
+
+
+def _similar_in_size(column: np.ndarray, weights: Optional[np.ndarray]) -> bool:
+    """Are the nonzero values in rows with weight within ``_FE_SYSTEM_VALUE_RATIO``?
+
+    Otherwise the fit is left to the projections and their warning. Every row counts: which
+    ones matter depends on the estimator.
+    """
+    size = np.abs(np.asarray(column, dtype=np.float64))
+    size = size[size > 0] if weights is None else size[(size > 0) & (np.asarray(weights) > 0)]
+    return size.size == 0 or bool(size.max() / _FE_SYSTEM_VALUE_RATIO <= size.min())
+
+
+class _FixedEffectSystem:
+    """Finishes the removal of fixed effects where alternating projections gave up.
+
+    One effect is eliminated by (weighted) group means and the others are solved for by
+    conjugate gradients. Where units overlap in a long chain, the projections need a number
+    of rounds that grows with the square of its length, this only with the length. The
+    matrix is never formed: its entries would be small differences of large weights.
+
+    A small residual does not show that the result is close: on a long chain it can hide a
+    large error. A result is therefore accepted only if solving again, on what is really left
+    of the data, hardly moves it. Otherwise the methods return None.
+    """
+
+    def __init__(
+        self,
+        codes: List[np.ndarray],
+        n_groups: List[int],
+        weights: Optional[np.ndarray],
+        max_iter: int,
+        *,
+        eliminate: Optional[int] = None,
+    ):
+        n = len(codes[0])
+        w = np.ones(n) if weights is None else np.asarray(weights, dtype=np.float64)
+        seen = w > 0
+        self._seen = seen
+        self.solvable = bool(seen.any())
+        if self.solvable:
+            w = w[seen]
+            self.solvable = bool(w.max() <= _FE_SYSTEM_WEIGHT_RATIO * w.min())
+        if not self.solvable:
+            return
+        self._w = w / w.max()
+        first = int(np.argmax(n_groups)) if eliminate is None else eliminate
+        rest = [d for d in range(len(codes)) if d != first]
+        self._single = len(rest) == 1
+
+        def dummies(d: int) -> Any:
+            return sparse.csr_matrix((np.ones(n), (np.arange(n), codes[d])), shape=(n, n_groups[d]))
+
+        self._codes = codes[first][seen]
+        self._n_first = n_groups[first]
+        rest_all = sparse.hstack([dummies(d) for d in rest]).tocsr()
+        self._unseen = (codes[first][~seen], rest_all[~seen])
+        self._rest: Any = rest_all[seen]
+        self._rest_t: Any = self._rest.T.tocsr()
+        # The heaviest row of every level of the first effect.
+        order = np.argsort(self._w, kind="stable")
+        self._heaviest = np.zeros(self._n_first, dtype=np.intp)
+        self._heaviest[self._codes[order]] = order
+        self._first_weight = np.bincount(self._codes, weights=self._w, minlength=self._n_first)
+        self._first_inverse = _inverse(self._first_weight)
+        present = self._first_weight > 0
+
+        # Rows of a first level that sits in one place (a unit seen in one period) say nothing
+        # about the other effects.
+        links = np.zeros(self._n_first, dtype=bool)
+        for d in rest:
+            here = codes[d][seen]
+            links[self._codes[here != here[self._heaviest[self._codes]]]] = True
+        self._link_w = self._w * links[self._codes]
+        # Diagonal of the matrix solved with: the weight that links a level to others. Without
+        # it, heavy rows that link nothing would hide the light ones that do.
+        light = self._link_w.copy()
+        light[self._heaviest[present]] = 0
+        others = np.bincount(self._codes, weights=light, minlength=self._n_first)[self._codes]
+        others += np.where(light > 0, self._w[self._heaviest[self._codes]] - light, 0)
+        link_weight = self._rest_t @ (self._link_w * others * self._first_inverse[self._codes])
+        self._root = np.sqrt(link_weight)
+        self._unit = _inverse(self._root)
+
+        self._rest_weight = self._rest_t @ self._w
+        # Shifting all levels of an effect within a part that it and the first one connect
+        # changes no fitted value. Labels of those parts, over all levels solved for.
+        parts: List[np.ndarray] = []
+        for d in rest:
+            part = _untreated_graph_components(
+                self._codes, codes[d][seen], n_groups[first], n_groups[d]
+            )[1]
+            parts.append(part + (parts[-1].max() + 1 if parts else 0))
+        self._part = np.concatenate(parts)
+        # Unconnected blocks of the data have nothing to do with each other: each is scaled,
+        # solved and checked on its own, so that large numbers in one hide nothing in another.
+        first_block, self._level_block = _untreated_graph_components(
+            np.repeat(self._codes, len(rest)), self._rest.indices, self._n_first, len(self._part)
+        )
+        self._first_block, self._block = first_block, first_block[self._codes]
+        self._n_blocks = int(max(first_block.max(), self._level_block.max())) + 1
+        self._null = self._redundant([codes[d][seen] for d in rest], [n_groups[d] for d in rest])
+        self._cap = max(max_iter, 2 * self._rest.shape[1])
+
+    def _redundant(self, codes: List[np.ndarray], n_groups: List[int]) -> Any:
+        """Directions that fit nothing when several effects are solved for, or None.
+
+        Next to the parts of each effect: what two effects have in common within a part that
+        they connect (year next to state by year). Returned as a sparse matrix and the
+        inverse of its cross products. Not looked for above 1,000 directions.
+        """
+        if len(codes) == 1:
+            return None
+        n_levels = len(self._part)
+        start = np.cumsum([0] + n_groups)
+        directions: List[Any] = []
+
+        def add(entries: np.ndarray, level: np.ndarray, part: np.ndarray) -> None:
+            block = sparse.csr_matrix((entries, (level, part)), shape=(n_levels, part.max() + 1))
+            length = np.sqrt(np.asarray(block.multiply(block).sum(axis=0)).ravel())
+            block = (block @ sparse.diags(_inverse(length))).tocsc()
+            directions.append(block[:, length > 0])
+
+        add(self._root, np.arange(n_levels), self._part)
+        for a in range(len(codes)):
+            for b in range(a + 1, len(codes)):
+                if sum(d.shape[1] for d in directions) > 1000:
+                    return None
+                parts = _untreated_graph_components(codes[a], codes[b], n_groups[a], n_groups[b])
+                levels = [start[a] + np.arange(n_groups[a]), start[b] + np.arange(n_groups[b])]
+                sign = np.repeat([1.0, -1.0], [n_groups[a], n_groups[b]])
+                level, part = np.concatenate(levels), np.concatenate(parts)
+                add(sign * self._root[level], level, part)
+        null = sparse.hstack(directions).tocsc()
+        if null.shape[1] > 1000:
+            return None
+        cross = (null.T @ null).toarray()
+        return null, np.linalg.pinv(cross, rcond=1e-10, hermitian=True)
+
+    def _split(self, z: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Means of ``z`` over the levels of the first effect, and ``z`` net of them.
+
+        Taken relative to the heaviest row: what is left there is tiny next to ``z`` when its
+        weight dominates, and would be lost in rounding.
+        """
+        # 0 for levels without a row
+        start = np.where(self._first_weight > 0, z[self._heaviest], 0.0)
+        z = z - start[self._codes]
+        total = np.bincount(self._codes, weights=self._w * z, minlength=self._n_first)
+        means = self._first_inverse * total
+        return start + means, z - means[self._codes]
+
+    def _centered(self, effects: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        """``effects`` with weighted mean zero in every connected part."""
+        total = np.bincount(self._part, weights=weight)
+        mean = _inverse(total) * np.bincount(self._part, weights=weight * effects)
+        return effects - mean[self._part]
+
+    def _row_sums(self, x: np.ndarray) -> np.ndarray:
+        """Totals over the rows of every block."""
+        return np.bincount(self._block, weights=x, minlength=self._n_blocks)
+
+    def _row_max(self, x: np.ndarray) -> np.ndarray:
+        """Largest absolute value in the rows of every block."""
+        largest = np.zeros(self._n_blocks)
+        np.maximum.at(largest, self._block, np.abs(x))
+        return largest
+
+    def _solve(self, z: np.ndarray, target: Any = None) -> Tuple[np.ndarray, bool]:
+        """Conjugate gradients for the effects left in ``z``, which is net of the first one.
+
+        Every block takes its own steps, until its residual is at most ``target`` (one or one per block; None: a
+        millionth of its initial one) or its direction fits nothing, which is how redundant
+        levels show up. With several effects to solve for, unknown redundant directions grow
+        out of rounding; a block then stops at the first direction that fits next to nothing.
+        That step is still taken, so that the caller sees how far it moves the result.
+        Returns the effects and whether all blocks ended, a first solve at its target.
+        """
+
+        def level_sums(x: np.ndarray) -> np.ndarray:
+            return np.bincount(self._level_block, weights=x, minlength=self._n_blocks)
+
+        def ratio(a: np.ndarray, b: np.ndarray, where: np.ndarray) -> np.ndarray:
+            quotient = np.divide(a, b, out=np.zeros_like(a), where=where)
+            return quotient[self._level_block]
+
+        x = np.zeros(self._rest.shape[1])
+        # Rounding leaves a little in the directions that fit nothing. No step can remove it,
+        # and it would grow with every one.
+        left = self._unit**2 * (self._rest_t @ (self._link_w * z))
+        left = self._root * self._centered(left, self._root**2)
+        if self._null is not None:
+            null, cross_inverse = self._null
+            for _ in range(2):
+                left = left - null @ (cross_inverse @ (null.T @ left))
+        size = level_sums(left * left)
+        goal = 1e-12 * size if target is None else np.zeros(self._n_blocks) + target**2
+        active = size > goal
+        direction = left.copy()
+        flat = (1e-28, 1e-28) if self._single else (1e-24, 1e-15)
+        missed = False
+        for _ in range(self._cap):
+            if not active.any():
+                break
+            fitted = self._rest @ (self._unit * direction)
+            rows = self._split(fitted)[1]
+            curvature = self._row_sums(self._link_w * rows * rows)
+            whole = self._row_sums(self._link_w * fitted * fitted)
+            active &= curvature > flat[0] * whole
+            last = active & (curvature <= flat[1] * whole)
+            step = ratio(size, curvature, active)
+            x += step * direction
+            left -= step * self._unit * (self._rest_t @ (self._link_w * rows))
+            previous, size = size, np.where(active, level_sums(left * left), size)
+            active &= size > goal
+            missed |= target is not None and bool((active & last).any())
+            active &= ~last
+            direction = np.where(
+                active[self._level_block], left + ratio(size, previous, active) * direction, 0.0
+            )
+        return self._unit * x, not (missed or active.any())
+
+    def remove(self, column: np.ndarray) -> Optional[np.ndarray]:
+        """``column`` net of all effects, or None. Zero-weight rows lose the fitted effects."""
+        if not self.solvable:
+            return None
+        column = np.asarray(column, dtype=np.float64)
+        z = column[self._seen]
+        if not np.isfinite(z).all():
+            return None
+        first, left = self._split(z)
+        # In units of what each block has left in the rows that link levels. The others are
+        # done, and neither their values nor those of the raw column may set a scale.
+        size = self._row_max((self._link_w > 0) * left)
+        size[size < 1e-200] = 0  # its inverse could overflow
+        z = left * _inverse(size)[self._block]
+        norm = np.sqrt(self._row_sums(self._link_w * z * z))
+        z = z * _inverse(norm)[self._block]
+        size = size * norm
+        moved = np.zeros(self._n_first)
+        rest = np.zeros(len(self._part))
+        accepted = not size.any()
+        if not accepted:
+            effects, ended = self._solve(z, _FE_SYSTEM_TOL)
+            if not ended:
+                return None
+            for attempt in range(4):
+                if 1e-15 * np.max(np.abs(effects)) > _FE_SYSTEM_COLUMN_LIMIT:
+                    return None  # a redundant direction took over and costs the digits
+                means, shift = self._split(self._rest @ effects)
+                z = self._split(z - shift)[1]
+                rest += effects
+                moved -= means
+                movement = float(np.sqrt(np.max(self._row_sums(self._link_w * shift * shift))))
+                accepted = attempt > 0 and ended and movement <= _FE_SYSTEM_COLUMN_LIMIT
+                if accepted or attempt == 3:
+                    break
+                effects, ended = self._solve(z)
+        if not accepted:
+            return None
+        out = column.copy()
+        row_size = size[self._block]
+        out[self._seen] = np.where(row_size > 0, z * row_size, left)
+        first = first + moved * size[self._first_block]
+        rest *= size[self._level_block]
+        unseen_first, unseen_rest = self._unseen
+        out[~self._seen] -= first[unseen_first] + unseen_rest @ rest
+        return out
+
+    def effects(self, column: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """The effects themselves (two only): the eliminated one and the other, or None.
+
+        Accepted on the effects, in units of the largest value that the first one leaves in
+        each block: callers add them up for rows that are not in the data, and small errors in
+        the fitted rows accumulate along a chain. The effects of the other one have (weighted)
+        mean zero in every block and the eliminated ones carry the level, so that the level of
+        one unit costs no other one its digits.
+        """
+        column = np.asarray(column, dtype=np.float64)
+        if not self.solvable or not np.isfinite(column).all():
+            return None
+        rows = self._rest.indices
+        # Only rows that link levels: the others are fitted exactly, whatever their size.
+        links = self._link_w > 0
+        # Without the unit means, so that a constant in the column costs no digits below.
+        whole = self._split(self._split(column)[1])[1]
+        size = self._row_max(links * whole)
+        size[size < 1e-200] = 0  # its inverse could overflow
+        whole = whole * _inverse(size)[self._block]
+        norms = np.sqrt(self._row_sums(self._link_w * whole * whole))
+        found, ended = self._solve(whole, _FE_SYSTEM_TOL * norms)
+        if not ended:
+            return None
+        found = self._centered(found, self._rest_weight)
+        for _ in range(3):
+            # Twice: the rounding of a mean has the same sign in all rows of its level, and
+            # what it leaves would add up along a chain.
+            z = self._split(self._split(whole - found[rows])[1])[1]
+            step, ended = self._solve(z)
+            step = self._centered(step, self._rest_weight)
+            found = found + step
+            if ended and np.max(np.abs(step)) <= _FE_SYSTEM_EFFECT_LIMIT:
+                found = found * size[self._level_block]
+                return self._split(column - found[rows])[0], found
+        return None
+
+
 def _run_map(
     x_cols: List[np.ndarray],
     codes_list: List[np.ndarray],
@@ -4509,6 +4835,7 @@ def demean_by_groups(
     tol: float = 1e-10,
     *,
     rescaled_pass: bool = False,
+    residuals: bool = False,
 ) -> Tuple[pd.DataFrame, int]:
     """N-way within transformation via the method of alternating projections (MAP).
 
@@ -4548,8 +4875,11 @@ def demean_by_groups(
         Maximum number of alternating-projection iterations per variable
         (matching the R ``fixest`` ``fixef.iter`` / ``pyfixest``
         ``fixef_maxiter`` defaults; correlated FE incidence can genuinely
-        require hundreds of iterations). Emits a single ``UserWarning`` per
-        call listing any variable that fails to converge.
+        require hundreds of iterations). If any finite column runs out of them,
+        :class:`_FixedEffectSystem` finishes all columns of the call, unless
+        nonzero values of one differ by a factor of more than 1e9. Emits a
+        single ``UserWarning`` per call listing any variable that neither
+        brings to the projection; it keeps the last iterate.
     tol : float, default 1e-10
         Convergence tolerance on the max absolute change across the iterate.
     rescaled_pass : bool, default False
@@ -4565,9 +4895,14 @@ def demean_by_groups(
         step, not the distance to the projection. Zero-weight rows enter the
         second pass as 0, so they are never divided and are demeaned with the
         group means of the positive-weight rows, as with one pass. When the
-        second pass runs, only it warns on non-convergence. Without positive
+        second pass runs, only its convergence counts, for the warning and
+        for the solver that takes over after ``max_iter``. Without positive
         weights it is skipped. A single grouping variable is exact in one pass
         and ignores this flag.
+    residuals : bool, default False
+        Keyword-only. The columns come from a fit whose own columns were
+        demeaned before: tiny values are rounding, not data, and do not keep
+        :class:`_FixedEffectSystem` from finishing them.
 
     Returns
     -------
@@ -4693,24 +5028,31 @@ def demean_by_groups(
             # second pass removed, in the column's units, for every row.
             for v, size, r, z in zip(block, scales, refined, scaled):
                 v += size * (r - z)
-        non_converged_2 = [v for v, it in zip(variables, iters_2) if it < 0]
-        if non_converged_2:
-            warn_if_not_converged(
-                False,
-                "demean_by_groups alternating projection, rescaled pass "
-                f"(variables: {non_converged_2})",
-                max_iter,
-                _RESCALED_TOL,
-            )
+        iters_last, label, tol_last = iters_2, ", rescaled pass", _RESCALED_TOL
     else:
-        non_converged_vars = [v for v, it in zip(variables, _iters) if it < 0]
-        if non_converged_vars:
-            warn_if_not_converged(
-                False,
-                f"demean_by_groups alternating projection (variables: {non_converged_vars})",
-                max_iter,
-                tol,
-            )
+        iters_last, label, tol_last = _iters, "", tol
+
+    unfinished = [it < 0 for it in iters_last]
+    finite = [bool(np.isfinite(x).all()) for x in demeaned_values]
+    if any(late and ok for late, ok in zip(unfinished, finite)) and (
+        residuals or all(_similar_in_size(x0, weights) for x0, ok in zip(x_cols, finite) if ok)
+    ):
+        # All columns, not only the late ones: ``tol`` is absolute, so a column in small
+        # units can count as converged while it is as far off as they are.
+        system = _FixedEffectSystem(codes_list, n_groups_list, weights, max_iter)
+        for j in range(len(demeaned_values)):
+            finished = system.remove(x_cols[j]) if finite[j] else None
+            unfinished[j] = finished is None
+            if finished is not None:
+                demeaned_values[j] = finished
+    if any(unfinished):
+        names = [v for v, late in zip(variables, unfinished) if late]
+        warn_if_not_converged(
+            False,
+            f"demean_by_groups alternating projection{label} (variables: {names})",
+            max_iter,
+            tol_last,
+        )
 
     if inplace:
         for col, vals in zip(target_cols, demeaned_values):
@@ -4896,8 +5238,10 @@ def _iterative_fe_solve(
         Number of factor levels (lengths of the factorize uniques).
     weights : ndarray of shape (n,), optional
         Survey weights; weighted group means ``sum(w*x)/sum(w)``.
-    max_iter, tol : convergence budget; warns via ``warn_if_not_converged``
-        (labelled ``method_name``) when exhausted.
+    max_iter, tol : convergence budget. When it is exhausted,
+        :class:`_FixedEffectSystem` computes the effects (period effects average zero), unless
+        nonzero outcomes differ by a factor of more than 1e9; warns
+        via ``warn_if_not_converged`` (labelled ``method_name``) if that gives up too.
     method_name : str
         Caller label for the non-convergence warning (keyword-only).
 
@@ -4959,6 +5303,15 @@ def _iterative_fe_solve(
         if max_change < tol:
             converged = True
             break
+    if not converged and np.isfinite(y_sub).all() and _similar_in_size(y_sub, None):
+        # Units are eliminated whatever the number of periods. Only sums of the two effects
+        # are identified: here the units carry the level, in the iteration the periods.
+        found = _FixedEffectSystem(
+            [unit_sub, time_sub], [n_units, n_times], w_sub, max_iter, eliminate=0
+        ).effects(y_sub)
+        if found is not None:
+            alpha, beta = found
+            converged = True
     warn_if_not_converged(converged, method_name, max_iter, tol)
 
     unit_fe_arr = np.where(unit_seen, alpha, np.nan)
@@ -5285,7 +5638,7 @@ def within_transform(
         weighted and unweighted paths (both now iterate via the method of
         alternating projections, exact for unbalanced panels). Emits a
         ``UserWarning`` per call when any variable fails to converge within this
-        budget. Balanced panels converge in ~2 iterations; correlated FE
+        budget and the solver that then takes over gives up too. Balanced panels converge in ~2 iterations; correlated FE
         incidence (contiguous unit lifetimes) can require hundreds. The default
         matches ``fixest``'s ``fixef.iter`` / ``pyfixest``'s ``fixef_maxiter``.
     tol : float, default 1e-8
@@ -5295,9 +5648,9 @@ def within_transform(
         until the last iteration moves them by less than 1e-12. The stop is then
         relative to each column's size instead of absolute, so a column's units
         do not decide when it stops. It bounds the last step, not the distance
-        to the projection: when ``max_iter`` runs out first, a ``UserWarning``
-        is emitted and the result can be far from the projection, by an amount
-        that depends on the units. See :func:`demean_by_groups`.
+        to the projection. When ``max_iter`` runs out first, another solver
+        finishes the job; if it gives up too, a ``UserWarning`` is emitted and
+        the result can be far from the projection. See :func:`demean_by_groups`.
 
     Returns
     -------
