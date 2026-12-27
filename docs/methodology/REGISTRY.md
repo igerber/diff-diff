@@ -5368,6 +5368,9 @@ confidence bands (sup-t) for event study.
   `sqrt(1 / (n * sum(Omega_inv)))` for multiple comparison groups, or
   `sqrt(sum(IF^2) / n^2)` for single comparison group; under a PSU or
   replicate design it is design-based (see the survey Note below).
+  Here `n` counts all units, and each IF is scaled to the full sample
+  (`n / n_cell`) before Omega is formed, as in R since 0.3.0; earlier R versions
+  understate the SE when other cohorts are in the panel (#1256).
 - **Deviation from R:** Propensity scores are clipped to `[pscore_trim, 1-pscore_trim]`
   (default 0.01). R's `triplediff` uses hard exclusion (`keep_ps`) for control units
   with `pscore >= 0.995` but does not apply a lower bound. The soft-clipping approach
@@ -5388,9 +5391,7 @@ confidence bands (sup-t) for event study.
   groups use unit counts, not weight totals. The GMM weights are held fixed in the
   influence function of a cell, as in R. Through 4.3.0 the factors were weight
   totals, which distorted the SE and, through the GMM weights, the ATT (#1248).
-  Known defect, weighted or not: the analytical SE of a single cell with several
-  comparison groups is too small when the panel has cohorts that take no part in
-  the cell (#1256). Where `pscore_trim` clips fitted propensities, the influence
+  Where `pscore_trim` clips fitted propensities, the influence
   functions of `ipw` and `dr` are only approximately that derivative (#1265).
   Aggregated SEs use `compute_survey_if_variance()`
   (TSL) or `compute_replicate_if_variance()` (replicate weights). Per-(g,t)
@@ -5409,8 +5410,8 @@ confidence bands (sup-t) for event study.
   or negative variance to `0.0`. Through 4.0.0 the per-(g,t) SE ignored PSU
   and replicate designs (it stayed on the non-design formulas while the
   aggregates were design-based). Bootstrap uses PSU-level multiplier
-  weights. The R `triplediff` package does not support survey weights, so the
-  design-based per-(g,t) SE is a library extension.
+  weights. The R `triplediff` package takes observation weights but no survey
+  design, so the design-based per-(g,t) SE is a library extension.
 
 *Edge cases:*
 - Single comparison group: GMM reduces to w=[1], no matrix inversion

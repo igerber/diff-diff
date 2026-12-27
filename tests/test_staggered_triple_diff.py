@@ -1032,3 +1032,89 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+class TestStaggeredGmmCellSEScaling:
+    """Single-cell GMM SE must not shrink when unrelated cohorts are present (#1256)."""
+
+    def test_non_participating_cohort_preserves_cell_se(self):
+        r = np.random.default_rng(0)
+        m, periods = 50, 6
+        cohort = np.repeat([3, 5, 0, 1], 2 * m)
+        n = len(cohort)
+        unit = np.repeat(np.arange(n), periods)
+        time = np.tile(np.arange(periods), n)
+        eligible = np.tile(np.repeat([0, 1], m), 4)
+        df = pd.DataFrame(
+            {
+                "unit": unit,
+                "time": time,
+                "cohort": cohort[unit],
+                "eligible": eligible[unit],
+                "y": r.normal(size=n)[unit] + r.normal(size=n * periods),
+            }
+        )
+
+        # Cell (3, 3) compares cohort 3 against never-treated (0) and cohort 5.
+        # Cohort 1 is treated before the cell's base period and does not participate.
+        res_without = TripleDifference().fit(
+            df[df["cohort"] != 1],
+            outcome="y",
+            partition="eligible",
+            time="time",
+            unit="unit",
+            first_treat="cohort",
+        )
+        res_with = TripleDifference().fit(
+            df,
+            outcome="y",
+            partition="eligible",
+            time="time",
+            unit="unit",
+            first_treat="cohort",
+        )
+
+        cell_without = res_without.group_time_effects[(3, 3)]
+        cell_with = res_with.group_time_effects[(3, 3)]
+
+        assert np.isclose(cell_with["effect"], cell_without["effect"], rtol=1e-12)
+        # Previously shrunk by size_gt / n_units = 300 / 400 = 0.75.
+        # Only the ddof=1 sample-covariance factor sqrt((299/300) / (399/400)) differs.
+        factor = np.sqrt((299 / 300) / (399 / 400))
+        assert np.isclose(cell_with["se"], cell_without["se"] * factor, rtol=1e-10)
+        assert cell_with["se"] > 0.99 * cell_without["se"]
+
+    @pytest.mark.parametrize(
+        "changes", [[1, 1, 8, 5, 6, 6, 7, 0, 5, 1], [8, 2, 9, 2, 4, 6, 1, 5, 5, 7]]
+    )
+    def test_comparisons_that_agree_exactly_take_the_warned_fallback(self, changes):
+        """No comparison unit moves, so both comparisons are the same and the covariance is
+        singular: equal weights, and the SE of a difference of two means."""
+        cohort = np.repeat([3, 5, 0, 1], 10)
+        unit, time = np.repeat(np.arange(40), 6), np.tile(np.arange(6), 40)
+        y = np.zeros(240)
+        treated = (cohort[unit] == 3) & (time >= 3)
+        y[treated] = np.asarray(changes, dtype=float)[unit[treated]]
+        df = pd.DataFrame(
+            {
+                "unit": unit,
+                "time": time,
+                "cohort": cohort[unit],
+                "eligible": np.tile(np.repeat([0, 1], 5), 4)[unit],
+                "y": y,
+            }
+        )
+        with pytest.warns(UserWarning, match="Singular covariance matrix in GMM"):
+            res = TripleDifference().fit(
+                df,
+                outcome="y",
+                partition="eligible",
+                time="time",
+                unit="unit",
+                first_treat="cohort",
+            )
+        halves = np.split(np.asarray(changes, dtype=float), 2)
+        variance = sum(np.sum((h - h.mean()) ** 2) / 25 for h in halves)
+        cell = res.group_time_effects[(3, 3)]
+        assert cell["effect"] == pytest.approx(halves[1].mean() - halves[0].mean())
+        assert cell["se"] == pytest.approx(np.sqrt(variance * 40 / 39), rel=1e-9)
