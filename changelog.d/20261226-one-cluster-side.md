@@ -12,6 +12,9 @@
     `SunAbraham` now also withholds the standard errors of such `cohort_effects` cells.
   - `DifferenceInDifferences.fit(unit=...)` now also tells the fit what the units are for this
     check. Without `unit=`, `cluster=` and a survey PSU it cannot see that a side is a single unit.
+  - The placebo tests that know the units (`run_placebo_test()`, `run_all_placebo_tests()`,
+    `placebo_group_test()`, `permutation_test()`, `leave_one_out_test()`) follow the rule for
+    their fits. `placebo_timing_test()` has a new optional `unit=` for it.
   - For one treated unit use `SyntheticControl` with placebo tests, `SyntheticDiD` with the
     placebo variance, or `LWDiD(vcov_type="classical")`. Two or three clusters on a side
     still give standard errors that are too small, and the other estimators are still open.

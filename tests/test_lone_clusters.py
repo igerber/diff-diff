@@ -861,3 +861,41 @@ def test_known_limit_units_that_alone_link_periods():
     rule, truth = np.array(pairs).T
     missed = (truth & ~rule).sum() / truth.sum()
     assert 0 < missed < 0.25
+
+
+def test_placebo_tests_tell_the_fit_what_the_units_are():
+    """One treated unit with several rows on each side of every date."""
+    from diff_diff import diagnostics as d
+
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(
+        [(u, t, int(u == 0)) for u in range(13) for t in range(9)], columns=["u", "t", "tr"]
+    )
+    data["y"] = rng.normal(size=13)[data["u"]] + rng.normal(size=len(data))
+    data.loc[(data["u"] == 0) & (data["t"] >= 3), "y"] += 4.0
+    roles = dict(outcome="y", treatment="tr", time="t", post_periods=[6, 7, 8])
+    timing = dict(fake_treatment_period=3, **roles)
+    group = dict(outcome="y", time="t", unit="u", post_periods=[3, 4, 5, 6, 7, 8])
+    for run in (
+        lambda: d.placebo_timing_test(data, unit="u", **timing),
+        lambda: d.run_placebo_test(data, unit="u", test_type="fake_timing", **timing),
+        lambda: d.placebo_group_test(data, fake_treated_units=[0], **group),
+    ):
+        with pytest.warns(UserWarning, match="treated side .* single"):
+            result = run()
+        assert np.isfinite(result.placebo_effect) and not result.is_significant
+        assert np.isnan([result.se, result.t_stat, result.p_value, *result.conf_int]).all()
+        assert "Inference is undefined" in result.summary()
+    with pytest.warns(UserWarning, match="treated side .* single"):
+        every = d.run_all_placebo_tests(
+            data, unit="u", pre_periods=[0, 3], n_permutations=19, seed=1, **roles
+        )
+    assert np.isnan(every["fake_timing_3"].p_value)
+    # The permutation test is made for this case: only the SE of the original fit is withheld.
+    assert np.isfinite(every["permutation"].p_value)
+    assert np.isnan(every["permutation"].original_se)
+    # Several units on each side: the unit column changes nothing.
+    data["tr"] = (data["u"] < 5).astype(int)
+    plain = d.placebo_timing_test(data, **timing)
+    named = d.placebo_timing_test(data, unit="u", **timing)
+    assert plain.to_dict() == named.to_dict() and np.isfinite(plain.se)

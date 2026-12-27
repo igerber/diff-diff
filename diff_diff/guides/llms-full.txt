@@ -1832,7 +1832,8 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
 study), `StackedDiD`, `LPDiD` and `SunAbraham` keeps the estimate and returns NaN SE, t, p and CI with one
-UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked). Do not
+UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
+fully enumerated stratum, is exempt). Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
 `SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical")`. The other estimators still report an SE
 there that is far too small.
@@ -2478,7 +2479,7 @@ all_results = run_all_placebo_tests(
 ```python
 # Fake timing test
 placebo_timing_test(data, outcome, treatment, time,
-                    fake_treatment_period, post_periods=None, alpha=0.05)
+                    fake_treatment_period, post_periods=None, alpha=0.05, unit=None)
 
 # Fake group test
 placebo_group_test(data, outcome, time, unit,

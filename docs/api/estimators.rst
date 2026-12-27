@@ -51,7 +51,8 @@ how that side varies and a standard error would be several times too small. The 
 kept; its standard error, t-statistic, p-value and confidence interval are NaN, and one
 ``UserWarning`` names it. This holds for every variance option, the wild cluster
 bootstrap included, except replicate weights: those fits are not checked, and their standard
-error is then far too small. When all data are in one cluster, a
+error is then far too small. A survey PSU that the design fixes, such as one in a fully
+enumerated stratum, is exempt. When all data are in one cluster, a
 cluster-robust fit raises ``ValueError``.
 ``DifferenceInDifferences`` knows the units only when ``unit=``,
 ``cluster=`` or the PSU of a survey design names them. For one treated unit use :class:`~diff_diff.SyntheticControl` with
