@@ -380,6 +380,12 @@ def _exact_fit_mask(
     return exact | (pos & lone), lone
 
 
+def _scaled_norm(x: np.ndarray) -> float:
+    """Euclidean norm whose squares neither underflow nor overflow."""
+    top = float(np.max(np.abs(x), initial=0.0))
+    return top * float(np.linalg.norm(x / top)) if 0 < top < np.inf else top
+
+
 def _error_pool(
     basis: np.ndarray,
     resid: np.ndarray,
@@ -388,7 +394,7 @@ def _error_pool(
     rows: np.ndarray,
     weight_type: Optional[str],
 ) -> Tuple[float, float, float]:
-    """Sum of squares, its expectation factor and its effective residual df.
+    """Root sum of squares, the sum's expectation factor and effective residual df.
 
     ``basis`` is an orthonormal basis of ``F^{1/2} X`` for the fit actually
     run (``F`` = ``fit_w``, the weights that fit used), so its residual maker is
@@ -408,9 +414,12 @@ def _error_pool(
     costs ``O(|P| r^2)``. REGISTRY ContinuousDiD Note #14.
     """
     lev = np.sum(basis**2, axis=1)
+    # The root, not the sum: small weights times small squares would underflow.
+    root = np.sqrt(w[rows]) if weight_type in ("aweight", "fweight") else 1.0
+    norm = _scaled_norm(root * resid[rows])
     if weight_type == "fweight" and np.array_equal(fit_w, w):
         den = float(np.sum(np.maximum(w[rows] - lev[rows], 0.0)))
-        return float(np.sum(w[rows] * resid[rows] ** 2)), den, den
+        return norm, den, den
     precision = weight_type in ("aweight", "fweight")
     safe_w = np.where(w > 0, w, 1.0)
     v = 1.0 / safe_w if precision else np.ones(len(w))
@@ -430,15 +439,15 @@ def _error_pool(
     bz = Bm @ (Z.T @ Z)
     tr_k2 = float(np.sum(lam**2) + 2.0 * np.sum(lam * zbz) + np.trace(bz @ bz))
     df = den**2 / tr_k2 if tr_k2 > 0 else 0.0
-    return float(np.sum(a * resid[rows] ** 2)), den, df
+    return norm, den, df
 
 
-def _unit_error_sd(sigma2: float, w: np.ndarray, weight_type: Optional[str]) -> np.ndarray:
+def _unit_error_sd(sigma: float, w: np.ndarray, weight_type: Optional[str]) -> np.ndarray:
     """Each unit's error SD: ``sigma``, or ``sigma / sqrt(w_i)`` under precision
     or frequency weights (a frequency-weighted unit is the mean of ``w_i`` errors)."""
     if weight_type in ("aweight", "fweight"):
-        return np.sqrt(sigma2 / np.where(w > 0, w, 1.0))
-    return np.full(len(w), np.sqrt(sigma2))
+        return sigma / np.sqrt(np.where(w > 0, w, 1.0))
+    return np.full(len(w), sigma)
 
 
 def _observation_leverage(lev: np.ndarray, w: np.ndarray, weight_type: Optional[str]) -> np.ndarray:
@@ -473,7 +482,8 @@ def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> n
     the cells' weighted loads ``a_c`` (``_absorbed_error_load``). ``R`` is the
     correlation, between the cells, of the residuals their error variances were
     pooled from, centred over the units common to those pools; with none, all
-    ones (the errors move together). The rows are reduced to one per target at most.
+    ones (the errors move together). There is one row per coefficient of the dose
+    fit, so seeded draws do not depend on the evaluation grid.
     REGISTRY ContinuousDiD Note #18.
     """
     pairs = [
@@ -483,7 +493,7 @@ def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> n
     ]
     if not pairs:
         return np.zeros((0, 0))
-    root = np.ones((len(pairs), 1))
+    corr = np.ones((len(pairs), 1))  # a square root of R, one row per cell
     if len(pairs) > 1:
         common = pairs[0][0]["pool_units"]
         for a, _ in pairs[1:]:
@@ -497,22 +507,15 @@ def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> n
                 q[np.max(np.abs(q), axis=1) <= ROUNDING_SE_RTOL] = 0.0
                 q = q / np.linalg.norm(q, axis=1, keepdims=True)
             if np.isfinite(q).all():
-                root = np.asarray(np.linalg.qr(q.T, mode="r")).T
-    # The load of cell c is ``unit_c @ target_c``; the cells' unit factors are
-    # reduced together first, so no units x targets matrix is formed.
-    unit = np.asarray(np.linalg.qr(np.hstack([a["unit"] for a, _ in pairs]), mode="r"))
-    rows = np.vstack(
-        [
-            unit @ np.vstack([root[c, f] * w * a["target"] for c, (a, w) in enumerate(pairs)])
-            for f in range(root.shape[1])
-        ]
-    )
-    # The overall ATT's column is zero: it would leave the first row unreduced.
-    reduced = np.asarray(np.linalg.qr(rows[:, 1:], mode="r"))
+                corr = q
+    # The panel is balanced and doses and weights are fixed per unit, so the
+    # cells share one dose fit and their loads differ by sigma only.
+    first = pairs[0][0]
+    ratio = np.array([w * (a["sigma"] / first["sigma"]) for a, w in pairs])
+    rows = np.asarray(np.linalg.qr(first["unit"], mode="r"))
     # One sign convention, so that seeded draws do not depend on the LAPACK build.
-    k = min(reduced.shape)
-    reduced = reduced * np.where(np.diagonal(reduced)[:k] < 0, -1.0, 1.0)[:, np.newaxis]
-    return np.hstack([np.zeros((len(reduced), 1)), reduced])
+    rows = rows * np.where(np.diagonal(rows) < 0, -1.0, 1.0)[:, np.newaxis]
+    return np.linalg.norm(ratio @ corr) * (rows @ first["target"])
 
 
 # Covariate-adjusted targets the controls do not identify (REGISTRY
@@ -4204,10 +4207,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             levels,
         )
 
-    def _error_variance(
+    def _pooled_error_sd(
         self, cell: Dict[str, Any], weight_type: Optional[str]
     ) -> Tuple[float, np.ndarray, np.ndarray, Union[float, np.ndarray]]:
-        """Pooled error variance of a cell's outcome changes, or NaN.
+        """Pooled error SD of a cell's outcome changes, or NaN.
 
         Rule 1: the cell's positive-weight treated units that the dose fit does
         not reproduce exactly and whose residual no Note #17 shift moves; rule
@@ -4226,10 +4229,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if cell["moved_units"] is not None:
             peers &= ~cell["moved_units"]
         if peers.any():
-            num, den, df = _error_pool(op["basis"], cell["residuals"], w, w, peers, weight_type)
+            norm, den, df = _error_pool(op["basis"], cell["residuals"], w, w, peers, weight_type)
             if _enough_df(df):
                 scale = np.sqrt(w[peers]) if precision else 1.0
-                return num / den, cell["treated_indices"][peers], cell["residuals"][peers], scale
+                sigma = norm / np.sqrt(den)
+                return sigma, cell["treated_indices"][peers], cell["residuals"][peers], scale
         n_c = len(cell["delta_y_control"])
         w_c = cell["w_control"] if cell["w_control"] is not None else np.ones(n_c)
         pos_c = w_c > 0
@@ -4246,10 +4250,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             basis_c = (sw_c / (norm_c if norm_c > 0 else 1.0))[:, np.newaxis]
             fit_c = w_c
         if pos_c.any():
-            num_c, den_c, df_c = _error_pool(basis_c, resid_c, fit_c, w_c, pos_c, weight_type)
+            norm_c, den_c, df_c = _error_pool(basis_c, resid_c, fit_c, w_c, pos_c, weight_type)
             if _enough_df(df_c):
                 scale = np.sqrt(w_c[pos_c]) if precision else 1.0
-                return num_c / den_c, cell["control_indices"][pos_c], resid_c[pos_c], scale
+                sigma = norm_c / np.sqrt(den_c)
+                return sigma, cell["control_indices"][pos_c], resid_c[pos_c], scale
         return float("nan"), np.zeros(0, dtype=int), np.zeros(0), 1.0
 
     def _absorbed_error_load(self, cell: Dict[str, Any], h: np.ndarray) -> Dict[str, np.ndarray]:
@@ -4261,17 +4266,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         loading_i``, with that method's loading, error SD and design factor;
         zero for a unit fitted exactly, which has its own term there. The
         overall ATT does not use the dose fit. Returned as two factors, ``unit``
-        (units x coefficients, or x targets when those are fewer) and
-        ``target``, whose product is the load. REGISTRY ContinuousDiD Note #18.
+        (units x coefficients) and ``target``, whose product is the load.
+        REGISTRY ContinuousDiD Note #18.
         """
         kept = ~np.isnan(cell["beta_hat"])
         targets = np.vstack([cell["dpsi_bar"], cell["Psi_eval"], cell["dPsi_eval"]])[:, kept]
         b = _coef_columns(cell["dose_op"], np.arange(len(h))).T
         size = np.sqrt(np.where(h >= _EXACT_FIT_LEVERAGE, 0.0, h) * cell["factor2"]) * cell["sd"]
-        unit, target = b * size[:, np.newaxis], targets.T
-        if target.shape[1] < target.shape[0]:  # fewer targets than coefficients
-            unit, target = unit @ target, np.eye(target.shape[1])
-        return {"unit": unit, "target": np.hstack([np.zeros((len(target), 1)), target])}
+        target = np.hstack([np.zeros((targets.shape[1], 1)), targets.T])
+        return {"unit": b * size[:, np.newaxis], "target": target}
 
     def _missing_error_terms(
         self,
@@ -4331,9 +4334,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if not in_e.any():
             return empty
 
-        sigma2 = cell["sigma2"]
+        sigma = cell["sigma"]
         unidentified = np.zeros(n_cols, dtype=bool)
-        if not np.isfinite(sigma2):
+        if not np.isfinite(sigma):
             # Rule 3: no pool estimates the error scale, so the cell's dose
             # targets (every ATT(d), ACRT(d) and overall ACRT) get NaN
             # inference. Deciding which targets an exactly fitted unit moves
@@ -4357,7 +4360,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         load[:, 2 + n_grid :] = b @ dPsi_eval[:, kept].T
         # A unit's error SD: sigma under sampling or no weights; sigma / sqrt(w)
         # under precision weights, and per observation of a frequency weight.
-        sd = _unit_error_sd(sigma2, w, weight_type)[in_e]
+        sd = _unit_error_sd(sigma, w, weight_type)[in_e]
         c = np.sqrt(c2[in_e])
         return treated_indices[in_e], load * (c * sd)[:, np.newaxis], unidentified
 
@@ -4775,9 +4778,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # each unit's leverage (REGISTRY ContinuousDiD Note #18). Under PSU
         # clustering and replicate weights they enter as they are: the variance
         # there is between PSUs, and a correction per unit is not one of it.
-        score_resid, sigma2, absorbed_error = residuals, float("nan"), None
+        score_resid, sigma, absorbed_error = residuals, float("nan"), None
         if _ctrl_design is None or _f2_all is not None:
-            sigma2, pool_units, pool_resid, pool_scale = self._error_variance(
+            sigma, pool_units, pool_resid, pool_scale = self._pooled_error_sd(
                 {
                     "moved_units": moved_units,
                     "treated_indices": np.flatnonzero(treated_mask),
@@ -4792,7 +4795,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 },
                 _wt,
             )
-            pooled = bool(np.isfinite(sigma2))
+            pooled = bool(np.isfinite(sigma))
             score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
             # A pool that is only rounding has no error to add, and no correlation.
             noisy = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
@@ -4812,10 +4815,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                                 if _f2_all is not None
                                 else 1.0
                             ),
-                            "sd": _unit_error_sd(sigma2, _w_t, _wt),
+                            "sd": _unit_error_sd(sigma, _w_t, _wt),
                         },
                         _per_obs,
                     ),
+                    "sigma": sigma,
                     "pool_units": pool_units,
                     "pool_resid": pool_resid * pool_scale,
                 }
@@ -4902,7 +4906,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         me_units, me_load, me_unidentified = self._missing_error_terms(
             precomp,
             {
-                "sigma2": sigma2,
+                "sigma": sigma,
                 "is_reference_cell": t == base_t,
                 "dose_op": dose_op,
                 "Psi": Psi,
