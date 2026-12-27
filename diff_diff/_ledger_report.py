@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from diff_diff import _ledger_files
+from diff_diff.results_base import _coverage_pct
 
 _REFERENCE = _ledger_files.REFERENCE
 _GAP = "<not recordable>"
@@ -632,7 +633,7 @@ def _rows_cell(item: _Entry, marked: Set[int]) -> str:
 
 
 def _level(alpha: Optional[float]) -> str:
-    return "level not recorded" if alpha is None else f"{100 * (1 - alpha):.6g}%"
+    return "level not recorded" if alpha is None else f"{_coverage_pct(alpha)}%"
 
 
 def _fits(items: Sequence[_Entry], settings: _Settings, data: _Data, marked: Set[int]) -> List[str]:

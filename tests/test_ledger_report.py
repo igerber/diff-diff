@@ -976,14 +976,16 @@ class TestEscaping:
         return re.sub(r"`[^`\n]*`", "", text)
 
     def test_columns_and_values(self, two_period):
-        data = two_period.rename(columns={"outcome": NASTY})
+        # Without the half character: pandas with pyarrow refuses it in a column name.
+        name = NASTY.replace("\ud800", "")
+        data = two_period.rename(columns={"outcome": name})
         with FitLedger() as ledger:
-            dd.DifferenceInDifferences().fit(data, outcome=NASTY, treatment="treated", post="post")
+            dd.DifferenceInDifferences().fit(data, outcome=name, treatment="treated", post="post")
             fit(two_period)
         text = ledger.report()
         assert len(table(text, "Specifications")) == 2
         rest = self.outside_code(text)
-        for mark in ("<b>", "https:", "[l]", "\ud800"):
+        for mark in ("<b>", "https:", "[l]"):
             assert mark not in rest
         text.encode("utf-8")
 
@@ -995,6 +997,7 @@ class TestEscaping:
         rewrite(path, lambda lines: lines[0].update(label=NASTY), digests=True)
         text = FitLedger.from_project().report(label=NASTY)
         assert own_rows(text) == [0] and "https:" not in self.outside_code(text)
+        text.encode("utf-8")
 
     def test_code(self):
         assert _ledger_report.code("a_b") == "`a_b`"
