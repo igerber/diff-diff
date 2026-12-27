@@ -794,13 +794,16 @@ class TestRegressionDetails:
 
     @pytest.mark.parametrize("inference", ["analytical", "wild_bootstrap"])
     def test_one_cluster_per_arm(self, inference):
-        """Noisy data whose clustered variance is zero by construction."""
+        """The clustered variance is zero by construction; the one-cluster rule says why."""
         data = did_panel(make_panel(noise=1.0, cohorts=(0, 5)))
         estimator = DID(cluster="treated", inference=inference, n_bootstrap=99, seed=1)
-        result, record = caught(lambda: did(estimator)(data))
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            result = did(estimator)(data)
         assert_withheld(result)
-        assert np.isfinite(result.att) and len(record) == 1
-        assert "one cluster per arm" in str(record[0].message)
+        assert np.isfinite(result.att)
+        texts = [str(w.message) for w in record if "are NaN" in str(w.message)]
+        assert len(texts) == 1 and "rests on a single 'treated' cluster" in texts[0]
 
     def test_full_census_keeps_its_zero(self):
         data = did_panel(make_panel(noise=1.0, cohorts=(0, 5))).assign(w=1.0, fpc=60.0)

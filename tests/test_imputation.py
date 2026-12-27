@@ -1928,7 +1928,7 @@ class TestImputationEdgeCases:
         assert np.isfinite(results.att)
 
         # Behavioral assertion: coercion applied — first_treat is now constant per unit
-        fit_df = est._fit_data["df"]
+        fit_df = results._aggregation_kit.bookkeeping["df"]
         bad_rows = fit_df[fit_df["unit"] == bad_unit]
         ft_vals = bad_rows["first_treat"].unique()
         assert (
@@ -2002,7 +2002,7 @@ class TestImputationEdgeCases:
         assert results.se > 0
 
         # Verify kept_cov_mask is stored and has one True + one False
-        mask = est._fit_data["kept_cov_mask"]
+        mask = results._aggregation_kit.bookkeeping["kept_cov_mask"]
         assert mask is not None
         assert mask.sum() == 1, f"Expected 1 kept covariate, got {mask.sum()}"
         assert len(mask) == 2

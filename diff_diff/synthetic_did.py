@@ -14,6 +14,7 @@ from diff_diff.bootstrap_utils import generate_rao_wu_weights
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import solve_ols
 from diff_diff.results import SyntheticDiDResults, _SyntheticDiDFitSnapshot
+from diff_diff.results_base import _calendar_match_key
 from diff_diff.utils import (
     _compute_regularization,
     _sum_normalize,
@@ -23,6 +24,7 @@ from diff_diff.utils import (
     compute_time_weights,
     compute_time_weights_survey,
     safe_inference,
+    sorted_periods,
     validate_binary,
     validate_n_bootstrap,
 )
@@ -302,10 +304,16 @@ class SyntheticDiD(DifferenceInDifferences):
         unit : str
             Name of the unit identifier column.
         time : str
-            Name of the time period column.
+            Name of the time period column. Periods are ordered by value; an ordered
+            categorical states the order itself (names sort alphabetically).
         post_periods : list, optional
             List of time period values that are post-treatment.
-            If None, uses the last half of periods.
+            If None, uses the last half of periods. Duplicate values are
+            removed, values are sorted by the time axis, and the result must
+            be a contiguous suffix of the observed periods (block treatment).
+            Because ``treatment`` is an ever-treated indicator, a suffix
+            that starts after the true start of treatment cannot be detected
+            automatically.
         covariates : list, optional
             List of covariate column names. Covariates are residualized
             out before computing the SDID estimator.
@@ -484,7 +492,7 @@ class SyntheticDiD(DifferenceInDifferences):
         validate_binary(data[treatment].values, "treatment")
 
         # Get all unique time periods
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
 
         if len(all_periods) < 2:
             raise ValueError("Need at least 2 time periods")
@@ -495,18 +503,30 @@ class SyntheticDiD(DifferenceInDifferences):
             post_periods = list(all_periods[mid:])
             pre_periods = list(all_periods[:mid])
         else:
-            post_periods = list(post_periods)
-            pre_periods = [p for p in all_periods if p not in post_periods]
+            position = {_calendar_match_key(p): i for i, p in enumerate(all_periods)}
+            given = set()
+            for p in post_periods:
+                key = _calendar_match_key(p)
+                if key not in position:
+                    raise ValueError(f"Post-period '{p}' not found in time column")
+                given.add(position[key])
+            n_pre = len(all_periods) - len(given)
+            # The labels of the data: a repeated hour given as ``datetime`` would select
+            # the wrong row.
+            post_periods = [all_periods[i] for i in sorted(given)]
+            pre_periods = list(all_periods[:n_pre])
+            if sorted(given) != list(range(n_pre, len(all_periods))):
+                raise ValueError(
+                    "post_periods must be a contiguous suffix of the time axis (block "
+                    f"treatment). Got {', '.join(map(str, post_periods))}; the last "
+                    f"{len(given)} periods are {', '.join(map(str, all_periods[n_pre:]))}. "
+                    "To study only some of the treated periods, drop the others from the data."
+                )
 
         if len(post_periods) == 0:
             raise ValueError("Must have at least one post-treatment period")
         if len(pre_periods) == 0:
             raise ValueError("Must have at least one pre-treatment period")
-
-        # Validate post_periods are in data
-        for p in post_periods:
-            if p not in all_periods:
-                raise ValueError(f"Post-period '{p}' not found in time column")
 
         # Identify treated and control units
         # Treatment indicator should be constant within unit
@@ -1454,7 +1474,10 @@ class SyntheticDiD(DifferenceInDifferences):
 
         # Add unit and time dummies
         unit_dummies = pd.get_dummies(data[unit], prefix="u", drop_first=True)
-        time_dummies = pd.get_dummies(data[time], prefix="t", drop_first=True)
+        times = data[time]
+        if isinstance(times.dtype, pd.CategoricalDtype):  # no zero column for an unused category
+            times = times.cat.remove_unused_categories()
+        time_dummies = pd.get_dummies(times, prefix="t", drop_first=True)
 
         X_full = np.column_stack([np.ones(len(data)), X, unit_dummies.values, time_dummies.values])
 

@@ -1162,6 +1162,65 @@ class TestMethodAwarePTProse:
         assert "event-study coefficients" not in summary
 
 
+class TestHausmanRejectionNamesPTAll:
+    """A rejected Hausman pretest speaks against PT-All, so only a PT-All
+    fit is tentative (#1150)."""
+
+    @pytest.mark.parametrize("pt_assumption", ["post", "all"])
+    @pytest.mark.parametrize("p_value", [0.01, 0.1])
+    def test_summaries(self, pt_assumption, p_value):
+        from diff_diff import DiagnosticReport, EfficientDiD
+
+        sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+        fit = EfficientDiD(pt_assumption=pt_assumption).fit(
+            sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        precomputed = {"parallel_trends": {"method": "hausman", "p_value": p_value}}
+        summaries = [
+            DiagnosticReport(fit, precomputed=precomputed).summary(),
+            BusinessReport(fit, precomputed=precomputed).summary(),
+        ]
+
+        for summary in summaries:
+            assert "against PT-All" in summary or "rejects PT-All" in summary
+            assert "parallel trends (p" not in summary
+            if pt_assumption == "post":
+                assert "tentative" not in summary
+                assert "only PT-Post, which the test does not question" in summary
+            else:
+                assert "the assumption this fit uses" in summary
+                assert ("tentative" in summary) == (p_value < 0.05)
+
+    def test_assumption_comes_from_the_fit_behind_the_headline(self, cs_fit):
+        from diff_diff import DiagnosticReport, EfficientDiD
+
+        sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+        post, all_ = (
+            EfficientDiD(pt_assumption=pt).fit(
+                sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+            )
+            for pt in ("post", "all")
+        )
+        precomputed = {"parallel_trends": {"method": "hausman", "p_value": 0.01}}
+
+        report = BusinessReport(all_, diagnostics=DiagnosticReport(post, precomputed=precomputed))
+        assert report.to_dict()["pre_trends"]["pt_assumption"] == "all"
+        assert "tentative" in report.summary()
+        report = BusinessReport(post, diagnostics=DiagnosticReport(all_, precomputed=precomputed))
+        assert report.to_dict()["pre_trends"]["pt_assumption"] == "post"
+        assert "tentative" not in report.summary()
+        assert "- Assumption tested: PT-All" in report.full_report()
+
+        # CallawaySantAnna has no pt_assumption, so neither report names one.
+        for report, block in (
+            (DiagnosticReport(cs_fit[0], precomputed=precomputed), "parallel_trends"),
+            (BusinessReport(cs_fit[0], precomputed=precomputed), "pre_trends"),
+        ):
+            assert report.to_dict()[block]["pt_assumption"] is None
+            assert "does not show whether the assumption behind this headline" in report.summary()
+            assert "the assumption this fit uses" not in report.summary()
+
+
 class TestFullReportMethodAwarePTLabel:
     """Round-25 P2 CI review on PR #318: ``BusinessReport.full_report()``
     previously hard-coded ``joint p = ...`` in the Pre-Trends section,

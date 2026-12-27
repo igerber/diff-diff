@@ -1,7 +1,7 @@
 name: Model Evaluation Tests
 # The session-model and cross-lab evaluations run on macOS only, and some of their tests need that
 # system's sandbox. The macOS runners are few, so this runs only when the evaluations or code that they
-# import change. rust-test.yml runs the same tests in its macOS 3.11 job.
+# import change. rust-test.yml runs the same tests in its macOS 3.11 job, in full runs only.
 
 on:
   push:

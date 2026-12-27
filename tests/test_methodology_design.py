@@ -1021,12 +1021,10 @@ class TestPlaceboDatesLockEvidence:
             assert lower >= -0.03, name
             assert cell["selection_effect_check"] is True, name
 
-    def test_dates_selection_constant(self, lock_evidence):
-        from diff_diff.design import _DATES_SELECTION_PP
-
+    def test_whole_points_of_the_selection_effect(self, lock_evidence):
         lowers = [c["selection_effect_lower"] for c in lock_evidence["cells"].values()]
         derived = max(1, math.ceil(100 * max(-low for low in lowers) - 1e-9))
-        assert derived == lock_evidence["meta"]["dates_selection_pp"] == _DATES_SELECTION_PP == 2
+        assert derived == lock_evidence["meta"]["dates_selection_pp"] == 2
         assert max(-low for low in lowers) == pytest.approx(0.016, abs=5e-4)
 
     def test_rerun_reproduces_the_dates(self, lock_evidence):
@@ -1078,6 +1076,112 @@ class TestPlaceboDatesLockEvidence:
         chosen = [cell["chosen_realized_power"] for cell in cells.values()]
         assert 0.70 <= min(chosen) and max(chosen) <= 0.78
         assert 0.64 <= min(overall) and max(overall) < 0.78
+
+
+ROLLOUT_EVIDENCE = REPO_ROOT / "benchmarks" / "data" / "placebo_dates_rollout.json"
+
+
+@pytest.fixture(scope="module")
+def rollout_evidence():
+    # Skip, not fail, when the file is absent (see ``evidence`` above).
+    if not ROLLOUT_EVIDENCE.exists():
+        pytest.skip(
+            "benchmarks/data/placebo_dates_rollout.json is absent; regenerate it with "
+            "`python benchmarks/python/placebo_dates_rollout.py --output "
+            "benchmarks/data/placebo_dates_rollout.json`."
+        )
+    return json.loads(ROLLOUT_EVIDENCE.read_text())
+
+
+class TestPlaceboDatesRolloutEvidence:
+    """The numbers `Note (rollout of declared units)` of REGISTRY quotes."""
+
+    def test_configuration(self, rollout_evidence):
+        meta = rollout_evidence["meta"]
+        assert meta["complete"] is True
+        assert (meta["n_units"], meta["n_periods"]) == (50, 104)
+        assert (meta["n_pre"], meta["n_post"], meta["gap"]) == (12, 8, 4)
+        assert meta["waves"] == {"20": [10, 10], "5": [3, 2]}
+        for name, cell in rollout_evidence["size"].items():
+            jackknife = name.endswith("Jackknife")
+            expected = (40, 200, 25) if jackknife else (200, 500, 100)
+            assert (cell["n_histories"], cell["n_draws"], cell["n_continuations"]) == expected
+            assert cell["effective_count_check"]["n_effective"] == 4.25, name
+
+    def test_only_the_selection_check_fails(self, rollout_evidence):
+        checks = rollout_evidence["checks"]
+        assert [name for name, passed in checks.items() if not passed] == ["selection_effect"]
+        assert len(checks) == 10
+
+    def test_quoted_size_figures(self, rollout_evidence):
+        quoted = {
+            # cell: (placebo dates, random units, realized, passing, power +, power -)
+            "S1_T104_K20_CallawaySantAnna": (0.066, 0.066, 0.069, 0.790, 0.815, 0.759),
+            "S1_T104_K20_ImputationDiD": (0.065, 0.070, 0.073, 0.685, 0.783, 0.830),
+            "S1_T104_K20_StackedDiD": (0.028, 0.029, 0.029, 1.000, 0.822, 0.802),
+            "S1_T104_K5_CallawaySantAnna": (0.145, 0.154, 0.166, 0.000, None, None),
+            "S1_T104_K5_CallawaySantAnnaJackknife": (0.085, 0.084, 0.086, 0.525, 0.789, 0.850),
+            "S1_T104_K5_ImputationDiD": (0.186, 0.189, 0.195, 0.000, None, None),
+            "S2_T104_K20_CallawaySantAnna": (0.065, 0.067, 0.069, 0.755, 0.829, 0.805),
+            "S2_T104_K20_ImputationDiD": (0.074, 0.070, 0.070, 0.665, 0.819, 0.822),
+            "S2_T104_K20_StackedDiD": (0.020, 0.022, 0.020, 1.000, 0.805, 0.816),
+            "S2_T104_K5_CallawaySantAnna": (0.158, 0.158, 0.148, 0.000, None, None),
+            "S2_T104_K5_ImputationDiD": (0.178, 0.189, 0.191, 0.000, None, None),
+        }
+        assert set(rollout_evidence["size"]) == set(quoted)
+        for name, (dates, units, realized, passing, plus, minus) in quoted.items():
+            cell = rollout_evidence["size"][name]
+            for key, value in (
+                ("placebo_date_rate", dates),
+                ("random_units_rate", units),
+                ("realized_false_positive_rate", realized),
+            ):
+                assert cell[key]["mean"] == pytest.approx(value, abs=5.1e-4), (name, key)
+            assert cell["size_controlled"]["share"] == pytest.approx(passing, abs=5.1e-4), name
+            for key, value in (("positive", plus), ("negative", minus)):
+                power = cell["mde_check"][f"realized_power_{key}"]["mean"]
+                assert power == (value if value is None else pytest.approx(value, abs=5.1e-4)), name
+
+    def test_quoted_selection_figures(self, rollout_evidence):
+        quoted = {
+            # cell: (effect, SE, lower, chosen power, verdict changes)
+            "S1_rollout": (-0.023, 0.012, -0.046, 0.677, 16),
+            "S4_rollout": (-0.010, 0.011, -0.031, 0.750, 24),
+        }
+        assert set(rollout_evidence["choice"]) == set(quoted)
+        for name, (effect, se, lower, power, flips) in quoted.items():
+            cell = rollout_evidence["choice"][name]
+            assert cell["selection_effect"] == pytest.approx(effect, abs=5e-4), name
+            assert cell["selection_effect_se"] == pytest.approx(se, abs=5e-4), name
+            assert cell["selection_effect_lower"] == pytest.approx(lower, abs=5e-4), name
+            assert cell["selection_effect_lower"] < -0.03, name  # the limit is missed
+            assert cell["chosen_realized_power"] == pytest.approx(power, abs=5e-4), name
+            assert cell["n_units_verdict_flips"] == flips, name
+            assert (cell["n_picks"], cell["n_no_pick"]) == (100, 0), name
+            assert cell["n_rerun_reproduces_dates"] == 100, name
+
+    def test_dates_selection_constant(self, rollout_evidence, lock_evidence):
+        """The lock warning quotes the larger of the two studies' whole points."""
+        from diff_diff.design import _DATES_SELECTION_PP
+
+        lowers = [c["selection_effect_lower"] for c in rollout_evidence["choice"].values()]
+        derived = max(1, math.ceil(100 * max(-low for low in lowers) - 1e-9))
+        assert derived == rollout_evidence["meta"]["dates_selection_pp"] == 5
+        assert _DATES_SELECTION_PP == max(derived, lock_evidence["meta"]["dates_selection_pp"])
+
+    def test_quoted_planning_figures(self, rollout_evidence):
+        (cell,) = rollout_evidence["planning"].values()
+        pretrend = cell["pretrend_power_check"]
+        assert (cell["n_histories"], pretrend["n_not_withheld"]) == (100, 88)
+        assert pretrend["realized_plus"]["mean"] == pytest.approx(0.811, abs=5e-4)
+        assert pretrend["realized_minus"]["mean"] == pytest.approx(0.818, abs=5e-4)
+        powers = [
+            row[f"realized_{sign}"]["mean"]
+            for row in cell["sensitivity_power_check"]["rows"].values()
+            for sign in ("plus", "minus")
+        ]
+        assert min(powers) == pytest.approx(0.782, abs=5e-4)
+        assert max(powers) == pytest.approx(0.811, abs=5.1e-4)
 
 
 LOCK_SCRIPT = REPO_ROOT / "benchmarks" / "python" / "placebo_dates_lock.py"
