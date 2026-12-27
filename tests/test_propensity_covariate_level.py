@@ -1,4 +1,4 @@
-"""A propensity fit gives the same effect for a timestamp and for the same data near zero."""
+"""Effects and standard errors are the same for a timestamp and for the same data near zero."""
 
 import warnings
 
@@ -11,14 +11,14 @@ import diff_diff as dd
 METHODS = ("ipw", "dr")
 
 
-def _panel(seed=0, n=300):
+def _panel(seed=0, n=300, spread=86400.0):
     rng = np.random.default_rng(seed)
     z = rng.standard_normal(n)
     first = np.where(rng.uniform(size=n) < 1.0 / (1.0 + np.exp(-0.6 * z)), 3, 0)
     unit, time = np.repeat(np.arange(n), 4), np.tile(np.arange(1, 5), n)
     treated = first[unit] > 0
     effect = (treated & (time >= 3)).astype(float)
-    seen = np.round(1.7e9 + 86400.0 * z)[unit]
+    seen = np.round(1.7e9 + spread * z)[unit]
     return pd.DataFrame(
         {
             "unit": unit,
@@ -36,22 +36,26 @@ def _panel(seed=0, n=300):
     )
 
 
+def _names(x):
+    return [x] if isinstance(x, str) else list(x)
+
+
 def _callaway(data, x, method, **fit):
     return dd.CallawaySantAnna(estimation_method=method).fit(
-        data, "y", "unit", "time", "first", covariates=[x], **fit
+        data, "y", "unit", "time", "first", covariates=_names(x), **fit
     )
 
 
 def _callaway_rcs(data, x, method):
     data = data.assign(unit=np.arange(len(data)))
     return dd.CallawaySantAnna(estimation_method=method, panel=False).fit(
-        data, "y", "unit", "time", "first", covariates=[x]
+        data, "y", "unit", "time", "first", covariates=_names(x)
     )
 
 
 def _lwdid(data, x, method):
     return dd.LWDiD(estimation_method=method).fit(
-        data, outcome="y", unit="unit", time="time", treatment="on", covariates=[x]
+        data, outcome="y", unit="unit", time="time", treatment="on", covariates=_names(x)
     )
 
 
@@ -62,7 +66,7 @@ def _triple(data, x, method):
         group="treated",
         partition="eligible",
         post="post",
-        covariates=[x],
+        covariates=_names(x),
     )
 
 
@@ -74,12 +78,29 @@ def _triple_staggered(data, x, method):
         time="time",
         first_treat="first",
         partition="eligible",
-        covariates=[x],
+        covariates=_names(x),
     )
 
 
+def _lpdid(data, x, method):
+    return dd.LPDiD(reweight=True).fit(
+        data, outcome="y", unit="unit", time="time", treatment="on", covariates=_names(x)
+    )
+
+
+def _several_comparison_groups(data):
+    data.loc[(data["first"] == 0) & (data["unit"] % 3 == 0), "first"] = 4
+    return data
+
+
+def _quiet(fit, *args):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return fit(*args)
+
+
 def _dml(data, x, method):
-    return dd.DMLDiD(seed=1).fit(data, "y", "unit", "time", "first", covariates=[x])
+    return dd.DMLDiD(seed=1).fit(data, "y", "unit", "time", "first", covariates=_names(x))
 
 
 FITS = {
@@ -118,31 +139,169 @@ def test_timestamp_covariate(fit, method):
         assert raw.se == pytest.approx(expected.se, rel=1e-6)
 
 
-@pytest.mark.parametrize("fit", [_callaway, _triple, _triple_staggered])
-@pytest.mark.parametrize("method", METHODS)
-def test_smaller_spread_keeps_the_att_and_warns_about_the_se(fit, method):
-    """A spread of 8 hours (#1064): the effect is right, the SE is not and a warning is raised."""
-    data = _panel()
-    data["near_zero"] /= 3.0
-    data["seen"] = 1.7e9 + data["near_zero"]
-    with pytest.warns(UserWarning, match="the standard errors may be wrong"):
+ALL = ("reg",) + METHODS
+SE_FITS = {
+    "CallawaySantAnna": _callaway,
+    "CallawaySantAnna-nyt": lambda d, x, m: dd.CallawaySantAnna(
+        estimation_method=m, control_group="not_yet_treated"
+    ).fit(d, "y", "unit", "time", "first", covariates=_names(x)),
+    "CallawaySantAnna-weights": FITS["CallawaySantAnna-weights"],
+    "CallawaySantAnna-rcs": _callaway_rcs,
+    "TripleDifference": _triple,
+    "TripleDifference-weights": lambda d, x, m: dd.TripleDifference(estimation_method=m).fit(
+        d[d["time"].isin([2, 3])],
+        outcome="y",
+        group="treated",
+        partition="eligible",
+        post="post",
+        covariates=_names(x),
+        survey_design=dd.SurveyDesign(weights="w"),
+    ),
+    "TripleDifference-staggered": _triple_staggered,
+    "TripleDifference-staggered-weights": lambda d, x, m: dd.TripleDifference(
+        estimation_method=m
+    ).fit(
+        d,
+        outcome="y",
+        unit="unit",
+        time="time",
+        first_treat="first",
+        partition="eligible",
+        covariates=_names(x),
+        survey_design=dd.SurveyDesign(weights="w"),
+    ),
+}
+SE_CASES = [(name, fit, m) for name, fit in SE_FITS.items() for m in ALL]
+SE_CASES += [("LPDiD", _lpdid, "reg")]
+RANK_WARNING = "rank-deficient first-stage fit"
+
+
+@pytest.mark.parametrize("spread", [8 * 3600.0, 3600.0, 1800.0])
+@pytest.mark.parametrize(
+    "fit, method", [c[1:] for c in SE_CASES], ids=[f"{c[0]}-{c[2]}" for c in SE_CASES]
+)
+def test_timestamp_with_a_small_spread(fit, method, spread):
+    """The fits keep the covariate, so the influence functions must too (#1003, #1064).
+
+    Staggered triple differences also weight their comparison groups by the influence
+    functions, so the effect depends on them.
+    """
+    data = _several_comparison_groups(_panel(spread=spread))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         raw = fit(data, "seen", method)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        expected = fit(data, "near_zero", method)
-    assert raw.att == pytest.approx(expected.att, abs=1e-6)
+    assert not [c for c in caught if RANK_WARNING in str(c.message)]
+    expected = _quiet(fit, data, "near_zero", method)
+    assert raw.att == pytest.approx(expected.att, rel=1e-6)
+    assert raw.se == pytest.approx(expected.se, rel=1e-6)
 
 
-@pytest.mark.parametrize("method", ("reg",) + METHODS)
-def test_smaller_spread_warns_that_the_att_can_move_with_several_comparison_groups(method):
-    """The influence functions set the weights of the comparison groups (#1064)."""
-    data = _panel()
-    later = (data["first"] == 0) & (data["unit"] % 3 == 0)
-    data.loc[later, "first"] = 4
-    data["seen"] = 1.7e9 + data["near_zero"] / 3.0
-    with pytest.warns(UserWarning, match="The ATT may be wrong too"):
-        result = _triple_staggered(data, "seen", method)
-    assert max(result.comparison_group_counts.values()) > 1
+def test_lpdid_small_spread_every_horizon_and_window():
+    data = _panel(spread=3600.0)
+    raw, expected = _quiet(_lpdid, data, "seen", ""), _quiet(_lpdid, data, "near_zero", "")
+    for table in ("event_study", "pooled"):
+        got, want = getattr(raw, table), getattr(expected, table)
+        assert np.isfinite(want["se"]).any()
+        for column in ("coefficient", "se"):
+            np.testing.assert_allclose(got[column], want[column], rtol=1e-6, atol=1e-9)
+
+
+def test_ipw_keeps_a_covariate_that_least_squares_drops():
+    """At 6e6 standard deviations: ipw has no outcome fit."""
+    data = _panel(spread=1.7e9 / 6e6)
+    raw = _quiet(_callaway, data, "seen", "ipw")
+    expected = _quiet(_callaway, data, "near_zero", "ipw")
+    assert raw.att == pytest.approx(expected.att, rel=1e-6)
+    assert raw.se == pytest.approx(expected.se, rel=1e-6)
+
+
+@pytest.mark.parametrize("method", ALL)
+def test_small_spread_multiplier_bootstrap(method):
+    data = _several_comparison_groups(_panel(spread=3600.0))
+
+    def callaway(x):
+        return dd.CallawaySantAnna(estimation_method=method, n_bootstrap=99, seed=1).fit(
+            data, "y", "unit", "time", "first", covariates=_names(x)
+        )
+
+    def triple(x):
+        return dd.TripleDifference(estimation_method=method, n_bootstrap=99, seed=1).fit(
+            data,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="first",
+            partition="eligible",
+            covariates=_names(x),
+        )
+
+    for fit in (callaway, triple):
+        assert _quiet(fit, "seen").se == pytest.approx(_quiet(fit, "near_zero").se, rel=1e-6)
+
+
+@pytest.mark.parametrize("fit", [_callaway, _triple, _triple_staggered])
+@pytest.mark.parametrize("method", ALL)
+def test_collinear_pair_that_the_fit_keeps(fit, method):
+    """Two covariates that differ by 1e-6, and a year with its square, are the same models
+    as (covariate, difference) and (centered year, its square)."""
+    data = _several_comparison_groups(_panel())
+    rng = np.random.default_rng(2)
+    n = data["unit"].nunique()
+    a, year = data["near_zero"] / 86400.0, rng.integers(1995, 2016, n)[data["unit"]] * 1.0
+    near = a + 1e-6 * rng.standard_normal(n)[data["unit"]]
+    data = data.assign(a=a, near=near, gap=1e6 * (near - a))
+    data = data.assign(year=year, year2=year**2, c=year - 2005, c2=(year - 2005) ** 2)
+
+    for names, equivalent in ((("a", "near"), ("a", "gap")), (("year", "year2"), ("c", "c2"))):
+        raw = _quiet(fit, data, names, method)
+        expected = _quiet(fit, data, equivalent, method)
+        assert raw.att == pytest.approx(expected.att, rel=1e-6)
+        assert raw.se == pytest.approx(expected.se, rel=1e-6)
+
+
+@pytest.mark.parametrize("fit", [_callaway, _callaway_rcs, _triple, _triple_staggered])
+@pytest.mark.parametrize("method", ALL)
+def test_a_dropped_direction_is_reported(fit, method):
+    """At 2e7 standard deviations the fits do drop a column, and the warning says so."""
+    data = _panel(spread=1.7e9 / 2e7)
+    with pytest.warns(UserWarning, match=RANK_WARNING):
+        fit(data, "seen", method)
+
+
+def test_lpdid_reports_a_truncated_direction():
+    """At 7e6 standard deviations least squares keeps every column but truncates a direction."""
+    data = _panel(spread=1.7e9 / 7e6)
+
+    def fit(action):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            dd.LPDiD(reweight=True, rank_deficient_action=action).fit(
+                data, outcome="y", unit="unit", time="time", treatment="on", covariates=["seen"]
+            )
+        return [str(c.message) for c in caught if RANK_WARNING in str(c.message)]
+
+    assert fit("warn")
+    assert fit("error")  # "error" raises for a dropped column only
+    assert not fit("silent")
+
+
+def test_lpdid_dropped_column_is_reported_once_by_the_fit():
+    """``solve_ols`` reports a dropped column; the influence function adds nothing."""
+    data = _panel().assign(copy=lambda d: 2.0 * d["near_zero"])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = dd.LPDiD(reweight=True).fit(
+            data,
+            outcome="y",
+            unit="unit",
+            time="time",
+            treatment="on",
+            covariates=["near_zero", "copy"],
+        )
+    messages = [str(c.message) for c in caught]
+    assert any("Rank-deficient design matrix" in m for m in messages)
+    assert not any(RANK_WARNING in m for m in messages)
+    assert result.se == pytest.approx(_lpdid(data, "near_zero", "").se, rel=1e-9)
 
 
 @pytest.mark.parametrize("method", METHODS)
