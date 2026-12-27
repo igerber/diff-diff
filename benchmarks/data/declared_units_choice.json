@@ -1,0 +1,2928 @@
+{
+ "cells": {
+  "noseason_halfgrowth12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0043815748536568675,
+    "mean": 0.1615,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.00539068660761772,
+    "mean": 0.1618076923076923,
+    "n": 650
+   },
+   "gap": {
+    "mc_error": 0.004903246947643959,
+    "mean": -0.35388294766485395,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005991611676756655,
+    "mean": 0.35054324545125254,
+    "n": 650
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006158078765545124,
+    "mean": -0.3486659563488347,
+    "n": 650
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002420713428832103,
+    "mean": 0.8852892652820884,
+    "n": 650
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015083103128998356,
+    "n": 1000,
+    "share": 0.65
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008211846531956769,
+    "mean": 0.5984615384615385,
+    "n": 650
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.002155608500282821,
+    "mean": 0.9693076923076922,
+    "n": 650
+   },
+   "rule": "halfgrowth",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_halfgrowth12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.004247786843530177,
+    "mean": 0.155475,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.004359537132389062,
+    "mean": 0.15623706004140786,
+    "n": 966
+   },
+   "gap": {
+    "mc_error": 0.00386400424248251,
+    "mean": -0.31729200522917744,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.003897552809715258,
+    "mean": 0.31699089498676036,
+    "n": 966
+   },
+   "gap_when_passing": {
+    "mc_error": 0.003941026892998097,
+    "mean": -0.31647176740592664,
+    "n": 966
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0015235841513842772,
+    "mean": 0.731741741686194,
+    "n": 966
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.005730968504537434,
+    "n": 1000,
+    "share": 0.966
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006918298415301155,
+    "mean": 0.5735248447204969,
+    "n": 966
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.001337978529540091,
+    "mean": 0.9803312629399586,
+    "n": 966
+   },
+   "rule": "halfgrowth",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_halflevel12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0033859908903169406,
+    "mean": 0.10892499999999998,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.004101632053771905,
+    "mean": 0.10649696048632219,
+    "n": 658
+   },
+   "gap": {
+    "mc_error": 0.00550380648323124,
+    "mean": -0.18762199560938536,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005372530506657452,
+    "mean": 0.2146336774064292,
+    "n": 658
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006710089020796199,
+    "mean": -0.18828090741847334,
+    "n": 658
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0022751617383848467,
+    "mean": 0.840100745370445,
+    "n": 658
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.01500119995200384,
+    "n": 1000,
+    "share": 0.658
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.00786716437623916,
+    "mean": 0.6629939209726444,
+    "n": 658
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.003753886580038134,
+    "mean": 0.9233282674772035,
+    "n": 658
+   },
+   "rule": "halflevel",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_halflevel12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0030291377775987136,
+    "mean": 0.0935,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0030348644511420586,
+    "mean": 0.09297352342158859,
+    "n": 982
+   },
+   "gap": {
+    "mc_error": 0.004423703856103175,
+    "mean": -0.1681786952922986,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0037598101867067054,
+    "mean": 0.18436012413731487,
+    "n": 982
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0044631240103272,
+    "mean": -0.16827131319083746,
+    "n": 982
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0014060008418394377,
+    "mean": 0.6941811075698838,
+    "n": 982
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004204283529925166,
+    "n": 1000,
+    "share": 0.982
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006512423222525348,
+    "mean": 0.6461812627291242,
+    "n": 982
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.002996439318985019,
+    "mean": 0.9340885947046842,
+    "n": 982
+   },
+   "rule": "halflevel",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_highgrowth12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.006386864364569786,
+    "mean": 0.41257499999999997,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.009029927776574811,
+    "mean": 0.41652046783625735,
+    "n": 513
+   },
+   "gap": {
+    "mc_error": 0.004679536686030431,
+    "mean": 0.6388467125868821,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006493133124745259,
+    "mean": 0.6446666308953848,
+    "n": 513
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006493133124745259,
+    "mean": 0.6446666308953848,
+    "n": 513
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0030000084665835793,
+    "mean": 0.9010642710155298,
+    "n": 513
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015806043148112688,
+    "n": 1000,
+    "share": 0.513
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0004792094284430973,
+    "mean": 0.9969785575048733,
+    "n": 513
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.009409440075954876,
+    "mean": 0.3746101364522417,
+    "n": 513
+   },
+   "rule": "highgrowth",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_highgrowth12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.006493559554719638,
+    "mean": 0.450475,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.007233695975739025,
+    "mean": 0.456883604505632,
+    "n": 799
+   },
+   "gap": {
+    "mc_error": 0.0035819170817776858,
+    "mean": 0.5862653500623546,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.003991135935229387,
+    "mean": 0.5894913173591578,
+    "n": 799
+   },
+   "gap_when_passing": {
+    "mc_error": 0.003991135935229387,
+    "mean": 0.5894913173591578,
+    "n": 799
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0017827372507506526,
+    "mean": 0.7511555377664892,
+    "n": 799
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.01267276607532862,
+    "n": 1000,
+    "share": 0.799
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.00018971734391461844,
+    "mean": 0.9989987484355444,
+    "n": 799
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0067470926597545935,
+    "mean": 0.3008135168961202,
+    "n": 799
+   },
+   "rule": "highgrowth",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_highgrowth52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.004263404052410951,
+    "mean": 0.15125,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005326719547032705,
+    "mean": 0.15200787401574803,
+    "n": 635
+   },
+   "gap": {
+    "mc_error": 0.005359238332616344,
+    "mean": 0.3136170650903864,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006238475938251216,
+    "mean": 0.3213836935172599,
+    "n": 635
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006616015093448291,
+    "mean": 0.3165606256987152,
+    "n": 635
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0025178986772210134,
+    "mean": 0.8783029969240052,
+    "n": 635
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015224158433227107,
+    "n": 1000,
+    "share": 0.635
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.002392181684493872,
+    "mean": 0.966023622047244,
+    "n": 635
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.008093138558268695,
+    "mean": 0.6373228346456693,
+    "n": 635
+   },
+   "rule": "highgrowth",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_highgrowth52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.004701711440046641,
+    "mean": 0.159375,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.004774578013980087,
+    "mean": 0.15981500513874614,
+    "n": 973
+   },
+   "gap": {
+    "mc_error": 0.004558780092259343,
+    "mean": 0.29472612682914145,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004443905194922896,
+    "mean": 0.298090320159701,
+    "n": 973
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004605959761752957,
+    "mean": 0.29568958561633557,
+    "n": 973
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0015428265819830316,
+    "mean": 0.732083691828252,
+    "n": 973
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.005125524363418832,
+    "n": 1000,
+    "share": 0.973
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0014916840734283273,
+    "mean": 0.975770811921891,
+    "n": 973
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.007270283218131546,
+    "mean": 0.5908530318602261,
+    "n": 973
+   },
+   "rule": "highgrowth",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_highlevel12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.005037474617854221,
+    "mean": 0.18922500000000003,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.006361772460613682,
+    "mean": 0.18794070512820513,
+    "n": 624
+   },
+   "gap": {
+    "mc_error": 0.005326017444618307,
+    "mean": 0.33519658642496697,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006393525576054551,
+    "mean": 0.32911293143421405,
+    "n": 624
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006571803797720315,
+    "mean": 0.32691787515201376,
+    "n": 624
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0024488423720933675,
+    "mean": 0.855928885087587,
+    "n": 624
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015317441039547044,
+    "n": 1000,
+    "share": 0.624
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0020039689657843484,
+    "mean": 0.9705128205128204,
+    "n": 624
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.008842066100174422,
+    "mean": 0.5579727564102565,
+    "n": 624
+   },
+   "rule": "highlevel",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_highlevel12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.005508604380623301,
+    "mean": 0.20965,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005549799274303117,
+    "mean": 0.20903275332650972,
+    "n": 977
+   },
+   "gap": {
+    "mc_error": 0.004521984716751593,
+    "mean": 0.31371597801940837,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004484602610506359,
+    "mean": 0.3144589199423242,
+    "n": 977
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004580557123820876,
+    "mean": 0.3131061250960088,
+    "n": 977
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0014780028336937418,
+    "mean": 0.7100376094675849,
+    "n": 977
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004740358636221528,
+    "n": 1000,
+    "share": 0.977
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0011988899780109817,
+    "mean": 0.9815506653019447,
+    "n": 977
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.007107911187719833,
+    "mean": 0.484007164790174,
+    "n": 977
+   },
+   "rule": "highlevel",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_highlevel52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.002770385245667001,
+    "mean": 0.079125,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0033831522194537585,
+    "mean": 0.078516228748068,
+    "n": 647
+   },
+   "gap": {
+    "mc_error": 0.005659737513266612,
+    "mean": 0.04606467245958695,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004280027195485881,
+    "mean": 0.14110943674231738,
+    "n": 647
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006714380880827527,
+    "mean": 0.051206929871245824,
+    "n": 647
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0022694333428373817,
+    "mean": 0.8429864646690823,
+    "n": 647
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015112610628213776,
+    "n": 1000,
+    "share": 0.647
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.004842921506136263,
+    "mean": 0.8831916537867078,
+    "n": 647
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.007170895434116896,
+    "mean": 0.7593894899536321,
+    "n": 647
+   },
+   "rule": "highlevel",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_highlevel52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.002248754521262136,
+    "mean": 0.060399999999999995,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0022764853308595017,
+    "mean": 0.060649087221095334,
+    "n": 986
+   },
+   "gap": {
+    "mc_error": 0.004483280560507489,
+    "mean": 0.038813779694714994,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0028464189712322173,
+    "mean": 0.11647988863420891,
+    "n": 986
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004510834665664041,
+    "mean": 0.038803594696747476,
+    "n": 986
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.001390319312474833,
+    "mean": 0.691303293065929,
+    "n": 986
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.0037153734670958734,
+    "n": 1000,
+    "share": 0.986
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0037815994220920003,
+    "mean": 0.8869675456389452,
+    "n": 986
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.006006323419940719,
+    "mean": 0.7478448275862069,
+    "n": 986
+   },
+   "rule": "highlevel",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_lowgrowth12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.00620467342793699,
+    "mean": 0.393025,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.008681853509317241,
+    "mean": 0.40400801603206415,
+    "n": 499
+   },
+   "gap": {
+    "mc_error": 0.004497251388631643,
+    "mean": -0.6331847712971144,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006251003457915136,
+    "mean": 0.6334218405050472,
+    "n": 499
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006251003457915136,
+    "mean": -0.6334218405050472,
+    "n": 499
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002881327261930545,
+    "mean": 0.9081340500314466,
+    "n": 499
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015811356678033673,
+    "n": 1000,
+    "share": 0.499
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.009159627369896228,
+    "mean": 0.4008517034068136,
+    "n": 499
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.000724185804977261,
+    "mean": 0.9957414829659319,
+    "n": 499
+   },
+   "rule": "lowgrowth",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_lowgrowth12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.006547545702759908,
+    "mean": 0.44862500000000005,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.007336845424040654,
+    "mean": 0.4508522727272728,
+    "n": 792
+   },
+   "gap": {
+    "mc_error": 0.0037478071336653302,
+    "mean": -0.5850871210158262,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004156536637934629,
+    "mean": 0.5883647641995963,
+    "n": 792
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004156536637934629,
+    "mean": -0.5883647641995963,
+    "n": 792
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0018276925820299153,
+    "mean": 0.7513533208779634,
+    "n": 792
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.012834952278836098,
+    "n": 1000,
+    "share": 0.792
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.00720289959794917,
+    "mean": 0.312689393939394,
+    "n": 792
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.00019839501200486374,
+    "mean": 0.998895202020202,
+    "n": 792
+   },
+   "rule": "lowgrowth",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_lowgrowth52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.003953493089358777,
+    "mean": 0.14765,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.004889114841530267,
+    "mean": 0.14448198198198198,
+    "n": 666
+   },
+   "gap": {
+    "mc_error": 0.005291925555266834,
+    "mean": -0.311572590211847,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006299623576006056,
+    "mean": 0.31077622069907834,
+    "n": 666
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006605308745388944,
+    "mean": -0.3065265673330991,
+    "n": 666
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0023671461570463825,
+    "mean": 0.8806673384985716,
+    "n": 666
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.014914556647785411,
+    "n": 1000,
+    "share": 0.666
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.007951590697280554,
+    "mean": 0.6424174174174174,
+    "n": 666
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0021285770550811176,
+    "mean": 0.9661036036036036,
+    "n": 666
+   },
+   "rule": "lowgrowth",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_lowgrowth52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.004352484534334571,
+    "mean": 0.15385000000000001,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.004396708651097438,
+    "mean": 0.15374743326488707,
+    "n": 974
+   },
+   "gap": {
+    "mc_error": 0.004316169538931538,
+    "mean": -0.29300444055784647,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0042500173505489675,
+    "mean": 0.294817245946701,
+    "n": 974
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004381291238319277,
+    "mean": -0.2929415229006238,
+    "n": 974
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0015391582643065147,
+    "mean": 0.7334357858845765,
+    "n": 974
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.005032295698784007,
+    "n": 1000,
+    "share": 0.974
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006980841411845205,
+    "mean": 0.5904774127310062,
+    "n": 974
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0015437572070132262,
+    "mean": 0.9776950718685832,
+    "n": 974
+   },
+   "rule": "lowgrowth",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_lowlevel12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.004827841383830607,
+    "mean": 0.19617500000000002,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.006094592250866305,
+    "mean": 0.19627329192546586,
+    "n": 644
+   },
+   "gap": {
+    "mc_error": 0.005370849190295826,
+    "mean": -0.33757537557509243,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.00653701052735508,
+    "mean": 0.3371290381179253,
+    "n": 644
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006839762671963339,
+    "mean": -0.33324456014557086,
+    "n": 644
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002294765147036254,
+    "mean": 0.8554131087054855,
+    "n": 644
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015141466243399283,
+    "n": 1000,
+    "share": 0.644
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008503897510103194,
+    "mean": 0.5377329192546583,
+    "n": 644
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.002166457122122811,
+    "mean": 0.9712732919254659,
+    "n": 644
+   },
+   "rule": "lowlevel",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_lowlevel12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.005339306668069899,
+    "mean": 0.20875,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005303327731154959,
+    "mean": 0.20584615384615385,
+    "n": 975
+   },
+   "gap": {
+    "mc_error": 0.004163566778219053,
+    "mean": -0.31960682932099055,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004165271403326543,
+    "mean": 0.3187925394883791,
+    "n": 975
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004211032588707976,
+    "mean": -0.31820644192607667,
+    "n": 975
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0014849233488644425,
+    "mean": 0.7049267287729929,
+    "n": 975
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004937104414532877,
+    "n": 1000,
+    "share": 0.975
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.007012423573862694,
+    "mean": 0.4709230769230769,
+    "n": 975
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0011712217749667551,
+    "mean": 0.9815384615384616,
+    "n": 975
+   },
+   "rule": "lowlevel",
+   "season": "noseason",
+   "w": 12
+  },
+  "noseason_lowlevel52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.002555905324347329,
+    "mean": 0.080075,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0030615323332292515,
+    "mean": 0.07783661119515886,
+    "n": 661
+   },
+   "gap": {
+    "mc_error": 0.005525389080452369,
+    "mean": -0.049835792062280504,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004145646230776305,
+    "mean": 0.1439853431262671,
+    "n": 661
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006664027906185973,
+    "mean": -0.052580174601868424,
+    "n": 661
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002208086071019766,
+    "mean": 0.8367936815816913,
+    "n": 661
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.014969268519202933,
+    "n": 1000,
+    "share": 0.661
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.007061589488082869,
+    "mean": 0.7597579425113465,
+    "n": 661
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.004658956717319823,
+    "mean": 0.8870650529500756,
+    "n": 661
+   },
+   "rule": "lowlevel",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_lowlevel52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.002129543220817396,
+    "mean": 0.060675,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.002129383674865313,
+    "mean": 0.06018423746161719,
+    "n": 977
+   },
+   "gap": {
+    "mc_error": 0.00454600352797821,
+    "mean": -0.04427991027811319,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.002835932338613377,
+    "mean": 0.12010446522424677,
+    "n": 977
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004565253751524843,
+    "mean": -0.0439685079376435,
+    "n": 977
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0013903233918116534,
+    "mean": 0.6890195219329127,
+    "n": 977
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004740358636221528,
+    "n": 1000,
+    "share": 0.977
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.005946671279303444,
+    "mean": 0.7412231320368474,
+    "n": 977
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0040940556976315386,
+    "mean": 0.8847492323439099,
+    "n": 977
+   },
+   "rule": "lowlevel",
+   "season": "noseason",
+   "w": 52
+  },
+  "noseason_random_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0022224274023145414,
+    "mean": 0.073825,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.002638137510126163,
+    "mean": 0.07171150971599403,
+    "n": 669
+   },
+   "gap": {
+    "mc_error": 0.0056025490056529174,
+    "mean": -0.00044795475739610425,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004154344687653156,
+    "mean": 0.13348176226332772,
+    "n": 669
+   },
+   "gap_when_passing": {
+    "mc_error": 0.00662685068893864,
+    "mean": 0.0032851052942513208,
+    "n": 669
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0021669085628198735,
+    "mean": 0.8353775592530248,
+    "n": 669
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.014880826589944525,
+    "n": 1000,
+    "share": 0.669
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006081731019797141,
+    "mean": 0.8222720478325858,
+    "n": 669
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0058992766441817715,
+    "mean": 0.8249252615844545,
+    "n": 669
+   },
+   "rule": "random",
+   "season": "noseason",
+   "w": null
+  },
+  "noseason_random_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0017419599376634425,
+    "mean": 0.05190000000000001,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.001777965052758037,
+    "mean": 0.05248973305954826,
+    "n": 974
+   },
+   "gap": {
+    "mc_error": 0.004686393191940372,
+    "mean": 0.002059502982650141,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0028340926282186987,
+    "mean": 0.12042243799255033,
+    "n": 974
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004788509822464029,
+    "mean": 0.0024611786831721157,
+    "n": 974
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0014423833859160556,
+    "mean": 0.6915389261006457,
+    "n": 974
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.005032295698784007,
+    "n": 1000,
+    "share": 0.974
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0052537371285319824,
+    "mean": 0.8265657084188912,
+    "n": 974
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.005161109436212953,
+    "mean": 0.8231006160164271,
+    "n": 974
+   },
+   "rule": "random",
+   "season": "noseason",
+   "w": null
+  },
+  "noseason_trend_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0024396822640560287,
+    "mean": 0.07905000000000001,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0030925273209394086,
+    "mean": 0.08053435114503817,
+    "n": 655
+   },
+   "gap": {
+    "mc_error": 0.005619373492216266,
+    "mean": 0.521853655143105,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0069758456089121235,
+    "mean": 0.5188870020006368,
+    "n": 655
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006981455461406016,
+    "mean": 0.5188376563930828,
+    "n": 655
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002167236276572191,
+    "mean": 0.8851957970414527,
+    "n": 655
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015032464867745409,
+    "n": 1000,
+    "share": 0.655
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.007097419694640154,
+    "mean": 0.7903053435114502,
+    "n": 655
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0035885032802460835,
+    "mean": 0.9212213740458013,
+    "n": 655
+   },
+   "rule": "trend",
+   "season": "noseason",
+   "w": null
+  },
+  "noseason_trend_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0024835877693788495,
+    "mean": 0.0661,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0025218456758750543,
+    "mean": 0.06641981613891727,
+    "n": 979
+   },
+   "gap": {
+    "mc_error": 0.004549890991997366,
+    "mean": 0.5285125068425581,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004610765273200334,
+    "mean": 0.528504319015764,
+    "n": 979
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004610765273200334,
+    "mean": 0.528504319015764,
+    "n": 979
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0014837196912819966,
+    "mean": 0.7506780675479291,
+    "n": 979
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.00453420334788814,
+    "n": 1000,
+    "share": 0.979
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.005866779060630202,
+    "mean": 0.799846782431052,
+    "n": 979
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0026500399897287944,
+    "mean": 0.9358273748723186,
+    "n": 979
+   },
+   "rule": "trend",
+   "season": "noseason",
+   "w": null
+  },
+  "season_halfgrowth12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.004203950234312077,
+    "mean": 0.115775,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005684470782980315,
+    "mean": 0.11643109540636043,
+    "n": 566
+   },
+   "gap": {
+    "mc_error": 0.007108449717186783,
+    "mean": -0.407737049539921,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.008987671094191881,
+    "mean": 0.40571832637312,
+    "n": 566
+   },
+   "gap_when_passing": {
+    "mc_error": 0.009191852883039113,
+    "mean": -0.4031254410103391,
+    "n": 566
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.003284525747063741,
+    "mean": 0.9733383488829287,
+    "n": 566
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015673034167001616,
+    "n": 1000,
+    "share": 0.566
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.010142888220712219,
+    "mean": 0.7283127208480564,
+    "n": 566
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.004842171386265883,
+    "mean": 0.9366166077738516,
+    "n": 566
+   },
+   "rule": "halfgrowth",
+   "season": "season",
+   "w": 12
+  },
+  "season_halfgrowth12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.004569951184512678,
+    "mean": 0.112075,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005021414901291629,
+    "mean": 0.11621779859484778,
+    "n": 854
+   },
+   "gap": {
+    "mc_error": 0.005704230502275167,
+    "mean": -0.3737993343552407,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0058821725942785315,
+    "mean": 0.366121423485662,
+    "n": 854
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0059761004444942685,
+    "mean": -0.3648216091313032,
+    "n": 854
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.002288941669272439,
+    "mean": 0.804307443090914,
+    "n": 854
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.011166198995181844,
+    "n": 1000,
+    "share": 0.854
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008848081069122812,
+    "mean": 0.7061475409836065,
+    "n": 854
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.003280953554340121,
+    "mean": 0.9486826697892271,
+    "n": 854
+   },
+   "rule": "halfgrowth",
+   "season": "season",
+   "w": 12
+  },
+  "season_halflevel12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.004146060080267674,
+    "mean": 0.114975,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005169259030430204,
+    "mean": 0.1149294670846395,
+    "n": 638
+   },
+   "gap": {
+    "mc_error": 0.006821261852337475,
+    "mean": -0.27447879995131347,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.007354953114339731,
+    "mean": 0.2921633173499321,
+    "n": 638
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008632614809908372,
+    "mean": -0.26897508082235194,
+    "n": 638
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.003015801880291085,
+    "mean": 0.9217684161756505,
+    "n": 638
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015197236590906913,
+    "n": 1000,
+    "share": 0.638
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.009560679256071486,
+    "mean": 0.6759404388714734,
+    "n": 638
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.004880440826982804,
+    "mean": 0.9233150470219437,
+    "n": 638
+   },
+   "rule": "halflevel",
+   "season": "season",
+   "w": 12
+  },
+  "season_halflevel12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.003979136027270683,
+    "mean": 0.1066,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.003882568334964861,
+    "mean": 0.1043737060041408,
+    "n": 966
+   },
+   "gap": {
+    "mc_error": 0.0055927414224897,
+    "mean": -0.25256944714347584,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005110686232157103,
+    "mean": 0.2546603129287062,
+    "n": 966
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0055055337274833764,
+    "mean": -0.24659034793596674,
+    "n": 966
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0019551828824280605,
+    "mean": 0.7588838229626654,
+    "n": 966
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.005730968504537434,
+    "n": 1000,
+    "share": 0.966
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.007902629371391847,
+    "mean": 0.6398809523809523,
+    "n": 966
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0032296859515393225,
+    "mean": 0.9434006211180125,
+    "n": 966
+   },
+   "rule": "halflevel",
+   "season": "season",
+   "w": 12
+  },
+  "season_highgrowth12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.007792587747263344,
+    "mean": 0.24352500000000002,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.01635997457256205,
+    "mean": 0.3341666666666666,
+    "n": 240
+   },
+   "gap": {
+    "mc_error": 0.008774137084469677,
+    "mean": 0.7404234914964958,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.014888487722219144,
+    "mean": 0.70825446682929,
+    "n": 240
+   },
+   "gap_when_passing": {
+    "mc_error": 0.014888487722219144,
+    "mean": 0.70825446682929,
+    "n": 240
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.005481770010055991,
+    "mean": 0.9818446082357182,
+    "n": 240
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.013505554412907307,
+    "n": 1000,
+    "share": 0.24
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0023241250859529364,
+    "mean": 0.9883333333333333,
+    "n": 240
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.01852676731031604,
+    "mean": 0.4788541666666667,
+    "n": 240
+   },
+   "rule": "highgrowth",
+   "season": "season",
+   "w": 12
+  },
+  "season_highgrowth12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.00847041807453194,
+    "mean": 0.253625,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.01453602012042783,
+    "mean": 0.3951502732240437,
+    "n": 366
+   },
+   "gap": {
+    "mc_error": 0.007372954986105475,
+    "mean": 0.6805633321671712,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.010382865044964877,
+    "mean": 0.6820543628191768,
+    "n": 366
+   },
+   "gap_when_passing": {
+    "mc_error": 0.010382865044964877,
+    "mean": 0.6820543628191768,
+    "n": 366
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0036394720436289034,
+    "mean": 0.8230821572600223,
+    "n": 366
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.01523299051401267,
+    "n": 1000,
+    "share": 0.366
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0019249496310429256,
+    "mean": 0.992964480874317,
+    "n": 366
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.014506724639141379,
+    "mean": 0.39364754098360655,
+    "n": 366
+   },
+   "rule": "highgrowth",
+   "season": "season",
+   "w": 12
+  },
+  "season_highgrowth52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0049219223576459125,
+    "mean": 0.15142499999999998,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005774937926069764,
+    "mean": 0.1458074534161491,
+    "n": 644
+   },
+   "gap": {
+    "mc_error": 0.006835120454595916,
+    "mean": 0.3277117246518371,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.007422089162046442,
+    "mean": 0.3382505456045299,
+    "n": 644
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008129741290504327,
+    "mean": 0.3276233092355516,
+    "n": 644
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002657376272545198,
+    "mean": 0.936037400254759,
+    "n": 644
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015141466243399283,
+    "n": 1000,
+    "share": 0.644
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0026229690970188107,
+    "mean": 0.9646350931677019,
+    "n": 644
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.009215653410886964,
+    "mean": 0.6373835403726709,
+    "n": 644
+   },
+   "rule": "highgrowth",
+   "season": "season",
+   "w": 52
+  },
+  "season_highgrowth52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.005077526528798314,
+    "mean": 0.14257499999999998,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.00509698217616676,
+    "mean": 0.14209157127991676,
+    "n": 961
+   },
+   "gap": {
+    "mc_error": 0.005597098298249607,
+    "mean": 0.29111539785549956,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005238275159496324,
+    "mean": 0.30002317352732044,
+    "n": 961
+   },
+   "gap_when_passing": {
+    "mc_error": 0.005519507384945813,
+    "mean": 0.2951431634521872,
+    "n": 961
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0017097033405662188,
+    "mean": 0.7804133745494665,
+    "n": 961
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.006122009474020767,
+    "n": 1000,
+    "share": 0.961
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0021126127920439546,
+    "mean": 0.9707336108220603,
+    "n": 961
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.008213176220418344,
+    "mean": 0.6108220603537982,
+    "n": 961
+   },
+   "rule": "highgrowth",
+   "season": "season",
+   "w": 52
+  },
+  "season_highlevel12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.006700333114020439,
+    "mean": 0.222075,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.008428068965474439,
+    "mean": 0.21876026272577995,
+    "n": 609
+   },
+   "gap": {
+    "mc_error": 0.007345005637617715,
+    "mean": 0.49036325707986994,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.008581992269050903,
+    "mean": 0.4674701238243348,
+    "n": 609
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008734769951962474,
+    "mean": 0.46574647917647577,
+    "n": 609
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0032220475316437607,
+    "mean": 0.9445349151830403,
+    "n": 609
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015431104950715617,
+    "n": 1000,
+    "share": 0.609
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0024347512233901278,
+    "mean": 0.9732348111658455,
+    "n": 609
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.010431096861595697,
+    "mean": 0.5633415435139574,
+    "n": 609
+   },
+   "rule": "highlevel",
+   "season": "season",
+   "w": 12
+  },
+  "season_highlevel12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.007142344675417343,
+    "mean": 0.255225,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0072466827452969534,
+    "mean": 0.24666295884315906,
+    "n": 899
+   },
+   "gap": {
+    "mc_error": 0.00603957268730682,
+    "mean": 0.46946054397614556,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005885154657946841,
+    "mean": 0.44836509475887687,
+    "n": 899
+   },
+   "gap_when_passing": {
+    "mc_error": 0.005904718570330614,
+    "mean": 0.4481340525647007,
+    "n": 899
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.002245203065624717,
+    "mean": 0.7949235993166325,
+    "n": 899
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.009528850927577784,
+    "n": 1000,
+    "share": 0.899
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0016275197893386574,
+    "mean": 0.9849555061179087,
+    "n": 899
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.009087597980350587,
+    "mean": 0.4956618464961068,
+    "n": 899
+   },
+   "rule": "highlevel",
+   "season": "season",
+   "w": 12
+  },
+  "season_highlevel52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0028736623732504548,
+    "mean": 0.08115,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0034561236402417604,
+    "mean": 0.08074534161490683,
+    "n": 644
+   },
+   "gap": {
+    "mc_error": 0.00719424838555596,
+    "mean": 0.05005375392690243,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005720154386846398,
+    "mean": 0.18059397900972865,
+    "n": 644
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008889406029902739,
+    "mean": 0.053314183734055144,
+    "n": 644
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0027456314246236888,
+    "mean": 0.9034859265506429,
+    "n": 644
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015141466243399283,
+    "n": 1000,
+    "share": 0.644
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.005788156888200939,
+    "mean": 0.8800077639751553,
+    "n": 644
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.008199296455753442,
+    "mean": 0.7615295031055901,
+    "n": 644
+   },
+   "rule": "highlevel",
+   "season": "season",
+   "w": 52
+  },
+  "season_highlevel52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0023516074412107046,
+    "mean": 0.056650000000000006,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.002369662289712615,
+    "mean": 0.05645325203252033,
+    "n": 984
+   },
+   "gap": {
+    "mc_error": 0.005428890079636273,
+    "mean": 0.047803976992409035,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0033455138402857755,
+    "mean": 0.1424155357050865,
+    "n": 984
+   },
+   "gap_when_passing": {
+    "mc_error": 0.005437189138596474,
+    "mean": 0.047158472257756046,
+    "n": 984
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.001666309341568854,
+    "mean": 0.745153656521677,
+    "n": 984
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.00396787096564392,
+    "n": 1000,
+    "share": 0.984
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.004354322554672767,
+    "mean": 0.8924542682926829,
+    "n": 984
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.006607073021003487,
+    "mean": 0.755005081300813,
+    "n": 984
+   },
+   "rule": "highlevel",
+   "season": "season",
+   "w": 52
+  },
+  "season_lowgrowth12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.007872011683359149,
+    "mean": 0.249475,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0165133292206571,
+    "mean": 0.34455645161290316,
+    "n": 248
+   },
+   "gap": {
+    "mc_error": 0.008734720744739206,
+    "mean": -0.7618136348053595,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.014342074614773392,
+    "mean": 0.7435154521873237,
+    "n": 248
+   },
+   "gap_when_passing": {
+    "mc_error": 0.014342074614773392,
+    "mean": -0.7435154521873237,
+    "n": 248
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.005662674875023288,
+    "mean": 0.9851994279861862,
+    "n": 248
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.01365635383255721,
+    "n": 1000,
+    "share": 0.248
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.017644548773934444,
+    "mean": 0.45907258064516127,
+    "n": 248
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.002427910300554877,
+    "mean": 0.9883064516129033,
+    "n": 248
+   },
+   "rule": "lowgrowth",
+   "season": "season",
+   "w": 12
+  },
+  "season_lowgrowth12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.00876710340432358,
+    "mean": 0.2551,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.015149025967957289,
+    "mean": 0.37958904109589037,
+    "n": 365
+   },
+   "gap": {
+    "mc_error": 0.007559145929890911,
+    "mean": -0.6871389957521642,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.011010613181843255,
+    "mean": 0.6775899760037908,
+    "n": 365
+   },
+   "gap_when_passing": {
+    "mc_error": 0.011010613181843255,
+    "mean": -0.6775899760037908,
+    "n": 365
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0034386753669096173,
+    "mean": 0.8269062009061487,
+    "n": 365
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015224158433227107,
+    "n": 1000,
+    "share": 0.365
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0159283965801387,
+    "mean": 0.4292465753424658,
+    "n": 365
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.001715013701121489,
+    "mean": 0.9923972602739725,
+    "n": 365
+   },
+   "rule": "lowgrowth",
+   "season": "season",
+   "w": 12
+  },
+  "season_lowgrowth52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.004806022039883696,
+    "mean": 0.147,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005839148080934289,
+    "mean": 0.14881498470948012,
+    "n": 654
+   },
+   "gap": {
+    "mc_error": 0.006592531884997439,
+    "mean": -0.30240067628284034,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.007242294222086957,
+    "mean": 0.3194966347137511,
+    "n": 654
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008034169751047652,
+    "mean": -0.30688551729651603,
+    "n": 654
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.00276018057212184,
+    "mean": 0.9378549238429326,
+    "n": 654
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015042739112276061,
+    "n": 1000,
+    "share": 0.654
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.009487727993193086,
+    "mean": 0.6396788990825688,
+    "n": 654
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.002850820024902547,
+    "mean": 0.9610474006116206,
+    "n": 654
+   },
+   "rule": "lowgrowth",
+   "season": "season",
+   "w": 52
+  },
+  "season_lowgrowth52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.004522523918963569,
+    "mean": 0.13967500000000002,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.004593807406239365,
+    "mean": 0.13908016443987667,
+    "n": 973
+   },
+   "gap": {
+    "mc_error": 0.0054837889419405575,
+    "mean": -0.29096918595367127,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0051996736097577176,
+    "mean": 0.29721250764762813,
+    "n": 973
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0055459178744529216,
+    "mean": -0.2910650306440924,
+    "n": 973
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0017000645243786638,
+    "mean": 0.7817247798207766,
+    "n": 973
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.005125524363418832,
+    "n": 1000,
+    "share": 0.973
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.007856639573846446,
+    "mean": 0.6114594039054471,
+    "n": 973
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0020150700712801245,
+    "mean": 0.9727903391572454,
+    "n": 973
+   },
+   "rule": "lowgrowth",
+   "season": "season",
+   "w": 52
+  },
+  "season_lowlevel12_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.006309128265812518,
+    "mean": 0.224425,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.007561717744165756,
+    "mean": 0.21342519685039366,
+    "n": 635
+   },
+   "gap": {
+    "mc_error": 0.007022807211044429,
+    "mean": -0.49663965959940504,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.008161444570459099,
+    "mean": 0.46928866610550407,
+    "n": 635
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008222304951515248,
+    "mean": -0.4686146362092572,
+    "n": 635
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.003254516326001528,
+    "mean": 0.9472385851706981,
+    "n": 635
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015224158433227107,
+    "n": 1000,
+    "share": 0.635
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.01028764142491057,
+    "mean": 0.5643307086614173,
+    "n": 635
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0019132410283742057,
+    "mean": 0.977244094488189,
+    "n": 635
+   },
+   "rule": "lowlevel",
+   "season": "season",
+   "w": 12
+  },
+  "season_lowlevel12_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0069431218710545705,
+    "mean": 0.237375,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.007034871186695567,
+    "mean": 0.2274202420242024,
+    "n": 909
+   },
+   "gap": {
+    "mc_error": 0.006284289276405639,
+    "mean": -0.4545962029710694,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006012022773139048,
+    "mean": 0.4315944691960285,
+    "n": 909
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006036226006094525,
+    "mean": -0.4312876152561165,
+    "n": 909
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0021884375909878525,
+    "mean": 0.7893534478944338,
+    "n": 909
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.009094998625618366,
+    "n": 1000,
+    "share": 0.909
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008990893957958523,
+    "mean": 0.5115236523652366,
+    "n": 909
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0016640367937969913,
+    "mean": 0.9837458745874587,
+    "n": 909
+   },
+   "rule": "lowlevel",
+   "season": "season",
+   "w": 12
+  },
+  "season_lowlevel52_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0027599758770398414,
+    "mean": 0.07927500000000001,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.003460852829292294,
+    "mean": 0.07675507020280811,
+    "n": 641
+   },
+   "gap": {
+    "mc_error": 0.0067360401673138975,
+    "mean": -0.045867343167525436,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005173924421096373,
+    "mean": 0.16452266234509552,
+    "n": 641
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008111733782734587,
+    "mean": -0.04569506051210152,
+    "n": 641
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.00260944621715548,
+    "mean": 0.9008590447809637,
+    "n": 641
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.01516967369457893,
+    "n": 1000,
+    "share": 0.641
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008118380189910094,
+    "mean": 0.7607254290171607,
+    "n": 641
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.006363627357280843,
+    "mean": 0.8718408736349452,
+    "n": 641
+   },
+   "rule": "lowlevel",
+   "season": "season",
+   "w": 52
+  },
+  "season_lowlevel52_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0026447579747010397,
+    "mean": 0.0585,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0026293870468435906,
+    "mean": 0.0575765306122449,
+    "n": 980
+   },
+   "gap": {
+    "mc_error": 0.005517206802768859,
+    "mean": -0.04917770035265441,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0034344033306544074,
+    "mean": 0.14449105365371334,
+    "n": 980
+   },
+   "gap_when_passing": {
+    "mc_error": 0.005537241115154177,
+    "mean": -0.049070722714680944,
+    "n": 980
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0016620199883771091,
+    "mean": 0.7433605334559824,
+    "n": 980
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.0044271887242357325,
+    "n": 1000,
+    "share": 0.98
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006629465825000122,
+    "mean": 0.7611479591836734,
+    "n": 980
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.004338980491012758,
+    "mean": 0.8892091836734693,
+    "n": 980
+   },
+   "rule": "lowlevel",
+   "season": "season",
+   "w": 52
+  },
+  "season_random_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.002464065947980288,
+    "mean": 0.068475,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0028316086352730653,
+    "mean": 0.0665158371040724,
+    "n": 663
+   },
+   "gap": {
+    "mc_error": 0.006965683267113938,
+    "mean": 0.017354410939004288,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.00540878330016107,
+    "mean": 0.17585076074988565,
+    "n": 663
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008688955500579519,
+    "mean": 0.017624325194479238,
+    "n": 663
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0027208811674789904,
+    "mean": 0.8987071526417362,
+    "n": 663
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.014947608504372864,
+    "n": 1000,
+    "share": 0.663
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006900614339786355,
+    "mean": 0.8240573152337857,
+    "n": 663
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.006835621192964021,
+    "mean": 0.8171191553544495,
+    "n": 663
+   },
+   "rule": "random",
+   "season": "season",
+   "w": null
+  },
+  "season_random_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.002346261375559518,
+    "mean": 0.051750000000000004,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0023661855319695776,
+    "mean": 0.05186605316973416,
+    "n": 978
+   },
+   "gap": {
+    "mc_error": 0.005684346009709721,
+    "mean": 0.007576125979109923,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0035119367356572485,
+    "mean": 0.14076357968622918,
+    "n": 978
+   },
+   "gap_when_passing": {
+    "mc_error": 0.005703817180215502,
+    "mean": 0.008896667027050739,
+    "n": 978
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.001695015990873418,
+    "mean": 0.7431557790112225,
+    "n": 978
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004638534251247911,
+    "n": 1000,
+    "share": 0.978
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.005662118284507573,
+    "mean": 0.8333077709611451,
+    "n": 978
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.005795759671756396,
+    "mean": 0.8167689161554191,
+    "n": 978
+   },
+   "rule": "random",
+   "season": "season",
+   "w": null
+  },
+  "season_trend_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0031853942827751694,
+    "mean": 0.08460000000000001,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.003684493770305184,
+    "mean": 0.0804724409448819,
+    "n": 635
+   },
+   "gap": {
+    "mc_error": 0.007061181332213964,
+    "mean": 0.5215575954377742,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.008129962898319272,
+    "mean": 0.5299219776381463,
+    "n": 635
+   },
+   "gap_when_passing": {
+    "mc_error": 0.008358643064620204,
+    "mean": 0.5276615687242096,
+    "n": 635
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0029198321976175636,
+    "mean": 0.9459740087710664,
+    "n": 635
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015224158433227107,
+    "n": 1000,
+    "share": 0.635
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008279085057501094,
+    "mean": 0.785275590551181,
+    "n": 635
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.00476202660684167,
+    "mean": 0.9137401574803148,
+    "n": 635
+   },
+   "rule": "trend",
+   "season": "season",
+   "w": null
+  },
+  "season_trend_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.00286148179761432,
+    "mean": 0.0681,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.002853812081594089,
+    "mean": 0.06785714285714285,
+    "n": 980
+   },
+   "gap": {
+    "mc_error": 0.005798439771189434,
+    "mean": 0.5205964501294639,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.005756024246720323,
+    "mean": 0.5216152389343445,
+    "n": 980
+   },
+   "gap_when_passing": {
+    "mc_error": 0.005842728606997457,
+    "mean": 0.5206706386514504,
+    "n": 980
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.001787583159338836,
+    "mean": 0.7992418006008337,
+    "n": 980
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.0044271887242357325,
+    "n": 1000,
+    "share": 0.98
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006899916071971768,
+    "mean": 0.7910714285714285,
+    "n": 980
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.003450331906725549,
+    "mean": 0.9318367346938775,
+    "n": 980
+   },
+   "rule": "trend",
+   "season": "season",
+   "w": null
+  },
+  "shared0.25_regions_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.003531925660864605,
+    "mean": 0.214225,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.005128465839719467,
+    "mean": 0.2008684863523573,
+    "n": 403
+   },
+   "gap": {
+    "mc_error": 0.008100774737810387,
+    "mean": 0.0022729364259753662,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.006755012221593525,
+    "mean": 0.1833095620092773,
+    "n": 403
+   },
+   "gap_when_passing": {
+    "mc_error": 0.011354468677165701,
+    "mean": -0.010876601290647613,
+    "n": 403
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.0030743735031367385,
+    "mean": 0.8827484608436809,
+    "n": 403
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.01551099609954177,
+    "n": 1000,
+    "share": 0.403
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.008032484325561008,
+    "mean": 0.8045905707196029,
+    "n": 403
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.007349122301952248,
+    "mean": 0.8137096774193548,
+    "n": 403
+   },
+   "region_share": 0.25,
+   "rule": "regions"
+  },
+  "shared0.25_regions_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0037113304013989845,
+    "mean": 0.188525,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0041113700417995825,
+    "mean": 0.18553351573187415,
+    "n": 731
+   },
+   "gap": {
+    "mc_error": 0.006802025585283965,
+    "mean": -0.0021007874696256515,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0044944710224674505,
+    "mean": 0.16416600285459995,
+    "n": 731
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0075576918058048006,
+    "mean": -0.00013587366941795928,
+    "n": 731
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0018841923939071047,
+    "mean": 0.7487245057616394,
+    "n": 731
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.014022802858202064,
+    "n": 1000,
+    "share": 0.731
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006370268545995286,
+    "mean": 0.8004103967168263,
+    "n": 731
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.006534657480862858,
+    "mean": 0.8065321477428181,
+    "n": 731
+   },
+   "region_share": 0.25,
+   "rule": "regions"
+  },
+  "shared0.25_spread_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.002167566803087242,
+    "mean": 0.07145,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0025272849062199154,
+    "mean": 0.0689873417721519,
+    "n": 632
+   },
+   "gap": {
+    "mc_error": 0.005577042170665404,
+    "mean": 0.005128075187891496,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.00405421100864519,
+    "mean": 0.14133076002784453,
+    "n": 632
+   },
+   "gap_when_passing": {
+    "mc_error": 0.006918027588659935,
+    "mean": 0.012116088390402091,
+    "n": 632
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002365049087209593,
+    "mean": 0.8285337314226985,
+    "n": 632
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015250442616527561,
+    "n": 1000,
+    "share": 0.632
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006114224640163902,
+    "mean": 0.8296281645569621,
+    "n": 632
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0065475164123304334,
+    "mean": 0.8122231012658229,
+    "n": 632
+   },
+   "region_share": 0.25,
+   "rule": "spread"
+  },
+  "shared0.25_spread_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0019279072076220892,
+    "mean": 0.053875,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0019563613759652956,
+    "mean": 0.05412423625254583,
+    "n": 982
+   },
+   "gap": {
+    "mc_error": 0.0045625221122874374,
+    "mean": -0.001465856443323394,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0027538947620512236,
+    "mean": 0.11576895135241853,
+    "n": 982
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004609310859029609,
+    "mean": -0.0004628790156553549,
+    "n": 982
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0014330573442046285,
+    "mean": 0.6831178804395611,
+    "n": 982
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004204283529925166,
+    "n": 1000,
+    "share": 0.982
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.005117037706073331,
+    "mean": 0.8238034623217921,
+    "n": 982
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.005098506153834732,
+    "mean": 0.8266038696537678,
+    "n": 982
+   },
+   "region_share": 0.25,
+   "rule": "spread"
+  },
+  "shared0.5_regions_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.004170051177962547,
+    "mean": 0.33925,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.013167102041728291,
+    "mean": 0.3026315789473684,
+    "n": 76
+   },
+   "gap": {
+    "mc_error": 0.009882946444202893,
+    "mean": 0.00415145733073543,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0187520992381785,
+    "mean": 0.21041464941743562,
+    "n": 76
+   },
+   "gap_when_passing": {
+    "mc_error": 0.03068704811166384,
+    "mean": 0.00450527377432128,
+    "n": 76
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.00779955773236822,
+    "mean": 0.8821818708880838,
+    "n": 76
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.008379976133617566,
+    "n": 1000,
+    "share": 0.076
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.01788356688277258,
+    "mean": 0.7832236842105263,
+    "n": 76
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.018652833797565282,
+    "mean": 0.7664473684210527,
+    "n": 76
+   },
+   "region_share": 0.5,
+   "rule": "regions"
+  },
+  "shared0.5_regions_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.004091370025270715,
+    "mean": 0.291675,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0066886257517216365,
+    "mean": 0.26941176470588235,
+    "n": 255
+   },
+   "gap": {
+    "mc_error": 0.008259802570320204,
+    "mean": 0.004362394529465657,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.008141377680800421,
+    "mean": 0.17512347960296762,
+    "n": 255
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0136608719933171,
+    "mean": -0.010125969921716637,
+    "n": 255
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0030293408445220527,
+    "mean": 0.7555277257100163,
+    "n": 255
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.013783141876945184,
+    "n": 1000,
+    "share": 0.255
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.010199306801167636,
+    "mean": 0.7790196078431373,
+    "n": 255
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.010399113119519998,
+    "mean": 0.786078431372549,
+    "n": 255
+   },
+   "region_share": 0.5,
+   "rule": "regions"
+  },
+  "shared0.5_spread_K10": {
+   "false_positive_rate": {
+    "mc_error": 0.0023008958302412614,
+    "mean": 0.07185,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0029424396015740517,
+    "mean": 0.07310126582278481,
+    "n": 632
+   },
+   "gap": {
+    "mc_error": 0.005517331871419267,
+    "mean": -0.006723626076970914,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.004189523147392545,
+    "mean": 0.1425005796752115,
+    "n": 632
+   },
+   "gap_when_passing": {
+    "mc_error": 0.0070487848042972015,
+    "mean": -0.0055069270434631706,
+    "n": 632
+   },
+   "k": 10,
+   "mde_when_passing": {
+    "mc_error": 0.002582400229124742,
+    "mean": 0.8231310994394256,
+    "n": 632
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.015250442616527561,
+    "n": 1000,
+    "share": 0.632
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.006114172117500073,
+    "mean": 0.8239715189873418,
+    "n": 632
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.006387971949685565,
+    "mean": 0.8240506329113924,
+    "n": 632
+   },
+   "region_share": 0.5,
+   "rule": "spread"
+  },
+  "shared0.5_spread_K20": {
+   "false_positive_rate": {
+    "mc_error": 0.0018911890362866878,
+    "mean": 0.05032500000000001,
+    "n": 1000
+   },
+   "false_positive_rate_when_passing": {
+    "mc_error": 0.0018991323457875067,
+    "mean": 0.050153374233128836,
+    "n": 978
+   },
+   "gap": {
+    "mc_error": 0.004366225044981984,
+    "mean": 0.003014687421566743,
+    "n": 1000
+   },
+   "gap_size_when_passing": {
+    "mc_error": 0.0026445466607055304,
+    "mean": 0.11059332941932039,
+    "n": 978
+   },
+   "gap_when_passing": {
+    "mc_error": 0.004415519080753696,
+    "mean": 0.0039084497657890975,
+    "n": 978
+   },
+   "k": 20,
+   "mde_when_passing": {
+    "mc_error": 0.0015574233834861442,
+    "mean": 0.6776245004415491,
+    "n": 978
+   },
+   "n_histories": 1000,
+   "passes": {
+    "mc_error": 0.004638534251247911,
+    "n": 1000,
+    "share": 0.978
+   },
+   "power_negative_when_passing": {
+    "mc_error": 0.0047259560669790385,
+    "mean": 0.8346114519427403,
+    "n": 978
+   },
+   "power_positive_when_passing": {
+    "mc_error": 0.0050850620289723154,
+    "mean": 0.8254089979550102,
+    "n": 978
+   },
+   "region_share": 0.5,
+   "rule": "spread"
+  }
+ },
+ "meta": {
+  "alpha": 0.05,
+  "campaigns": 40,
+  "compared_with_diagnose_design": {
+   "histories": 20,
+   "largest_difference": 2.220446049250313e-15,
+   "same_verdicts": true,
+   "with_mde": 16
+  },
+  "complete": true,
+  "diff_diff_version": "4.3.0",
+  "draws": 500,
+  "n_periods": 104,
+  "n_post": 4,
+  "n_pre": 12,
+  "n_units": 50,
+  "power": 0.8,
+  "script": "benchmarks/python/declared_units_choice.py",
+  "seeding": "SeedSequence([20261231, cell index, m]).spawn(3)"
+ }
+}

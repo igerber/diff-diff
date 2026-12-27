@@ -2836,7 +2836,20 @@ scored placebo dates, and a large gap to the reported one means the history may 
 resemble the campaign period (diagnose the recent part of the panel then). The
 declared units are taken as given: if they were chosen by comparing candidate
 sets on the same history, the rates and the MDE are in-sample and optimistic,
-so choose on one part of the history and diagnose the chosen set on the rest. The mode is experimental: arguments, checks and
+so choose on the earlier part of the history and diagnose the chosen set on the
+later part, up to the launch. `recent_gap` (also in `summary()`, `to_dict()`
+and the lock) is `{"recent", "earlier"}`: the declared units' mean minus the other
+units' mean over the last `n_pre` periods and over the periods before, in outcome
+units. If the gap closed by itself, a plain 2x2 DiD on all `n_pre` periods would
+move by about `earlier - recent` without any effect; compare its size with the MDE.
+An estimator with another baseline (`CallawaySantAnna`: the last pre-period) can
+move differently, even the other way. It is a
+description, not a test, and never comes with a warning. Units chosen for recent
+results partly revert: on two real panels without a campaign, naming 20 of 50
+markets for weak recent growth gave false effects in 33% to 46% of cases (5% for
+random markets), and both checks can pass all the same. Whole regions that share
+shocks are risky too. Record why each unit was chosen and report it with the
+result. The mode is experimental: arguments, checks and
 reported fields may change in a later release.
 
 ```python
@@ -2881,9 +2894,9 @@ the window, an adoption period the data does not have, or uneven periods.
 `data_sha256`, `comparison_results` (every estimator compared),
 `rerun_results` (the chosen one's rerun; empty with one estimator),
 `size_controlled`, `mde`,
-`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.2"; 1.0 and 1.1 files still load),
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.3"; 1.0 to 1.2 files still load),
 `sha256`, and with declared treated units `treated_units`, `n_pre`,
-`period_sha256`, `size_checks` (left out otherwise), and with several adoption
+`period_sha256`, `size_checks`, `recent_gap` (left out otherwise), and with several adoption
 periods for them `treated_periods`. Methods:
 `to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
 `to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
