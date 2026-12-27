@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- entries live in changelog.d/*.md; compiled at release by .claude/scripts/changelog_compile.py -->
 
-## [4.4.0] - 2026-12-27
+## [4.4.0] - 2026-12-28
 
 ### Behavioral Changes
 - **`ChaisemartinDHaultfoeuille` survey fits: standard errors, p-values and intervals change**
