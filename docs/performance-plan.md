@@ -296,7 +296,7 @@ Two pure-Python fast paths in `diff_diff/linalg.py`:
    reciprocal-condition estimate (guard 1e-6; cho_factor alone can succeed
    with garbage on cond(G) ~1e10-1e16, and working weights can crush a
    column's effective scale on near-separated subgroups). Any uncertified
-   iteration falls back to the exact legacy lstsq line. Columns are
+   iteration falls back to lstsq, on scaled columns. Columns are
    equilibrated ONCE (the repo removed a prior un-equilibrated cho_solve OR
    fast path for scale sensitivity - this addresses that removal reason);
    IRLS state stays in the raw basis (a scaled-basis tol would be ~sqrt(n)x

@@ -33,6 +33,7 @@ import pandas as pd
 
 from diff_diff._treated_support import record_no_influence
 from diff_diff.linalg import (
+    _RANK_GUARD_SE_NOTE,
     _check_propensity_diagnostics,
     _rank_guarded_inv,
     solve_logit,
@@ -62,6 +63,13 @@ _NEVER_TREATED = frozenset({"nevertreated", "never_treated"})
 def _is_never_treated(control_group: str) -> bool:
     """True for either spelling of the never-treated comparison group."""
     return control_group in _NEVER_TREATED
+
+
+# Follows _RANK_GUARD_SE_NOTE: here the influence functions also set point estimates.
+_GMM_WEIGHTS_NOTE = (
+    "The ATT may be wrong too where a cell has several comparison groups, because "
+    "the same calculation sets their weights."
+)
 
 
 class _StaggeredTripleDiffEngineMixin:
@@ -549,7 +557,8 @@ class _StaggeredTripleDiffEngineMixin:
                     f"Max condition number of affected X'WX: {max_cond:.2e}. "
                     f"Standard errors use the identified covariate subset; consider "
                     f"dropping collinear covariates or using "
-                    f"estimation_method='ipw' to avoid the OR projection.",
+                    f"estimation_method='ipw' to avoid the OR projection. "
+                    f"{_RANK_GUARD_SE_NOTE} {_GMM_WEIGHTS_NOTE}",
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )
@@ -570,7 +579,8 @@ class _StaggeredTripleDiffEngineMixin:
                     f"of affected X'WX: {max_cond:.2e}. IPW/DR influence-function "
                     f"corrections use the identified covariate subset; consider "
                     f"dropping collinear propensity-score covariates or using "
-                    f"estimation_method='reg' to avoid the PS path.",
+                    f"estimation_method='reg' to avoid the PS path. {_RANK_GUARD_SE_NOTE} "
+                    f"{_GMM_WEIGHTS_NOTE}",
                     UserWarning,
                     stacklevel=2 + _frame_offset,
                 )
