@@ -51,7 +51,7 @@ from typing import (
 import numpy as np
 import pandas as pd
 from scipy import stats
-from scipy.linalg import cho_factor, cho_solve, qr
+from scipy.linalg import cho_factor, cho_solve, qr, solve_triangular
 from scipy.linalg import lstsq as scipy_lstsq
 from scipy.linalg.lapack import dpocon
 
@@ -318,6 +318,57 @@ def _format_dropped_columns(
         else:
             shown = ", ".join(f"column {i}" for i in dropped_cols[:5])
             return f"{shown}, ... and {len(dropped_cols) - 5} more"
+
+
+def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+    """Mark the columns whose coefficient depends on which collinear column was left out.
+
+    Each left-out column (NaN coefficient) is a combination of the kept ones. The
+    kept columns with a share in it are not identified; the others are.
+
+    A share counts when it is above 1e-6 (of columns scaled to length 1) or clearly
+    above its own rounding error: the standard error from regressing the left-out
+    column on the kept ones, whose residual is rounding. Without a true share the
+    ratio was at most 16 in simulations. Smaller true shares can be missed on
+    unbalanced panels, where removing the fixed effects is less exact.
+    """
+    left_out = np.isnan(coefficients)
+    norms = np.linalg.norm(X, axis=0)
+    Z = X / np.where(norms > 0, norms, 1.0)
+    # QR, not an explicit inverse: that would add rounding to the residual
+    Q, R = np.linalg.qr(Z[:, ~left_out])
+    inverse = solve_triangular(R, np.eye(len(R)))
+    projection = Q.T @ Z[:, left_out]
+    shares = inverse @ projection
+    residual = np.linalg.norm(Z[:, left_out] - Q @ projection, axis=0)
+    noise = np.maximum(residual / np.sqrt(max(len(Z) - len(shares), 1)), np.finfo(float).eps)
+    errors = np.linalg.norm(inverse, axis=1)[:, None] * noise
+    confounded = left_out.copy()
+    confounded[~left_out] = (np.abs(shares) > np.minimum(1e-6, 100 * errors)).any(axis=1)
+    return confounded
+
+
+def _unidentified_effects(
+    X: np.ndarray,
+    coefficients: np.ndarray,
+    effect_cols: Sequence[int],
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Which of the reported effects a fit that left out columns does not identify.
+
+    ``coefficients`` is the solution of ``solve_ols``, NaN for the columns it left
+    out. An effect is not identified when its own column was left out, or when a
+    column that was left out is a combination of the kept ones in which the effect
+    has a share (:func:`_confounded_columns`): its finite coefficient is then the
+    sum of its own effect and the other one.
+    """
+    cols = list(effect_cols)
+    left_out = np.isnan(coefficients)
+    if not left_out.any() or left_out.all():
+        return left_out[cols]
+    # The solver sees weighted rows: one without weight separates nothing
+    rows = X if weights is None else X * np.sqrt(weights)[:, np.newaxis]
+    return _confounded_columns(rows, coefficients)[cols]
 
 
 def _expand_coefficients_with_nan(

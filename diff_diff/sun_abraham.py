@@ -29,7 +29,6 @@ from typing import (
 
 import numpy as np
 import pandas as pd
-from scipy.linalg import solve_triangular
 from scipy.sparse import csr_matrix
 
 from diff_diff import _input_boundary
@@ -44,7 +43,7 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
-from diff_diff.linalg import LinearRegression, solve_ols
+from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
     BaseResults,
@@ -85,34 +84,6 @@ class _SaturatedFitStats(NamedTuple):
     df_residual: Optional[float]
     n_clusters: Optional[int]
     covariates: Tuple[str, ...] = ()
-
-
-def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
-    """Mark the columns whose coefficient depends on which collinear column was left out.
-
-    Each left-out column (NaN coefficient) is a combination of the kept ones. The
-    kept columns with a share in it are not identified; the others are.
-
-    A share counts when it is above 1e-6 (of columns scaled to length 1) or clearly
-    above its own rounding error: the standard error from regressing the left-out
-    column on the kept ones, whose residual is rounding. Without a true share the
-    ratio was at most 16 in simulations. Smaller true shares can be missed on
-    unbalanced panels, where removing the fixed effects is less exact.
-    """
-    left_out = np.isnan(coefficients)
-    norms = np.linalg.norm(X, axis=0)
-    Z = X / np.where(norms > 0, norms, 1.0)
-    # QR, not an explicit inverse: that would add rounding to the residual
-    Q, R = np.linalg.qr(Z[:, ~left_out])
-    inverse = solve_triangular(R, np.eye(len(R)))
-    projection = Q.T @ Z[:, left_out]
-    shares = inverse @ projection
-    residual = np.linalg.norm(Z[:, left_out] - Q @ projection, axis=0)
-    noise = np.maximum(residual / np.sqrt(max(len(Z) - len(shares), 1)), np.finfo(float).eps)
-    errors = np.linalg.norm(inverse, axis=1)[:, None] * noise
-    confounded = left_out.copy()
-    confounded[~left_out] = (np.abs(shares) > np.minimum(1e-6, 100 * errors)).any(axis=1)
-    return confounded
 
 
 def _observed_relative_times(

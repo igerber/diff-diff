@@ -948,8 +948,9 @@ class TestTWFEEdgeCases:
     def test_covariate_collinearity_warns_not_errors(self):
         """Collinear covariate emits warning but ATT is still finite."""
         data = generate_twfe_panel(n_units=20, n_periods=2, seed=42)
-        # Add a covariate that's collinear with treatment*post
-        data["bad_cov"] = data["treated"] * data["post"]
+        # Not collinear with treatment*post: that leaves the ATT unidentified (#1241)
+        data["x"] = np.random.default_rng(0).normal(size=len(data))
+        data["x_copy"] = data["x"]
 
         twfe = TwoWayFixedEffects(rank_deficient_action="warn")
         with warnings.catch_warnings(record=True) as w:
@@ -960,7 +961,7 @@ class TestTWFEEdgeCases:
                 treatment="treated",
                 post="post",
                 unit="unit",
-                covariates=["bad_cov"],
+                covariates=["x", "x_copy"],
             )
 
         collinear_warnings = [x for x in w if "collinear" in str(x.message).lower()]
@@ -988,7 +989,8 @@ class TestTWFEEdgeCases:
     def test_rank_deficient_action_silent_no_warning(self):
         """rank_deficient_action='silent' emits no warnings."""
         data = generate_twfe_panel(n_units=20, n_periods=2, seed=42)
-        data["bad_cov"] = data["treated"] * data["post"]
+        data["x"] = np.random.default_rng(0).normal(size=len(data))
+        data["x_copy"] = data["x"]
 
         twfe = TwoWayFixedEffects(rank_deficient_action="silent")
         with warnings.catch_warnings(record=True) as w:
@@ -999,7 +1001,7 @@ class TestTWFEEdgeCases:
                 treatment="treated",
                 post="post",
                 unit="unit",
-                covariates=["bad_cov"],
+                covariates=["x", "x_copy"],
             )
 
         collinear_warnings = [x for x in w if "collinear" in str(x.message).lower()]
