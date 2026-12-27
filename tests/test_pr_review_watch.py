@@ -699,6 +699,9 @@ def _ready_file(tmp_path):
         ("## Overall assessment\n\n~~Looks good\npending tests~~ **Blocker**", None),
         ("## Overall assessment\n\n✅ **~~Looks good~~** Blocker", None),
         ("## Overall assessment\n\nLooks good (~3 notes)", "looks_good"),
+        ("## Overall assessment\n\n> ✅ Looks good\n\n⚠️ Needs changes", None),
+        ("# ⛔ Blocker\n\n<!--\n## Overall assessment\n\nLooks good\n-->", "blocker"),
+        ("## Overall assessment\n\n<!-- Looks good --> Blocker", "blocker"),
         ("Overall *assessment*\n---\n\n\u26d4 Blocker", "blocker"),
         ("**Overall assessment**\n---\n\n\u26d4 Blocker", "blocker"),
         (
@@ -933,6 +936,45 @@ def test_a_record_does_not_outlive_a_reopening_or_a_retarget(
     assert not _ready_file(tmp_path).exists()
 
 
+def test_ready_on_a_fork_keeps_to_the_run_that_counts(github, mod, tmp_path):
+    """An older run that writes last does not take the place of the newest request's."""
+    current = {**_fork_comment(2), "id": 30}
+    late = {**_fork_comment(1), "id": 31, "updated_at": "2026-12-19T10:09:00Z"}
+    current["body"] += "\n\n## Overall assessment\n\nBlocker"
+    late["body"] += "\n\n## Overall assessment\n\nLooks good"
+    runs = [_fork_run(2, "success", request=101), _fork_run(1, "success", request=100)]
+    comments = [_request(100), _request(101), current, late]
+    gh = github(pr=FORK, runs=runs, comments=comments)
+    with pytest.raises(mod.Refused, match="read it and rule on it"):
+        _record(mod, gh, review=mod.review_revision(late))
+    _record(mod, gh, "It is wrong.", review=mod.review_revision(current))
+    value = json.loads(_ready_file(tmp_path).read_text(encoding="utf-8"))
+    assert value["verdict"] == "blocker"
+
+
+@pytest.mark.parametrize("state, stays", [("CONFLICTING", False), ("UNKNOWN", True)])
+def test_a_conflict_ends_a_record(github, mod, tmp_path, state, stays):
+    gh = github(comments=[_review()])
+    _record(mod, gh)
+    gh.pr = _pr(mergeable=state)
+    with pytest.raises(mod.Refused, match=state):
+        _record(mod, gh)
+    assert _ready_file(tmp_path).exists() is stays
+
+
+def test_a_review_is_reported_when_the_record_cannot_be_checked(github, mod, tmp_path, capsys):
+    gh = github(comments=[_review()])
+    _record(mod, gh)
+
+    def look(argv, timeout):
+        return mod.Result(1, "", "HTTP 502") if "/events" in argv[-1] else gh(argv, timeout)
+
+    assert mod.main(["watch", "--pr", "7", "--sha", SHA, "--once"], run=look) == 0
+    printed = capsys.readouterr().out
+    assert "outcome: review" in printed and "note: the ready file was not checked" in printed
+    assert _ready_file(tmp_path).exists()
+
+
 def test_after_a_retarget_a_run_has_to_name_the_pr(github, mod):
     gh = github(comments=[_review()], runs=[_run(prs=())])
     gh.timeline.append({"event": "base_ref_changed", "created_at": "2026-12-19T09:00:00Z"})
@@ -980,6 +1022,7 @@ def test_a_reopened_pr_does_not_hide_that_ci_saw_the_commit_before_the_retarget(
         ("MEMBER", "/AI-Review please", "2026-12-19T10:06:00Z", True),
         ("NONE", "/ai-review", "2026-12-19T10:06:00Z", False),
         ("OWNER", "see /ai-review", "2026-12-19T10:06:00Z", False),
+        ("OWNER", "/ai-review", "2026-12-19T10:05:00Z", True),  # the same second
         ("OWNER", "/ai-review", "2026-12-19T10:04:00Z", False),
     ],
 )

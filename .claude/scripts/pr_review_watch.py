@@ -323,8 +323,8 @@ def find_review(
 def _verdict_in(text: str) -> Optional[str]:
     """The verdict that ``text`` begins with, past emoji and emphasis."""
     before = re.match(r"[\W_]*", text)[0]  # type: ignore[index]  # it always matches
-    if "~" in before:
-        return None  # struck out, perhaps as far as another line: unclear
+    if "~" in before or ">" in before:
+        return None  # struck out, perhaps as far as another line, or quoted: unclear
     text = text[len(before) :]
     for words, verdict in VERDICTS.items():
         if re.match(rf"{words}\b", text, re.IGNORECASE):
@@ -369,7 +369,7 @@ def read_verdict(body: str) -> Optional[str]:
     title of a review without that heading. Reviews write all three. More than one such heading,
     or other words there, are unclear.
     """
-    lines = _prose(body)
+    lines = _prose(re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL))
     found = []
     for index, line in enumerate(lines):
         heading = re.fullmatch(
@@ -603,13 +603,18 @@ class Watcher:
             timed_out = self.clock() - self.started >= DEADLINE_S
             try:
                 outcome, pr, review = self.check()
-                drop_superseded_ready(self.run, self.number, self.sha or "")
+                unchecked = ""
+                try:
+                    drop_superseded_ready(self.run, self.number, self.sha or "")
+                except CommandError as exc:
+                    # What was found is still reported; the next look or `ready` checks again.
+                    unchecked = f"\nnote: the ready file was not checked: {exc}"
                 if outcome is None and once:
                     outcome = "pending"
                 elif outcome is None and timed_out:
                     outcome = "timeout"
                 if outcome is not None:
-                    print(self.report(outcome, pr, review), flush=True)
+                    print(self.report(outcome, pr, review) + unchecked, flush=True)
                     return 0
                 failures = 0
             except CommandError as exc:
@@ -726,7 +731,12 @@ def standing(run: Runner, number: int, sha: str) -> Standing:
         return Standing(pr, None, f"the PR head is {pr['headRefOid']}, not {sha}")
     # Read after the review, so that what came during that look is seen.
     comments = fetch_comments(run, number)
-    newest = find_review(comments, sha)
+    if pr["isCrossRepository"] and review is not None:
+        # Which run's review counts is known there. It has to be as it was.
+        same = review_revision(review)
+        newest = next((c for c in comments if review_revision(c) == same), None)
+    else:
+        newest = find_review(comments, sha)
     if review is None or newest is None:
         words = f"CI has posted no review of {sha}" + (f" ({outcome})" if outcome else "")
         return Standing(pr, None, words)
@@ -771,7 +781,13 @@ def _drop_unless_current(run: Runner, number: int, sha: str, now: Standing) -> N
     if now.pr["headRefOid"] != sha or not _has_record(run, number, sha):
         return
     recorded = _load_dict(ready_path(run, number)).get("review")
-    if now.problem or now.review is None or recorded != review_revision(now.review):
+    is_conflicting = now.pr["mergeable"] == "CONFLICTING"
+    if (
+        now.problem
+        or is_conflicting
+        or now.review is None
+        or recorded != review_revision(now.review)
+    ):
         with contextlib.suppress(FileNotFoundError):
             os.remove(ready_path(run, number))
 
@@ -785,11 +801,14 @@ def drop_superseded_ready(run: Runner, number: int, sha: str) -> None:
 
 
 def _is_asked_again(comments: List[Dict[str, Any]], review: Dict[str, Any]) -> bool:
-    """Whether somebody who may has asked for another review since this one."""
+    """Whether somebody who may has asked for another review since this one.
+
+    In the same second counts: GitHub's times say no more. The request cancels a running review.
+    """
     return any(
         (comment["body"] or "").lower().startswith("/ai-review")
         and comment["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
-        and comment["created_at"] > review["updated_at"]
+        and comment["created_at"] >= review["updated_at"]
         for comment in comments
     )
 
