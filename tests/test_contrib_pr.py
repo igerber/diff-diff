@@ -469,10 +469,13 @@ def test_the_main_that_ci_tests_with(world):
     assert _line(world.triage(), start) == start + "GitHub has not made a test merge yet"
     old = world.test_merge()[:8]
     assert _line(world.triage(), start) == start + "current"
-    world.newer_main({"docs/a.md": "x\n"})
-    assert f"as of {old}, no library or test file" in _line(world.triage(), start)
-    world.newer_main({"tests/test_a.py": "x = 1\n", "diff_diff/a.py": "x = 1\n"})
-    assert f"OLD, as of {old}: 2 library or test files" in _line(world.triage(), start)
+    world.newer_main({"CONTRIBUTING.md": "x\n", "changelog.d/20261226-a.md": "x\n"})
+    assert f"as of {old}, only process files changed" in _line(world.triage(), start)
+    for count, path in enumerate(
+        ("docs/quickstart.rst", "benchmarks/data/a.json", "tests/test_a.py", "diff_diff/a.py"), 1
+    ):
+        world.newer_main({path: "x = 1\n"})
+        assert f"OLD, as of {old}: {count} files" in _line(world.triage(), start)
     world.contribute({"src/a.py": "three\n"})
     assert "not made a test merge of this commit" in _line(world.triage(), start)
 

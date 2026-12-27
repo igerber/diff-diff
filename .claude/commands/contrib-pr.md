@@ -164,7 +164,9 @@ In the worktree:
 1. `/ai-review-local --timeout 1800`. Every P0 and P1 gets a ruling (CONTRIBUTING.md, "AI review: what
    blocks a merge"). Fixes are separate commits; never amend, squash or rebase the contributor's.
    Before you fix something here that is not the PR's own issue, look for an open issue and an open PR for it
-   (`gh pr list --state open --search "<issue number or words>"`). If there is one, leave it to that PR.
+   (`gh pr list --state open --search "<issue number or words>"`). If there is one, leave it to that PR -
+   unless this PR causes, worsens or relies on the defect: then it is fixed here, or this PR waits until the other one is
+   merged and is checked again with it.
 2. The tests of the touched areas and the linters, in the sandbox on the commit. The pattern scan runs
    here: it only reads (without `--range` it looks only at uncommitted files). How to read its exit code:
    `/pre-merge-check` section 2.1.
@@ -185,7 +187,7 @@ In the worktree:
    ```
    It refuses, or prints our commits and the one command to use. A `POSSIBLE SECRET` line goes to the
    maintainer. Show the commits and the command and **ask**, in one question, for the push and for posting the `/ai-review`
-   comment after it. After the yes, run `outgoing` again: the
+   comment after it. If the maintainer has written nothing on the PR yet, show the opener again: it goes out before that comment. After the yes, run `outgoing` again: the
    PR may have been labeled, closed or retargeted while the question was open. If it prints the same
    command, run exactly that one, at once; otherwise report what changed. The command's lease makes git refuse if the contributor's branch changed meanwhile; then go to step 7. Never write a
    push command yourself.
@@ -197,7 +199,7 @@ In the worktree:
    1. Run triage. If we pushed: when its `head` is exactly the commit that the push command named, `mark-read` it and run
       triage again. Any other head is a newer push of the contributor, which nobody has read: go to step 7. Triage prints
       `CI REVIEW:` with the comment. When the maintainer's yes named the comment, post exactly that one, for exactly the commit
-      that was pushed:
+      that was pushed, and only when the opener or another comment of theirs is on the PR:
       ```bash
       PR=123; SHA=0000000000000000000000000000000000000000
       gh pr comment "$PR" --repo igerber/diff-diff --body "/ai-review $SHA"
