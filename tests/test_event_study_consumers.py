@@ -1273,17 +1273,12 @@ class TestPlotting:
             plot_event_study(surface, show=False)
         assert not [w for w in caught if "does not apply" in str(w.message)]
 
-    def test_explicit_normalization_recomputes_at_requested_alpha(self):
-        # The explicit-reference path discards the stored overrides and
-        # recomputes pointwise intervals at the requested alpha, so no
-        # stored-level mismatch remains to warn about.
+    def test_the_reference_of_the_fit_keeps_the_stored_level(self):
+        # Nothing is shifted, so the stored intervals stay and alpha does not apply.
         from diff_diff.visualization import plot_event_study
 
-        surface = _tiny_container(alpha=0.10)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            plot_event_study(surface, reference_period=-1, show=False)
-        assert not [w for w in caught if "does not apply" in str(w.message)]
+        with pytest.warns(UserWarning, match="does not apply"):
+            plot_event_study(_tiny_container(alpha=0.10), reference_period=-1, show=False)
 
     def test_honest_plot_alpha_mismatch_warns(self, cs_universal):
         from diff_diff.visualization import plot_honest_event_study
@@ -1342,10 +1337,8 @@ class TestPlotting:
             plot_event_study(surface, reference_period=0, show=False)
 
     def test_explicit_normalization_discards_stale_bands(self):
-        # REGISTRY (Event Study Plotting): explicit reference_period=
-        # normalization recomputes CIs from normalized effects + original
-        # SEs and NaNs the reference CI - simultaneous bands computed
-        # around the UN-normalized effects must be discarded, not drawn.
+        # REGISTRY (Event Study Plotting): the stored intervals and bands bracket the
+        # effects before the shift, and the shift is an estimate: none may be drawn.
         import matplotlib.pyplot as plt
 
         from diff_diff.visualization import plot_event_study
@@ -1362,34 +1355,9 @@ class TestPlotting:
             cband_lower=np.array([-0.15, -0.2, 1.7, 1.8]),
             cband_upper=np.array([0.35, 0.3, 2.3, 2.4]),
         )
-        ax = plot_event_study(surface, reference_period=-1, show=False)
-        # Recovered plotted CIs: reference row has NO error bar (NaN CI);
-        # other rows are recentered pointwise intervals, not the stale
-        # bands (which bracket the un-normalized effects). Periods map to
-        # POSITIONAL x (period -1 sits at x=1 for the [-2,-1,0,1] order).
-        ref_x = float([-2, -1, 0, 1].index(-1))
-        containers = [c for c in ax.containers if hasattr(c, "lines")]
-        assert containers, "expected errorbar containers"
-        segs = [seg for c in containers for lc in c.lines[2] for seg in lc.get_segments()]
-        assert segs, "expected drawn interval segments"
-        for seg in segs:
-            (x0, y0), (_, y1) = seg
-            if abs(x0 - ref_x) < 1e-9:
-                raise AssertionError(
-                    f"reference row at positional x={ref_x} must carry no "
-                    f"error bar, got {(y0, y1)}"
-                )
-        # The drawn intervals are the RECOMPUTED pointwise ones around the
-        # normalized effects (shifted by the ref effect 0.05), never the
-        # stale bands.
-        from scipy import stats as scipy_stats
-
-        z = scipy_stats.norm.ppf(0.975)
-        expected = set()
-        for eff, se_v in ((0.1, 0.1), (2.0, 0.12), (2.1, 0.13)):
-            norm_eff = eff - 0.05
-            expected.add((round(norm_eff - z * se_v, 6), round(norm_eff + z * se_v, 6)))
-        assert self._interval_set(ax) == expected
+        with pytest.warns(UserWarning, match="itself an estimate"):
+            ax = plot_event_study(surface, reference_period=-1, show=False)
+        assert self._interval_set(ax) == set()
         plt.close("all")
 
     def test_calendar_container_positional_split(self):
@@ -2375,8 +2343,7 @@ class TestHonestRawRouteZeroSE:
 
 class TestContainerExplicitReferenceZeroSE:
     """plot_event_study on an EventStudyResults container with an explicit
-    reference_period= discards both override channels, so rows fall to the
-    reconstruction gate: a zero-SE non-reference row must not resurface as
+    reference_period=: a zero-SE non-reference row must not resurface as
     a finite zero-width interval (round-5 review finding)."""
 
     @pytest.fixture(autouse=True)

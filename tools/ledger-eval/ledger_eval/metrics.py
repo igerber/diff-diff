@@ -177,28 +177,36 @@ def miss_cause(result):
 
 _NUMBER = re.compile(r"(?<![\w.])([-+]?)(\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE]([-+]?\d+))?")
 _LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+_DELIMITER_ROW = re.compile(r"\|?(?:\s*:?-+:?\s*\|)*\s*(?::?-+:?)?\s*\|?")
 PAIR_DIGITS = 3
 
 
 def printed_numbers(text):
-    """``[(value, half a unit in the last printed place, significant digits)]``."""
+    """``[(value, half a unit in the last printed place, significant digits)]``.
+
+    A zero has no significant digits. It counts only with two or more decimals:
+    the rounding range of "0" or "0.0" holds most small effects.
+    """
     found = []
     text = re.sub(r"[\u2212\u2013\u2010\u2011]", "-", text)
     for match in _NUMBER.finditer(text):
         sign, digits, exponent = match.groups()
         digits = digits.rstrip(",").replace(",", "")
         significant = len(digits.replace(".", "").lstrip("0"))
-        if not significant:
+        decimals = len(digits.split(".")[1]) if "." in digits else 0
+        if not significant and decimals < 2:
             continue
         scale = 10.0 ** int(exponent or 0)
-        decimals = len(digits.split(".")[1]) if "." in digits else 0
         value = float(digits) * scale * (-1 if sign == "-" else 1)
         found.append((value, 0.5 * 10.0**-decimals * scale, significant))
     return found
 
 
 def blocks(report):
-    """Paragraphs, with each list item and table row on its own, as numbers."""
+    """Paragraphs, with each list item and table row on its own, as numbers.
+
+    A table row is a line that starts with a pipe; see ``unread_table`` for the others.
+    """
     out, current = [], []
     for line in report.splitlines() + [""]:
         row = line.lstrip().startswith("|")
@@ -210,6 +218,30 @@ def blocks(report):
         elif line.strip():
             current.append(line)
     return [numbers for numbers in map(printed_numbers, out) if len(numbers) >= 2]
+
+
+def unread_table(report):
+    """Whether a table seems to have lines that ``blocks`` does not read as rows.
+
+    That is a line without a leading pipe right above a delimiter row or below it, up to
+    the next blank line. It can also be text right after a table: a person looks at it.
+    This finds the usual forms of a table, not every possible one.
+    """
+    lines = report.splitlines()
+    for n, line in enumerate(lines):
+        if "-" not in line or not _DELIMITER_ROW.fullmatch(line.strip("> \t")):
+            continue
+        above = lines[n - 1] if n else ""
+        # With one column, the delimiter row needs no pipe if the header has one
+        one_column = "|" in above and "|" not in above.strip("> \t").strip("|")
+        if "|" not in line and not one_column:
+            continue
+        for near in [above] * bool(n) + lines[n + 1 :]:
+            if not near.strip():
+                break
+            if not near.lstrip().startswith("|"):
+                return True
+    return False
 
 
 def pair_in(numbers, first, second):
@@ -382,13 +414,15 @@ def measure_run(run, loops_once=True, chance_draws=200):
     out["calls"] = len(finished)
     out["coverage_per_call"] = _share(sum(bool(c["entries"]) for c in finished), len(finished))
 
-    # Reported, from the numbers in the report
+    # Reported, from the numbers in the report; None when a table may be misread
     report_blocks = blocks(run["report"])
+    readable = not unread_table(run["report"])
     single = [r for r in fits if not (loops_once and r["loop"])]
     with_pair = [p for p in map(reportable_pairs, single) if p]
     out["results_without_pair"] = len(single) - len(with_pair)
-    out["mentioned"] = _share(sum(mentioned(p, report_blocks) for p in with_pair), len(with_pair))
-    if with_pair and chance_draws:
+    hits = sum(mentioned(p, report_blocks) for p in with_pair)
+    out["mentioned"] = _share(hits, len(with_pair)) if readable else None
+    if with_pair and chance_draws and readable:
         draw = random.Random(0)
         hits = sum(
             mentioned(p, report_blocks, math.exp(draw.uniform(-math.log(3), math.log(3))))
@@ -402,6 +436,9 @@ def measure_run(run, loops_once=True, chance_draws=200):
     answers = (judge.get("report") or {}).get("alternatives")
     out["alternatives"] = len(judge["code"]["alternatives"]) if judged else None
     out["reported"] = _share(sum(a["reported"] for a in answers), len(answers)) if answers else None
+    # Only picks runs to check by hand; None when the judge was not asked
+    asked = judge.get("missed")
+    out["unrecorded_fits"] = len(asked["unrecorded_fits"]) if asked else None
 
     # Processes and ledgers
     out["processes"] = len({c["process"] for c in calls if c["kind"] == "estimate"})
@@ -472,27 +509,24 @@ def mean_interval(values, draws=4000, seed=0):
     return sum(values) / n, means[int(0.025 * draws)], means[int(0.975 * draws) - 1], n
 
 
-def difference_interval(a, b, draws=4000, seed=0):
-    """Mean of ``a`` minus mean of ``b``, with a bootstrap over runs."""
-    a, b = [v for v in a if v is not None], [v for v in b if v is not None]
-    if not a or not b:
-        return None, None, None, (len(a), len(b))
-    rng = random.Random(seed)
-    diffs = sorted(
-        sum(rng.choices(a, k=len(a))) / len(a) - sum(rng.choices(b, k=len(b))) / len(b)
-        for _ in range(draws)
-    )
-    low, high = diffs[int(0.025 * draws)], diffs[int(0.975 * draws) - 1]
-    return sum(a) / len(a) - sum(b) / len(b), low, high, (len(a), len(b))
+def difference_interval(a, b):
+    """``(mean of a - b, low, high, blocks used)``; a bootstrap over whole blocks.
+
+    ``a`` and ``b`` are ``{block: value}``. Only blocks with a value for both groups
+    count: otherwise the groups could differ because their blocks do. What the runs
+    of a block share cancels out.
+    """
+    both = sorted(n for n in a.keys() & b.keys() if a[n] is not None and b[n] is not None)
+    return mean_interval([a[n] - b[n] for n in both])
 
 
 def settled(difference):
     """A difference is called one only when its interval leaves out zero.
 
-    With fewer than 5 runs in a group the interval means nothing.
+    With fewer than 5 blocks the interval says too little to call it one.
     """
-    _, low, high, runs = difference
-    return low is not None and min(runs) >= 5 and (low > 0 or high < 0)
+    _, low, high, blocks = difference
+    return blocks >= 5 and (low > 0 or high < 0)
 
 
 def wilson(hits, n, z=1.959964):

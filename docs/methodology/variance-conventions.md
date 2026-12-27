@@ -119,7 +119,7 @@ output).
   diff_diff.utils.absorbed_fe_rank (this PR): two-way rank from the
   bipartite level graph's connected components; N >= 3 keeps sum(levels-1)
   with the limitation documented (over-counts for duplicated/nested triples —
-  tracked in TODO.md). **External anchor:** the exact rank matches
+  tracked in #1219). **External anchor:** the exact rank matches
   ``fixest::ssc(K.exact = TRUE)`` at machine precision on the committed
   hierarchical golden (``benchmarks/data/fixest_kexact_golden.json``); fixest's
   DEFAULT ``K.exact = FALSE`` reproduces the old naive count, so this is a
