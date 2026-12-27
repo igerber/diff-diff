@@ -849,7 +849,8 @@ ContinuousDiD(
     dvals: np.ndarray | None = None,          # Custom dose evaluation grid
     control_group: str = "never_treated",     # "never_treated", "not_yet_treated", or "lowest_dose" (Remark 3.1, P(D=0)=0)
     anticipation: int = 0,  # non-negative integer; bool rejected
-    base_period: str = "varying",             # "varying" or "universal"
+    base_period: str = "varying",             # "varying" or "universal"; post cells use the last observed
+                                              #   period before g - anticipation (panels with gaps included)
     alpha: float = 0.05,
     n_bootstrap: int = 0,
     bootstrap_weights: str = "rademacher",
@@ -902,7 +903,7 @@ the square root of the design-based variance of the survey-weighted influence fu
 linearization or replicate weights). Discrete multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 On the spline path cohorts may differ in dose range: the default grid keeps only the doses inside the
-range of every cohort that can contribute (a post-treatment period and its base period in the panel;
+range of every cohort that can contribute (a post-treatment period and a base period in the panel;
 when those ranges do not overlap, the pooled grid is kept and its doses outside the range of a
 cohort that actually contributes are NaN), and an explicit `dvals` value outside a contributing cohort's range gets NaN
 `ATT(d)`/`ACRT(d)` and NaN inference with one UserWarning (that cohort's curve would be extrapolated);
