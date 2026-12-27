@@ -81,9 +81,6 @@ _READ_CLOSELY = re.compile(
 _FRAGMENT = re.compile(r"changelog\.d/[0-9]{8}-[a-z0-9-]+\.md")
 # Two PRs that change the same one can affect each other.
 _LIBRARY = re.compile(r"^(diff_diff/.+\.py|rust/.+)$")
-# No change of ``main`` here can change a PR's test results. Anything else might: CI also runs code
-# in `docs/` and reads reference values in `benchmarks/`.
-_NOT_TESTED = re.compile(r"^(\.claude/.+|changelog\.d/.+|[^/]+\.md)$")
 
 
 class Change(NamedTuple):
@@ -557,10 +554,9 @@ def tested_main(run: Runner, number: int, sha: str, main: str) -> str:
     if parents[0] == _out(run, ["git", "rev-parse", published]).strip():
         return "current"
     newer, _ = changes(run, parents[0], published)
-    count = sum(not _NOT_TESTED.search(change.path) for change in newer)
-    if not count:
-        return f"as of {parents[0][:8]}, only process files changed since"
-    return f"OLD, as of {parents[0][:8]}: {count} files that can matter changed since"
+    # No verdict on which files matter: CI also reads docs, benchmarks, the backlog and more.
+    places = sorted({change.path.split("/")[0] for change in newer})
+    return f"OLD, as of {parents[0][:8]}, changed since: {', '.join(map(_plain, places))}"
 
 
 def triage(run: Runner, number: int) -> str:

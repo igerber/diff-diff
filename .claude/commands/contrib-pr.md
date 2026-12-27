@@ -179,7 +179,8 @@ In the worktree:
 3. Repeat until every P0 and P1 has a ruling and nothing is left to fix. A later edit of nothing but the
    changelog fragment needs no new review: `outgoing` accepts it. When a review keeps finding exceptions to a
    sentence, remove the claim instead of adding conditions.
-4. **Push** when there is a fix of ours, or when triage says that a new CI run tests with an `OLD` main: the worktree's merge of
+4. **Push** when there is a fix of ours, or when triage says that a new CI run tests with an `OLD` main and what changed since can affect
+   this PR's checks (`git log` shows it; in doubt, yes): the worktree's merge of
    `origin/main` is then pushed too, before CI's review. Run in the worktree:
    ```bash
    PR=123
@@ -204,7 +205,8 @@ In the worktree:
       PR=123; SHA=0000000000000000000000000000000000000000
       gh pr comment "$PR" --repo igerber/diff-diff --body "/ai-review $SHA"
       ```
-      Otherwise show it to the maintainer, word for word, and end the turn.
+      Otherwise show it to the maintainer, word for word, and end the turn. If nothing of theirs is on the PR yet, show the
+      opener with it, to be posted first.
    2. When it is posted, by you or because they say that it is posted, start this in the worktree with `run_in_background: true` and end the turn. `SHA` is
       the commit in the comment:
       ```bash
