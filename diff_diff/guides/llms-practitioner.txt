@@ -331,7 +331,16 @@ if n_clusters >= 50:
 else:
     print(f"-> Only {n_clusters} clusters — use wild cluster bootstrap "
           f"(DiD/TWFE: inference='wild_bootstrap'; CS/SA: a bootstrapped n_bootstrap)")
+
+# One cluster (or unit) on the treated or comparison side: no such SE is valid.
+ever_treated = 'ever_treated'  # 0/1 column: the unit is treated at some point
+print(data.groupby(ever_treated)[cluster_col].nunique())  # each side needs several
 ```
+
+With a single treated or comparison cluster, `DifferenceInDifferences`, `TwoWayFixedEffects`,
+`StackedDiD`, `LPDiD` and `SunAbraham` return NaN inference with a warning; other estimators, and
+any fit with replicate weights, can report an SE that is far too small. For one treated unit use `SyntheticControl` (placebo tests),
+`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type='classical')`.
 
 Now run the estimator chosen in Step 4. Examples for common designs:
 
@@ -715,7 +724,9 @@ With declared treated units (`diagnose_design(treated_units=..., n_pre=...,
 event_study=True)`) planned pre-trend power is counted over the placebo
 dates instead (each date's test as its fit reports it; no formula), and
 nothing is planned when the estimator failed a size check - with one or a
-few treated units, consider a synthetic-control design.
+few treated units, consider a synthetic-control design. A rollout in waves is
+declared with a dict, `treated_units={97: ["A", "B"], 101: ["C"]}` beside
+`cohort_periods=[97, 101]`.
 
 The sensitivity analysis of Step 6 can be planned the same way:
 `HonestDiD(method=...).power_by_M(diagnosis, M_grid=[...], effect_size=...)`

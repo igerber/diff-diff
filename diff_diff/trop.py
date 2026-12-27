@@ -447,7 +447,8 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         unit : str
             Name of the unit identifier column.
         time : str
-            Name of the time period column.
+            Name of the time period column. Periods are ordered by value; an ordered
+            categorical states the order itself (names sort alphabetically).
         survey_design : SurveyDesign, optional
             Survey design specification. Supports pweight, strata, PSU, and
             FPC. Full-design surveys (strata/PSU/FPC) use Rao-Wu rescaled

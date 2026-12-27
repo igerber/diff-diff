@@ -18,7 +18,10 @@ from diff_diff.aggregation import (
     AggregationResult,
     absent_bootstrap_surface_message,
 )
-from diff_diff.continuous_did_aggregation import _ContinuousDiDAggregationMixin
+from diff_diff.continuous_did_aggregation import (
+    _ContinuousDiDAggregationMixin,
+    _DoseRoundingScreen,
+)
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
     _SUMMARY_ALPHA_MESSAGE,
@@ -177,7 +180,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
     alpha: float = 0.05
     control_group: str = "never_treated"
     degree: int = 3
-    num_knots: int = 0
+    num_knots: int = 0  # interior knots used (requested, on discrete fits)
     base_period: str = "varying"
     anticipation: int = 0
     n_bootstrap: int = 0
@@ -693,6 +696,10 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
                 # unit_first_panel_row, matching the design they stored.
                 design_unit_rows=bk.get("design_unit_rows"),
             )
+            # .get: kits pickled before the key existed are not screened.
+            screen = _DoseRoundingScreen(None)
+            screen.event_rows(es, bk.get("outcome_scales") or {})
+            screen.warn("ContinuousDiD", ("event",))
         # else: fit-faithful empty-post_gt quirk - the fit-time surface
         # also leaves ES rows at NaN inference when no post-treatment
         # cells exist.

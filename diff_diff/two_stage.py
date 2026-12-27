@@ -32,7 +32,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._treated_support import SUPPORT_ATTR, EventSupport
+from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR, EventSupport
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
 from diff_diff.conley import (
@@ -58,6 +58,7 @@ from diff_diff.utils import (
     _float_covariates,
     _linked_through_untreated,
     _unlinked_cells_message,
+    last_pre_event_time,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -1302,6 +1303,9 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         pre-trends assessment. Pre-period effects should be ~0 under
         parallel trends. Only affects event_study aggregation; overall
         ATT and group aggregation are unchanged.
+        The reference period is the last event time before the treatment
+        (and its anticipation window) that occurs in the data: -1 on periods
+        one apart, -2 when they are two apart.
     vcov_type : str, default="hc1"
         Variance estimator family. Permanently narrow to ``{"hc1"}`` — the
         Gardner (2022) two-stage GMM cluster-sandwich. Analytical-sandwich
@@ -1784,7 +1788,16 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
 
         # ---- Stage 2: OLS of y_tilde on treatment indicators ----
         # Build design matrices and compute effects + GMM variance
-        ref_period = -1 - self.anticipation
+        # The reference period is the last event time before the treatment (and
+        # its anticipation window) that occurs in the data.
+        ref_period = last_pre_event_time(
+            (
+                df[rel_col].values
+                if survey_weights is None
+                else df[rel_col].values[survey_weights > 0]
+            ),
+            self.anticipation,
+        )
 
         # Survey degrees of freedom for t-distribution inference
         _survey_df = resolved_survey.df_survey if resolved_survey is not None else None
@@ -2216,6 +2229,13 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             event_study_vcov=_es_vcov_final,
             event_study_vcov_index=_es_vcov_index_final,
             event_study_df=_es_df_final,
+        )
+        setattr(
+            self.results_,
+            ESTIMATED_COHORTS_ATTR,
+            np.unique(
+                df.loc[omega_1_mask, first_treat].to_numpy()[treated_df[te_w].to_numpy() > 0]
+            ).tolist(),
         )
 
         # Attach the post-fit aggregation kit (M-022/M-119). Unconditional —

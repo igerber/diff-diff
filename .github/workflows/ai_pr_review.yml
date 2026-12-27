@@ -148,14 +148,13 @@ jobs:
             const headRepoFullName = pr.data.head.repo?.full_name;
             const isFork = headRepoFullName !== `${owner}/${repo}`;
 
-            let baseSha = pr.data.base.sha;
+            const head = pr.data.head.sha;
             // Where the review prompt and the scripts come from.
-            let toolsSha = baseSha;
+            let toolsSha = pr.data.base.sha;
             if (isFork) {
               const refuse = (reason) => {
                 throw new Error(`No review of PR #${prNumber}, which comes from a fork: ${reason}`);
               };
-              const head = pr.data.head.sha;
               // Any other event may run the fork's version of this file.
               if (context.eventName !== "issue_comment") {
                 refuse("comment on the PR itself, not on a line of its diff.");
@@ -172,13 +171,13 @@ jobs:
               if (asked[1] !== head) refuse(`its head is now ${head}. Read that one first.`);
               // An `issue_comment` run has the default branch's newest commit.
               toolsSha = context.sha;
-              // Compared with the default branch itself, everything merged there since would
-              // show up as removed by the contributor.
-              const compared = await github.rest.repos.compareCommitsWithBasehead({
-                owner, repo, basehead: `${context.sha}...${head}`, per_page: 1,
-              });
-              baseSha = compared.data.merge_base_commit.sha;
             }
+            // Compared with the target branch itself, everything merged there since would show
+            // up as removed by the PR.
+            const compared = await github.rest.repos.compareCommitsWithBasehead({
+              owner, repo, basehead: `${toolsSha}...${head}`, per_page: 1,
+            });
+            const baseSha = compared.data.merge_base_commit.sha;
 
             core.setOutput("number", prNumber);
             core.setOutput("title", pr.data.title || "");

@@ -870,16 +870,15 @@ class TestStaggeredTripleDiffRegressions:
 
 
 # ---------------------------------------------------------------------------
-# Silent-failure audit PR #9: finding #17 — OR influence-function solve
-# fell back to np.linalg.lstsq silently when X'WX was rank deficient. Now
-# tracked at _compute_did_panel() and aggregated into one fit-level warning.
+# A first-stage fit that drops a covariate direction gives one fit-level warning
+# for the outcome regressions and one for the propensity scores.
 # ---------------------------------------------------------------------------
 
 
-class TestStaggeredTripleDiffORSolveFallback:
-    def test_collinear_covariates_emit_lstsq_fallback_warning(self):
-        """Perfectly collinear covariates should trigger the aggregate OR
-        rank-guard warning (default rank_deficient_action='warn'; suppressed
+class TestStaggeredTripleDiffRankDeficientFirstStage:
+    def test_collinear_covariates_emit_outcome_fit_warning(self):
+        """Perfectly collinear covariates should trigger the aggregate
+        outcome-regression warning (default rank_deficient_action='warn'; suppressed
         under 'silent')."""
         data = generate_staggered_ddd_data(
             n_units=200,
@@ -908,17 +907,18 @@ class TestStaggeredTripleDiffORSolveFallback:
             w for w in caught if "outcome-regression influence-function step" in str(w.message)
         ]
         assert len(or_warnings) == 1, (
-            f"Expected exactly one aggregate OR rank-guard warning, " f"got {len(or_warnings)}."
+            f"Expected exactly one aggregate outcome-regression warning, "
+            f"got {len(or_warnings)}."
         )
         msg = str(or_warnings[0].message)
         assert "(g, g_c, t) pair(s)" in msg
-        assert "rank-guarded inverse" in msg
-        # Point estimates should still be finite (rank-guard truncation).
+        assert "rank-deficient first-stage fit" in msg
+        # Point estimates should still be finite.
         assert np.isfinite(res.att)
 
     def test_collinear_covariates_emit_ps_hessian_warning(self):
         """Collinear propensity-score covariates should trigger the aggregate
-        PS-Hessian rank-guard warning under IPW/DR inference (default
+        propensity-score warning under IPW/DR inference (default
         rank_deficient_action='warn'; suppressed under 'silent'). Sibling of the
         OR-side finding; surfaced by PR #334 CI review."""
         data = generate_staggered_ddd_data(
@@ -946,16 +946,16 @@ class TestStaggeredTripleDiffORSolveFallback:
             )
         ps_warnings = [w for w in caught if "propensity-score Hessian" in str(w.message)]
         assert len(ps_warnings) == 1, (
-            f"Expected exactly one aggregate PS-Hessian rank-guard "
+            f"Expected exactly one aggregate propensity-score "
             f"warning under IPW, got {len(ps_warnings)}: "
             f"{[str(w.message) for w in ps_warnings]}"
         )
         msg = str(ps_warnings[0].message)
         assert "(g, g_c, t) pair(s)" in msg
-        assert "rank-guarded inverse" in msg
+        assert "rank-deficient first-stage fit" in msg
         assert "IPW/DR" in msg
 
-    def test_well_conditioned_covariates_emit_no_lstsq_warning(self):
+    def test_well_conditioned_covariates_emit_no_warning(self):
         """Clean, well-conditioned covariates should NOT trigger either
         OR or PS-Hessian aggregate warning — regression-safety for the
         happy path."""
@@ -979,10 +979,10 @@ class TestStaggeredTripleDiffORSolveFallback:
                 partition="eligibility",
                 covariates=["x1", "x2"],
             )
-        lstsq_warnings = [w for w in caught if "Rank-deficient X'WX" in str(w.message)]
-        assert lstsq_warnings == [], (
-            f"Unexpected lstsq-fallback warning on clean covariates: "
-            f"{[str(w.message) for w in lstsq_warnings]}"
+        rank_warnings = [w for w in caught if "rank-deficient first-stage fit" in str(w.message)]
+        assert rank_warnings == [], (
+            f"Unexpected first-stage warning on clean covariates: "
+            f"{[str(w.message) for w in rank_warnings]}"
         )
 
     def test_no_covariates_no_warning(self, simple_data):
@@ -1001,8 +1001,8 @@ class TestStaggeredTripleDiffORSolveFallback:
                 first_treat="first_treat",
                 partition="eligibility",
             )
-        lstsq_warnings = [w for w in caught if "Rank-deficient X'WX" in str(w.message)]
-        assert lstsq_warnings == []
+        rank_warnings = [w for w in caught if "rank-deficient first-stage fit" in str(w.message)]
+        assert rank_warnings == []
 
 
 @pytest.fixture(scope="module")

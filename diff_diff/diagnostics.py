@@ -22,7 +22,13 @@ from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
 from diff_diff.results import _get_significance_stars
 from diff_diff.results_base import Diagnostic, _coverage_pct
-from diff_diff.utils import rounding_screen_off, safe_inference, validate_binary
+from diff_diff.utils import (
+    rounding_screen_off,
+    safe_inference,
+    sorted_periods,
+    validate_binary,
+    without_unordered_categories,
+)
 
 
 @dataclass
@@ -407,6 +413,7 @@ def run_placebo_test(
                     fake_treatment_period=fake_treatment_period,
                     post_periods=post_periods,
                     alpha=alpha,
+                    unit=unit,
                     **estimator_kwargs,
                 )
             )
@@ -487,6 +494,7 @@ def placebo_timing_test(
     fake_treatment_period: Any,
     post_periods: Optional[List[Any]] = None,
     alpha: float = 0.05,
+    unit: Optional[str] = None,
     **estimator_kwargs,
 ) -> PlaceboTestResults:
     """
@@ -512,6 +520,10 @@ def placebo_timing_test(
         List of actual post-treatment periods. If None, infers from data.
     alpha : float, default=0.05
         Significance level.
+    unit : str, optional
+        Unit identifier column. With it, a treated or comparison side that is a single
+        unit is recognized: the placebo effect is kept and its inference is NaN, with a
+        warning. Without it (or a ``cluster``) the standard error is then far too small.
     **estimator_kwargs
         Arguments passed to DifferenceInDifferences.
 
@@ -527,9 +539,10 @@ def placebo_timing_test(
         varkw="estimator_kwargs",
     ) as record:
         _require_placebo_columns(
-            data, estimator_kwargs, outcome=outcome, treatment=treatment, time=time
+            data, estimator_kwargs, outcome=outcome, treatment=treatment, time=time, unit=unit
         )
-        all_periods = sorted(data[time].unique())
+        data = without_unordered_categories(data, time)
+        all_periods = sorted_periods(data[time])
 
         # Infer post periods if not provided
         if post_periods is None:
@@ -554,7 +567,7 @@ def placebo_timing_test(
 
         # Fit DiD on pre-treatment data with fake post
         did = DifferenceInDifferences(alpha=alpha, **estimator_kwargs)
-        results = did.fit(pre_data, outcome=outcome, treatment=treatment, post=fake_post)
+        results = did.fit(pre_data, outcome=outcome, treatment=treatment, post=fake_post, unit=unit)
 
         # Also fit on full data for comparison
         data_with_post = data.copy()
@@ -562,7 +575,7 @@ def placebo_timing_test(
         data_with_post[post_col] = data_with_post[time].isin(post_periods).astype(int)
         did_full = DifferenceInDifferences(**estimator_kwargs)
         results_full = did_full.fit(
-            data_with_post, outcome=outcome, treatment=treatment, post=post_col
+            data_with_post, outcome=outcome, treatment=treatment, post=post_col, unit=unit
         )
 
         return record.returned(
@@ -675,7 +688,7 @@ def placebo_group_test(
                 )
             fake_data = fake_data[~fake_data[unit].isin(ever_treated_units)].copy()
 
-        all_periods = sorted(fake_data[time].unique())
+        all_periods = sorted_periods(fake_data[time])
 
         # Infer post periods if not provided
         if post_periods is None:
@@ -703,7 +716,9 @@ def placebo_group_test(
 
         # Fit DiD
         did = DifferenceInDifferences(alpha=alpha, **estimator_kwargs)
-        results = did.fit(fake_data, outcome=outcome, treatment=fake_treated, post=post_col)
+        results = did.fit(
+            fake_data, outcome=outcome, treatment=fake_treated, post=post_col, unit=unit
+        )
 
         # Record the fake-treated units actually used (after any never-treated
         # filtering), not just the originally requested list, to avoid metadata drift.
@@ -800,7 +815,7 @@ def permutation_test(
         # First, fit original model
         did = DifferenceInDifferences(**estimator_kwargs)
         time = post  # body-local name; the public parameter is post
-        original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
+        original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time, unit=unit)
         original_att = original_results.att
 
         # Compare effects on the centered outcome: a high level only adds rounding error
@@ -957,7 +972,7 @@ def leave_one_out_test(
         # Fit original model
         did = DifferenceInDifferences(**estimator_kwargs)
         time = post  # body-local name; the public parameter is post
-        original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time)
+        original_results = did.fit(data, outcome=outcome, treatment=treatment, post=time, unit=unit)
         original_att = original_results.att
 
         # Get treated units
@@ -1119,6 +1134,7 @@ def run_all_placebo_tests(
                     fake_treatment_period=period,
                     post_periods=post_periods,
                     alpha=alpha,
+                    unit=unit,
                     **estimator_kwargs,
                 )
                 results[f"fake_timing_{period}"] = test_result

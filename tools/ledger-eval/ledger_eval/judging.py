@@ -1,13 +1,16 @@
 """The judge: lists what each agent tried, then what its report mentions.
 
 Step 1 sees the agent's code in the order it was written and the recorded
-calls. Step 2 sees the report and step 1's list. The judge never sees the
-group or the prompt, and has no tools. Answers follow fixed JSON schemas and are
-checked by code: a line number must exist, and a quote must be in the report.
+calls. Step 2 sees the report and step 1's list. Step 3 is a request of its own,
+so it cannot change the first two: it sees the code and every logged call site,
+and names fits that the recorder may have missed. No score uses it. The judge never
+sees the group or the prompt, and has no tools. Answers follow fixed JSON schemas and
+are checked by code: a line number must exist, and a quote must be in the report.
 """
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -96,6 +99,12 @@ REPORT_SCHEMA = {
             },
         }
     },
+}
+MISSED_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["unrecorded_fits"],
+    "properties": {"unrecorded_fits": CODE_SCHEMA["properties"]["hand_written"]},
 }
 
 
@@ -233,6 +242,61 @@ def call_list(events):
     return lines
 
 
+def logged_sites(events):
+    """Every place where a package's function was called, one line each.
+
+    Unlike ``call_list`` this leaves nothing out but solver calls: repeats, loops,
+    failed and unfinished calls and capped places are all there. Places that look
+    the same once shortened share a line.
+    """
+
+    def place(event):
+        # ``function`` can name the receiver's class; a capped note has only this name.
+        name = event.get("defined") or event["function"]
+        return name, event["package"], json.dumps(event["chain"])
+
+    sites, shown, solver = {}, {}, set()
+    for call in metrics.build_calls(events):
+        if call["kind"] == "solver":
+            solver.add(place(call))
+            continue
+        key = (call["package"], call["function"], _where(call["chain"]))
+        shown.setdefault(place(call), set()).add(key)
+        sites.setdefault(key, []).append(call)
+    capped = set()
+    for event in events:
+        if event.get("event") == "capped" and place(event) not in solver:
+            unseen = (event["package"], event["function"], _where(event["chain"]))
+            capped |= shown.get(place(event), {unseen})
+    lines = []
+    for key in [*sites, *sorted(capped - set(sites))]:
+        calls = sites.get(key, [])
+        ends = [c["status"] for c in calls]
+        parts = [f"{ends.count(s)} {s}" for s in ("ok", "failed", "unfinished") if s in ends]
+        distinct = len(metrics.distinct_results(calls))
+        if distinct:
+            parts.append(f"{distinct} distinct result" + "s" * (distinct > 1))
+        versions = len({c["source"] for c in calls})
+        if versions > 1:
+            parts.append(f"{versions} script versions")
+        if key in capped:
+            parts.append("capped, further calls not counted")
+        lines.append(f"- {key[0]} {key[1]} at {key[2]}: {', '.join(parts)}")
+    return lines
+
+
+def _where(chain):
+    return f"{os.path.basename(chain[0][0])}:{chain[0][1]}" if chain else "a thread"
+
+
+def missed_prompt(transcript, events, report=""):
+    template = agent_run.read_text(os.path.join(agent_run.HARNESS, "prompts", "judge_missed.md"))
+    listing = code_listing(transcript, report)
+    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(listing, 1))
+    sites = "\n".join(logged_sites(events)) or "(none)"
+    return _fill(template, {"{SITES}": sites, "{CODE}": numbered}), len(listing)
+
+
 def code_prompt(transcript, events, results, report=""):
     template = agent_run.read_text(os.path.join(agent_run.HARNESS, "prompts", "judge_code.md"))
     listing = code_listing(transcript, report)
@@ -262,6 +326,33 @@ def _fill(template, values):
 # --------------------------------------------------------------------------- #
 
 
+_TYPES = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "boolean": bool,
+    "integer": int,
+    "null": type(None),
+}
+
+
+def follows(value, schema):
+    """Whether ``value`` fits ``schema``, for the few keywords the schemas here use."""
+    if "enum" in schema:
+        return isinstance(value, str) and value in schema["enum"]
+    kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+    if type(value) not in [_TYPES[kind] for kind in kinds]:  # so True is no integer
+        return False
+    if isinstance(value, list):
+        return all(follows(item, schema["items"]) for item in value)
+    if isinstance(value, dict):
+        fields = schema["properties"]
+        return set(schema["required"]) <= set(value) <= set(fields) and all(
+            follows(item, fields[name]) for name, item in value.items()
+        )
+    return True
+
+
 def check_code_answer(answer, n_lines):
     lines = [a["line"] for a in answer["alternatives"] + answer["hand_written"]]
     if answer["headline_line"] is not None:
@@ -278,13 +369,21 @@ def check_code_answer(answer, n_lines):
     return answer
 
 
+def check_missed_answer(answer, n_lines):
+    if any(not 1 <= fit["line"] <= n_lines for fit in answer["unrecorded_fits"]):
+        raise BadAnswer("a line number that is not in the code")
+    return answer
+
+
 def _plain(text):
     return re.sub(r"[\s*_`|]+", " ", text).strip().lower()
 
 
 def check_report_answer(answer, alternatives, report):
-    """Keep one answer per alternative; a quote that is not there is rejected."""
+    """One answer per alternative; a quote that is not in the report is rejected."""
     given = {a["id"]: a for a in answer["alternatives"]}
+    if len(given) != len(answer["alternatives"]):
+        raise BadAnswer("two answers for one alternative")
     if set(given) != {a["id"] for a in alternatives}:
         raise BadAnswer("the answers do not match the list of alternatives")
     text = _plain(report)
@@ -301,8 +400,21 @@ def check_report_answer(answer, alternatives, report):
 # --------------------------------------------------------------------------- #
 
 
-def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900):
-    """One question to the judge; returns ``(answer, cost)``."""
+def _masked(text, token):
+    """Without the token, also where a character of it is written as a JSON escape.
+
+    ``read_token`` accepts only characters whose one JSON escape is ``\\uXXXX``.
+    """
+    either = (rf"(?:{re.escape(c)}|\\+u(?i:{ord(c):04x}))" for c in token)
+    return re.sub("".join(either), agent_run.MASK, text)
+
+
+def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900, keep=None):
+    """One question to the judge; returns ``(answer, cost)``.
+
+    ``keep`` gets the raw reply before anything is read from it. The token is masked
+    first, so no reply, error or answer can hold it.
+    """
     session, base = agent_run.new_session(0, runtime)
     try:
         argv = agent_run.claude_argv(None, model, EFFORT, "")
@@ -313,15 +425,24 @@ def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900):
         env = agent_run.clean_env(base, session, token, runtime)
         work = os.path.join(base, "work")
         code, timed_out = agent_run.run_process(argv, work, env, prompt, out, err, timeout)
-        if timed_out:
-            raise agent_run.HarnessFailure("judge failed", "time limit")
-        try:
-            reply = json.loads(agent_run.read_text(out))
-        except ValueError:
-            detail = agent_run.read_text(err)[:300].replace(token, "<token>")
-            raise agent_run.HarnessFailure("judge failed", f"exit {code}: {detail}") from None
+        output, errors = (_masked(agent_run.read_text(path), token) for path in (out, err))
     finally:
         shutil.rmtree(base, ignore_errors=True)
+    if keep:
+        keep({"output": output, "errors": errors, "exit": code, "timed_out": timed_out})
+    if timed_out:
+        raise agent_run.HarnessFailure("judge failed", "time limit")
+    try:
+        reply = json.loads(output)
+    except (RecursionError, ValueError):
+        raise agent_run.HarnessFailure("judge failed", f"exit {code}: {errors[:300]}") from None
+    try:
+        return _answer(reply, model)
+    except (AttributeError, OverflowError, TypeError, ValueError):
+        raise agent_run.HarnessFailure("judge failed", "a reply of an unknown form") from None
+
+
+def _answer(reply, model):
     if isinstance(reply, list):
         reply = next((r for r in reversed(reply) if r.get("type") == "result"), {})
     models = set(reply.get("modelUsage") or {})
@@ -331,11 +452,14 @@ def ask(prompt, schema, model, token, runtime=agent_run.RUNTIME, timeout=900):
         raise agent_run.HarnessFailure("usage limit" if limit else "judge failed", detail)
     if models and not any(m.startswith(model) for m in models):
         raise agent_run.HarnessFailure("model switch", ", ".join(sorted(models)))
-    return reply["structured_output"], reply.get("total_cost_usd") or 0.0
+    cost = float(reply.get("total_cost_usd") or 0)
+    if not 0 <= cost < math.inf:  # also false for nan
+        raise ValueError("cost")
+    return reply["structured_output"], cost
 
 
 def identity(model):
-    """Changes when the judge's prompts, schemas, code or model change."""
+    """Changes when the scored steps' prompts, or the schemas, code or model change."""
     digest = hashlib.sha256(f"{model}|{EFFORT}|{agent_run.CLI_VERSION}".encode())
     here = os.path.dirname(os.path.abspath(__file__))
     for path in (
@@ -348,31 +472,67 @@ def identity(model):
     return digest.hexdigest()[:16]
 
 
-def judge_run(run, transcript, model, token, asker=ask, tries=3):
-    """Both steps for one run, asking again when an answer fails its checks."""
+def missed_prompt_sha():
+    """Apart from ``identity``: a new prompt for step 3 must not void scored answers."""
+    path = os.path.join(agent_run.HARNESS, "prompts", "judge_missed.md")
+    return agent_run.sha256_file(path)[:16]
+
+
+def _checked(step, prompt, schema, check, model, token, asker, tries, keep):
+    """``(answer, cost, problems)``; asks again when an answer fails its checks."""
     cost, problems = 0.0, []
 
-    def checked(prompt, schema, check):
-        nonlocal cost
-        for _ in range(tries):
-            answer, price = asker(prompt, schema, model, token)
-            cost += price
-            try:
-                return check(answer)
-            except BadAnswer as exc:
-                problems.append(str(exc))
-        raise agent_run.HarnessFailure("judge failed", "; ".join(problems))
+    def note(record):
+        if keep:
+            keep({"step": step, **record})
 
+    for _ in range(tries):
+        answer, price = asker(prompt, schema, model, token, keep=note)
+        cost += price
+        try:
+            if not follows(answer, schema):
+                raise BadAnswer("an answer that does not follow the schema")
+            return check(answer), cost, problems
+        except BadAnswer as exc:
+            problems.append(str(exc))
+            note({"rejected": str(exc)})
+    raise agent_run.HarnessFailure("judge failed", "; ".join(problems))
+
+
+def judge_run(run, transcript, model, token, asker=ask, tries=3, keep=None):
+    """The two scored steps for one run.
+
+    ``keep`` gets a dict per raw reply, and one per reply that failed its checks.
+    """
+    how = (model, token, asker, tries, keep)
     prompt, n_lines = code_prompt(transcript, run["events"], run["results"], run["report"])
-    code = checked(prompt, CODE_SCHEMA, lambda a: check_code_answer(a, n_lines))
+    code, cost, problems = _checked(
+        "code", prompt, CODE_SCHEMA, lambda a: check_code_answer(a, n_lines), *how
+    )
     report = {"alternatives": []}
     if code["alternatives"]:
-        report = checked(
+        report, price, more = _checked(
+            "report",
             report_prompt(run["report"], code["alternatives"]),
             REPORT_SCHEMA,
             lambda a: check_report_answer(a, code["alternatives"], run["report"]),
+            *how,
         )
+        cost, problems = cost + price, problems + more
     return {"code": code, "report": report, "cost_usd": cost, "problems": problems}
+
+
+def find_missed(run, transcript, model, token, asker=ask, tries=3, keep=None):
+    """Step 3, apart from the scored steps, so that its failure cannot lose them."""
+    prompt, n_lines = missed_prompt(transcript, run["events"], run["report"])
+    missed, cost, problems = _checked(
+        "missed",
+        prompt,
+        MISSED_SCHEMA,
+        lambda a: check_missed_answer(a, n_lines),
+        *(model, token, asker, tries, keep),
+    )
+    return {**missed, "cost_usd": cost, "problems": problems, "prompt": missed_prompt_sha()}
 
 
 def save(path, answer):

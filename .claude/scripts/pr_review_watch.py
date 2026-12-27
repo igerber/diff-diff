@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait for a PR's CI AI review, and make the pushes that answer it.
+"""Wait for a PR's CI AI review, make the pushes that answer it, and say when it is ready.
 
 Why this exists
 ---------------
@@ -15,7 +15,10 @@ freeze, a clean tree, a local review of exactly this commit, a secret scan, and 
 on the remote head. Whether every P0/P1 finding has a ruling is a rule of the command;
 this script cannot check it.
 
-Both subcommands act on the worktree of the current directory, so a copy of this file in
+``ready`` records that a commit is ready for the maintainer's label, for AgentSpire, the app the
+maintainer runs these sessions in. It changes nothing on GitHub.
+
+The subcommands act on the worktree of the current directory, so a copy of this file in
 another checkout can serve a branch that does not have it yet.
 
 All ``gh`` and ``git`` calls are argv lists with a time limit. PR titles, branch names and
@@ -26,12 +29,25 @@ On a PR from a fork a push starts no review: the maintainer's comment ``/ai-revi
 
 State: ``<git common dir>/ci-review-watch/pr-<N>.json`` with ``{"autonomous_shas": [...]}``.
 The common dir is shared by all worktrees, so removing one does not reset the count.
+
+For AgentSpire, in ``<git common dir>/agentspire/`` (it reads them and never writes them):
+
+- ``ready-<N>.json``: ``{"v":1,"pr":N,"sha":"...","base":"main","at":"...Z","verdict":"looks_good"
+  or "needs_changes" or "blocker","reason":"...","url":"...","review":"..."}``. It counts only while
+  ``sha`` is the PR's head and ``base`` its base, so a push or a retarget cancels it. ``review`` is
+  the review that was ruled on: ``watch`` and ``ready`` remove the file when they see another one,
+  or that a new one is on its way. With neither running, a newer review leaves the file as it is:
+  AgentSpire asks GitHub, before it adds the label, whether the reviewer has written since.
+- ``watching-<N>-<pid>.json``: ``{"v":1,"pr":N,"pid":...,"started":...}`` while ``watch`` runs, so
+  that the app leaves conflicts to it: one file for each watch, as two can overlap. ``started`` is
+  the process's start in seconds since 1970; a file whose process is gone counts for nothing.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -51,6 +67,7 @@ GRACE_S = 120
 NO_RUN_S = 10 * 60
 DEADLINE_S = 45 * 60
 MAX_CONSECUTIVE_FAILURES = 10
+MAX_REASON_CHARS = 1200
 CALL_TIMEOUT_S = 60
 PUSH_TIMEOUT_S = 300
 
@@ -80,6 +97,13 @@ _REVIEW_HEADERS = (
     ),
 )
 
+# The review's own words (`.github/codex/prompts/pr_review.md`, "Assessment Criteria"; tested).
+VERDICTS = {
+    "Looks good": "looks_good",
+    "Needs changes": "needs_changes",
+    "Blocker": "blocker",
+}
+
 _PR_FIELDS = (
     "number,state,title,createdAt,headRefOid,headRefName,baseRefName,isCrossRepository,labels,"
     "mergeable"
@@ -91,7 +115,7 @@ class CommandError(RuntimeError):
 
 
 class Refused(RuntimeError):
-    """``push`` will not push; the message is the reason."""
+    """``push`` will not push, or ``ready`` not record; the message is the reason."""
 
 
 class PushRejected(CommandError):
@@ -180,14 +204,29 @@ def fetch_comments(run: Runner, number: int) -> List[Dict[str, Any]]:
     return _json(run, ["gh", "api", "--paginate", path])
 
 
-def fetch_run(run: Runner, pr: Dict[str, Any], sha: str) -> Optional[Dict[str, Any]]:
-    """The newest push-triggered review run for ``sha`` in this PR, if any."""
+def fetch_diff_comments(run: Runner, number: int) -> List[Dict[str, Any]]:
+    path = f"repos/{{owner}}/{{repo}}/pulls/{number}/comments?per_page=100"
+    return _json(run, ["gh", "api", "--paginate", path])
+
+
+def fetch_events(run: Runner, number: int) -> List[Dict[str, Any]]:
+    path = f"repos/{{owner}}/{{repo}}/issues/{number}/events?per_page=100"
+    return _json(run, ["gh", "api", "--paginate", path])
+
+
+def _latest(events: List[Dict[str, Any]], *names: str) -> str:
+    """When one of these events last happened; empty if none did."""
+    return max((e["created_at"] for e in events if e["event"] in names), default="")
+
+
+def fetch_runs(run: Runner, pr: Dict[str, Any], sha: str) -> List[Dict[str, Any]]:
+    """The push-triggered review runs for ``sha`` in this PR."""
     path = (
         f"repos/{{owner}}/{{repo}}/actions/workflows/{WORKFLOW_FILE}/runs"
         f"?event=pull_request&head_sha={sha}&per_page=100"
     )
     runs = _json(run, ["gh", "api", path])["workflow_runs"]
-    runs = [
+    return [
         r
         for r in runs
         # An earlier PR may have had the same branch and commit.
@@ -195,6 +234,11 @@ def fetch_run(run: Runner, pr: Dict[str, Any], sha: str) -> Optional[Dict[str, A
         and r["created_at"] >= pr["createdAt"]
         and (not _pr_numbers(r) or pr["number"] in _pr_numbers(r))
     ]
+
+
+def fetch_run(run: Runner, pr: Dict[str, Any], sha: str) -> Optional[Dict[str, Any]]:
+    """The newest push-triggered review run for ``sha`` in this PR, if any."""
+    runs = fetch_runs(run, pr, sha)
     if not runs:
         return None
     newest = max(runs, key=lambda r: r["id"])
@@ -276,14 +320,106 @@ def find_review(
     return max(reviews, key=lambda c: (c["updated_at"], c["id"])) if reviews else None
 
 
+def _verdict_in(text: str) -> Optional[str]:
+    """The verdict that ``text`` begins with, past emoji and emphasis."""
+    before = re.match(r"[\W_]*", text)[0]  # type: ignore[index]  # it always matches
+    if "~" in before or ">" in before:
+        return None  # struck out, perhaps as far as another line, or quoted: unclear
+    text = text[len(before) :]
+    for words, verdict in VERDICTS.items():
+        if re.match(rf"{words}\b", text, re.IGNORECASE):
+            return verdict
+    return None
+
+
+def _prose(body: str) -> List[str]:
+    """The lines outside code, stripped. An underlined heading gets the marks of the other kind."""
+    lines, fence, after_blank = [], "", True
+    for raw in body.splitlines():
+        line = raw.strip()
+        # Indented code cannot follow a line of text directly.
+        is_code = not fence and after_blank and re.match(r" {4}| {0,3}\t", raw) and line
+        if is_code:
+            continue
+        # Nor does a heading or the end of a code block take it up.
+        after_blank = not line or line.startswith("#")
+        if (
+            not fence
+            and lines
+            and re.fullmatch(r"=+|-{2,}", line)
+            and re.match(r"(?:\*{1,2}|_{1,2})?[^\W_]", lines[-1])
+        ):
+            lines[-1] = ("# " if line[0] == "=" else "## ") + lines[-1]
+            continue
+        mark = re.match(r"`{3,}|~{3,}", line)
+        if fence:
+            if mark and mark[0].startswith(fence) and line == mark[0]:
+                fence, after_blank = "", True
+        elif mark:
+            fence = mark[0]
+        else:
+            lines.append(line)
+    return lines
+
+
+def read_verdict(body: str) -> Optional[str]:
+    """The review's overall assessment as a value of :data:`VERDICTS`, or None if unclear.
+
+    It is in the "Overall assessment" heading itself or on the first line below it, or it is the
+    title of a review without that heading. Reviews write all three. More than one such heading,
+    or other words there, are unclear.
+    """
+    lines = _prose(re.sub(r"^ {0,3}<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL | re.MULTILINE))
+    found = []
+    for index, line in enumerate(lines):
+        heading = re.fullmatch(
+            r"(?:#{1,6}\s*[*_]*|\*\*)overall[\s*_]+assessment(?![^\W_])(.*)", line, re.IGNORECASE
+        )
+        if heading is None:
+            continue
+        rest = heading[1] if re.search(r"[^\W_]", heading[1]) else ""
+        found.append(rest or next((below for below in lines[index + 1 :] if below), ""))
+    titles = [line for line in lines if line.startswith("# ")]
+    if not found:
+        found = titles
+    verdict = _verdict_in(found[0]) if len(found) == 1 else None
+    # A title that says something else: one of the two may be an excerpt.
+    if any(_verdict_in(title) not in (None, verdict) for title in titles):
+        return None
+    return verdict
+
+
+def review_revision(review: Dict[str, Any]) -> str:
+    """What tells one review from another, also when its comment is written again in place."""
+    digest = hashlib.sha256((review["body"] or "").encode("utf-8")).hexdigest()
+    return f"{review['id']}-{digest[:12]}"
+
+
 # ---------------------------------------------------------------------------
 # Push count and eligibility
 # ---------------------------------------------------------------------------
 
 
-def state_path(run: Runner, number: int) -> str:
+def common_path(run: Runner, *names: str) -> str:
     common = _out(run, ["git", "rev-parse", "--git-common-dir"]).strip()
-    return os.path.join(os.path.abspath(common), "ci-review-watch", f"pr-{number}.json")
+    return os.path.join(os.path.abspath(common), *names)
+
+
+def state_path(run: Runner, number: int) -> str:
+    return common_path(run, "ci-review-watch", f"pr-{number}.json")
+
+
+def write_whole(path: str, text: str) -> None:
+    """Write the file in one step: a reader sees the old one or the new one."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def write_json(path: str, value: Dict[str, Any]) -> None:
+    write_whole(path, json.dumps(value))
 
 
 def load_autonomous(path: str) -> Optional[List[str]]:
@@ -301,11 +437,7 @@ def load_autonomous(path: str) -> Optional[List[str]]:
 
 
 def save_autonomous(path: str, shas: List[str]) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"autonomous_shas": shas}, f)
-    os.replace(tmp, path)
+    write_json(path, {"autonomous_shas": shas})
 
 
 def ineligible_reason(
@@ -455,19 +587,19 @@ class Watcher:
             f"eligible: {'yes' if reason is None else f'no ({reason})'}",
         ]
         if review is not None:
-            lines.append(f"review file: {self.save_review(review['body'])}")
+            lines.append(f"review file: {self.save_review(review)}")
             lines.append(f"review url: {review['html_url']}")
+            lines.append(f"review id: {review_revision(review)}")
         elif outcome == "review_failed" and self.hint:
             lines.append(f"reason: {self.hint}")
         return "\n".join(lines)
 
-    def save_review(self, body: str) -> str:
+    def save_review(self, review: Dict[str, Any]) -> str:
+        """Each review has a file of its own, so what was printed stays what is read."""
         top = _out(self.run, ["git", "rev-parse", "--show-toplevel"]).strip()
-        folder = os.path.join(top, ".claude", "reviews")
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, f"ci-review-pr{self.number}-{(self.sha or '')[:8]}.md")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(body.rstrip() + "\n")
+        name = f"ci-review-pr{self.number}-{(self.sha or '')[:8]}-{review_revision(review)}.md"
+        path = os.path.join(top, ".claude", "reviews", name)
+        write_whole(path, review["body"].rstrip() + "\n")
         return path
 
     def watch(self, once: bool = False) -> int:
@@ -476,12 +608,18 @@ class Watcher:
             timed_out = self.clock() - self.started >= DEADLINE_S
             try:
                 outcome, pr, review = self.check()
+                unchecked = ""
+                try:
+                    drop_superseded_ready(self.run, self.number, self.sha or "")
+                except (CommandError, OSError) as exc:
+                    # What was found is still reported; the next look or `ready` checks again.
+                    unchecked = f"\nnote: the ready file was not checked: {exc}"
                 if outcome is None and once:
                     outcome = "pending"
                 elif outcome is None and timed_out:
                     outcome = "timeout"
                 if outcome is not None:
-                    print(self.report(outcome, pr, review), flush=True)
+                    print(self.report(outcome, pr, review) + unchecked, flush=True)
                     return 0
                 failures = 0
             except CommandError as exc:
@@ -494,6 +632,248 @@ class Watcher:
                     )
                     return 1
             self.sleep(POLL_S)
+
+
+def process_start(run: Runner, pid: int) -> int:
+    """When a process began, in whole seconds since 1970."""
+    text = _out(run, ["env", "LC_ALL=C", "ps", "-o", "lstart=", "-p", str(pid)]).strip()
+    try:
+        return int(time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y")))
+    except (ValueError, OverflowError):
+        raise CommandError("`ps` gave no start time") from None
+
+
+def _load_dict(path: str) -> Dict[str, Any]:
+    """The JSON object in a file; empty when there is none that can be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+@contextlib.contextmanager
+def said_to_agentspire(run: Runner, number: int) -> Iterator[None]:
+    """Say, for as long as this lasts, that this process watches the PR.
+
+    Only a convenience for the app, so a failure here never stops the watch.
+    """
+    pid = os.getpid()
+    path = None
+    with contextlib.suppress(CommandError, OSError):
+        started = process_start(run, pid)
+        path = common_path(run, "agentspire", f"watching-{number}-{pid}.json")
+        write_json(path, {"v": 1, "pr": number, "pid": pid, "started": started})
+        remove_dead_watches(run, number, os.path.dirname(path))
+    try:
+        yield
+    finally:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                os.remove(path)
+
+
+def remove_dead_watches(run: Runner, number: int, folder: str) -> None:
+    """Remove what watches of this PR that were killed have left."""
+    for name in os.listdir(folder):
+        match = re.fullmatch(rf"watching-{number}-(\d+)\.json", name)
+        if match is None or int(match[1]) == os.getpid():
+            continue
+        path = os.path.join(folder, name)
+        with contextlib.suppress(OSError):
+            pid = int(match[1])
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                os.remove(path)
+                continue
+            # The number may be another process's by now. With no answer the file stays.
+            with contextlib.suppress(CommandError):
+                if process_start(run, pid) != _load_dict(path).get("started"):
+                    os.remove(path)
+
+
+# ---------------------------------------------------------------------------
+# ready
+# ---------------------------------------------------------------------------
+
+
+def ready_path(run: Runner, number: int) -> str:
+    return common_path(run, "agentspire", f"ready-{number}.json")
+
+
+@contextlib.contextmanager
+def ready_lock(run: Runner, number: int) -> Iterator[None]:
+    """One at a time looks at GitHub and then writes or removes the record of a PR."""
+    import fcntl  # POSIX only; imported here so that the module loads anywhere
+
+    path = common_path(run, "ci-review-watch", f"ready-{number}.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+class Standing(NamedTuple):
+    """What one look at GitHub says about the review of a commit."""
+
+    pr: Dict[str, Any]
+    review: Optional[Dict[str, Any]]
+    #: Why no review of the commit can be relied on now; None if ``review`` can.
+    problem: Optional[str]
+
+
+def standing(run: Runner, number: int, sha: str) -> Standing:
+    """The review that counts for ``sha`` now.
+
+    Both the removal of a record and the writing of one follow from this, never from two looks.
+    """
+    outcome, pr, review = Watcher(run, number, sha).check()
+    if pr["state"] != "OPEN":
+        return Standing(pr, None, f"the PR is {pr['state'].lower()}")
+    if pr["headRefOid"] != sha:
+        return Standing(pr, None, f"the PR head is {pr['headRefOid']}, not {sha}")
+    if pr["mergeable"] == "CONFLICTING":
+        return Standing(pr, None, "GitHub reports mergeable: CONFLICTING")
+    # Read after the review, so that what came during that look is seen.
+    comments = fetch_comments(run, number)
+    if pr["isCrossRepository"] and review is not None:
+        # Which run's review counts is known there. It has to be as it was.
+        same = review_revision(review)
+        newest = next((c for c in comments if review_revision(c) == same), None)
+    else:
+        newest = find_review(comments, sha)
+    if review is None or newest is None:
+        words = f"CI has posted no review of {sha}" + (f" ({outcome})" if outcome else "")
+        return Standing(pr, None, words)
+    if _is_asked_again(comments + fetch_diff_comments(run, number), newest):
+        return Standing(pr, newest, "another review has been asked for since: wait for it")
+    events = fetch_events(run, number)
+    reopened = _latest(events, "reopened")
+    if not pr["isCrossRepository"] and newest["updated_at"] <= reopened:
+        return Standing(pr, newest, "the PR was reopened since, and CI reviews it again: wait")
+    # The second is GitHub's own, when the old base branch is deleted.
+    retargeted = _latest(events, "base_ref_changed", "automatic_base_change_succeeded")
+    if retargeted and not _is_first_seen_after(retargeted, fetch_runs(run, pr, sha), number):
+        problem = (
+            f"the PR got another base at {retargeted}, after CI first ran for this commit: "
+            "a review of it may be of the old base, one of a newer commit is not"
+        )
+        return Standing(pr, newest, problem)
+    return Standing(pr, newest, None)
+
+
+def _is_first_seen_after(when: str, runs: List[Dict[str, Any]], number: int) -> bool:
+    """Whether CI first ran for a commit after ``when``.
+
+    A review does not name its base, so after a retarget only this makes the base certain. It is
+    GitHub's clock, as a commit's own dates can say anything. A list with no run that names the
+    PR may lack the first one.
+    """
+    return any(_pr_numbers(r) == [number] for r in runs) and all(
+        r["created_at"] > when for r in runs
+    )
+
+
+def _has_record(run: Runner, number: int, sha: str) -> bool:
+    return _load_dict(ready_path(run, number)).get("sha") == sha
+
+
+def _drop_unless_current(run: Runner, number: int, sha: str, now: Standing) -> None:
+    """Remove the record of ``sha`` when it is not about the review that counts now.
+
+    A look at an older commit says nothing about the record of a newer one.
+    """
+    if now.pr["headRefOid"] != sha or not _has_record(run, number, sha):
+        return
+    recorded = _load_dict(ready_path(run, number)).get("review")
+    if now.problem or now.review is None or recorded != review_revision(now.review):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(ready_path(run, number))
+
+
+def drop_superseded_ready(run: Runner, number: int, sha: str) -> None:
+    """Remove a record whose review no longer counts, with nobody else writing meanwhile."""
+    if not _has_record(run, number, sha):
+        return
+    with ready_lock(run, number):
+        _drop_unless_current(run, number, sha, standing(run, number, sha))
+
+
+def _is_asked_again(comments: List[Dict[str, Any]], review: Dict[str, Any]) -> bool:
+    """Whether somebody who may has asked for another review since this one.
+
+    In the same second counts: GitHub's times say no more. The request cancels a running review.
+    """
+    return any(
+        (comment["body"] or "").lower().startswith("/ai-review")
+        and comment["author_association"] in ("OWNER", "MEMBER", "COLLABORATOR")
+        and comment["created_at"] >= review["updated_at"]
+        for comment in comments
+    )
+
+
+def clean_reason(text: str) -> str:
+    """The reason as plain text: its lines, without control or invisible characters."""
+    lines = (
+        "".join(c for c in line.replace("\t", " ") if c.isprintable()).strip()
+        for line in text.strip().splitlines()
+    )
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
+
+
+def ready(run: Runner, number: int, sha: str, ruled_on: str, reason: str = "") -> str:
+    """Record that ``sha`` is ready for the maintainer's label. Raises :class:`Refused`.
+
+    ``ruled_on`` is the ``review id`` that ``watch`` printed: a reason given for one review must
+    not be shown beside the verdict of a later one. The verdict is read from CI's review of that
+    commit, never taken from the caller. Whether
+    each finding has a ruling is a rule of the command; this function cannot check it.
+    """
+    with ready_lock(run, number):
+        return _ready_locked(run, number, sha, ruled_on, reason)
+
+
+def _ready_locked(run: Runner, number: int, sha: str, ruled_on: str, reason: str) -> str:
+    # From before the look, so that nothing posted since can be missed by who compares with it.
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    now = standing(run, number, sha)
+    _drop_unless_current(run, number, sha, now)
+    pr, review = now.pr, now.review
+    if review is None:
+        raise Refused(now.problem or "there is no review")
+    if review_revision(review) != ruled_on:
+        raise Refused(
+            f"the review is now {review_revision(review)}, not {ruled_on}: read it and rule on it"
+        )
+    if now.problem:
+        raise Refused(now.problem)
+    if pr["mergeable"] != "MERGEABLE":
+        raise Refused(f"GitHub reports mergeable: {pr['mergeable']}")
+    verdict = read_verdict(review["body"])
+    if verdict is None:
+        raise Refused("the review's overall assessment cannot be read")
+    reason = clean_reason(reason)
+    if verdict != "looks_good" and not reason:
+        words = next(words for words, value in VERDICTS.items() if value == verdict)
+        raise Refused(f'the review says "{words}": say with --reason-file why it is ready anyway')
+    if len(reason) > MAX_REASON_CHARS:
+        raise Refused(f"the reason has {len(reason)} characters; {MAX_REASON_CHARS} at most")
+    path = ready_path(run, number)
+    value = {
+        "v": 1,
+        "pr": number,
+        "sha": sha,
+        "base": pr["baseRefName"],
+        "at": at,
+        "verdict": verdict,
+        "reason": reason,
+        "url": review["html_url"],
+        "review": ruled_on,
+    }
+    write_json(path, value)
+    return f"ready: {sha}\npr: {number}\nverdict: {verdict}\nfile: {path}"
 
 
 # ---------------------------------------------------------------------------
@@ -760,6 +1140,18 @@ def main(argv: Optional[List[str]] = None, run: Runner = run_command) -> int:
     w.add_argument("--sha", type=_sha, help="pushed commit (default: the PR's current head)")
     w.add_argument("--once", action="store_true", help="look once and report `pending` if not done")
 
+    r = sub.add_parser("ready", help="record that a reviewed commit is ready for the user's label")
+    r.add_argument("--pr", type=_pr_number, required=True)
+    r.add_argument("--sha", type=_sha, required=True, help="the reviewed commit")
+    r.add_argument(
+        "--review", metavar="ID", required=True, help="the `review id` that `watch` printed"
+    )
+    r.add_argument(
+        "--reason-file",
+        metavar="FILE",
+        help='why it is ready all the same, when the review does not say "Looks good"',
+    )
+
     p = sub.add_parser("push", help="push HEAD to the PR if every check passes")
     p.add_argument("--pr", type=_pr_number, required=True)
     p.add_argument(
@@ -787,7 +1179,21 @@ def main(argv: Optional[List[str]] = None, run: Runner = run_command) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "watch":
-        return Watcher(run, args.pr, args.sha).watch(once=args.once)
+        if args.once:
+            return Watcher(run, args.pr, args.sha).watch(once=True)
+        with said_to_agentspire(run, args.pr):
+            return Watcher(run, args.pr, args.sha).watch()
+    if args.command == "ready":
+        try:
+            reason = ""
+            if args.reason_file:
+                with open(args.reason_file, encoding="utf-8") as f:
+                    reason = f.read()
+            print(ready(run, args.pr, args.sha, args.review, reason))
+        except (Refused, CommandError, OSError, ValueError) as exc:
+            print(f"not recorded: {exc}", file=sys.stderr)
+            return 1
+        return 0
     try:
         print(
             push(

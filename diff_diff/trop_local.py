@@ -29,7 +29,7 @@ from diff_diff.bootstrap_utils import (
     warn_bootstrap_failure_rate,
 )
 from diff_diff.trop_results import _PrecomputedStructures
-from diff_diff.utils import warn_if_not_converged
+from diff_diff.utils import sorted_periods, warn_if_not_converged
 
 
 def _drop_subnormal_weights(weights: np.ndarray) -> np.ndarray:
@@ -198,7 +198,7 @@ def _setup_trop_data(
         n_pre_periods, n_post_periods``.
     """
     all_units = sorted(data[unit].unique())
-    all_periods = sorted(data[time].unique())
+    all_periods = sorted_periods(data[time])
 
     if resolved_survey is not None:
         from diff_diff.survey import _extract_unit_survey_weights
@@ -1437,7 +1437,7 @@ class TROPLocalMixin:
         if draws is None:
             # Python fallback: consume the same indices the Rust branch would have used.
             # Each draw keeps the full sample's calendar.
-            full_periods = sorted(data[time].unique())
+            full_periods = sorted_periods(data[time])
             bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
                 data,
                 unit,
@@ -1628,7 +1628,7 @@ class TROPLocalMixin:
         # Setup matrices
         all_units = sorted(data[unit].unique())
         if all_periods is None:
-            all_periods = sorted(data[time].unique())
+            all_periods = sorted_periods(data[time])
 
         n_units = len(all_units)
         n_periods = len(all_periods)

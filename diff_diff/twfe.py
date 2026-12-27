@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
+from diff_diff._lone_clusters import sampling_levels, two_by_two
 from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
@@ -22,6 +23,8 @@ from diff_diff.results import DiDResults
 from diff_diff.results_base import EventStudyResults, _from_event_study_payload
 from diff_diff.utils import (
     RoundingScreen,
+    _AbsorbedProjection,
+    _wild_absorbed_projection,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
@@ -29,6 +32,7 @@ from diff_diff.utils import (
     fe_dummy_names,
     outcome_scale,
     pre_demean_norms,
+    safe_inference,
     snap_absorbed_regressors,
     validate_cluster,
     validate_covariate_names,
@@ -278,7 +282,10 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             error at the float64 rounding level of the outcome (at most ``1e-12``
             of its largest magnitude) is NaN together with its t-statistic,
             p-value and confidence interval, with one ``RuntimeWarning``; the
-            point estimate is kept.
+            point estimate is kept. The same holds, with a
+            ``UserWarning``, for an estimate whose treated or comparison side rests
+            on one cluster or unit. Fits with replicate weights are not checked for
+            that.
 
         Raises
         ------
@@ -573,6 +580,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         _reserved.update(fe_dummy_names(data[time], f"_fe_{time}"))
         validate_covariate_names(covariates, _reserved, estimator="TwoWayFixedEffects")
 
+        _wild_absorbed: Optional[_AbsorbedProjection] = None
         if use_full_dummy:
             # HC2 / HC2-BM full-dummy build: bypass the within-transform
             # and stack [intercept, treated×post, covariates, unit_dummies,
@@ -636,17 +644,26 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             _twfe_regressors = all_vars[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(data, _twfe_regressors, weights=survey_weights)
             dm_sfx = _unused_suffix("_demeaned", all_vars, data)
-            data_demeaned = _within_transform_util(
-                data,
-                all_vars,
-                unit,
-                time,
-                suffix=dm_sfx,
-                weights=survey_weights,
-                # Precise to each column's size when there are covariates
-                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
-                rescaled_pass=bool(covariates),
-            )
+            if self.inference == "wild_bootstrap" and cluster_var is not None:
+                _wild_absorbed = _wild_absorbed_projection(
+                    [data[unit], data[time]], data[cluster_var].values
+                )
+            if _wild_absorbed is not None and _wild_absorbed.direct:
+                # The bootstrap needs data exactly free of the absorbed effects.
+                data_demeaned = _wild_absorbed.demean(data, all_vars, suffix=dm_sfx)
+            else:
+                data_demeaned = _within_transform_util(
+                    data,
+                    all_vars,
+                    unit,
+                    time,
+                    suffix=dm_sfx,
+                    weights=survey_weights,
+                    # Precise to each column's size when there are covariates
+                    # (REGISTRY "Absorbed Fixed Effects with Survey Weights"),
+                    # and for the bootstrap, whose draws are.
+                    rescaled_pass=bool(covariates) or _wild_absorbed is not None,
+                )
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
             # exact zero so rank handling drops them deterministically.
             snap_absorbed_regressors(
@@ -997,7 +1014,14 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj_twfe
+                X,
+                y,
+                residuals,
+                cluster_ids,
+                att_idx,
+                screen,
+                cluster_k_adjustment=_wcb_k_adj_twfe,
+                absorbed=_wild_absorbed,
             )
         else:
             # Use analytical inference from LinearRegression
@@ -1011,10 +1035,32 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 float(inference.df) if inference.df is not None and inference.df > 0 else None
             )
 
+        withheld_reason = None
+        lone = two_by_two(
+            data[treatment].to_numpy(),
+            data[time].to_numpy(),
+            sampling_levels(
+                unit=(unit, data[unit]),
+                cluster=(user_cluster, data[user_cluster]) if user_cluster is not None else None,
+                psu=getattr(resolved_survey, "psu", None),
+                survey=resolved_survey is not None,
+                conley=self.vcov_type == "conley",
+            ),
+            weights=survey_weights,
+            unit_effects=data[unit],
+            design=resolved_survey,
+        )
+        # A replicate design does not say which units its replicates resample.
+        if lone.withheld and not _uses_replicate_twfe:
+            se, _inference_df_used = np.nan, None
+            t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
+            withheld_reason = lone.withheld["overall"].reason
+            lone.warn(type(self).__name__, {"overall": "the overall ATT"})
         se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
         if screen.withheld:
             _inference_df_used = None
-            screen.warn(type(self).__name__, ("overall",))
+            if withheld_reason is None:  # one warning says why the SE is NaN
+                screen.warn(type(self).__name__, ("overall",))
 
         # Count observations
         treated_units = data[data[treatment] == 1][unit].unique()
@@ -1108,7 +1154,8 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             df_convention=self.df_convention,
             inference_df=_inference_df_used,
         )
-        results._headline_se_withheld = bool(screen.withheld)
+        results._headline_se_withheld = bool(screen.withheld) or withheld_reason is not None
+        results._inference_withheld_reason = withheld_reason
         self.results_ = results
 
         self.is_fitted_ = True

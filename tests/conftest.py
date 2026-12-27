@@ -349,3 +349,26 @@ def paired_clusters(noise, weighted=False, n_clusters=40):
     cr2 = np.sum((share * e) ** 2 / (1 - 2 * share + np.sum(share**2)))
     weights = np.repeat(w, 2) if weighted else None
     return X, y, np.repeat(g, 2), weights, np.sqrt(cr1), np.sqrt(cr2)
+
+
+def weight_derivatives(att, n, step=1e-3):
+    """Derivative of an estimate in the relative weight of each unit, shape ``(n, ...)``.
+
+    ``att`` maps a vector of ``n`` relative weights to the estimate, or to several.
+    """
+    slopes = []
+    for i in range(n):
+        up, down = np.ones(n), np.ones(n)
+        up[i] += step
+        down[i] -= step
+        slopes.append((np.asarray(att(up)) - np.asarray(att(down))) / (2 * step))
+    return np.array(slopes, dtype=float)
+
+
+def derivative_se(att, n, step=1e-3):
+    """SE from the derivative of an estimate in the weight of each unit.
+
+    An influence function is that derivative (times n), so this checks an analytical SE
+    without using its formula. ``att`` maps a weight vector of length ``n`` to the estimate.
+    """
+    return float(np.sqrt(np.sum(np.square(weight_derivatives(att, n, step)))))
