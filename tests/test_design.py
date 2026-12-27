@@ -807,13 +807,13 @@ class TestFailurePolicy:
         from diff_diff.design import _lost_wave_refusal
 
         base = 2.0**52
-        frame = pd.DataFrame({"period": [float(t) for t in range(20) if t != 17]})
+        frame = pd.DataFrame({"period": [base + t for t in range(1, 21) if t != 18]})
         message, _ = _lost_wave_refusal(
             "s",
             StackedDiD(kappa_pre=2, kappa_post=3),
             frame,
-            [16.0],
-            {12.0: base + 13, 16.0: base + 17},
+            [base + 17],
+            {base + 13: base + 13, base + 17: base + 17},
             "period",
         )
         assert f"needs period(s) {2**52 + 18}," in message
