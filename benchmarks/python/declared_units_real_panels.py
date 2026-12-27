@@ -23,7 +23,7 @@ Rules, 20 or 10 markets named, all fixed before any result was seen:
 
   random                    at random (20 lists per date)
   lowgrowth, highgrowth     by the last 12 weeks against the 12 before
-  lowyoy, highyoy           by the last 12 weeks against the same weeks a year before
+  lowyoy, highyoy           by the last 12 weeks against the 12 that end 52 weeks earlier
   halfgrowth                half by lowgrowth, half at random (5 lists per date)
   largest                   the largest by the 104 weeks before
   twolargest                the two largest, the rest at random (5 lists per date)
@@ -245,7 +245,10 @@ def compare_with_library(task):
     change = values[HISTORY:].mean(axis=0) - history[-N_PRE:].mean(axis=0)
     estimate, se = scored_estimates(change[None, :], treated, np.abs(values).max())
     assert mine["passes"] == result.size_controlled[label]
+    mde = float(result.mde[label])
+    assert np.isfinite(mde) == (mine["mde"] is not None)
     return max(
+        abs(mine["mde"] - mde) if np.isfinite(mde) else 0.0,
         abs(mine["dates_rate"] - float(result.power_results[label][0].rejection_rate)),
         abs(mine["units_rate"] - float(result._units_cells[label].rejection_rate)),
         abs(estimate[0] - fit.att),
@@ -267,6 +270,7 @@ def main():
     parser.add_argument("--processes", type=int, default=4)
     args = parser.parse_args()
 
+    args.data_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
     with Pool(args.processes) as pool:
         panels = load_panels(args.data_dir, pool)

@@ -180,8 +180,8 @@ of total sales). With 20 of 50 markets named:
      - about -5
 
 Seasons that differ by market are part of this, but not all: naming the markets that
-are weakest against the same weeks a year before still gives about +8 and +2. And
-how often a 5% test calls the false effect real:
+are weakest against the 12 weeks that end 52 weeks earlier still gives about +8 and
++2. And how often a 5% test calls the false effect real:
 
 .. list-table::
    :header-rows: 1

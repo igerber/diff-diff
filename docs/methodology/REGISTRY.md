@@ -8319,7 +8319,7 @@ size record       the candidate's two size checks and their cause, kept on the s
   | weakest growth, last 12 weeks against the 12 before | 79% / 36% | 45.1% / 38.0% | 66% | 45.9% | 3% | 33.4% |
   | strongest growth, the same | 80% / 37% | 45.7% / 39.5% | 57% | 49.3% | 2% | 37.8% |
   | half by weakest growth, half at random | 97% / 85% | 15.6% / 11.6% | 89% | 20.1% | 52% | 16.7% |
-  | weakest / strongest against the same weeks a year before | - | - | 79% / 81% | 37.1% / 33.7% | 65% / 67% | 16.2% / 20.3% |
+  | weakest / strongest growth, last 12 weeks against the 12 that end 52 weeks earlier | - | - | 79% / 81% | 37.1% / 33.7% | 65% / 67% | 16.2% / 20.3% |
   | lowest level, last 12 weeks | 98% / 91% | 20.6% / 22.7% | - | - | - | - |
   | lowest level, last 52 weeks | 98% / 98% | 6.0% / 5.8% | - | - | - | - |
   | the 20 largest | - | - | 100% | 6.8% | 75% | 18.4% |
