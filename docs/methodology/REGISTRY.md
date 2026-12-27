@@ -4868,7 +4868,9 @@ contract changes.
   its pair times that derivative, so the three are combined with row counts (`w_j = n / n_j`), not
   weight totals. The survey weight is then already included: `inf / n` goes to
   `compute_survey_if_variance()` or `compute_replicate_if_variance()` as it is. Without covariates the
-  SE of `reg` equals that of R's `svyglm` three-way interaction. Through 4.3.0 the factors were weight
+  Taylor-linearized SE of `reg` equals that of R's `svyglm` three-way interaction. With replicate
+  weights the library reweights the influence function and does not refit per replicate, as R does;
+  the two differ in small samples. Through 4.3.0 the factors were weight
   totals, and `reg` applied the weight twice to part of the influence function (#1248).
 - **Deviation from R:** the `dr` SE with covariates equals `triplediff` >= 0.3.0, not older versions. In
   those, in `DRDID` before 1.4.0 (a single DiD), and here through 4.3.0, the term of the comparison group's pre-period outcome
