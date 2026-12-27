@@ -47,7 +47,7 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
 - With several adoption cohorts, the spline ATT(d) and ACRT(d) are not reported at doses outside
   a cohort's dose range (its lowest to highest modelled dose; under a survey design, among units
   with positive weight). The default grid, chosen before the cells are fitted, stops at the
-  common range of the cohorts that have a post-treatment period and its base period in the panel
+  common range of the cohorts that have a post-treatment period and a base period in the panel
   (one of them whose cells are all skipped can still narrow it; grid points are lost, values are
   not changed). When those ranges do not overlap, the pooled grid is kept, and a dose outside the
   range of a cohort that actually contributes is NaN, with a warning.
@@ -55,7 +55,12 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
   estimate is NaN, with a warning. If a contributing cohort has a single dose, its slope is not
   identified: ACRT(d) and overall ACRT are NaN, with a warning. More generally, a target that a
   contributing cohort's few distinct doses do not identify under the spline (two doses under the
-  default cubic) is NaN, with a warning.
+  default cubic) is NaN, with a warning. ATT(d), ACRT(d) and overall ACRT are also NaN, with a
+  warning, when a contributing cohort's doses cover too small a share of the pooled range for the
+  spline to be fitted (about 1% or less under the default cubic). This check covers curves that vary
+  on the scale of the cohort's dose range. A curve with a much narrower spike at a knot, or with
+  outcome noise millions of times smaller than the curve, can still be reported from a reduced fit
+  with a wrong estimate and interval.
   With ``treatment_type="discrete"`` the cohorts must share their dose levels, and an off-level
   ``dvals`` value raises ``ValueError``
 

@@ -2034,6 +2034,315 @@ class TestEfficientDiDHausman:
         assert "parallel_trends" in dr.skipped_checks
         assert "hausman_pretest" in dr.skipped_checks["parallel_trends"]
 
+    @staticmethod
+    def _gap_panel(seed: int = 4, n: int = 80) -> pd.DataFrame:
+        """Periods 1, 3, 4, 5, 6 (period 2 missing); cohorts 3 and 4 plus controls.
+
+        Mirrors ``TestHausmanPretest._gap_panel``: both PT-All and PT-Post list
+        ``groups=[3, 4]`` from the panel, while PT-Post drops cohort 3 from its
+        estimated ``group_time_effects`` (missing baseline period 2).
+        """
+        rng = np.random.default_rng(seed)
+        rows = []
+        unit = 0
+        for g, effect in ((3, 6.0), (4, 2.0), (0, 0.0)):
+            for _ in range(n):
+                level = rng.normal()
+                for t in (1, 3, 4, 5, 6):
+                    y = level + 0.2 * t + rng.normal(0, 0.5)
+                    if g and t >= g:
+                        y += effect
+                    rows.append({"unit": unit, "time": t, "first_treat": g, "y": y})
+                unit += 1
+        return pd.DataFrame(rows)
+
+    def test_hausman_full_panel_records_all_cohorts_without_exclusion(self, edid_fit):
+        fit, sdf = edid_fit
+        dr = DiagnosticReport(
+            fit,
+            data=sdf,
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+        )
+        d = dr.to_dict()
+        pt = d["parallel_trends"]
+        expected = sorted(float(g) for g in fit.groups)
+        assert pt["cohorts_compared"] == expected
+        assert pt["cohorts_excluded"] == []
+        assert not any("left out" in w or "do not estimate" in w for w in d["warnings"])
+        assert "left out" not in dr.summary()
+        full = dr.full_report()
+        assert "- cohorts_compared:" in full
+        assert "- cohorts_excluded:" not in full
+
+    def test_hausman_gap_panel_surfaces_left_out_cohorts_auto_and_precomputed(self):
+        from diff_diff import BusinessReport, EfficientDiD
+
+        df = self._gap_panel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit_all = EfficientDiD(pt_assumption="all").fit(
+                df, outcome="y", unit="unit", time="time", first_treat="first_treat"
+            )
+            fit_post = EfficientDiD(pt_assumption="post").fit(
+                df, outcome="y", unit="unit", time="time", first_treat="first_treat"
+            )
+            pt_native = EfficientDiD.hausman_pretest(
+                df, outcome="y", unit="unit", time="time", first_treat="first_treat"
+            )
+        assert pt_native.cohorts_compared == (4.0,)
+
+        # 1) Automatic path on PT-All and PT-Post fits
+        for fit in (fit_all, fit_post):
+            dr = DiagnosticReport(
+                fit,
+                data=df,
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="first_treat",
+            )
+            d = dr.to_dict()
+            pt = d["parallel_trends"]
+            assert pt["method"] == "hausman"
+            assert pt["cohorts_compared"] == [4.0]
+            assert pt["cohorts_excluded"] == [3.0]
+            hausman_warns = [w for w in pt.get("warnings", []) if "Hausman pretest" in w]
+            assert len(hausman_warns) == 1
+            assert "do not estimate the same cohorts" in hausman_warns[0]
+            assert "cohort(s) 3" in hausman_warns[0]
+            assert any("parallel_trends:" in w and "3" in w for w in d["warnings"])
+            assert "comparing cohort(s) 4 only; cohort(s) 3 left out" in dr.summary()
+            full = dr.full_report()
+            assert "- cohorts_compared: `4`" in full
+            assert "- cohorts_excluded: `3`" in full
+
+        # 2) Precomputed native HausmanPretestResult path
+        dr_pre = DiagnosticReport(fit_all, precomputed={"parallel_trends": pt_native})
+        dp = dr_pre.to_dict()
+        pt_p = dp["parallel_trends"]
+        assert pt_p["method"] == "hausman"
+        assert pt_p["cohorts_compared"] == [4.0]
+        assert pt_p["cohorts_excluded"] == [3.0]
+        assert any("cohort(s) 3" in w and "left out" in w for w in pt_p.get("warnings", []))
+        assert any("parallel_trends:" in w and "cohort(s) 3" in w for w in dp["warnings"])
+        assert "comparing cohort(s) 4 only; cohort(s) 3 left out" in dr_pre.summary()
+        assert "- cohorts_excluded: `3`" in dr_pre.full_report()
+
+        # 3) Replayed schema-dict round-trip does not duplicate warnings
+        dr_replay = DiagnosticReport(
+            fit_all, precomputed={"parallel_trends": dp["parallel_trends"]}
+        )
+        dr_replay_d = dr_replay.to_dict()
+        assert dr_replay_d["parallel_trends"]["cohorts_compared"] == [4.0]
+        assert dr_replay_d["parallel_trends"]["cohorts_excluded"] == [3.0]
+        assert dr_replay_d["parallel_trends"]["warnings"] == pt_p["warnings"]
+
+        # 4) BusinessReport parity on automatic and precomputed paths
+        for br in (
+            BusinessReport(
+                fit_all,
+                data=df,
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="first_treat",
+            ),
+            BusinessReport(fit_all, precomputed={"parallel_trends": pt_native}),
+        ):
+            bd = br.to_dict()
+            assert bd["pre_trends"]["cohorts_compared"] == [4.0]
+            assert bd["pre_trends"]["cohorts_excluded"] == [3.0]
+            assert any(c["topic"] == "hausman_cohorts_excluded" for c in bd["caveats"])
+            assert "comparing cohort(s) 4 only; cohort(s) 3 left out" in br.summary()
+            br_full = br.full_report()
+            assert "- Cohorts compared: `4`" in br_full
+            assert "- Cohorts left out: `3`" in br_full
+
+    def test_hausman_inconclusive_no_common_cohorts_auto_and_precomputed(self):
+        from diff_diff import BusinessReport, EfficientDiD
+
+        df = self._gap_panel()
+        df_only3 = df[df["first_treat"] != 4]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit_only3 = EfficientDiD(pt_assumption="all").fit(
+                df_only3, outcome="y", unit="unit", time="time", first_treat="first_treat"
+            )
+            pt_empty = EfficientDiD.hausman_pretest(
+                df_only3, outcome="y", unit="unit", time="time", first_treat="first_treat"
+            )
+        assert pt_empty.cohorts_compared == ()
+
+        for dr in (
+            DiagnosticReport(
+                fit_only3,
+                data=df_only3,
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="first_treat",
+            ),
+            DiagnosticReport(fit_only3, precomputed={"parallel_trends": pt_empty}),
+        ):
+            d = dr.to_dict()
+            pt = d["parallel_trends"]
+            assert pt["method"] == "hausman"
+            assert pt["verdict"] == "inconclusive"
+            assert pt["cohorts_compared"] == []
+            assert pt["cohorts_excluded"] == [3.0]
+            assert any("cohort(s) 3" in w and "left out" in w for w in d["warnings"])
+            summary = dr.summary()
+            assert "Hausman PT-All vs PT-Post pretest is inconclusive" in summary
+            assert "cohort(s) 3 left out" in summary
+            assert "pre-period inference was undefined" not in summary
+            full = dr.full_report()
+            assert "- cohorts_compared: `none`" in full
+            assert "- cohorts_excluded: `3`" in full
+
+        br = BusinessReport(fit_only3, precomputed={"parallel_trends": pt_empty})
+        br_summary = br.summary()
+        assert "Hausman PT-All vs PT-Post pretest is inconclusive" in br_summary
+        assert "cohort(s) 3 left out" in br_summary
+        br_full = br.full_report()
+        assert "p = nan" not in br_full
+        assert "- Cohorts compared: `none`" in br_full
+        assert "- Cohorts left out: `3`" in br_full
+
+    def test_hausman_warning_about_few_clusters_reaches_the_user(self):
+        """The report keeps the pretest's warnings and does not swallow them."""
+        from diff_diff import BusinessReport
+
+        rng = np.random.default_rng(3)
+        data = pd.DataFrame(
+            [(u, t, (3, 4, 0)[u % 3], u % 10) for u in range(90) for t in range(1, 7)],
+            columns=["unit", "time", "ft", "cl"],
+        )
+        treated = (data["ft"] > 0) & (data["time"] >= data["ft"])
+        data["y"] = 2.0 * treated + rng.normal(size=90)[data["unit"]] + rng.normal(size=len(data))
+        cols = dict(outcome="y", unit="unit", time="time", first_treat="ft")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = EfficientDiD(cluster="cl").fit(data, **cols)
+        for report in (DiagnosticReport, BusinessReport):
+            with pytest.warns(UserWarning, match="Only 10 clusters"):
+                schema = report(fit, data=data, **cols).to_dict()
+            if report is DiagnosticReport:
+                assert schema["parallel_trends"]["cohorts_excluded"] == []
+                assert any("Only 10 clusters" in m for m in schema["parallel_trends"]["warnings"])
+
+    def test_hausman_precomputed_ignores_malformed_cohorts_compared(self, edid_fit):
+        from types import SimpleNamespace
+
+        fit, _ = edid_fit
+        for bad in ([True], [float("nan")], ["3"], "4"):
+            stub = SimpleNamespace(
+                statistic=1.2,
+                p_value=0.4,
+                df=1,
+                recommendation="pt_all",
+                cohorts_compared=bad,
+            )
+            dr = DiagnosticReport(fit, precomputed={"parallel_trends": stub})
+            pt = dr.to_dict()["parallel_trends"]
+            assert "cohorts_compared" not in pt
+            assert "cohorts_excluded" not in pt
+
+    def test_hausman_cohort_boundary_float_replay_and_json_edge_cases(self):
+        import json
+        from types import SimpleNamespace
+
+        from diff_diff import BusinessReport
+        from diff_diff.diagnostic_report import _hausman_cohort_fields
+
+        # 1) Numeric boundary: warning naming only cohort 30 must NOT suppress cohort 3
+        fit_3_30 = SimpleNamespace(groups=[3, 30, 40])
+        comp, excl, warns = _hausman_cohort_fields(
+            fit_3_30,
+            raw_compared=(40.0,),
+            existing_warnings=[
+                "Hausman pretest: PT-All and PT-Post do not estimate the same cohorts "
+                "on this panel (cohort(s) 30 are estimated under PT-All only)."
+            ],
+        )
+        assert comp == [40.0]
+        assert excl == [3.0, 30.0]
+        assert any("cohort(s) 3, 30 are left out" in w for w in warns)
+
+        # 2) Float cohorts format without losing fractional parts
+        fit_float = SimpleNamespace(groups=[2020.5, 2021.5])
+        comp_f, excl_f, warns_f = _hausman_cohort_fields(fit_float, raw_compared=(2021.5,))
+        assert comp_f == [2021.5]
+        assert excl_f == [2020.5]
+        assert any("2021.5" in w and "2020.5" in w for w in warns_f)
+
+        # 3) Replaying a schema dict into a different fit drops stale exclusions
+        #    and flags cohorts in cohorts_compared absent from the new fit's groups
+        fit_other = SimpleNamespace(groups=[4, 5])
+        comp_r, excl_r, warns_r = _hausman_cohort_fields(
+            fit_other,
+            raw_compared=[4.0, 9.0],
+            raw_excluded=[3.0],
+        )
+        assert comp_r == [4.0, 9.0]
+        assert excl_r == [5.0]
+        assert any("cohort(s) 5 are left out" in w for w in warns_r)
+        assert any("cohort(s) 9 not present" in w for w in warns_r)
+
+        # 4) Empty cohorts_compared with no fit.groups and an unrelated Hausman warning
+        #    still emits the no-cohorts inconclusive warning; overlapping compared and
+        #    explicit_excluded when fit.groups is absent stays disjoint.
+        stub_no_groups = SimpleNamespace()
+        comp_e, excl_e, warns_e = _hausman_cohort_fields(
+            stub_no_groups,
+            raw_compared=(),
+            existing_warnings=["Hausman pretest: ridge regularization applied."],
+        )
+        assert comp_e == []
+        assert excl_e is None
+        assert any("compared no cohorts" in w for w in warns_e)
+        comp_ov, excl_ov, _ = _hausman_cohort_fields(
+            stub_no_groups,
+            raw_compared=[3.0, 4.0],
+            raw_excluded=[3.0, 5.0],
+        )
+        assert comp_ov == [3.0, 4.0]
+        assert excl_ov == [5.0]
+
+        # 5) JSON serializability on DR and BR schemas for gap panel
+        df = self._gap_panel()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            from diff_diff import EfficientDiD
+
+            fit_all = EfficientDiD(pt_assumption="all").fit(
+                df, outcome="y", unit="unit", time="time", first_treat="first_treat"
+            )
+        dr = DiagnosticReport(
+            fit_all,
+            data=df,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="first_treat",
+        )
+        br = BusinessReport(
+            fit_all,
+            data=df,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="first_treat",
+        )
+        dr_json = json.loads(json.dumps(dr.to_dict()))
+        br_json = json.loads(json.dumps(br.to_dict()))
+        assert dr_json["parallel_trends"]["cohorts_compared"] == [4.0]
+        assert dr_json["parallel_trends"]["cohorts_excluded"] == [3.0]
+        assert br_json["pre_trends"]["cohorts_compared"] == [4.0]
+        assert br_json["pre_trends"]["cohorts_excluded"] == [3.0]
+
 
 # ---------------------------------------------------------------------------
 # SDiD native

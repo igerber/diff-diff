@@ -93,3 +93,15 @@ jobs:
             exit 1
           fi
           pytest "${suites[@]}" -q -rs -n auto --dist worksteal
+
+      - name: Run them again without the rest of the repository
+        # The matrix in rust-test.yml, which tooling pull requests skip, copies tests/ away
+        # from the repository. There these suites have to skip themselves, not fail. Only the
+        # library comes along: with the checkout on the path, `import tools...` would work.
+        shell: bash
+        run: |
+          mapfile -t suites < <(grep -E '^tests/test_.*\.py$' .github/tooling-tests.txt)
+          mkdir "$RUNNER_TEMP/isolated"
+          cp -r tests diff_diff "$RUNNER_TEMP/isolated"
+          cd "$RUNNER_TEMP/isolated"
+          PYTHONPATH=. pytest "${suites[@]}" -q -n auto --dist worksteal

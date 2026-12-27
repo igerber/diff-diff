@@ -2802,12 +2802,12 @@ class TestShareAndDoseMixVariance:
         assert np.isnan(res.se) and np.isnan(res.dose_response_att.se).all()
 
     def test_single_unit_warning_names_only_returned_targets(self):
-        """Cohort 4 has no baseline for a post cell (no period 3), only a placebo cell."""
+        """The panel ends before cohort 4 is treated: it has only a placebo cell."""
         for n_early in (10, 1):
             cohort = np.repeat([2, 4, 0], [n_early, 1, 25])
             n = len(cohort)
-            noise = np.random.default_rng(4).normal(size=(n, 3))
-            df = _share_panel(cohort, np.ones(n), np.ones(n), noise, periods=(1, 2, 4))
+            noise = np.random.default_rng(4).normal(size=(n, 2))
+            df = _share_panel(cohort, np.ones(n), np.ones(n), noise, periods=(1, 2))
             with pytest.warns(UserWarning, match="a single treated unit in total") as caught:
                 ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
             message = next(str(w.message) for w in caught if "in total" in str(w.message))

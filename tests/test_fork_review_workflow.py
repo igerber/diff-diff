@@ -194,12 +194,14 @@ def test_only_a_comment_on_the_pr_itself_starts_a_forks_review(event):
 @pytest.mark.parametrize("state", ["open", "closed"])
 def test_our_own_prs_need_no_commit(event, state):
     result = _resolve(_pr(fork=False, state=state), "/ai-review again, please", event)
-    assert result["failed"] is None and result["calls"] == []
+    assert result["failed"] is None
+    # From the PR's base, not `context.sha`: on `pull_request` that is GitHub's test merge.
+    assert result["calls"] == [["compare", f"{BASE}...{HEAD}"]]
     assert result["outputs"] == {
         "number": 7,
         "title": "Fix x",
         "body": "Fixes #1",
-        "base_sha": BASE,
+        "base_sha": MERGE_BASE,
         "tools_sha": BASE,
         "head_sha": HEAD,
         "head_repo_full_name": REPO,
