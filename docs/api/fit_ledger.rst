@@ -83,7 +83,8 @@ report, so that a reader sees every specification that was tried.
 - For a project, ``label`` and ``script`` select fits (``*`` and ``?`` are
   wildcards). ``since`` selects fits from a time on, in any ledger. ISO text
   without an offset is read as UTC, like ``recorded_at``; a ``datetime`` needs a
-  time zone. The section always says how many entries are left out.
+  time zone. The section says how many entries are left out, unless the
+  ledger is empty.
 
 Fits that are equal in class, settings, data and recorded result share one row,
 with all their row numbers. A fit without one overall estimate (an event study
@@ -97,7 +98,8 @@ Of a failed call and of a recorder error only the type is shown, since the messa
 quote data. An entry that cannot be read, because the record was edited, is
 listed as such, and the section starts by saying that entries can be missing when
 the records do not verify or a file is incomplete. For a project, its last part
-names every line of a record file that was changed. ``report()`` writes no file.
+names every line of a record file that no longer matches its digest. An edit that
+also recomputes the digests is not detected. ``report()`` writes no file.
 
 Project ledger
 --------------
