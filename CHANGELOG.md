@@ -27,8 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   intervals that covered in 81% of simulated draws (74% with the bootstrap) and now cover in
   98%. Point estimates and fits without `survey_design`
   do not change.
-- **Simultaneous bands of survey fits use the Bonferroni critical value**: the t quantile at
-  `alpha / (2 m)` for the `m` horizons in the band, with the smallest of their degrees of
+- **Simultaneous bands of survey fits use the Bonferroni critical value** (the bands of fits with
+  `n_bootstrap > 0` and at least two horizons with inference): the upper `alpha / (2 m)` quantile of
+  the t distribution for the `m` horizons in the band, with the smallest of their degrees of
   freedom, instead of the quantile of the bootstrap maximum, which is unreliable with few PSUs.
   95% bands over 2 and 4 horizons covered in 84% and 75% of simulated draws with 5 PSUs per arm
   (31% and 8% where 2 comparison PSUs dominate) and now cover in about 95% or more. The band relies on
@@ -147,7 +148,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fits). This applies to results objects, tables, DataFrames and `effects=`/`se=`; for the
   last two, a period with a positive standard error counts as an estimate. For intervals,
   refit with that period as the reference, or omit `reference_period`. Naming the
-  reference that the fit used shifts nothing and now keeps the stored intervals.
+  reference that the fit used shifts nothing and now keeps the stored intervals. A result with
+  several reference periods, or of `ChainedDiD`, cannot be shifted to another period and raises
+  `ValueError`.
 
 ### Added
 - **`ContinuousDiD` warns when `dr` fitted propensities reach the solver's numerical floor**
@@ -243,12 +246,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overall ATT goes from 0.0657 to 0.0714, the value refitting gives. On a
   panel with a few near-certain units at the default `pscore_trim`, it goes from 1.294 to 0.084, as
   refitting gives. Estimates are unchanged.
-- **`ContinuousDiD` with covariates no longer reports a cell whose control regression silently drops a
-  nearly collinear direction**: at a singular-value ratio of about `1e-7` the solver's rank check
-  passed but the solve dropped a direction, and the estimate depended on how the covariates were
-  written, with no warning (`reg` ATT 0.60 against 0.37 for the same data coded without the near
-  collinearity). Such a cell is now withheld whole under `reg` and `dr`, with a warning naming the
-  cell and the covariates. Part of #1004.
 - **`ChaisemartinDHaultfoeuille.fit(heterogeneity=...)` uses HC2 standard errors**, as R
   `DIDmultiplegtDYN` does by default. The HC1 standard errors used before were far too small
   when a few switchers determine the coefficient. The standard error, t-statistic, p-value
@@ -375,7 +372,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collinear covariate that differs from the others**: the fit printed only the generic "Rank-deficient
   design matrix" warning, and its estimates depended on how the covariates were written. On a panel
   with doses 1 and 2 and covariates `z` and `z + 2**-26 u`, `ACRT(2)` was 6.97 (SE 0.97), against 1.96
-  (SE 0.03) with `z` and `u`. Such a cell is now withheld whole under `reg` and `dr`, with a warning
+  (SE 0.03) with `z` and `u`. At a singular-value ratio of about `1e-7` there was no warning at all, because
+  the solver's rank check passed but the solve dropped a direction. Such a cell is now withheld whole under `reg` and `dr`, with a warning
   naming the cell and the covariates. A covariate that duplicates others up to rounding (the same
   variable in other units, standardized, or a sum of the others) is still dropped without effect, unless
   it tips the rank check near its `1e-7` cutoff, which withholds the cell with the warning; a
@@ -652,7 +650,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard error of at most `1e-12` of the outcome's largest magnitude (for ACRT, in outcome units
   per dose) is now NaN, with its p-value and interval, and one `RuntimeWarning` names the estimates.
   Point estimates do not change. Applies with and without the bootstrap and to
-  `aggregate("event_study")`; other estimators already follow this rule (#1080).
+  `aggregate("event_study")`. Some estimators, such as `ImputationDiD` (apart from its pre-treatment
+  leads) and `TwoStageDiD`, do not check for this yet (#1080).
 - **`TripleDifference` with unequal survey weights gave wrong standard errors, and in the staggered
   design wrong effects**: the influence functions mixed row counts with weight totals. Standard errors
   of weighted fits change in both designs and with every method, and so do staggered effects where a
