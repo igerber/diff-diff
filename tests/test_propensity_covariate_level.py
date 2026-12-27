@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 import diff_diff as dd
+from tests.conftest import assert_nan_inference
 
 METHODS = ("ipw", "dr")
 
@@ -270,19 +271,25 @@ def test_a_dropped_direction_is_reported(fit, method):
 
 def test_lpdid_reports_a_truncated_direction():
     """At 7e6 standard deviations least squares keeps every column but truncates a direction."""
-    data = _panel(spread=1.7e9 / 7e6)
+    data = _panel(spread=1.7e9 / 7e6).assign(one=1)
 
-    def fit(action):
+    def fit(action, cluster=None):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            dd.LPDiD(reweight=True, rank_deficient_action=action).fit(
+            result = dd.LPDiD(reweight=True, rank_deficient_action=action, cluster=cluster).fit(
                 data, outcome="y", unit="unit", time="time", treatment="on", covariates=["seen"]
             )
-        return [str(c.message) for c in caught if RANK_WARNING in str(c.message)]
+        return result, [str(c.message) for c in caught if RANK_WARNING in str(c.message)]
 
-    assert fit("warn")
-    assert fit("error")  # "error" raises for a dropped column only
-    assert not fit("silent")
+    assert fit("warn")[1]
+    assert fit("error")[1]  # "error" raises for a dropped column only
+    assert not fit("silent")[1]
+
+    # One cluster: no standard error, but the effect rests on the same fit.
+    result, messages = fit("warn", cluster="one")
+    assert np.isfinite(result.att)
+    assert_nan_inference({k: getattr(result, k) for k in ("se", "t_stat", "p_value", "conf_int")})
+    assert messages
 
 
 def test_lpdid_dropped_column_is_reported_once_by_the_fit():
