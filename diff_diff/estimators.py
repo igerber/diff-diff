@@ -22,6 +22,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import LoneSides, sampling_levels, two_by_two
 from diff_diff._working_names import _unused_name, _unused_names
 from diff_diff.linalg import (
     LinearRegression,
@@ -40,6 +41,7 @@ from diff_diff.utils import (
     _AbsorbedProjection,
     _wild_absorbed_projection,
     _wild_bootstrap,
+    absorbed_fe_bound_leaves_no_df,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
@@ -434,7 +436,9 @@ class DifferenceInDifferences(BaseEstimator):
             Mirrors :meth:`TwoWayFixedEffects.fit(unit=...)`. Fit-time only — NOT
             a constructor kwarg, so it is not part of ``get_params()`` /
             ``set_params()`` (which return constructor-arg dicts).
-            Ignored when ``vcov_type`` is not ``"conley"``.
+            With any ``vcov_type`` it also tells the fit when the treated or the
+            comparison side is a single unit: inference is then NaN, with a warning.
+            It has no other effect unless ``vcov_type`` is ``"conley"``.
         time : str, optional
             Name of the calendar period column, for ``vcov_type="conley"`` only
             (``ValueError`` otherwise). The Conley sandwich sums spatial pairs within a
@@ -457,7 +461,9 @@ class DifferenceInDifferences(BaseEstimator):
             error at the float64 rounding level of the outcome (at most ``1e-12``
             of its largest magnitude) is NaN together with its t-statistic,
             p-value and confidence interval, with one ``RuntimeWarning``; the
-            point estimate is kept.
+            point estimate is kept. The same holds, with a
+            ``UserWarning``, when the treated or the comparison side rests on one
+            cluster or unit. Fits with replicate weights are not checked for that.
 
         Raises
         ------
@@ -696,9 +702,9 @@ class DifferenceInDifferences(BaseEstimator):
             _absorb_regressors = vars_to_demean[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(working_data, _absorb_regressors, weights=survey_weights)
             # Absorbed df MUST be measured before the in-place demean below
-            # overwrites the group columns with demeaned floats. Equals
-            # demean_by_groups' historical `sum_d (n_d - 1)` on a connected panel;
-            # smaller when the incidence graph splits (disconnected/hierarchical).
+            # overwrites the group columns with demeaned floats. For two
+            # effects on a connected panel this is `sum_d (n_d - 1)`; redundant
+            # levels (hierarchical or disconnected effects) make it smaller.
             _absorbed_df = absorbed_fe_rank(
                 working_data,
                 list(absorb),
@@ -904,6 +910,7 @@ class DifferenceInDifferences(BaseEstimator):
                         _nested_fe,
                         has_intercept_col=True,
                         weights=survey_weights,
+                        lower_bound=True,
                     )
 
         # The fit-time vcov_type (possibly remapped to "hc1" under a
@@ -933,6 +940,23 @@ class DifferenceInDifferences(BaseEstimator):
             _effect_cols=[att_idx],
         )
 
+        if (
+            absorbed_vars
+            and self.inference != "wild_bootstrap"
+            and resolved_survey is None
+            # Only where the inference uses the residual df.
+            and self.df_convention != "normal"
+            and (
+                self.df_convention == "residual"
+                or effective_cluster_ids is None
+                or _fit_vcov_type == "conley"
+            )
+        ):
+            assert reg.df_ is not None
+            reg._residual_df_unknown = absorbed_fe_bound_leaves_no_df(
+                _fe_cols_raw, absorbed_vars, survey_weights, reg.df_
+            )
+
         coefficients = reg.coefficients_
         residuals = reg.residuals_
         fitted = reg.fitted_values_
@@ -948,7 +972,6 @@ class DifferenceInDifferences(BaseEstimator):
         if _uses_replicate and absorbed_vars:
             # Estimator-level replicate variance: re-demean + re-solve per replicate
             from diff_diff.survey import compute_replicate_refit_variance
-            from diff_diff.utils import safe_inference
 
             _absorb_list = list(absorbed_vars)  # capture for closure
 
@@ -1057,6 +1080,7 @@ class DifferenceInDifferences(BaseEstimator):
                         _nested_wcb,
                         has_intercept_col=True,
                         weights=survey_weights,
+                        lower_bound=True,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
                 X,
@@ -1092,10 +1116,36 @@ class DifferenceInDifferences(BaseEstimator):
             ):
                 survey_metadata.df_survey = reg.survey_df_
 
+        withheld_reason = None
+        _unit = unit if unit is not None and unit in data.columns else None
+        _effects = [*(absorb or []), *(fixed_effects or [])]
+        lone = two_by_two(
+            data[treatment].to_numpy(),
+            data[time].to_numpy(),
+            sampling_levels(
+                unit=(_unit, data[_unit]) if _unit is not None else None,
+                cluster=(user_cluster, data[user_cluster]) if user_cluster is not None else None,
+                psu=getattr(resolved_survey, "psu", None),
+                survey=resolved_survey is not None,
+                conley=self.vcov_type == "conley",
+            ),
+            weights=survey_weights,
+            effects=(
+                [data[c] for c in _effects] if np.isfinite(att) and not _uses_replicate else []
+            ),
+            design=resolved_survey,
+        )
+        # A replicate design does not say which units its replicates resample.
+        if lone.withheld and not _uses_replicate:
+            se, _inference_df_used = np.nan, None
+            t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
+            withheld_reason = lone.withheld["overall"].reason
+            lone.warn(type(self).__name__, {"overall": "the overall ATT"})
         se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
         if screen.withheld:
             _inference_df_used = None
-            screen.warn(type(self).__name__, ("overall",))
+            if withheld_reason is None:  # one warning says why the SE is NaN
+                screen.warn(type(self).__name__, ("overall",))
 
         r_squared = compute_r_squared(y, residuals)
 
@@ -1153,7 +1203,8 @@ class DifferenceInDifferences(BaseEstimator):
             df_convention=self.df_convention,
             inference_df=_inference_df_used,
         )
-        results._headline_se_withheld = bool(screen.withheld)
+        results._headline_se_withheld = bool(screen.withheld) or withheld_reason is not None
+        results._inference_withheld_reason = withheld_reason
         self.results_ = results
 
         self._coefficients = coefficients
@@ -2141,6 +2192,7 @@ class DifferenceInDifferences(BaseEstimator):
                         _nested_mp,
                         has_intercept_col=True,
                         weights=survey_weights,
+                        lower_bound=True,
                     )
 
         # Note: Wild bootstrap for multi-period effects is complex (multiple coefficients)
@@ -2532,13 +2584,50 @@ class DifferenceInDifferences(BaseEstimator):
                 "conf_int": conf_int,
             }
 
+        # One cluster or unit on a side: judged per period, against the reference period.
+        lone = LoneSides(
+            data[treatment].to_numpy() == 1,
+            sampling_levels(
+                unit=(unit, data[unit]) if unit is not None else None,
+                cluster=(
+                    (cluster_resolved, data[cluster_resolved])
+                    if cluster_resolved is not None
+                    else None
+                ),
+                psu=getattr(resolved_survey, "psu", None),
+                survey=resolved_survey is not None,
+                conley=self.vcov_type == "conley",
+            ),
+            weights=survey_weights,
+            unit_effects=(
+                data[unit]
+                if unit is not None and unit in [*(absorb or []), *(fixed_effects or [])]
+                else None
+            ),
+            design=resolved_survey,
+        )
+        # A replicate design does not say which units its replicates resample.
+        if not _uses_replicate_mp:
+            row_periods = _time_values_for_matching(data[time])
+            at_reference = row_periods == reference_period
+            for period, row in rows.items():
+                here = row_periods == period
+                if np.isfinite(row["effect"]) and lone.check(
+                    period, here, ~here, reference=at_reference
+                ):
+                    t_stat, p_value, conf_int = safe_inference(
+                        row["effect"], np.nan, alpha=self.alpha
+                    )
+                    row.update(se=np.nan, t_stat=t_stat, p_value=p_value, conf_int=conf_int)
+            lone.warn(estimator_name, {p: f"period {p}" for p in rows})
+
         # The outcome as given: working_data may hold the demeaned one.
         screen = RoundingScreen(
             outcome_scale(
                 [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
             )
         )
-        withheld = screen.rows(rows, "period")
+        withheld = [*lone.withheld, *screen.rows(rows, "period")]
         es_df_used.update({p: float("nan") for p in withheld})
         screen.warn(estimator_name, ("period",))
 

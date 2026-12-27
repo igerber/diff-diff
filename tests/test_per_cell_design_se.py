@@ -8,8 +8,9 @@ same design variance routine as the aggregate SEs of the same fit.
 Before this change the cell SE ignored the design (one-cell panels, where the
 cell IS the overall ATT): CS + JK1 reported cell SE 0.156789 against an overall
 SE of 0.342755; staggered DDD reported 0.217289 against 0.325258 under both
-JK1 replicates and ``SurveyDesign(psu=...)`` (0.223954 and 0.335397 since the
-weighted influence functions were corrected, #1248).
+JK1 replicates and ``SurveyDesign(psu=...)``. (Both DDD numbers predate #1248,
+which put the weighted influence functions on one scale; the values pinned below
+are the later ones.)
 """
 
 import warnings
@@ -349,8 +350,8 @@ class TestOneCellCoherence:
         (cell_w,) = _estimable_cells(weights_only).values()
         np.testing.assert_allclose(cell["effect"], res.att, rtol=1e-12)
         np.testing.assert_allclose(cell["se"], res.se, rtol=1e-10)
-        # Both equal the numerical derivatives of the effect in the weights, by cluster
-        # and by unit (until #1248 the weighted SEs were 0.325258 and 0.217289).
+        # Recaptured after #1248 (scale of the weights). Both equal the SE from
+        # numerical derivatives of the effect in the unit weights.
         np.testing.assert_allclose(cell["se"], 0.335397, rtol=1e-5)
         np.testing.assert_allclose(cell_w["se"], 0.223954, rtol=1e-5)
         np.testing.assert_allclose(cell["p_value"], res.p_value, rtol=1e-8)
@@ -593,16 +594,17 @@ UNCHANGED_CS = {
     # convention - the full design enters the aggregate SEs only).
     "strata": _CS_WEIGHTED,
 }
-# captured again when the scale of the weighted cells was corrected (#1248)
+# Recaptured after #1248 (scale of the weights); the cells with one comparison
+# group equal the SE from numerical derivatives.
 _DDD_WEIGHTED = {
-    (3.0, 2.0): 0.24145009510254722,
+    (3.0, 2.0): 0.24145009510254728,
     (3.0, 3.0): 0.2803886563548904,
-    (3.0, 4.0): 0.3269072838598285,
+    (3.0, 4.0): 0.32690728385982853,
     (3.0, 5.0): 0.3198507019973821,
-    (4.0, 2.0): 0.2644472097570422,
-    (4.0, 3.0): 0.342507464265286,
-    (4.0, 4.0): 0.32253685779110547,
-    (4.0, 5.0): 0.2879679298912471,
+    (4.0, 2.0): 0.2644472097570423,
+    (4.0, 3.0): 0.34250746426528594,
+    (4.0, 4.0): 0.3225368577911055,
+    (4.0, 5.0): 0.28796792989124714,
 }
 UNCHANGED_DDD = {
     "none": {

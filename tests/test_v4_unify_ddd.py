@@ -138,15 +138,15 @@ BOOT_ES_OVERALL_ORACLE = dict(
     p_value=0.02,
     ci=(3.00823738849901, 3.8702221169961026),
 )
-# survey_design=SurveyDesign(weights="w"), aggregate="all"; captured again when the
-# weighted influence functions were corrected (#1248). That also changes the effect of
-# cell (3, 3), which weights its two comparison cohorts by their covariance.
+# survey_design=SurveyDesign(weights="w"), aggregate="all". Recaptured after #1248 (scale of
+# the weights); TestSEMatchesDerivatives in test_methodology_staggered_triple_diff.py checks
+# such values.
 SURVEY_ES_OVERALL_ORACLE = dict(
     att=3.2841987120277434,
-    se=0.2451646695421183,
-    t_stat=13.395889049435532,
-    p_value=1.3083840207498574e-23,
-    ci=(2.7974853057951594, 3.7709121182603274),
+    se=0.24516466954211835,
+    t_stat=13.395889049435528,
+    p_value=1.3083840207498774e-23,
+    ci=(2.797485305795159, 3.770912118260328),
     df=95.0,
 )
 SURVEY_GROUP_ORACLE = {

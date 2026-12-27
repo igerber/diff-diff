@@ -27,7 +27,7 @@ from diff_diff import TripleDifference
 from diff_diff.prep_dgp import generate_ddd_data
 from diff_diff.survey import SurveyDesign
 from diff_diff.utils import safe_inference
-from tests.conftest import assert_nan_inference, derivative_se
+from tests.conftest import assert_nan_inference, derivative_se, weight_derivatives
 
 # Resolve repo root from the package location (robust against pytest-xdist
 # chdir to temp directories, which breaks Path(__file__)-relative paths).
@@ -522,7 +522,9 @@ class TestRComparisonPrecomputed:
                 err_msg=f"ATT ({method} cov DGP1): Py={results.att:.6f}, R={r_att:.6f}",
             )
 
-    @pytest.mark.parametrize("method", ["dr", "reg", "ipw"])
+    # Not "dr": the stored SE has the sign error that triplediff 0.3.0 fixed (#1268);
+    # see TestSEMatchesDerivatives.test_matches_r.
+    @pytest.mark.parametrize("method", ["reg", "ipw"])
     def test_se_with_covariates_matches_r_dgp1(self, r_results, method):
         """SE with covariates within <1% of R (DGP1)."""
         data = _load_r_dgp_data(1)
@@ -584,7 +586,9 @@ class TestRComparisonPrecomputed:
                     err_msg=f"DR ATT (DGP{dgp} {cov_suffix}): Py={results.att:.6f}, R={r_att:.6f}",
                 )
 
-            # SE check
+            # SE check (with covariates the stored SE has the sign error of #1268)
+            if cov_list is not None:
+                continue
             np.testing.assert_allclose(
                 results.se,
                 r_se,
@@ -1061,7 +1065,8 @@ class TestAllDGPMethods:
             )
 
     @pytest.mark.parametrize("dgp", [1, 2, 3, 4])
-    @pytest.mark.parametrize("method", ["dr", "reg", "ipw"])
+    # Not "dr": the stored SE has the sign error of #1268, see test_matches_r.
+    @pytest.mark.parametrize("method", ["reg", "ipw"])
     def test_se_cov_all_dgps(self, r_results, dgp, method):
         """SE (with covariates) within <1% of R for all DGP-method combos."""
         data = _load_r_dgp_data(dgp)
@@ -1770,3 +1775,118 @@ class TestRankGuardedAnalyticalSE:
         assert np.isfinite(r_guard.se) and r_guard.se > 0  # not 1e17 garbage
         np.testing.assert_allclose(r_guard.se, r_full.se, rtol=1e-3)
         np.testing.assert_allclose(r_guard.att, r_full.att, rtol=1e-6)
+
+
+class TestSEMatchesDerivatives:
+    """The influence function of a row is the derivative of the ATT in its weight.
+
+    ``derivative_se`` is the plain root sum of squares; the survey SE carries
+    ``sqrt(n / (n - 1))`` on top.
+    """
+
+    N = 96
+
+    def _data(self, unequal=True):
+        n = self.N
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame(
+            {
+                "group": np.tile([0, 1], n // 2),
+                "partition": np.tile([0, 0, 1, 1], n // 4),
+                "post": np.repeat([0, 1], n // 2),
+            }
+        )
+        # The covariate of the treated cell shifts between the periods.
+        d["x"] = rng.normal(size=n) + 0.5 * d["group"] * d["partition"] * (1 + d["post"])
+        d["y"] = rng.normal(size=n) + d["x"] * (1 + d["post"]) + 0.4 * d["x"] ** 2
+        d["w"] = 1.0
+        if unequal:  # within groups, and in their means
+            d["w"] = rng.lognormal(0, 0.85, n) * (1 + 2 * d["group"])
+        return d
+
+    @staticmethod
+    def _fit(d, method, covariates, **design):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return TripleDifference(estimation_method=method).fit(
+                d,
+                outcome="y",
+                group="group",
+                partition="partition",
+                post="post",
+                covariates=covariates,
+                survey_design=SurveyDesign(weights="w", **design),
+            )
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    def test_unequal_survey_weights(self, method, covariates):
+        d, n = self._data(), self.N
+        expected = derivative_se(
+            lambda u: self._fit(d.assign(w=d["w"] * u), method, covariates).att, n
+        )
+        se = self._fit(d, method, covariates).se
+        assert se == pytest.approx(expected * np.sqrt(n / (n - 1)), rel=1e-5)
+
+    def test_dr_when_treated_covariates_shift(self):
+        """No survey weights matter here: the sign of the pre-period control fit does."""
+        d, n = self._data(unequal=False), self.N
+        expected = derivative_se(lambda u: self._fit(d.assign(w=u), "dr", ["x"]).att, n)
+        expected *= np.sqrt(n / (n - 1))
+        assert self._fit(d, "dr", ["x"]).se == pytest.approx(expected, rel=1e-5)
+        plain = TripleDifference(estimation_method="dr").fit(
+            d, outcome="y", group="group", partition="partition", post="post", covariates=["x"]
+        )
+        assert plain.se == pytest.approx(expected, rel=1e-5)
+
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    def test_replicate_weights(self, method):
+        """JK1 of an estimate that is linear in the weights, from the derivatives."""
+        d, n, n_rep = self._data(), self.N, 12
+        block = np.random.default_rng(0).permutation(n) % n_rep
+        names = [f"r{r}" for r in range(n_rep)]
+        for r, name in enumerate(names):
+            d[name] = d["w"] * np.where(block == r, 0.0, n_rep / (n_rep - 1))
+        slopes = weight_derivatives(
+            lambda u: self._fit(d.assign(w=d["w"] * u), method, ["x"]).att, n
+        )
+        totals = np.bincount(block, weights=slopes)
+        expected = np.sqrt(n_rep / (n_rep - 1) * np.sum(totals**2))
+        fit = self._fit(d, method, ["x"], replicate_weights=names, replicate_method="JK1")
+        assert fit.se == pytest.approx(expected, rel=1e-5)
+
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    def test_zero_weight_rows_are_no_rows(self, method):
+        d = self._data()
+        drop = np.arange(len(d)) % 7 == 0
+        zeroed = self._fit(d.assign(w=np.where(drop, 0.0, d["w"])), method, ["x"])
+        without = self._fit(d[~drop].reset_index(drop=True), method, ["x"])
+        n, m = len(d), int((~drop).sum())
+        assert zeroed.att == pytest.approx(without.att, rel=1e-8)
+        assert zeroed.se / np.sqrt(n / (n - 1)) == pytest.approx(
+            without.se / np.sqrt(m / (m - 1)), rel=1e-8
+        )
+
+    @pytest.mark.parametrize(
+        "method, att, se",
+        [
+            ("reg", 1.5015101410, 0.2272511098),
+            ("ipw", 1.6230350206, 0.3998092677),
+            ("dr", 0.2140729693, 0.2341489400),
+        ],
+    )
+    def test_matches_r(self, method, att, se):
+        """R triplediff 0.3.0 (commit 9f2df32), ``ddd(panel=FALSE)`` on the same rows.
+
+        Version 0.2.0 gives the same numbers except for the SE of "dr", 0.2714888.
+        """
+        n, rng = 3000, np.random.default_rng(11)
+        group, partition, post = (rng.integers(0, 2, n) for _ in range(3))
+        x = rng.normal(size=n) + 0.4 * group + 0.4 * partition + 1.0 * group * partition * post
+        y = rng.normal(size=n) + x * (1 + post) + group + partition + post
+        d = pd.DataFrame(dict(group=group, partition=partition, post=post, x=x, y=y))
+        fit = TripleDifference(estimation_method=method).fit(
+            d, outcome="y", group="group", partition="partition", post="post", covariates=["x"]
+        )
+        assert fit.att == pytest.approx(att, rel=1e-7)
+        assert fit.se == pytest.approx(se, rel=1e-7)

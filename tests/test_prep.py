@@ -4068,8 +4068,10 @@ class TestAggregateSurvey:
 
         rng = np.random.RandomState(99)
         rows = []
-        for state in range(4):
-            treated = 1 if state < 2 else 0
+        # Three treated states: two of them still have a baseline after the drop. With one,
+        # the standard error would be withheld (#1133).
+        for state in range(6):
+            treated = 1 if state < 3 else 0
             for period in [0, 1]:
                 te = 3.0 if (treated and period == 1) else 0.0
                 n_cell = 30
@@ -4099,7 +4101,7 @@ class TestAggregateSurvey:
             )
 
         # Non-estimable cell should be dropped from panel
-        assert len(panel) == 7  # 8 cells - 1 dropped
+        assert len(panel) == 11  # 12 cells - 1 dropped
         assert not ((panel["state"] == 0) & (panel["period"] == 0)).any()
 
         # No NaN in outcome mean or weight columns

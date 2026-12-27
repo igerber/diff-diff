@@ -37,7 +37,9 @@ Captured on the UNMODIFIED pre-merge tree, before any source edit::
 
 commit be694f493ac4e1640cdcccb5bdf7997a5b1f24dd. The capture script
 (``tests/_capture_v4_merge_ddd_oracles.py``) drives the removed class and is
-HISTORICAL: runnable only at that commit.
+HISTORICAL: runnable only at that commit. Three lanes pinned defects and were
+recaptured on the fixed code, each marked where it stands: ``cross_dr_cov``
+(#1268), ``cross_survey_pweight_reg`` and ``stag_dr_survey_pweight`` (#1248).
 
 Why two oracles, not one. ORACLE_2X2X2 guards the rewritten fit prologue,
 signature and dispatch. ORACLE_STAGGERED guards the ~1700-line relocation of
@@ -123,14 +125,15 @@ ORACLE_2X2X2 = {
         "t_stat": 5.686352554418942,
         "vcov_type": "hc1",
     },
+    # Recaptured after #1268 (sign in the SE); TestSEMatchesDerivatives checks the value.
     "cross_dr_cov": {
         "att": 2.0051590625940046,
-        "conf_int_lower": 1.6213078544981028,
-        "conf_int_upper": 2.3890102706899063,
+        "conf_int_lower": 1.6227581262394388,
+        "conf_int_upper": 2.38755999894857,
         "n_obs": 1600,
-        "p_value": 6.681912366997255e-24,
-        "se": 0.19569696877741513,
-        "t_stat": 10.246244870939538,
+        "p_value": 4.5804724679943626e-24,
+        "se": 0.19495758388635048,
+        "t_stat": 10.285104188421322,
     },
     "cross_ipw": {
         "att": 2.0192439829287636,
@@ -164,14 +167,15 @@ ORACLE_2X2X2 = {
         "t_stat": 5.686352554419014,
         "vcov_type": "hc1",
     },
+    # Recaptured after #1248 (scale of the weights); as above.
     "cross_survey_pweight_reg": {
-        "att": 2.1916660209559,
-        "conf_int_lower": 1.324875700947568,
-        "conf_int_upper": 3.0584563409642316,
+        "att": 2.191666020955836,
+        "conf_int_lower": 1.4625740000484448,
+        "conf_int_upper": 2.920758041863227,
         "n_obs": 1600,
-        "p_value": 7.820014665174102e-07,
-        "se": 0.4419133298063041,
-        "t_stat": 4.9594928985657285,
+        "p_value": 4.530329063039194e-09,
+        "se": 0.37171098391049834,
+        "t_stat": 5.896156196136382,
     },
     "panel_dr_cluster_unit": {
         "att": 1.9176442049480977,
@@ -333,15 +337,16 @@ ORACLE_STAGGERED = {
         "overall_att_es": 2.8383188776312487,
         "overall_se_es": 0.20378953973090694,
     },
-    # captured again when the scale of the weighted cells was corrected (#1248)
+    # Recaptured after #1248 (scale of the weights); TestSEMatchesDerivatives in
+    # test_methodology_staggered_triple_diff.py checks such values.
     "stag_dr_survey_pweight": {
         "group_time": {
             "3.0|2": {"effect": -0.15249353967405485, "se": 0.28426448363875717},
             "3.0|3": {"effect": 2.6133343414516457, "se": 0.3171696435580284},
             "3.0|4": {"effect": 2.6888855004876224, "se": 0.3746158427371101},
             "3.0|5": {"effect": 2.9347276471371493, "se": 0.3284867934689795},
-            "3.0|6": {"effect": 3.400335285909308, "se": 0.40100426275798645},
-            "4.0|2": {"effect": 0.16130979104457088, "se": 0.30760567591758387},
+            "3.0|6": {"effect": 3.400335285909308, "se": 0.40100426275798656},
+            "4.0|2": {"effect": 0.1613097910445709, "se": 0.3076056759175839},
             "4.0|3": {"effect": -0.7550528967872525, "se": 0.33284323070360705},
             "4.0|4": {"effect": 3.494966537949268, "se": 0.36782345298409},
             "4.0|5": {"effect": 3.717983004091062, "se": 0.39023747730908365},
@@ -351,12 +356,12 @@ ORACLE_STAGGERED = {
             "att": 3.2663431353063928,
             "conf_int_lower": 2.7962695546436493,
             "conf_int_upper": 3.736416715969136,
-            "p_value": 2.0568672091832214e-24,
-            "se": 0.2367829457497824,
-            "t_stat": 13.794672268154239,
+            "p_value": 2.056867209183237e-24,
+            "se": 0.23678294574978243,
+            "t_stat": 13.794672268154237,
         },
         "overall_att_es": 3.2841987120277434,
-        "overall_se_es": 0.2451646695421183,
+        "overall_se_es": 0.24516466954211835,
     },
 }
 
