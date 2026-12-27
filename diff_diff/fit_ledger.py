@@ -4471,6 +4471,7 @@ class FitLedger:
             errors = 0
             try:
                 runs = _ledger_files.distinct_runs(self._runs)[0]
+                changed = []
                 for run in runs:
                     name = code(str(run.get("file", "")))
                     for index, line in enumerate(run["lines"]):
@@ -4481,9 +4482,14 @@ class FitLedger:
                             "end",
                         ):
                             lines.append(f"{name}, line {index + 1}")
+                        elif status is not None and not _ledger_files.unchanged(line):
+                            changed.append(f"{name}, line {index + 1}")
                     if run.get("cut_off"):
                         sound = False
                         notes.append(f"The last line of {name} is incomplete.")
+                if changed:
+                    sound = False
+                    notes.append(f"Changed after they were recorded: {'; '.join(changed)}.")
                 seen = _ledger_files.overview(runs)
                 errors = seen.recorder_errors
                 if seen.over_limit:

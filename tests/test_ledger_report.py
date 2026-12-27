@@ -451,6 +451,37 @@ class TestListing:
         text = FitLedger().report(since="2026-01-01")
         assert "No fits are recorded; the filter was recorded since `2026-01-01" in text
 
+    def test_edited_text_never_breaks_the_encoding(self, every_kind, two_period):
+        # Any one text of a record replaced by text that UTF-8 cannot hold.
+        earlier = fit(two_period)
+        with FitLedger() as ledger:
+            Uses().fit(two_period, results=earlier)
+        whole = json.loads(every_kind.to_json())
+        whole["entries"] += json.loads(ledger.to_json())["entries"]
+
+        def places(value, at=()):
+            for key, item in (
+                value.items()
+                if isinstance(value, dict)
+                else enumerate(value) if isinstance(value, list) else ()
+            ):
+                yield from places(item, (*at, key))
+                if isinstance(item, str):
+                    yield (*at, key)
+
+        found = {}
+        for at in places(whole["entries"]):
+            found.setdefault((whole["entries"][at[0]]["class_name"], *at[1:]), at)
+        assert any(at[-1] == "content_digest" for at in found.values())
+        for at in found.values():
+            edited = json.loads(json.dumps(whole))
+            target = edited["entries"]
+            for key in at[:-1]:
+                target = target[key]
+            target[at[-1]] = "ab\ud800`|cd"
+            text = FitLedger.from_json(json.dumps(edited)).report()
+            assert "\ud800" not in text, at
+
     def test_same_after_an_export(self, every_kind):
         assert FitLedger.from_json(every_kind.to_json()).report() == every_kind.report()
 
@@ -853,6 +884,23 @@ class TestNotes:
             assert DAMAGED in text.splitlines()[2]
             assert "every one that was recorded" not in text
             assert own_rows(text) == list(range(kept))
+            changed = {"relabelled": (3, 4), "file gone": (1,)}.get(damage, ())
+            note = "; ".join(f"`{path.name}`, line {n}" for n in changed)
+            assert (f"- Changed after they were recorded: {note}." in text) == bool(changed)
+
+    def test_every_changed_line_is_named(self, project, two_period):
+        # Also entries that are still listed, and a line whose digest is gone.
+        for alpha in (0.05, 0.1, 0.2):
+            fit(two_period, alpha=alpha)
+        (path,) = files(project)
+        lines = [json.loads(line) for line in path.read_text().splitlines()]
+        lines[1]["result"]["att"] = 99.0
+        del lines[3]["digest"]
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        text = FitLedger.from_project().report()
+        note = f"`{path.name}`, line 2; `{path.name}`, line 4."
+        assert f"- Changed after they were recorded: {note}" in text
+        assert own_rows(text) == [0, 1, 2]
 
     def test_a_line_that_is_not_json(self, project, two_period):
         fit(two_period)

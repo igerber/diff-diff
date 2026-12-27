@@ -30,6 +30,7 @@ _MAX_GRID = 20  # a longer grid is counted, not printed
 # Text that needs no quotes to be told from a number, None or a recorded object.
 _PLAIN = re.compile(r"[^\W\d][\w.:/-]*\Z")
 _RESERVED = frozenset({"None", "True", "False", "nan", "inf"})
+_HEX = re.compile(r"[0-9a-f]*")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
 _ERROR_TYPE = re.compile(r"[^\W\d][\w.]*")
 # What an edited record can raise while it is read.
@@ -55,7 +56,8 @@ class ArgumentError(ValueError):
 
 
 def _short(digest: str) -> str:
-    return digest[:8]
+    # An edited record can hold any text in place of a digest.
+    return digest[:8] if _HEX.fullmatch(digest) else code(digest, _MAX_TEXT)
 
 
 def _digest(text: str) -> str:
