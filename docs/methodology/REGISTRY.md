@@ -166,7 +166,10 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     `DifferenceInDifferences`) can leave a side with one unit although it has several: when four
     of five treated units move to another place as treatment starts, the effects of the places
     absorb them. The estimate is therefore also withheld when it is not identified without some
-    single cluster or unit.
+    single cluster or unit. Rows that a survey design fixes stay in for this question. It is a
+    rank question answered in floating point: fixed effects that cancel only over a long chain of
+    ever larger terms, or a design too large for a direct solve on which the iterative one does
+    not finish, can go unnoticed.
   - Periods: `StackedDiD` and `LPDiD(reweight=True)` average effects over sub-experiments or
     event periods with weights that follow the treated counts, so one of them with a single
     comparison unit is enough to withhold the estimate. The default `LPDiD` regression gives

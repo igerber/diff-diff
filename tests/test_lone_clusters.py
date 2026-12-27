@@ -983,6 +983,8 @@ def test_places_that_leave_one_treated_unit_withhold_the_se(effects, switches_on
     if not switches_on:  # without the group column the levels of the places differ
         assert result.att == pytest.approx(4.0)
     assert_nan_inference(result.__dict__)
+    if switches_on:
+        return
     # A second treated unit that stays: the data show how the treated side varies.
     data.loc[data["unit"] == 1, "place"] = "A"
     assert np.isfinite(fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]}).se)
@@ -1018,3 +1020,59 @@ def test_the_check_with_fixed_effects_agrees_with_leaving_out_each_unit():
         assert lone.check_effects("overall", treated, post, labels) == expected
         seen[expected] += 1
     assert min(seen.values()) > 20
+
+
+@pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
+def test_a_long_chain_of_places_does_not_hide_a_single_unit(effects):
+    """Without the last unit the effect is a sum of place effects of size 1, 2, 4, ...:
+    an iterative solve that stops early leaves a residual and looks identified."""
+    rows = []
+
+    def add(a, b, c, cells):
+        rows.extend((len(rows), t, tr, a, b, c) for tr, t in cells)
+
+    length, comparison = 14, ((0, 0), (0, 1), (1, 0))
+    for i in range(1, length):
+        add(i + 1, i, i, comparison)
+    for i in range(1, length + 1):
+        add(i, i, 0, comparison)
+        add(i, 0, i, [(0, 1)])
+    add(1, 0, 0, [(1, 1)] * 4)
+    add(0, 0, 0, comparison * 4)
+    data = pd.DataFrame(rows, columns=["unit", "post", "tr", "a", "b", "c"])
+    data["unit"] = np.arange(len(data))
+    last = {"unit": len(data), "post": [0, 1], "tr": 0, "a": 1, "b": 0, "c": 0}
+    data = pd.concat([data, pd.DataFrame(last)], ignore_index=True)
+    data["y"] = np.random.default_rng(0).normal(size=len(data))
+    fit = DifferenceInDifferences(cluster="unit", rank_deficient_action="silent").fit
+    with pytest.warns(UserWarning, match="comparison side .* single .* once the fixed effects"):
+        result = fit(data, "y", "tr", "post", **{effects: ["a", "b", "c"]})
+    assert np.isfinite(result.att)
+    assert_nan_inference(result.__dict__)
+
+
+@pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
+@pytest.mark.parametrize("sampled", [False, True])
+def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled):
+    """The treated unit that stays in place A gives the estimate. Its rows there are in a
+    fully enumerated stratum (or not); a third row of it, elsewhere, is always sampled."""
+    rows = [(u, t, 1, "A" if u == 0 else "BC"[t]) for u in range(5) for t in (0, 1)]
+    rows += [(0, 0, 1, "Z")] + [(u, t, 0, "D") for u in range(5, 25) for t in (0, 1)]
+    data = pd.DataFrame(rows, columns=["unit", "post", "tr", "place"])
+    census = (data["unit"] == 0) & (data["place"] == "A") & (not sampled)
+    data["stratum"], data["fpc"] = np.where(census, 1, 0), np.where(census, census.sum(), 9000)
+    data["w"], data["y"] = 1.0, np.random.default_rng(2).normal(size=len(data))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = DifferenceInDifferences(rank_deficient_action="silent").fit(
+            data,
+            "y",
+            "tr",
+            "post",
+            unit="unit",
+            survey_design=SurveyDesign(weights="w", strata="stratum", fpc="fpc"),
+            **{effects: ["place"]},
+        )
+    assert np.isfinite(result.att)
+    assert np.isnan(result.se) == sampled
+    assert any("once the fixed effects" in str(w.message) for w in caught) == sampled

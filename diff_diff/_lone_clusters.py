@@ -189,13 +189,14 @@ class LoneSides:
 
     def _is_fixed(self, rows: np.ndarray) -> bool:
         """Whether the survey design fixes all of these rows (mask or positions)."""
-        if self._design is None:
-            return False
+        return self._design is not None and not self._rows_that_vary(self._design)[rows].any()
+
+    def _rows_that_vary(self, design: "ResolvedSurveyDesign") -> np.ndarray:
         if self._varies is None:
             from diff_diff.survey import rows_that_vary
 
-            self._varies = rows_that_vary(self._design)
-        return not self._varies[rows].any()
+            self._varies = rows_that_vary(design)
+        return self._varies
 
     def _single(self, rows: np.ndarray) -> Optional[str]:
         """The name of a level on which these rows (mask or positions) have one label.
@@ -215,19 +216,23 @@ class LoneSides:
     ) -> bool:
         """Whether an effect of ``treated * post`` rests on one cluster or unit once these
         fixed effects (labels by row) are taken out: without it the data do not identify the
-        effect, although both sides may have several."""
+        effect, although both sides may have several. Rows that the survey design fixes
+        always stay."""
         switched_on = np.asarray(treated, dtype=float) != 0
         interaction = switched_on & (np.asarray(post, dtype=float) != 0)
         columns = [_codes(c) for c in (post, *effects)]
         if (switched_on & ~interaction)[self._used].any():
             columns.append(_codes(switched_on))  # otherwise it is the effect itself
+        fixed = np.zeros(len(interaction), dtype=bool)
+        if self._design is not None:
+            fixed = ~self._rows_that_vary(self._design)
         for name, codes in self._levels.items():
-            rows = pd.DataFrame(dict(enumerate([codes, interaction, *columns])))
+            rows = pd.DataFrame(
+                dict(enumerate([np.where(fixed, _ALWAYS_IN, codes), interaction, *columns]))
+            )
             rows = rows[self._used].drop_duplicates()
             for code in _needed(rows):
-                of_code = self._used & (codes == code)
-                if self._is_fixed(of_code):
-                    continue
+                of_code = self._used & ~fixed & (codes == code)
                 side = "treated" if interaction[of_code].any() else "comparison"
                 self.withheld[label] = LoneSide(side, name, net_of_effects=True)
                 return True
@@ -238,8 +243,17 @@ class LoneSides:
         warn_lone_sides(estimator, self.withheld, names)
 
 
+_ALWAYS_IN = -1  # the cluster code of rows that no check leaves out
+_DENSE = 20_000_000  # cells of the largest design solved directly (160 MB)
+
+
 def _identified(rows: pd.DataFrame) -> bool:
-    """Whether column 1 (the effect) is no combination of the dummies of columns 2, 3, ..."""
+    """Whether column 1 (the effect) is no combination of the dummies of columns 2, 3, ...
+
+    The iterative solve proves it when it ends at a least-squares solution (2 or 5) that
+    leaves a residual. If it stops early, a direct solve decides; a design too large for
+    that counts as identified, so the check then withholds nothing.
+    """
     effect = rows[1].to_numpy(dtype=float)
     size = float(np.linalg.norm(effect))
     if size == 0:
@@ -249,7 +263,13 @@ def _identified(rows: pd.DataFrame) -> bool:
         sparse.csr_matrix((np.ones(n), (np.arange(n), pd.factorize(rows[c])[0])))
         for c in rows.columns[2:]
     ]
-    rest = lsmr(sparse.hstack(dummies).tocsr(), effect, atol=1e-12, btol=1e-12, maxiter=10 * n)[3]
+    design = sparse.hstack(dummies).tocsr()
+    # conlim=0: do not stop because the design is badly conditioned.
+    solved = lsmr(design, effect, atol=1e-12, btol=1e-12, conlim=0, maxiter=min(10 * n, 5000))
+    stop, rest = solved[1], solved[3]
+    if rest > 1e-6 * size and stop not in (2, 5) and design.shape[0] * design.shape[1] <= _DENSE:
+        dense = design.toarray()
+        rest = np.linalg.norm(effect - dense @ np.linalg.lstsq(dense, effect, rcond=None)[0])
     return bool(rest > 1e-6 * size)
 
 
@@ -261,7 +281,7 @@ def _needed(rows: pd.DataFrame) -> List[int]:
     """
     if not _identified(rows):
         return []
-    treated = rows.groupby(0)[1].max()
+    treated = rows[rows[0] != _ALWAYS_IN].groupby(0)[1].max()
     order = treated.sort_values(kind="stable").index.to_numpy()
     needed: List[int] = []
     sets = [order[::2], order[1::2]]  # each with clusters of both sides
