@@ -1247,11 +1247,9 @@ def _coefficient_record(result: Any) -> Optional[Dict[str, Any]]:
             return None
         n = min(len(coefficients), _MAX_VALUES)
         se: Optional[List[float]] = None
-        vcov = result.vcov_
-        if vcov is not None:
-            diagonal = np.diag(np.asarray(vcov, dtype=float))
-            # As get_se: a NaN variance (a dropped column) stays NaN.
-            se = [math.sqrt(max(float(v), 0.0)) for v in diagonal[:n]]
+        if result.vcov_ is not None:
+            # NaN for a dropped column, and for one that is only rounding residue.
+            se = [result.get_se(index) for index in range(n)]
         return _coefficients(range(n), {"estimate": coefficients[:n], "se": se})
     if isinstance(result, EventStudyResults):
         return _coefficients(
