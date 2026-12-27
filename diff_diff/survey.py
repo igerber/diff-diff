@@ -325,6 +325,8 @@ class SurveyDesign:
                 )
             strata_arr = _factorize_cluster_ids(strata_vals)
             n_strata = len(np.unique(strata_arr))
+            # messages name the caller's strata, not the internal codes
+            stratum_labels = dict(zip(strata_arr, strata_vals, strict=True))
 
         # --- PSU ---
         psu_arr = None
@@ -386,7 +388,7 @@ class SurveyDesign:
                     if len(np.unique(fpc_vals)) > 1:
                         raise ValueError(
                             f"FPC values must be constant within each stratum. "
-                            f"Stratum {h} has values: {np.unique(fpc_vals)}"
+                            f"Stratum {stratum_labels[h]} has values: {np.unique(fpc_vals)}"
                         )
                     fpc_h = fpc_vals[0]
                     # Validate FPC >= n_PSU when explicit PSU is declared
@@ -395,7 +397,7 @@ class SurveyDesign:
                         if fpc_h < n_psu_h:
                             raise ValueError(
                                 f"FPC ({fpc_h}) is less than the number of PSUs "
-                                f"({n_psu_h}) in stratum {h}. FPC must be >= n_PSU."
+                                f"({n_psu_h}) in stratum {stratum_labels[h]}. FPC must be >= n_PSU."
                             )
             else:
                 # No strata: require FPC is a single constant value
@@ -419,7 +421,7 @@ class SurveyDesign:
                 if n_psu_h < 2:
                     if self.lonely_psu == "remove":
                         warnings.warn(
-                            f"Stratum {h} has only {n_psu_h} PSU(s). "
+                            f"Stratum {stratum_labels[h]} has only {n_psu_h} PSU(s). "
                             "It will be excluded from variance estimation "
                             "(lonely_psu='remove').",
                             UserWarning,
@@ -441,7 +443,7 @@ class SurveyDesign:
                 elif self.lonely_psu == "certainty":
                     msg = (
                         f"Only {n_psu} PSU(s) found (unstratified design). "
-                        "Treated as certainty PSU; zero variance contribution."
+                        "Treated as certainty PSU; variance will be NaN."
                     )
                 else:
                     msg = (
