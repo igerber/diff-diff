@@ -628,6 +628,9 @@ class BusinessReport:
         sample = self._extract_sample()
         heterogeneity = _lift_heterogeneity(dr_schema)
         pre_trends = _lift_pre_trends(dr_schema)
+        if pre_trends.get("method") == "hausman":
+            # From the headline's own fit: diagnostics= can come from another one.
+            pre_trends["pt_assumption"] = getattr(self._results, "pt_assumption", None)
         sensitivity = _lift_sensitivity(dr_schema)
         robustness = _lift_robustness(dr_schema)
         assumption = _apply_anticipation_to_assumption(
@@ -1136,7 +1139,6 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "method": pt.get("method"),
         "joint_p_value": pt.get("joint_p_value"),
         "verdict": pt.get("verdict"),
-        "pt_assumption": pt.get("pt_assumption"),
         "n_pre_periods": pt.get("n_pre_periods"),
         # Preserve DR's inconclusive-PT provenance on the BR schema so
         # downstream consumers (and BR's own summary renderer) see the
@@ -2615,6 +2617,11 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 sentences.append(
                     f"{subject} {found}{jp_phrase}. This fit assumes only PT-Post, "
                     "which the test does not question."
+                )
+            elif pt.get("pt_assumption") != "all":
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}. This matters for the headline only if "
+                    "it relies on PT-All."
                 )
             elif verdict == "clear_violation":
                 sentences.append(

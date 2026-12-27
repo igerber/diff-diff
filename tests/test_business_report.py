@@ -1191,6 +1191,34 @@ class TestHausmanRejectionNamesPTAll:
                 assert "the assumption this fit uses" in summary
                 assert ("tentative" in summary) == (p_value < 0.05)
 
+    def test_assumption_comes_from_the_fit_behind_the_headline(self, cs_fit):
+        from diff_diff import DiagnosticReport, EfficientDiD
+
+        sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+        post, all_ = (
+            EfficientDiD(pt_assumption=pt).fit(
+                sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+            )
+            for pt in ("post", "all")
+        )
+        precomputed = {"parallel_trends": {"method": "hausman", "p_value": 0.01}}
+
+        report = BusinessReport(all_, diagnostics=DiagnosticReport(post, precomputed=precomputed))
+        assert report.to_dict()["pre_trends"]["pt_assumption"] == "all"
+        assert "tentative" in report.summary()
+        report = BusinessReport(post, diagnostics=DiagnosticReport(all_, precomputed=precomputed))
+        assert report.to_dict()["pre_trends"]["pt_assumption"] == "post"
+        assert "tentative" not in report.summary()
+
+        # CallawaySantAnna has no pt_assumption, so neither report names one.
+        for report, block in (
+            (DiagnosticReport(cs_fit[0], precomputed=precomputed), "parallel_trends"),
+            (BusinessReport(cs_fit[0], precomputed=precomputed), "pre_trends"),
+        ):
+            assert report.to_dict()[block]["pt_assumption"] is None
+            assert "only if it relies on PT-All" in report.summary()
+            assert "the assumption this fit uses" not in report.summary()
+
 
 class TestFullReportMethodAwarePTLabel:
     """Round-25 P2 CI review on PR #318: ``BusinessReport.full_report()``

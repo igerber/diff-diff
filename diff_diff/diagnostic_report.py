@@ -1438,8 +1438,9 @@ class DiagnosticReport:
         if "parallel_trends" in applicable:
             sections["parallel_trends"] = self._check_parallel_trends()
             if sections["parallel_trends"].get("method") == "hausman":
+                # None when the reported fit is not an EfficientDiD fit.
                 sections["parallel_trends"]["pt_assumption"] = getattr(
-                    self._results, "pt_assumption", "all"
+                    self._results, "pt_assumption", None
                 )
         if "pretrends_power" in applicable:
             sections["pretrends_power"] = self._check_pretrends_power()
@@ -5263,6 +5264,11 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 sentences.append(
                     f"{subject} {found}{jp_str}. This fit assumes only PT-Post, "
                     "which the test does not question."
+                )
+            elif pt.get("pt_assumption") != "all":
+                sentences.append(
+                    f"{subject} {found}{jp_str}. This matters for the headline only if "
+                    "it relies on PT-All."
                 )
             else:
                 sentences.append(
