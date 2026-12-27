@@ -180,7 +180,8 @@ release:
 `DifferenceInDifferences`, `TripleDifference` and `TwoWayFixedEffects`, `time=` used to mean a
 0/1 post dummy. The name is not removed — it is **repurposed** to mean the calendar column. From
 4.0, passing `time=` in static mode (`TwoWayFixedEffects`) or 2x2x2 mode (`TripleDifference`)
-**raises `ValueError`** rather than being silently reinterpreted. If you pass a post dummy, rename
+**raises `ValueError`** rather than being silently reinterpreted (static `vcov_type="conley"`
+fits accept the calendar next to `post=`). If you pass a post dummy, rename
 it to `post=`; if you pass a calendar column to an event-study or staggered fit, leave it alone.
 The placebo wrappers `run_placebo_test` / `run_all_placebo_tests` follow the same rule from 4.0
 ([M-156], [M-157]): `time=` is the calendar column, `post_periods=` (now required for every
@@ -725,11 +726,11 @@ does not mean no action is required, so read the `Fix` cell.
 | M-087 | renames-level | `diff_diff:WooldridgeDiDResults.summary[aggregation]` | — | `summary()` unifies to the library-wide `summary(alpha=None)` signature - drop `aggregation=` and select the level on `aggregate()` instead. |
 | M-136 | renames-level | `diff_diff:LPDiDResults.to_dataframe[level]=event` | `diff_diff:LPDiDResults.to_dataframe[level]=event_study` | Change the accepted value: `"event"` becomes `"event_study"`. |
 | M-150 | renames-level | `diff_diff:WooldridgeDiDResults.to_dataframe[level]=event` | `diff_diff:WooldridgeDiDResults.to_dataframe[level]=event_study` | Change the accepted value: `"event"` becomes `"event_study"`. |
-| M-030 | renames-post | `diff_diff:DifferenceInDifferences.fit[time]` | `diff_diff:DifferenceInDifferences.fit[post]` | Rename the keyword: `time=` becomes `post=`. |
 | M-137 | renames-post | `diff_diff:permutation_test[time]` | `diff_diff:permutation_test[post]` | Rename the keyword: `time=` becomes `post=`. |
 | M-138 | renames-post | `diff_diff:leave_one_out_test[time]` | `diff_diff:leave_one_out_test[post]` | Rename the keyword: `time=` becomes `post=`. |
 | M-156 | renames-post | `diff_diff:run_placebo_test[time]` | — | Pass the calendar column as `time=` and list its post-treatment values in `post_periods=` (now required for every `test_type`); the 0/1 dummy for the permutation / leave-one-out tests is derived as `data[time].isin(post_periods)`. Code that passed the 0/1 indicator as `time=` with `post_periods=[1]` returns identical numbers; code that passed it without `post_periods` must add `post_periods=[1]`; code that passed a multi-period calendar column now gets real permutation / leave-one-out results instead of error dicts. |
 | M-157 | renames-post | `diff_diff:run_all_placebo_tests[time]` | — | Same contract on the suite wrapper: pass the calendar column as `time=` and list its post-treatment values in `post_periods=` (now required for every `test_type`); the 0/1 dummy for the permutation / leave-one-out tests is derived as `data[time].isin(post_periods)`. Code that passed the 0/1 indicator as `time=` with `post_periods=[1]` returns identical numbers; code that passed it without `post_periods` must add `post_periods=[1]`; code that passed a multi-period calendar column now gets real permutation / leave-one-out results instead of error dicts. A malformed `post_periods` / `time` column now raises before any test runs rather than being swallowed into error dicts. |
+| M-158 | renames-post | `diff_diff:DifferenceInDifferences.fit[time]` | — | Rename the keyword: `time=` becomes `post=`. Since the release after 4.3.0, `time=` is the calendar column of a `vcov_type="conley"` fit and never a substitute for `post=`. |
 | M-045 | renames-robust-drop | `diff_diff:DifferenceInDifferences[robust]` | — | Drop `robust=True` (already the `hc1` default); `robust=False` becomes `vcov_type="classical"`. |
 | M-046 | renames-robust-drop | `diff_diff:TripleDifference[robust]` | — | Drop it. `TripleDifference` accepts only `vcov_type="hc1"`, so `robust=` never changed its inference - do NOT write `vcov_type="classical"`, which raises. |
 | M-047 | renames-robust-drop | `diff_diff:HeterogeneousAdoptionDiD[robust]` | — | HAD's legacy default is non-robust: `robust=True` becomes `vcov_type="hc1"`; drop `robust=False`. |

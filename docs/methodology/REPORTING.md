@@ -457,7 +457,14 @@ what is reconciled.
   `status="not_run"` stub), and it omits HonestDiD-style `sensitivity`
   (significance IS the placebo).
   `EfficientDiDResults` PT runs through `EfficientDiD.hausman_pretest`
-  (the estimator's native PT-All vs PT-Post check).
+  (the estimator's native PT-All vs PT-Post check). Both the automatic and
+  precomputed paths record `cohorts_compared`, derive `cohorts_excluded`
+  against `results.groups` when available (or preserve an explicit
+  `cohorts_excluded` from a replayed schema dict when `results.groups` is
+  absent), capture/surface cohort-exclusion warnings in
+  `parallel_trends["warnings"]` and DR's top-level `warnings` (and as a
+  `hausman_cohorts_excluded` caveat in `BusinessReport`), and name any
+  left-out cohorts in rendered DR/BR prose.
 
 - **Note:** A Hausman rejection is evidence against PT-All only; PT-Post is
   not tested. Both reports say so, and call the headline tentative only for a

@@ -27,6 +27,7 @@ lives in ``tests/test_methodology_conley.py``.
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from diff_diff.conley import (
@@ -2207,6 +2208,280 @@ class TestConleyEstimatorValidation:
         est.set_params(**params)
         assert est.variance_method == "placebo"
         assert est.n_bootstrap == 10
+
+
+def _static_panel(n_periods, seed=3, n_units=24, copies=1):
+    """Units on a plane; ``t`` is the calendar, ``post`` its second half."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for u in range(n_units):
+        a, b = rng.uniform(0, 100, 2)
+        effect = rng.normal()
+        for t in range(n_periods):
+            for _ in range(copies):
+                rows.append((u, t, int(t >= n_periods // 2), u % 2, a, b, effect + rng.normal()))
+    df = pd.DataFrame(rows, columns=["unit", "t", "post", "treated", "a", "b", "y"])
+    df["y"] += 0.4 * df["treated"] * df["post"] + 0.1 * df["t"]
+    return df
+
+
+def _by_hand_se(df, name, lag, cutoff=60.0):
+    """Panel Conley SE of the interaction, by a double loop over the rows."""
+    d, p = df["treated"].to_numpy(float), df["post"].to_numpy(float)
+    if name == "TwoWayFixedEffects":
+        X = np.column_stack([pd.get_dummies(df["unit"]).to_numpy(float), p, d * p])
+    else:
+        X = np.column_stack([np.ones(len(df)), d, p, d * p])
+    y = df["y"].to_numpy()
+    bread = np.linalg.inv(X.T @ X)
+    psi = (X @ bread)[:, -1] * (y - X @ (bread @ X.T @ y))
+    unit, t = df["unit"].to_numpy(), df["t"].to_numpy()
+    xy = df[["a", "b"]].to_numpy()
+    total = 0.0
+    for i in range(len(df)):
+        for j in range(len(df)):
+            if t[i] == t[j]:
+                w = max(0.0, 1 - np.hypot(*(xy[i] - xy[j])) / cutoff)
+            elif unit[i] == unit[j]:
+                w = max(0.0, 1 - abs(t[i] - t[j]) / (lag + 1))
+            else:
+                w = 0.0
+            total += w * psi[i] * psi[j]
+    return np.sqrt(total)
+
+
+@pytest.mark.parametrize("name", ["DifferenceInDifferences", "TwoWayFixedEffects"])
+class TestStaticConleyCalendar:
+    """Static fits read the Conley periods from ``time=``, not from ``post`` (#1014)."""
+
+    KW = dict(outcome="y", treatment="treated", post="post", unit="unit")
+
+    @staticmethod
+    def _est(name, lag=1):
+        import diff_diff
+
+        return getattr(diff_diff, name)(
+            vcov_type="conley",
+            conley_coords=("a", "b"),
+            conley_cutoff_km=60.0,
+            conley_metric="euclidean",
+            conley_lag_cutoff=lag,
+        )
+
+    @pytest.mark.parametrize("n_periods", [2, 4, 8])
+    @pytest.mark.parametrize("lag", [0, 1, 2])
+    def test_se_matches_by_hand_sums(self, name, n_periods, lag):
+        df = _static_panel(n_periods)
+        res = self._est(name, lag).fit(df, time="t", **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(df, name, lag), rel=1e-10)
+
+    def test_two_period_fit_needs_no_time(self, name):
+        df = _static_panel(2)
+        res = self._est(name).fit(df, **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(df, name, 1), rel=1e-10)
+        assert res.se == self._est(name).fit(df, time="t", **self.KW).se
+
+    def test_several_rows_per_unit_and_period(self, name):
+        df = _static_panel(4, copies=2)
+        res = self._est(name).fit(df, time="t", **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(df, name, 1), rel=1e-10)
+        two = _static_panel(2, copies=2)
+        with pytest.raises(ValueError, match="needs the calendar"):
+            self._est(name).fit(two, **self.KW)
+        res = self._est(name).fit(two, time="post", **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(two, name, 1), rel=1e-10)
+
+    def test_estimate_does_not_depend_on_time(self, name):
+        import diff_diff
+
+        df = _static_panel(4)
+        plain = getattr(diff_diff, name)().fit(df, **self.KW)
+        assert self._est(name).fit(df, time="t", **self.KW).att == pytest.approx(
+            plain.att, rel=1e-10
+        )
+
+    @pytest.mark.parametrize("label", ["datetime", "string", "yyyymm"])
+    def test_calendar_labels_only_order_the_periods(self, name, label):
+        df = _static_panel(4)
+        labels = {
+            "datetime": pd.date_range("2020-11-01", periods=4, freq="MS"),
+            "string": ["a", "b", "c", "d"],
+            "yyyymm": [202011, 202012, 202101, 202102],
+        }[label]
+        df["when"] = df["t"].map(dict(enumerate(labels)))
+        ref = self._est(name).fit(df, time="t", **self.KW)
+        assert self._est(name).fit(df, time="when", **self.KW).se == ref.se
+
+    @pytest.mark.parametrize("seed", [4, 13])
+    def test_ordered_categorical_keeps_its_order(self, name, seed):
+        """Jan < Feb < Mar < Apr, not alphabetical; the unused level adds no period."""
+        df = _static_panel(4, seed=seed)
+        months = ["Jan", "Feb", "Mar", "Apr"]
+        df["month"] = pd.Categorical(
+            [months[t] for t in df["t"]], categories=["Jan", "Feb", "Unused", "Mar", "Apr"]
+        ).as_ordered()
+        ref = self._est(name).fit(df, time="t", **self.KW)
+        res = self._est(name).fit(df, time="month", **self.KW)
+        assert ref.se == pytest.approx(_by_hand_se(df, name, 1), rel=1e-10)
+        assert (res.se, res.p_value) == (ref.se, ref.p_value)
+        # Without a declared order the labels sort by value, as in event-study mode.
+        plain = self._est(name).fit(
+            df.assign(month=df["month"].astype(str)), time="month", **self.KW
+        )
+        unordered = df.assign(month=df["month"].cat.as_unordered())
+        assert self._est(name).fit(unordered, time="month", **self.KW).se == plain.se
+        assert plain.se != pytest.approx(ref.se, rel=1e-3)
+
+    def test_missing_ordered_category_raises(self, name):
+        df = _static_panel(4)
+        df["month"] = pd.Categorical(df["t"], categories=[0, 1, 2], ordered=True)
+        with pytest.raises(ValueError, match="month"):
+            self._est(name).fit(df, time="month", **self.KW)
+
+    def test_missing_time_raises(self, name):
+        with pytest.raises(ValueError, match=rf"{name}\(vcov_type='conley'\).*time="):
+            self._est(name).fit(_static_panel(4), **self.KW)
+
+    def test_bad_time_column_raises(self, name):
+        df = _static_panel(4)
+        with pytest.raises(ValueError, match="nope"):
+            self._est(name).fit(df, time="nope", **self.KW)
+        df["hole"] = df["t"].where(df.index != 5)
+        with pytest.raises(ValueError, match="hole"):
+            self._est(name).fit(df, time="hole", **self.KW)
+
+    @pytest.mark.parametrize("ordered", [False, True])
+    def test_label_on_both_sides_of_treatment_raises(self, name, ordered):
+        """January and February of two years, treatment from the second year."""
+        df = _static_panel(4)
+        df["month"] = df["t"].map({0: "Jan", 1: "Feb", 2: "Jan", 3: "Feb"})
+        df["date"] = df["t"].map({0: "2020-01", 1: "2020-02", 2: "2021-01", 3: "2021-02"})
+        if ordered:
+            df["month"] = pd.Categorical(df["month"], categories=["Jan", "Feb"], ordered=True)
+        with pytest.raises(ValueError, match=r"'month' has labels with more than one 'post'"):
+            self._est(name).fit(df, time="month", **self.KW)
+        res = self._est(name).fit(df, time="date", **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(df, name, 1), rel=1e-10)
+
+    def test_repeated_label_across_units_raises(self, name):
+        """Rotating waves: no unit has a month twice, but January is in both years."""
+        df = _static_panel(4)
+        early = df["unit"] % 4 < 2  # January 2020 and February 2021; the others the reverse
+        df = df[df["t"].isin([0, 3]) == early].copy()
+        df["month"] = df["t"].map({0: "Jan", 1: "Feb", 2: "Jan", 3: "Feb"})
+        df["date"] = pd.to_datetime(
+            df["t"].map({0: "2020-01", 1: "2020-02", 2: "2021-01", 3: "2021-02"})
+        )
+        assert not df.duplicated(["unit", "month"]).any()
+        with pytest.raises(ValueError, match=r"labels repeat \(a month without its year"):
+            self._est(name).fit(df, time="month", **self.KW)
+        res = self._est(name).fit(df, time="date", **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(df, name, 1), rel=1e-10)
+
+    def test_group_specific_treatment_dates_raise(self, name):
+        df = _static_panel(4)
+        df["post"] = (df["t"] >= np.where(df["unit"] < 12, 1, 3)).astype(int)
+        with pytest.raises(ValueError, match="'t' has labels.*'post' value.*CallawaySantAnna"):
+            self._est(name).fit(df, time="t", **self.KW)
+
+    @pytest.mark.parametrize("lag", [0, 1, 2])
+    def test_policy_switched_on_and_off(self, name, lag):
+        """Post periods need not come last: each period still has one post value."""
+        df = _static_panel(4)
+        df["post"] = df["t"] % 2
+        res = self._est(name, lag).fit(df, time="t", **self.KW)
+        assert res.se == pytest.approx(_by_hand_se(df, name, lag), rel=1e-10)
+
+    @pytest.mark.parametrize("column", ["y", "treated", "post"])
+    def test_missing_values_are_refused_not_dropped(self, name, column):
+        """The label check may skip rows with a missing post because no fit drops rows."""
+        df = _static_panel(4).astype({"y": float, "treated": float, "post": float})
+        df.loc[5, column] = np.nan
+        with pytest.raises(ValueError, match="(?i)missing|NaN"):
+            self._est(name).fit(df, time="t", **self.KW)
+
+    def test_time_without_conley_raises(self, name):
+        import diff_diff
+
+        with pytest.raises(ValueError, match="post="):
+            getattr(diff_diff, name)().fit(_static_panel(4), time="t", **self.KW)
+
+    def test_time_does_not_replace_post(self, name):
+        kw = {k: v for k, v in self.KW.items() if k != "post"}
+        with pytest.raises(ValueError, match="post="):
+            self._est(name).fit(_static_panel(2), time="t", **kw)
+
+
+@pytest.mark.parametrize(
+    "fit", ["DifferenceInDifferences", "TwoWayFixedEffects", "within", "pooled"]
+)
+@pytest.mark.parametrize("dtype", [float, object, complex])
+@pytest.mark.parametrize("bad", [np.inf, -np.inf])
+def test_infinite_ordered_category_raises_only_when_observed(fit, dtype, bad):
+    df = _static_panel(4)
+
+    def run(labels, categories):
+        df["when"] = pd.Categorical(
+            [labels[t] for t in df["t"]], categories=pd.Index(categories, dtype=dtype), ordered=True
+        )
+        kw = dict(outcome="y", treatment="treated", unit="unit", time="when")
+        if fit in ("within", "pooled"):
+            est = TestStaticConleyCalendar._est("TwoWayFixedEffects")
+            kw.update(event_study=True, spec=fit, post_periods=[2.0, 3.0])
+            kw["reference_period"] = 0.0
+            return est.fit(df, **kw).to_dataframe()["se"].to_numpy()
+        return TestStaticConleyCalendar._est(fit).fit(df, post="post", **kw).se
+
+    with pytest.raises(ValueError, match="NaN or inf"):
+        run([0.0, bad, 2.0, 3.0], [0.0, bad, 2.0, 3.0])
+    unused = run([0.0, 1.0, 2.0, 3.0], [0.0, bad, 1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(unused, run([0.0, 1.0, 2.0, 3.0], [0.0, 1.0, 2.0, 3.0]))
+
+
+@pytest.mark.parametrize("spec", ["within", "pooled"])
+def test_event_study_conley_keeps_ordered_categorical_order(spec):
+    df = _static_panel(4, seed=4)
+    months = ["Jan", "Feb", "Mar", "Apr"]
+    df["month"] = pd.Categorical([months[t] for t in df["t"]], categories=months, ordered=True)
+    est = TestStaticConleyCalendar._est("TwoWayFixedEffects")
+    kw = dict(outcome="y", treatment="treated", unit="unit", event_study=True, spec=spec)
+    by_code = est.fit(df, time="t", post_periods=[2, 3], reference_period=1, **kw)
+    by_month = est.fit(df, time="month", post_periods=["Mar", "Apr"], reference_period="Feb", **kw)
+    code, month = by_code.to_dataframe(), by_month.to_dataframe()
+    se = dict(zip(month.iloc[:, 0], month["se"]))
+    for label, value in zip(code.iloc[:, 0], code["se"]):
+        assert se[months[label]] == pytest.approx(value, rel=1e-10, nan_ok=True)
+
+
+def test_direct_conley_time_keeps_ordered_categorical_order():
+    from diff_diff.linalg import compute_robust_vcov
+
+    df = _static_panel(4, seed=4)
+    X = np.column_stack([np.ones(len(df)), df["treated"] * df["post"]]).astype(float)
+    resid = df["y"].to_numpy() - X @ np.linalg.lstsq(X, df["y"], rcond=None)[0]
+    kw = dict(
+        vcov_type="conley",
+        conley_coords=df[["a", "b"]].to_numpy(),
+        conley_cutoff_km=60.0,
+        conley_metric="euclidean",
+        conley_unit=df["unit"].to_numpy(),
+        conley_lag_cutoff=1,
+    )
+    months = ["Jan", "Feb", "Mar", "Apr"]
+    month = pd.Categorical([months[t] for t in df["t"]], categories=months, ordered=True)
+    ref = compute_robust_vcov(X, resid, conley_time=df["t"].to_numpy(), **kw)
+    np.testing.assert_array_equal(compute_robust_vcov(X, resid, conley_time=month, **kw), ref)
+
+
+def test_did_conley_formula_and_absorb_take_time():
+    df = _static_panel(4)
+    est = TestStaticConleyCalendar._est("DifferenceInDifferences")
+    by_formula = est.fit(df, formula="y ~ treated * post", unit="unit", time="t")
+    assert by_formula.se == pytest.approx(_by_hand_se(df, "DifferenceInDifferences", 1), rel=1e-10)
+    absorbed = est.fit(
+        df, outcome="y", treatment="treated", post="post", unit="unit", time="t", absorb=["unit"]
+    )
+    assert absorbed.se == pytest.approx(_by_hand_se(df, "TwoWayFixedEffects", 1), rel=1e-10)
 
 
 class TestConleySetParamsAtomicity:

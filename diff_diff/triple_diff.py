@@ -40,7 +40,7 @@ from diff_diff._deprecation import (
     require_arg,
 )
 from diff_diff._staggered_triple_diff_engine import _StaggeredTripleDiffEngineMixin
-from diff_diff.linalg import _rank_guarded_inv, solve_logit, solve_ols
+from diff_diff.linalg import _RANK_GUARD_SE_NOTE, _rank_guarded_inv, solve_logit, solve_ols
 from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
 from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
 
@@ -1430,7 +1430,8 @@ class TripleDifference(
                 f"propensity-score Hessian); dropped redundant direction(s) via "
                 f"a rank-guarded inverse. Max condition number of affected "
                 f"matrix: {max_cond:.2e}. Standard errors use the identified "
-                f"covariate subset; consider dropping collinear covariates.",
+                f"covariate subset; consider dropping collinear covariates. "
+                f"{_RANK_GUARD_SE_NOTE}",
                 UserWarning,
                 stacklevel=3,
             )

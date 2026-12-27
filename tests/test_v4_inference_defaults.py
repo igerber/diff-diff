@@ -334,7 +334,7 @@ class TestInertSurfaces:
         )
 
     def test_conley_twfe_is_bit_identical(self, panel):
-        kw = dict(outcome="outcome", treatment="d", post="post", unit="unit")
+        kw = dict(outcome="outcome", treatment="d", post="post", unit="unit", time="time")
         common = dict(
             vcov_type="conley",
             conley_coords=("lat", "lon"),

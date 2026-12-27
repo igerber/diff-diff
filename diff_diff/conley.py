@@ -198,6 +198,67 @@ def _validate_callable_metric_result(result: object, n: int) -> np.ndarray:
     return arr
 
 
+def _conley_periods(time: Any) -> np.ndarray:
+    """Period labels as an array whose sort order is the calendar order.
+
+    An ordered categorical states its own order, which a plain label array loses, so its
+    category codes are returned. Any other column keeps its labels.
+    """
+    import pandas as pd
+
+    from diff_diff.utils import is_ordered_categorical
+
+    if is_ordered_categorical(time):
+        codes = pd.Categorical(time).codes
+        if (codes >= 0).all():  # else keep the missing labels, which validation refuses
+            # Checked here, because a code hides the label from that validation.
+            for label in time.dtype.categories[np.unique(codes)]:
+                if isinstance(label, (float, complex, np.inexact)) and not np.isfinite(label):
+                    raise ValueError("conley_time contains NaN or inf values.")
+            return codes
+    return np.asarray(time)
+
+
+def _static_conley_time(
+    estimator_name: str, data: "Any", *, unit: str, post: str, time: Optional[str]
+) -> str:
+    """The column that holds the calendar periods of a static Conley fit.
+
+    The spatial sum pairs rows of one period and the serial sum counts periods apart, so
+    ``post`` can stand in for the calendar only where it identifies a unit's rows.
+    """
+    if time is None:
+        if data.duplicated([unit, post]).any():
+            raise ValueError(
+                f"{estimator_name}(vcov_type='conley') needs the calendar: some '{unit}' "
+                f"values have several rows with the same '{post}' value, and the Conley "
+                "sums pair rows by period. Pass the calendar period column as time=. (With "
+                "several rows per unit in each of two periods, that column can be the "
+                "post= column.)"
+            )
+        return post
+    if time not in data.columns:
+        raise ValueError(f"Time column '{time}' not found in data")
+    if data[time].isna().any():
+        raise ValueError(f"Time column '{time}' has missing values")
+    # The post dummy is common to all units, so a period has one value of it. Checked across
+    # units, because the spatial sum pairs them; the fit refuses rows with a missing value.
+    if time != post:
+        sides = data[[time, post]].dropna().drop_duplicates()
+        both = sides[time][sides[time].duplicated()]
+        if len(both):
+            raise ValueError(
+                f"Time column '{time}' has labels with more than one '{post}' value, for "
+                f"example {both.iloc[0]}. {estimator_name} uses the same post periods for "
+                f"all units, so each period must have one '{post}' value. "
+                "Either the labels repeat (a month without its year, for example): pass "
+                "a column with one label per calendar period as time=. Or groups are treated "
+                f"at different dates, so that '{post}' differs between units at one date: use "
+                "a staggered estimator such as CallawaySantAnna."
+            )
+    return time
+
+
 def _validate_conley_estimator_inputs(
     *,
     estimator_name: str,
@@ -982,13 +1043,13 @@ def _compute_conley_meat(
             meat = _spatial_meat_for_mask(None)
     else:
         # Panel block-decomposed path (matches R conleyreg).
-        time_arr = np.asarray(time)
+        time_arr = _conley_periods(time)
         unit_arr = np.asarray(unit)
         # Normalize time labels to dense panel-period codes (0..T-1) so that
         # `conley_lag_cutoff` always refers to a count of panel periods, not
         # a raw-label difference. Works for any orderable encoding (year ints
         # like 2020/2021, YYYYMM like 202012/202101, datetime64, pd.Period,
-        # strings). np.unique returns sorted unique values and `return_inverse`
+        # strings, which sort alphabetically). np.unique returns sorted unique values and `return_inverse`
         # gives the position of each row in that sort.
         # **Note (deviation from R-conleyreg literal):** R conleyreg uses raw
         # `time` values for the lag computation directly, which silently

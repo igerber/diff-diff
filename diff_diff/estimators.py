@@ -27,6 +27,7 @@ from diff_diff.linalg import (
     LinearRegression,
     _absorbed_fe_vcov_scale,
     _expand_vcov_with_nan,
+    _kept_positions,
     compute_r_squared,
     solve_ols,
 )
@@ -36,6 +37,8 @@ from diff_diff.utils import (
     ClusterArg,
     RoundingScreen,
     WildBootstrapResults,
+    _AbsorbedProjection,
+    _wild_absorbed_projection,
     _wild_bootstrap,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
@@ -43,6 +46,7 @@ from diff_diff.utils import (
     cluster_nested_fe_dims,
     demean_by_groups,
     fe_dummy_names,
+    is_ordered_categorical,
     outcome_scale,
     pre_demean_norms,
     safe_inference,
@@ -173,7 +177,8 @@ class DifferenceInDifferences(BaseEstimator):
           and ``conley_lag_cutoff=<int>`` on the constructor; pass
           ``unit=<col>`` as a fit-time kwarg to :meth:`fit` (NOT on
           ``__init__``; unused unless Conley is set; not part of
-          ``get_params()`` / ``set_params()``). The block-decomposed panel
+          ``get_params()`` / ``set_params()``), and on a panel with more than
+          two periods ``time=<calendar col>``. The block-decomposed panel
           sandwich (matches R ``conleyreg`` with ``lag_cutoff > 0``) sums
           within-period spatial pairs plus within-unit Bartlett serial
           pairs (lag=0 excluded). Explicit ``cluster=<col>`` enables the
@@ -215,8 +220,9 @@ class DifferenceInDifferences(BaseEstimator):
         Conley (1999) spatial-HAC variance configuration. Pass
         ``conley_coords=(lat_col, lon_col)``, ``conley_cutoff_km=<float>``,
         and ``conley_lag_cutoff=<int>`` on the constructor; the ``unit``
-        identifier is passed as a fit-time arg to ``fit(...)`` (NOT on
-        ``__init__``) — it is unused unless ``vcov_type="conley"`` and is
+        identifier (and, on a panel with more than two periods, the calendar
+        column ``time``) is passed as a fit-time arg to ``fit(...)`` (NOT on
+        ``__init__``) - ``unit`` is unused unless ``vcov_type="conley"`` and is
         therefore not part of ``get_params()`` / ``set_params()`` (which
         return constructor-arg dicts). The block-decomposed panel sandwich
         (matching R ``conleyreg`` with ``lag_cutoff > 0``) sums within-period
@@ -382,6 +388,8 @@ class DifferenceInDifferences(BaseEstimator):
         absorb: Optional[List[str]] = None,
         survey_design=None,
         unit: Optional[str] = None,
+        *,
+        time: Optional[str] = None,
     ) -> DiDResults:
         """
         Fit the Difference-in-Differences model.
@@ -427,6 +435,20 @@ class DifferenceInDifferences(BaseEstimator):
             a constructor kwarg, so it is not part of ``get_params()`` /
             ``set_params()`` (which return constructor-arg dicts).
             Ignored when ``vcov_type`` is not ``"conley"``.
+        time : str, optional
+            Name of the calendar period column, for ``vcov_type="conley"`` only
+            (``ValueError`` otherwise). The Conley sandwich sums spatial pairs within a
+            period and counts ``conley_lag_cutoff`` in periods. The estimate does not
+            use it. Pass it whenever the panel spans more than two dates: without it
+            ``post`` is taken as the period. Leaving it out raises ``ValueError`` when a
+            unit has several rows with the same ``post`` value; a panel in which no
+            unit has is not detected. A label with more than one ``post`` value raises
+            ``ValueError``: use labels that do not repeat, and a staggered estimator such
+            as :class:`CallawaySantAnna` when groups are treated at different dates.
+            Periods are ordered by value (strings alphabetically), an ordered
+            categorical by its categories. Not the 0/1 indicator: that is ``post``.
+
+            .. versionadded:: 4.4
 
         Returns
         -------
@@ -462,9 +484,15 @@ class DifferenceInDifferences(BaseEstimator):
         # locally so it never reaches a column lookup ([M-080]).
         validate_cluster(self.cluster)
         user_cluster = None if self.cluster is False else self.cluster
-        # Body-local name for the post-period indicator column; the public
-        # parameter is `post`.
-        time = post
+        if time is not None and (self.vcov_type != "conley" or (post is None and formula is None)):
+            raise ValueError(
+                "DifferenceInDifferences.fit: time= is the calendar period column, used "
+                "only with vcov_type='conley'; pass the 0/1 post-treatment indicator as "
+                "post=."
+            )
+        # Body-local names: `time` is the post-period indicator column (the public
+        # parameter is `post`), `calendar` the period column of the Conley sums.
+        calendar, time = time, post
         # Per-fit bootstrap state: cleared up front so the result builder
         # labels inference from THIS fit only. Without the reset, a wild fit
         # followed by set_params(inference="analytical") + refit reported
@@ -486,6 +514,7 @@ class DifferenceInDifferences(BaseEstimator):
             *(fixed_effects or []),
             *(absorb or []),
             *([unit] if unit is not None else []),
+            *([calendar] if calendar is not None else []),
         ]
         data = _input_boundary.check_inputs(
             data,
@@ -534,6 +563,7 @@ class DifferenceInDifferences(BaseEstimator):
         # does not use (a user outcome/time column may be named "_treat_time").
         tt_col = _unused_name("_treat_time", working_data)
         absorbed_vars = []
+        _wild_absorbed: Optional[_AbsorbedProjection] = None
         n_absorbed_effects = 0
 
         # Save raw treatment counts before absorb demeaning
@@ -610,7 +640,11 @@ class DifferenceInDifferences(BaseEstimator):
             # points (Wave A holistic fix: replaces the inline drift that
             # accumulated across CI R1/R2/R6 — same-class validation gaps
             # mirrored across estimator surfaces).
-            from diff_diff.conley import _validate_conley_estimator_inputs
+            from diff_diff.conley import (
+                _conley_periods,
+                _static_conley_time,
+                _validate_conley_estimator_inputs,
+            )
 
             _validate_conley_estimator_inputs(
                 estimator_name="DifferenceInDifferences",
@@ -622,6 +656,10 @@ class DifferenceInDifferences(BaseEstimator):
                 survey_design=survey_design,
                 inference=self.inference,
                 cluster=user_cluster,
+            )
+            assert unit is not None  # validated above
+            calendar = _static_conley_time(
+                "DifferenceInDifferences", data, unit=unit, post=time, time=calendar
             )
 
         # Fail-closed wild-bootstrap coherence (M-096). Placed AFTER the
@@ -671,19 +709,28 @@ class DifferenceInDifferences(BaseEstimator):
             # increment needs them AFTER the effective cluster resolves,
             # but the in-place demean below overwrites them with floats.
             _fe_cols_raw = working_data[list(absorb)].copy()
-            # Method of alternating projections: for N > 1 absorbed dimensions a
-            # single sequential sweep is only exact on balanced (orthogonal-FE)
-            # panels; demean_by_groups iterates to the exact (W)LS-FWL residual.
-            working_data, _ = demean_by_groups(  # count superseded by absorbed_fe_rank above
-                working_data,
-                vars_to_demean,
-                list(absorb),
-                inplace=True,
-                weights=survey_weights,
-                # Precise to each column's size when there are covariates
-                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
-                rescaled_pass=bool(covariates),
-            )
+            if self.inference == "wild_bootstrap" and user_cluster is not None:
+                _wild_absorbed = _wild_absorbed_projection(
+                    [_fe_cols_raw[c] for c in absorb], data[user_cluster].values
+                )
+            if _wild_absorbed is not None and _wild_absorbed.direct:
+                # The bootstrap needs data exactly free of the absorbed effects.
+                working_data = _wild_absorbed.demean(working_data, vars_to_demean)
+            else:
+                # Method of alternating projections: for N > 1 absorbed dimensions a
+                # single sequential sweep is only exact on balanced (orthogonal-FE)
+                # panels; demean_by_groups iterates to the exact (W)LS-FWL residual.
+                working_data, _ = demean_by_groups(  # count superseded by absorbed_fe_rank above
+                    working_data,
+                    vars_to_demean,
+                    list(absorb),
+                    inplace=True,
+                    weights=survey_weights,
+                    # Precise to each column's size when there are covariates
+                    # (REGISTRY "Absorbed Fixed Effects with Survey Weights"),
+                    # and for the bootstrap, whose draws are.
+                    rescaled_pass=bool(covariates) or _wild_absorbed is not None,
+                )
             # FE-spanned regressors demean to numerical junk, not exact zero;
             # snap them so rank handling drops them deterministically instead
             # of the junk direction perturbing the identified coefficients.
@@ -804,10 +851,7 @@ class DifferenceInDifferences(BaseEstimator):
         # composability contract: the meat is computed on demeaned scores
         # but the kernel grid uses the original space (coords) and time/unit
         # indexing. `_compute_conley_vcov` normalizes time labels to dense
-        # codes 0..T-1 internally, so non-numeric `time` labels (datetime64,
-        # pd.Period, strings) still work on the event-study path; DiD's
-        # binary `time` column is integer 0/1 by convention and is unaffected
-        # by the normalization.
+        # codes 0..T-1 internally, in the order of `_conley_periods`.
         if _fit_vcov_type == "conley":
             # Validated by the conley front-door (_validate_conley_estimator_inputs).
             assert self.conley_coords is not None
@@ -817,7 +861,7 @@ class DifferenceInDifferences(BaseEstimator):
                     data[self.conley_coords[1]].values.astype(np.float64),
                 ]
             )
-            _conley_time_arr: Optional[np.ndarray] = np.asarray(data[time].values)
+            _conley_time_arr: Optional[np.ndarray] = _conley_periods(data[calendar])
             _conley_unit_arr: Optional[np.ndarray] = data[unit].values
         else:
             _conley_coords_arr = None
@@ -881,7 +925,13 @@ class DifferenceInDifferences(BaseEstimator):
             conley_unit=_conley_unit_arr,
             conley_lag_cutoff=self.conley_lag_cutoff,
             df_convention=self.df_convention,
-        ).fit(X, y, df_adjustment=n_absorbed_effects, cluster_k_adjustment=_cr1_k_adj)
+        ).fit(
+            X,
+            y,
+            df_adjustment=n_absorbed_effects,
+            cluster_k_adjustment=_cr1_k_adj,
+            _effect_cols=[att_idx],
+        )
 
         coefficients = reg.coefficients_
         residuals = reg.residuals_
@@ -947,7 +997,8 @@ class DifferenceInDifferences(BaseEstimator):
                     X_r[:, _id_cols],
                     y_r,
                     weights=w_nz,
-                    weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    weight_type="pweight",
                     rank_deficient_action="silent",
                     return_vcov=False,
                 )
@@ -1008,7 +1059,14 @@ class DifferenceInDifferences(BaseEstimator):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, screen, cluster_k_adjustment=_wcb_k_adj
+                X,
+                y,
+                residuals,
+                cluster_ids,
+                att_idx,
+                screen,
+                cluster_k_adjustment=_wcb_k_adj,
+                absorbed=_wild_absorbed,
             )
         else:
             # Use analytical inference from LinearRegression
@@ -1140,6 +1198,7 @@ class DifferenceInDifferences(BaseEstimator):
         coefficient_index: int,
         screen: RoundingScreen,
         cluster_k_adjustment: int = 0,
+        absorbed: Optional[_AbsorbedProjection] = None,
     ) -> Tuple[float, float, Tuple[float, float], float, np.ndarray, WildBootstrapResults]:
         """
         Run wild cluster bootstrap inference.
@@ -1165,6 +1224,11 @@ class DifferenceInDifferences(BaseEstimator):
             ids). Applied to both the analytical SE inside
             ``wild_bootstrap_se`` and the stored-vcov recompute below, so
             ``se == sqrt(vcov[j, j])`` stays exact.
+        absorbed : _AbsorbedProjection, optional
+            Removes the absorbed fixed effects from every draw. ``X`` (except the
+            intercept) and ``y`` must already be free of them. None when nothing
+            is absorbed or the cluster weights cannot bring the effects back
+            (``_wild_absorbed_projection``).
 
         Returns
         -------
@@ -1187,6 +1251,7 @@ class DifferenceInDifferences(BaseEstimator):
             return_distribution=False,
             p_val_type=self.p_val_type,
             cluster_k_adjustment=cluster_k_adjustment,
+            absorbed=absorbed,
         )
         self._bootstrap_results = bootstrap_results
 
@@ -1587,7 +1652,13 @@ class DifferenceInDifferences(BaseEstimator):
         # indexing returns each instant correctly.
         data = _canonical_object_time_column(data, time)
         _uniq = data[time].unique()
-        all_periods = sorted(_uniq[i] for i in range(len(_uniq)))
+        declared_order = is_ordered_categorical(data[time])
+        if declared_order:
+            # The categories state the calendar order (Jan < Feb < Mar < Apr).
+            _uniq = _uniq.sort_values()
+        all_periods = [_uniq[i] for i in range(len(_uniq))]
+        if not declared_order:
+            all_periods = sorted(all_periods)
 
         if len(all_periods) < 2:
             raise ValueError("Time variable must have at least 2 unique periods")
@@ -1760,7 +1831,7 @@ class DifferenceInDifferences(BaseEstimator):
         # validation is shared with DiD / TWFE to avoid the validation-class
         # drift that surfaced across Wave A CI R1/R2/R6.
         if self.vcov_type == "conley":
-            from diff_diff.conley import _validate_conley_estimator_inputs
+            from diff_diff.conley import _conley_periods, _validate_conley_estimator_inputs
 
             _validate_conley_estimator_inputs(
                 estimator_name=estimator_name,
@@ -2030,7 +2101,7 @@ class DifferenceInDifferences(BaseEstimator):
             # string). `_compute_conley_vcov` normalizes to dense 0..T-1 codes
             # internally; float coercion here would break datetime64 / Period /
             # string encodings before the normalizer runs.
-            _conley_time_arr: Optional[np.ndarray] = np.asarray(data[time].values)
+            _conley_time_arr: Optional[np.ndarray] = _conley_periods(data[time])
             _conley_unit_arr: Optional[np.ndarray] = data[unit].values
         else:
             _conley_coords_arr = None
@@ -2153,7 +2224,8 @@ class DifferenceInDifferences(BaseEstimator):
                     X_r[:, _id_cols_mp],
                     y_r,
                     weights=w_nz,
-                    weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    weight_type="pweight",
                     rank_deficient_action="silent",
                     return_vcov=False,
                 )
@@ -2167,6 +2239,7 @@ class DifferenceInDifferences(BaseEstimator):
             # No absorb + replicate: X is fixed, use compute_replicate_vcov directly
             from diff_diff.survey import compute_replicate_vcov
 
+            _effect_cols = list(interaction_indices.values())
             nan_mask = np.isnan(coefficients)
             if np.any(nan_mask):
                 kept_cols = np.where(~nan_mask)[0]
@@ -2177,6 +2250,8 @@ class DifferenceInDifferences(BaseEstimator):
                         coefficients[kept_cols],
                         resolved_survey,
                         weight_type=survey_weight_type,
+                        effect_cols=_kept_positions(_effect_cols, kept_cols),
+                        left_out=X[:, nan_mask],
                     )
                     vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept_cols)
                 else:
@@ -2189,6 +2264,7 @@ class DifferenceInDifferences(BaseEstimator):
                     coefficients,
                     resolved_survey,
                     weight_type=survey_weight_type,
+                    effect_cols=_effect_cols,
                 )
         elif _use_survey_vcov:
             from diff_diff.survey import compute_survey_vcov
@@ -2483,6 +2559,8 @@ class DifferenceInDifferences(BaseEstimator):
             # The surface's covariance covers the periods listed here.
             interaction_indices={p: i for p, i in interaction_indices.items() if p not in withheld},
             survey_metadata=survey_metadata,
+            declared_calendar=all_periods if declared_order else None,
+            declared_categories=list(data[time].cat.categories) if declared_order else None,
         )
 
 

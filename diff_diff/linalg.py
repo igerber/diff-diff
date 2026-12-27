@@ -35,7 +35,18 @@ This is controlled by the `rank_deficient_action` parameter:
 import os
 import warnings
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    overload,
+)
 
 import numpy as np
 import pandas as pd
@@ -501,6 +512,13 @@ def _expand_vcov_with_nan(
     return vcov_full
 
 
+def _kept_positions(cols: Optional[Sequence[int]], kept_cols: np.ndarray) -> Optional[List[int]]:
+    """Positions within ``kept_cols`` of the columns ``cols`` that were kept."""
+    if cols is None:
+        return None
+    return [int(p) for p in np.flatnonzero(np.isin(kept_cols, list(cols)))]
+
+
 def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Solve OLS via column-equilibrated lstsq for scale robustness.
 
@@ -635,6 +653,14 @@ def _solve_ols_chol_numpy(
     if not np.all(np.isfinite(coefficients)):
         return None
     return coefficients, gram
+
+
+# Ends the rank warnings of the influence-function standard errors.
+_RANK_GUARD_SE_NOTE = (
+    "If the covariates are not collinear but one has a level far larger than its "
+    "spread (such as a timestamp), the standard errors may be wrong: subtract its "
+    "mean before fitting."
+)
 
 
 @overload
@@ -3821,8 +3847,12 @@ _DEFAULT_EPV_THRESHOLD = 10
 # Reciprocal-condition guard for the IRLS normal-equations Cholesky fast path
 # (solve_logit): cond(G) <= 1e6 bounds the Cholesky forward error at
 # ~eps * cond ~ 2e-10 relative, consistent with the tol-bounded parity budget;
-# anything worse falls back to the legacy tall-matrix lstsq for that iteration.
+# anything worse falls back to a tall-matrix lstsq for that iteration.
 _IRLS_CHOL_RCOND_GUARD = 1e-6
+
+# solve_logit has not converged while a step still moves the linear predictor of a row
+# by this much.
+_LOGIT_LAST_STEP_TOL = 1e-6
 
 
 def solve_logit(
@@ -3837,6 +3867,7 @@ def solve_logit(
     context_label: str = "",
     diagnostics_out: Optional[dict] = None,
     epv_remedy: Optional[str] = None,
+    emit_fit_warnings: bool = True,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -3882,8 +3913,14 @@ def solve_logit(
         If provided, populated with EPV diagnostic info:
         ``{"epv": float, "n_events": int, "k": int, "is_low": bool}``, plus
         ``"irls_chol_fallback_iters"`` - the number of IRLS iterations whose
-        normal-equations Cholesky fast path fell back to the legacy lstsq
-        solve (0 on well-conditioned fits).
+        normal-equations Cholesky fast path fell back to an lstsq solve
+        (0 on well-conditioned fits), ``"converged"``, and
+        ``"fit_warnings"`` - the texts of the warnings about convergence and
+        separation.
+    emit_fit_warnings : bool, default True
+        Whether to emit the warnings about convergence and separation. With
+        False they are only in ``diagnostics_out``, for a caller that decides
+        later whether they apply.
 
     Returns
     -------
@@ -4039,7 +4076,7 @@ def solve_logit(
 
     # IRLS (Fisher scoring). Each weighted-least-squares step is solved via
     # EQUILIBRATED normal equations + Cholesky with an explicit condition
-    # guard, falling back to the legacy tall-matrix lstsq (gelsd SVD) for any
+    # guard, falling back to a tall-matrix lstsq (gelsd SVD) for any
     # iteration whose normal matrix cannot be certified well-conditioned.
     # Context: the OR path deliberately REMOVED a cho_solve(X'X) fast path
     # because it was NOT scale-equilibrated (see the covariate-reg notes in
@@ -4052,11 +4089,13 @@ def solve_logit(
     # not just the factorization succeeding - working weights can crush a
     # column's effective scale (a dummy on a near-separated subgroup has
     # w_irls ~ 1e-10 on its support), so full column rank pre-loop does NOT
-    # imply a well-conditioned G; (3) the fallback reproduces the legacy
-    # computation for that iteration on the raw basis. IRLS state (beta,
-    # convergence tol, warnings) stays in the RAW basis: a scaled-basis tol
-    # would be ~sqrt(n)x tighter for every fit (the intercept column alone
-    # has 2-norm sqrt(n)), and the separation check below reads raw beta.
+    # imply a well-conditioned G; (3) the fallback scales the columns of that
+    # iteration's weighted design, because the singular-value cutoff of lstsq
+    # discards the intercept next to a covariate of a much larger level (a
+    # timestamp). IRLS state (beta, convergence tol) stays in the RAW basis: a
+    # scaled-basis tol would be ~sqrt(n)x tighter for every fit (the intercept
+    # column alone has 2-norm sqrt(n)). The step in the linear predictor must be
+    # small as well: a covariate in large units has a coefficient below tol.
     irls_col_norms = np.sqrt(np.einsum("ij,ij->j", X_solve, X_solve))
     irls_safe_norms = np.where(irls_col_norms > 0, irls_col_norms, 1.0)
     X_eq = X_solve / irls_safe_norms
@@ -4064,6 +4103,8 @@ def solve_logit(
 
     beta_solve = np.zeros(X_solve.shape[1])
     converged = False
+    # Rows with zero weight are outside the estimation domain.
+    X_in = X_solve if weights is None or np.all(weights > 0) else X_solve[weights > 0]
 
     for iteration in range(max_iter):
         eta = X_solve @ beta_solve
@@ -4086,6 +4127,7 @@ def solve_logit(
         sqrt_w = np.sqrt(w_total)
         zw = z * sqrt_w
         beta_new = None
+        full_rank = True
         Xw_eq = X_eq * sqrt_w[:, None]
         gram = Xw_eq.T @ Xw_eq
         # 1-norm BEFORE factorization (dpocon contract); G is symmetric so
@@ -4107,17 +4149,34 @@ def solve_logit(
                 ):
                     beta_new = cho_solve(chol, Xw_eq.T @ zw) / irls_safe_norms
         if beta_new is None:
-            # Guarded fallback: byte-identical to the pre-fast-path solve.
+            # Not irls_safe_norms: they include zero-weight rows, whose values
+            # must not matter here.
             chol_fallback_iters += 1
             Xw = X_solve * sqrt_w[:, None]
-            beta_new, _, _, _ = np.linalg.lstsq(Xw, zw, rcond=None)
+            # Unit norm: with the largest value as the scale, a few extreme rows
+            # could push the variation of the others below the cutoff. Dividing by
+            # the largest value first keeps the squares in range.
+            peak = np.max(np.abs(Xw), axis=0)
+            peak = np.where(peak > 0, peak, 1.0)
+            norm = np.linalg.norm(Xw / peak, axis=0)
+            scale = peak * np.where(norm > 0, norm, 1.0)
+            # The columns passed the rank checks above, so a direction the weights
+            # shrink is still identified: cut only what float64 cannot resolve. A
+            # step that lost a direction is not the logit step.
+            beta_new, _, step_rank, _ = np.linalg.lstsq(
+                Xw / scale, zw, rcond=np.finfo(np.float64).eps
+            )
+            beta_new = beta_new / scale
+            full_rank = step_rank == len(scale)
 
         # Check convergence
-        if np.max(np.abs(beta_new - beta_solve)) < tol:
-            beta_solve = beta_new
-            converged = True
-            break
+        last_step = beta_new - beta_solve
         beta_solve = beta_new
+        # At a large covariate level, rounding in the raw intercept alone can exceed
+        # `tol` in every iteration: such a fit uses all of them, and has converged.
+        converged = full_rank and bool(np.max(np.abs(X_in @ last_step)) < _LOGIT_LAST_STEP_TOL)
+        if converged and np.max(np.abs(last_step)) < tol:
+            break
 
     if diagnostics_out is not None:
         diagnostics_out["irls_chol_fallback_iters"] = chol_fallback_iters
@@ -4127,23 +4186,27 @@ def solve_logit(
     eta_final = np.clip(eta_final, -500, 500)
     probs = 1.0 / (1.0 + np.exp(-eta_final))
 
-    # Warnings
+    # Warnings about the fit itself
+    fit_warnings = []
     if not converged:
-        warnings.warn(
+        fit_warnings.append(
             f"Logistic regression did not converge in {max_iter} iterations. "
-            f"Propensity score estimates may be unreliable.",
-            UserWarning,
-            stacklevel=2,
+            f"Propensity score estimates may be unreliable."
         )
 
     if check_separation:
-        if np.max(np.abs(beta_solve)) > _LOGIT_SEPARATION_COEF_THRESHOLD:
-            warnings.warn(
+        # Sizes that do not depend on the level of a covariate, and catch a steep
+        # slope in small units: a slope per unit or per SD, whichever is larger, and
+        # the intercept at the mean of the covariates.
+        coef_size = np.abs(beta_solve) * np.maximum(1.0, np.std(X_in, axis=0))
+        if 0 not in eff_dropped_original and 0 in kept_cols:
+            coef_size[0] = abs(np.mean(X_in, axis=0) @ beta_solve)
+        if np.max(coef_size) > _LOGIT_SEPARATION_COEF_THRESHOLD:
+            fit_warnings.append(
                 "Large coefficients detected in propensity score model "
-                f"(max|beta| > {_LOGIT_SEPARATION_COEF_THRESHOLD}), "
-                "suggesting potential separation.",
-                UserWarning,
-                stacklevel=2,
+                "(a slope per unit or per standard deviation, or the intercept at the "
+                f"covariate means, is above {_LOGIT_SEPARATION_COEF_THRESHOLD} in size), "
+                "suggesting potential separation."
             )
         # Zero-weight rows (outside the estimation domain) are not counted.
         probs_in = probs if weights is None else probs[weights > 0]
@@ -4154,14 +4217,19 @@ def solve_logit(
             )
         )
         if n_extreme > 0:
-            warnings.warn(
+            fit_warnings.append(
                 f"Near-separation detected in propensity score model: "
                 f"{n_extreme} of {len(probs_in)} observations have predicted probabilities "
                 f"within {_LOGIT_SEPARATION_PROB_THRESHOLD} of 0 or 1. ATT estimates may be sensitive to "
-                f"model specification.",
-                UserWarning,
-                stacklevel=2,
+                f"model specification."
             )
+
+    if diagnostics_out is not None:
+        diagnostics_out["converged"] = converged
+        diagnostics_out["fit_warnings"] = fit_warnings
+    if emit_fit_warnings:
+        for message in fit_warnings:
+            warnings.warn(message, UserWarning, stacklevel=2)
 
     # Expand beta back to original column count, accounting for columns
     # dropped in both the effective-sample check and the full-sample check
@@ -4622,6 +4690,7 @@ class LinearRegression:
         cluster_ids: Optional[np.ndarray] = None,
         df_adjustment: int = 0,
         cluster_k_adjustment: int = 0,
+        _effect_cols: Optional[Sequence[int]] = None,
     ) -> "LinearRegression":
         """
         Fit OLS regression.
@@ -4649,6 +4718,13 @@ class LinearRegression:
             computes survey variance the kwarg is INERT by design — the
             survey vcov replaces the CR1 sandwich wholesale, so estimator
             callers pass 0 on those lanes.
+        _effect_cols : sequence of int, optional
+            Internal, for the estimators; used with a replicate-weight survey
+            design only. Columns of the fitted design (including the intercept, if one is added) whose
+            coefficients are the reported effects. A replicate then counts when
+            it identifies these; another coefficient that some counted
+            replicate does not identify gets a NaN variance. By default a
+            replicate counts only when it identifies every coefficient.
 
         Returns
         -------
@@ -4933,6 +5009,8 @@ class LinearRegression:
                             coefficients[kept_cols],
                             _effective_survey_design,
                             weight_type=_fit_weight_type,
+                            effect_cols=_kept_positions(_effect_cols, kept_cols),
+                            left_out=X[:, nan_mask],
                         )
                         vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept_cols)
                     else:
@@ -4945,6 +5023,7 @@ class LinearRegression:
                         coefficients,
                         _effective_survey_design,
                         weight_type=_fit_weight_type,
+                        effect_cols=_effect_cols,
                     )
                 # Dropped replicates can only LOWER the rank-based design df
                 # (survey.reduced_replicate_df); None = use the design df.

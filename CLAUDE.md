@@ -130,9 +130,11 @@ PR introduces it or not (rule 2 of that section states the conditions):
   job of Lint Gate fails a PR that adds or rewords one. Existing rows stay until resolved:
   a fixed item's row is deleted, a row that needs rewording moves to an issue. An item lives
   in one place, never in a row and an issue at once.
-- **Filing**: a session may file a backlog issue on its own for a finding it confirmed by
-  running it, after a duplicate check (`python3 .claude/scripts/backlog.py list --repo
-  igerber/diff-diff --find "<words>"`), and lists every issue it filed in its report.
+- **Filing**: CONTRIBUTING.md "What deserves an issue" decides whether a finding gets an issue
+  and with which priority; not every confirmed finding does. When it does, a session may file it
+  on its own after running it and a duplicate check (`python3 .claude/scripts/backlog.py list --repo
+  igerber/diff-diff --find "<words>"`). Its report lists every issue it filed, and every finding it
+  did not file with the reason.
 - **Decisions** (won't-fix / waived): if the decision pins **user-visible behavior or
   methodology**, record it as a REGISTRY.md Note using the labels above; if it is
   **internal engineering** (refactor waiver, perf trade-off, test-infrastructure call),
@@ -143,9 +145,8 @@ PR introduces it or not (rule 2 of that section states the conditions):
   work (e.g. a soak or recapture protocol) must cross-link its `M-xxx` id.
 - **Monitoring / current-state notes** (module sizes, tooling posture, platform quirks)
   go in `docs/dev-status.md`, not a backlog row.
-- **Priority**: `High` is a wrong result, or a supported fit that fails, on ordinary data and is fixed before other
-  backlog work; the issue states the reproduction ("reproduced on main at `<sha>`", or
-  the PR that introduces it). Otherwise `Medium` or `Low`.
+- **Priority**: as in that table. `High` is fixed before other backlog work, and its issue states
+  the reproduction ("reproduced on main at `<sha>`", or the PR that introduces it).
 
 The AI reviewer counts an open backlog issue the maintainer wrote, or an existing row in
 `TODO.md` or `DEFERRED.md`, as tracking. The shapes of the existing rows: Actionable rows carry an

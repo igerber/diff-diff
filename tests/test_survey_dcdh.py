@@ -472,11 +472,10 @@ class TestSEScalePinning:
             treatment="treatment",
             survey_design=sd,
         )
-        # With PSU=group and uniform weights, survey SE should be
-        # close to plug-in SE (both assume group-level independence).
-        # Small-sample corrections (n/(n-1)) cause minor differences.
+        # Both assume independent groups. The survey SE also corrects each
+        # cohort for its estimated mean, by sqrt(n/(n-1)) for n groups.
         if np.isfinite(r_plain.se) and np.isfinite(r_survey.se):
-            assert r_plain.se == pytest.approx(r_survey.se, rel=0.15), (
+            assert 1.0 < r_survey.se / r_plain.se < 1.25, (
                 f"Survey SE ({r_survey.se:.6f}) should be close to "
                 f"plug-in SE ({r_plain.se:.6f}) with uniform weights "
                 f"and PSU=group"
@@ -536,12 +535,12 @@ class TestSurveyDeltaInference:
             pytest.skip("delta not estimable on this fixture")
 
         assert r.survey_metadata is not None
-        df_s = r.survey_metadata.df_survey
-        assert df_s is not None and df_s > 0, f"expected positive df_survey, got {df_s}"
+        # The Satterthwaite degrees of freedom of the delta, below the design's.
+        df_s = r.aggregate("simple").df[0]
+        assert 0 < df_s < r.survey_metadata.df_survey
 
         t_stat = r.att / r.se
         p_t = 2.0 * (1.0 - stats.t.cdf(abs(t_stat), df=df_s))
-        # Reported p-value must match t-based (proving _df_survey was threaded)
         assert r.p_value == pytest.approx(p_t, abs=1e-10)
 
     def test_survey_delta_t_differs_from_z(self, base_data):
@@ -571,10 +570,8 @@ class TestSurveyDeltaInference:
         if not (np.isfinite(r.se) and r.se > 0):
             pytest.skip("delta not estimable on this fixture")
         assert r.survey_metadata is not None
-        df_s = r.survey_metadata.df_survey
-        assert (
-            df_s is not None and df_s < 30
-        ), f"expected small df_survey for t-vs-z gap, got {df_s}"
+        df_s = r.aggregate("simple").df[0]
+        assert 0 < df_s < r.survey_metadata.df_survey < 30
 
         t_stat = r.att / r.se
         p_t = 2.0 * (1.0 - stats.t.cdf(abs(t_stat), df=df_s))
@@ -587,22 +584,6 @@ class TestSurveyDeltaInference:
         assert (
             abs(half - stats.norm.ppf(0.975) * r.se) > 0.1 * r.se
         ), "overall CI must differ from z-inference when df_survey is small"
-
-    def test_survey_delta_identity_design_scales_like_did_1(self, base_data):
-        """With unit weights and PSU = group, the survey SE differs from the
-        plug-in SE only by the design's small-sample factor, identically
-        for DID_1 and the delta (the delta is one combined score)."""
-        df_ = base_data.assign(pw=1.0)
-        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment", L_max=2)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            plain = ChaisemartinDHaultfoeuille(placebo=False).fit(df_, **kw)
-            svy = ChaisemartinDHaultfoeuille(placebo=False).fit(
-                df_, survey_design=SurveyDesign(weights="pw", psu="group"), **kw
-            )
-        assert np.isfinite(plain.se) and np.isfinite(svy.se)
-        ratio_d1 = svy.event_study_effects[1]["se"] / plain.event_study_effects[1]["se"]
-        assert svy.se / plain.se == pytest.approx(ratio_d1, rel=1e-10)
 
     def test_varying_psu_delta_warning(self, base_data):
         """The delta SE warning fires when a group's rows sit in different
@@ -720,7 +701,7 @@ class TestSurveyDeltaInference:
         return df_.assign(pw=1.0)
 
     @staticmethod
-    def _erased_messages(df_, design, l_max, n_boot):
+    def _withheld_messages(df_, design, l_max, n_boot):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             r = ChaisemartinDHaultfoeuille(
@@ -734,43 +715,48 @@ class TestSurveyDeltaInference:
                 L_max=l_max,
                 survey_design=design,
             )
-        return r, [str(w.message) for w in caught if "removes most" in str(w.message)]
+        messages = [str(w.message) for w in caught]
+        assert not any("removes most" in m or "Few comparison" in m for m in messages)
+        return r, [m for m in messages if m.startswith("No inference for")]
 
     @pytest.mark.parametrize("n_boot", [0, 49])
-    def test_erased_share_flags_cohort_in_one_psu(self, n_boot, ci_params):
-        """Recentering makes the control cohort's scores sum to zero, so
-        when all five controls share one PSU their contributions cancel in
-        that PSU's total (and under the PSU-level bootstrap): the cohort is
-        erased like a cohort of one, and every reported effect is listed.
-        Spread over five PSUs, the controls keep their variance and the fit
-        stays silent."""
+    def test_no_inference_with_cohort_in_one_psu(self, n_boot, ci_params):
+        """The scores of the five controls sum to zero, so when they share one
+        PSU its total, and every PSU-level draw, loses their variance: 1 / (1 +
+        1 / 20) of the whole. Every row built on it is NaN."""
         n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
         design = SurveyDesign(weights="pw", psu="unit")
         one = self._psu_shock_panel(1)
-        r, msgs = self._erased_messages(one, design, 2, n_boot)
+        r, msgs = self._withheld_messages(one, design, 2, n_boot)
         assert len(msgs) == 1
-        for label in (
-            "horizon 1 (about 95%)",
-            "horizon 2 (about 95%)",
-            "cost-benefit delta (about 95%)",
-        ):
+        for label in ("horizon 1 (95%)", "horizon 2 (95%)", "the cost-benefit delta (95%)"):
             assert label in msgs[0], msgs[0]
-        assert "land in one survey PSU" in msgs[0]
-        assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
-        _, msgs = self._erased_messages(one, design, None, n_boot)
-        assert len(msgs) == 1 and "DID_M (about 95%)" in msgs[0]
+        assert ("DID_+ in bootstrap_results (95%)" in msgs[0]) == (n_boot > 0)
+        rows = [r.event_study_effects[1], r.event_study_effects[2], *r.normalized_effects.values()]
+        rows.append({"se": r.se, "t_stat": r.t_stat, "p_value": r.p_value, "conf_int": r.conf_int})
+        for row in rows:
+            assert_nan_inference(row)
+        assert np.isfinite(r.att) and np.isfinite(r.event_study_effects[1]["effect"])
+        if n_boot:
+            boot = r.bootstrap_results
+            assert np.isnan(
+                [boot.overall_se, boot.joiners_se, *boot.event_study_ses.values()]
+            ).all()
+            assert boot.cband_crit_value is None
+            assert "cband_conf_int" not in r.event_study_effects[1]
+        r, msgs = self._withheld_messages(one, design, None, n_boot)
+        assert len(msgs) == 1 and "No inference for DID_M (95%), DID_+ (95%):" in msgs[0]
+        assert np.isnan([r.se, r.joiners_se]).all()
         for l_max in (2, None):
-            r, msgs = self._erased_messages(self._psu_shock_panel(5), design, l_max, n_boot)
+            r, msgs = self._withheld_messages(self._psu_shock_panel(5), design, l_max, n_boot)
             assert msgs == [] and np.isfinite(r.se) and r.se > 0
 
-    def test_erased_share_flags_cohort_with_one_replicate_factor(self):
+    def test_no_inference_with_one_replicate_factor(self):
         """Replicate twin: JK1 deleting one design unit per column. When the
-        five controls share a unit, every column scales their cells alike,
-        their recentered scores cancel inside each replicate estimate, and
-        the fit warns, also when their rows differ but each cell's
-        weight-averaged factor does not; spread over five units, it stays
-        silent."""
-        for n_ctrl_units, warns, split_rows in (
+        five controls share a unit, every column scales their cells alike;
+        also when their rows differ but each cell's weight-averaged factor
+        does not. Spread over five units, they keep their variance."""
+        for n_ctrl_units, withheld, split_rows in (
             (1, True, False),
             (5, False, False),
             (1, True, True),
@@ -780,7 +766,7 @@ class TestSurveyDeltaInference:
                 # Two rows per cell; the controls' copies get factors
                 # +0.25 / -0.25 around the cell's own in one column, so
                 # rows differ but every cell's weighted average (what the
-                # cell's score sees) is unchanged: still erased.
+                # cell's score sees) is unchanged.
                 df_ = pd.concat([df_, df_], ignore_index=True)
             n_units = 20 + n_ctrl_units
             unit = df_["unit"].to_numpy()
@@ -794,23 +780,18 @@ class TestSurveyDeltaInference:
                 df_.loc[ctrl & half, "rep0"] += 0.25
                 df_.loc[ctrl & ~half, "rep0"] -= 0.25
             design = SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
-            r, msgs = self._erased_messages(df_, design, 2, 0)
-            assert np.isfinite(r.se) and r.se > 0
-            if warns:
-                assert len(msgs) == 1 and "cost-benefit delta" in msgs[0], msgs
-            else:
-                assert msgs == []
+            r, msgs = self._withheld_messages(df_, design, 2, 0)
+            assert np.isfinite(r.att) and np.isnan(r.se) == withheld
+            assert len(msgs) == withheld
 
     @pytest.mark.parametrize("design_kind", ["psu", "jk1"])
-    def test_erased_share_one_unit_check_uses_score_periods(self, design_kind):
+    def test_omitted_share_uses_score_periods(self, design_kind):
         """An untreated period 0 is prepended and one control's period-0 row
         moved into an adopter's design unit. That period carries no score
-        (placebo=False), and recentering moves score only within the
-        periods that do, so the controls' score still cancels in their own
-        unit and the fit warns. Moving a control's period-3 row instead
-        splits the cohort's score for horizon 2 and delta (period 3 is
-        their outcome period) but not for horizon 1, whose score sits in
-        period 2: only horizon 1 is listed."""
+        (placebo=False), so the controls still lie in one unit. Moving a
+        control's period-3 row instead splits the cohort at horizon 2, whose
+        outcome period it is, but not at horizon 1, whose part the delta
+        loses."""
 
         def panel(moved_period):
             base = self._psu_shock_panel(1)
@@ -828,18 +809,23 @@ class TestSurveyDeltaInference:
             return df_, SurveyDesign(weights="pw", replicate_weights=cols, replicate_method="JK1")
 
         df_, design = panel(0)
-        for l_max, label in ((2, "cost-benefit delta (about 95%)"), (None, "DID_M (about 95%)")):
-            r, msgs = self._erased_messages(df_, design, l_max, 0)
+        for l_max, label in ((2, "the cost-benefit delta (95%)"), (None, "DID_M (95%)")):
+            r, msgs = self._withheld_messages(df_, design, l_max, 0)
             assert len(msgs) == 1 and label in msgs[0], (l_max, msgs)
-            assert np.isfinite(r.se) and r.se > 0
+            assert np.isfinite(r.att) and np.isnan(r.se)
         df_, design = panel(3)
-        r, msgs = self._erased_messages(df_, design, 2, 0)
-        assert len(msgs) == 1 and "horizon 1 (about 95%)" in msgs[0], msgs
-        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
-        assert np.isfinite(r.se) and r.se > 0
+        r, msgs = self._withheld_messages(df_, design, 2, 0)
+        assert len(msgs) == 1 and "horizon 1 (95%)" in msgs[0], msgs
+        assert "horizon 2" not in msgs[0]
+        assert np.isnan(r.event_study_effects[1]["se"]) and r.event_study_effects[2]["se"] > 0
+        # Units 0-19 hold 5 adopters each; unit 0 also a control at period 3.
+        # Then the noise of 5 controls and 100 adopters.
+        kept = (19 * 5**2 + (5 - 20) ** 2 + 80**2) + 20 * 5**2
+        lost, kept = 100**2 + 5 * 20**2, kept + 5 * 20**2 + 2 * 100
+        assert f"the cost-benefit delta ({lost / (lost + kept):.0%})" in msgs[0]
 
     @pytest.mark.parametrize("design_kind", ["psu", "jk1"])
-    def test_erased_share_one_unit_check_ignores_realized_outcomes(self, design_kind):
+    def test_omitted_share_ignores_realized_outcomes(self, design_kind):
         """Five never-treated controls in five separate design units, each
         with a constant integer outcome, and one control's unused period-0
         row moved into an adopter's unit. Which periods carry the score is
@@ -872,7 +858,7 @@ class TestSurveyDeltaInference:
             boots = (0, 49) if design_kind == "psu" else (0,)
             for l_max in (2, None):
                 for n_boot in boots:
-                    r, msgs = self._erased_messages(df_, design, l_max, n_boot)
+                    r, msgs = self._withheld_messages(df_, design, l_max, n_boot)
                     assert msgs == [], (l_max, n_boot, msgs)
                     # The warning gates on a finite, positive SE, so pin it.
                     assert np.isfinite(r.att) and np.isfinite(r.se) and r.se > 0
@@ -881,51 +867,6 @@ class TestSurveyDeltaInference:
                         for h in (1, 2):
                             se_h = r.event_study_effects[h]["se"]
                             assert np.isfinite(se_h) and se_h > 0
-
-    def test_erased_share_uses_effective_cell_size(self):
-        """3 groups adopting at period 1, 3 at period 3 and one never-treated
-        control over periods 0-4, every cell holding 150 rows. Adopters'
-        rows weigh 1; the control's weigh 1, 0.01, ..., a Kish effective
-        cell size of about 6.1. With that size the control carries 95% of
-        horizon 2 and 96% of delta, and both are listed on both inference
-        routes; uniform control weights (effective size 150, the same as
-        raw counts) leave horizon 2 at 42% and delta below one half."""
-        kw = dict(outcome="outcome", unit="group", time="period", treatment="treatment")
-        paths = [[0, 1, 1, 1, 1]] * 3 + [[0, 0, 0, 1, 1]] * 3 + [[0, 0, 0, 0, 0]]
-
-        def panel(w_ctrl):
-            rng = np.random.default_rng(0)
-            rows = []
-            for g, path in enumerate(paths):
-                ws = w_ctrl if g == len(paths) - 1 else [1.0] * 150
-                for t, d in enumerate(path):
-                    rows += [(g, t, d, rng.standard_normal(), w) for w in ws]
-            return pd.DataFrame(rows, columns=["group", "period", "treatment", "outcome", "pw"])
-
-        def messages(df_, l_max, n_boot=0):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                ChaisemartinDHaultfoeuille(
-                    placebo=False, twfe_diagnostic=False, n_bootstrap=n_boot, seed=1
-                ).fit(
-                    df_,
-                    L_max=l_max,
-                    survey_design=SurveyDesign(weights="pw", psu="group"),
-                    **kw,
-                )
-            return [str(w.message) for w in caught if "removes most" in str(w.message)]
-
-        skewed = panel([1.0] + [0.01] * 149)
-        for n_boot in (0, 49):
-            msgs = messages(skewed, 2, n_boot)
-            assert len(msgs) == 1, n_boot
-            for label in ("horizon 2 (about 95%)", "cost-benefit delta (about 96%)"):
-                assert label in msgs[0], (n_boot, msgs[0])
-            msgs = messages(skewed, None, n_boot)
-            assert len(msgs) == 1 and "DID_M (about 97%)" in msgs[0], (n_boot, msgs)
-        msgs = messages(panel([1.0] * 150), 2)
-        assert len(msgs) == 1 and "horizon 1 (about 55%)" in msgs[0]
-        assert "horizon 2" not in msgs[0] and "cost-benefit delta" not in msgs[0]
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_varying_psu_delta_warning_sees_cells_whose_levels_cancel(self, n_boot):
@@ -1285,10 +1226,10 @@ class TestSurveyDeltaInference:
             ses.append(r.se)
         assert ses[0] == pytest.approx(ses[1], rel=1e-12)
 
-    def test_erased_share_ignores_caller_column_names(self):
-        """The effective cell sizes come from a private frame: naming the
-        treatment column ``_w2_`` or the unit column ``n_eff_gt`` changes
-        neither the estimates nor the erased-variance warning."""
+    def test_omitted_share_ignores_caller_column_names(self):
+        """Naming the treatment column ``_w2_`` or the unit column
+        ``n_eff_gt`` changes neither the estimates nor the warning about the
+        lone never-treated group."""
         rng = np.random.default_rng(0)
         rows = [
             (g, t, int(g < 100 and t >= 1), rng.standard_normal())
@@ -1310,8 +1251,8 @@ class TestSurveyDeltaInference:
                     L_max=2,
                     survey_design=SurveyDesign(weights="pw"),
                 )
-            msgs = [str(w.message) for w in caught if "removes most" in str(w.message)]
-            return (r.att, r.se), msgs
+            msgs = [str(w.message) for w in caught if "No inference" in str(w.message)]
+            return (r.att, r.event_study_effects[1]["effect"]), msgs
 
         ref, ref_msgs = fit(base, "group", "treatment")
         renamed, msgs = fit(
@@ -1346,8 +1287,9 @@ class TestSurveyDeltaInference:
         assert msgs == []
         assert all(np.isfinite(e["se"]) for e in split.event_study_effects.values())
         # Binder variance of the explicitly combined cell scores, computed
-        # outside the library (one observation per cell, unit weights).
-        assert split.se == pytest.approx(0.648886, rel=1e-5)
+        # outside the library (one observation per cell, unit weights). Both
+        # cohorts have five equal PSUs in each period.
+        assert split.se == pytest.approx(0.648886 * np.sqrt(5 / 4), rel=1e-5)
         whole, msgs = fit(SurveyDesign(weights="pw", psu="group"))
         assert np.isnan(whole.se) and len(msgs) == 1
 
@@ -1407,13 +1349,17 @@ class TestSurveyDeltaInference:
         # Hand-derived scores: delta = 2.5 with Lemma 4 weights 5/10, so each
         # horizon enters with w_l / N_l = 0.1. A joiner with shift u has
         # centered horizon scores u (period 2) and -u (period 3); its
-        # control has the opposite. Per row, (period 1, 2, 3):
+        # control has the opposite. Both cohorts have five PSUs per period,
+        # which adds the factor sqrt(5 / 4). Per row, (period 1, 2, 3):
         # joiner (0, u/10, -u/10), control (0, -u/10, u/10).
         u_of = {i: u for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0])}
         u_of.update({10 + i: -u for i, u in enumerate([-2.0, -1.0, 0.0, 1.0, 2.0])})
         sign = {1: 0.0, 2: 1.0, 3: -1.0}
         expected_psi = np.array(
-            [u_of[g] / 10 * sign[t] for g, t in zip(rep_df["group"], rep_df["period"])]
+            [
+                u_of[g] / 10 * sign[t] * np.sqrt(5 / 4)
+                for g, t in zip(rep_df["group"], rep_df["period"])
+            ]
         )
         np.testing.assert_allclose(psi_rep, expected_psi, rtol=1e-10, atol=1e-12)
         # Explicit JK1 variance from the hand-derived scores: replicate
@@ -1534,8 +1480,7 @@ class TestSurveyHonestDiD:
     """HonestDiD bounds on survey-backed dCDH results must carry df_survey."""
 
     def test_survey_honest_did_propagates_df(self, data_with_survey):
-        """results.honest_did_results.df_survey must match
-        results.survey_metadata.df_survey (non-None propagation)."""
+        """HonestDiD uses the smallest degrees of freedom of its rows."""
         import warnings
 
         sd = SurveyDesign(weights="pw", strata="stratum", psu="cluster", nest=True)
@@ -1554,11 +1499,9 @@ class TestSurveyHonestDiD:
             )
         if r.honest_did_results is None:
             pytest.skip("HonestDiD computation returned None on this fixture")
-        assert r.survey_metadata is not None
-        df_meta = r.survey_metadata.df_survey
-        assert df_meta is not None
-        # df_survey must propagate from survey_metadata into HonestDiD result
-        assert r.honest_did_results.df_survey == df_meta
+        rows = [h for h in r.event_study_df if h in (-2, -1, 1, 2)]
+        assert r.honest_did_results.df_survey == min(r.event_study_df[h] for h in rows)
+        assert r.honest_did_results.df_survey < r.survey_metadata.df_survey
 
 
 # ── Test: Survey-aware heterogeneity ────────────────────────────────
@@ -2932,7 +2875,7 @@ class TestBootstrapCellPeriod:
         """Bit-identity regression guard: under PSU=group the
         dispatcher routes through the legacy group-level bootstrap
         path, so the overall bootstrap SE must match pre-PR-4 code
-        to ULP precision. The baseline values were captured on
+        to rounding, up to the factor of the variance cohorts. The baseline values were captured on
         `origin/main` at `ac181b7f` (the PR #329 merge) under each
         backend independently.
 
@@ -2960,6 +2903,8 @@ class TestBootstrapCellPeriod:
         expected = (
             self._BASELINE_OVERALL_SE_PYTHON if pure_python else self._BASELINE_OVERALL_SE_RUST
         )
+        # Every cohort has four groups; the baseline predates the factor.
+        expected *= np.sqrt(4 / 3)
         df_ = self._make_baseline_fixture()
         sd = SurveyDesign(weights="pw", psu="group")
         res = ChaisemartinDHaultfoeuille(n_bootstrap=500, seed=42).fit(
@@ -2975,8 +2920,7 @@ class TestBootstrapCellPeriod:
         backend_label = "pure-python" if pure_python else "rust"
         assert observed_se == pytest.approx(
             expected,
-            rel=0.0,
-            abs=1e-15,
+            rel=1e-14,
         ), (
             f"Bootstrap SE drifted from pre-PR-4 baseline "
             f"(backend={backend_label}). expected={expected!r}, "
@@ -3589,31 +3533,6 @@ class TestCrossingCellsSurvey:
             assert row["se"] == pytest.approx(c.heterogeneity_effects[h]["se"], rel=1e-10)
 
 
-def test_cohort_design_constancy_skips_periods_outside_the_panel():
-    """A period removed for every group has index -1 in the period grid. Its
-    rows must not count for the neighbouring cohort's last period: here
-    cohort 0 has one PSU there, and only cohort 1's removed rows differ."""
-    from diff_diff.chaisemartin_dhaultfoeuille import _cohort_design_constancy
-
-    data = pd.DataFrame(
-        [(g, t, 1.0) for g in range(4) for t in range(4)], columns=["group", "period", "pw"]
-    )
-    data["psu"] = data["group"] * 10 + data["period"] % 2
-    data.loc[data["group"].isin([0, 1]) & (data["period"] == 2), "psu"] = 500
-    resolved = SurveyDesign(weights="pw", psu="psu").resolve(data)
-    kind, constant = _cohort_design_constancy(
-        resolved,
-        data["group"].to_numpy(),
-        data["period"].to_numpy(),
-        data["pw"].to_numpy(),
-        all_groups=[0, 1, 2, 3],
-        all_periods=[0, 1, 2],
-        cohort_ids=np.array([0, 0, 1, 1]),
-    )
-    assert kind == "cell"
-    np.testing.assert_array_equal(constant, [[False, False, True], [False, False, False]])
-
-
 @pytest.mark.parametrize("variant", ["heterogeneity", "by_path_heterogeneity", "varying_psu"])
 def test_time_zone_aware_periods(variant):
     """UTC periods give the same survey fit as integer ones."""
@@ -3776,23 +3695,32 @@ def test_bootstrap_with_wide_group_labels(L_max, psu, start):
 
 
 @pytest.mark.parametrize("L_max", [None, 1])
-@pytest.mark.parametrize("n_psu, warns", [(1, True), (3, True), (4, False)])
-def test_few_comparison_psus_warn(L_max, n_psu, warns):
-    """Many comparison groups in few PSUs are few comparison units."""
+def test_degrees_of_freedom_follow_the_comparison_psus(L_max):
+    """48 comparison groups in 2, 4 or 48 PSUs, against 40 switchers in their
+    own: the interval widens with fewer PSUs, instead of a warning."""
+    from scipy import stats
+
     data = _crossing_panel({"0010000": 30, "0011111": 10, "0000000": 48})
-    data["psu"] = data["group"].where(data["group"] < 40, 1000 + data["group"] % n_psu)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
-            data,
-            outcome="outcome",
-            unit="group",
-            time="period",
-            treatment="treatment",
-            L_max=L_max,
-            survey_design=SurveyDesign(weights="pw", psu="psu"),
-        )
-    assert any("Few comparison groups" in str(w.message) for w in caught) == warns
+    dfs = []
+    for n_psu in (2, 4, 48):
+        data["psu"] = data["group"].where(data["group"] < 40, 1000 + data["group"] % n_psu)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
+                data,
+                outcome="outcome",
+                unit="group",
+                time="period",
+                treatment="treatment",
+                L_max=L_max,
+                survey_design=SurveyDesign(weights="pw", psu="psu"),
+            )
+        assert not any("Few comparison groups" in str(w.message) for w in caught)
+        df = r.event_study_df[1]
+        half = (r.conf_int[1] - r.conf_int[0]) / 2
+        assert half == pytest.approx(stats.t.ppf(0.975, df) * r.se, rel=1e-8)
+        dfs.append(df)
+    assert 1.0 < dfs[0] < 2.0 and 3.0 < dfs[1] < 10.0 and 40 < dfs[2] < 87
 
 
 def test_replicate_factors_that_vary_only_in_a_removed_period():
