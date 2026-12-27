@@ -2425,6 +2425,39 @@ class TestLeverageCorrection:
             assert res.dose_response_att.effects[0] == pytest.approx(2.0)
             assert np.isnan(res.dose_response_att.se[0])
 
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_no_variance_where_strata_are_constant(self, n_boot):
+        """Outcome changes that differ between strata only: every sample of the
+        design gives the same estimate. Any variation within them is an error."""
+        from diff_diff import SurveyDesign
+
+        stratum = np.repeat(np.arange(4), 12)
+        data, _, _ = self._panel(np.ones(24), 24, 0, s=stratum, N=np.full(48, 24.0))
+        design = SurveyDesign(strata="s", fpc="N")
+        change = np.array([1.0, 3, 0, 2])[stratum]
+        ses = []
+        for noise in (0.0, 0.01):
+            data["outcome"] = np.r_[np.zeros(48), change + noise * np.tile([1.0, -1.0], 24)]
+            res = self._fit(
+                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
+            )
+            assert res.dose_response_att.effects[0] == pytest.approx(1.0)
+            ses.append(res.dose_response_att.se[0])
+        assert np.isnan(ses[0]) and ses[1] > 0
+
+    def test_a_stratum_with_one_pooled_unit_is_not_constant(self):
+        """Matched pairs, one treated unit per stratum: nothing shows that their
+        errors do not vary, so the pooled part stays."""
+        from diff_diff import SurveyDesign
+
+        dose = np.linspace(1, 4, 40)
+        data, dy, dy0 = self._panel(dose, 40, 5, pair=np.tile(np.arange(40), 2))
+        A, r, h, s2 = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
+        psi = np.c_[A[0] * hc2(r, h), -(dy0 - dy0.mean()) / 40]
+        want = 2 * ((psi - psi.mean(axis=1, keepdims=True)) ** 2).sum() + h * s2 @ A[0] ** 2
+        got = self._fit(data, [4.0], SurveyDesign(strata="pair")).dose_response_att.se[0]
+        assert got == pytest.approx(np.sqrt(want), rel=1e-8)
+
     def test_errors_across_periods(self):
         """The terms follow the residuals' correlation across a cohort's cells;
         with no pooled unit in common they move together."""

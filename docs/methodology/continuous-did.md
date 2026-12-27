@@ -425,18 +425,20 @@ are usually understated. The fit warns in every case. See REGISTRY § Continuous
 
 ### Doses where a few units determine the curve (library rule)
 
-Below leverage 1 the dose regression still follows a unit of high leverage, so its residual is smaller
-than its error. This happens at the highest of skewed doses, at an isolated dose, and at a dose level
-with few units. The standard errors of ATT(d), ACRT(d) and ACRT^{glob} take a treated unit's error
-variance as `r^2 / (1 - h) + h s^2`, with `h` its leverage and `s^2` the error variance pooled as in the
-previous section. The first part enters the influence function (HC2); the second is a separate term,
-combined over a cohort's post-treatment cells with the correlation of their residuals. Where nothing
-estimates `s^2`, HC3 is used. The part with `s^2` assumes the same noise at all doses, so intervals at such
-doses are too narrow if the noise is larger there. The combination over cells assumes that the errors of
-all of a cohort's units correlate over time in the same way, so intervals are too narrow where the unit
-that determines the curve has more persistent errors than the others. Under PSU clustering and replicate
-weights there is no correction, and the standard errors at such doses are too small. The overall ATT and the
-event study do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.
+Below leverage 1 the dose regression still follows a unit of high leverage, so its residual is smaller than
+its error. This happens at the highest of skewed doses, at an isolated dose, and at a dose level with few
+units. The standard errors of ATT(d), ACRT(d) and ACRT^{glob} take a treated unit's error variance as `r^2 /
+(1 - h) + h s^2`, with `h` its leverage and `s^2` the error variance pooled as in the previous section. The
+first part enters the influence function (HC2); the second is a separate term, combined over a cohort's
+post-treatment cells with the correlation of their residuals. Where nothing estimates `s^2`, HC3 is used.
+The part with `s^2` assumes the same noise at all doses, so intervals at such doses are too narrow if the
+noise is larger there. The combination over cells assumes that the errors of all of a cohort's units
+correlate over time in the same way, so intervals are too narrow where the unit that determines the curve
+has more persistent errors than the others. With strata, differences between them count as noise in `s^2`;
+the second part is left out where nothing varies within strata. A unit that is a not-yet-treated control in
+earlier cells is treated as independent of its later role. Under PSU clustering and replicate weights there
+is no correction, and the standard errors at such doses are too small. The overall ATT and the event study
+do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.
 
 ### Cells whose treated-side variance is not identified (library rule)
 

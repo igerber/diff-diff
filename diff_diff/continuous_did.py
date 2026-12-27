@@ -200,6 +200,7 @@ def _control_design_info(
                 known_zero[mask_h] = True
     return {
         "psu": psu,
+        "strata": strata,
         "known_zero": known_zero,
         "error_factor": _missing_error_factor(unit_resolved),
         "weight_type": unit_resolved.weight_type,
@@ -472,6 +473,25 @@ def _leverage_corrected(resid: np.ndarray, h: np.ndarray, pooled: bool, scale: f
     exact = (h >= _EXACT_FIT_LEVERAGE) | (np.abs(resid) <= ROUNDING_SE_RTOL * scale)
     share = 1.0 - np.where(exact, 0.0, h)
     return resid / (np.sqrt(share) if pooled else share)
+
+
+def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], cutoff: float) -> bool:
+    """Whether a pool's residuals show an error the design gives a variance.
+
+    Not when all are rounding (at most ``cutoff``), nor when the design is
+    stratified and they are constant within every stratum: its variance is
+    within strata. A stratum with one pooled unit cannot show it, so it counts
+    as variation. REGISTRY ContinuousDiD Note #18.
+    """
+    if np.max(np.abs(resid), initial=0.0) <= cutoff:
+        return False
+    if strata is None:
+        return True
+    _, cell, count = np.unique(strata, return_inverse=True, return_counts=True)
+    low, high = np.full(len(count), np.inf), np.full(len(count), -np.inf)
+    np.minimum.at(low, cell, resid)
+    np.maximum.at(high, cell, resid)
+    return bool(np.any((count < 2) | (high - low > cutoff)))
 
 
 def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> np.ndarray:
@@ -4799,11 +4819,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             )
             pooled = bool(np.isfinite(sigma))
             score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
-            # A pool that is only rounding has no error to add, and no correlation.
-            noisy = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
-                cutoff_scale or 0.0
-            )
-            if pooled and noisy and t != base_t:
+            strata = _ctrl_design.get("strata") if _ctrl_design is not None else None
+            # (Only the dose aggregates use the term, which average post cells.)
+            if (
+                t >= g - self.anticipation
+                and pooled
+                and _has_error_variation(
+                    pool_resid,
+                    strata[pool_units] if strata is not None else None,
+                    ROUNDING_SE_RTOL * (cutoff_scale or 0.0),
+                )
+            ):
                 absorbed_error = {
                     **self._absorbed_error_load(
                         {
