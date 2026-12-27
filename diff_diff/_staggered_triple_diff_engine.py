@@ -38,7 +38,13 @@ from diff_diff.linalg import (
     _check_propensity_diagnostics,
     solve_logit,
 )
-from diff_diff.staggered import _build_aggregation_kit, _design_se_for_cell
+from diff_diff.staggered import (
+    _build_aggregation_kit,
+    _design_se_for_cell,
+    add_reference_cells,
+    select_base_period,
+    valid_periods_for_group,
+)
 from diff_diff.triple_diff_results import TripleDifferenceResults
 from diff_diff.utils import (
     RoundingScreen,
@@ -356,29 +362,25 @@ class _StaggeredTripleDiffEngineMixin:
                     )
 
             for g in treatment_groups:
-                # In universal mode, skip the reference period (t == g-1-anticipation)
-                # so it's omitted from GT estimation. The event-study mixin injects
-                # a synthetic reference row with effect=0, matching CS behavior.
-                if self.base_period == "universal":
-                    universal_base = g - 1 - self.anticipation
-                    valid_periods = [t for t in time_periods if t != universal_base]
-                else:
-                    valid_periods = time_periods
+                if self._get_base_period(g, g, time_periods) is None:
+                    before = f"{g} - {self.anticipation}" if self.anticipation else f"{g}"
+                    warnings.warn(
+                        f"Enabling cohort g={g} has no observed period before {before} "
+                        f"(the panel starts at {time_periods[0]}), so it has no base period "
+                        f"and none of its effects can be estimated. The cohort is left out "
+                        f"of the ATT; the reported estimate covers the remaining cohort(s) "
+                        f"only.",
+                        UserWarning,
+                        stacklevel=2 + _frame_offset,
+                    )
+                    continue
 
-                for t in valid_periods:
-                    base_period_val = self._get_base_period(g, t)
-                    if base_period_val is None:
-                        continue
-                    if base_period_val not in time_to_col:
-                        warnings.warn(
-                            f"Base period {base_period_val} for (g={g}, t={t}) is "
-                            "outside the observed panel. Skipping this cell.",
-                            UserWarning,
-                            stacklevel=2 + _frame_offset,
-                        )
-                        continue
-                    if t not in time_to_col:
-                        continue
+                # Every period but the universal base, or (varying base) every
+                # period but the first observed one, which has no earlier base.
+                for t in valid_periods_for_group(
+                    self.base_period, self.anticipation, g, time_periods, time_periods
+                ):
+                    base_period_val: Any = self._get_base_period(g, t, time_periods)
 
                     has_never_enabled = bool(np.any(unit_cohorts == 0))
 
@@ -580,6 +582,26 @@ class _StaggeredTripleDiffEngineMixin:
             df_agg = df.copy()
             df_agg.loc[df_agg[eligibility] == 0, first_treat] = 0
 
+            # Universal base: each estimated cohort's base period enters as a zero
+            # reference cell, as in CallawaySantAnna.fit, weighted (like the other
+            # cells) by the cohort's eligible-treated mass.
+            reference_event_times: Optional[Tuple[Any, ...]] = None
+            if self.base_period == "universal":
+                realized = {g for g, _ in group_time_effects}
+                reference_event_times, _ = add_reference_cells(
+                    [g for g in treatment_groups if g in realized],
+                    self.anticipation,
+                    group_time_effects,
+                    influence_func_info,
+                    precomputed_agg,
+                    time_periods,
+                )
+                for (g, _), cell in group_time_effects.items():
+                    if cell.get("is_reference"):  # units, as in the other cells, not survey mass
+                        cell["n_treated"] = int(
+                            np.sum((unit_cohorts == g) & (eligibility_per_unit == 1))
+                        )
+
             # Withhold inference at the rounding level of the outcome (one screen
             # per inference regime, as in CallawaySantAnna.fit).
             # The scale comes from the outcomes that enter an estimated cell: its
@@ -591,7 +613,7 @@ class _StaggeredTripleDiffEngineMixin:
                     np.isin(unit_cohorts, [g, *comparison]) & in_domain, time_to_col[period]
                 ]
                 for (g, t), comparison in gmm_weights_store.items()
-                for period in (self._get_base_period(g, t), t)
+                for period in (self._get_base_period(g, t, time_periods), t)
             )
             screen = RoundingScreen(scale)
             screen.rows(group_time_effects, "cell")
@@ -740,6 +762,7 @@ class _StaggeredTripleDiffEngineMixin:
                 cband_crit_value=cband_crit_value,
                 comparison_group_counts=comparison_group_counts,
                 gmm_weights=gmm_weights_store,
+                reference_event_times=reference_event_times,
             )
             # Post-fit aggregation kit (spec section 6): built HERE because
             # neither the eligibility-zeroed `precomputed_agg` nor
@@ -976,15 +999,23 @@ class _StaggeredTripleDiffEngineMixin:
     # Base period
     # ------------------------------------------------------------------
 
-    def _get_base_period(self, g: Any, t: Any) -> Optional[Any]:
-        """Determine base period for a (g, t) pair."""
-        if self.base_period == "universal":
-            return g - 1 - self.anticipation
-        else:
-            if t < g - self.anticipation:
-                return t - 1
-            else:
-                return g - 1 - self.anticipation
+    def _get_base_period(self, g: Any, t: Any, observed_sorted: List) -> Optional[Any]:
+        """Base period of cell ``(g, t)``: an observed period, or None if there is none.
+
+        CallawaySantAnna's positional rule (:func:`select_base_period`): the last
+        observed period before ``g - anticipation``, and under the varying base the
+        last observed period before ``t`` for pre-treatment cells. Unlike there, the
+        varying base counts the cells inside the anticipation window
+        (``g - anticipation <= t < g``) as post-treatment, as the ATT does.
+        """
+        in_window = t >= g - self.anticipation
+        return select_base_period(
+            "universal" if in_window else self.base_period,
+            self.anticipation,
+            g,
+            t,
+            observed_sorted,
+        )
 
     # ------------------------------------------------------------------
     # Three-DiD DDD for one (g, g_c, t) triple

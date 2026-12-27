@@ -508,6 +508,75 @@ def cohorts_without_estimates(group_time_effects: Dict) -> set:
     return groups - estimated
 
 
+def add_reference_cells(
+    groups: List,
+    anticipation: int,
+    group_time_effects: Dict,
+    influence_func_info: Dict,
+    precomputed: Dict[str, Any],
+    observed_sorted: List,
+) -> Tuple[Optional[Tuple[Any, ...]], List]:
+    """Add each cohort's universal base period as a zero reference cell, in place.
+
+    Shared by ``CallawaySantAnna`` and the staggered ``TripleDifference`` engine
+    (REGISTRY, CallawaySantAnna, universal-mode zero reference cells). Returns the
+    distinct base event times (None if no cell was added) and the cohorts left out
+    because none of their cells has an estimate.
+    """
+    # Each cohort's reference weight is the FIXED cohort mass = R's aggte
+    # `pg` numerator: the survey-weighted sum (else the unit / observation
+    # count) over the WHOLE cohort, read straight from the cohort column.
+    # NOT a single cell's valid-treated count (which under-weights the
+    # reference on unbalanced panels). RCS cells carry `agg_weight`
+    # (fixed mass); panel cells read `n_treated`; survey aggregation
+    # overrides both with the cohort survey mass.
+    unit_cohorts = precomputed.get("unit_cohorts")
+    survey_w = precomputed.get("survey_weights")
+    is_panel = precomputed.get("is_panel", True)
+    unestimated = cohorts_without_estimates(group_time_effects)
+    left_out: List[Any] = []
+    ref_event_times = set()
+    for g in groups:
+        base = select_base_period("universal", anticipation, g, g, observed_sorted)
+        if base is None or (g, base) in group_time_effects or unit_cohorts is None:
+            continue
+        cmask = np.asarray(unit_cohorts) == g
+        mass = (
+            float(np.sum(np.asarray(survey_w)[cmask]))
+            if survey_w is not None
+            else float(np.count_nonzero(cmask))
+        )
+        if mass <= 0:
+            continue  # cohort has no units (or is outside the domain)
+        if g in unestimated:
+            left_out.append(g)
+            continue
+        ref: Dict[str, Any] = {
+            "effect": 0.0,
+            "se": np.nan,
+            "t_stat": np.nan,
+            "p_value": np.nan,
+            "conf_int": (np.nan, np.nan),
+            "n_treated": int(round(mass)),
+            "n_control": 0,
+            "skip_reason": None,
+            "is_reference": True,
+        }
+        if not is_panel:
+            ref["agg_weight"] = mass
+        if survey_w is not None:
+            ref["survey_weight_sum"] = mass
+        group_time_effects[(g, base)] = ref
+        influence_func_info[(g, base)] = {
+            "treated_idx": np.array([], dtype=int),
+            "control_idx": np.array([], dtype=int),
+            "treated_inf": np.array([]),
+            "control_inf": np.array([]),
+        }
+        ref_event_times.add(base - g)
+    return (tuple(sorted(ref_event_times)) if ref_event_times else None), left_out
+
+
 def warn_reference_left_out(owner: str, cohorts: List) -> None:
     """Warn that the reference cells of ``cohorts`` were left out."""
     labels = ", ".join(str(g) for g in sorted(cohorts))
@@ -3409,62 +3478,15 @@ class CallawaySantAnna(
         # rows. Varying base has no constant per-cohort reference -> None.
         reference_event_times: Optional[Tuple[Any, ...]] = None
         if self.base_period == "universal":
-            _obs_sorted = precomputed["observed_sorted"]
-            # Each cohort's reference weight is the FIXED cohort mass = R's aggte
-            # `pg` numerator: the survey-weighted sum (else the unit / observation
-            # count) over the WHOLE cohort, read straight from the cohort column.
-            # NOT a single cell's valid-treated count (which under-weights the
-            # reference on unbalanced panels). RCS cells carry `agg_weight`
-            # (fixed mass); panel cells read `n_treated`; survey aggregation
-            # overrides both with the cohort survey mass.
-            _unit_cohorts = precomputed.get("unit_cohorts")
-            _survey_w = precomputed.get("survey_weights")
-            _is_panel = precomputed.get("is_panel", True)
-            _unestimated = cohorts_without_estimates(group_time_effects)
-            _left_out: List[Any] = []
-            _ref_event_times = set()
-            for _g in treatment_groups:
-                _base = self._select_base_period(_g, _g, _obs_sorted)
-                if _base is None or (_g, _base) in group_time_effects or _unit_cohorts is None:
-                    continue
-                if _g in _empty_base_cohorts:
-                    continue  # jackknife refit: no data at the base, cohort left out
-                _cmask = np.asarray(_unit_cohorts) == _g
-                _mass = (
-                    float(np.sum(np.asarray(_survey_w)[_cmask]))
-                    if _survey_w is not None
-                    else float(np.count_nonzero(_cmask))
-                )
-                if _mass <= 0:
-                    continue  # cohort has no units (or is outside the domain)
-                if _g in _unestimated:
-                    _left_out.append(_g)
-                    continue
-                _ref: Dict[str, Any] = {
-                    "effect": 0.0,
-                    "se": np.nan,
-                    "t_stat": np.nan,
-                    "p_value": np.nan,
-                    "conf_int": (np.nan, np.nan),
-                    "n_treated": int(round(_mass)),
-                    "n_control": 0,
-                    "skip_reason": None,
-                    "is_reference": True,
-                }
-                if not _is_panel:
-                    _ref["agg_weight"] = _mass
-                if _survey_w is not None:
-                    _ref["survey_weight_sum"] = _mass
-                group_time_effects[(_g, _base)] = _ref
-                influence_func_info[(_g, _base)] = {
-                    "treated_idx": np.array([], dtype=int),
-                    "control_idx": np.array([], dtype=int),
-                    "treated_inf": np.array([]),
-                    "control_inf": np.array([]),
-                }
-                _ref_event_times.add(_base - _g)
-            if _ref_event_times:
-                reference_event_times = tuple(sorted(_ref_event_times))
+            # A cohort without data at its base (jackknife refit) is left out.
+            reference_event_times, _left_out = add_reference_cells(
+                [g for g in treatment_groups if g not in _empty_base_cohorts],
+                self.anticipation,
+                group_time_effects,
+                influence_func_info,
+                precomputed,
+                precomputed["observed_sorted"],
+            )
             # A refit's changed cells are reported by the deleted-cells warning.
             if _left_out and not self._jackknife_refit:
                 warn_reference_left_out(type(self).__name__, _left_out)

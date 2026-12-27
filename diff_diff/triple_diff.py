@@ -162,9 +162,13 @@ class TripleDifference(
         window from the comparison group.
     base_period : str, default="varying"
         ``"varying"`` uses consecutive comparisons - each pre-treatment period
-        ``t`` is compared to ``t - 1``, while post-treatment periods use the
-        fixed cohort reference ``g - 1 - anticipation``. ``"universal"`` uses
-        ``g - 1 - anticipation`` for every period, pre and post alike.
+        is compared to the observed period before it, while post-treatment
+        periods use the cohort's base, the last observed period before
+        ``g - anticipation``. ``"universal"`` uses the cohort's base for every
+        period, pre and post alike, and lists it as a zero reference row.
+        Without gaps between periods these are ``t - 1`` and
+        ``g - 1 - anticipation`` (the last period, if the panel ends before that). A cohort with no observed period before
+        ``g - anticipation`` is left out of the ATT, with a warning.
         The two therefore differ only on the PRE-treatment effects, which is
         what makes ``"varying"`` the pre-trend-readable default.
     n_bootstrap : int, default=0

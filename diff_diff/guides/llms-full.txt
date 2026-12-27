@@ -784,7 +784,7 @@ TripleDifference(
 
 **Alias:** `DDD`
 
-Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`).
+Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`). The base period is the last observed period before `g - anticipation`, so a panel with skipped years or two-yearly waves keeps its cohorts (event times stay label differences: 0, 2, 4, ...); a cohort with no such period is left out of the ATT with a warning. `base_period="universal"` lists each cohort's base as a zero reference cell (`is_reference`).
 
 **fit() parameters:**
 
@@ -1982,6 +1982,7 @@ staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 | `groups`, `time_periods` | `list` | Staggered: enabling cohorts that produced cells; calendar periods |
 | `n_treated_units`, `n_control_units`, `n_never_enabled`, `n_eligible`, `n_ineligible` | `int \| None` | Staggered unit counts (None in 2x2x2) |
 | `control_group`, `base_period`, `anticipation`, `pscore_trim` | | Staggered engine configuration (`pscore_trim` in both designs) |
+| `reference_event_times` | `tuple \| None` | Staggered, `base_period="universal"`: the distinct event times of the cohorts' base periods (more than one is possible on panels with gaps) |
 | `bootstrap_results` | `CSBootstrapResults \| None` | Staggered multiplier-bootstrap payload |
 | `epv_diagnostics` | `dict \| None` | Keyed by subgroup (2x2x2) or `(g, t)` cell (staggered) |
 
