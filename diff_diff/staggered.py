@@ -14,6 +14,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._dr_scores import _LOGIT_SOLVE_COND, _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
@@ -28,7 +29,6 @@ from diff_diff.linalg import (
     _detect_rank_deficiency,
     _equilibrated_lstsq,
     _format_dropped_columns,
-    _rank_guarded_inv,
     solve_logit,
     solve_ols,
 )
@@ -393,37 +393,6 @@ def _cluster_robust_se_from_per_gt_if(
     if var < 0:
         return None
     return float(np.sqrt(var))
-
-
-def _safe_inv(
-    A: np.ndarray,
-    tracker: Optional[list] = None,
-) -> np.ndarray:
-    """Rank-guarded generalized inverse of a Gram matrix for analytical SE paths.
-
-    Parameters
-    ----------
-    A : np.ndarray
-        Square matrix to invert.
-    tracker : list, optional
-        When provided, one condition-number sample of ``A`` is appended each
-        time ``A`` is rank-deficient (near-singular). ``CallawaySantAnna.fit()``
-        initializes a list and emits a single aggregate `UserWarning` after the
-        fit finishes, rather than surfacing a separate warning per fallback.
-        Sibling of finding #17 in the Phase 2 silent-failures audit.
-
-    Notes
-    -----
-    Delegates to :func:`~diff_diff.linalg._rank_guarded_inv`, which is the sole
-    owner of the ``tracker`` append. The old ``except LinAlgError: lstsq``
-    fallback only caught *exactly* singular matrices; a *near*-singular Gram
-    (e.g. a constant/collinear covariate) returned a garbage inverse (~1e13)
-    that flowed into the SE. The rank-guarded inverse truncates redundant
-    directions (finite SE on the identified subset) and returns an all-NaN
-    matrix only on true rank-0.
-    """
-    inv, _, _ = _rank_guarded_inv(A, tracker=tracker)
-    return inv
 
 
 def select_base_period(
@@ -2092,9 +2061,9 @@ class CallawaySantAnna(
                 continue
 
             X_ctrl = None
-            group_bread = None
-            group_xbar_c = None
-            group_Xc_centered = None
+            # With a shared control regression, its influence-function score is
+            # too: computed by the first task, reused by the others.
+            group_score = None
             if not ctrl_has_nan:
                 X_ctrl = np.column_stack([np.ones(n_c_base), X_ctrl_raw])
 
@@ -2115,22 +2084,6 @@ class CallawaySantAnna(
                         UserWarning,
                         stacklevel=2,
                     )
-
-                # The IF bread is shared by every task in this group when the
-                # control design is; hoist it (rank-guarded, so collinear
-                # covariates get the column-drop generalized inverse
-                # consistent with the DR/IPW per-cell breads). It is computed
-                # in the CENTERED basis — the projection
-                # x'(X'X)^{-1}x̄_t == 1/n_c + (x - x̄_c)'G^{-1}(x̄_t - x̄_c)
-                # (G = centered control Gram) is the same quantity evaluated
-                # offset-invariantly: the raw Gram squares the design's
-                # conditioning, and a large constant covariate offset would
-                # push the equilibrated-Gram rank check below its threshold,
-                # silently truncating a genuine direction.
-                if is_balanced and self.control_group == "never_treated":
-                    group_xbar_c = X_ctrl_raw.mean(axis=0)
-                    group_Xc_centered = X_ctrl_raw - group_xbar_c
-                    group_bread = self._centered_or_bread(group_Xc_centered.T @ group_Xc_centered)
 
             # Process each (g, t) pair in this group
             for g, t, bp_val, base_col, post_col in tasks:
@@ -2242,6 +2195,7 @@ class CallawaySantAnna(
                     # Dropped (collinear) columns come back NaN; zero them for
                     # prediction (a dropped covariate contributes 0 to the
                     # column-space projection), matching the prior reduced-lstsq.
+                    or_kept = np.isfinite(beta)
                     beta = np.where(np.isnan(beta), 0.0, beta)
 
                     nan_cell = False
@@ -2272,40 +2226,30 @@ class CallawaySantAnna(
                     else:
                         # DRDID::reg_did_panel influence function. The control
                         # leg carries the OLS estimation-effect term: the
-                        # control residual projected through the rank-guarded
-                        # bread and evaluated at the treated covariate mean
-                        # (phi convention — every R 1/n factor cancels).
-                        # Evaluated in the CENTERED basis,
-                        # 1/n_c + (x - x̄_c)'G^{-1}(x̄_t - x̄_c), which is the
-                        # same quantity as x'(X'X)^{-1}x̄_t but offset-
-                        # invariant (see the group_bread hoist above); the
-                        # no-covariate collapse -residuals/n_c is the leading
-                        # 1/n_c term. Omitting this term left ATTs exact (it
+                        # control residual projected through the bread of the
+                        # control regression and evaluated at the treated
+                        # covariate mean (phi convention — every R 1/n factor
+                        # cancels). Omitting this term left ATTs exact (it
                         # is mean-zero by the OLS normal equations) while SEs
                         # sat 4-13% from R per-cell.
-                        if (
-                            is_balanced
-                            and self.control_group == "never_treated"
-                            and group_bread is not None
-                        ):
-                            xbar_c = group_xbar_c
-                            Xc_centered = group_Xc_centered
-                            bread = group_bread
-                        else:
-                            xbar_c = X_control_pair.mean(axis=0)
-                            Xc_centered = X_control_pair - xbar_c
-                            bread = self._centered_or_bread(Xc_centered.T @ Xc_centered)
-                        d_tc = X_treated_pair.mean(axis=0) - xbar_c
+                        or_score = group_score
+                        if or_score is None:
+                            or_score = first_stage_score(
+                                pair_X_ctrl,
+                                np.ones(pair_n_c),
+                                or_kept,
+                                _OUTCOME_SOLVE_COND,
+                                self._first_stage_tracker,
+                            )
+                            if is_balanced and self.control_group == "never_treated":
+                                group_score = or_score
                         with np.errstate(all="ignore"):
-                            proj_c = 1.0 / pair_n_c + Xc_centered @ (bread @ d_tc)
                             inf_treated = (treated_residuals - att) / n_t
-                            inf_control = -residuals * proj_c
+                            inf_control = -residuals * (
+                                or_score @ X_treated_w_intercept.mean(axis=0)
+                            )
                         # Per-cell SE from the same IF that feeds aggregation
-                        # (sqrt(sum(phi^2)), the DR convention). A rank-0
-                        # CENTERED Gram is benign — _centered_or_bread maps it
-                        # to a zero correction (finite SE on the identified
-                        # intercept subset); the NaN guard below covers only
-                        # non-finite inputs, never a silent 0.0.
+                        # (sqrt(sum(phi^2)), the DR convention).
                         var_psi = float(np.sum(inf_treated**2) + np.sum(inf_control**2))
                         if not np.isfinite(var_psi):
                             se = float("nan")
@@ -2468,11 +2412,10 @@ class CallawaySantAnna(
         # (``EventStudyAggregation``), so there is no cross-fit state to reset
         # and the leak is impossible by construction.
 
-        # Tracker for _safe_inv lstsq fallbacks across all analytical SE
-        # paths (PS Hessian, OR bread, event-study bread, etc.). Emit ONE
-        # aggregate warning at the end of fit rather than fanning out per
-        # cell. Sibling of PR #9 finding #17.
-        self._safe_inv_tracker: List[float] = []
+        # One entry per influence-function term whose nuisance fit dropped a
+        # column or a direction. Surfaced as ONE aggregate warning at the end of
+        # fit rather than per cell.
+        self._first_stage_tracker: List[float] = []
 
         # Re-validate vcov_type at fit-time: __init__ and set_params (via
         # the BaseEstimator probe re-init) both validate eagerly, so this
@@ -3703,24 +3646,19 @@ class CallawaySantAnna(
         # its own ``cband_crit_value``.
         cband_crit_value = None
 
-        # Consolidated _safe_inv rank-guard warning (sibling of PR #9
-        # finding #17). Rank-deficient PS Hessian / OR bread matrices in the
-        # analytical SE paths are near-singular under a constant/collinear
-        # covariate. They are now inverted by a rank-guarded generalized inverse
-        # that truncates the redundant direction(s) (finite SE on the identified
-        # subset). Aggregated here into ONE UserWarning so a bad design surface
-        # is surfaced once rather than per cell.
-        if self._safe_inv_tracker and self.rank_deficient_action != "silent":
-            n_fallbacks = len(self._safe_inv_tracker)
-            finite_conds = [c for c in self._safe_inv_tracker if np.isfinite(c)]
+        # A nuisance fit that dropped a covariate direction (constant, collinear
+        # or with a level far beyond its spread): one warning per fit.
+        if self._first_stage_tracker and self.rank_deficient_action != "silent":
+            n_fallbacks = len(self._first_stage_tracker)
+            finite_conds = [c for c in self._first_stage_tracker if np.isfinite(c)]
             max_cond = max(finite_conds) if finite_conds else float("inf")
             warnings.warn(
                 f"Rank-deficient matrix encountered {n_fallbacks} time(s) "
                 f"in analytical SE paths (propensity-score Hessian or "
-                f"outcome-regression bread); dropped redundant direction(s) "
-                f"via a rank-guarded inverse. Max condition number of affected "
-                f"matrix: {max_cond:.2e}. Standard errors use the identified "
-                f"covariate subset; consider dropping collinear covariates. "
+                f"outcome-regression bread): rank-deficient first-stage fit, "
+                f"redundant direction(s) dropped. Max condition number of affected "
+                f"matrix: {max_cond:.2e}. Standard errors use the directions the "
+                f"fit kept; consider dropping collinear covariates. "
                 f"{_RANK_GUARD_SE_NOTE}",
                 UserWarning,
                 stacklevel=2,
@@ -3845,28 +3783,6 @@ class CallawaySantAnna(
         self.is_fitted_ = True
         return self.results_
 
-    def _centered_or_bread(self, gram: np.ndarray) -> np.ndarray:
-        """Rank-guarded inverse of the CENTERED control covariate Gram.
-
-        Unlike the ``[1, X]`` breads elsewhere, the intercept direction is
-        handled analytically here (the ``1/sum(W_c)`` leading term of the
-        reg estimation-effect projection), so a rank-0 centered Gram — zero
-        within-control covariate variation, e.g. a constant covariate as
-        the only regressor — is benign: the correction on the identified
-        (intercept-only) subset is exactly zero, and the projection
-        collapses to ``1/sum(W_c)``. Map ``_safe_inv``'s all-NaN rank-0
-        sentinel to a zero matrix so the cell keeps the finite SE on the
-        identified subset (rank-guard REGISTRY contract; equals both the
-        no-covariate fit and the pre-centered raw-Gram column-drop) instead
-        of NaN-poisoning the IF. Partial deficiency is untouched —
-        ``_safe_inv`` already returns a zero-filled column-dropped inverse,
-        and the aggregate rank-guard warning still fires via the tracker.
-        """
-        bread = _safe_inv(gram, tracker=self._safe_inv_tracker)
-        if bread.size and not np.any(np.isfinite(bread)):
-            return np.zeros_like(bread)
-        return bread
-
     def _outcome_regression(
         self,
         treated_change: np.ndarray,
@@ -3909,6 +3825,7 @@ class CallawaySantAnna(
 
             # Zero NaN coefficients for prediction (dropped rank-deficient columns
             # contribute 0 to the column space projection, matching DR path convention)
+            or_kept = np.isfinite(beta)
             beta = np.where(np.isnan(beta), 0.0, beta)
 
             # Predict counterfactual for treated units
@@ -3923,17 +3840,10 @@ class CallawaySantAnna(
             # normalization constant cancels and the raw sw arrays can be
             # used directly). The control leg carries the OLS estimation-
             # effect term: the (weighted) control residual projected through
-            # the rank-guarded WLS bread and evaluated at the (weighted)
-            # treated covariate mean. Evaluated in the CENTERED basis,
-            # 1/sum(W_c) + (x - x̄_c)'G^{-1}(x̄_t - x̄_c) with G the centered
-            # weighted control Gram — the same quantity as x'(X'WX)^{-1}x̄_t
-            # but offset-invariant (the raw Gram squares the design's
-            # conditioning; a large constant covariate offset would push the
-            # equilibrated-Gram rank check below threshold and silently
-            # truncate a genuine direction). The no-covariate collapse is the
-            # leading -resid_c/n_c term. Omitting the estimation-effect term
-            # left ATTs exact (it is mean-zero by the WLS normal equations)
-            # while per-cell SEs sat 4-13% from R. phi convention: psi_R / n.
+            # the bread of the control regression and evaluated at the
+            # (weighted) treated covariate mean. Omitting it leaves the ATT exact
+            # (it is mean-zero by the WLS normal equations) while per-cell SEs
+            # sit 4-13% from R. phi convention: psi_R / n.
             X_c_int = np.column_stack([np.ones(n_c), X_control])
             with np.errstate(all="ignore"):
                 resid_c = control_change - np.dot(X_c_int, beta)
@@ -3945,28 +3855,23 @@ class CallawaySantAnna(
                 # sw_treated/sw_control are supplied together by all callers.
                 assert sw_control is not None
                 W_c = sw_control
-                xbar_t = np.sum(sw_treated[:, None] * X_treated, axis=0) / sw_t_sum
+                M1 = np.sum(sw_treated[:, None] * X_treated_with_intercept, axis=0) / sw_t_sum
                 inf_treated = sw_t_norm * (treated_residuals - att)
             else:
                 att = float(np.mean(treated_residuals))
                 W_c = np.ones(n_c)
-                xbar_t = X_treated.mean(axis=0)
+                M1 = X_treated_with_intercept.mean(axis=0)
                 inf_treated = (treated_residuals - att) / n_t
 
-            w_c_sum = float(np.sum(W_c))
+            or_score = first_stage_score(
+                X_c_int, W_c, or_kept, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
             with np.errstate(all="ignore"):
-                xbar_c = np.sum(W_c[:, None] * X_control, axis=0) / w_c_sum
-                Xc_centered = X_control - xbar_c
-                bread = self._centered_or_bread(Xc_centered.T @ (W_c[:, None] * Xc_centered))
-                proj_c = 1.0 / w_c_sum + Xc_centered @ (bread @ (xbar_t - xbar_c))
-                inf_control = -(W_c * resid_c) * proj_c
+                inf_control = -(W_c * resid_c) * (or_score @ M1)
             inf_func = np.concatenate([inf_treated, inf_control])
 
             # Per-cell SE from the same IF that feeds aggregation
-            # (sqrt(sum(phi^2)), the DR convention). A rank-0 CENTERED Gram
-            # is benign — _centered_or_bread maps it to a zero correction
-            # (finite SE on the identified intercept subset); the NaN guard
-            # below covers only non-finite inputs.
+            # (sqrt(sum(phi^2)), the DR convention).
             var_psi = float(np.sum(inf_func**2))
             if not np.isfinite(var_psi):
                 se = float("nan")
@@ -4057,7 +3962,7 @@ class CallawaySantAnna(
 
             if cached_pscore is not None:
                 # Use cached propensity scores (beta coefficients + EPV diag)
-                beta_logistic, cached_diag = cached_pscore
+                beta_logistic, cached_diag, ps_kept = cached_pscore
                 X_all = np.vstack([X_treated, X_control])
                 X_all_with_intercept = np.column_stack([np.ones(n_t + n_c), X_all])
                 z = np.dot(X_all_with_intercept, beta_logistic)
@@ -4083,12 +3988,13 @@ class CallawaySantAnna(
                         diagnostics_out=diag,
                     )
                     _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
+                    ps_kept = np.isfinite(beta_logistic)
                     # Cache the fitted coefficients (zero-fill NaN from
                     # dropped rank-deficient columns to prevent NaN
                     # propagation on cache reuse) alongside EPV diagnostics
                     if pscore_cache is not None and pscore_key is not None:
-                        beta_clean = np.where(np.isfinite(beta_logistic), beta_logistic, 0.0)
-                        pscore_cache[pscore_key] = (beta_clean, diag)
+                        beta_clean = np.where(ps_kept, beta_logistic, 0.0)
+                        pscore_cache[pscore_key] = (beta_clean, diag, ps_kept)
                 except (np.linalg.LinAlgError, ValueError):
                     if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                         raise
@@ -4148,20 +4054,14 @@ class CallawaySantAnna(
                     pscore_all = np.concatenate([pscore_treated, pscore_control])
 
                     # PS IF correction — compute in R's psi convention, convert to phi
-                    n_all_panel = n_t + n_c
                     W_ps = pscore_all * (1 - pscore_all)
                     if sw_all is not None:
                         W_ps = W_ps * sw_all
-                    # R: Hessian.ps = crossprod(X * sqrt(W)) / n
-                    H_psi = X_all_int.T @ (W_ps[:, None] * X_all_int) / n_all_panel
-                    H_psi_inv = _safe_inv(H_psi, tracker=self._safe_inv_tracker)
 
                     D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-                    score_ps = (D_all - pscore_all)[:, None] * X_all_int
+                    score_ps = D_all - pscore_all
                     if sw_all is not None:
-                        score_ps = score_ps * sw_all[:, None]
-                    # R: asy.lin.rep.ps = score.ps %*% Hessian.ps  (psi scale, O(1) per obs)
-                    asy_lin_rep_psi = score_ps @ H_psi_inv
+                        score_ps = score_ps * sw_all
 
                     att_control_weighted = np.sum(weights_control_norm * control_change)
                     # R: M2 = colMeans(w.cont * (y - att) * X) / mean(w.cont)
@@ -4175,7 +4075,12 @@ class CallawaySantAnna(
 
                     # psi-scale correction, convert to phi for storage
                     # Subtract: R adds PS correction to inf.control, then att = treat - control
-                    inf_func = inf_func - (asy_lin_rep_psi @ M2) / n_all_panel
+                    inf_func = inf_func - score_ps * (
+                        first_stage_score(
+                            X_all_int, W_ps, ps_kept, _LOGIT_SOLVE_COND, self._first_stage_tracker
+                        )
+                        @ M2
+                    )
 
                 # SE from influence function variance
                 var_psi = np.sum(inf_func**2)
@@ -4216,10 +4121,6 @@ class CallawaySantAnna(
                     pscore_all = np.concatenate([pscore_treated, pscore_control])
 
                     W_ps = pscore_all * (1 - pscore_all)
-                    # R: Hessian.ps = crossprod(X * sqrt(W)) / n
-                    H_psi = X_all_int.T @ (W_ps[:, None] * X_all_int) / n_all_panel
-                    H_psi_inv = _safe_inv(H_psi, tracker=self._safe_inv_tracker)
-
                     D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
 
                     # R: M2 = colMeans(w.cont * (y - att) * X) / mean(w.cont);
@@ -4231,15 +4132,14 @@ class CallawaySantAnna(
                         axis=0,
                     )
 
-                    # R: asy.lin.rep.ps %*% M2 with
-                    # asy.lin.rep.ps = score.ps %*% Hessian.ps — evaluated
-                    # fused as (D - ps) * (X @ (H^{-1} M2)), which avoids
-                    # materializing the (n x k) asy.lin.rep matrix (same
-                    # algebra, one O(n*k) matvec instead of an O(n*k^2)
-                    # matmul). psi-scale, converted to phi via /n_all_panel.
+                    # R: asy.lin.rep.ps %*% M2 (the n of R's Hessian cancels).
                     # Subtract: R adds it to inf.control, and att = treat - control.
-                    corr = (D_all - pscore_all) * (X_all_int @ (H_psi_inv @ M2))
-                    inf_func = inf_func - corr / n_all_panel
+                    inf_func = inf_func - (D_all - pscore_all) * (
+                        first_stage_score(
+                            X_all_int, W_ps, ps_kept, _LOGIT_SOLVE_COND, self._first_stage_tracker
+                        )
+                        @ M2
+                    )
 
                 # SE from the same IF that feeds aggregation. The prior
                 # plug-in sqrt(var_t/n_t + weighted_var_c) used a weighted
@@ -4348,6 +4248,7 @@ class CallawaySantAnna(
                 rank_deficient_action=self.rank_deficient_action,
                 weights=sw_control,
             )
+            or_kept = np.isfinite(beta)
             beta = np.where(np.isnan(beta), 0.0, beta)
 
             # Predict counterfactual for both treated and control
@@ -4362,7 +4263,7 @@ class CallawaySantAnna(
                 cached_pscore = pscore_cache.get(pscore_key)
 
             if cached_pscore is not None:
-                beta_logistic, cached_diag = cached_pscore
+                beta_logistic, cached_diag, ps_kept = cached_pscore
                 X_all = np.vstack([X_treated, X_control])
                 X_all_with_intercept = np.column_stack([np.ones(n_t + n_c), X_all])
                 z = np.dot(X_all_with_intercept, beta_logistic)
@@ -4386,9 +4287,10 @@ class CallawaySantAnna(
                         diagnostics_out=diag,
                     )
                     _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
+                    ps_kept = np.isfinite(beta_logistic)
                     if pscore_cache is not None and pscore_key is not None:
-                        beta_clean = np.where(np.isfinite(beta_logistic), beta_logistic, 0.0)
-                        pscore_cache[pscore_key] = (beta_clean, diag)
+                        beta_clean = np.where(ps_kept, beta_logistic, 0.0)
+                        pscore_cache[pscore_key] = (beta_clean, diag, ps_kept)
                 except (np.linalg.LinAlgError, ValueError):
                     if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                         raise
@@ -4451,19 +4353,14 @@ class CallawaySantAnna(
                         pscore_all = np.concatenate([pscore_treated_clipped, pscore_control])
 
                         # PS IF correction — psi convention, convert to phi
-                        n_all_panel = n_t + n_c
                         W_ps = pscore_all * (1 - pscore_all)
                         if sw_all is not None:
                             W_ps = W_ps * sw_all
-                        H_psi = X_all_int.T @ (W_ps[:, None] * X_all_int) / n_all_panel
-                        H_psi_inv = _safe_inv(H_psi, tracker=self._safe_inv_tracker)
 
                         D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-                        score_ps = (D_all - pscore_all)[:, None] * X_all_int
+                        score_ps = D_all - pscore_all
                         if sw_all is not None:
-                            score_ps = score_ps * sw_all[:, None]
-                        # R: asy.lin.rep.ps = score.ps %*% Hessian.ps  (psi scale)
-                        asy_lin_rep_psi = score_ps @ H_psi_inv
+                            score_ps = score_ps * sw_all
 
                         dr_resid_control = m_control - control_change
                         M2_dr = np.sum(
@@ -4471,14 +4368,21 @@ class CallawaySantAnna(
                             * X_all_int[n_t:],
                             axis=0,
                         )
-                        inf_func = inf_func + (asy_lin_rep_psi @ M2_dr) / n_all_panel
+                        inf_func = inf_func + score_ps * (
+                            first_stage_score(
+                                X_all_int,
+                                W_ps,
+                                ps_kept,
+                                _LOGIT_SOLVE_COND,
+                                self._first_stage_tracker,
+                            )
+                            @ M2_dr
+                        )
 
                     # --- OR IF correction ---
                     # Accounts for outcome regression estimation uncertainty
                     X_c_int = X_control_with_intercept
                     W_diag = sw_control if sw_control is not None else np.ones(n_c)
-                    XtWX = X_c_int.T @ (W_diag[:, None] * X_c_int)
-                    bread = _safe_inv(XtWX, tracker=self._safe_inv_tracker)
 
                     # M1: dATT/dbeta — gradient of DR ATT w.r.t. OR parameters
                     X_t_int = X_treated_with_intercept
@@ -4489,9 +4393,13 @@ class CallawaySantAnna(
 
                     # OR asymptotic linear representation (control-only)
                     resid_c = control_change - m_control
-                    asy_lin_rep_or = (W_diag * resid_c)[:, None] * X_c_int @ bread
                     # Apply to control portion only (treated contribute zero)
-                    inf_func[n_t:] += asy_lin_rep_or @ M1
+                    inf_func[n_t:] += (W_diag * resid_c) * (
+                        first_stage_score(
+                            X_c_int, W_diag, or_kept, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+                        )
+                        @ M1
+                    )
 
                 # Recompute SE from corrected IF
                 var_psi = np.sum(inf_func**2)
@@ -4529,25 +4437,28 @@ class CallawaySantAnna(
                         pscore_all = np.concatenate([pscore_treated_clipped, pscore_control])
 
                         W_ps = pscore_all * (1 - pscore_all)
-                        H_psi = X_all_int.T @ (W_ps[:, None] * X_all_int) / n_all_panel
-                        H_psi_inv = _safe_inv(H_psi, tracker=self._safe_inv_tracker)
 
                         D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-                        score_ps = (D_all - pscore_all)[:, None] * X_all_int
-                        # R: asy.lin.rep.ps = score.ps %*% Hessian.ps  (psi scale)
-                        asy_lin_rep_psi = score_ps @ H_psi_inv
+                        score_ps = D_all - pscore_all
 
                         dr_resid_control = m_control - control_change
                         M2_dr = np.sum(
                             ((weights_control / n_t) * dr_resid_control)[:, None] * X_all_int[n_t:],
                             axis=0,
                         )
-                        inf_func = inf_func + (asy_lin_rep_psi @ M2_dr) / n_all_panel
+                        inf_func = inf_func + score_ps * (
+                            first_stage_score(
+                                X_all_int,
+                                W_ps,
+                                ps_kept,
+                                _LOGIT_SOLVE_COND,
+                                self._first_stage_tracker,
+                            )
+                            @ M2_dr
+                        )
 
                     # --- OR IF correction ---
                     X_c_int = X_control_with_intercept
-                    XtX = X_c_int.T @ X_c_int
-                    bread = _safe_inv(XtX, tracker=self._safe_inv_tracker)
 
                     X_t_int = X_treated_with_intercept
                     M1 = (
@@ -4556,8 +4467,16 @@ class CallawaySantAnna(
                     ) / n_t
 
                     resid_c = control_change - m_control
-                    asy_lin_rep_or = resid_c[:, None] * X_c_int @ bread
-                    inf_func[n_t:] += asy_lin_rep_or @ M1
+                    inf_func[n_t:] += resid_c * (
+                        first_stage_score(
+                            X_c_int,
+                            np.ones(n_c),
+                            or_kept,
+                            _OUTCOME_SOLVE_COND,
+                            self._first_stage_tracker,
+                        )
+                        @ M1
+                    )
 
                 # Recompute SE from corrected IF
                 var_psi = np.sum(inf_func**2)
@@ -5233,7 +5152,8 @@ class CallawaySantAnna(
             rank_deficient_action=self.rank_deficient_action,
             weights=sw_ct,
         )
-        beta_t = np.where(np.isfinite(beta_t), beta_t, 0.0)
+        kept_t = np.isfinite(beta_t)
+        beta_t = np.where(kept_t, beta_t, 0.0)
 
         beta_s, resid_cs = _linear_regression(
             X_cs,
@@ -5241,7 +5161,8 @@ class CallawaySantAnna(
             rank_deficient_action=self.rank_deficient_action,
             weights=sw_cs,
         )
-        beta_s = np.where(np.isfinite(beta_s), beta_s, 0.0)
+        kept_s = np.isfinite(beta_s)
+        beta_s = np.where(kept_s, beta_s, 0.0)
 
         # --- Predict counterfactual for ALL treated (both periods) ---
         X_gt_int = np.column_stack([np.ones(n_gt), X_gt])
@@ -5308,30 +5229,27 @@ class CallawaySantAnna(
         # --- Control psi: estimation effect (R: inf.cont.2) ---
         # R: bread = solve(crossprod(X_ctrl, W * X_ctrl) / n) = n (X'WX)^{-1}
         # and M1 = colMeans(.) = sum(.) / n, so the n cancels in
-        # asy.lin.rep %*% M1. Here bread is (X'WX)^{-1} and M1 is the column
-        # sum: the same product, with no division by n_all (#1021).
+        # asy.lin.rep %*% M1: no division by n_all here (#1021).
         W_ct = sw_ct if sw_ct is not None else np.ones(n_ct)
         W_cs = sw_cs if sw_cs is not None else np.ones(n_cs)
-        bread_t = _safe_inv(
-            X_ct_int.T @ (W_ct[:, None] * X_ct_int),
-            tracker=self._safe_inv_tracker,
-        )
-        bread_s = _safe_inv(
-            X_cs_int.T @ (W_cs[:, None] * X_cs_int),
-            tracker=self._safe_inv_tracker,
-        )
 
-        # R: M1 = colMeans(w.cont * out.x), times n (see the bread above)
+        # R: M1 = colMeans(w.cont * out.x), times n (see above)
         M1 = np.sum(w_D_gt[:, None] * X_gt_int, axis=0) + np.sum(w_D_gs[:, None] * X_gs_int, axis=0)
 
-        # R: asy.lin.rep.ols  (per-obs OLS score * bread)
-        asy_lin_rep_ols_t = (W_ct * resid_ct)[:, None] * X_ct_int @ bread_t
-        asy_lin_rep_ols_s = (W_cs * resid_cs)[:, None] * X_cs_int @ bread_s
-
-        # R: inf.cont.2.post = asy.lin.rep.ols_t %*% M1
-        psi_cont_2_ct = asy_lin_rep_ols_t @ M1  # (n_ct,)
-        # R: inf.cont.2.pre  = asy.lin.rep.ols_s %*% M1
-        psi_cont_2_cs = asy_lin_rep_ols_s @ M1  # (n_cs,)
+        # R: inf.cont.2.post = asy.lin.rep.ols_t %*% M1  (n_ct,)
+        psi_cont_2_ct = (W_ct * resid_ct) * (
+            first_stage_score(
+                X_ct_int, W_ct, kept_t, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
+            @ M1
+        )
+        # R: inf.cont.2.pre  = asy.lin.rep.ols_s %*% M1  (n_cs,)
+        psi_cont_2_cs = (W_cs * resid_cs) * (
+            first_stage_score(
+                X_cs_int, W_cs, kept_s, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
+            @ M1
+        )
 
         # --- Assemble per-group psi ---
         # R: inf.treat = inf.treat.post - inf.treat.pre  (across groups)
@@ -5415,6 +5333,7 @@ class CallawaySantAnna(
                 diagnostics_out=diag,
             )
             _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
+            ps_kept = np.isfinite(beta_logistic)
         except (np.linalg.LinAlgError, ValueError):
             if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                 raise
@@ -5520,15 +5439,10 @@ class CallawaySantAnna(
             W_ps = pscore * (1 - pscore)
             if sw_all is not None:
                 W_ps = W_ps * sw_all
-            # R: Hessian.ps = crossprod(X * sqrt(W)) / n
-            H_psi = X_all_int.T @ (W_ps[:, None] * X_all_int) / n_all
-            H_psi_inv = _safe_inv(H_psi, tracker=self._safe_inv_tracker)
 
-            score_ps = (D_all - pscore)[:, None] * X_all_int
+            score_ps = D_all - pscore
             if sw_all is not None:
-                score_ps = score_ps * sw_all[:, None]
-            # R: asy.lin.rep.ps = score.ps %*% Hessian.ps  (psi scale, O(1) per obs)
-            asy_lin_rep_psi = score_ps @ H_psi_inv
+                score_ps = score_ps * sw_all
 
             # PS nuisance correction in psi convention
             # R: M2 = colMeans(w_ipw * (y-mu) * X)
@@ -5544,7 +5458,12 @@ class CallawaySantAnna(
 
             # psi-scale correction, convert to phi
             # Subtract: R adds PS correction to inf.control, then att = treat - control
-            inf_all = inf_all - (asy_lin_rep_psi @ M2) / n_all
+            inf_all = inf_all - score_ps * (
+                first_stage_score(
+                    X_all_int, W_ps, ps_kept, _LOGIT_SOLVE_COND, self._first_stage_tracker
+                )
+                @ M2
+            )
 
         # =================================================================
         # SE from phi: se = sqrt(sum(phi^2))
@@ -5605,7 +5524,8 @@ class CallawaySantAnna(
             rank_deficient_action=self.rank_deficient_action,
             weights=sw_ct,
         )
-        beta_ct = np.where(np.isfinite(beta_ct), beta_ct, 0.0)
+        kept_ct = np.isfinite(beta_ct)
+        beta_ct = np.where(kept_ct, beta_ct, 0.0)
 
         beta_cs, resid_cs = _linear_regression(
             X_cs,
@@ -5613,7 +5533,8 @@ class CallawaySantAnna(
             rank_deficient_action=self.rank_deficient_action,
             weights=sw_cs,
         )
-        beta_cs = np.where(np.isfinite(beta_cs), beta_cs, 0.0)
+        kept_cs = np.isfinite(beta_cs)
+        beta_cs = np.where(kept_cs, beta_cs, 0.0)
 
         # Treated OLS: E[Y|X, D=1, T=t] and E[Y|X, D=1, T=s]
         beta_gt, resid_gt = _linear_regression(
@@ -5622,7 +5543,8 @@ class CallawaySantAnna(
             rank_deficient_action=self.rank_deficient_action,
             weights=sw_gt,
         )
-        beta_gt = np.where(np.isfinite(beta_gt), beta_gt, 0.0)
+        kept_gt = np.isfinite(beta_gt)
+        beta_gt = np.where(kept_gt, beta_gt, 0.0)
 
         beta_gs, resid_gs = _linear_regression(
             X_gs,
@@ -5630,7 +5552,8 @@ class CallawaySantAnna(
             rank_deficient_action=self.rank_deficient_action,
             weights=sw_gs,
         )
-        beta_gs = np.where(np.isfinite(beta_gs), beta_gs, 0.0)
+        kept_gs = np.isfinite(beta_gs)
+        beta_gs = np.where(kept_gs, beta_gs, 0.0)
 
         # Intercept-augmented design matrices
         X_gt_int = np.column_stack([np.ones(n_gt), X_gt])
@@ -5683,6 +5606,7 @@ class CallawaySantAnna(
                 diagnostics_out=diag,
             )
             _check_propensity_diagnostics(pscore, self.pscore_trim, weights=sw_all)
+            ps_kept = np.isfinite(beta_logistic)
         except (np.linalg.LinAlgError, ValueError):
             if self.pscore_fallback == "error" or self.rank_deficient_action == "error":
                 raise
@@ -5859,15 +5783,10 @@ class CallawaySantAnna(
             W_ps = pscore * (1 - pscore)
             if sw_all is not None:
                 W_ps = W_ps * sw_all
-            # R: Hessian.ps = crossprod(X * sqrt(W)) / n
-            H_psi = X_all_int.T @ (W_ps[:, None] * X_all_int) / n_all
-            H_psi_inv = _safe_inv(H_psi, tracker=self._safe_inv_tracker)
 
-            score_ps = (D_all - pscore)[:, None] * X_all_int
+            score_ps = D_all - pscore
             if sw_all is not None:
-                score_ps = score_ps * sw_all[:, None]
-            # R: asy.lin.rep.ps = score.ps %*% Hessian.ps  (psi scale, O(1) per obs)
-            asy_lin_rep_psi = score_ps @ H_psi_inv
+                score_ps = score_ps * sw_all
 
             # R: M2 = colMeans(w_ipw * dr_resid / mean(w_ipw) * X)
             ct_slice = slice(n_gt + n_gs, n_gt + n_gs + n_ct)
@@ -5889,25 +5808,18 @@ class CallawaySantAnna(
                 )
 
             # psi-scale correction, convert to phi
-            inf_all = inf_all + (asy_lin_rep_psi @ M2) / n_all
+            inf_all = inf_all + score_ps * (
+                first_stage_score(
+                    X_all_int, W_ps, ps_kept, _LOGIT_SOLVE_COND, self._first_stage_tracker
+                )
+                @ M2
+            )
 
         # =====================================================================
         # 10. Control OR nuisance corrections (phi-scale)
         # =====================================================================
         W_ct_vals = sw_ct if sw_ct is not None else np.ones(n_ct)
         W_cs_vals = sw_cs if sw_cs is not None else np.ones(n_cs)
-        bread_ct = _safe_inv(
-            X_ct_int.T @ (W_ct_vals[:, None] * X_ct_int),
-            tracker=self._safe_inv_tracker,
-        )
-        bread_cs = _safe_inv(
-            X_cs_int.T @ (W_cs_vals[:, None] * X_cs_int),
-            tracker=self._safe_inv_tracker,
-        )
-
-        # R: asy.lin.rep.ols  (per-obs OLS score * bread)
-        asy_lin_rep_ct = (W_ct_vals * resid_ct)[:, None] * X_ct_int @ bread_ct
-        asy_lin_rep_cs = (W_cs_vals * resid_cs)[:, None] * X_cs_int @ bread_cs
 
         # M1 for control-post model (beta_ct): gradient from tau_1 + tau_2
         # tau_1: -w_treat_post*X/sum_w_treat_post (eta_treat_post via mu0Y_gt)
@@ -5933,25 +5845,24 @@ class CallawaySantAnna(
         ) / sum_w_D
         M1_cs -= np.sum(w_treat_pre[:, None] * X_gs_int, axis=0) / sum_w_treat_pre
 
-        inf_all[n_gt + n_gs : n_gt + n_gs + n_ct] += asy_lin_rep_ct @ M1_ct
-        inf_all[n_gt + n_gs + n_ct :] += asy_lin_rep_cs @ M1_cs
+        inf_all[n_gt + n_gs : n_gt + n_gs + n_ct] += (W_ct_vals * resid_ct) * (
+            first_stage_score(
+                X_ct_int, W_ct_vals, kept_ct, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
+            @ M1_ct
+        )
+        inf_all[n_gt + n_gs + n_ct :] += (W_cs_vals * resid_cs) * (
+            first_stage_score(
+                X_cs_int, W_cs_vals, kept_cs, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
+            @ M1_cs
+        )
 
         # =====================================================================
         # 11. Treated OR nuisance corrections (phi-scale)
         # =====================================================================
         W_gt_vals = sw_gt if sw_gt is not None else np.ones(n_gt)
         W_gs_vals = sw_gs if sw_gs is not None else np.ones(n_gs)
-        bread_gt = _safe_inv(
-            X_gt_int.T @ (W_gt_vals[:, None] * X_gt_int),
-            tracker=self._safe_inv_tracker,
-        )
-        bread_gs = _safe_inv(
-            X_gs_int.T @ (W_gs_vals[:, None] * X_gs_int),
-            tracker=self._safe_inv_tracker,
-        )
-
-        asy_lin_rep_gt = (W_gt_vals * resid_gt)[:, None] * X_gt_int @ bread_gt
-        asy_lin_rep_gs = (W_gs_vals * resid_gs)[:, None] * X_gs_int @ bread_gs
 
         # M1 for treated-post model (beta_gt): mu_{1,1}(X)
         # From att_d_post: +w_D*X/sum_w_D (all treated)
@@ -5971,8 +5882,18 @@ class CallawaySantAnna(
         ) / sum_w_D
         M1_gs += np.sum(w_treat_pre[:, None] * X_gs_int, axis=0) / sum_w_treat_pre
 
-        inf_all[:n_gt] += asy_lin_rep_gt @ M1_gt
-        inf_all[n_gt : n_gt + n_gs] += asy_lin_rep_gs @ M1_gs
+        inf_all[:n_gt] += (W_gt_vals * resid_gt) * (
+            first_stage_score(
+                X_gt_int, W_gt_vals, kept_gt, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
+            @ M1_gt
+        )
+        inf_all[n_gt : n_gt + n_gs] += (W_gs_vals * resid_gs) * (
+            first_stage_score(
+                X_gs_int, W_gs_vals, kept_gs, _OUTCOME_SOLVE_COND, self._first_stage_tracker
+            )
+            @ M1_gs
+        )
 
         # =================================================================
         # SE from phi: se = sqrt(sum(phi^2))

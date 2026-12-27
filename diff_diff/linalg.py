@@ -655,11 +655,11 @@ def _solve_ols_chol_numpy(
     return coefficients, gram
 
 
-# Ends the rank warnings of the influence-function standard errors.
+# Ends the warnings that a first-stage fit of an influence function was rank-deficient.
 _RANK_GUARD_SE_NOTE = (
     "If the covariates are not collinear but one has a level far larger than its "
-    "spread (such as a timestamp), the standard errors may be wrong: subtract its "
-    "mean before fitting."
+    "spread (such as a timestamp), the effects and standard errors may be wrong: "
+    "subtract its mean before fitting."
 )
 
 
@@ -692,9 +692,8 @@ def _rank_guarded_inv(
 ) -> Union[Tuple[np.ndarray, int, int], Tuple[np.ndarray, int, int, np.ndarray]]:
     """Rank-guarded (generalized) inverse of a symmetric PSD Gram matrix.
 
-    Influence-function standard errors invert a covariate Gram matrix
-    ``A = X'WX`` (or a propensity-score Hessian). A constant or collinear
-    covariate makes ``A`` *near*-singular, but ``np.linalg.solve`` / ``inv``
+    Sandwich variances invert the Gram matrix ``A = X'WX`` of a regression
+    design. A constant or collinear column makes ``A`` *near*-singular, but ``np.linalg.solve`` / ``inv``
     only raise ``LinAlgError`` on an *exactly* singular matrix, so they return a
     garbage inverse (entries ~1e13) that flows straight into the SE. This helper
     detects near-singularity in a scale-invariant way and returns a finite
