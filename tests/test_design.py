@@ -33,6 +33,7 @@ from diff_diff import (
 from diff_diff.design import (
     _CELL_FIELDS,
     _DECLARED_LOCK_FIELDS,
+    _OPTIONAL_LOCK_FIELDS,
     _data_fingerprint,
     _dates_check_cause,
     _encode_cell,
@@ -47,6 +48,7 @@ from diff_diff.design import (
     _outcome_as_float,
     _range_line,
     _rate_range,
+    _recent_gap,
     _size_bound,
     _size_controlled,
     _units_check_cause,
@@ -1661,7 +1663,7 @@ class TestLock:
             lock.label = "twfe"
         assert lock.label == "did" and lock.estimator_name == "DifferenceInDifferences"
         assert lock.params == _json_value(DifferenceInDifferences().get_params(), "params")
-        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.2"
+        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.3"
         text = lock.summary()
         assert "did (DifferenceInDifferences)" in text and lock.sha256 in text
         assert "rerun of the chosen estimator (new placebo draws, same panel)" in text
@@ -1683,7 +1685,7 @@ class TestLockSerialization:
         assert payload["schema_version"] == DESIGN_LOCK_SCHEMA_VERSION
         # A lock of random assignment leaves out the declared-units fields.
         assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - set(
-            _DECLARED_LOCK_FIELDS + ("treated_periods",)
+            _DECLARED_LOCK_FIELDS + _OPTIONAL_LOCK_FIELDS
         )
         # The rerun rows are part of what is serialized and hashed.
         assert len(payload["rerun_results"]) == 2
@@ -3723,7 +3725,7 @@ class TestTreatedUnitsLock:
         lock = declared_cs_lock
         label = "CallawaySantAnna"
         assert lock.rerun_results == []
-        assert lock.schema_version == "1.2"
+        assert lock.schema_version == "1.3"
         assert lock.treated_units == [_encode_cell(unit) for unit in DECLARED]
         assert lock.n_pre == 4
         assert lock.period_sha256 == result._period_sha256
@@ -5964,3 +5966,231 @@ class TestSharedLabelCheck:
                 n_treated=10,
                 n_simulations=4,
             )
+
+
+# ---------------------------------------------------------------------------
+# Recent gap of declared units
+# ---------------------------------------------------------------------------
+
+
+def shifted_panel(shift, units=DECLARED):
+    """The panel with the units moved by ``shift`` in its last four periods."""
+    panel = dates_panel()
+    panel.loc[panel["unit"].isin(units) & (panel["period"] > 36), "y"] += shift
+    return panel
+
+
+def hand_gap(panel, units=DECLARED):
+    """The two averages, from the long frame."""
+    named, recent = panel["unit"].isin(units), panel["period"] > 36
+
+    def gap(rows):
+        return panel.loc[rows & named, "y"].mean() - panel.loc[rows & ~named, "y"].mean()
+
+    return {"recent": gap(recent), "earlier": gap(~recent)}
+
+
+class TestRecentGap:
+    @pytest.mark.parametrize("units", [DECLARED, [6, 9], list(range(18))])
+    @pytest.mark.parametrize("shift", [0.0, -1.5])
+    def test_matches_the_definition(self, units, shift):
+        panel = shifted_panel(shift, units)
+        result = quiet(run_dates, panel, [DifferenceInDifferences()], treated_units=units)
+        assert result.recent_gap == pytest.approx(hand_gap(panel, units))
+        assert result.to_dict()["recent_gap"] == result.recent_gap
+
+    @pytest.mark.parametrize("units", [[6], list(range(19))])
+    def test_one_unit_on_a_side(self, units):
+        """Few estimators report inference then, but the gap is defined."""
+        panel = shifted_panel(-1.5, units)
+        values = panel.pivot(index="period", columns="unit", values="y")
+        found = _recent_gap(values.to_numpy(), values.columns.get_indexer(units), 4)
+        assert found == pytest.approx(hand_gap(panel, units))
+
+    def test_a_dip_moves_the_estimate_by_its_reversal(self):
+        """What the summary says: a gap that closes is the estimate's shift."""
+        panel, dipped = dates_panel(), shifted_panel(-1.5)
+        shift = {}
+        for name, data in (("plain", panel), ("dipped", dipped)):
+            result = quiet(run_dates, data, [DifferenceInDifferences()])
+            shift[name] = result.recent_gap["earlier"] - result.recent_gap["recent"]
+        assert shift["dipped"] - shift["plain"] == pytest.approx(1.5)
+        # A campaign without effect, in which the outcome is back to normal.
+        later = panel[panel["period"].between(1, 4)].assign(period=lambda d: d["period"] + 40)
+        fits = [
+            quiet(
+                DifferenceInDifferences().fit,
+                pd.concat([data[data["period"] > 36], later]).assign(
+                    d=lambda f: f["unit"].isin(DECLARED).astype(int),
+                    post=lambda f: (f["period"] > 40).astype(int),
+                ),
+                outcome="y",
+                treatment="d",
+                post="post",
+            ).att
+            for data in (panel, dipped)
+        ]
+        assert fits[1] - fits[0] == pytest.approx(1.5)
+
+    def test_no_other_number_depends_on_it(self, monkeypatch):
+        def outputs():
+            panel, estimators = shifted_panel(-1.5), [DifferenceInDifferences()]
+            result = quiet(run_dates, panel, estimators, power=0.8)
+            assert np.isfinite(result.mde["DifferenceInDifferences"])
+            out = result.to_dict()
+            return out.pop("recent_gap"), repr(out)
+
+        gap, others = outputs()
+        monkeypatch.setattr("diff_diff.design._recent_gap", lambda *args: None)
+        assert gap is not None and outputs() == (None, others)
+
+    def test_no_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_dates(shifted_panel(-1.5), [DifferenceInDifferences()])
+        assert not [w for w in caught if "gap" in str(w.message).lower()]
+
+    @pytest.mark.parametrize("scale", [1e100, 1e-100, 1e307])
+    def test_units_of_measurement(self, scale):
+        values = np.random.default_rng(1).uniform(-1, 1, size=(40, 6))
+        plain, scaled = (_recent_gap(v, [0, 3], 4) for v in (values, values * scale))
+        for name in ("recent", "earlier"):
+            assert scaled[name] == pytest.approx(plain[name] * scale, rel=1e-9, abs=0)
+
+    def test_constant_panel(self):
+        assert _recent_gap(np.zeros((40, 6)), [0], 4) == {"recent": 0.0, "earlier": 0.0}
+
+    def test_summaries_name_the_periods_and_the_shift(self):
+        panel = shifted_panel(-1.5)
+        later = panel[panel["period"] <= 4].assign(period=lambda d: d["period"] + 40, y=99.0)
+        full = pd.concat([panel, later], ignore_index=True)
+        full["g"] = np.where(full["unit"].isin(DECLARED), 41, 0)
+        # With first_treat= only untreated periods are used.
+        result = quiet(run_dates, full, [DifferenceInDifferences()], first_treat="g")
+        gap = hand_gap(panel)
+        assert result.recent_gap == pytest.approx(gap)
+        lock = quiet(result.lock, progress=False)
+        for text in (result.summary(), lock.summary()):
+            assert re.search(
+                rf"periods 37 to 40 +{re.escape(format(gap['recent'], '.4g'))}\n", text
+            )
+            assert re.search(
+                rf"periods 1 to 36 +{re.escape(format(gap['earlier'], '.4g'))}\n", text
+            )
+            assert (
+                f"move by about {gap['earlier'] - gap['recent']:+.4g} without any effect"
+                in text.replace("\n  ", " ")
+            )
+            assert "it is not a test" in text
+
+    def test_random_assignment_has_none(self):
+        panel, result = diagnosed()
+        assert result.recent_gap is None and result.to_dict()["recent_gap"] is None
+        assert "Recent gap" not in result.summary()
+        lock = result.lock("did", data=panel, progress=False)
+        assert "recent_gap" not in lock.to_dict() and "Recent gap" not in lock.summary()
+
+
+class TestRecentGapLock:
+    def test_the_shift_is_that_of_a_plain_did(self):
+        """An estimator with another baseline can move the other way."""
+        panel = dates_panel()
+        recent = panel["period"] > 36
+        gap = panel["unit"].isin(DECLARED) * panel["period"].map({37: -3, 38: -3, 39: -3, 40: 1})
+        panel["y"] += gap.where(recent, 0.0)
+        flat = dates_panel()
+        later = flat[flat["period"] <= 4].assign(period=lambda d: d["period"] + 40)
+        moved = {}
+        for name, estimator in (("did", DifferenceInDifferences()), ("cs", CallawaySantAnna())):
+            att = []
+            for data in (flat, panel):
+                full = pd.concat([data[data["period"] > 36], later], ignore_index=True)
+                full["d"] = full["unit"].isin(DECLARED).astype(int)
+                full["post"] = (full["period"] > 40).astype(int)
+                full["g"] = full["d"] * 41
+                if name == "did":
+                    fit = quiet(estimator.fit, full, outcome="y", treatment="d", post="post")
+                    att.append(fit.att)
+                else:
+                    fit = quiet(
+                        estimator.fit,
+                        full,
+                        outcome="y",
+                        unit="unit",
+                        time="period",
+                        first_treat="g",
+                    )
+                    att.append(fit.att)
+            moved[name] = att[1] - att[0]
+        assert moved == pytest.approx({"did": 2.0, "cs": -1.0})
+        summary = quiet(run_dates, panel, [CallawaySantAnna()]).summary()
+        assert "plain 2x2 DiD" in summary and "even the other way" in summary
+
+    def test_a_shift_beyond_the_range_of_floats(self):
+        """Each gap fits into a float, their difference does not."""
+        values = np.zeros((40, 2))
+        values[:-4] = [0.7e308, -0.7e308]
+        values[-4:] = [-0.7e308, 0.7e308]
+        assert _recent_gap(values, [0], 4) is None
+
+    def test_extreme_outcomes_still_give_a_readable_lock(self):
+        panel = dates_panel()
+        end = panel["period"] > 36
+        named = panel["unit"].isin(DECLARED)
+        panel.loc[end & named, "y"], panel.loc[end & ~named, "y"] = 1.4e308, -1.4e308
+        result = quiet(run_dates, panel, [DifferenceInDifferences()])
+        assert result.recent_gap is None and "not recorded" in result.summary()
+        lock = quiet(result.lock, progress=False)
+        assert "not recorded" in lock.summary()
+        assert DesignLock.from_json(lock.to_json()) == lock
+
+    def test_round_trip_and_match(self):
+        panel = shifted_panel(-1.5)
+        result = quiet(run_dates, panel, [DifferenceInDifferences()])
+        lock = quiet(result.lock, progress=False)
+        assert lock.recent_gap == result.recent_gap
+        assert DesignLock.from_json(lock.to_json()) == lock
+        fitted = quiet(lock.fit, declared_frame(panel), treatment="treated", post="post")
+        assert fitted.status == "match"
+
+    def test_older_pickle(self):
+        result = quiet(run_dates, dates_panel(), [DifferenceInDifferences()])
+        state = dict(result.__dict__)
+        del state["recent_gap"]
+        old = DesignDiagnosisResults.__new__(DesignDiagnosisResults)
+        old.__setstate__(state)
+        lock = quiet(old.lock, progress=False)
+        assert old.recent_gap is None and "recent_gap" not in lock.to_dict()
+        assert "not recorded" in old.summary() and "not recorded" in lock.summary()
+
+    @pytest.mark.parametrize(
+        "given, match",
+        [
+            ({"recent": 1.0}, "exactly recent and earlier"),
+            ({"recent": 1.0, "earlier": 0.5, "extra": 1.0}, "exactly recent and earlier"),
+            ([1.0, 0.5], "exactly recent and earlier"),
+            ({"recent": None, "earlier": 0.5}, "finite decimal"),
+            ({"recent": "1", "earlier": 0.5}, "finite decimal"),
+            ({"recent": True, "earlier": 0.5}, "finite decimal"),
+            ({"recent": 10**400, "earlier": 0.5}, "finite decimal"),
+            ({"recent": float("nan"), "earlier": 0.5}, "finite decimal"),
+            ({"recent": 1.0, "earlier": float("inf")}, "finite decimal"),
+            ({"recent": -1.4e308, "earlier": 1.4e308}, "difference of recent and earlier"),
+        ],
+    )
+    def test_malformed(self, declared_cs_lock, given, match):
+        payload = {**declared_cs_lock.to_dict(), "recent_gap": given}
+        try:
+            payload["sha256"] = _lock_digest({k: v for k, v in payload.items() if k != "sha256"})
+        except ValueError:
+            pass  # NaN and infinity have no digest; the field check comes first
+        with pytest.raises(ValueError, match=match):
+            DesignLock.from_dict(payload)
+
+    def test_refused_without_declared_units(self, declared_cs_lock):
+        panel, result = diagnosed()
+        payload = result.lock("did", data=panel, progress=False).to_dict()
+        payload["recent_gap"] = declared_cs_lock.recent_gap
+        payload["sha256"] = _lock_digest({k: v for k, v in payload.items() if k != "sha256"})
+        with pytest.raises(ValueError, match="applies only to declared"):
+            DesignLock.from_dict(payload)
