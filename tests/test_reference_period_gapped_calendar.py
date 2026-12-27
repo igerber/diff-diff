@@ -48,21 +48,29 @@ def test_lwdid_common_timing_reference_on_two_year_labels(rolling, anchors):
     assert [t for t, ref in zip(table.event_time, table.is_reference) if ref] == anchors
 
 
+def _fit_spillover(step, **options):
+    model = SpilloverDiD(
+        event_study=True,
+        rings=[0, 0.5, 2],
+        conley_coords=("lat", "lon"),
+        conley_metric="euclidean",
+        **options,
+    )
+    return model.fit(_panel(step), outcome="y", unit="unit", time="year", first_treat="cohort")
+
+
 @pytest.mark.filterwarnings("ignore")
 def test_spillover_two_year_labels_match_yearly():
-    def fit(step):
-        model = SpilloverDiD(
-            event_study=True,
-            rings=[0, 0.5, 2],
-            conley_coords=("lat", "lon"),
-            conley_metric="euclidean",
-        )
-        return model.fit(
-            _panel(step), outcome="y", unit="unit", time="year", first_treat="cohort"
-        ).event_study_effects
-
-    yearly, biennial = fit(1), fit(2)
+    yearly, biennial = (_fit_spillover(step).event_study_effects for step in (1, 2))
     assert sorted(biennial) == [2 * k if k != -1 else -2 for k in sorted(yearly)]
     assert [k for k, v in biennial.items() if v.get("is_reference")] == [-2]
     for k, v in yearly.items():
         assert biennial[2 * k if k != -1 else -2]["effect"] == pytest.approx(v["effect"])
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("horizon_max, reference_pools", [(2, True), (4, False)])
+def test_spillover_summary_names_a_pooled_reference_row(horizon_max, reference_pools):
+    fit = _fit_spillover(2, horizon_max=horizon_max)
+    assert fit.reference_period == -2
+    assert ("the omitted reference row -2 absorbs" in fit.summary()) is reference_pools
