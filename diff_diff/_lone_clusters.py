@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 
 import numpy as np
 import pandas as pd
+from scipy import sparse
+from scipy.sparse.linalg import lsmr
 
 from diff_diff.utils import stacklevel_outside_package
 
@@ -26,11 +28,14 @@ class LoneSide:
     side: str  #: "treated" or "comparison"
     level: str  #: what there is only one of, e.g. "unit" or "'state' cluster"
     part: str = ""  #: the kind of part ("period") in which that is so, if not overall
+    net_of_effects: bool = False  #: only the fixed effects of the fit make it so
 
     @property
     def on(self) -> str:
         """What the side rests on."""
-        return f"a single {self.level}" + (f" in at least one {self.part}" if self.part else "")
+        where = f" in at least one {self.part}" if self.part else ""
+        effects = " once the fixed effects are taken out" if self.net_of_effects else ""
+        return f"a single {self.level}{where}{effects}"
 
     @property
     def reason(self) -> str:
@@ -44,13 +49,6 @@ def _codes(labels: Any) -> np.ndarray:
     missing = codes < 0
     codes[missing] = codes.max(initial=-1) + 1 + np.arange(int(missing.sum()))
     return codes
-
-
-def _as_list(effects: Optional[Any]) -> Sequence[Any]:
-    """One set of labels or a list of them, as a list."""
-    if effects is None:
-        return []
-    return effects if isinstance(effects, list) else [effects]
 
 
 def _present(codes: np.ndarray, rows: np.ndarray) -> np.ndarray:
@@ -74,7 +72,6 @@ class LoneSides:
         Unit labels by row, for a fit with unit effects. A unit then counts only if it has
         both a target and a baseline row; otherwise its own effect absorbs it. Labels of a
         coarser effect (a state) work too: one with rows of both sides always counts.
-        A list of such labels: a side is withheld when it is alone under any one of them.
     design : ResolvedSurveyDesign, optional
         A cluster that this design fixes (a fully enumerated stratum, for example)
         withholds nothing.
@@ -97,13 +94,13 @@ class LoneSides:
         self._levels: Dict[str, np.ndarray] = {
             name: _codes(labels) for name, labels in levels.items()
         } or {"row": np.arange(n)}
-        # By effect: the codes, and which of them have both sides inside. Such an effect is
-        # coarser than the unit and absorbs neither side.
-        self._effects: List[Tuple[np.ndarray, np.ndarray]] = []
-        for labels in _as_list(unit_effects):
-            codes = _codes(labels)
+        # The codes, and which of them have both sides inside. Such an effect is coarser
+        # than the unit and absorbs neither side.
+        self._effects: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        if unit_effects is not None:
+            codes = _codes(unit_effects)
             arms = [_present(codes, self._used & (self._treated == arm)) for arm in (True, False)]
-            self._effects.append((codes, arms[0] & arms[1]))
+            self._effects = (codes, arms[0] & arms[1])
         self._design = design
         self._varies: Optional[np.ndarray] = None  # by row, once a side needs it
         self.withheld: Dict[Any, LoneSide] = {}
@@ -181,18 +178,24 @@ class LoneSides:
         if baseline is None:
             return [at_target]
         before = rows & baseline
-        if not self._effects:
+        if self._effects is None:
             return [at_target, before if reference is None else rows & reference]
-        groups = []
-        for codes, mixed in self._effects:  # each effect on its own
-            both = _present(codes, at_target) & _present(codes, before) | mixed
-            groups.append(at_target & both[codes])
-            if reference is None:
-                groups.append(before & both[codes])
-            else:
-                elsewhere = _present(codes, rows & ~reference) | mixed
-                groups.append(rows & reference & elsewhere[codes])
-        return groups
+        codes, mixed = self._effects
+        both = _present(codes, at_target) & _present(codes, before) | mixed
+        if reference is None:
+            return [at_target & both[codes], before & both[codes]]
+        elsewhere = _present(codes, rows & ~reference) | mixed
+        return [at_target & both[codes], rows & reference & elsewhere[codes]]
+
+    def _is_fixed(self, rows: np.ndarray) -> bool:
+        """Whether the survey design fixes all of these rows (mask or positions)."""
+        if self._design is None:
+            return False
+        if self._varies is None:
+            from diff_diff.survey import rows_that_vary
+
+            self._varies = rows_that_vary(self._design)
+        return not self._varies[rows].any()
 
     def _single(self, rows: np.ndarray) -> Optional[str]:
         """The name of a level on which these rows (mask or positions) have one label.
@@ -203,19 +206,74 @@ class LoneSides:
             of_rows = codes[rows]
             if len(of_rows) == 0 or (of_rows != of_rows[0]).any():
                 continue
-            if self._design is not None:
-                if self._varies is None:
-                    from diff_diff.survey import rows_that_vary
-
-                    self._varies = rows_that_vary(self._design)
-                if not self._varies[rows].any():
-                    continue
-            return name
+            if not self._is_fixed(rows):
+                return name
         return None
+
+    def check_effects(
+        self, label: Any, treated: np.ndarray, post: np.ndarray, effects: Sequence[Any]
+    ) -> bool:
+        """Whether an effect of ``treated * post`` rests on one cluster or unit once these
+        fixed effects (labels by row) are taken out: without it the data do not identify the
+        effect, although both sides may have several."""
+        switched_on = np.asarray(treated, dtype=float) != 0
+        interaction = switched_on & (np.asarray(post, dtype=float) != 0)
+        columns = [_codes(c) for c in (post, *effects)]
+        if (switched_on & ~interaction)[self._used].any():
+            columns.append(_codes(switched_on))  # otherwise it is the effect itself
+        for name, codes in self._levels.items():
+            rows = pd.DataFrame(dict(enumerate([codes, interaction, *columns])))
+            rows = rows[self._used].drop_duplicates()
+            for code in _needed(rows):
+                of_code = self._used & (codes == code)
+                if self._is_fixed(of_code):
+                    continue
+                side = "treated" if interaction[of_code].any() else "comparison"
+                self.withheld[label] = LoneSide(side, name, net_of_effects=True)
+                return True
+        return False
 
     def warn(self, estimator: str, names: Mapping[Any, str]) -> None:
         """:func:`warn_lone_sides` for the estimates withheld here."""
         warn_lone_sides(estimator, self.withheld, names)
+
+
+def _identified(rows: pd.DataFrame) -> bool:
+    """Whether column 1 (the effect) is no combination of the dummies of columns 2, 3, ..."""
+    effect = rows[1].to_numpy(dtype=float)
+    size = float(np.linalg.norm(effect))
+    if size == 0:
+        return False
+    n = len(rows)
+    dummies = [
+        sparse.csr_matrix((np.ones(n), (np.arange(n), pd.factorize(rows[c])[0])))
+        for c in rows.columns[2:]
+    ]
+    rest = lsmr(sparse.hstack(dummies).tocsr(), effect, atol=1e-12, btol=1e-12, maxiter=10 * n)[3]
+    return bool(rest > 1e-6 * size)
+
+
+def _needed(rows: pd.DataFrame) -> List[int]:
+    """The clusters (column 0) without which the effect is not identified.
+
+    Fewer rows never identify more. If the effect is identified without a whole set of
+    clusters, none of them is needed, so most sets are settled by one or two solves.
+    """
+    if not _identified(rows):
+        return []
+    treated = rows.groupby(0)[1].max()
+    order = treated.sort_values(kind="stable").index.to_numpy()
+    needed: List[int] = []
+    sets = [order[::2], order[1::2]]  # each with clusters of both sides
+    while sets:
+        members = sets.pop()
+        if len(members) == 0 or _identified(rows[~rows[0].isin(members)]):
+            continue
+        if len(members) == 1:
+            needed.append(int(members[0]))
+        else:
+            sets += [members[::2], members[1::2]]
+    return needed
 
 
 def warn_lone_sides(
@@ -253,6 +311,7 @@ def two_by_two(
     *,
     weights: Optional[np.ndarray] = None,
     unit_effects: Optional[Any] = None,
+    effects: Sequence[Any] = (),
     design: Optional["ResolvedSurveyDesign"] = None,
 ) -> LoneSides:
     """The check of a single treated-by-post effect, under the label ``"overall"``.
@@ -260,36 +319,20 @@ def two_by_two(
     A treatment column that switches on over time (no treated row at baseline) is read as
     well as a group indicator: with unit effects its treated side is then every unit that is
     ever treated. ``post`` may
-    have any two values; the lower one is the baseline.
+    have any two values; the lower one is the baseline. ``effects`` are the fixed effects of a
+    fit whose user chooses them (:meth:`LoneSides.check_effects`).
     """
     target = np.asarray(post) != np.min(post)
     effect = (np.asarray(treated, dtype=float) != 0) & target
     used = np.ones(len(effect), dtype=bool) if weights is None else np.asarray(weights) > 0
     side = np.asarray(treated, dtype=float) != 0
-    effects = _as_list(unit_effects)
-    if effects and not (side & used & ~target).any():
-        side = np.ones(len(effect), dtype=bool)
-        for labels in effects:
-            codes = _codes(labels)
-            side &= _present(codes, effect & used)[codes]
+    if unit_effects is not None and not (side & used & ~target).any():
+        codes = _codes(unit_effects)
+        side = _present(codes, effect & used)[codes]
     lone = LoneSides(side, levels, weights=weights, unit_effects=unit_effects, design=design)
-    lone.check("overall", target, ~target)
+    if not lone.check("overall", target, ~target) and effects:
+        lone.check_effects("overall", side, target, effects)
     return lone
-
-
-def own_effects(
-    effects: Sequence[Any], levels: Sequence[Any], weights: Optional[np.ndarray] = None
-) -> List[Any]:
-    """The absorbed ``effects`` (labels by row) that group the rows with a positive weight
-    exactly as one of ``levels`` does, whatever the columns are called."""
-
-    def grouping(labels: Any) -> np.ndarray:
-        labels = np.asarray(labels)
-        return _codes(labels if weights is None else labels[np.asarray(weights) > 0])
-
-    known = [grouping(labels) for labels in levels]
-    # Codes follow the order of first appearance, so the same groups have the same codes.
-    return [e for e in effects if any(np.array_equal(grouping(e), k) for k in known)]
 
 
 def sampling_levels(

@@ -22,7 +22,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._lone_clusters import LoneSides, own_effects, sampling_levels, two_by_two
+from diff_diff._lone_clusters import LoneSides, sampling_levels, two_by_two
 from diff_diff._working_names import _unused_name, _unused_names
 from diff_diff.linalg import (
     LinearRegression,
@@ -1099,10 +1099,6 @@ class DifferenceInDifferences(BaseEstimator):
         withheld_reason = None
         _unit = unit if unit is not None and unit in data.columns else None
         _effects = [*(absorb or []), *(fixed_effects or [])]
-        _psu = getattr(survey_design, "psu", None)
-        _samplers = [data[c] for c in (_unit, user_cluster, _psu) if c is not None]
-        if resolved_survey is not None and resolved_survey.psu is not None:
-            _samplers.append(resolved_survey.psu)  # labels may repeat across strata
         lone = two_by_two(
             data[treatment].to_numpy(),
             data[time].to_numpy(),
@@ -1114,7 +1110,9 @@ class DifferenceInDifferences(BaseEstimator):
                 conley=self.vcov_type == "conley",
             ),
             weights=survey_weights,
-            unit_effects=own_effects([data[c] for c in _effects], _samplers, survey_weights),
+            effects=(
+                [data[c] for c in _effects] if np.isfinite(att) and not _uses_replicate else []
+            ),
             design=resolved_survey,
         )
         # A replicate design does not say which units its replicates resample.

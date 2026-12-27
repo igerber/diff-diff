@@ -162,10 +162,11 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     the same side outside the target. In a fit with unit effects a unit counts only if it has
     both a target and a baseline row, since its own effect absorbs it otherwise. An effect
     coarser than the unit (a state) with rows of both sides always counts.
-    When a static fit absorbs several of the `unit=`, `cluster=` and survey PSU columns (or
-    columns that group the rows in the same way), each is judged on its own. Limit: if two of them cross, a side can rest on one PSU only through
-    both together, and the standard error is then still reported (0.8% of such cases in small
-    simulated panels; none with one effect or nested ones).
+  - Fixed effects that the user chooses (`absorb=` and `fixed_effects=` of
+    `DifferenceInDifferences`) can leave a side with one unit although it has several: when four
+    of five treated units move to another place as treatment starts, the effects of the places
+    absorb them. The estimate is therefore also withheld when it is not identified without some
+    single cluster or unit.
   - Periods: `StackedDiD` and `LPDiD(reweight=True)` average effects over sub-experiments or
     event periods with weights that follow the treated counts, so one of them with a single
     comparison unit is enough to withhold the estimate. The default `LPDiD` regression gives
@@ -177,9 +178,10 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - `SunAbraham` finds such event times and `cohort_effects` cells by refitting without each cluster or unit (its Note
     "estimates that rest on one cluster").
   - Limits. Two clusters on a side, or one that dominates it, still give a standard error that
-    is too small. A covariate, or a fixed effect other than the unit's own (a location that
-    units change), can make an estimate depend on one cluster although both sides have several, and in a panel with gaps an estimate can depend on one unit that alone links
-    two periods: only `SunAbraham`'s refits see these. `DifferenceInDifferences` knows the
+    is too small. A covariate can make an estimate depend on one cluster although both
+    sides have several, and in a panel with gaps an estimate can depend on one unit that alone
+    links two periods. `SunAbraham`'s refits see both, `DifferenceInDifferences` with fixed
+    effects sees the second, the other fits neither. `DifferenceInDifferences` knows the
     units only from `unit=` (or `cluster=`, or the PSU column of a survey design). `wild_bootstrap_se()` called directly gets arrays
     and does not know the sides.
   - Built for one treated unit, and not affected: `SyntheticControl` with placebo tests,

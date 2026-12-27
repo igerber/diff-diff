@@ -960,3 +960,61 @@ def test_the_unit_effect_is_matched_with_the_psus_of_the_design(effects, psu, by
         result = did.fit(data, "y", "tr", "post", survey_design=design, **{effects: ["shop"]})
     assert np.isfinite(result.att)
     assert_nan_inference(result.__dict__)
+
+
+@pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
+@pytest.mark.parametrize("switches_on", [False, True])
+def test_places_that_leave_one_treated_unit_withhold_the_se(effects, switches_on):
+    """Four of five treated units move from B to C when treatment starts: the effects of
+    the places absorb them, and the unit that stays in A alone gives the estimate."""
+    rows = [(u, t, 1, "A" if u == 0 else "BC"[t]) for u in range(5) for t in (0, 1)]
+    rows += [(u, t, 0, "D") for u in range(5, 25) for t in (0, 1)]
+    data = pd.DataFrame(rows, columns=["unit", "post", "tr", "place"])
+    data["y"] = data["post"] * (-1.0) ** data["unit"] * (data["tr"] == 0)
+    data.loc[data["unit"] == 0, "y"] = 4.0 * data["post"]
+    if switches_on:
+        data["tr"] *= data["post"]
+    fit = DifferenceInDifferences(cluster="unit", rank_deficient_action="silent").fit
+    if switches_on and effects == "absorb":  # the effect equals the group column: no ATT
+        assert np.isnan(fit(data, "y", "tr", "post", unit="unit", absorb=["place"]).att)
+        return
+    with pytest.warns(UserWarning, match="treated side .* single .* once the fixed effects"):
+        result = fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]})
+    if not switches_on:  # without the group column the levels of the places differ
+        assert result.att == pytest.approx(4.0)
+    assert_nan_inference(result.__dict__)
+    # A second treated unit that stays: the data show how the treated side varies.
+    data.loc[data["unit"] == 1, "place"] = "A"
+    assert np.isfinite(fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]}).se)
+
+
+def test_the_check_with_fixed_effects_agrees_with_leaving_out_each_unit():
+    rng = np.random.default_rng(1)
+    seen = {True: 0, False: 0}
+    for _ in range(400):
+        n, places = int(rng.integers(5, 12)), int(rng.integers(2, 6))
+        unit = np.repeat(np.arange(n), 3)
+        data = pd.DataFrame({"unit": unit, "time": np.tile([0, 1, 2], n)})
+        data["place"] = np.where(
+            rng.random(3 * n) < 0.4, rng.integers(0, places, 3 * n), unit % places
+        )
+        data = data[rng.random(3 * n) < 0.7]
+        treated = (data["unit"] < n // 2).to_numpy()
+        post = (data["time"] > 0).to_numpy()
+        labels = [data["place"], data["unit"]][: int(rng.integers(1, 3))]
+
+        def identified(keep):
+            columns = [treated[keep], post[keep]]
+            columns += [c[keep] for x in labels for c in pd.get_dummies(x).to_numpy().T]
+            others = np.column_stack([np.ones(keep.sum()), *columns]).astype(float)
+            both = np.column_stack([others, (treated & post)[keep]])
+            return np.linalg.matrix_rank(both) > np.linalg.matrix_rank(others)
+
+        units = data["unit"].to_numpy()
+        if not identified(np.ones(len(data), dtype=bool)):
+            continue
+        expected = any(not identified(units != u) for u in np.unique(units))
+        lone = LoneSides(treated, {"unit": units})
+        assert lone.check_effects("overall", treated, post, labels) == expected
+        seen[expected] += 1
+    assert min(seen.values()) > 20

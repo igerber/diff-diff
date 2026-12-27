@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import DifferenceInDifferences, TwoWayFixedEffects
+from diff_diff._lone_clusters import LoneSides
 from diff_diff.utils import (
     WildBootstrapResults,
     _generate_mammen_weights,
@@ -1827,12 +1828,14 @@ class TestAbsorbedEffects:
             _quiet_fit(_wild(TwoWayFixedEffects, cluster="crossing"), f, unit="unit")
 
     @pytest.mark.parametrize("seed", [446, 1214])
-    def test_ties_on_an_unbalanced_binary_outcome(self, seed):
+    def test_ties_on_an_unbalanced_binary_outcome(self, seed, monkeypatch):
         """Exact ties must survive.
 
         The fit's own demeaning stops about 1e-10 away. With that the p-values here are
-        0.25 and 0.008 instead of 0.008 and 0.015.
+        0.25 and 0.008 instead of 0.008 and 0.015. One unit alone identifies the effect in
+        these small panels, so the fit would withhold them: that check is off here.
         """
+        monkeypatch.setattr(LoneSides, "check_effects", lambda *args: False)
         f = _absorbed_panel(seed, drop=0.4, binary=True)
         t0, t = _direct_refits(f, ["unit", "t"], "unit")
         assert np.sum(np.abs(np.abs(t) - abs(t0)) < 1e-9) >= 64
