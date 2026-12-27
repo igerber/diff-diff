@@ -807,6 +807,7 @@ class TestFailurePolicy:
                 [StackedDiD(kappa_pre=2, kappa_post=6)],
                 cohort_periods=[13, 17],
                 n_treated=2,
+                resample_units=False,
                 n_simulations=20,
                 seed=seed,
                 progress=False,
@@ -823,7 +824,7 @@ class TestFailurePolicy:
             result = diagnose(never)
         null = result.power_results["StackedDiD"][0]
         assert null.n_simulation_failures > 0
-        assert not result.size_ok["StackedDiD"]
+        assert not result.size_controlled["StackedDiD"]
 
 
 class TestSizeCheck:
