@@ -5033,7 +5033,8 @@ def demean_by_groups(
         iters_last, label, tol_last = _iters, "", tol
 
     unfinished = [it < 0 for it in iters_last]
-    finite = [bool(np.isfinite(x).all()) for x in demeaned_values]
+    # Scanned only when needed: most calls converge.
+    finite = [any(unfinished) and bool(np.isfinite(x).all()) for x in demeaned_values]
     if any(late and ok for late, ok in zip(unfinished, finite)) and (
         residuals or all(_similar_in_size(x0, weights) for x0, ok in zip(x_cols, finite) if ok)
     ):
