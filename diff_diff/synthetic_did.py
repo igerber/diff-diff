@@ -502,26 +502,23 @@ class SyntheticDiD(DifferenceInDifferences):
             post_periods = list(all_periods[mid:])
             pre_periods = list(all_periods[:mid])
         else:
-            period_index = {p: i for i, p in enumerate(all_periods)}
-            seen = set()
-            canon = []
+            # Compared with ==, not by hash: before numpy 2.2 equal dates of different
+            # types (np.datetime64, pd.Timestamp) have different hashes.
+            given: Dict[int, Any] = {}
             for p in post_periods:
-                if p not in period_index:
+                if p not in all_periods:
                     raise ValueError(f"Post-period '{p}' not found in time column")
-                if p not in seen:
-                    seen.add(p)
-                    canon.append(p)
-            if len(canon) == 0:
-                raise ValueError("Must have at least one post-treatment period")
-            post_periods = sorted(canon, key=lambda p: period_index[p])
-            suffix = all_periods[len(all_periods) - len(post_periods) :]
-            if post_periods != suffix:
+                given.setdefault(all_periods.index(p), p)
+            n_pre = len(all_periods) - len(given)
+            post_periods = [given[i] for i in sorted(given)]
+            pre_periods = list(all_periods[:n_pre])
+            if sorted(given) != list(range(n_pre, len(all_periods))):
                 raise ValueError(
-                    "post_periods must be a contiguous suffix of the time axis "
-                    f"(block treatment). Got {post_periods}, expected the trailing "
-                    f"periods {suffix}."
+                    "post_periods must be a contiguous suffix of the time axis (block "
+                    f"treatment). Got {', '.join(map(str, post_periods))}; the last "
+                    f"{len(given)} periods are {', '.join(map(str, all_periods[n_pre:]))}. "
+                    "To study only some of the treated periods, drop the others from the data."
                 )
-            pre_periods = list(all_periods[: len(all_periods) - len(post_periods)])
 
         if len(post_periods) == 0:
             raise ValueError("Must have at least one post-treatment period")

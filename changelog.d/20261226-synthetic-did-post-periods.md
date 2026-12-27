@@ -1,9 +1,6 @@
 ### Fixed
-- **`SyntheticDiD` `post_periods` canonicalization and suffix validation**:
-  `SyntheticDiD.fit()` now deduplicates `post_periods`, sorts values by the
-  time axis, and raises `ValueError` if they do not form a contiguous suffix
-  of the observed periods, matching `SyntheticControl`. Previously a repeated
-  period was counted twice and an omitted treated period silently shifted into
-  the pre-treatment block. The docstring notes that a suffix starting after the
-  true start of treatment cannot be detected from an ever-treated indicator.
-  (#1201)
+- **`SyntheticDiD` checks an explicit `post_periods` list**: a repeated period now counts once
+  (it counted twice), and a list that is not the end of the calendar raises `ValueError` (a treated
+  period that was left out was used as a pre-treatment period). Both changed the estimate without
+  naming the cause. `SyntheticControl` already did this. A list that starts after the true start of
+  treatment cannot be detected; the docstring says so. (#1201)

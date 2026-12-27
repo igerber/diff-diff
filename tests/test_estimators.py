@@ -2157,6 +2157,21 @@ class TestSyntheticDiD:
             assert res.att == pytest.approx(base.att)
             assert res.se == pytest.approx(base.se)
 
+    @pytest.mark.parametrize("as_given", [pd.Timestamp, np.datetime64])
+    def test_post_periods_accept_equal_dates_of_another_type(self, sdid_panel_data, as_given):
+        """Before numpy 2.2 equal dates of these two types have different hashes."""
+        data = sdid_panel_data.assign(
+            period=pd.to_datetime((2000 + sdid_panel_data["period"]).astype(str) + "-01-01")
+        )
+        columns = dict(outcome="outcome", treatment="treated", unit="unit", time="period")
+        expected = SyntheticDiD(n_bootstrap=2, seed=1).fit(
+            sdid_panel_data, post_periods=[4, 5, 6, 7], **columns
+        )
+        given = [as_given(f"{year}-01-01") for year in (2004, 2005, 2006, 2007)]
+        result = SyntheticDiD(n_bootstrap=2, seed=1).fit(data, post_periods=given, **columns)
+        assert result.att == pytest.approx(expected.att)
+        assert list(result.post_periods) == given
+
     @pytest.mark.parametrize(
         "bad_post, match",
         [([], "at least one post-treatment period"), ([4, 5, 6, 7, 99], "not found")],
