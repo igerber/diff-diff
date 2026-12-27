@@ -14,6 +14,7 @@ from diff_diff.bootstrap_utils import generate_rao_wu_weights
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import solve_ols
 from diff_diff.results import SyntheticDiDResults, _SyntheticDiDFitSnapshot
+from diff_diff.results_base import _calendar_match_key
 from diff_diff.utils import (
     _compute_regularization,
     _sum_normalize,
@@ -502,15 +503,17 @@ class SyntheticDiD(DifferenceInDifferences):
             post_periods = list(all_periods[mid:])
             pre_periods = list(all_periods[:mid])
         else:
-            # Compared with ==, not by hash: before numpy 2.2 equal dates of different
-            # types (np.datetime64, pd.Timestamp) have different hashes.
-            given: Dict[int, Any] = {}
+            position = {_calendar_match_key(p): i for i, p in enumerate(all_periods)}
+            given = set()
             for p in post_periods:
-                if p not in all_periods:
+                key = _calendar_match_key(p)
+                if key not in position:
                     raise ValueError(f"Post-period '{p}' not found in time column")
-                given.setdefault(all_periods.index(p), p)
+                given.add(position[key])
             n_pre = len(all_periods) - len(given)
-            post_periods = [given[i] for i in sorted(given)]
+            # The labels of the data: a repeated hour given as ``datetime`` would select
+            # the wrong row.
+            post_periods = [all_periods[i] for i in sorted(given)]
             pre_periods = list(all_periods[:n_pre])
             if sorted(given) != list(range(n_pre, len(all_periods))):
                 raise ValueError(

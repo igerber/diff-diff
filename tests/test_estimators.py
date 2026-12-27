@@ -2172,6 +2172,22 @@ class TestSyntheticDiD:
         assert result.att == pytest.approx(expected.att)
         assert list(result.post_periods) == given
 
+    def test_post_periods_tell_the_repeated_hour_apart(self, sdid_panel_data):
+        """01:00 comes twice when daylight saving ends; the two datetimes compare equal."""
+        hours = pd.date_range("2024-11-02 19:00", periods=8, freq="h", tz="America/New_York")
+        data = sdid_panel_data.assign(period=hours[sdid_panel_data["period"]])
+        columns = dict(outcome="outcome", treatment="treated", unit="unit", time="period")
+        for first in (6, 7):
+            expected = SyntheticDiD(n_bootstrap=2, seed=1).fit(
+                sdid_panel_data, post_periods=list(range(first, 8)), **columns
+            )
+            given = [hour.to_pydatetime() for hour in hours[first:]]
+            result = SyntheticDiD(n_bootstrap=2, seed=1).fit(
+                data, post_periods=[*reversed(given), given[0]], **columns
+            )
+            assert result.att == pytest.approx(expected.att)
+            assert result.post_periods == list(hours[first:])
+
     @pytest.mark.parametrize(
         "bad_post, match",
         [([], "at least one post-treatment period"), ([4, 5, 6, 7, 99], "not found")],
