@@ -1325,6 +1325,9 @@ CONSUMER_ALLOWLIST = {
     ("estimator", "diff_diff/fit_ledger.py"): (
         'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
     ),
+    ("estimator", "diff_diff/_ledger_report.py"): (
+        'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
+    ),
     ("estimator", "diff_diff/utils.py"): (
         "validate_covariate_names' estimator= LABEL parameter (default "
         '"estimator"), unrelated to the renamed field'
