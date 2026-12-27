@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in 76% of them and now in none. In tutorial 25 the 90% set for a constant effect
   goes from [3.39, 31.50] to [5.68, 7.70]. `test_sharp_null(0)`,
   `placebo_p_value`, the estimate and the conformal methods are unchanged.
-- **Static `vcov_type="conley"` fits take the calendar as `time=`**: `DifferenceInDifferences.fit` has a new keyword-only `time=` parameter, and static `TwoWayFixedEffects` accepts its `time=` next to `post=`. Both read the periods of the Conley sums from it. They used the 0/1 `post` column before, so on a panel with more than two periods the spatial sum paired rows of different dates and `conley_lag_cutoff` counted `post` steps instead of periods. A fit without `time=` now raises `ValueError` when a unit has several rows with the same `post` value; add `time="<calendar column>"`. The point estimate does not change, the standard error does: in a simulation with 8 periods, 300 units and spatial correlation within periods, coverage of the 95% interval went from 0.57 to 0.83 (`TwoWayFixedEffects`) and from 0.78 to 0.87 (`DifferenceInDifferences`). With serial correlation coverage can fall, because `conley_lag_cutoff` now counts calendar periods. In the same simulation with only serial correlation, a longer cutoff improved coverage for `TwoWayFixedEffects`; with both spatial and serial correlation, neither estimator reached 95% at any cutoff tried. The formula leaves out pairs of neighboring units in different periods (#1134). Fits with one row per unit and `post` value, and fits without Conley, are unchanged. `time=` on a static fit without Conley raises, and so does a column with a label that has both `post` values anywhere in the data. These estimators use the same post periods for all units, so such a label either repeats (a month without its year) or the groups are treated at different dates, which needs a staggered estimator such as `CallawaySantAnna`. The column must tell all calendar periods apart. `simulate_power`, `simulate_mde` and `simulate_sample_size` need the generator's calendar column for such fits too, as `estimator_kwargs={"time": ...}`; the error after a run in which every simulation failed now quotes the last failure. Ledger rows: M-030, M-083, M-158. Fixes #1014.
+- **Static `vcov_type="conley"` fits take the calendar as `time=`**: `DifferenceInDifferences.fit` has a new keyword-only `time=` parameter, and static `TwoWayFixedEffects` accepts its `time=` next to `post=`. Both read the periods of the Conley sums from it. They used the 0/1 `post` column before, so on a panel with more than two periods the spatial sum paired rows of different dates and `conley_lag_cutoff` counted `post` steps instead of periods. A fit without `time=` now raises `ValueError` when a unit has several rows with the same `post` value; add `time="<calendar column>"`. Pass it on every panel with more than two periods: if each unit has only one row per `post` value, the fit cannot notice that it is missing. The point estimate does not change, the standard error does: in a simulation with 8 periods, 300 units and spatial correlation within periods, coverage of the 95% interval went from 0.57 to 0.83 (`TwoWayFixedEffects`) and from 0.78 to 0.87 (`DifferenceInDifferences`). With serial correlation coverage can fall, because `conley_lag_cutoff` now counts calendar periods. In the same simulation with only serial correlation, a longer cutoff improved coverage for `TwoWayFixedEffects`; with both spatial and serial correlation, neither estimator reached 95% at any cutoff tried. The formula leaves out pairs of neighboring units in different periods (#1134). Fits with one row per unit and `post` value, and fits without Conley, are unchanged. `time=` on a static fit without Conley raises, and so does a column with a label that has both `post` values anywhere in the data. These estimators use the same post periods for all units, so such a label either repeats (a month without its year) or the groups are treated at different dates, which needs a staggered estimator such as `CallawaySantAnna`. The column must tell all calendar periods apart. `simulate_power`, `simulate_mde` and `simulate_sample_size` need the generator's calendar column for such fits too, as `estimator_kwargs={"time": ...}`; the error after a run in which every simulation failed now quotes the last failure. Ledger rows: M-030, M-083, M-158. Fixes #1014.
 - **`SunAbraham` withholds inference where one side of an estimate rests on a
   single cluster**: an event time or an overall ATT that cannot be computed
   without one cluster (by default one unit; one PSU in a survey fit) keeps its
@@ -148,11 +148,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fits). This applies to results objects, tables, DataFrames and `effects=`/`se=`; for the
   last two, a period with a positive standard error counts as an estimate. For intervals,
   refit with that period as the reference, or omit `reference_period`. Naming the
-  reference that the fit used shifts nothing and now keeps the stored intervals. An event study
-  with several reference rows, or of `ChainedDiD`, cannot be shifted to another period: the plot
-  raises `ValueError`. For
-  `LWDiD(rolling="detrend")`, plot the `aggregate("event_study")` table: a direct plot does not
-  mark its reference periods and does not refuse (#1198).
+  reference that the fit used shifts nothing and now keeps the stored intervals. An event study with
+  several reference periods (some fits of `ImputationDiD`, `LWDiD(rolling="detrend")`), or of
+  `ChainedDiD`, cannot be shifted to another period. Plot its `aggregate("event_study")` table,
+  which raises `ValueError`; a DataFrame, and a direct plot of `LWDiD` (#1198), do not check this.
 
 ### Added
 - **`ContinuousDiD` warns when `dr` fitted propensities reach the solver's numerical floor**
@@ -178,7 +177,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Units chosen for recent results partly revert, which moves the estimate although both size checks can
   pass. It is a plain description: no test, no warning, and no other number changes.
   - `DesignDiagnosisResults` and `DesignLock` gain `recent_gap`, shown in both summaries.
-  - The lock file schema is 1.3; files of 1.0 and 1.1 load unchanged.
+  - The lock file schema is 1.3; files of 1.0 to 1.2 load unchanged.
   - Two simulation studies and a replay on two real panels (Iowa liquor sales, U.S. state unemployment
     claims) show what common ways of choosing markets can cost (Methodology Registry, `Note (recent gap of
     declared units)`).
@@ -444,8 +443,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folds are now capped by the PSUs with a positive-weight unit and assigned among those only.
   With `subpopulation()` or zeros in the weight column, the ATT for a given `seed` and the
   skipped cells can change.
-  A design with a single positive-weight PSU, which could not be fitted before either, is now
-  refused with an error that names the cause.
+  Such a design in which only one PSU has positive weight, which could not be fitted before either,
+  is now refused with an error that names the cause.
 - **`DiagnosticReport` and `BusinessReport` on EfficientDiD: a rejected Hausman pretest is now
   reported as evidence against PT-All**, not against parallel trends in general. A fit with
   `pt_assumption="post"` is no longer called tentative because of it, since the test does not
