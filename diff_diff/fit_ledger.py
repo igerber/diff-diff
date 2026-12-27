@@ -4505,6 +4505,7 @@ class FitLedger:
                     "processes have not closed their records: they are still running, or were "
                     "stopped.",
                 )
+                sound = sound and not seen.not_started
                 count(
                     seen.not_started,
                     "record file holds no readable first line.",

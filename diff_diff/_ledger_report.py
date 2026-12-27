@@ -799,7 +799,8 @@ def section(
     out = ["## Recorded fits", ""]
     count = f"{len(listed)} {'entry' if len(listed) == 1 else 'entries'}"
     if not entries and not lines_unread:
-        out.append("No fits are recorded.")
+        given = f"; the filter was {' and '.join(filters)}" if filters else ""
+        out.append(f"No fits are recorded{given}.")
     elif filters:
         verb = "matches" if len(listed) == 1 else "match"
         out.append(

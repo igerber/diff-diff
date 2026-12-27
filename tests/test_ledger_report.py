@@ -448,6 +448,8 @@ class TestListing:
     def test_empty(self):
         text = FitLedger().report()
         assert "No fits are recorded." in text and part(text, "Specifications") is None
+        text = FitLedger().report(since="2026-01-01")
+        assert "No fits are recorded; the filter was recorded since `2026-01-01" in text
 
     def test_same_after_an_export(self, every_kind):
         assert FitLedger.from_json(every_kind.to_json()).report() == every_kind.report()
@@ -825,7 +827,7 @@ class TestNotes:
         assert text.splitlines()[2].startswith(f"1 entry. {DAMAGED}")
         assert own_rows(text) == [0]
 
-    @pytest.mark.parametrize("damage", ["relabelled", "cut off", "file gone"])
+    @pytest.mark.parametrize("damage", ["relabelled", "cut off", "file gone", "empty file"])
     def test_never_called_complete_when_a_check_fails(self, project, two_period, damage):
         for alpha in (0.05, 0.1, 0.2):
             fit(two_period, alpha=alpha)
@@ -840,6 +842,8 @@ class TestNotes:
             kept = 1
         elif damage == "cut off":
             path.write_text(whole + '{"line": "en')
+        elif damage == "empty file":
+            (path.parent / f"20990101T000000Z-{'0' * 16}.jsonl").write_text("")
         else:
             lines = [json.loads(line) for line in whole.splitlines()]
             lines[0]["continues"] = {"run": "0" * 12, "lost": 0}
