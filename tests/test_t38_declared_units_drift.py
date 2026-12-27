@@ -122,13 +122,17 @@ def test_failed_download_gives_a_marked_simulated_panel(simulated):
     assert (claims > 0).all(axis=None)
 
 
-@pytest.mark.parametrize("problem", ["malformed", "missing week", "zero", "missing state"])
+@pytest.mark.parametrize(
+    "problem", ["malformed", "missing week", "zero", "fraction", "missing state"]
+)
 def test_unusable_file_gives_the_simulated_panel(monkeypatch, simulated, problem):
     panel = simulated[0]["claims"].copy()
     if problem == "missing week":
         panel = panel.drop(panel.index[700])
     elif problem == "zero":
         panel.iloc[3, 4] = 0
+    elif problem == "fraction":
+        panel = panel + 0.25
     elif problem == "missing state":
         panel = panel.drop(columns="WY")
     payload = b"<html>moved</html>" if problem == "malformed" else as_file(panel)
