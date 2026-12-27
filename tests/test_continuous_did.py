@@ -1397,6 +1397,192 @@ def _universal_nyt_panel(seed=0, periods=(1, 2, 3, 4, 5, 6, 7), cohorts=(0, 3, 5
     )
 
 
+def _gap_panel(periods, cohorts, n=60):
+    """Effect ``k * dose`` in the k-th cohort, a common trend, small noise."""
+    rng = np.random.default_rng(7)
+    rows = []
+    for u in range(n * (len(cohorts) + 1)):
+        k = u % (len(cohorts) + 1)
+        g = (0, *cohorts)[k]
+        dose, level = (rng.uniform(1, 4) if g else 0.0), rng.normal()
+        for t in periods:
+            y = level + 0.3 * t + k * dose * (g > 0 and t >= g) + rng.normal(0, 0.1)
+            rows.append((u, t, g, dose, y))
+    return pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])
+
+
+def _gap_fit(df, survey_design=None, **kw):
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        res = ContinuousDiD(degree=1, **kw).fit(
+            df, "outcome", "unit", "period", "first_treat", "dose", survey_design=survey_design
+        )
+    return res, [str(w.message) for w in rec]
+
+
+class TestBasePeriodOnPanelsWithGaps:
+    """#1210: the base is the last observed period before g - anticipation."""
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49])
+    @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    @pytest.mark.parametrize(
+        "periods, cohorts",
+        [
+            ([2010, 2011, 2012, 2014, 2015, 2016], (2012, 2014)),
+            ([2010, 2012, 2014, 2016, 2018], (2014, 2016)),
+        ],
+    )
+    def test_equals_the_fit_on_numbered_periods(
+        self, periods, cohorts, base_period, control_group, n_bootstrap
+    ):
+        df = _gap_panel(periods, cohorts)
+        number = {t: i + 1 for i, t in enumerate(periods)} | {0: 0}
+        waves = df.assign(
+            period=df["period"].map(number), first_treat=df["first_treat"].map(number)
+        )
+        kw = dict(
+            base_period=base_period, control_group=control_group, n_bootstrap=n_bootstrap, seed=3
+        )
+        res, _ = _gap_fit(df, **kw)
+        ref, _ = _gap_fit(waves, **kw)
+        # Mean dose 2.5; the later cohort's effect is twice the dose.
+        assert 2.5 < res.att < 5.0
+        assert {g for g, t in res.group_time_effects if t >= g} == set(cohorts)
+        assert {(number[g], number[t]) for g, t in res.group_time_effects} == set(
+            ref.group_time_effects
+        )
+        for (g, t), cell in res.group_time_effects.items():
+            np.testing.assert_allclose(
+                cell["att_glob"],
+                ref.group_time_effects[number[g], number[t]]["att_glob"],
+                atol=1e-12,
+            )
+        for a, b in (
+            (
+                [res.att, res.se, res.overall_acrt, res.overall_acrt_se],
+                [ref.att, ref.se, ref.overall_acrt, ref.overall_acrt_se],
+            ),
+            (res.dose_grid, ref.dose_grid),
+            (res.dose_response_att.effects, ref.dose_response_att.effects),
+            (res.dose_response_att.se, ref.dose_response_att.se),
+            (res.dose_response_acrt.se, ref.dose_response_acrt.se),
+        ):
+            np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-12)
+
+    def test_event_times_count_calendar_steps(self):
+        df = _gap_panel([2010, 2012, 2014, 2016, 2018], (2014, 2016))
+        es = _es(_gap_fit(df, base_period="universal")[0])
+        assert list(es.index) == [-6, -4, -2, 0, 2, 4]
+        assert es.loc[-2, "se"] == 0.0 and np.isnan(es.loc[-2, "p_value"])
+
+    def test_base_is_before_the_anticipation_window(self):
+        """Periods 1, 2, 4, 5 and cohort 5 with one anticipated period: period 4
+        is inside the window and 3 is missing, so the base is period 2."""
+        df = _gap_panel([1, 2, 4, 5], (5,))
+        df.loc[(df["first_treat"] == 5) & (df["period"] == 4), "outcome"] += 10.0
+        res, _ = _gap_fit(df, anticipation=1)
+        wide = df.pivot(index="unit", columns="period", values="outcome")
+        treated = df.groupby("unit")["first_treat"].first() > 0
+        change = wide[5] - wide[2]
+        np.testing.assert_allclose(
+            res.group_time_effects[5, 5]["att_glob"],
+            change[treated].mean() - change[~treated].mean(),
+            atol=1e-10,
+        )
+        assert res.group_time_effects[5, 4]["att_glob"] > 9.0
+
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_cohort_without_a_base_period_is_named(self, base_period):
+        df = _gap_panel([1, 2, 3, 4], (1, 3))
+        res, msgs = _gap_fit(df, base_period=base_period)
+        named = [m for m in msgs if "have no observed period before treatment" in m]
+        assert len(named) == 1 and "cohort(s) 1 have" in named[0]
+        assert {g for g, _ in res.group_time_effects} == {3}
+        only, msgs = _gap_fit(df[df["first_treat"] != 1], base_period=base_period)
+        assert not any("no observed period" in m for m in msgs)
+        np.testing.assert_allclose([res.att, res.se], [only.att, only.se], rtol=1e-10)
+
+    def test_cohort_treated_after_the_panel(self):
+        """Both bases give it pre-treatment cells only; the ATT is unaffected."""
+        df = _gap_panel([1, 2, 3], (3, 6))
+        uni, _ = _gap_fit(df, base_period="universal")
+        var, _ = _gap_fit(df)
+        assert {t for g, t in uni.group_time_effects if g == 6} == {1, 2, 3}
+        assert uni.group_time_effects[6, 3]["att_glob"] == 0.0  # its base period
+        only, _ = _gap_fit(df[df["first_treat"] != 6], base_period="universal", dvals=uni.dose_grid)
+        np.testing.assert_allclose([uni.att, uni.att], [var.att, only.att], rtol=1e-10)
+
+    def test_doses_of_a_cohort_without_a_base_still_place_knots(self):
+        """Documented: the pooled doses place the knot, and the warning says so."""
+        df = _gap_panel([1, 2, 4, 5], (1, 4))
+        early = df["first_treat"] == 1
+        df.loc[early, "dose"] = 3 + (df.loc[early, "dose"] - 1) / 3
+        res, msgs = _gap_fit(df, num_knots=1, dvals=np.array([2.5]))
+        only, _ = _gap_fit(df[~early], num_knots=1, dvals=np.array([2.5]))
+        assert any("doses still help place the spline knots" in m for m in msgs)
+        np.testing.assert_allclose([res.att, res.se], [only.att, only.se], rtol=1e-10)
+        assert abs(res.dose_response_att.effects[0] - only.dose_response_att.effects[0]) > 1e-6
+
+    @pytest.mark.parametrize("anticipation", [0, 1])
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_later_cohort_with_an_emptied_dose_level(self, base_period, anticipation):
+        """Its unsupported pre-treatment cells do not stop the fit; a cohort
+        with post-treatment cells still raises."""
+        from diff_diff import SurveyDesign
+
+        df = _gap_panel([1, 2, 3], (3, 6)).assign(w=1.0)
+        df["dose"] = np.where(df["dose"] > 2.5, 2.0, np.where(df["dose"] > 0, 1.0, 0.0))
+
+        def fit(data, emptied):
+            sd, sub = SurveyDesign(weights="w").subpopulation(
+                data, ~((data["first_treat"] == emptied) & (data["dose"] == 2.0))
+            )
+            return _gap_fit(
+                sub,
+                survey_design=sd,
+                treatment_type="discrete",
+                base_period=base_period,
+                anticipation=anticipation,
+            )
+
+        res, msgs = fit(df, 6)
+        named = [m for m in msgs if "treated after the panel ends" in m]
+        assert len(named) == 1 and "cohort 6" in named[0] and "[2.0]" in named[0]
+        assert {g for g, _ in res.group_time_effects} == {3}
+        only, _ = fit(df[df["first_treat"] != 6], 6)
+        np.testing.assert_allclose([res.att, res.overall_acrt], [only.att, only.overall_acrt])
+        assert np.isfinite(res.se)
+        with pytest.raises(ValueError, match="zero effective treated mass"):
+            fit(df, 3)
+
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_later_cohort_with_a_lowest_dose_comparison(self, base_period):
+        """The d_L group is the comparison, not a dose level without units."""
+        from diff_diff import SurveyDesign
+
+        df = _gap_panel([1, 2, 3], (4,)).query("first_treat > 0").assign(w=1.0)
+        df["dose"] = 1.0 + df["unit"] // 2 % 3
+        kw = dict(treatment_type="discrete", control_group="lowest_dose", base_period=base_period)
+        res, msgs = _gap_fit(df, survey_design=SurveyDesign(weights="w"), **kw)
+        plain, _ = _gap_fit(df, **kw)
+        assert not any("treated after the panel ends and" in m for m in msgs)
+        assert set(res.group_time_effects) == set(plain.group_time_effects) != set()
+        for gt, cell in res.group_time_effects.items():
+            np.testing.assert_allclose(
+                cell["att_glob"], plain.group_time_effects[gt]["att_glob"], atol=1e-12
+            )
+
+    def test_no_cohort_with_a_base_period_raises(self):
+        with pytest.raises(ValueError, match=r"No valid.*cohort\(s\) 1, 2 have no observed period"):
+            _gap_fit(_gap_panel([2, 3], (1, 2)))
+        # Cohort 2 has a base until one anticipated period moves it before the panel.
+        df = _gap_panel([1, 2, 3], (2,))
+        assert np.isfinite(_gap_fit(df)[0].att)
+        with pytest.raises(ValueError, match=r"anticipation=1"):
+            _gap_fit(df, anticipation=1)
+
+
 class TestUniversalBaseNotYetTreatedControls:
     """Not-yet-treated controls must be untreated at both dates of a comparison.
 
@@ -1491,15 +1677,23 @@ class TestUniversalBaseNotYetTreatedControls:
     def test_all_cells_dropped_raises(self):
         from diff_diff import SurveyDesign
 
-        data = _universal_nyt_panel(periods=[1, 3, 4, 5, 6], cohorts=(0, 3, 5))
-        sd, sub = SurveyDesign(weights="w").subpopulation(data, data["first_treat"] > 0)
         est = ContinuousDiD(base_period="universal", control_group="not_yet_treated")
-        # The old mask returned only the biased (5, 1) cell, using cohort 3 as a
-        # control; the corrected one leaves it with zero-weight controls only.
+        # From period 3 on, cohort 3 has no base period and cohort 5 only
+        # zero-weight controls.
+        data = _universal_nyt_panel(periods=[3, 4, 5, 6], cohorts=(0, 3, 5))
+        sd, sub = SurveyDesign(weights="w").subpopulation(data, data["first_treat"] > 0)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            with pytest.raises(ValueError, match="No valid"):
+            with pytest.raises(ValueError, match=r"No valid.*cohort\(s\) 3 have no observed"):
                 est.fit(sub, survey_design=sd, **_UNIVERSAL_NYT_FIT)
+        # With period 1 the old mask also returned a biased (5, 1) cell, using
+        # cohort 3 (treated at the base) as a control.
+        data = _universal_nyt_panel(periods=[1, 3, 4, 5, 6], cohorts=(0, 3, 5))
+        sd, sub = SurveyDesign(weights="w").subpopulation(data, data["first_treat"] > 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = est.fit(sub, survey_design=sd, **_UNIVERSAL_NYT_FIT)
+        assert (5, 1) not in res.group_time_effects and (3, 3) in res.group_time_effects
 
     def test_post_cells_and_overall_unchanged(self):
         data = _universal_nyt_panel()
@@ -5219,7 +5413,7 @@ class TestExactFitVariance:
         assert on.se == off.se or (np.isnan(on.se) and np.isnan(off.se))
 
     def test_withheld_warning_names_only_the_targets_withheld(self):
-        """Periods 1, 2, 4: cohort 4's lone unit has only a pre-period cell,
+        """Periods 1, 2: cohort 4's lone unit has only a pre-period cell,
         and 20 controls leave 19 df. Only its event-study bin is withheld,
         so the warning names the bins and not the overall ATT, which keeps
         its SE."""
@@ -5228,7 +5422,7 @@ class TestExactFitVariance:
         for g, n in ((2, 25), (4, 1), (0, 20)):
             for _ in range(n):
                 d = 1.0 if g else 0.0
-                for t in (1, 2, 4):
+                for t in (1, 2):
                     rows.append((uid, t, g, d, rng.normal() + (g > 0 and t >= g) * 2 * d))
                 uid += 1
         df = pd.DataFrame(rows, columns=["unit", "period", "first_treat", "dose", "outcome"])

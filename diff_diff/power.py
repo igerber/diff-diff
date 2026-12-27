@@ -1007,7 +1007,10 @@ class PowerResults(Diagnostic):
     n_post : int
         Number of post-treatment periods.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     rho : float
         Within-unit (serial) equicorrelation (Burlig 2020 Eq. 2 equicorrelated case).
     deff : float
@@ -1068,7 +1071,7 @@ class PowerResults(Diagnostic):
             "-" * 60,
             "Variance Parameters".center(60),
             "-" * 60,
-            f"{'Residual SD (sigma):':<30} {self.sigma:>10.4f}",
+            f"{'Outcome SD (sigma):':<30} {self.sigma:>10.4f}",
             f"{'Within-unit equicorrelation:':<30} {self.rho:>10.4f}",
             *([f"{'Design effect (DEFF):':<30} {self.deff:>10.4f}"] if self.deff != 1.0 else []),
             "",
@@ -1367,8 +1370,8 @@ class PowerAnalysis:
     The power calculations are based on the variance of the DiD estimator.
 
     Critical values use the **normal (z)** distribution following Bloom (1995):
-    ``MDE = (z_{1-alpha/2} + z_{1-kappa}) * SE``. This is a large-sample
-    approximation to Burlig et al.'s t-based multiplier (their Eq. 1) and is
+    ``MDE = (z_{1-alpha/2} + z_{kappa}) * SE``, with kappa the target power.
+    This is a large-sample approximation to Burlig et al.'s t-based multiplier (their Eq. 1) and is
     mildly anti-conservative for very small numbers of units.
 
     The variance is the **within-unit equicorrelated special case of Burlig,
@@ -1489,7 +1492,10 @@ class PowerAnalysis:
         n_post : int
             Number of post-treatment periods.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         rho : float
             Within-unit (serial) equicorrelation for the panel design (Burlig
             2020 Eq. 2, equicorrelated case); higher rho lowers the variance.
@@ -1510,7 +1516,7 @@ class PowerAnalysis:
         # n_pre=0) and out-of-range rho cannot fall through to basic_did silently.
         self._validate_design_params(n_pre, n_post, rho)
         if not np.isfinite(sigma) or sigma < 0:
-            raise ValueError(f"sigma (residual SD) must be finite and >= 0, got {sigma}")
+            raise ValueError(f"sigma (outcome SD) must be finite and >= 0, got {sigma}")
         if n_treated <= 0 or n_control <= 0:
             raise ValueError(
                 "n_treated and n_control must be > 0, got "
@@ -1571,7 +1577,10 @@ class PowerAnalysis:
         n_control : int
             Number of control units.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1679,7 +1688,10 @@ class PowerAnalysis:
         n_control : int
             Number of control units.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1749,7 +1761,7 @@ class PowerAnalysis:
         # Validate inputs before routing (mirrors _compute_variance).
         self._validate_design_params(n_pre, n_post, rho)
         if not np.isfinite(sigma) or sigma < 0:
-            raise ValueError(f"sigma (residual SD) must be finite and >= 0, got {sigma}")
+            raise ValueError(f"sigma (outcome SD) must be finite and >= 0, got {sigma}")
         if not 0 < treat_frac < 1:
             raise ValueError(f"treat_frac must be in (0, 1), got {treat_frac}")
 
@@ -1810,7 +1822,10 @@ class PowerAnalysis:
         effect_size : float
             Treatment effect to detect.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1892,7 +1907,10 @@ class PowerAnalysis:
         n_control : int
             Number of control units.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         effect_sizes : list of float, optional
             Effect sizes to evaluate. If None, uses a range from 0 to 3*MDE.
         n_pre : int, default=1
@@ -1959,7 +1977,10 @@ class PowerAnalysis:
         effect_size : float
             Treatment effect size.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         sample_sizes : list of int, optional
             Total sample sizes to evaluate. If None, uses sensible range.
         n_pre : int, default=1
@@ -2049,7 +2070,12 @@ def simulate_power(
     treatment_period : int, default=2
         First post-treatment period (0-indexed).
     sigma : float, default=1.0
-        Residual standard deviation (noise level).
+        Standard deviation of the random noise added to each observation
+        (``noise_sd`` of the data generator). The built-in panel generators
+        also add stable unit effects; the cross-sectional generator behind
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=500
         Number of Monte Carlo simulations.
     alpha : float, default=0.05
@@ -2058,7 +2084,9 @@ def simulate_power(
         Multiple effect sizes to evaluate for power curve.
         If None, uses only treatment_effect.
     seed : int, optional
-        Random seed for reproducibility.
+        Random seed for the simulated data only. An estimator that draws random
+        numbers itself (a bootstrap or placebo variance) needs its own ``seed``
+        for identical results across runs.
     data_generator : callable, optional
         Custom data generation function. When provided, bypasses the
         registry DGP and calls this function with the standard kwargs
@@ -2876,7 +2904,12 @@ def simulate_mde(
     treatment_period : int, default=2
         First post-treatment period (0-indexed).
     sigma : float, default=1.0
-        Residual standard deviation.
+        Standard deviation of the random noise added to each observation
+        (``noise_sd`` of the data generator). The built-in panel generators
+        also add stable unit effects; the cross-sectional generator behind
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=200
         Simulations per bisection step.
     power : float, default=0.80
@@ -2890,7 +2923,9 @@ def simulate_mde(
     max_steps : int, default=15
         Maximum bisection steps.
     seed : int, optional
-        Random seed for reproducibility.
+        Random seed for the simulated data only. An estimator that draws random
+        numbers itself (a bootstrap or placebo variance) needs its own ``seed``
+        for identical results across runs.
     data_generator : callable, optional
         Custom data generation function.
     data_generator_kwargs : dict, optional
@@ -3106,7 +3141,12 @@ def simulate_sample_size(
     treatment_period : int, default=2
         First post-treatment period (0-indexed).
     sigma : float, default=1.0
-        Residual standard deviation.
+        Standard deviation of the random noise added to each observation
+        (``noise_sd`` of the data generator). The built-in panel generators
+        also add stable unit effects; the cross-sectional generator behind
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=200
         Simulations per bisection step.
     power : float, default=0.80
@@ -3118,7 +3158,9 @@ def simulate_sample_size(
     max_steps : int, default=15
         Maximum bisection steps.
     seed : int, optional
-        Random seed for reproducibility.
+        Random seed for the simulated data only. An estimator that draws random
+        numbers itself (a bootstrap or placebo variance) needs its own ``seed``
+        for identical results across runs.
     data_generator : callable, optional
         Custom data generation function.
     data_generator_kwargs : dict, optional
@@ -3424,7 +3466,10 @@ def compute_mde(
     n_control : int
         Number of control units.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     power : float, default=0.80
         Target statistical power.
     alpha : float, default=0.05
@@ -3478,7 +3523,10 @@ def compute_power(
     n_control : int
         Number of control units.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     alpha : float, default=0.05
         Significance level.
     n_pre : int, default=1
@@ -3526,7 +3574,10 @@ def compute_sample_size(
     effect_size : float
         Treatment effect to detect.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     power : float, default=0.80
         Target statistical power.
     alpha : float, default=0.05
