@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#1123; the survey part of #954). The variance of each effect (horizons, placebo lags,
   `delta`, paths, `DID_M`) is now corrected for cohort means that are estimated from few or
   unequal PSUs, and p-values and intervals use the t distribution with the Satterthwaite
-  degrees of freedom of that effect instead of the design's. They follow the variance that is
+  degrees of freedom of that effect, at most the design's, instead of the design's. They follow the variance that is
   reported: with linearization its strata, finite-population correction and `lonely_psu` rule,
   with replicate weights their scales. The PSU bootstrap, whose draws still ignore strata and
   the finite-population correction, combines its standard error with degrees of freedom on the
@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bootstrap fits included (before, one number, and `None` with the bootstrap).
   A row without an estimate or a standard error (withheld, or with unknown degrees of
   freedom) has no entry.
-  `survey_metadata.df_survey` is still the design's. HonestDiD uses the smallest of its rows.
+  `survey_metadata.df_survey` is still the design's, lower when replicates fail. HonestDiD uses the smallest of its rows.
 - HonestDiD on `ChaisemartinDHaultfoeuille` results warns when it leaves out a horizon or
   placebo lag that has an estimate but no standard error, because its default target then
   averages fewer horizons. The warning itself does not change the bounds; those of survey
@@ -148,9 +148,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fits). This applies to results objects, tables, DataFrames and `effects=`/`se=`; for the
   last two, a period with a positive standard error counts as an estimate. For intervals,
   refit with that period as the reference, or omit `reference_period`. Naming the
-  reference that the fit used shifts nothing and now keeps the stored intervals. A result with
-  several reference periods, or of `ChainedDiD`, cannot be shifted to another period and raises
-  `ValueError`.
+  reference that the fit used shifts nothing and now keeps the stored intervals. An `ImputationDiD`
+  result or an `aggregate("event_study")` table with several reference rows, and any `ChainedDiD`
+  result, cannot be shifted to another period and raises `ValueError`. For
+  `LWDiD(rolling="detrend")`, plot the `aggregate("event_study")` table: a direct plot does not
+  mark its reference periods and does not refuse (#1198).
 
 ### Added
 - **`ContinuousDiD` warns when `dr` fitted propensities reach the solver's numerical floor**
@@ -482,7 +484,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ImputationDiD.pretrend_test()` with a survey design without degrees of freedom** (one PSU in every
   stratum and `lonely_psu="adjust"`): `f_stat` is now NaN with a warning; before, a number was returned next
   to a NaN p-value, which could be rounding error only (F = 1e21).
-- **`plot_event_study` on a result whose event study has several reference rows**: every reference row is
+- **`plot_event_study` on an `ImputationDiD` result with several reference rows**: every reference row is
   drawn hollow and without an interval, as already for an `EventStudyResults` container; only the first one was.
 - **Standard errors with covariates of a large level, or nearly collinear, in `CallawaySantAnna`,
   `TripleDifference` and `LPDiD`**: the influence functions now cover the directions the propensity
@@ -534,7 +536,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `balance_panel` and `summarize_did_data` follow the order too. Fixes #1154.
 - **`check_parallel_trends_robust` and `equivalence_test_trends` without `unit=`** compare the two
   groups over the same spans of time when one group has no data in some periods, and warn. They
-  compared, say, two-year changes of one group with one-year changes of the other (#1200).
+  compared, say, two-year changes of one group with one-year changes of the other. With `unit=` they
+  still do, without a warning (#1200).
 - **`plot_event_study` ignored `reference_period=` for a
   `ChaisemartinDHaultfoeuille` results object**: the effects are now normalized to that
   horizon, as for its `aggregate("event_study")` table.
