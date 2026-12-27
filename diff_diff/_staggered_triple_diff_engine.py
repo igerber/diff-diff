@@ -1512,11 +1512,18 @@ class _StaggeredTripleDiffEngineMixin:
         Returns (att_gmm, inf_gmm, weights, se_gmm).
         """
         k = len(att_vec)
+        # Squares and the inverse are formed on a common scale: neither may leave the
+        # floating-point range for an outcome that is inside it.
+        scale = float(np.max(np.abs(inf_func_matrix), initial=0.0))
+        if scale > 0 and np.isfinite(scale):
+            inf_func_matrix = inf_func_matrix / scale
+        else:
+            scale = 1.0
 
         if k == 1:
             att_gmm = float(att_vec[0])
-            inf_gmm = inf_func_matrix[0].copy()
-            se_gmm = float(np.sqrt(np.sum(inf_gmm**2)))
+            inf_gmm = inf_func_matrix[0] * scale
+            se_gmm = scale * float(np.sqrt(np.sum(inf_func_matrix[0] ** 2)))
             return att_gmm, inf_gmm, np.array([1.0]), se_gmm
 
         # R: OMEGA <- cov(inf_mat_local) — sample covariance, ddof=1
@@ -1538,12 +1545,12 @@ class _StaggeredTripleDiffEngineMixin:
             weights = np.full(k, 1.0 / k)
             att_gmm = float(weights @ att_vec)
             inf_gmm = weights @ inf_func_matrix
-            se_gmm = float(np.sqrt(np.sum(inf_gmm**2)))
+            se_gmm = scale * float(np.sqrt(np.sum(inf_gmm**2)))
         else:
             weights = (Omega_inv @ ones) / denom
             att_gmm = float(weights @ att_vec)
             inf_gmm = weights @ inf_func_matrix
             # R: gmm_se <- sqrt(1 / (n * sum(inv_OMEGA))), Omega = n^2 * cov(psi)
-            se_gmm = float(np.sqrt(n_units / denom))
+            se_gmm = scale * float(np.sqrt(n_units / denom))
 
-        return att_gmm, inf_gmm, weights, se_gmm
+        return att_gmm, inf_gmm * scale, weights, se_gmm

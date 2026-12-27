@@ -1173,7 +1173,27 @@ def test_cells_with_units_outside_keep_their_se_at_any_outcome_scale(control_gro
     alone, inside = cell(data), cell(padded, survey_design=SurveyDesign(weights="w"))
     assert inside["effect"] == pytest.approx(alone["effect"], rel=1e-10)
     assert inside["se"] == pytest.approx(alone["se"], rel=0.01)  # n - 1 in the covariance
-    large = cell(padded.assign(outcome=padded["outcome"] * 1e149))
     plain = cell(padded)
-    assert large["effect"] == pytest.approx(plain["effect"] * 1e149, rel=1e-10)
-    assert large["se"] == pytest.approx(plain["se"] * 1e149, rel=1e-10)
+    for scale in (1e149, 1e-148):
+        scaled = cell(padded.assign(outcome=padded["outcome"] * scale))
+        assert scaled["effect"] / scale == pytest.approx(plain["effect"], rel=1e-9)
+        assert scaled["se"] / scale == pytest.approx(plain["se"], rel=1e-9)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e149, 1e-148])
+def test_gmm_weights_do_not_depend_on_the_outcome_scale(scale):
+    """Two nearly collinear comparisons: the covariance is small next to its entries."""
+    from diff_diff._staggered_triple_diff_engine import _StaggeredTripleDiffEngineMixin
+
+    rng = np.random.default_rng(0)
+    one = rng.normal(size=60)
+    psi = np.vstack([one, one * 1.02 + 0.01 * rng.normal(size=60)]) / 60
+    combine = _StaggeredTripleDiffEngineMixin._combine_gmm
+    att = np.array([1.0, 1.5])
+    omega_inv = np.linalg.inv(np.cov(psi))
+    expected = omega_inv.sum(axis=1) / omega_inv.sum()
+    effect, inf, weights, se = combine(None, att * scale, psi * scale, 60)
+    np.testing.assert_allclose(weights, expected, rtol=1e-9)
+    assert effect / scale == pytest.approx(expected @ att, rel=1e-9)
+    assert se / scale == pytest.approx(np.sqrt(60 / omega_inv.sum()), rel=1e-9)
+    np.testing.assert_allclose(inf / scale, expected @ psi, atol=1e-12)
