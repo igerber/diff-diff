@@ -3987,8 +3987,11 @@ def solve_logit(
                 f"Cannot identify logistic model."
             )
 
-    # Check rank deficiency once before iterating (on possibly-shrunk matrix)
-    rank_info = _detect_rank_deficiency(X_with_intercept)
+    # Check rank deficiency once before iterating (on possibly-shrunk matrix).
+    # Zero-weight rows are outside the fit, so they must not decide which
+    # columns are dropped or how columns are scaled.
+    in_fit = weights > 0 if weights is not None else slice(None)
+    rank_info = _detect_rank_deficiency(X_with_intercept[in_fit])
     rank, dropped_cols, _ = rank_info
     if len(dropped_cols) > 0:
         col_desc = _format_dropped_columns(dropped_cols)
@@ -4078,7 +4081,8 @@ def solve_logit(
     # scaled-basis tol would be ~sqrt(n)x tighter for every fit (the intercept
     # column alone has 2-norm sqrt(n)). The step in the linear predictor must be
     # small as well: a covariate in large units has a coefficient below tol.
-    irls_col_norms = np.sqrt(np.einsum("ij,ij->j", X_solve, X_solve))
+    X_fit = X_solve[in_fit]
+    irls_col_norms = np.sqrt(np.einsum("ij,ij->j", X_fit, X_fit))
     irls_safe_norms = np.where(irls_col_norms > 0, irls_col_norms, 1.0)
     X_eq = X_solve / irls_safe_norms
     chol_fallback_iters = 0
