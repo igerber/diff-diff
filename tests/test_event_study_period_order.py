@@ -509,6 +509,7 @@ def test_digit_strings_are_numbers_only_when_consecutive(panel, form, ordered):
         ([20240101, 20240102, 20240103, 20240104, 20240105, 20240106], False),
         ([20240105, 20240106, 20240107, 20240108, 20240109, 20240110], False),  # weekend
         ([20240101, 20240201, 20240301, 20240401, 20240501, 20240601], True),  # month starts
+        ([24000101, 24000102, 24000103, 24000104, 24000105, 24000106], False),
         ([2015, 2016, 2017, 2018, 2019, 2020], False),
         ([0, 1, 2, 3, 4, 5], False),
     ],
@@ -534,7 +535,18 @@ def test_calendar_codes_with_gaps_warn(panel, labels, warns, ordered):
     ref = labels[2]
     np.testing.assert_array_equal(res.violation_weights, [ref - labels[0], ref - labels[1]])
 
+    if warns:
+        assert f"{labels[0]}, {labels[1]}, {ref}" in " ".join(str(w.message) for w in caught)
+
     # Other violations do not use the differences.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         PreTrendsPower(violation_type="constant").fit(surface)
+
+
+def test_calendar_codes_are_compared_in_any_order():
+    """The reference can lie between the tested periods."""
+    from diff_diff.pretrends import _are_calendar_codes_with_gaps
+
+    assert not _are_calendar_codes_with_gaps([24000101, 24000103, 24000102])
+    assert _are_calendar_codes_with_gaps([202312, 202402, 202401])

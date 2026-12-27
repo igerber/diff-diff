@@ -360,7 +360,7 @@ def _are_calendar_codes_with_gaps(labels: Iterable[Any]) -> bool:
     if any(label != code for label, code in zip(labels, codes)):
         return False
     steps = np.diff(codes).tolist()
-    readings = [np.diff(positions) for positions in _code_positions(codes)]
+    readings = [np.diff(np.array(r, dtype=object)) for r in _code_positions(codes)]
     # Days are also read as elapsed nanoseconds.
     return bool(readings) and all(
         steps not in (r.tolist(), (r / _NS_PER_DAY).tolist()) for r in readings
@@ -2317,9 +2317,11 @@ class PreTrendsPower(BaseEstimator):
             and relative_times is not None
             and _are_calendar_codes_with_gaps([*estimated_pre_periods, ref])
         ):
+            # Naming the labels also makes Python show the warning for each set of them.
+            shown = ", ".join(str(p) for p in [*estimated_pre_periods, ref])
             warnings.warn(
-                "PreTrendsPower: the period labels look like calendar codes (such as "
-                "202312, 202401 for months), whose differences as numbers do not count "
+                f"PreTrendsPower: the period labels {shown} look like calendar codes (such "
+                "as 202312, 202401 for months), whose differences as numbers do not count "
                 "periods. The linear violation uses these differences, so its weights and "
                 "the MDV do not describe a trend per period. Fit the event study again "
                 "with pandas.Period labels, or number the periods 0, 1, 2, ...",
