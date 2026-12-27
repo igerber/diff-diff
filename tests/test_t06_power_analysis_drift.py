@@ -127,6 +127,15 @@ class TestClosedForm:
             surface="output",
         )
 
+    def test_plain_residual_sd_is_too_small_with_two_periods(self):
+        # Two periods, noise SD 5 on top of unit effects: the unit effects use up
+        # half of the degrees of freedom, so the plain SD of the residuals is sqrt(1/2) of it.
+        rng = np.random.default_rng(0)
+        y = rng.normal(0, 2, (20_000, 1)) + rng.normal(0, 5, (20_000, 2))
+        resid = y - y.mean(axis=1, keepdims=True) - y.mean(axis=0) + y.mean()
+        assert resid.std() / 5 == pytest.approx(np.sqrt(0.5), abs=0.01)
+        assert np.sqrt((resid**2).sum() / (20_000 - 1)) == pytest.approx(5, abs=0.1)
+
     def test_matching_and_default_designs(self, pa):
         assert pa.sample_size(effect_size=5.0, sigma=NOISE_SD, n_pre=2, n_post=2).required_n == 32
         assert pa.sample_size(effect_size=5.0, sigma=NOISE_SD).required_n == 63
@@ -252,7 +261,11 @@ class TestNotebookSurface:
         md = notebook_markdown(NB)
         for needle in (
             "**`sigma`** is the standard deviation of the outcome across units within a group and",
-            "removes the unit component\ntwice",
+            "removes the unit component twice",
+            "the same variance in both groups and in all periods",
+            "in data from before any treatment",
+            "at least\ntwo periods per unit",
+            "with exactly two periods, the plain SD of the residuals is about 30% too small",
             "**`sigma` is the SD of the period-to-period noise**",
             "The MDEs agree: 2.80 and 2.81. The sample sizes are 32 and 35.",
             "a different design, not a disagreement between the methods",
