@@ -5167,7 +5167,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         #14): ``M`` with one row per unit of ``units`` (every unit with a term
         in any cell, sorted), ``M_ik = sign(sum_c cw_c a_ick) * sum_c cw_c
         |a_ick|`` over the unit's post cells (a bound for any correlation of
-        its errors across them).
+        its errors across them). Below those rows ``M`` holds the rows of
+        ``_absorbed_error_rows`` (Note #18), cohort by cohort; they belong to
+        no single unit, so ``units`` indexes the first ``len(units)`` rows only.
         """
         withhold = _new_withhold(n_grid)
         if unsupported is not None:

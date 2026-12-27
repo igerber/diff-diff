@@ -63,8 +63,10 @@ ESTIMATOR_TIER_OVERALL_ATT = 4.459287706210213
 ESTIMATOR_TIER_OVERALL_ATT_SE = 0.21458964510376213
 ESTIMATOR_TIER_OVERALL_ACRT = 1.9764778160087522
 # Recaptured via ``estimator_tier_fit()`` when overall ACRT's SE started including
-# the sampling variability of the treated dose mix (0.131747670707081 before).
-ESTIMATOR_TIER_OVERALL_ACRT_SE = 0.13094949960467742
+# the sampling variability of the treated dose mix (0.131747670707081 before), and
+# when the dose regression's residuals were corrected for leverage (REGISTRY
+# ContinuousDiD Note #18; 0.13094949960467742 before).
+ESTIMATOR_TIER_OVERALL_ACRT_SE = 0.13965072691742983
 
 
 def _dr_inf_func(dY, D, X, gamma, ps):
