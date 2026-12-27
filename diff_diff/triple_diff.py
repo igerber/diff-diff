@@ -1323,58 +1323,33 @@ class TripleDifference(
             - float(did_results[1]["att"])
         )
 
-        # Influence function weights (matching R's att_dr_rc)
-        if survey_weights is not None:
-            n3 = np.sum(survey_weights[(subgroup == 3) | (subgroup == 4)])
-            n2 = np.sum(survey_weights[(subgroup == 2) | (subgroup == 4)])
-            n1 = np.sum(survey_weights[(subgroup == 1) | (subgroup == 4)])
-            n_total = np.sum(survey_weights)
-        else:
-            n3 = np.sum((subgroup == 3) | (subgroup == 4))
-            n2 = np.sum((subgroup == 2) | (subgroup == 4))
-            n1 = np.sum((subgroup == 1) | (subgroup == 4))
-            n_total = n
-        w3 = n_total / n3
-        w2 = n_total / n2
-        w1 = n_total / n1
+        # Influence function weights (matching R's att_dr_rc). Each pairwise
+        # influence function is its number of ROWS times the derivative of the
+        # pairwise ATT in the relative (survey) weight of a row, so the factors
+        # are row counts for weighted fits too, and `inf_func / n` is the
+        # derivative of the combined ATT.
+        w3 = n / np.sum((subgroup == 3) | (subgroup == 4))
+        w2 = n / np.sum((subgroup == 2) | (subgroup == 4))
+        w1 = n / np.sum((subgroup == 1) | (subgroup == 4))
 
         inf_func = (
             w3 * did_results[3]["inf"] + w2 * did_results[2]["inf"] - w1 * did_results[1]["inf"]
         )
 
         if resolved_survey is not None:
-            # Survey-weighted SE via TSL on the combined influence function.
-            # For IPW/DR: pairwise IFs include survey weights via weighted Riesz
-            # representers, so divide out to avoid double-weighting by TSL.
-            # For reg: pairwise IFs are already on the unweighted scale (WLS
-            # fits use weights but the IF is residual-based, not Riesz-weighted),
-            # so pass directly to TSL without de-weighting.
-            inf_for_tsl = inf_func.copy()
-            if est_method in ("ipw", "dr") and survey_weights is not None:
-                sw = survey_weights
-                nz = sw > 0
-                inf_for_tsl[nz] = inf_for_tsl[nz] / sw[nz]
-
+            # Design-based SE. The weight is already in psi: do not apply it again.
+            psi = inf_func / n
             if resolved_survey.uses_replicate_variance:
                 from diff_diff.survey import compute_replicate_if_variance
 
-                # Score-scale to match TSL bread (1/sum(w)^2):
-                # reg: psi = w * inf_func / sum(w)
-                # ipw/dr: psi = inf_func / sum(w)  (survey weights cancel)
-                w_sum = float(resolved_survey.weights.sum())
-                if est_method in ("ipw", "dr") and survey_weights is not None:
-                    psi_rep = inf_func / w_sum
-                else:
-                    psi_rep = resolved_survey.weights * inf_func / w_sum
-                variance, n_valid_rep = compute_replicate_if_variance(psi_rep, resolved_survey)
-                se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
+                variance, n_valid_rep = compute_replicate_if_variance(psi, resolved_survey)
                 # Store effective replicate count for df update in fit()
                 self._replicate_n_valid = n_valid_rep
             else:
-                from diff_diff.survey import compute_survey_vcov
+                from diff_diff.survey import compute_survey_if_variance
 
-                vcov_survey = compute_survey_vcov(np.ones((n, 1)), inf_for_tsl, resolved_survey)
-                se = float(np.sqrt(vcov_survey[0, 0]))
+                variance = compute_survey_if_variance(psi, resolved_survey)
+            se = float(np.sqrt(max(variance, 0.0))) if np.isfinite(variance) else np.nan
         elif self._cluster_ids is not None:
             # Cluster-robust SE: sum IF within clusters, then Liang-Zeger variance
             unique_clusters = np.unique(self._cluster_ids)
@@ -1700,26 +1675,25 @@ class TripleDifference(
         weights: Optional[np.ndarray] = None,
     ) -> Tuple[float, np.ndarray]:
         """Regression adjustment DiD for a single pairwise comparison (RC)."""
-
-        # Helper: weighted or unweighted mean
-        def _wmean(x):
-            if weights is not None:
-                return np.average(x, weights=weights)
-            return np.mean(x)
-
         # Riesz representers
         riesz_treat_pre = PA4 * (1 - post)
         riesz_treat_post = PA4 * post
         riesz_control = PA4  # weights for OR prediction
+
+        # Incorporate survey weights into Riesz representers
+        if weights is not None:
+            riesz_treat_pre = riesz_treat_pre * weights
+            riesz_treat_post = riesz_treat_post * weights
+            riesz_control = riesz_control * weights
 
         # ATT components
         reg_att_treat_pre = riesz_treat_pre * y
         reg_att_treat_post = riesz_treat_post * y
         reg_att_control = riesz_control * (or_ctrl_post - or_ctrl_pre)
 
-        eta_treat_pre = _wmean(reg_att_treat_pre) / _wmean(riesz_treat_pre)
-        eta_treat_post = _wmean(reg_att_treat_post) / _wmean(riesz_treat_post)
-        eta_control = _wmean(reg_att_control) / _wmean(riesz_control)
+        eta_treat_pre = np.mean(reg_att_treat_pre) / np.mean(riesz_treat_pre)
+        eta_treat_post = np.mean(reg_att_treat_post) / np.mean(riesz_treat_post)
+        eta_control = np.mean(reg_att_control) / np.mean(riesz_control)
 
         att = (eta_treat_post - eta_treat_pre) - eta_control
 
@@ -1730,22 +1704,19 @@ class TripleDifference(
         ols_w_pre = PAa * (1 - post) if weights is None else PAa * (1 - post) * weights
         ols_w_post = PAa * post if weights is None else PAa * post * weights
 
-        inf_treat_pre = (reg_att_treat_pre - riesz_treat_pre * eta_treat_pre) / _wmean(
+        inf_treat_pre = (reg_att_treat_pre - riesz_treat_pre * eta_treat_pre) / np.mean(
             riesz_treat_pre
         )
-        inf_treat_post = (reg_att_treat_post - riesz_treat_post * eta_treat_post) / _wmean(
+        inf_treat_post = (reg_att_treat_post - riesz_treat_post * eta_treat_post) / np.mean(
             riesz_treat_post
         )
         inf_treat = inf_treat_post - inf_treat_pre
 
         inf_control_1 = reg_att_control - riesz_control * eta_control
-        if weights is not None:
-            M1 = np.average(riesz_control[:, None] * covX, axis=0, weights=weights)
-        else:
-            M1 = np.mean(riesz_control[:, None] * covX, axis=0)
+        M1 = np.mean(riesz_control[:, None] * covX, axis=0)
         inf_control_2_post = ols_w_post * (y - or_ctrl_post) * n * (or_scores["ctrl_post"] @ M1)
         inf_control_2_pre = ols_w_pre * (y - or_ctrl_pre) * n * (or_scores["ctrl_pre"] @ M1)
-        inf_control = (inf_control_1 + inf_control_2_post - inf_control_2_pre) / _wmean(
+        inf_control = (inf_control_1 + inf_control_2_post - inf_control_2_pre) / np.mean(
             riesz_control
         )
 
@@ -1967,7 +1938,7 @@ class TripleDifference(
             + ols_w_pre
             * (y - or_ctrl_pre)
             * n
-            * (or_scores["ctrl_pre"] @ (M1_pre - M3_pre + mom_pre))
+            * (or_scores["ctrl_pre"] @ (M3_pre - M1_pre + mom_pre))
             + ols_w_post_treat * (y - or_trt_post) * n * (or_scores["trt_post"] @ mom_post)
             - ols_w_pre_treat * (y - or_trt_pre) * n * (or_scores["trt_pre"] @ mom_pre)
         )
