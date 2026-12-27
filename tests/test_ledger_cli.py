@@ -1,4 +1,4 @@
-"""The command line: ``python -m diff_diff ledger on|off|show|status``.
+"""The command line: ``python -m diff_diff ledger on|off|show|report|status``.
 
 The commands run as real processes in temporary folders, with the suite's and
 this session's ledger variables removed from their environment.
@@ -366,6 +366,7 @@ class TestShow:
         assert "processes:         2" in done.stdout
         rows = done.stdout.split("recorded (UTC)", 1)[1].splitlines()[1:]
         assert len(rows) == 8
+        assert [row.split()[0] for row in rows] == [str(number) for number in range(8)]
         mine = [row for row in rows if "analysis.py" in row]
         assert all("agent one" in row for row in mine)  # the newline is not printed
         assert "labels:            agent one" in done.stdout
@@ -453,6 +454,9 @@ dd.PreTrendsPower().fit(fitted)
             (("show",), 0, True),
             (("show", "edited"), 1, True),
             (("show", "--help"), 0, True),
+            (("report",), 0, True),
+            (("report", "edited"), 1, True),
+            (("report", "--help"), 0, True),
         ],
     )
     def test_closed_stdout(self, folder, args, code, recording, unbuffered):
@@ -471,7 +475,7 @@ dd.PreTrendsPower().fit(fitted)
                 lines[1]["result"]["att"] = 99.0
 
             rewrite(path, edit)
-            args = ("show",)
+            args = args[:1]
         flags = ["-u"] if unbuffered else []
         command = [sys.executable, *flags, "-m", "diff_diff", "ledger", *args]
         reader = subprocess.Popen(
@@ -664,6 +668,71 @@ class TestShowStructure:
         rows = ledger("ledger", "show", cwd=folder).stdout.split("recorded (UTC)", 1)[1]
         (bacon,) = [row for row in rows.splitlines() if "BaconDecomposition" in row]
         assert bacon.split()[-4:] == ["ok", "-", "-", "-"]
+
+
+class TestReport:
+    @pytest.fixture
+    def two_scripts(self, folder):
+        ledger("ledger", "on", cwd=folder)
+        run_script(folder, **{LABEL: "wage/a"})
+        run_script(folder, "second.py", **{LABEL: "price"})
+        return folder
+
+    def test_prints_what_the_method_returns(self, two_scripts):
+        done = ledger("ledger", "report", cwd=two_scripts)
+        records_read = FitLedger.from_project(str(two_scripts))
+        assert done.stdout == records_read.report() + "\n"
+        assert done.stderr == ""
+        assert ledger("ledger", "report", str(two_scripts), cwd="/").stdout == done.stdout
+
+    def test_options(self, two_scripts):
+        args = ["--label", "wage/*", "--label", "none", "--script", "analysis.py"]
+        args += ["--since", "2020-01-01", "--presented", "0", "--presented", "1"]
+        args += ["--derivation", "Their mean."]
+        done = ledger("ledger", "report", *args, cwd=two_scripts)
+        expected = FitLedger.from_project(str(two_scripts)).report(
+            [0, 1],
+            "Their mean.",
+            label=["wage/*", "none"],
+            script="analysis.py",
+            since="2020-01-01",
+        )
+        assert done.stdout == expected + "\n"
+        assert "4 of the 8 recorded are left out" in done.stdout
+
+    @pytest.mark.parametrize(
+        "args, message",
+        [
+            (("--since", "yesterday"), "yesterday"),
+            (("--presented", "99"), "99"),
+            (("--presented", "2"), "failed"),
+            (("--presented", "0", "--label", "price"), "Row 0 is left out"),
+            (("--derivation", "Their mean."), "presented"),
+            (("--presented", "first"), "usage:"),
+        ],
+    )
+    def test_wrong_arguments(self, two_scripts, args, message):
+        done = ledger("ledger", "report", *args, cwd=two_scripts, code=2)
+        assert done.stdout == ""
+        assert message in done.stderr
+        if message != "usage:":
+            assert len(done.stderr.splitlines()) == 1
+
+    def test_no_project(self, folder):
+        done = ledger("ledger", "report", cwd=folder, code=1)
+        assert done.stdout == "" and "Traceback" not in done.stderr
+
+    def test_edited_records(self, two_scripts):
+        path = records(two_scripts)[0]
+
+        def edit(lines):
+            lines[1]["result"] = 5
+
+        rewrite(path, edit)
+        done = ledger("ledger", "report", cwd=two_scripts, code=1)
+        assert "The records do not verify" in done.stderr
+        assert "### Entries that cannot be read" in done.stdout
+        assert "### Specifications" in done.stdout
 
 
 class TestShowWork:

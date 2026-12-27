@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import fnmatch
 import functools
 import hashlib
 import inspect
@@ -66,7 +67,7 @@ import numpy as np
 import pandas as pd
 from pandas.util import hash_array, hash_pandas_object
 
-from diff_diff import _base, _ledger_files
+from diff_diff import _base, _ledger_files, _ledger_report
 from diff_diff._base import BaseEstimator
 from diff_diff._deprecation import NOT_SUPPLIED
 from diff_diff._ledger_files import canonical as _canonical
@@ -1416,6 +1417,17 @@ def _helper_links(value: Any) -> List[Any]:
     return [item for item in items if dataclasses.is_dataclass(item) and not isinstance(item, type)]
 
 
+def _fitted_states(results: List[Any]) -> List[Any]:
+    """The coefficient array of each regression in ``results``. ``fit()``
+    returns the regression itself and gives it a new array, so the array tells
+    one fit of it from the next."""
+    return [
+        result.coefficients_
+        for result in results
+        if isinstance(result, LinearRegression) and result.coefficients_ is not None
+    ]
+
+
 def _kind(result: Any) -> str:
     if isinstance(result, (BaseResults, LinearRegression)):
         return "estimator"
@@ -1474,6 +1486,7 @@ class _Targets:
     def append(self, draft: "_Draft", results: List[Any]) -> None:
         """Give each target its own copy of the entry. Never raises."""
         digests = _in_place_digests(results)
+        results = results + _fitted_states(results)
         if self.ledger is not None:
             try:
                 ledger = self.ledger
@@ -3436,6 +3449,142 @@ def _head_digest(header: Dict[str, Any], last_digest: str) -> str:
     return _sha256(_canonical(body) + "\n" + last_digest)
 
 
+class _Wanted:
+    """An item of ``report(presented=...)``: a row number, the digest (and run)
+    of an entry, or the references to a recorded object."""
+
+    __slots__ = ("what", "row", "digest", "run", "links", "remark")
+
+    def __init__(
+        self,
+        what: str,
+        row: Optional[int] = None,
+        digest: Optional[str] = None,
+        run: Any = None,
+        links: Optional[List[Dict[str, Any]]] = None,
+        remark: str = "",
+    ) -> None:
+        self.what = what
+        self.row = row
+        self.digest = digest
+        self.run = run
+        self.links = links or []
+        self.remark = remark
+
+
+def _not_found(what: str) -> str:
+    return (
+        f"{what} is not recorded in this ledger, so it cannot be marked. Pass the result "
+        "that fit() returned (a result object is known only to the process that recorded "
+        "it, and a LinearRegression only until it is fitted again), or the row number of "
+        "its entry."
+    )
+
+
+def _changed_since(obj: Any, target: Any, link: Dict[str, Any]) -> str:
+    """A remark on a result whose class changes it in place, when its content
+    is no longer what ``target`` recorded as ``link``, or cannot be compared."""
+    if not _changes_in_place(obj):
+        return ""
+    linked = _held(_LINKED_DIGESTS, obj)
+    mark = None if linked is None else linked[1].get(id(target))
+    digest = _in_place_digests([obj])[0][1]
+    if mark is None or mark[0]() is not target or mark[1] != link or None in (mark[2], digest):
+        return "whether the result was changed since it was recorded cannot be checked"
+    return "" if digest == mark[2] else "the result was changed after it was recorded"
+
+
+def _marked(
+    wanted: List[_Wanted],
+    entries: Tuple[Dict[str, Any], ...],
+    readable: Mapping[int, Any],
+    unreadable: set,
+    project: bool,
+) -> List[Tuple[int, str]]:
+    """The row of each presented item, once, with its remark."""
+    found: Dict[int, str] = {}
+    for item in wanted:
+        if item.row is not None:
+            if not 0 <= item.row < len(entries):
+                raise _ledger_report.ArgumentError(
+                    f"There is no row {item.row}: the ledger has {len(entries)} entries, "
+                    "numbered from 0."
+                )
+            rows = [item.row]
+        elif item.digest is not None:
+            rows = [
+                row
+                for row, entry in enumerate(entries)
+                if isinstance(entry, dict)
+                and entry.get("digest") == item.digest
+                and (not project or entry.get("run") == item.run)
+            ]
+        else:
+            keys = [(link[_ledger_files.REFERENCE], link.get("run")) for link in item.links]
+            rows = [
+                row
+                for row, entry in enumerate(entries)
+                if isinstance(entry, dict) and (entry.get("seq"), entry.get("run")) in keys
+            ]
+        if not rows:
+            raise _ledger_report.ArgumentError(_not_found(item.what))
+        if len(rows) > 1:
+            raise _ledger_report.ArgumentError(
+                f"{item.what} matches rows {', '.join(map(str, rows))}: the records hold "
+                "copies of one run that differ. Pass a row number."
+            )
+        row = rows[0]
+        if row in unreadable:
+            raise _ledger_report.ArgumentError(f"Row {row} cannot be read, so it cannot be marked.")
+        if row not in readable:
+            raise _ledger_report.ArgumentError(
+                f"Row {row} is left out by the filters, so it cannot be marked. Widen them, "
+                "or pass the row number of a listed entry."
+            )
+        if readable[row].group == "failed":
+            raise _ledger_report.ArgumentError(
+                f"Row {row} is a call that failed. Pass the row number of a fit with a result."
+            )
+        found[row] = found.get(row) or item.remark
+    return list(found.items())
+
+
+def _patterns(name: str, given: Any) -> List[str]:
+    if given is None:
+        return []
+    texts = [given] if isinstance(given, str) else given
+    if not isinstance(texts, (list, tuple)) or not all(isinstance(text, str) for text in texts):
+        raise _ledger_report.ArgumentError(f"{name} must be text or a list of texts.")
+    if not texts:
+        raise _ledger_report.ArgumentError(f"{name} is an empty list; leave it out instead.")
+    return list(texts)
+
+
+def _matches(value: Any, patterns: List[str]) -> bool:
+    """Whether ``value`` matches a pattern; only ``*`` and ``?`` are special."""
+    return isinstance(value, str) and any(
+        fnmatch.fnmatchcase(value, pattern.replace("[", "[[]")) for pattern in patterns
+    )
+
+
+def _since(given: Any) -> Optional[datetime]:
+    if given is None:
+        return None
+    if isinstance(given, datetime):
+        if given.utcoffset() is None:
+            raise _ledger_report.ArgumentError(
+                "since is a datetime without a time zone. Use datetime.now(timezone.utc), or "
+                "ISO text, which is read as UTC."
+            )
+        return given
+    try:
+        return _ledger_report.parse_time(given)
+    except (TypeError, ValueError):
+        raise _ledger_report.ArgumentError(
+            f"since must be a time such as 2026-01-31T09:00, not {given!r}."
+        ) from None
+
+
 class FitLedger:
     """
     Opt-in record of ``fit()`` calls, in a block or in a whole project.
@@ -3461,6 +3610,9 @@ class FitLedger:
     files in ``.diff-diff/records``, and :meth:`from_project` reads them all.
     :meth:`project_off`, or ``DIFF_DIFF_LEDGER=off`` for one process, stops
     it.
+
+    :meth:`report` returns a Markdown section that lists every entry with the
+    settings in which the fits differ, for a write-up.
 
     Examples
     --------
@@ -3894,6 +4046,8 @@ class FitLedger:
     def entry_for(self, obj: Any) -> Optional[Dict[str, Any]]:
         """The latest entry whose fit or robustness helper returned ``obj`` (a
         copy), or None."""
+        if isinstance(obj, np.ndarray):  # linked for report() only (_fitted_states)
+            return None
         seq = self._seq_for(obj)
         if seq is None:
             return None
@@ -4090,6 +4244,273 @@ class FitLedger:
             "process", "run", "script", "label", "session",
         ]  # fmt: skip
         return pd.DataFrame(rows, columns=columns)
+
+    def report(
+        self,
+        presented: Any = NOT_SUPPLIED,
+        derivation: Optional[str] = None,
+        *,
+        label: "Optional[Union[str, List[str]]]" = None,
+        script: "Optional[Union[str, List[str]]]" = None,
+        since: "Optional[Union[str, datetime]]" = None,
+    ) -> str:
+        """
+        A Markdown section that lists every recorded entry, for a write-up.
+
+        It shows the settings in which the fits differ, the data and the
+        results of each, robustness checks and failed calls, and what the list
+        can miss. Equal fits share one row. Nothing is written anywhere and no
+        fit is recorded.
+
+        Parameters
+        ----------
+        presented : result, entry, int, or list of these, optional
+            The fits (or checks) behind the headline, marked in the section.
+            A result object must have been recorded in this ledger, or for a
+            project by this process; a result of ``aggregate()`` stands for
+            the fit it came from. An entry comes from :attr:`entries`. A
+            number is a row: the position in :attr:`entries`, from 0.
+        derivation : str, optional
+            How the headline was computed from ``presented``. Printed as the
+            author's statement, which the ledger does not check.
+        label, script : str or list of str, optional
+            For a project: only fits whose label or script matches. ``*`` and
+            ``?`` are wildcards.
+        since : str or datetime, optional
+            Only fits recorded at this time or later. Text is ISO format, and
+            UTC when it names no offset. A ``datetime`` needs a time zone.
+
+        Returns
+        -------
+        str
+            The section. With a filter it says how many entries are left out.
+            An entry that cannot be read is listed as such.
+
+        Raises
+        ------
+        ValueError
+            For an argument that cannot be used, such as an object that is
+            not recorded here or a fit that the filters leave out.
+        """
+        return self._report_text(presented, derivation, label, script, since)
+
+    def _report_text(
+        self,
+        presented: Any,
+        derivation: Optional[str],
+        label: Any,
+        script: Any,
+        since: Any,
+        status: Union[None, str, object] = NOT_SUPPLIED,
+    ) -> str:
+        """The section; the command line passes the result of ``verify()`` it
+        already has as ``status``."""
+        # Looked up before the entries are read, so that none is missing there.
+        wanted = [] if presented is NOT_SUPPLIED else self._presented(presented)
+        if derivation is not None:
+            if not isinstance(derivation, str) or not derivation.strip():
+                raise _ledger_report.ArgumentError("derivation must be a sentence, as text.")
+            if not wanted:
+                raise _ledger_report.ArgumentError(
+                    "derivation needs presented: the fits the headline was computed from."
+                )
+            derivation = " ".join(derivation.splitlines()).strip()
+        patterns = {"label": _patterns("label", label), "script": _patterns("script", script)}
+        if self._runs is None and any(patterns.values()):
+            raise _ledger_report.ArgumentError(
+                "label and script select fits of a project ledger; the entries of a "
+                "'with' ledger have neither."
+            )
+        earliest = _since(since)
+        entries = self.entries
+        readable: Dict[int, Any] = {}
+        unreadable: List[int] = []
+        starts: Dict[str, List[Dict[str, Any]]] = {}
+        for run in self._runs or []:
+            starts.setdefault(_ledger_files.run_id(run), []).append(_ledger_files.start_of(run))
+        for row, entry in enumerate(entries):
+            try:
+                found = _ledger_report.read(entry, row)
+                late = earliest is None or _ledger_report.when(entry) >= earliest
+            except _ledger_report.UNREADABLE:
+                unreadable.append(row)
+                continue
+            held = starts.get(str(entry.get("run")), [])
+            if late and all(
+                any(_matches(start.get(name), given) for start in held)
+                for name, given in patterns.items()
+                if given
+            ):
+                readable[row] = found
+        filters = [
+            f"{name} {' or '.join(_ledger_report.code(text) for text in given)}"
+            for name, given in patterns.items()
+            if given
+        ]
+        if earliest is not None:
+            filters.append(f"recorded since {_ledger_report.code(earliest.isoformat())}")
+        lines_unread, notes = self._report_notes(status)
+        return _ledger_report.section(
+            entries,
+            set(readable),
+            unreadable,
+            readable,
+            lines_unread,
+            _marked(wanted, entries, readable, set(unreadable), self._runs is not None),
+            derivation,
+            filters,
+            notes,
+        )
+
+    def _presented(self, presented: Any) -> "List[_Wanted]":
+        """What each presented item points to; no entry is read yet."""
+        items = presented if isinstance(presented, (list, tuple)) else [presented]
+        if not items:
+            raise _ledger_report.ArgumentError("presented is an empty list; leave it out instead.")
+        wanted: List[_Wanted] = []
+        for item in items:
+            if item is None:
+                raise _ledger_report.ArgumentError(
+                    "presented holds None, which is what entry_for() gives for an object it "
+                    "does not know. Pass the row number of the entry instead."
+                )
+            if isinstance(item, (int, np.integer)) and not isinstance(item, (bool, np.bool_)):
+                wanted.append(_Wanted(f"row {int(item)}", row=int(item)))
+            elif isinstance(item, (str, bool, np.bool_, float, np.floating)):
+                raise _ledger_report.ArgumentError(
+                    f"presented takes a result, an entry or a row number, not {item!r}. For a "
+                    "helper that returned a number, pass the row number of its entry."
+                )
+            elif isinstance(item, dict):
+                if not isinstance(item.get("digest"), str) or "seq" not in item:
+                    raise _ledger_report.ArgumentError(
+                        "presented holds a dict that is not a ledger entry. Pass an item of "
+                        "entries, its row number, or the results in the dict."
+                    )
+                wanted.append(_Wanted("that entry", digest=item["digest"], run=item.get("run")))
+            else:
+                wanted.append(self._presented_object(item))
+        return wanted
+
+    def _presented_object(self, obj: Any) -> "_Wanted":
+        """The entry that recorded ``obj``, or the fit that ``aggregate()``
+        computed it from."""
+        what = f"the {type(obj).__name__}"
+        if isinstance(obj, np.ndarray):
+            raise _ledger_report.ArgumentError(_not_found(what))
+        if isinstance(obj, LinearRegression):
+            state = _fitted_states([obj])
+            if not state:
+                raise _ledger_report.ArgumentError(_not_found(what))
+            obj = state[0]
+        targets: List[Tuple[Any, Optional[Dict[str, Any]]]] = []
+        if self._runs is None:
+            seq = self._seq_for(obj)
+            targets.append((self, None if seq is None else {_ledger_files.REFERENCE: seq}))
+        else:
+            # Every project this process recorded to: it can have moved on.
+            with _PROJECT_LOCK:
+                recorders = list(_RECORDERS.values())
+            targets.extend((recorder, recorder.links.get(obj)) for recorder in recorders)
+        links: List[Dict[str, Any]] = []
+        remark = ""
+        for target, link in targets:
+            if link is not None:
+                links.append(link)
+                remark = _changed_since(obj, target, link) or remark
+        if not links:
+            derivation = _derivation(obj)
+            if derivation is not None:
+                held = [target for target, _link in targets]
+                links = [
+                    dict(link)
+                    for reference, link in derivation[1]
+                    if any(reference() is target for target in held)
+                ]
+                remark = f"through {_ledger_report.via_text([derivation[0]])}"
+        if not links:
+            raise _ledger_report.ArgumentError(_not_found(what))
+        return _Wanted(what, links=links, remark=remark)
+
+    def _report_notes(self, status: Union[None, str, object]) -> Tuple[List[str], List[str]]:
+        """(lines of record files that are no entry, what the list can miss).
+        Never raises: records can have been edited."""
+        code = _ledger_report.code
+        lines: List[str] = []
+        notes = [
+            "Only work done through diff-diff while recording was on is listed. Results from "
+            "other packages or from other code are not."
+        ]
+
+        def damaged() -> None:
+            text = "Some checks of the records could not be made, because a record is damaged."
+            if text not in notes:
+                notes.append(text)
+
+        def count(n: int, one: str, several: str) -> None:
+            if n:
+                notes.append(f"{n} {one if n == 1 else several}")
+
+        try:
+            if status is NOT_SUPPLIED:
+                status = self.verify()
+            if status is not None:
+                notes.append(f"The records do not verify: {code(str(status))}.")
+        except _ledger_report.UNREADABLE:
+            damaged()
+        if self._runs is None:
+            with self._lock:
+                errors = self._recorder_errors
+            if not self._closed and self._entered:
+                notes.append("The ledger is still open: later fits are not in this list.")
+        else:
+            errors = 0
+            try:
+                runs = _ledger_files.distinct_runs(self._runs)[0]
+                for run in runs:
+                    name = code(str(run.get("file", "")))
+                    for index, line in enumerate(run["lines"]):
+                        if not isinstance(line, dict):
+                            lines.append(f"{name}, line {index + 1}")
+                    if run.get("cut_off"):
+                        notes.append(f"The last line of {name} is incomplete.")
+                seen = _ledger_files.overview(runs)
+                errors = seen.recorder_errors
+                if seen.over_limit:
+                    least = "At least " if seen.over_unknown else ""
+                    count_text = f"{seen.over_limit} fit{'s' * (seen.over_limit != 1)}"
+                    verb = "was" if seen.over_limit == 1 else "were"
+                    notes.append(
+                        f"{least}{count_text} past the entry limit of a process {verb} not "
+                        "recorded."
+                    )
+                count(
+                    seen.lost,
+                    "fit could not be written to the records.",
+                    "fits could not be written to the records.",
+                )
+                count(
+                    seen.not_closed,
+                    "process has not closed its records: it is still running, or was stopped.",
+                    "processes have not closed their records: they are still running, or were "
+                    "stopped.",
+                )
+                count(
+                    seen.not_started,
+                    "record file holds no readable first line.",
+                    "record files hold no readable first line.",
+                )
+            except _ledger_report.UNREADABLE:
+                damaged()
+            notes.extend(f"Missing from the records: {code(text)}." for text in self._missing())
+        count(
+            errors,
+            "fit was recorded only in part, or left no entry (a recorder error).",
+            "fits were recorded only in part, or left no entry (recorder errors).",
+        )
+        if self._runs is not None and len(notes) > 1:
+            notes.append("These notes cover the whole project, whatever the filters.")
+        return lines, notes
 
     def summary(self) -> str:
         """A short text summary of the ledger."""
