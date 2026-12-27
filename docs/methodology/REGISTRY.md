@@ -764,10 +764,27 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   Levels and connectivity are evaluated over POSITIVE-weight rows only, per the
   zero-weight-padding inference-invariance guarantee (see "Weight Type Effects on
   Inference"); the old all-rows `nunique()` count violated that guarantee on
-  weighted fits with inert rows. For 3+ absorbed dimensions the historical
-  `sum(levels - 1)` form is retained (exact for independent connected dims;
-  the general N-way rank is tracked in #1219). Full measured inventory:
+  weighted fits with inert rows. Full measured inventory:
   `docs/methodology/variance-conventions.md`.
+- **Note:** three or more absorbed effects (#1219). An effect contained in another one
+  (state besides unit) adds nothing and is dropped. If more than two effects are left, such as
+  unit, state-year and industry-year, the rank of their dummies is computed in integer arithmetic:
+  the largest effect is removed by its cell counts, separately in each unconnected part of the
+  data, and the matrix left for the other effects is eliminated modulo two primes, of which the
+  larger count is used. The primes are drawn from about 270,000 with a seed from the data, so
+  repeated fits agree. The count is never too high; it is too low only if both primes divide
+  determinants of the design, which has a negligible probability.
+  `absorb=` and `fixed_effects=` then agree, and the count equals `fixest`'s with
+  `ssc(K.exact = TRUE)`
+  (`tests/test_variance_conventions.py::TestFixestKExactParity::test_three_effects_match_k_exact`).
+  The former `sum(levels - 1)` counted redundant levels twice: SEs were too large with
+  `absorb=`, and too small or NaN with `fixed_effects=` when three or more effects were nested in the
+  cluster. **Limits:** with more than two effects left and more than 2,000 levels in those
+  besides the largest within one connected part of the data, a bound is used that can only make the
+  SE larger, or withhold it (NaN) when the effects use up nearly the whole sample: added ranks subtract the
+  pairwise connected components along the best tree connecting the effects, and subtracted
+  ranks (dummies nested in the cluster) use the best pair. `absorb=` and `fixed_effects=` can then
+  differ slightly. No warning is issued.
 - **Note (absorbed-FE variance scale = fixest full-K):** for the *non-clustered* `classical`
   and `hc1` (hetero) variance families, the finite-sample scale (`sse/(n-k)` / `n/(n-k)`) now
   counts the absorbed FE in `k` -- i.e. `K_full = k_visible + df_adjustment` -- matching
@@ -779,7 +796,8 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   (`sum(levels) - C`), which matches `fixest::feols(..., ssc = ssc(K.exact = TRUE))`
   at machine precision but deviates from the fixest DEFAULT
   (`ssc(K.exact = FALSE)`), whose approximate `sum(levels - 1)` count reproduces the
-  library's own pre-2026-07 over-count on exactly those designs. Measured on the
+  library's own pre-2026-07 over-count on exactly those designs. The same holds for three or more
+  effects (Note above). Measured on the
   committed hierarchical golden (`benchmarks/data/fixest_kexact_golden.json`,
   6 states x 5 nested state-years, C = 6): fixest default `df.K = 36` / iid SE
   0.115064780324081 vs `K.exact = TRUE` `df.K = 31` / iid SE 0.111785906348027;
@@ -804,12 +822,9 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   nested-FE convention (`ssc(K.fixef = "nested")`) on connected designs
   (`tests/test_fixest_did_twfe_parity.py`, tightened to ~1e-9). Nested-in-cluster FE are
   dropped exactly as both references do. **Note (deviation from R, exact non-nested rank):**
-  the non-nested term is the exact RANK given the nested set for one- and two-dimensional
-  absorbed sets, extending the D3/K.exact principle above; for THREE or more absorbed dims
-  both ranks inherit the documented D3 `sum(levels) − N + 1` approximation (exact for
-  independent connected dims, an over-count for duplicated/nested triples — same limitation
-  note as D3, tracked in #1219; pinned by
-  `tests/test_variance_conventions.py::TestClusterKIncrement::test_three_dim_increment_inherits_the_documented_d3_approximation`).
+  the non-nested term is the exact RANK given the nested set, extending the D3/K.exact
+  principle above, within the limits of the Note on three or more absorbed effects. Above its
+  level limit the term is an upper bound, and still exactly 0 when every effect is nested.
   On connected designs the exact two-way rank equals the references' per-dim count; on
   DISCONNECTED designs it does not, and NO external reference implements the exact
   composition — fixest's `ssc(K.exact=TRUE)` composes incoherently with its nested drop, and
@@ -885,7 +900,8 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   jwdid/reghdfe + fixest arms) and (b) the internal equality gate — two
   documented-equivalent spellings of the same model must return the same SE (the
   D1 equivalence, which also holds under collinearity drops and on disconnected
-  designs because the kernel `k` is the design RANK). Full map:
+  designs because the kernel `k` is the design RANK; above the level limit for three or more
+  effects the two can differ slightly, see that Note). Full map:
   `docs/methodology/variance-conventions.md` (D1/D2, fixed 3.9).
 
 *Edge cases:*
@@ -3468,7 +3484,7 @@ The paper specifies no standard-error formula (Section 1 defers to "standard, we
 6. **Note (pooled estimand):** The pooled pre/post ATT (the headline `results.att` is the pooled-post row) is the **unit-equal-weighted average of each unit-event-time's mean long difference** over the window - `mean_h(y_{i,t+h}) - baseline_{i,t}`, one observation per (unit, event-time), regressed on the treatment-switch indicator with event-time fixed effects on the **fixed-composition** sample (only units observing *every* pooled target, with clean controls required through `max(h)`). This equals the mean of the per-horizon event-study coefficients on a balanced panel. **PR-B2 validated it against the authors' runnable R reference**: the pooled estimand matches the authors' own R pooled recipe (`danielegirardi/lpdid`: a `slider` window-mean minus `y_{t-1}` on the clean-through-window-end sample) to ~1e-13 (`tests/test_methodology_lpdid.py::test_pooled`). A prior version of this note speculated the authors used a horizon-**stacked** pooled regression; the authors' R reference in fact uses this same fixed-composition mean-long-difference, so that speculation was incorrect. Unlike the event-study variants (where `alexCardazzi` is a cross-check gate), pooled is anchored to the authors' recipe **only**: `alexCardazzi`'s pooled uses a **laxer** clean-control window, so it differs and is recorded in the golden `meta` for transparency, not as a parity target.
 7. **Deviation from R:** `no_composition` is intentionally more faithful to the paper's fixed-composition intent (Section 3.6) than the R packages: it fixes the realized sample across *all* post horizons (every post coefficient shares one sample, even on unbalanced panels) and excludes cohorts with `p_g > T-H`, whereas `alexCardazzi/lpdid` uses a looser per-horizon sample and a stricter `treat_date < T-H` cutoff. It therefore has **no exact R-package anchor** and is validated by the pure-Python tests in `tests/test_lpdid.py` (the R-parity golden omits it; `alexCardazzi`'s looser-semantics value is recorded in the golden `meta`).
 8. **Note (survey design):** Complex-survey support (`survey_design=SurveyDesign(...)`, PR-D1) covers the **variance-weighted default path** (`reweight=False`, with or without direct-inclusion covariates): each horizon's long-difference regression is fit by WLS on the survey probability weights, and the SE is the stratified-PSU **Taylor-linearization (Binder 1983 TSL)** sandwich `meat = sum_h (1-f_h)*(n_h/(n_h-1))*sum_j (S_hj - S_h_bar)(S_hj - S_h_bar)'` with `df = n_PSU - n_strata`, reusing the shared `diff_diff/survey.py` helpers (`compute_survey_vcov` / `_compute_stratified_psu_meat`). The design is re-resolved on each realized (post-clean-control) sample so weights/strata/PSU align with the regression rows; with no explicit PSU the unit (LP-DiD's default cluster) is injected as the PSU. Supports pweight + strata + PSU + FPC + lonely-PSU handling. It **rejects** `survey_design` combined with `reweight=True` (the equally-weighted / regression-adjustment IF path has no validated survey reference - the same gap as the RA SE in Deviation #2), replicate-weight designs, and non-pweight (fweight/aweight) types, each a deferred follow-up. The non-survey path is byte-for-byte unchanged (gated on `survey_design is None`). **PR-D2 validated all three survey paths end-to-end against `survey::svyglm`** - per-horizon point/SE/df + pooled for the variance-weighted full design (strata+PSU+FPC), the weights-only unit-injected-PSU design, and the direct-covariate variant (`tests/test_methodology_lpdid.py::TestLPDiDSurveyParityR`; point ~1e-6, SE ~1e-5, df exact via the per-design `n_PSU - n_strata` / `n_PSU - 1` formula). `svyglm` is itself the reference implementation of the Binder TSL sandwich, so it anchors the variance directly (no third-party survey-package gate is needed); the clean-sample construction is independently cross-checked in the generator (the unweighted variance-weighted event study matches `alexCardazzi/lpdid` to <1e-8, and selection is weight-independent). A dedicated survey panel (`benchmarks/data/lpdid_survey_panel.csv`, own seed) keeps the absorbing / non-absorbing goldens byte-identical.
-9. **Note (clustered CR1 k, nested dummy blocks — 3.9 K_reference):** LPDiD's per-horizon design carries two built-in dummy blocks — the `_event_time` (time-FE) dummies added under `include_time_fe=True` and the inline `drop_first` `absorb=` dummies. The authors' reference recipe ABSORBS the time FE (`feols(... | time, vcov = ~unit)`, `benchmarks/R/generate_lpdid_golden.R`), so both blocks follow the nested convention: when a block is nested in the raw `cluster` (e.g. a time-like cluster for `_event_time`, or an absorb dim coarser than the cluster), its rank is SUBTRACTED from the CR1 factor's `k` via a negative `cluster_k_adjustment`, converging on the same `K_reference` accounting as `feols`/`reghdfe`. Non-nested configs are no-ops (unit clustering leaves `_event_time` non-nested → adjustment 0, preserving bit-identical Rust-lane output). The solve's broad `except (ValueError, ZeroDivisionError)` re-solve re-raises `InvalidClusterKAdjustment` so a contract violation can never degrade to a silent `se=NaN` (`tests/test_variance_conventions.py::TestKReferenceConvergence::test_lpdid_never_swallows_the_contract_raise`). The `t(G-1)` tail reference (Note 1) is unchanged and is, since 3.9, the `df_convention="cluster"` DEFAULT (see Note 1's knob addendum).
+9. **Note (clustered CR1 k, nested dummy blocks — 3.9 K_reference):** LPDiD's per-horizon design carries two built-in dummy blocks — the `_event_time` (time-FE) dummies added under `include_time_fe=True` and the inline `drop_first` `absorb=` dummies. The authors' reference recipe ABSORBS the time FE (`feols(... | time, vcov = ~unit)`, `benchmarks/R/generate_lpdid_golden.R`), so both blocks follow the nested convention: when a block is nested in the raw `cluster` (e.g. a time-like cluster for `_event_time`, or an absorb dim coarser than the cluster), its rank is SUBTRACTED from the CR1 factor's `k` via a negative `cluster_k_adjustment` (with three or more overlapping nested blocks and more than 2,000 levels, a lower bound on it: see the TwoWayFixedEffects Note on three or more absorbed effects), converging on the same `K_reference` accounting as `feols`/`reghdfe`. This applies when a horizon's sample has more rows than its design has columns (intercept, treatment, covariates and all dummies, redundant ones included). With as many rows as columns the horizon has no SE, and with fewer the fit raises, even where the rank would leave residual degrees of freedom (#1283). Non-nested configs are no-ops (unit clustering leaves `_event_time` non-nested → adjustment 0, preserving bit-identical Rust-lane output). The solve's broad `except (ValueError, ZeroDivisionError)` re-solve re-raises `InvalidClusterKAdjustment` so a contract violation can never degrade to a silent `se=NaN` (`tests/test_variance_conventions.py::TestKReferenceConvergence::test_lpdid_never_swallows_the_contract_raise`). The `t(G-1)` tail reference (Note 1) is unchanged and is, since 3.9, the `df_convention="cluster"` DEFAULT (see Note 1's knob addendum).
 10. **Note (to_dataframe schema, 4.0, [M-093] item 8b):** `to_dataframe(level='event_study')` returns `build_event_study_surface(self).to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame (`horizon -1` the `is_reference` row; `n` = observations) - instead of a copy of the native per-horizon frame, which stays available as the `event_study` attribute (it keeps `n_clusters`); a fit with `only_pooled=True` raises `event_study dataframe was not computed`, and a zero-row stored frame raises the builder's absent-surface error (through 3.x it passed through as an empty frame). `'pooled'` is unchanged.
 11. **Note (input contract IC-03, missing outcomes):** a missing outcome (`NaN`, or a missing value in a nullable column) is accepted and treated as unobserved, with a `UserWarning` at entry naming the column and the count. The row is kept: it still supplies treatment status and timing (entry detection, the absorbing check), and it can anchor a long difference `y[t+h] - y[t-1]` that does not use its own outcome. A long difference or integer-`pmd` premean baseline that needs a missing outcome is skipped; `pmd="max"` averages the observed prior outcomes. An infinite outcome is refused with `ValueError` at entry. Known gaps (`n_obs`, `n_treated_units`, `n_control_units` and the `only_event` `n_clusters` count units or rows with no observed outcome) are tracked in `TODO.md` (IC-03, slice 2b).
 

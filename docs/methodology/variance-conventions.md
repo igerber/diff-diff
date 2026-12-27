@@ -85,7 +85,8 @@ output).
   0.2414226781 * sqrt((360-2)/(360-7)), pinned by
   test_d1_convergence_is_pinned. The equivalence is rank-based, so it holds
   under collinearity drops and on disconnected panels (kernel k is the design
-  RANK; the two-nested-dim discriminator in TestKReferenceConvergence).
+  RANK; the two-nested-dim discriminator in TestKReferenceConvergence). Above
+  the level limit for three or more effects (D3) the two can differ slightly.
   The full-dummy side deviates from a LITERAL explicit-dummy R comparison
   (which counts all 66) — the labeled deviation note in REGISTRY
   "Deviation from R (clustered CR1, full-dummy fixed_effects= path)".
@@ -103,7 +104,8 @@ output).
   subsample ladder (ratio 1.0, spreads ~1e-15..1e-14 — the ladder also probes
   the accounting itself: reghdfe df_a == increment - 1 per rung); R fixest
   0.14.2 cluster arms tightened to exact/1e-9. The non-nested term is the
-  exact RANK given the nested set: on disconnected designs this deviates by
+  exact RANK given the nested set (an upper bound above the level limit in D3):
+  on disconnected designs this deviates by
   one df per extra component from BOTH references (neither implements the
   exact composition — fixest's K.exact composes incoherently with its nested
   drop, reghdfe's pairwise correction skips nested-dropped dims), pinned as an
@@ -117,11 +119,14 @@ output).
   sum(levels) - C) and on hierarchical specs
   (absorb=["state", "state_year"]: true 29, old count 34). **Fixed** by
   diff_diff.utils.absorbed_fe_rank (this PR): two-way rank from the
-  bipartite level graph's connected components; N >= 3 keeps sum(levels-1)
-  with the limitation documented (over-counts for duplicated/nested triples —
-  tracked in #1219). **External anchor:** the exact rank matches
+  bipartite level graph's connected components. **Three or more effects**
+  (#1219) kept sum(levels-1) through 4.3.0 and over-counted whenever one was
+  redundant or two overlapped (unit + state + time; unit + state_year +
+  industry_year). Contained effects are now dropped and the rank of the rest is
+  computed; above 2,000 connected levels outside the largest effect it is a
+  bound that can only raise the SE (or withhold it near saturation) (REGISTRY Note on three or more absorbed effects). **External anchor:** the exact rank matches
   ``fixest::ssc(K.exact = TRUE)`` at machine precision on the committed
-  hierarchical golden (``benchmarks/data/fixest_kexact_golden.json``); fixest's
+  hierarchical and three-effect goldens (``benchmarks/data/fixest_kexact_golden.json``); fixest's
   DEFAULT ``K.exact = FALSE`` reproduces the old naive count, so this is a
   documented deviation from the R default (see the REGISTRY absorbed-FE note
   and ``tests/test_variance_conventions.py::TestFixestKExactParity``).

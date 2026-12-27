@@ -11,10 +11,6 @@
   together, the fit still iterates (it warns when that does not converge, and tied draws can differ).
   With three or more effects, a part of them that is redundant up to about 1e-14 is treated as
   redundant without a warning, which can change the result if the outcome depends strongly on it.
-  Also with three or more, the count of parameters behind the standard error is still approximate:
-  when one effect is redundant given the others (state besides unit), it is too high, which raises
-  the standard error, or withholds all inference (NaN) when it reaches the number of observations.
-  Effects whose levels each lie inside one cluster (unit effects with unit clusters) are not affected.
   `wild_bootstrap_se` keeps its signature and results, and now says that `X` must hold every
   regressor (#1164).
 

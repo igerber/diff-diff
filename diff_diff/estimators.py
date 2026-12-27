@@ -696,9 +696,9 @@ class DifferenceInDifferences(BaseEstimator):
             _absorb_regressors = vars_to_demean[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(working_data, _absorb_regressors, weights=survey_weights)
             # Absorbed df MUST be measured before the in-place demean below
-            # overwrites the group columns with demeaned floats. Equals
-            # demean_by_groups' historical `sum_d (n_d - 1)` on a connected panel;
-            # smaller when the incidence graph splits (disconnected/hierarchical).
+            # overwrites the group columns with demeaned floats. For two
+            # effects on a connected panel this is `sum_d (n_d - 1)`; redundant
+            # levels (hierarchical or disconnected effects) make it smaller.
             _absorbed_df = absorbed_fe_rank(
                 working_data,
                 list(absorb),
@@ -904,6 +904,7 @@ class DifferenceInDifferences(BaseEstimator):
                         _nested_fe,
                         has_intercept_col=True,
                         weights=survey_weights,
+                        lower_bound=True,
                     )
 
         # The fit-time vcov_type (possibly remapped to "hc1" under a
@@ -1057,6 +1058,7 @@ class DifferenceInDifferences(BaseEstimator):
                         _nested_wcb,
                         has_intercept_col=True,
                         weights=survey_weights,
+                        lower_bound=True,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
                 X,
@@ -2141,6 +2143,7 @@ class DifferenceInDifferences(BaseEstimator):
                         _nested_mp,
                         has_intercept_col=True,
                         weights=survey_weights,
+                        lower_bound=True,
                     )
 
         # Note: Wild bootstrap for multi-period effects is complex (multiple coefficients)
