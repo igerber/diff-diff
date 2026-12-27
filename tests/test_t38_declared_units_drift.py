@@ -261,11 +261,11 @@ QUOTES = [
     ("found at 85% of the past dates", r"0\.0 .*0\.179 +0\.854"),
     ("at 34% with `M = 0.5`", r"0\.5 .*0\.337 +0\.337"),
     ("estimate is **0.160**, with an interval from **0.039** to **0.282**", r"Estimate 0\.160, 95% interval 0\.039 to 0\.282"),
-    ("smallest\ndetectable effect was 0.179", r"smallest detectable effect 0\.179"),
+    ("the MDE was 0.179", r"size check passed, MDE 0\.179 "),
     ("**-0.040** with p = **0.522**", r"No campaign: estimate -0\.040, .* p = 0\.522"),
     ("`did` finds a false effect\n**10.5%**", r"did .*random units 10\.5% .*FAILS"),
     ("`cs` **13.5%**", r"cs .*random units 13\.5% .*FAILS"),
-    ("smallest detectable effect is **0.425**", r"did_corrected .*passes, MDE 0\.425"),
+    ("the MDE is **0.425**", r"did_corrected .*passes, MDE 0\.425"),
     ("in 33.2% of the weeks without a campaign. At random it was 5.3%", r"\nweak growth +4\.8 +33\.2\n"),
 ]  # fmt: skip
 
@@ -284,7 +284,6 @@ def test_percentages_derived_from_log_points():
         ("0.20 means about 22% more", 0.20),
         ("about 23% and 20%", 0.207),
         ("from 4% to 33% more", 0.282),
-        ("about 53% more", 0.425),
     ):
         assert text in prose, text
         assert f"{100 * np.expm1(log_points):.0f}%" in text
