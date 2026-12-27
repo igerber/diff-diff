@@ -3497,19 +3497,28 @@ class CallawaySantAnna(
                 if _g in _unestimated:
                     _left_out.append(_g)
                     continue
+                # The displayed count is what is observed at the base period, as
+                # on the other cells; `agg_weight` keeps the fixed cohort mass.
+                if _is_panel:
+                    _base_y = precomputed["outcome_matrix"][
+                        _cmask, precomputed["period_to_col"][_base]
+                    ]
+                else:
+                    _base_y = precomputed["obs_outcome"][
+                        _cmask & (precomputed["obs_time"] == _base)
+                    ]
                 _ref: Dict[str, Any] = {
                     "effect": 0.0,
                     "se": np.nan,
                     "t_stat": np.nan,
                     "p_value": np.nan,
                     "conf_int": (np.nan, np.nan),
-                    "n_treated": int(round(_mass)),
+                    "n_treated": int(np.count_nonzero(np.isfinite(_base_y))),
                     "n_control": 0,
                     "skip_reason": None,
                     "is_reference": True,
                 }
-                if not _is_panel:
-                    _ref["agg_weight"] = _mass
+                _ref["agg_weight"] = _mass
                 if _survey_w is not None:
                     _ref["survey_weight_sum"] = _mass
                 group_time_effects[(_g, _base)] = _ref
