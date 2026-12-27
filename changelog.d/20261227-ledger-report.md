@@ -14,7 +14,7 @@
 ### Fixed
 - `FitLedger` records the standard errors of a `LinearRegression` as its `get_se()` gives them. With
   one cluster per treatment arm, for example, it recorded rounding residue (about 1e-16) where
-  `get_se()` is NaN.
+  `get_se()` is NaN. Records made before this version keep the old values.
 
 ### Documentation
 - Tutorial 36 shows a `with FitLedger()` block, its export and check, and the new section.
