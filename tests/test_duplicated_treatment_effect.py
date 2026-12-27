@@ -181,6 +181,21 @@ class TestNotIdentified:
         d["wave"] = np.where(d.policy == 1, "b", "a")
         _assert_withheld(_fit(d, fixed_effects=["wave"])[0])
 
+    def test_one_treated_cluster_adds_no_second_warning(self):
+        d = _table()
+        d["state"] = [0, 0, 1, 1, 2, 2, 2, 2]
+        init = {"vcov_type": "hc1", "cluster": "state"}
+        # The effect is identified, but the treated side rests on one cluster
+        res, texts = _fit(d, init=init)
+        assert res.att == pytest.approx(2.0)
+        assert np.isnan(res.se)
+        assert len(texts) == 1 and "single 'state' cluster" in texts[0]
+        # Duplicated, there is no estimate left whose standard error could be withheld
+        res, texts = _fit(d, ["policy"], init=init)
+        _assert_withheld(res)
+        assert sum(NOT_IDENTIFIED in t for t in texts) == 1
+        assert not any("rests on" in t for t in texts)
+
 
 class TestHarmlessDuplicate:
     """The column left out has no part of the effect: the numbers of the table stay."""
@@ -299,8 +314,10 @@ class TestWeights:
         d["c"] = np.where(last, 5.0, d.treated)
         d.loc[last, "w"] = 0.0
         res, texts = _fit(d, ["c"], survey_design=self.DESIGN, init={"vcov_type": "hc1"})
-        assert res.att == pytest.approx(3.0, abs=1e-9) and np.isfinite(res.se)
+        assert res.att == pytest.approx(3.0, abs=1e-9)
         assert not any("cannot be identified" in t for t in texts)
+        # Unit 2 alone is left on the treated side after, so there is no standard error
+        assert np.isnan(res.se) and any("treated side" in t for t in texts)
 
     def test_twfe_unequal_weights(self):
         d = _table()

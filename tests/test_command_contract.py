@@ -428,6 +428,11 @@ def test_address_ci_review_pushes_only_through_the_script():
     assert not re.search(r"\bgit push\b", bash)
 
 
+def test_address_ci_review_records_readiness_through_the_script():
+    bash = _bash_text("address-ci-review.md")
+    assert 'pr_review_watch.py ready --pr "$PR" --sha "$SHA" --review "$REVIEW"' in bash
+
+
 def test_address_ci_review_sends_forks_away_before_it_runs_a_script():
     text = _read("address-ci-review.md")
     assert text.index(

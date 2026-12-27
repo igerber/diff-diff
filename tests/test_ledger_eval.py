@@ -22,15 +22,13 @@ import pytest
 _REPO = Path(__file__).resolve().parent.parent
 _EVAL = _REPO / "tools" / "ledger-eval"
 
-pytestmark = pytest.mark.skipif(
-    not _EVAL.exists(), reason="ledger-eval harness not present (isolated install)"
-)
+if not _EVAL.exists():
+    pytest.skip("ledger-eval harness not present (isolated install)", allow_module_level=True)
 
-if _EVAL.exists():
-    for _path in (str(_EVAL), str(_REPO / "tools")):
-        if _path not in sys.path:
-            sys.path.insert(0, _path)
-    from ledger_eval import agent_run, judging, metrics, panel, recorder, tables
+for _path in (str(_EVAL), str(_REPO / "tools")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+from ledger_eval import agent_run, judging, metrics, panel, recorder, tables  # noqa: E402
 
 in_eval_venv = pytest.mark.skipif(
     importlib.util.find_spec("_analysis_session") is None,
