@@ -975,9 +975,17 @@ class RDPlot(BaseEstimator):
         if meth == "es":
             jumps_l = _r_seq_by(x_min, c, jump_l)
             jumps_r = _r_seq_by(c, x_max, jump_r)
+            # Pin the upper edge so floating-point undershoot in
+            # `from_ + J * (range / J)` does not send observations at the
+            # endpoint into an unplotted NaN overflow bin (departs from
+            # rdrobust::rdplot 4.0.0 only in those rounding cases; see #1274).
+            jumps_l[-1] = c
+            jumps_r[-1] = x_max
         else:
             probs_l = _r_seq_by(0.0, 1.0, 1 / J_star_l)
             probs_r = _r_seq_by(0.0, 1.0, 1 / J_star_r)
+            probs_l[-1] = 1.0
+            probs_r[-1] = 1.0
             # R type-7 quantile == numpy's default linear interpolation (the
             # default has been type-7 in every numpy release, so the default
             # is relied on and the type-7 convention is locked by a

@@ -38,7 +38,7 @@ VARS_BINS_COLS = {
 def golden():
     if not GOLDEN_PATH.exists():
         pytest.skip(
-            "rdplot golden file not generated; run " "Rscript benchmarks/R/generate_rdplot_golden.R"
+            "rdplot golden file not generated; run Rscript benchmarks/R/generate_rdplot_golden.R"
         )
     with open(GOLDEN_PATH) as f:
         return json.load(f)
@@ -370,6 +370,24 @@ class TestRQuirkLocks:
         assert np.isinf(r.J_IMSE[0])
         assert np.isnan(r.J_MV[0])  # 0/0 through the MV selector, as in R
         assert np.isfinite(r.J[1]) and r.J[1] >= 1
+
+    @pytest.mark.parametrize("xmax,nbins_r", [(1.0, 49), (1.0, 98), (1.0, 103), (100.0, 97)])
+    @pytest.mark.parametrize("binselect", ["es", "qs"])
+    def test_max_running_value_stays_in_last_bin_on_grid_undershoot(self, xmax, nbins_r, binselect):
+        # GH 1274: `cutoff + J * (range / J)` (and `J * (1 / J)` for qs) can
+        # round 1 ulp below the endpoint and drop ties at xmax into a NaN bin.
+        rng = np.random.default_rng(2)
+        x = np.concatenate([np.linspace(-xmax, xmax, 200), np.full(10, xmax)])
+        y = 0.5 + 0.3 * x + 0.1 * (x >= 0) + rng.normal(0, 0.05, x.size)
+        fit = RDPlot(nbins=(10, nbins_r), binselect=binselect).fit(
+            pd.DataFrame({"x": x, "y": y}), "y", "x"
+        )
+        bins = fit.vars_bins
+        assert bins["rdplot_mean_bin"].notna().all()
+        assert bins["rdplot_min_bin"].notna().all()
+        assert bins["rdplot_max_bin"].notna().all()
+        assert np.isclose(bins["rdplot_max_bin"].iloc[-1], xmax)
+        assert bins["rdplot_N"].sum() == x.size
 
     def test_finite_singular_selector_gram_does_not_downgrade(self):
         # Companion to the overflow-ladder golden: a finite rank-deficient
