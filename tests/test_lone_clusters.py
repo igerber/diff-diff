@@ -1053,13 +1053,11 @@ def test_a_long_chain_of_places_does_not_hide_a_single_unit(effects):
 
 @pytest.mark.parametrize("effects", ["absorb", "fixed_effects"])
 @pytest.mark.parametrize("sampled", [False, True])
-@pytest.mark.parametrize("others", ["BC", ""])
-def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled, others):
+def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled):
     """The treated unit that stays in place A gives the estimate. Its rows there are in a
-    fully enumerated stratum (or not); a third row of it, elsewhere, is always sampled.
-    Without the other treated units it is also the only one by count."""
+    fully enumerated stratum (or not); a third row of it, elsewhere, is always sampled."""
     rows = [(0, 0, 1, "A"), (0, 1, 1, "A"), (0, 1, 1, "Z")]
-    rows += [(u, t, 1, others[t]) for u in range(1, 5) for t in (0, 1) if others]
+    rows += [(u, t, 1, "BC"[t]) for u in range(1, 5) for t in (0, 1)]
     rows += [(u, t, 0, "D") for u in range(5, 25) for t in (0, 1)]
     data = pd.DataFrame(rows, columns=["unit", "post", "tr", "place"])
     census = (data["unit"] == 0) & (data["place"] == "A") & (not sampled)

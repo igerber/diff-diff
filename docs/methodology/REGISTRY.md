@@ -166,7 +166,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     `DifferenceInDifferences`) can leave a side with one unit although it has several: when four
     of five treated units move to another place as treatment starts, the effects of the places
     absorb them. The estimate is therefore also withheld when it is not identified without some
-    single cluster or unit. Rows that a survey design fixes stay in for this question. It is a
+    single cluster or unit. Rows that a survey design fixes stay in for this question. A side
+    that is a single unit already by count is withheld even if the fixed effects absorb the
+    only rows of it that were sampled. It is a
     rank question answered in floating point: fixed effects that cancel only over a long chain of
     ever larger terms, or a design too large for a direct solve on which the iterative one does
     not finish, can go unnoticed.
