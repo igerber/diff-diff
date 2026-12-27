@@ -3135,6 +3135,8 @@ class _user_fit:
             elif exc is None:
                 self._add_linked_coefficients(draft)
             self._add_lock(draft)
+            # The call ends here, later than the fit inside it; a project sorts by this.
+            draft.body["recorded_at"] = datetime.now(timezone.utc).isoformat()
             targets.append(draft, results + (self._links if exc is None else []))
         elif isinstance(exc, Exception) and not self.consumed:
             # The helper failed before any fit. (A fit that ran and is not
@@ -3686,13 +3688,16 @@ def _relation(lock: Any, entry: Dict[str, Any]) -> "_ledger_report.Relation":
             return _ledger_report.Relation("locked", made_by["status"] or "")
         return _ledger_report.Relation("another lock", made_by["sha256"])
     source, class_name = entry["source"], entry["class_name"]
-    if source == "DesignLock.fit":
-        return _ledger_report.Relation("unknown lock")
-    if source != "fit":
+    # Recorded before the entry named its lock. Such a fit can still be known not to
+    # be this lock's: by its estimator, or by a setting.
+    unnamed = source == "DesignLock.fit"
+    if source != "fit" and not unnamed:
         return _ledger_report.Relation("function", source)
     if class_name != lock.estimator_name:
         return _ledger_report.Relation("another estimator", class_name)
     differs, unknown = _call_differences(lock, entry["params"], entry["arguments"])
+    if unnamed and not differs:
+        return _ledger_report.Relation("unknown lock")
     kind = "differs" if differs else "not comparable" if unknown else "same settings"
     return _ledger_report.Relation(kind, "", differs, unknown)
 

@@ -597,6 +597,19 @@ class TestSection:
         assert "- Run by a lock that the record does not name: row 0." in text
         assert "the locked analysis aside: 1." in text
 
+    def test_an_older_locked_fit_that_cannot_be_this_one(self, data, lock):
+        other = lock_for(lock, "SunAbraham")
+        wider = relock(lock, params={**lock.params, "alpha": 0.1})
+        with FitLedger() as ledger:
+            for made in (other, wider, lock):
+                made.fit(data, first_treat="g")
+        older = without_lock(ledger, range(3), schema_version="1.2")
+        assert presented(older, lock, 0).endswith("It is a `SunAbraham` fit.")
+        assert presented(older, lock, 1).endswith("It differs in `alpha`.")
+        text = part(older.report(lock=lock))
+        assert "- Run by a lock that the record does not name: row 2." in text
+        assert "the locked analysis aside: 2." in text
+
     def test_two_locked_fits(self, data, lock):
         with FitLedger() as ledger:
             first = lock.fit(data, first_treat="g")
@@ -732,6 +745,33 @@ class TestProject:
         assert (
             "design steps:    2" in python("-m", "diff_diff", "ledger", "show", cwd=project).stdout
         )
+
+    def test_a_lock_made_while_a_fit_is_reconciled(self, data, lock, tmp_path, monkeypatch):
+        """The entry of ``lock.fit`` gets the time its call ends, not its inner fit."""
+        diagnosis = diagnose(data)
+        real, made = design.DesignLock._reconcile, []
+
+        def slow(*args, **kwargs):
+            made.append(diagnosis.lock(progress=False))
+            return real(*args, **kwargs)
+
+        for name in (_ledger_files.VARIABLE, _ledger_files.LABEL_VARIABLE):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(design.DesignLock, "_reconcile", slow)
+        try:
+            FitLedger.project_on()
+            with FitLedger() as ledger:
+                relock(lock, seed=9).fit(data, first_treat="g")
+            records = FitLedger.from_project()
+        finally:
+            fit_ledger._stop_project()
+        for found in (ledger, records):
+            assert [entry["class_name"] for entry in found.entries] == [
+                "DesignLock",
+                "CallawaySantAnna",
+            ]
+            assert "0 before the lock, 1 after it." in part(found.report(lock=made[0]))
 
     def test_files_that_hold_no_lock(self, project):
         lock = dd.DesignLock.from_json((project / "lock.json").read_text())
