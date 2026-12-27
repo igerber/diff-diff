@@ -447,7 +447,12 @@ def test_contrib_pr_leaves_the_maintainers_actions_alone():
     text = _read("contrib-pr.md")
     comment = 'gh pr comment "$PR" --repo igerber/diff-diff --body "/ai-review $SHA"'
     assert text.count("gh pr comment") == text.count(comment) == 1
-    assert text.index("When the maintainer's yes named the comment") < text.index(comment)
+    assert (
+        text.index("When the maintainer's yes named the comment")
+        < text.index("only when the opener or another comment of theirs is on the PR")
+        < text.index(comment)
+        < text.index("show the\n      opener with it, to be posted first")
+    )
     text = text.replace(comment, "")
     assert not re.search(r"gh (pr|issue) (merge|edit|comment|review|close)|-label\b", text)
     assert not re.search(r"--force|--amend|/approve|gh api -X|gh run", text)

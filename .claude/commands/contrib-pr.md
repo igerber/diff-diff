@@ -159,7 +159,8 @@ Otherwise the opener of step 1 is enough until the merge.
 
 ### 6. Review, push, wait
 
-In the worktree:
+In the worktree. When triage says `OLD` and what changed on `main` since can affect this PR's checks (`git log` shows it; in
+doubt, yes), start with `python3 -I <script> git merge --no-edit origin/main`, so that the review and the tests see what is pushed.
 
 1. `/ai-review-local --timeout 1800`. Every P0 and P1 gets a ruling (CONTRIBUTING.md, "AI review: what
    blocks a merge"). Fixes are separate commits; never amend, squash or rebase the contributor's.
@@ -179,9 +180,8 @@ In the worktree:
 3. Repeat until every P0 and P1 has a ruling and nothing is left to fix. A later edit of nothing but the
    changelog fragment needs no new review: `outgoing` accepts it. When a review keeps finding exceptions to a
    sentence, remove the claim instead of adding conditions.
-4. **Push** when there is a fix of ours, or when triage says that a new CI run tests with an `OLD` main and what changed since can affect
-   this PR's checks (`git log` shows it; in doubt, yes): the worktree's merge of
-   `origin/main` is then pushed too, before CI's review. Run in the worktree:
+4. **Push** when there is a fix of ours, or when you merged `origin/main` because of an `OLD` line: that merge has to be on the PR before
+   CI's review. Run in the worktree:
    ```bash
    PR=123
    python3 -I <script> outgoing --pr "$PR"
