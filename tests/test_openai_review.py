@@ -3561,21 +3561,19 @@ class TestRustTestLanes:
     PR_ROWS = (
         MAIN_ROWS
         | {("ubuntu-24.04", "3.11")}
-        | {
-            (o, v)
-            for o in ("macos-latest", "windows-latest", "ubuntu-24.04-arm")
-            for v in ("3.11", "3.15")
-        }
+        # GitHub runs at most 5 macOS jobs at once, so a PR gets one Python job.
+        | {("macos-latest", "3.15")}
+        | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.11", "3.15")}
     )
     FULL_ROWS = (
         PR_ROWS
         | {("ubuntu-24.04", v) for v in ("3.12", "3.13", "3.14")}
-        | {("macos-latest", v) for v in ("3.13", "3.14")}
+        | {("macos-latest", v) for v in ("3.11", "3.13", "3.14")}
         | {(o, v) for o in ("windows-latest", "ubuntu-24.04-arm") for v in ("3.13", "3.14")}
     )
     MAIN = _entries(MAIN_ROWS, _EVERY_TEST)
     PR = _entries(PR_ROWS, "not slow") | _entries(
-        {("ubuntu-24.04", "3.15"), ("macos-latest", "3.15")}, "slow", ", slow tests"
+        {("ubuntu-24.04", "3.15")}, "slow", ", slow tests"
     )
     FULL = _entries(FULL_ROWS, _EVERY_TEST)
     # One page: later pages of a comparison list only commits, not files.

@@ -2189,35 +2189,29 @@ class TestIRLSCholeskyFastPath:
         # typical parity is far below the gate; record it in the assert
         assert worst < 1e-8
 
-    def test_forced_fallback_bit_identical_to_legacy(self, monkeypatch):
-        """With cho_factor monkeypatched to ALWAYS raise, every iteration
-        takes the guarded fallback, which must be byte-identical to the
-        legacy computation (the fallback reconstructs the exact pre-fast-path
-        lstsq line on the raw basis)."""
+    @pytest.mark.parametrize("weights_kind", [None, "positive", "zeros"])
+    def test_forced_fallback_matches_legacy(self, monkeypatch, weights_kind):
+        """With cho_factor monkeypatched to ALWAYS raise, every iteration takes the
+        fallback. It scales the columns, so on well-scaled data it agrees with the
+        lstsq on the raw columns to the solver's tolerance."""
         import diff_diff.linalg as lmod
 
         def always_raise(*args, **kwargs):
             raise np.linalg.LinAlgError("forced")
 
-        X, y, _ = self._make_logit(400, 5, seed=7)
+        X, y, w = self._make_logit(400, 5, seed=7, weights_kind=weights_kind)
         diag = {}
         monkeypatch.setattr(lmod, "cho_factor", always_raise)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            beta_fb, probs_fb = solve_logit(X, y, diagnostics_out=diag)
-        monkeypatch.undo()
-        ref, _ = _legacy_irls_reference(X, y)
+        beta_fb, _ = solve_logit(X, y, weights=w, diagnostics_out=diag)
+        ref, _ = _legacy_irls_reference(X, y, weights=w)
         assert diag["irls_chol_fallback_iters"] > 0
-        np.testing.assert_array_equal(beta_fb, ref)
+        np.testing.assert_allclose(beta_fb, ref, rtol=0, atol=1e-8)
 
-    def test_natural_guard_trip_warning_equivalence(self, monkeypatch):
+    def test_natural_guard_trip_matches_legacy(self):
         """A separation-pressure dataset trips the dpocon guard naturally in
-        late IRLS iterations (working weights collapse, G ill-conditioned).
-        The fit is tol-bounded vs legacy - NOT byte-identical, because early
-        well-conditioned iterations take the Cholesky path - so the lock is
-        warning-set EQUIVALENCE plus a positive fallback count."""
-        import diff_diff.linalg as lmod
-
+        late IRLS iterations (working weights collapse, G ill-conditioned). The
+        probabilities, and whether the fit converged, are those of the loop that
+        solves every iteration by lstsq."""
         rng = np.random.default_rng(31)
         n = 600
         # Quasi-separation on a DUMMY subgroup: y == 1 on every dummy row,
@@ -2236,61 +2230,192 @@ class TestIRLSCholeskyFastPath:
         diag = {}
         with warnings.catch_warnings(record=True) as caught_new:
             warnings.simplefilter("always")
-            solve_logit(X, y, diagnostics_out=diag)
+            _, probs = solve_logit(X, y, diagnostics_out=diag)
         assert (
             diag["irls_chol_fallback_iters"] > 0
         ), "fixture no longer trips the dpocon guard - regenerate it"
 
-        def always_raise(*args, **kwargs):
-            raise np.linalg.LinAlgError("forced")
+        ref, ref_converged = _legacy_irls_reference(X, y)
+        ref_probs = 1.0 / (1.0 + np.exp(-(ref[0] + X @ ref[1:])))
+        np.testing.assert_allclose(probs, ref_probs, rtol=0, atol=1e-8)
+        messages = " ".join(str(r.message) for r in caught_new)
+        assert ("did not converge" in messages) == (not ref_converged)
+        assert "Large coefficients" in messages
+        assert "Near-separation" in messages
 
-        monkeypatch.setattr(lmod, "cho_factor", always_raise)
-        with warnings.catch_warnings(record=True) as caught_legacy:
-            warnings.simplefilter("always")
-            solve_logit(X, y)
-        monkeypatch.undo()
-
-        def warning_set(records):
-            return {(r.category.__name__, str(r.message)[:40]) for r in records}
-
-        assert warning_set(caught_new) == warning_set(caught_legacy)
-
-    def test_convergence_iteration_semantics_preserved(self, monkeypatch):
+    def test_convergence_iteration_semantics_preserved(self):
         """The fast path must not change WHEN the IRLS loop converges on a
-        well-conditioned fit: find the minimal converging max_iter N under
-        the legacy solver (via the always-raise monkeypatch), then assert
-        the fast path converges (no warning) at N and warns at N-1. Parity
-        at ~1e-12 makes an iteration-count shift essentially impossible on
-        this fixture; if a platform ever shifts it by one, relax with an
+        well-conditioned fit: with N the iteration at which the legacy loop
+        converges, more iterations than N change nothing and one fewer does.
+        Parity at ~1e-12 makes an iteration-count shift essentially impossible
+        on this fixture; if a platform ever shifts it by one, relax with an
         in-test justification comment."""
+        X, y, _ = self._make_logit(500, 4, seed=19)
+        n_min = next(m for m in range(1, 26) if _legacy_irls_reference(X, y, max_iter=m)[1])
+        assert n_min >= 2
+
+        at_n, _ = solve_logit(X, y, max_iter=n_min)
+        more, _ = solve_logit(X, y, max_iter=n_min + 5)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fewer, _ = solve_logit(X, y, max_iter=n_min - 1)
+        np.testing.assert_array_equal(at_n, more)
+        assert not np.array_equal(at_n, fewer)
+
+
+class TestLogitCovariateLevel:
+    """The propensity fit and its warnings do not depend on the level of a covariate."""
+
+    # name -> (level, spread)
+    UNITS = {
+        "sd-1": (0.0, 1.0),
+        "income": (5e4, 1e4),
+        "year": (2000.0, 8.0),
+        "timestamp-1-day": (1.7e9, 86400.0),
+        "timestamp-8-hours": (1.7e9, 28800.0),
+    }
+
+    @staticmethod
+    def _data(slope, seed=0, n=300):
+        rng = np.random.default_rng(seed)
+        z = rng.standard_normal(n)
+        return z, (rng.random(n) < 1.0 / (1.0 + np.exp(-slope * z))).astype(float)
+
+    @staticmethod
+    def _fit(x, y, **kwargs):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            beta, probs = solve_logit(np.asarray(x, dtype=float).reshape(len(y), -1), y, **kwargs)
+        return beta, probs, " ".join(str(c.message) for c in caught)
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("spread", [86400.0, 28800.0])
+    def test_timestamp_gives_the_logit_fit(self, spread, weighted):
+        z, y = self._data(0.6)
+        w = np.random.default_rng(1).uniform(0.5, 2.0, len(z)) if weighted else None
+        _, probs, _ = self._fit(1.7e9 + spread * z, y, weights=w)
+        _, expected, _ = self._fit(z, y, weights=w)
+        np.testing.assert_allclose(probs, expected, rtol=0, atol=1e-8)
+        # The score of the likelihood is zero at the fit.
+        resid = (y - probs) if w is None else w * (y - probs)
+        assert np.max(np.abs(np.column_stack([np.ones(len(z)), z]).T @ resid)) < 1e-6
+
+    def test_covariate_in_large_units_converges(self):
+        """Two centered timestamps in nanoseconds: the slope is far below the tolerance on
+        the coefficients, so a check of those alone stops after one step."""
+        x = np.repeat([-1.0, 1.0], 400) * 86400e9
+        y = np.concatenate([np.arange(400) < 100, np.arange(400) < 300]).astype(float)
+        _, probs, messages = self._fit(x, y)
+        np.testing.assert_allclose(probs, np.repeat([0.25, 0.75], 400), rtol=0, atol=1e-8)
+        assert messages == ""
+
+    def test_fallback_keeps_a_contrast_next_to_extreme_rows(self):
+        """A few rows far out in both covariates must not hide the small contrast of the
+        others. The same design in sums and differences needs no fallback."""
+        m = 50000
+        x = np.repeat([5e-9, -5e-9, 5e-7, -5e-7], m)
+        share = 1.0 / (1.0 + np.exp(-4.0 * np.sign(x)))
+        y = np.concatenate([np.tile((np.arange(m) + 0.5) / m, 4) < share, np.tile([0, 1], 20)])
+        w = np.concatenate([np.ones(2 * m), np.full(2 * m, 1e-5), np.ones(40)])
+        far, zero = np.full(40, np.sqrt(m)), np.zeros(40)
+        both = np.column_stack([np.append(x, far), np.append(-x, far)])
+        apart = np.column_stack([np.append(x, zero), np.append(np.zeros(4 * m), far)])
+        _, probs, _ = self._fit(both, y.astype(float), weights=w)
+        _, expected, _ = self._fit(apart, y.astype(float), weights=w)
+        assert expected[0] > 0.98 and expected[m] < 0.02
+        np.testing.assert_allclose(probs[: 4 * m], expected[: 4 * m], rtol=0, atol=1e-6)
+        # In the far rows the two coefficients (about 1e9) cancel, which costs digits.
+        np.testing.assert_allclose(probs[4 * m :], expected[4 * m :], rtol=0, atol=1e-2)
+
+    def test_fallback_keeps_a_contrast_that_the_weights_shrink(self):
+        m = 50000
+        a = np.concatenate([-np.ones(m), np.ones(m), np.full(2 * m, 3e6)])
+        b = np.concatenate([np.ones(m), -np.ones(m), np.full(2 * m, 3e6)])
+        rank = np.arange(m)
+        y = np.concatenate([rank < 0.4 * m, rank < 0.6 * m, np.arange(2 * m) < m]).astype(float)
+        w = np.concatenate([np.ones(2 * m), np.full(2 * m, 5e7)])
+        _, probs, _ = self._fit(np.column_stack([a, b]), y, weights=w)
+        np.testing.assert_allclose(probs[[0, m, 2 * m]], [0.4, 0.6, 0.5], rtol=0, atol=1e-5)
+
+    def test_fallback_that_loses_a_direction_is_not_converged(self, monkeypatch):
         import diff_diff.linalg as lmod
 
-        X, y, _ = self._make_logit(500, 4, seed=19)
+        lstsq = np.linalg.lstsq
+        monkeypatch.setattr(lmod, "_IRLS_CHOL_RCOND_GUARD", 1.0)
+        monkeypatch.setattr(np.linalg, "lstsq", lambda a, b, rcond=None: lstsq(a, b, rcond=0.9))
+        z, y = self._data(0.6)
+        assert "did not converge" in self._fit(5.0 + z, y)[2]
+
+    def test_fallback_ignores_zero_weight_rows(self, monkeypatch):
+        import diff_diff.linalg as lmod
 
         def always_raise(*args, **kwargs):
             raise np.linalg.LinAlgError("forced")
 
-        def converges(max_iter, force_legacy):
-            if force_legacy:
-                monkeypatch.setattr(lmod, "cho_factor", always_raise)
-            try:
-                with warnings.catch_warnings(record=True) as rec:
-                    warnings.simplefilter("always")
-                    solve_logit(X, y, max_iter=max_iter, check_separation=False)
-                return not any("did not converge" in str(r.message) for r in rec)
-            finally:
-                if force_legacy:
-                    monkeypatch.undo()
+        z, y = self._data(0.6)
+        X = np.column_stack([z, np.random.default_rng(1).standard_normal(len(z))])
+        w = np.ones(len(z))
+        w[:20] = 0.0
+        monkeypatch.setattr(lmod, "cho_factor", always_raise)
+        beta, probs, _ = self._fit(X, y, weights=w)
+        edited = X.copy()
+        edited[0, 1] = 1e18
+        # The rank check before the loop reads every row; only the solve is tested here.
+        monkeypatch.setattr(
+            lmod,
+            "_detect_rank_deficiency",
+            lambda X, *a, **k: (X.shape[1], np.array([], int), None),
+        )
+        beta_edited, probs_edited, _ = self._fit(edited, y, weights=w)
+        np.testing.assert_allclose(beta_edited, beta, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(probs_edited[20:], probs[20:], rtol=0, atol=1e-8)
 
-        n_min = None
-        for m in range(1, 26):
-            if converges(m, force_legacy=True):
-                n_min = m
-                break
-        assert n_min is not None and n_min >= 2, n_min
+    @pytest.mark.parametrize("units", UNITS)
+    @pytest.mark.parametrize("slope", [0.6, 1.5])
+    def test_no_warning_without_separation(self, units, slope):
+        level, spread = self.UNITS[units]
+        for seed in range(5):
+            z, y = self._data(slope, seed)
+            assert self._fit(level + spread * z, y)[2] == ""
 
-        assert converges(n_min, force_legacy=False)
-        assert not converges(n_min - 1, force_legacy=False)
+    @pytest.mark.parametrize("units", UNITS)
+    def test_separation_is_reported_in_any_units(self, units):
+        level, spread = self.UNITS[units]
+        for seed in range(5):
+            rng = np.random.default_rng(seed)
+            z = rng.standard_normal(300)
+            y = (z + 0.1 * rng.standard_normal(300) > 0).astype(float)
+            messages = self._fit(level + spread * z, y)[2]
+            assert "Large coefficients" in messages
+            assert "Near-separation" in messages
+
+    @pytest.mark.parametrize("extra", ["duplicate", "zero-weight-only"])
+    def test_separation_is_judged_on_the_kept_columns(self, extra):
+        """A dropped column next to a kept intercept, in either rank check."""
+        z, _ = self._data(1.0)
+        w = np.ones(len(z))
+        w[:20] = 0.0
+        other = 2.0 * z if extra == "duplicate" else np.where(w == 0, 1.0, 0.0)
+        calm = self._data(0.6)[1]
+        X = np.column_stack([2000.0 + 8.0 * z, other])
+        assert "Large coefficients" not in self._fit(X, calm, weights=w)[2]
+        noisy = z + 0.1 * np.random.default_rng(2).standard_normal(len(z))
+        assert "Large coefficients" in self._fit(X, (noisy > 0).astype(float), weights=w)[2]
+
+    def test_separation_is_reported_when_the_intercept_is_dropped(self):
+        """From about 1e7 SDs the rank check keeps the covariate, not the intercept."""
+        z, _ = self._data(1.0)
+        group = (z > 0).astype(float)
+        X = np.column_stack([1e9 + z, group])
+        beta, _, messages = self._fit(X, group)
+        assert np.isnan(beta[0]) and "Rank-deficient" in messages
+        assert "Large coefficients" in messages
+
+    def test_early_stop_still_warns(self):
+        for level, spread in self.UNITS.values():
+            z, y = self._data(1.5)
+            messages = self._fit(level + spread * z, y, max_iter=2)[2]
+            assert "did not converge" in messages
 
 
 class TestCheckPropensityDiagnostics:
