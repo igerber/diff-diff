@@ -14,6 +14,7 @@ References
   Journal of Human Resources 50(2).
 """
 
+import hashlib
 import warnings
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, List, Optional, Sequence, Tuple
@@ -2509,13 +2510,104 @@ def _replicate_center(
     return np.mean(est_valid, axis=0)
 
 
+#: A replicate's design whose smallest singular value (weighted, unit columns) is
+#: at or below this fraction of the largest is too close to singular to count.
+_REPLICATE_CLEAR = 1e-6
+
+
+def _prime_for(M: np.ndarray) -> int:
+    """A prime between 2**30 and 2**31 that depends on every entry of ``M``.
+
+    Products of two residues then fit in int64. With a fixed prime, one could write
+    down data in which a nonzero number is a multiple of it.
+    """
+    digest = hashlib.blake2b(M.tobytes(), digest_size=8).digest()
+    n = 2**30 + int.from_bytes(digest, "little") % (2**30 - 2**10) | 1
+    divisors = np.arange(3, 46341, 2)  # up to sqrt(2**31)
+    while not np.all(n % divisors):
+        n += 2
+    return n
+
+
+def _residues(M: np.ndarray, prime: int) -> np.ndarray:
+    """The finite floats of ``M``, each an exact fraction ``m * 2**e``, modulo ``prime``."""
+    mantissa, exponent = np.frexp(M)
+    powers, index = np.unique(exponent, return_inverse=True)
+    factor = np.array([pow(2, int(e) - 53, prime) for e in powers], dtype=np.int64)
+    whole = np.ldexp(mantissa, 53).astype(np.int64) % prime
+    return whole * factor[index].reshape(M.shape) % prime
+
+
+def _dependent_columns(M: np.ndarray) -> Tuple[np.ndarray, int]:
+    """Columns of ``M`` that take part in a linear dependency, and its rank.
+
+    Gauss-Jordan elimination in exact arithmetic modulo a prime, so no cutoff
+    decides whether a small entry is zero. (A nonzero number that is a multiple
+    of the prime would be taken for zero; the chance is about 1 in 1e9.)
+    """
+    k = M.shape[1]
+    prime = _prime_for(M)
+    A = _residues(np.unique(M, axis=0) if len(M) <= 2 * k else M, prime)
+    pivots: List[int] = []
+    for c in range(k):
+        r = len(pivots)
+        if r == len(A):
+            break
+        candidates = np.flatnonzero(A[r:, c])
+        if len(candidates) == 0:
+            continue
+        A[[r, r + candidates[0]]] = A[[r + candidates[0], r]]
+        A[r] = A[r] * pow(int(A[r, c]), -1, prime) % prime
+        others = np.flatnonzero(A[:, c])
+        others = others[others != r]
+        A[others] = (A[others] - A[others, c][:, np.newaxis] * A[r]) % prime
+        pivots.append(c)
+    dependent = np.ones(k, dtype=bool)
+    dependent[pivots] = np.any(A[: len(pivots)][:, np.setdiff1d(np.arange(k), pivots)], axis=1)
+    return dependent, len(pivots)
+
+
+def _identified_coefficients(X: np.ndarray, weights: np.ndarray, coef: np.ndarray) -> np.ndarray:
+    """Which coefficients of a weighted fit the positive-weight rows identify.
+
+    ``coef`` is the solution of ``solve_ols``, NaN for the columns it left out.
+    A finite coefficient is not always identified: if ``x_1 = x_2`` on these
+    rows, one of the two is left out and the other takes the sum of both
+    effects. A coefficient is identified when no linear dependency among the
+    columns involves its column.
+
+    The dependencies are found in exact arithmetic. Nothing counts as identified,
+    and the caller discards the replicate with a warning, when they do not
+    explain every column left out (a column can be collinear up to rounding only,
+    or have a very large level) or when the remaining design is close to singular.
+    """
+    kept = np.isfinite(coef)
+    if kept.all() or not kept.any():
+        return kept
+    none = np.zeros(len(coef), dtype=bool)
+    rows = weights > 0
+    Z = X[rows]
+    solved = Z[:, kept] * np.sqrt(weights[rows])[:, np.newaxis]
+    norms = np.linalg.norm(solved, axis=0)
+    solved = solved / np.where(norms > 0, norms, 1.0)
+    sv = np.linalg.svd(np.linalg.qr(solved, mode="r"), compute_uv=False)
+    if sv[-1] <= _REPLICATE_CLEAR * sv[0]:
+        return none
+    dependent, rank = _dependent_columns(Z)
+    if rank != kept.sum():
+        return none
+    return kept & ~dependent
+
+
 def compute_replicate_vcov(
     X: np.ndarray,
     y: np.ndarray,
     full_sample_coef: np.ndarray,
     resolved: "ResolvedSurveyDesign",
     weight_type: str = "pweight",
-) -> np.ndarray:
+    effect_cols: Optional[Sequence[int]] = None,
+    left_out: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, int]:
     """Compute replicate-weight variance-covariance matrix.
 
     Re-runs WLS for each replicate weight column and computes variance
@@ -2535,13 +2627,28 @@ def compute_replicate_vcov(
         Weight type for per-replicate WLS.
         "fweight" is solved as "pweight": replicate weights are rescaled, so
         they are not frequency counts. The coefficients are the same.
+    effect_cols : sequence of int, optional
+        Columns of ``X`` whose coefficients are the reported effects. A
+        replicate then counts when its weights identify all of these, even if
+        they do not identify another coefficient (the dummy of a fixed-effect
+        level that the replicate leaves out). ``None`` or empty: a replicate
+        counts only when it identifies every coefficient.
+    left_out : np.ndarray, optional
+        Columns of the design that the full-sample fit left out as collinear.
+        ``effect_cols`` applies only if they are exact combinations of the columns
+        of ``X`` other than the effects. Otherwise the fit of ``X`` is not the
+        specified regression (an effect is collinear with a covariate, or the
+        solver left out an independent column), and a replicate counts only when
+        it identifies every coefficient.
 
     Returns
     -------
-    np.ndarray
-        Variance-covariance matrix of shape (k, k).
+    tuple of (np.ndarray, int)
+        ``(vcov, n_valid)``: the variance-covariance matrix of shape (k, k) and
+        the number of replicates that count. With ``effect_cols``, a coefficient
+        that some counted replicate does not identify has NaN rows and columns.
     """
-    from diff_diff.linalg import solve_ols
+    from diff_diff.linalg import _expand_vcov_with_nan, solve_ols
 
     if weight_type == "fweight":
         weight_type = "pweight"
@@ -2551,6 +2658,11 @@ def compute_replicate_vcov(
     method = resolved.replicate_method
     R = resolved.n_replicates
     k = X.shape[1]
+
+    if effect_cols is not None and left_out is not None and left_out.shape[1] > 0:
+        dependent, rank = _dependent_columns(np.column_stack([X, left_out])[resolved.weights > 0])
+        if rank != k or np.any(dependent[list(effect_cols)]):
+            effect_cols = None
 
     # Collect replicate coefficient vectors
     coef_reps = np.full((R, k), np.nan)
@@ -2572,12 +2684,16 @@ def compute_replicate_vcov(
                 return_vcov=False,
                 check_finite=False,
             )
+            if effect_cols is not None:
+                identified = _identified_coefficients(X, w_r, coef_r)
+                coef_r = np.where(identified, coef_r, np.nan)
             coef_reps[r] = coef_r
         except (np.linalg.LinAlgError, ValueError):
             pass  # NaN row for singular/degenerate replicate solve
 
-    # Remove replicates with NaN coefficients
-    valid = np.all(np.isfinite(coef_reps), axis=1)
+    # Remove replicates that do not identify every required coefficient
+    required = slice(None) if effect_cols is None or len(effect_cols) == 0 else list(effect_cols)
+    valid = np.all(np.isfinite(coef_reps[:, required]), axis=1)
     n_invalid = int(R - np.sum(valid))
     if n_invalid > 0:
         warnings.warn(
@@ -2603,8 +2719,12 @@ def compute_replicate_vcov(
                 stacklevel=2,
             )
         return np.full((k, k), np.nan), n_valid
+    # Other coefficients keep a variance only if every counted replicate has them
     coef_valid = coef_reps[valid]
     c = full_sample_coef
+    has_var = np.all(np.isfinite(coef_valid), axis=0)
+    if not has_var.all():
+        coef_valid, c = coef_valid[:, has_var], c[has_var]
 
     # Compute variance by method
     # mse=False centres on the mean of the positive-scale replicates
@@ -2624,7 +2744,10 @@ def compute_replicate_vcov(
     # Every method: sum_r w_r (theta_r - centre)^2 with the method factor,
     # replicate_scale and per-replicate scales folded into w_r before squaring.
     factors = _replicate_term_factors(resolved, valid, R)
-    return _weighted_sum_of_squares(diffs, factors), n_valid
+    vcov = _weighted_sum_of_squares(diffs, factors)
+    if not has_var.all():
+        vcov = _expand_vcov_with_nan(vcov, k, np.where(has_var)[0])
+    return vcov, n_valid
 
 
 def compute_replicate_if_variance(
