@@ -901,6 +901,12 @@ class TestNotes:
         note = f"`{path.name}`, line 2; `{path.name}`, line 4."
         assert f"- Changed after they were recorded: {note}" in text
         assert own_rows(text) == [0, 1, 2]
+        # A shorter copy adds no entry, but its lines are named too.
+        copy = path.with_name("z-copy.jsonl")
+        copy.write_text("".join(path.read_text().splitlines(keepends=True)[:3]))
+        text = FitLedger.from_project().report()
+        assert f"{note[:-1]}; `{copy.name}`, line 2." in text
+        assert own_rows(text) == [0, 1, 2]
 
     def test_a_line_that_is_not_json(self, project, two_period):
         fit(two_period)

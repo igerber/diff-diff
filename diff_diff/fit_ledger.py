@@ -4470,9 +4470,8 @@ class FitLedger:
         else:
             errors = 0
             try:
-                runs = _ledger_files.distinct_runs(self._runs)[0]
                 changed = []
-                for run in runs:
+                for run in self._runs:  # also copies that add no entry
                     name = code(str(run.get("file", "")))
                     for index, line in enumerate(run["lines"]):
                         if not isinstance(line, dict) or line.get("line") not in (
@@ -4484,8 +4483,11 @@ class FitLedger:
                             lines.append(f"{name}, line {index + 1}")
                         elif status is not None and not _ledger_files.unchanged(line):
                             changed.append(f"{name}, line {index + 1}")
+                runs = _ledger_files.distinct_runs(self._runs)[0]
+                for run in runs:
                     if run.get("cut_off"):
                         sound = False
+                        name = code(str(run.get("file", "")))
                         notes.append(f"The last line of {name} is incomplete.")
                 if changed:
                     sound = False
