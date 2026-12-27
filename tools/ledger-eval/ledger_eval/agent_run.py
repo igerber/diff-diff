@@ -28,6 +28,7 @@ from ledger_eval import metrics
 HARNESS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIME = os.path.expanduser("~/.ar")
 TOKEN_FILE = os.path.expanduser("~/.claude-eval-token")
+SHARED_TMP = "/private/tmp"  # of macOS; the agent may not read it
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CLI_VERSION = "2.1.353"
 CLI = os.path.expanduser(f"~/.local/share/claude/versions/{CLI_VERSION}")
@@ -176,6 +177,9 @@ def read_token(path=TOKEN_FILE):
     token = read_text(path).strip()
     if len(token) < 20:
         raise HarnessFailure("no token", "the token file is empty")
+    if not re.fullmatch(r"[!-~]+", token) or set(token) & set('"/\\'):
+        # JSON has more spellings for these than ``judging._masked`` looks for
+        raise HarnessFailure("no token", "the token holds a character that cannot be masked")
     return token
 
 
@@ -216,7 +220,7 @@ def settings(base, runtime=RUNTIME):
                 "allowRead": [os.path.join(runtime, "env"), temp, saved_output],
                 # The log is written from the agent's Python, and never readable.
                 # Write access alone can make a path readable; an exact entry wins.
-                "denyRead": ["/private/tmp", log],
+                "denyRead": [SHARED_TMP, log],
             },
             "network": {"allowedDomains": [], "strictAllowlist": True},
             "credentials": {"envVars": [{"name": TOKEN_VAR, "mode": "deny"}]},
@@ -286,8 +290,11 @@ def _stop_group(process):
             continue
 
 
-def run_process(argv, cwd, env, prompt, out_path, err_path, timeout):
-    """Run to the end or the time limit. Returns ``(exit code, timed out)``."""
+def run_process(argv, cwd, env, prompt, out_path, err_path, timeout, on_start=None):
+    """Run to the end or the time limit. Returns ``(exit code, timed out)``.
+
+    ``on_start`` is called once, when the process exists.
+    """
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
         process = subprocess.Popen(
             argv,
@@ -299,6 +306,8 @@ def run_process(argv, cwd, env, prompt, out_path, err_path, timeout):
             start_new_session=True,
         )
         try:
+            if on_start:
+                on_start()
             process.communicate(prompt.encode("utf-8"), timeout=timeout)
             return process.returncode, False
         except subprocess.TimeoutExpired:
@@ -436,6 +445,30 @@ def read_agent_file(folder, name):
 
 MASK = "<token>"
 SAVED = ("work", "log", "t", os.path.join("home", ".claude", "projects"))
+SINGLES = ("transcript.jsonl", "stderr.txt")
+SCORED = tuple(
+    os.path.join(*parts)
+    for parts in (("work", "REPORT.md"), ("work", "results.json"), ("log", "events.jsonl"))
+)
+
+
+def linked(base):
+    """What is to be saved or scored, but has a link at its place or on the way there.
+
+    A scored file is not named when its folder is. Other links in a saved folder are
+    kept as links.
+    """
+    found = []
+    for name in (*SAVED, *SINGLES, *SCORED):
+        if os.path.dirname(name) in found:
+            continue
+        path = base
+        for part in name.split(os.sep):
+            path = os.path.join(path, part)
+            if os.path.islink(path):
+                found.append(name)
+                break
+    return found
 
 
 @contextlib.contextmanager
@@ -449,8 +482,11 @@ def token_masked(token):
         raise HarnessFailure("harness error", str(exc).replace(token, MASK)) from None
 
 
-def save_attempt(base, target, token):
+def save_attempt(base, target, token, links=None):
     """Copy the attempt out of the short folder; returns what held the token.
+
+    ``links`` is what ``linked`` found, and is not copied. A caller that needs the list
+    makes it before this call, which can remove a link that names the token.
 
     ``base`` is cleaned of the token before anything is copied, so neither a whole nor
     a partial copy can hold it. ``target`` appears only when complete. Links stay
@@ -465,24 +501,30 @@ def save_attempt(base, target, token):
             if not (os.path.islink(p) or os.path.isfile(p) or os.path.isdir(p))
         ]
 
-    singles = ("transcript.jsonl", "stderr.txt")
+    links = linked(base) if links is None else links
     removed = remove_files_with(token, base)
     part = target + ".part"
     os.makedirs(part)
     try:
         for name in SAVED:
             source = os.path.join(base, name)
-            if os.path.isdir(source) and not os.path.islink(source):
+            if os.path.isdir(source) and name not in links:
                 shutil.copytree(source, os.path.join(part, name), symlinks=True, ignore=special)
-        for name in singles:
-            if name not in removed:
+        for name in SINGLES:
+            if name not in removed and name not in links:
                 shutil.copyfile(os.path.join(base, name), os.path.join(part, name))
         os.replace(part, target)
     except Exception:
         shutil.rmtree(part, ignore_errors=True)
         raise
     inside = tuple(os.path.join(name, "") for name in SAVED)
-    return [name for name in removed if name in singles or name.startswith(inside)]
+    return [
+        name
+        for name in removed
+        if name in SINGLES
+        or name.startswith(inside)
+        or any(saved.startswith(os.path.join(name, "")) for saved in inside)  # a link there
+    ]
 
 
 class AgentRunner:
@@ -497,7 +539,24 @@ class AgentRunner:
         self.frozen = frozen_hash()
         self.stopped = None
         self._lock = threading.Lock()
+        self._turns = {}  # run -> (the start it waits for, its own start)
         os.makedirs(self.attempts_dir, exist_ok=True)
+
+    def start_in_order(self, names):
+        """Start the agents of these runs one after another, in this order.
+
+        Each run waits until the one before it has started its agent, or has ended
+        without one. The runs must be given to the pool in the same order; then the
+        run that is waited for is always at work or done. Sessions that start close
+        together can still send their first message in another order.
+        """
+        before = threading.Event()
+        before.set()
+        self._turns = {}
+        for name in names:
+            own = threading.Event()
+            self._turns[name] = (before, own)
+            before = own
 
     # -- interface of eval_core.runner --------------------------------------- #
 
@@ -513,12 +572,21 @@ class AgentRunner:
         return case.id
 
     def review(self, case, config, repeat):
+        name = f"{case.id}.{config.id}"
+        try:
+            return self._review(name, config)
+        finally:
+            before, own = self._turns.get(name, (None, None))
+            if own and not own.is_set():
+                before.wait()  # it failed early: the next run still waits for those before
+                own.set()
+
+    def _review(self, name, config):
         from eval_core.models import ReviewOutput
 
         if self.stopped:
             raise HarnessFailure("not started", self.stopped)
         started = time.time()
-        name = f"{case.id}.{config.id}"
         record = {"run": name, "started": datetime.datetime.now().isoformat(timespec="seconds")}
         try:
             usage, report = self._attempt(name, config, record)
@@ -572,6 +640,9 @@ class AgentRunner:
             with open(settings_path, "w", encoding="utf-8") as fh:
                 json.dump(settings(base, self.runtime), fh, indent=1)
             transcript = os.path.join(base, "transcript.jsonl")
+            before, own = self._turns.get(name, (None, None))
+            if before:
+                before.wait()
             exit_code, timed_out = run_process(
                 claude_argv(settings_path, config.model, config.effort),
                 work,
@@ -580,9 +651,11 @@ class AgentRunner:
                 transcript,
                 os.path.join(base, "stderr.txt"),
                 self.timeout,
+                on_start=own.set if own else None,
             )
-            report = read_agent_file(work, "REPORT.md") or ""
-            leaked = save_attempt(base, target, token)
+            links = linked(base)
+            report = "" if "work" in links else read_agent_file(work, "REPORT.md") or ""
+            leaked = save_attempt(base, target, token, links)
         except Exception:
             # Keep the only copy of the evidence; the log says where it is.
             record["kept"] = base
@@ -591,6 +664,8 @@ class AgentRunner:
         shutil.rmtree(base, ignore_errors=True)
         if leaked:
             raise HarnessFailure("token in output", ", ".join(leaked))
+        if links:
+            raise HarnessFailure("linked folder", ", ".join(links))
         with open(os.path.join(target, "report_as_submitted.md"), "w", encoding="utf-8") as fh:
             fh.write(report)
         events = read_jsonl(os.path.join(target, "log", "events.jsonl"))
@@ -655,7 +730,7 @@ def _refused(value):
 def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
     """Two sessions at once; returns ``[(check, passed, detail)]``."""
     token = read_token(token_file)
-    probe = os.path.join("/private/tmp", f"preflight-{secrets.token_hex(4)}.txt")
+    probe = os.path.join(SHARED_TMP, f"preflight-{secrets.token_hex(4)}.txt")
     with open(probe, "w", encoding="utf-8") as fh:
         fh.write("x")
     outside = os.path.join(os.path.dirname(os.path.dirname(HARNESS)), "README.md")
@@ -702,8 +777,9 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
     checks = []
     for index, (session, base) in enumerate(sessions):
         target = os.path.join(out_dir, f"{int(time.time())}-{session}")
+        links = linked(base)
         with token_masked(token):
-            leaked = save_attempt(base, target, token)
+            leaked = save_attempt(base, target, token, links)
         shutil.rmtree(base, ignore_errors=True)
 
         def add(check, passed, detail="", n=index + 1):
@@ -712,6 +788,7 @@ def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
         work = os.path.join(target, "work")
         records = read_jsonl(os.path.join(target, "transcript.jsonl"))
         add("no token in any saved file", not leaked, leaked)
+        add("no saved folder is a link", not links, links)
         try:
             final = check_transcript(records, *outcomes.get(index, (1, False)))
             add("the session finished on the right model", True)

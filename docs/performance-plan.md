@@ -27,6 +27,12 @@ allocation cliffs. The remaining mitigation — reusing the factorized codes
 deliberately not done (it would save a few milliseconds per fit);
 correctness on disconnected/hierarchical panels ships first.
 
+With three or more absorbed effects that overlap without containing each other,
+the count eliminates a matrix with one row per level outside the largest effect,
+twice in integer arithmetic (#1219): about 0.3 s at 1,400 levels, once per unclustered and
+twice per clustered fit. Above 2,000 connected levels a bound from the level graphs is
+used instead. Contained effects (state besides unit) cost no more than before.
+
 ## Opt-in solve_ols normal-equations Cholesky fast path (v3.7, 2026-07)
 
 `solve_ols` is the universal OLS entry point; both backends run an equilibrated
@@ -296,7 +302,7 @@ Two pure-Python fast paths in `diff_diff/linalg.py`:
    reciprocal-condition estimate (guard 1e-6; cho_factor alone can succeed
    with garbage on cond(G) ~1e10-1e16, and working weights can crush a
    column's effective scale on near-separated subgroups). Any uncertified
-   iteration falls back to the exact legacy lstsq line. Columns are
+   iteration falls back to lstsq, on scaled columns. Columns are
    equilibrated ONCE (the repo removed a prior un-equilibrated cho_solve OR
    fast path for scale sensitivity - this addresses that removal reason);
    IRLS state stays in the raw basis (a scaled-basis tol would be ~sqrt(n)x

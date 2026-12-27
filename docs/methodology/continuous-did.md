@@ -371,6 +371,16 @@ sample quantities, so every aggregate's influence function carries their samplin
 The analytical standard errors and the multiplier bootstrap use the same influence function. See
 REGISTRY § ContinuousDiD Note #12 for the differences from R.
 
+### Standard errors at rounding level (library rule)
+
+On an outcome without noise, a standard error can be only rounding residue (when nothing
+else, such as estimated cohort shares or the mix of doses, varies the estimate). A
+positive standard error of at most `1e-12 * max|y|` is withheld with its t-statistic,
+p-value and interval; the point estimate is kept. ACRT is a slope, so its cutoff is
+multiplied by the sum of the absolute basis derivatives at the dose. The rule covers the
+overall ATT, the overall ACRT, both curves and the event study, with analytical and
+bootstrap inference. See `REGISTRY.md`, "Numerical conventions (all estimators)".
+
 ### Cells whose control-side variance is not identified (library rule)
 
 Both the influence function and the multiplier bootstrap estimate the control side's variance
@@ -491,7 +501,12 @@ default cubic), a target its doses do not identify - an ATT(d) between them, an 
 overall ACRT - would depend on which basis columns the solver drops; it is NaN with NaN inference
 and a warning, in the aggregate and in that cohort's `group_time_effects`. When the average slope is
 identified but the slope at each dose is not, overall ACRT keeps its estimate and its inference is
-NaN, because its standard error uses each unit's slope. The overall ATT and the event study are not
+NaN, because its standard error uses each unit's slope. When a contributing cohort's doses cover so
+small a share of the pooled range (about 1% or less under the default cubic) that the solver can fit
+only a lower-order curve, ATT(d), ACRT(d) and overall ACRT are all NaN with NaN inference and a
+warning. The check covers curves that vary on the scale of the cohort's dose range: one with a much
+narrower spike at a knot, or with outcome noise millions of times smaller than the curve, can still
+be reported from the reduced fit with a wrong estimate and interval. The overall ATT and the event study are not
 affected, except that on a replicate-weight design a withheld dose column no longer reduces the
 fit's survey degrees of freedom, which the overall targets and the event study use. The full rule is REGISTRY § ContinuousDiD Deviation #16.
 
@@ -599,7 +614,10 @@ dvals = quantile(dose[dose > 0], probs = seq(0.10, 0.99, 0.01))
 
 Quantile-based by default: `choose_knots_quantile(dose[dose > 0], num_knots)`.
 With `num_knots=0`, no interior knots (global polynomial of given degree).
-Knots are built **once globally** from all positive doses, not per (g,t) cell.
+When many units share a dose, a knot that falls on the lowest or highest dose, or that repeats one
+dose more than `degree - 1` times (once for a linear spline), is left out with a warning (`contdid`
+stops with an error at the boundary).
+Knots are built **once globally** from all positive doses (of units with positive survey weight), not per (g,t) cell.
 This ensures a common basis space across cells so that dose-response vectors
 can be meaningfully aggregated.
 

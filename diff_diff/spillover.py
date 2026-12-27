@@ -3644,7 +3644,7 @@ class SpilloverDiD(BaseEstimator):
         # singular A_22 would otherwise flow a garbage inverse (~1e13) into the
         # SE. `_rank_guarded_inv` truncates redundant directions on the
         # equilibrated Gram -> finite SE on the identified subspace (NaN at
-        # rank 0), matching the covariate IF rank-guard. A_22_kept is already
+        # rank 0). A_22_kept is already
         # column-dropped upstream; this is the within-kept near-singular guard
         # (its rank-0 all-NaN return composes with the (k,k) re-inflation below).
         bread_kept, n_dropped, _, dropped = _rank_guarded_inv(A_22_kept, return_dropped=True)

@@ -48,6 +48,59 @@ the ``warnings`` module.)
    text = ledger.to_json()              # a string; nothing is written
    assert FitLedger.from_json(text).verify() is None
 
+A section for the write-up
+--------------------------
+
+:meth:`~diff_diff.FitLedger.report` returns a Markdown section that lists every
+entry: the settings in which the fits differ, the data and the result of each,
+robustness checks, failed calls, and what the list can miss. Paste it into the
+report, so that a reader sees every specification that was tried.
+
+.. code-block:: python
+
+   from diff_diff import CallawaySantAnna, FitLedger, generate_staggered_data
+
+   df = generate_staggered_data(n_units=60, n_periods=8, seed=3)
+   columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
+
+   with FitLedger() as ledger:
+       cs = CallawaySantAnna().fit(df, **columns)
+       cs_ny = CallawaySantAnna(control_group="not_yet_treated").fit(df, **columns)
+
+   print(ledger.report(cs))             # marks cs as the fit behind the headline
+   section = ledger.report([cs, cs_ny], "The mean of the two estimates.")
+
+- ``presented`` marks the fits behind the headline. Pass a result, an entry of
+  ``entries``, a row number (the position in ``entries``, from 0), or a list of
+  these. A result of ``aggregate()`` stands for the fit it came from, if
+  ``aggregate()`` ran while fits were recorded. A result object is known only to
+  the process that recorded it: for a ledger loaded from JSON, and for a project
+  read in another process, pass the row number.
+  ``LinearRegression.fit()`` returns the regression itself, which stands for its
+  latest fit: when that one was not recorded here, it is refused.
+- ``derivation`` says in a sentence how the headline was computed from them. It
+  is printed as the author's statement, which the ledger does not check.
+- For a project, ``label`` and ``script`` select fits (``*`` and ``?`` are
+  wildcards). ``since`` selects fits from a time on, in any ledger. ISO text
+  without an offset is read as UTC, like ``recorded_at``; a ``datetime`` needs a
+  time zone. The section says how many entries are left out, unless the
+  ledger is empty.
+
+Fits that are equal in class, settings, data and recorded result share one row,
+with all their row numbers. A fit without one overall estimate (an event study
+only, or a ``LinearRegression``) shows its number of coefficients: what is
+recorded of them is in the ``coefficients`` column of ``to_dataframe()``. Records
+made by diff-diff 4.3.0 or earlier can hold a ``LinearRegression`` standard error that
+is only rounding residue: take it from ``get_se()`` of the fit instead. Settings that are the same in every fit of an
+estimator are listed once below the table. A robustness check stands in a table
+of its own, with the row it was run on, and is not counted as a specification.
+Of a failed call and of a recorder error only the type is shown, since the message can
+quote data. An entry that cannot be read, because the record was edited, is
+listed as such, and the section starts by saying that entries can be missing when
+the records do not verify or a file is incomplete. For a project, its last part
+names every line of a record file that no longer matches its digest. An edit that
+also recomputes the digests is not detected. ``report()`` writes no file.
+
 Project ledger
 --------------
 
@@ -83,7 +136,13 @@ latest, in one line on stderr that names the project folder and the off switch.
    python -m diff_diff ledger on        # turn recording on (--shared / --no-shared)
    python -m diff_diff ledger status    # which project, how it was found, on or off
    python -m diff_diff ledger show      # the summary and one line per entry
+   python -m diff_diff ledger report    # the Markdown section described above
    python -m diff_diff ledger off       # turn it off; the records are kept
+
+``report`` takes ``--label``, ``--script``, ``--since``, ``--presented ROW`` and
+``--derivation TEXT``; ``--label``, ``--script`` and ``--presented`` can be
+repeated. ``ledger show`` prints the row numbers. A fit that another process
+records in between can move later rows, so look the number up again then.
 
 Each command takes the project folder as an optional last argument; without it,
 the project is found as for ``project_on()`` (see "Which project" below), except
@@ -95,8 +154,9 @@ command does not record itself and does not set ``DIFF_DIFF_LEDGER``. ``on`` and
 ``DIFF_DIFF_LEDGER`` in the shell sends processes started from it elsewhere, or
 turns recording off for them. Results go to stdout, problems to stderr. The exit
 code is 0 when the command did its work; 1 when there is no project ledger, its
-folder cannot be used, or ``show`` finds that the records do not verify (the
-problem is printed on stderr); 2 for wrong arguments. When the reader of stdout
+folder cannot be used, or ``show`` or ``report`` finds that the records do not
+verify (the problem is printed on stderr, and what can be read on stdout); 2 for
+wrong arguments, such as a row that does not exist or that the filters leave out. When the reader of stdout
 goes away (``ledger show | head``), the command still does its work and keeps
 its exit code.
 
@@ -552,5 +612,5 @@ ledger opens or closes, when a monitored fit starts or a monitored fit enclosing
 it returns, or when the fit's thread exits.
 
 .. autoclass:: diff_diff.FitLedger
-   :members: entries, entry_for, to_dataframe, to_dict, to_json, from_json, verify, summary, project_on, project_off, from_project
+   :members: entries, entry_for, report, to_dataframe, to_dict, to_json, from_json, verify, summary, project_on, project_off, from_project
    :no-index:

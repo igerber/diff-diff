@@ -1308,6 +1308,9 @@ sources:
   diff_diff/twfe_weights.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/methodology/REGISTRY.md
         section: "TWFE Weight Diagnostics"
         type: methodology
@@ -1330,6 +1333,9 @@ sources:
   diff_diff/twfe_weights_results.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/api/twfe_weights.rst
         type: api_reference
       - path: docs/methodology/REGISTRY.md
@@ -1473,6 +1479,25 @@ sources:
       - path: docs/tutorials/36_project_ledger.ipynb
         type: tutorial
         note: "drift-locked at tests/test_t36_project_ledger_drift.py"
+
+  diff_diff/_ledger_report.py:
+    drift_risk: medium
+    docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "A section for the write-up: what report() lists, filters, marks"
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+        section: "FitLedger"
+      - path: diff_diff/guides/llms-practitioner.txt
+        type: user_guide
+        section: "Step 8"
+      - path: docs/methodology/REGISTRY.md
+        type: methodology
+        section: "Placebo tests: what se and conf_int of permutation and leave-one-out tests are"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "prints two sections; drift-locked at tests/test_t36_project_ledger_drift.py"
 
   diff_diff/_ledger_files.py:
     drift_risk: medium
@@ -1816,6 +1841,28 @@ sources:
         section: "HonestDiD (smoothness at M = 0 on small samples)"
         type: methodology
 
+  diff_diff/_lone_clusters.py:
+    drift_risk: high
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "Numerical conventions (all estimators)"
+        type: methodology
+        note: "Note 'one cluster or unit on a side': the rule, its limits and the list of estimators that follow it"
+      - path: docs/choosing_estimator.rst
+        section: "Recommendations by sample size"
+        type: user_guide
+      - path: docs/api/estimators.rst
+        type: api_reference
+      - path: docs/api/stacked_did.rst
+        type: api_reference
+      - path: docs/api/lpdid.rst
+        type: api_reference
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        section: "Step 5"
+        type: user_guide
+
   diff_diff/_input_boundary.py:
     drift_risk: high
     docs:
@@ -1926,6 +1973,9 @@ sources:
   diff_diff/prep_dgp.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/methodology/REGISTRY.md
         section: "Survey DGP (`generate_survey_did_data`)"
         type: methodology
@@ -1946,6 +1996,9 @@ sources:
   diff_diff/datasets.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/api/datasets.rst
         type: api_reference
       - path: docs/tutorials/09_real_world_examples.ipynb

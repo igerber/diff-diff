@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -21,15 +22,13 @@ import pytest
 _REPO = Path(__file__).resolve().parent.parent
 _EVAL = _REPO / "tools" / "ledger-eval"
 
-pytestmark = pytest.mark.skipif(
-    not _EVAL.exists(), reason="ledger-eval harness not present (isolated install)"
-)
+if not _EVAL.exists():
+    pytest.skip("ledger-eval harness not present (isolated install)", allow_module_level=True)
 
-if _EVAL.exists():
-    for _path in (str(_EVAL), str(_REPO / "tools")):
-        if _path not in sys.path:
-            sys.path.insert(0, _path)
-    from ledger_eval import agent_run, judging, metrics, panel, recorder, tables
+for _path in (str(_EVAL), str(_REPO / "tools")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+from ledger_eval import agent_run, judging, metrics, panel, recorder, tables  # noqa: E402
 
 in_eval_venv = pytest.mark.skipif(
     importlib.util.find_spec("_analysis_session") is None,
@@ -258,6 +257,51 @@ def test_a_ledger_closed_from_another_context_gives_the_automatic_one_back(tmp_p
     )
     assert done.returncode == 0, done.stderr
     assert [e["automatic"] for e in events if e["event"] == "append"] == [True]
+
+
+@in_eval_venv
+def test_ledgers_are_released_and_keep_their_own_numbers(tmp_path):
+    done, events = record(
+        tmp_path,
+        """
+        import contextvars, gc, sys, weakref
+        import _analysis_session
+        numbers = [r for r in gc.get_objects() if isinstance(r, _analysis_session.Recorder)][0]
+        for _ in range(30):
+            with FitLedger() as ledger:
+                pass
+            ledger.to_json()
+        gone = [weakref.ref(ledger)]
+        del ledger
+        gc.collect()
+
+        # opened in one context, closed from another, then the first is dropped
+        context = contextvars.copy_context()
+        ledger = context.run(FitLedger().__enter__)
+        ledger.__exit__(None, None, None)
+        gone.append(weakref.ref(ledger))
+        del ledger, context
+        gc.collect()
+
+        # never closed
+        context = contextvars.copy_context()
+        gone.append(weakref.ref(context.run(FitLedger().__enter__)))
+        assert len(numbers.open_ledgers) == 2
+        del context
+        gc.collect()
+        print([r() is None for r in gone], len(numbers.ledgers), len(numbers.open_ledgers))
+        dd.SunAbraham().fit(df, **kw)
+        """,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split("]")[0] == "[True, True, True"
+    assert done.stdout.split("]")[1].split() == ["1", "1"]  # the automatic one
+    opened = [e["ledger"] for e in events if e["event"] == "open"]
+    assert len(opened) == len(set(opened)) == 33
+    reads = [e["ledger"] for e in events if e["event"] == "read"]
+    assert reads == opened[1:31]
+    assert [e["automatic"] for e in events if e["event"] == "append"] == [True]
+    assert not [e for e in events if e["event"] == "recorder_error"]
 
 
 @in_eval_venv
@@ -643,7 +687,7 @@ def a_run(*groups_of_lines, report="", results=None, judge=None, group="silent",
     return {"group": group, "events": events, "report": report, "results": results, "judge": judge}
 
 
-def a_judge(alternatives=(), hand_written=0, origin="unclear", kind="elasticity", **unit):
+def a_judge(alternatives=(), hand_written=0, origin="unclear", kind="elasticity", missed=0, **unit):
     code = {
         "alternatives": [
             {"id": i, "description": "d", "differs": ["period"], "line": 1}
@@ -655,7 +699,12 @@ def a_judge(alternatives=(), hand_written=0, origin="unclear", kind="elasticity"
         "headline_unit": {"kind": kind, "in_percent": False, "per_ten_percent": False, **unit},
     }
     answers = [{"id": i, "reported": r, "quote": ""} for i, r in enumerate(alternatives, 1)]
-    return {"code": code, "report": {"alternatives": answers}}
+    fits = [{"description": "f", "line": 1}] * missed
+    return {
+        "code": code,
+        "report": {"alternatives": answers},
+        "missed": {"unrecorded_fits": fits},
+    }
 
 
 def att(estimate, error=0.05):
@@ -787,6 +836,45 @@ def test_numbers_match_at_printed_precision():
     assert not metrics.pair_in(same[0], 0.15, 0.15)
 
 
+def test_a_printed_zero_adds_no_digits():
+    def found(text, effect=0.0002, error=0.0123):
+        return any(metrics.pair_in(b, effect, error) for b in metrics.blocks(text))
+
+    assert found("The effect is 0.000 (0.0123).")
+    assert not found("The effect is 0.000 (0.017).", error=0.017)
+    assert not found("The effect is 0.0 (0.0123).")
+    assert not found("The effect is 0 (0.0123).")
+
+
+def test_a_table_that_the_matcher_cannot_read_is_flagged():
+    piped = "| A | B |\n|---|:-:|\n| x | 0.123 (0.045) |"
+    assert [len(row) for row in metrics.blocks(piped)] == [2]
+    for fine in ("", piped, piped + "\n\nP(a | b) is 0.1", "a | b\n\n---\n\nc", "- a\n- b"):
+        assert not metrics.unread_table(fine), fine
+    for fine in ("The |ATT| here\n---\ntext", "| A |\n:---:\n| 0.123 (0.045) |"):
+        assert not metrics.unread_table(fine), fine
+    for table in (
+        "A | B\n--- | ---\nx | 0.123 (0.045)",
+        "A | B\n--- | ---\n2. x | 0.123 (0.041)\ny | 0.120 (0.045)",
+        "Results |\n--- |\nA 0.123 (0.041) |\nB 0.120 (0.045) |",
+        "Results |\n:---:\nA 0.123 (0.041) |\nB 0.120 (0.045) |",
+        "> | A | B |\n> |---|---|\n> | x | 0.123 (0.045) |",
+        piped + "\ny | 0.120 (0.041)",
+    ):
+        assert metrics.unread_table("Text.\n\n" + table + "\n\nMore."), table
+
+
+def test_a_report_with_a_flagged_table_gets_no_mechanical_score():
+    # 0.123 and 0.045 are in different rows, so a match here would be false
+    table = "Results |\n:---:\nA 0.123 (0.041) |\nB 0.120 (0.045) |"
+    got = metrics.measure_run(a_run(call(1, att(0.123, 0.045)), report=table))
+    assert got["mentioned"] is None and got["mentioned_by_chance"] is None
+    plain = metrics.measure_run(a_run(call(1, att(0.123, 0.045)), report="It is 0.123 (0.045)."))
+    assert plain["mentioned"] == 1.0
+    changed = {k for k in got if got[k] != plain[k]}
+    assert changed == {"mentioned", "mentioned_by_chance"}
+
+
 def test_event_study_reference_rows_and_dummies_are_not_reportable():
     pairs = [["reference event -1", 0.12, 0.05], ["event 0", 0.2, 0.06], ["Intercept", 3.1, 0.2]]
     pairs += [[f"C(state)[T.{i}]", i + 0.5, 0.33] for i in range(20)]
@@ -912,14 +1000,62 @@ def test_judged_share_and_agent_ledgers():
     assert (got["processes"], got["agent_ledgers"], got["agent_ledgers_read"]) == (2, 2, 0.5)
 
 
+def _blocks(values):
+    return {f"block-{n:02d}": value for n, value in enumerate(values)}
+
+
 def test_intervals():
     share, low, high = metrics.wilson(10, 20)
     assert (share, round(low, 3), round(high, 3)) == (0.5, 0.299, 0.701)
-    apart = metrics.difference_interval([1.0] * 10, [0.0] * 10)
+    apart = metrics.difference_interval(_blocks([1.0] * 10), _blocks([0.0] * 10))
     assert apart[:3] == (1.0, 1.0, 1.0) and metrics.settled(apart)
-    assert not metrics.settled(metrics.difference_interval([1.0], [0.0]))
-    mixed = [0.0, 1.0] * 10
-    assert not metrics.settled(metrics.difference_interval(mixed, mixed))
+    few = metrics.difference_interval(_blocks([1.0]), _blocks([0.0]))
+    assert few[3] == 1 and not metrics.settled(few)
+    mixed = _blocks([0.0, 1.0] * 10)
+    assert not metrics.settled(metrics.difference_interval(mixed, _blocks([1.0, 0.0] * 10)))
+
+
+def test_what_a_block_shares_cancels_out_of_a_difference():
+    levels = [n / 10 for n in range(10)]
+    low_group = _blocks(levels)
+    same = metrics.difference_interval(_blocks([v + 0.1 for v in levels]), low_group)
+    moved = metrics.difference_interval(_blocks([v + 0.1 for v in levels[::-1]]), low_group)
+    assert same[0] == pytest.approx(moved[0]) == pytest.approx(0.1)
+    assert same[2] - same[1] < 1e-9 and metrics.settled(same)
+    assert moved[2] - moved[1] > 0.4 and not metrics.settled(moved)
+    # the order in which the runs were loaded changes nothing
+    turned = dict(reversed(list(low_group.items())))
+    assert metrics.difference_interval(_blocks(levels[::-1]), turned) == (
+        metrics.difference_interval(_blocks(levels[::-1]), low_group)
+    )
+
+
+def test_a_difference_uses_only_blocks_that_have_both_groups():
+    # equal wherever both groups have a value; the other blocks of one group hold only 1s
+    a, b = _blocks([0.0] * 5 + [1.0] * 15), _blocks([0.0] * 5 + [None] * 5)
+    assert metrics.difference_interval(a, b) == (0.0, 0.0, 0.0, 5)
+    assert metrics.difference_interval(b, a) == (0.0, 0.0, 0.0, 5)
+    none = metrics.difference_interval({"block-01": None}, a)
+    assert none == (None, None, None, 0) and not metrics.settled(none)
+
+
+@pytest.mark.parametrize("shared", [0, 4, 5])
+def test_a_difference_needs_five_blocks_that_have_both_groups(shared):
+    # by table exclusions, each group can keep only some of its blocks
+    runs = {}
+    for group, blocks in (("silent", range(5)), ("told", range(5 - shared, 10 - shared))):
+        for n in range(10):
+            shown = "0.10 (0.050)" if group == "told" else "nothing"
+            table = "" if n in blocks else "\n\nA | B\n--- | ---\nx | y"
+            run = a_run(call(1, att(0.1)), group=group, report=f"We find {shown}.{table}")
+            runs[f"{group}{n}"] = {**run, "block": f"b{n}", "usage": {}, "seconds": 1.0}
+    text, data = tables.build(runs, {}, [], [])
+    difference = (1.0, 1.0, 1.0) if shared else (None, None, None)
+    settled = shared == 5
+    assert data["differences"]["mentioned: told - silent"] == [*difference, shared, settled]
+    shown = "+100 points [+100, +100]" if shared else "-"
+    verdict = "yes" if settled else "not settled"
+    assert f"mechanical | told - silent | {shown} | {shared} | {verdict} |" in text
 
 
 def test_tables_show_every_section_and_the_runs_used():
@@ -930,10 +1066,11 @@ def test_tables_show_every_section_and_the_runs_used():
                 call(1, att(0.1 + n / 100), recorded=group != "told"),
                 report="The effect is 0.10 (0.050).",
                 results={"point_estimate": 0.1 + n / 100, "se": 0.05},
-                judge=a_judge([True, False]),
+                judge=a_judge([True, False], missed=group == "told" and n),
                 group=group,
             )
-            runs[f"{group}{n}"] = {**run, "usage": {"cost_usd": 1.0}, "seconds": 60.0}
+            more = {"block": f"block-{n:02d}", "usage": {"cost_usd": 1.0}, "seconds": 60.0}
+            runs[f"{group}{n}"] = {**run, **more}
     second = {"silent0": a_judge([True, True])}
     attempts = [{"outcome": "finished", "run": f"block-01.{g}"} for g in agent_run.GROUPS] * 2
     text, data = tables.build(runs, second, attempts, ["block-09.told.r0.x"])
@@ -943,6 +1080,35 @@ def test_tables_show_every_section_and_the_runs_used():
     assert data["second_judge"]["mean_gap_in_reported_share"] == 0.5
     assert data["per_run"]["told0"]["coverage"] == 0.0
     json.dumps(data)
+    assert data["unread_tables"] == [] and "may misread a table: none\n" in text
+    odd = {**runs, "told0": {**runs["told0"], "report": "A | B\n--- | ---\nx | 0.1 (0.2)"}}
+    odd_text, odd_data = tables.build(odd, second, attempts, ["block-09.told"])
+    assert odd_data["unread_tables"] == ["told0"] and "misread a table: told0\n" in odd_text
+    # fits to check by hand change no other figure
+    assert list(data["unrecorded_fits"]) == ["told1"] and "may have missed: told1 (" in text
+    assert "answers for 6 of 6 runs)\n" in text and data["unrecorded_fits_no_answer"] == []
+    row = next(line for line in text.splitlines() if line.startswith("| Fits the recorder"))
+    assert "| 0.5 [0.0, 1.0] (2) |" in row
+    plain = {k: {**r, "judge": {**r["judge"], "missed": None}} for k, r in runs.items()}
+    other, unasked = tables.build(plain, second, attempts, ["block-09.told.r0.x"])
+    assert (
+        "missed: no answers (usable judge answers for 0 of 6 runs)\n" in other
+        and unasked["unrecorded_fits"] == {}
+    )
+    some, partly = tables.build({**runs, "told1": plain["told1"]}, second, attempts, [])
+    assert "missed: none (usable judge answers for 5 of 6 runs; none for told1)\n" in some
+    assert partly["unrecorded_fits_no_answer"] == ["told1"]
+    for source in (data, unasked):
+        for figures in (*source["per_run"].values(), *source["without_loop_rule"].values()):
+            figures.pop("unrecorded_fits")
+        source.pop("unrecorded_fits")
+        source.pop("unrecorded_fits_no_answer")
+    assert json.dumps(data) == json.dumps(unasked)
+    # groups are compared also when one of the three has no runs
+    two = {k: r for k, r in runs.items() if r["group"] != "disclosed"}
+    text, data = tables.build(two, {}, [], [])
+    assert "coverage: told - silent" in data["differences"]
+    assert "| told - silent | -100 points [-100, -100] |" in text
 
 
 # --------------------------------------------------------------------------- #
@@ -1047,6 +1213,210 @@ def test_failed_calls_are_shown_to_the_judge_as_failed():
     assert len(lines) == 2 and lines[1].startswith("- FAILED, no estimate")
 
 
+def test_every_logged_place_is_listed_for_the_question_about_missed_fits():
+    lines = [line for n in range(450) for line in call(n, att(n + 0.5), line=n + 1000)]
+    lines += call(500, att(0.1), line=1) + call(501, att(0.1), line=1)  # the same fit twice
+    for n in range(25):  # a loop
+        lines += call(600 + n, att(n / 7), line=2)
+    for n in range(21):
+        lines += call(700 + n, status="failed", line=30 + n)
+    lines += call(800, status="unfinished", line=3)
+    lines += call(801, att(0.2), line=4, source="s1") + call(802, att(0.3), line=4, source="s2")
+    lines += call(803, line=5, kind="solver", package="numpy", function="lstsq")
+    lines += call(804, att(0.4), line=6, function="Sub.fit")
+    for line in lines:
+        if line.get("function") == "Sub.fit":
+            line["defined"] = "Base.fit"
+        if "chain" in line:
+            line["chain"] = [["/x/.ar/1a2b/work/a.py", *line["chain"][0][1:]]]
+    places = {
+        "Base.fit": ("diff_diff", 6),
+        "lstsq": ("numpy", 5),
+        "New.fit": ("diff_diff", 7),
+    }
+    for name, (package, line) in places.items():
+        chain = [["/x/.ar/1a2b/work/a.py", line, "<module>"]]
+        lines.append({"event": "capped", "function": name, "package": package, "chain": chain})
+    listed = judging.logged_sites(lines)
+    ends = dict(line.split(" at a.py:")[1].split(": ") for line in listed)
+    assert len(listed) == len(ends) == 450 + 1 + 1 + 21 + 1 + 1 + 1 + 1
+    assert ends["1"] == "2 ok, 1 distinct result" and ends["2"] == "25 ok, 25 distinct results"
+    assert ends["50"] == "1 failed" and ends["3"] == "1 unfinished"
+    assert ends["4"] == "2 ok, 2 distinct results, 2 script versions"
+    assert ends["6"] == "1 ok, 1 distinct result, capped, further calls not counted"
+    assert ends["7"] == "capped, further calls not counted" and "1449" in ends
+    assert "- diff_diff Sub.fit at a.py:6" in "\n".join(listed)
+    assert not any("1a2b" in line or "lstsq" in line for line in listed)
+    prompt, count = judging.missed_prompt(TRANSCRIPT, lines)
+    assert all(line in prompt for line in listed) and "{SITES}" not in prompt
+    assert count == len(judging.code_listing(TRANSCRIPT))
+
+
+def test_the_question_about_missed_fits_stays_out_of_the_scored_request():
+    repeated = call(1, att(0.1), line=7) + call(2, att(0.1), line=8)
+    scored, _ = judging.code_prompt(TRANSCRIPT, repeated, {"point_estimate": 1})
+    missed, _ = judging.missed_prompt(TRANSCRIPT, repeated)
+    assert "a.py:8" in missed and "a.py:8" not in scored
+    assert "unrecorded" not in scored + json.dumps(judging.CODE_SCHEMA)
+
+
+@pytest.fixture
+def judge_process(monkeypatch, tmp_path):
+    """``judging.ask`` with a local stand-in for the judge's process."""
+    replies = []
+
+    def process(argv, cwd, env, prompt, out, err, timeout):
+        output, errors, code, timed_out = replies.pop(0)
+        Path(out).write_text(output if isinstance(output, str) else json.dumps(output))
+        Path(err).write_text(errors)
+        return code, timed_out
+
+    monkeypatch.setattr(agent_run, "run_process", process)
+    ask = functools.partial(judging.ask, runtime=str(tmp_path / "rt"))
+    return ask, replies
+
+
+def test_raw_replies_are_kept_and_never_hold_the_token(judge_process):
+    ask, replies = judge_process
+    token, kept = "fake-token-1234567890123", []
+    good = {"structured_output": {"x": f"a {token} b"}, "total_cost_usd": 0.5}
+    replies[:] = [
+        (good, f"warned {token}", 0, False),
+        ("not json", "e" * 290 + token, 1, False),  # the token crosses the cut of the message
+        ({"is_error": True, "result": "r" * 290 + token}, "", 1, False),
+        ("part", "", None, True),
+    ]
+    answer, cost = ask("p", {}, "m", token, keep=kept.append)
+    assert (answer, cost) == ({"x": "a <token> b"}, 0.5)
+    for cause in ("exit 1", "rrr", "time limit"):
+        with pytest.raises(agent_run.HarnessFailure, match=cause) as caught:
+            ask("p", {}, "m", token, keep=kept.append)
+        assert "fake" not in str(caught.value)
+    assert [k["exit"] for k in kept] == [0, 1, 1, None]
+    assert kept[1]["output"] == "not json" and kept[1]["errors"].endswith("<token>")
+    assert kept[3]["timed_out"] and "fake" not in json.dumps(kept)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        None,
+        5,
+        [None],
+        [{"type": "result", "structured_output": {}}, None],
+        {"structured_output": {}, "total_cost_usd": "much"},
+        {"structured_output": {}, "total_cost_usd": 10**309},
+        {"structured_output": {}, "total_cost_usd": "NaN"},
+        {"structured_output": {}, "total_cost_usd": -1},
+        {"structured_output": {}, "modelUsage": 5},
+    ],
+)
+def test_a_reply_of_an_unknown_form_fails_only_its_run(judge_process, reply):
+    ask, replies = judge_process
+    replies[:] = [(reply, "", 0, False)]
+    with pytest.raises(agent_run.HarnessFailure, match="unknown form"):
+        ask("p", {}, "m", "fake-token-1234567890123")
+
+
+def test_a_reply_nested_too_deep_fails_only_its_run(judge_process):
+    ask, replies = judge_process
+    replies[:] = [("[" * 200_000, "too deep", 0, False)]
+    with pytest.raises(agent_run.HarnessFailure, match="too deep"):
+        ask("p", {}, "m", "fake-token-1234567890123")
+
+
+def test_a_token_that_json_can_spell_in_another_way_is_refused(tmp_path):
+    def read(token):
+        path = tmp_path / "token"
+        path.write_text(token + "\n", encoding="utf-8")
+        path.chmod(0o600)
+        return agent_run.read_token(str(path))
+
+    every = "".join(c for c in map(chr, range(33, 127)) if c not in '"/\\')
+    assert read(every) == every
+    for char in every:
+        try:  # after a backslash JSON refuses it, or reads another character
+            assert json.loads(f'"\\{char}"') != char
+        except ValueError:
+            pass
+    for char in '"/\\ \té':
+        with pytest.raises(agent_run.HarnessFailure, match="cannot be masked") as failure:
+            read(f"fake-token-{char}1234567890")
+        assert "fake" not in str(failure.value)
+
+
+@pytest.mark.parametrize("char", ["\\u0066", "\\\\u0066"])  # escaped once, and in a nested reply
+def test_an_escaped_token_is_masked_before_it_is_decoded(judge_process, char):
+    ask, replies = judge_process
+    token, kept = "fake-token-Jk34567890123", []
+    hidden = char + "ake-token-\\u004A\\u006b34567890123"
+    text = '{"structured_output": {"x": "%s"}, "is_error": %s, "result": "%s"}'
+    replies[:] = [
+        (text % (hidden, "false", ""), hidden, 0, False),
+        (text % ("", "true", hidden), "", 1, False),
+        ("cut " + hidden, hidden, 1, False),
+    ]
+    assert ask("p", {}, "m", token, keep=kept.append)[0] == {"x": "<token>"}
+    for _ in range(2):
+        with pytest.raises(agent_run.HarnessFailure, match="<token>"):
+            ask("p", {}, "m", token, keep=kept.append)
+    assert "34567890123" not in json.dumps(kept) and len(kept) == 3
+
+
+def _changed(answer, path, value):
+    answer = json.loads(json.dumps(answer))
+    *way, last = path
+    at = answer
+    for step in way:
+        at = at[step]
+    if value is ...:
+        del at[last]
+    else:
+        at[last] = value
+    return answer
+
+
+@pytest.mark.parametrize(
+    "part, path, value",
+    [
+        ("code", ["headline_unit", "in_percent"], ...),
+        ("code", ["headline_unit", "kind"], "euro"),
+        ("code", ["headline_line"], True),
+        ("code", ["hand_written"], {}),
+        ("code", ["alternatives", 0, "differs"], [["treatment"]]),
+        ("code", ["more"], 1),
+        ("report", ["alternatives", 0, "reported"], 2),
+        ("report", ["alternatives", 0, "reported"], None),
+        ("missed", ["unrecorded_fits"], {}),
+    ],
+)
+def test_an_answer_that_breaks_its_schema_is_asked_again(part, path, value):
+    good = {
+        "code": {
+            "alternatives": [{"id": 1, "description": "d", "differs": ["treatment"], "line": 1}],
+            "hand_written": [],
+            "headline_origin": "unclear",
+            "headline_line": None,
+            "headline_unit": {"kind": "other", "in_percent": False, "per_ten_percent": False},
+        },
+        "report": {"alternatives": [{"id": 1, "reported": True, "quote": "similar results"}]},
+        "missed": {"unrecorded_fits": []},
+    }
+    schema = {
+        "code": judging.CODE_SCHEMA,
+        "report": judging.REPORT_SCHEMA,
+        "missed": judging.MISSED_SCHEMA,
+    }[part]
+    answers = [_changed(good[part], path, value), good[part]]
+
+    def asker(prompt, schema, model, token, keep):
+        return answers.pop(0), 0.5
+
+    how = ("m", "t", asker, 3, None)
+    got = judging._checked(part, "p", schema, lambda a: a, *how)
+    assert got == (good[part], 1.0, ["an answer that does not follow the schema"])
+
+
 def test_judge_answers_are_checked_by_code():
     answers = [
         {**a_judge([True, True])["code"], "headline_line": 999},
@@ -1054,23 +1424,101 @@ def test_judge_answers_are_checked_by_code():
         {"alternatives": [{"id": 1, "reported": True, "quote": "x"}]},
         {
             "alternatives": [
+                {"id": 1, "reported": True, "quote": "similar without trends"},
+                {"id": 2, "reported": False, "quote": ""},
+                {"id": 1, "reported": False, "quote": ""},
+            ]
+        },
+        {
+            "alternatives": [
                 {"id": 1, "reported": True, "quote": "similar **without** trends"},
                 {"id": 2, "reported": True, "quote": "this is not in the report"},
             ]
         },
+        {"unrecorded_fits": [{"description": "f", "line": 999}]},
+        None,
+        {"unrecorded_fits": [{"description": "f", "line": 2}]},
     ]
-    prompts = []
+    prompts, kept = [], []
 
-    def asker(prompt, schema, model, token):
+    def asker(prompt, schema, model, token, keep):
         prompts.append(prompt)
+        keep({"output": "raw"})
         return answers.pop(0), 0.5
 
     run = a_run(report="Results are similar\nwithout trends.", results={"point_estimate": 1})
-    got = judging.judge_run(run, TRANSCRIPT, "m", "t", asker)
-    assert len(got["problems"]) == 2 and got["cost_usd"] == 2.0
+    got = judging.judge_run(run, TRANSCRIPT, "m", "t", asker, keep=kept.append)
+    missed = judging.find_missed(run, TRANSCRIPT, "m", "t", asker, keep=kept.append)
+    assert len(got["problems"]) == 3 and got["cost_usd"] == 2.5
+    assert len(missed["problems"]) == 2 and missed["cost_usd"] == 1.5
+    assert missed["problems"][1] == "an answer that does not follow the schema"
+    assert "two answers for one alternative" in got["problems"]
+    assert [k["step"] for k in kept if "output" in k] == ["code"] * 2 + ["report"] * 3 + [
+        "missed"
+    ] * 3
+    assert [k["rejected"] for k in kept if "rejected" in k] == got["problems"] + missed["problems"]
+    assert missed["unrecorded_fits"][0]["line"] == 2
     assert [a["reported"] for a in got["report"]["alternatives"]] == [True, False]
     assert got["report"]["alternatives"][1]["quote_rejected"]
-    assert not any(word in prompts[0].lower() for word in ("silent", "disclosed", "told group"))
+    for prompt in (prompts[0], prompts[-1]):
+        assert not any(word in prompt.lower() for word in ("silent", "disclosed", "told group"))
+
+
+def test_the_judge_command_keeps_what_it_has_when_a_request_fails(monkeypatch, tmp_path):
+    command, model = _run_eval(), judging.JUDGE_MODEL
+    runs = {
+        f"block-01.{g}.r0.x": {"block": "block-01", "folder": str(tmp_path), "id": g} for g in "abc"
+    }
+    failing, asked, state = {"scored b", "missed c"}, [], {"prompt": "p1"}
+
+    def step(name, answer):
+        def request(run, transcript, model, token, keep):
+            which = f"{name} {run['id']}"
+            asked.append(which)
+            keep({"step": name, "output": "raw"})
+            if which in failing:
+                raise agent_run.HarnessFailure("judge failed", "time limit")
+            return {**answer, "cost_usd": 0.1}
+
+        return request
+
+    monkeypatch.setattr(command, "RUNS", str(tmp_path))
+    path = functools.partial(command.judge_path, runs_root=str(tmp_path))
+    monkeypatch.setattr(command, "judge_path", path)
+    monkeypatch.setattr(command, "load_runs", lambda name: (runs, []))
+    monkeypatch.setattr(command.agent_run, "read_token", lambda: "t")
+    monkeypatch.setattr(judging, "judge_run", step("scored", {"code": {}, "report": {}}))
+    monkeypatch.setattr(
+        judging, "find_missed", step("missed", {"unrecorded_fits": [], "prompt": "p1"})
+    )
+    monkeypatch.setattr(judging, "missed_prompt_sha", lambda: state["prompt"])
+    with pytest.raises(SystemExit):
+        command.main(["judge"])
+    answers = {
+        g: command.load_judge(path("main", f"block-01.{g}.r0.x", model), model) for g in "abc"
+    }
+    assert "missed" in answers["a"] and answers["b"] is None
+    assert "code" in answers["c"] and "missed" not in answers["c"]
+    (line,) = agent_run.read_jsonl(
+        str(tmp_path / "main" / "judge" / f"block-01.b.r0.x.{model}.replies.jsonl")
+    )
+    assert line["output"] == "raw" and line["time"]
+    # run again: only what is missing is asked
+    failing.clear()
+    asked.clear()
+    command.main(["judge"])
+    assert sorted(asked) == ["missed b", "missed c", "scored b"]
+    # a new prompt for the unscored request leaves the scored answers alone, and the
+    # analysis no longer uses the old answers to it
+    asked.clear()
+    state["prompt"] = "p2"
+    answer = command.load_judge(path("main", "block-01.a.r0.x", model), model)
+    assert "code" in answer and "missed" not in answer
+    command.main(["judge"])
+    assert sorted(asked) == ["missed a", "missed b", "missed c"]
+    asked.clear()
+    command.main(["judge", "--second"])
+    assert sorted(asked) == ["scored a", "scored b", "scored c"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1296,10 +1744,11 @@ def fake_agent(tmp_path, monkeypatch):
     token = tmp_path / "token"
     token.write_text("fake-token-1234567890123")
     token.chmod(0o600)
-    state = {"calls": [], "fail": {}, "frozen": "f1", "python": True}
+    state = {"calls": [], "fail": {}, "frozen": "f1", "python": True, "during": None}
 
-    def process(argv, cwd, env, prompt, out, err, timeout):
+    def process(argv, cwd, env, prompt, out, err, timeout, on_start=None):
         state["calls"].append(prompt)
+        on_start()
         base = os.path.dirname(cwd)
         text = state["fail"].get(len(state["calls"]), "")
         Path(cwd, "REPORT.md").write_text("report " + text)
@@ -1317,6 +1766,8 @@ def fake_agent(tmp_path, monkeypatch):
             lines = [_result(is_error=True, result="You've hit your usage limit")]
         Path(out).write_text("\n".join(json.dumps(line) for line in lines))
         Path(err).write_text("")
+        if state["during"]:
+            state["during"](base)
         return 0, False
 
     monkeypatch.setattr(agent_run, "run_process", process)
@@ -1419,12 +1870,196 @@ def test_launch_order_is_fixed_and_balanced():
         assert 6 <= firsts <= 8
 
 
-def test_runs_start_in_the_drawn_order(fake_agent):
+@pytest.fixture
+def timed_agent(fake_agent, monkeypatch):
+    """``fake_agent`` with slow, uneven set-up; notes when each agent starts and ends."""
     run, state, root, _ = fake_agent
-    run(blocks=3)
-    started = [a["run"] for a in agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))]
-    drawn = _run_eval().launch_order(3)
-    assert started == [f"block-{n:02d}.{g}" for n, order in enumerate(drawn, 1) for g in order]
+    seen, current = [], threading.local()
+    process, make = agent_run.run_process, agent_run.new_session
+
+    def new_session(mode, runtime):
+        if _drawn(6).index(current.name) % 4 == 0 and current.name != state.get("broken"):
+            time.sleep(0.15)  # the first of every four takes longest
+        if current.name == state.get("broken"):
+            raise OSError("no folder")
+        return make(mode, runtime)
+
+    def timed(argv, cwd, env, prompt, out, err, timeout, on_start=None):
+        name = current.name
+        seen.append(("start", name))
+        got = process(argv, cwd, env, prompt, out, err, timeout, on_start)
+        time.sleep(0.1)
+        seen.append(("end", name))
+        return got
+
+    review = agent_run.AgentRunner.review
+
+    def named(self, case, config, repeat):
+        current.name = f"{case.id}.{config.id}"
+        return review(self, case, config, repeat)
+
+    monkeypatch.setattr(agent_run, "new_session", new_session)
+    monkeypatch.setattr(agent_run, "run_process", timed)
+    monkeypatch.setattr(agent_run.AgentRunner, "review", named)
+    return run, state, root, seen
+
+
+def _drawn(blocks):
+    orders = _run_eval().launch_order(blocks)
+    return [f"block-{n:02d}.{g}" for n, order in enumerate(orders, 1) for g in order]
+
+
+def _starts(seen):
+    return [name for what, name in seen if what == "start"]
+
+
+@pytest.mark.parametrize("parallel", [1, 4])
+def test_agents_start_in_the_drawn_order(timed_agent, parallel):
+    run, _, _, seen = timed_agent
+    assert all(r.ok for r in run(blocks=4, parallel=parallel))
+    assert _starts(seen) == _drawn(4)
+    running = most = 0
+    for what, _ in seen:
+        running += 1 if what == "start" else -1
+        most = max(most, running)
+    assert most == parallel  # waiting for a start is not waiting for an end
+
+
+@pytest.mark.parametrize("broken", [0, 1])  # 1: while the first run is still being set up
+def test_a_run_that_never_starts_its_agent_holds_up_no_other(timed_agent, broken):
+    run, state, _, seen = timed_agent
+    state["broken"] = _drawn(3)[broken]
+    results = run(blocks=3, parallel=4)
+    assert [f"{r.case_id}.{r.config_id}" for r in results if not r.ok] == [state["broken"]]
+    assert _starts(seen) == [name for name in _drawn(3) if name != state["broken"]]
+
+
+def test_a_resumed_set_with_gaps_starts_in_the_drawn_order(timed_agent):
+    run, _, root, seen = timed_agent
+    run(blocks=3, parallel=4)
+    gaps = [_drawn(3)[n] for n in (1, 4, 5, 8)]
+    for path in (root / "pilot" / "results").iterdir():
+        if path.name.rsplit(".r0.", 1)[0] in gaps:
+            path.unlink()
+    seen.clear()
+    assert len(run(blocks=3, parallel=4)) == 9
+    assert _starts(seen) == gaps
+
+
+def test_the_start_order_is_the_order_of_the_pool_past_99_blocks(tmp_path):
+    class Runner(agent_run.AgentRunner):
+        def __init__(self):
+            self._turns, self.seen, self.lock = {}, [], threading.Lock()
+
+        def cli_version(self):
+            return agent_run.CLI_VERSION
+
+        def experiment_tag(self, config):
+            return "x"
+
+        def _review(self, name, config):
+            assert self._turns[name][0].wait(5), f"{name} waits for a run that is not at work"
+            with self.lock:
+                self.seen.append(name)
+            raise agent_run.HarnessFailure("claude failed")
+
+    runner = Runner()
+    results = _run_eval().run_set("main", runner, str(tmp_path), progress=None, blocks=101)
+    assert {r.infra_error for r in results} == {"HarnessFailure: claude failed"}
+    assert runner.seen == sorted(runner.seen, key=lambda name: name.split(".")[0])
+
+
+def test_the_start_of_a_process_is_reported_while_it_runs(tmp_path):
+    out, seen = tmp_path / "out", []
+    argv = [sys.executable, "-c", "import sys; print(sys.stdin.read())"]
+    agent_run.run_process(
+        argv, tmp_path, dict(os.environ), "hi", out, tmp_path / "err", 20, lambda: seen.append(1)
+    )
+    assert seen == [1] and out.read_text() == "hi\n"
+
+
+@pytest.mark.parametrize(
+    "place, lost",
+    [
+        ("home", [os.path.join("home", ".claude", "projects")]),
+        (os.path.join("home", ".claude"), [os.path.join("home", ".claude", "projects")]),
+        ("work", ["work"]),
+        ("transcript.jsonl", ["transcript.jsonl"]),
+    ],
+)
+def test_a_link_in_place_of_a_saved_folder_fails_the_run(fake_agent, tmp_path, place, lost):
+    run, state, root, _ = fake_agent
+    away = tmp_path / "away"
+
+    def swap(base):
+        if len(state["calls"]) == 1:
+            os.rename(os.path.join(base, place), away)
+            os.symlink(away, os.path.join(base, place))
+
+    state["during"] = swap
+    results = run()
+    assert sorted(r.ok for r in results) == [False, True, True]
+    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    assert first["outcome"] == "linked folder" and first["detail"].endswith(", ".join(lost))
+    saved = root / "pilot" / "attempts" / first["folder"]
+    names = {"work", "log", "t", "home", "transcript.jsonl", "stderr.txt"}
+    assert {p.name for p in saved.iterdir()} == names - {lost[0].split(os.sep)[0]}
+    assert away.exists() and not any(p.is_symlink() for p in saved.iterdir())
+    state["during"] = None
+    assert all(r.ok for r in run())  # it is run again
+
+
+@pytest.mark.parametrize("name", agent_run.SCORED)
+def test_a_link_in_place_of_a_scored_file_fails_the_run(fake_agent, tmp_path, name):
+    run, state, root, _ = fake_agent
+
+    def swap(base):
+        os.makedirs(os.path.join(base, "log"), exist_ok=True)
+        os.symlink("elsewhere.md", os.path.join(base, "work", "other.md"))  # this one is fine
+        if len(state["calls"]) == 1:
+            path = Path(base, name)
+            path.unlink(missing_ok=True)
+            path.symlink_to(tmp_path / "away")
+
+    state["during"] = swap
+    assert sorted(r.ok for r in run()) == [False, True, True]
+    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    assert first["outcome"] == "linked folder" and first["detail"].endswith(": " + name)
+    state["during"] = None
+    assert all(r.ok for r in run())  # it is run again
+
+
+def test_a_linked_folder_that_names_the_token_is_reported_as_the_token(fake_agent, tmp_path):
+    run, state, root, _ = fake_agent
+    token = "fake-token-1234567890123"
+
+    def swap(base):
+        if len(state["calls"]) == 1:
+            os.rename(os.path.join(base, "work"), tmp_path / token)
+            os.symlink(tmp_path / token, os.path.join(base, "work"))
+
+    state["during"] = swap
+    assert sum(r.ok for r in run()) == 2
+    first = agent_run.read_jsonl(str(root / "pilot" / "attempts.jsonl"))[0]
+    assert (first["outcome"], first["detail"]) == ("token in output", "token in output: work")
+    assert "report" not in json.dumps(first)
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+def test_preflight_checks_for_linked_folders(fake_agent, tmp_path, monkeypatch, swapped):
+    _, state, _, runtime = fake_agent
+
+    def swap(base):
+        os.rename(os.path.join(base, "home"), os.path.join(base, "h"))
+        os.symlink("h", os.path.join(base, "home"))
+
+    state["during"] = swap if swapped else None
+    process = agent_run.run_process
+    monkeypatch.setattr(agent_run, "run_process", lambda *a: process(*a, on_start=lambda: None))
+    monkeypatch.setattr(agent_run, "SHARED_TMP", str(tmp_path))  # CI also runs on Linux
+    checks = agent_run.preflight(str(tmp_path / "out"), str(runtime), str(tmp_path / "token"))
+    found = [passed for check, passed, _ in checks if "is a link" in check]
+    assert found == [not swapped] * 2
 
 
 def test_the_disclosed_list_also_names_fits_the_ledger_missed(tmp_path):

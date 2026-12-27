@@ -60,6 +60,13 @@ import numpy as np
 _OUTCOME_SOLVE_COND = 1e-7
 # ``linalg.solve_logit`` keeps its working probabilities this far from 0 and 1.
 _LOGIT_PROB_FLOOR = 1e-10
+# Beyond the columns it drops, ``linalg.solve_logit`` truncates only at machine
+# precision.
+_LOGIT_SOLVE_COND = float(np.finfo(np.float64).eps)
+# Smallest eigenvalue ratio of a unit-diagonal Gram matrix that is inverted
+# directly. The error of that inverse is about 1e-16 over the ratio, and every
+# direction is then above the cutoffs of both solves.
+_GRAM_RCOND = 1e-8
 
 __all__ = [
     "drdid_panel_inf_func",
@@ -80,27 +87,96 @@ def _normal_equation_score(
 
     ``kept`` marks the columns the fit kept; among them, directions whose
     singular value is at or below ``rcond`` times the largest one are dropped,
-    as in the fit's own solve: of the unit-norm design, with its rows then
-    weighted (not normalized again). A
+    as in the fit's own solve: of the design with its rows weighted and its
+    columns then scaled to unit norm. A
     nuisance influence function built from it is therefore that of the fit the
-    point estimate used (issue #1006). With ``W^{1/2} (X_kept / norm) = U S V'``
+    point estimate used (issue #1006). With ``W^{1/2} X_kept / norm = U S V'``
     it is ``n W^{-1/2} U S^{-1} V' / norm``, formed without the Gram matrix,
     which squares the condition number and overflows for covariates of tiny
     magnitude. Dropped columns get zeros. ``sqrt_w`` must be positive.
     """
+    return _truncated_score(X, kept, n, rcond, sqrt_w)[0]
+
+
+def _truncated_score(
+    X: np.ndarray, kept: np.ndarray, n: int, rcond: float, sqrt_w: Optional[np.ndarray]
+) -> Tuple[np.ndarray, bool]:
+    """:func:`_normal_equation_score`, and whether ``rcond`` dropped a direction."""
     out = np.zeros(X.shape)
     Xk = X[:, kept]
     if Xk.size == 0:
-        return out
+        return out, False
+    if sqrt_w is not None:
+        Xk = Xk * sqrt_w[:, np.newaxis]
     norm = np.linalg.norm(Xk, axis=0)
     norm[norm == 0] = 1.0
     Xk = Xk / norm
-    if sqrt_w is not None:
-        Xk = Xk * sqrt_w[:, np.newaxis]
     u, sv, vt = np.linalg.svd(Xk, full_matrices=False)
     keep = sv > rcond * sv[0]
     score = n * ((u[:, keep] / sv[keep]) @ vt[keep]) / norm
     out[:, kept] = score if sqrt_w is None else score / sqrt_w[:, np.newaxis]
+    return out, not bool(np.all(keep))
+
+
+def first_stage_score(
+    X: np.ndarray,
+    weights: np.ndarray,
+    kept: np.ndarray,
+    rcond: float,
+    tracker: Optional[list] = None,
+) -> np.ndarray:
+    """``x_i' (X' W X)^+`` per row, on the directions a nuisance fit used.
+
+    An influence function carries the estimation error of a regression or logit
+    fit as ``weight_i * residual_i * x_i' (X' W X)^+ m``, with ``m`` the derivative
+    of the estimate with respect to the coefficients. The inverse must cover the
+    directions of the fit, no more and no fewer: the Gram matrix squares the
+    condition number of ``X``, so a rank rule of its own drops a covariate the fit
+    kept (one with a level far larger than its spread, or a near-copy of another).
+
+    Parameters
+    ----------
+    X : np.ndarray
+        Design including the intercept, shape (n, k).
+    weights : np.ndarray
+        Nonnegative weights ``W``, shape (n,): zero for rows outside the fit.
+    kept : np.ndarray
+        Boolean mask (k,) of the columns the fit kept (finite coefficients).
+    rcond : float
+        Singular-value cutoff of the fit: ``_OUTCOME_SOLVE_COND`` or
+        ``_LOGIT_SOLVE_COND``.
+    tracker : list, optional
+        Gets one entry, the condition number of ``X' W X``, when the fit dropped
+        a column or a direction.
+
+    Returns
+    -------
+    np.ndarray
+        Shape (n, k). Zero for rows of weight zero and for dropped columns; NaN
+        when the weights sum to zero.
+    """
+    out = np.zeros(X.shape)
+    if not np.sum(weights) > 0 or not np.all(np.isfinite(X)):
+        out[:] = np.nan
+        return out
+    fit = weights > 0
+    Xf, w = (X, weights) if np.all(fit) else (X[fit], weights[fit])
+    with np.errstate(all="ignore"):
+        gram = Xf.T @ (w[:, np.newaxis] * Xf)
+        G = gram[np.ix_(kept, kept)]
+        scale = np.sqrt(np.diag(G))
+        G = G / scale / scale[:, np.newaxis]
+    eig = np.linalg.eigvalsh(G) if G.size and np.all(np.isfinite(G)) else np.zeros(1)
+    if eig[0] > _GRAM_RCOND * eig[-1]:
+        score, truncated = np.zeros(Xf.shape), False
+        inverse = np.linalg.solve(G, np.eye(len(G))) / scale / scale[:, np.newaxis]
+        score[:, kept] = Xf[:, kept] @ inverse
+    else:
+        score, truncated = _truncated_score(Xf, kept, 1, rcond, np.sqrt(w))
+    if tracker is not None and (truncated or not np.all(kept)):
+        with np.errstate(all="ignore"):
+            tracker.append(float(np.linalg.cond(gram)))
+    out[fit] = score
     return out
 
 
@@ -217,11 +293,9 @@ def drdid_panel_inf_func(
     )
     # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the
     # fitted p, bounded away from 0 and 1 as in solve_logit's own weights.
-    # Beyond the columns it drops, solve_logit truncates only at lstsq's
-    # machine-precision cutoff.
     p_w = np.clip(p_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
     asy_ps = (D - p_fit)[:, np.newaxis] * _normal_equation_score(
-        X, masks[1], n, max(X.shape) * np.finfo(np.float64).eps, np.sqrt(p_w * (1 - p_w))
+        X, masks[1], n, _LOGIT_SOLVE_COND, np.sqrt(p_w * (1 - p_w))
     )
     inf_treat_1 = dr_treat - w_treat * eta_treat
     M1 = (w_treat[:, np.newaxis] * X).mean(axis=0)
