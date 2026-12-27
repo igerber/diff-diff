@@ -980,30 +980,17 @@ class TestClusterKIncrement:
         assert pair_rank == 59  # sum(levels) - C - 1 = 66 - 6 - 1, C = n_states
         assert pair_rank < naive
 
-    def test_three_dim_increment_inherits_the_documented_d3_approximation(self):
-        """LIMITATION PIN (documented deviation, not an endorsement): for
-        THREE or more absorbed dims the increment inherits absorbed_fe_rank's
-        D3 ``sum(levels) - N + 1`` approximation, which OVER-counts on
-        duplicated/nested triples. On a(5) x b(4) with c == b, cluster = a:
-        the true dummy-space rank is 5 + 4 - 1 = 8 (c adds nothing), so the
-        true increment is 8 - 5 = 3; the formula returns
-        (5 + 4 + 4) - 3 + 1 = 11 -> increment 6. Pinned so the day the exact
-        N-way rank ships (issue #1219; REGISTRY absorbed-FE note) this
-        test fails loudly and flips to the exact value. One- and two-dim
-        increments are exact (the tests above)."""
+    def test_three_dim_increment_ignores_a_duplicated_dim(self):
+        """a(5) x b(4) with c == b, cluster = a: c adds nothing, so the increment is that
+        of the pair, (5 + 4 - 1) - 5 = 3."""
         from diff_diff.utils import absorbed_fe_cr1_k_increment
 
         n = np.arange(80)
         df = pd.DataFrame({"a": n % 5, "b": (n // 5) % 4})
-        df["c"] = df["b"]  # duplicated dim: adds NOTHING to the span
-        inc3 = absorbed_fe_cr1_k_increment(
-            df, ["a", "b", "c"], df["a"].to_numpy(), has_intercept_col=True
-        )
-        inc2_true = absorbed_fe_cr1_k_increment(
-            df, ["a", "b"], df["a"].to_numpy(), has_intercept_col=True
-        )
-        assert inc2_true == 3  # exact two-dim: (5 + 4 - 1) - 5
-        assert inc3 == 6  # the documented D3 over-count (true value: 3)
+        df["c"] = df["b"]
+        for dims in (["a", "b"], ["a", "b", "c"], ["c", "b", "a"]):
+            inc = absorbed_fe_cr1_k_increment(df, dims, df["a"].to_numpy(), has_intercept_col=True)
+            assert inc == 3
 
 
 class TestAbsorbedFeRank:
@@ -1098,17 +1085,14 @@ class TestAbsorbedFeRank:
         )
         assert absorbed_fe_rank(t3, ["a", "b", "c"], has_intercept_col=True) == 10
 
-    def test_three_way_duplicated_dim_is_a_known_over_count(self):
-        """Pinned LIMITATION, not correct behavior: for N>=3 the helper keeps
-        sum(levels-1), which over-counts when dimensions are duplicated/nested
-        (true rank beyond intercept here is 7). Tracked in issue #1219."""
+    def test_three_way_duplicated_dim_counts_once(self):
         from diff_diff.utils import absorbed_fe_rank
 
         rng = np.random.default_rng(0)
         a = rng.integers(0, 5, 400)
         b = rng.integers(0, 4, 400)
         t3 = pd.DataFrame({"a": a, "b": b, "c": b.copy()})
-        assert absorbed_fe_rank(t3, ["a", "b", "c"], has_intercept_col=True) == 10
+        assert absorbed_fe_rank(t3, ["a", "b", "c"], has_intercept_col=True) == 7
 
     def test_zero_weight_rows_do_not_contribute_levels_or_edges(self):
         """REGISTRY guarantee: zero-weight padding is inference-invariant on the
@@ -1272,6 +1256,384 @@ class TestAbsorbedFeRank:
             absorbed_fe_rank(d, ["unit", "time"], has_intercept_col=True)
 
 
+def _three_effect_panel(units, periods, *, interacted=False, drop=0, seed=3):
+    """Units in 12 states (4 regions) and in industries that cross the states."""
+    rng = np.random.default_rng(seed)
+    d = pd.DataFrame(
+        {"unit": np.repeat(np.arange(units), periods), "time": np.tile(np.arange(periods), units)}
+    )
+    d["state"] = d["unit"] % 12
+    d["region"] = d["state"] % 4
+    d["industry"] = rng.integers(0, 4, units)[d["unit"]]
+    d["state_time"] = d["state"] * 100 + d["time"]
+    d["industry_time"] = d["industry"] * 100 + d["time"]
+    d["state_industry"] = d["state"] * 100 + d["industry"]
+    # The pairwise effects identify only a treatment that needs both state and industry.
+    treated = (
+        (d["state"] % 2 == 0) & (d["industry"] % 2 == 0)
+        if interacted
+        else (rng.random(units) < 0.5)[d["unit"]]
+    )
+    d["treated"] = np.asarray(treated).astype(int)
+    d["post"] = (d["time"] >= periods // 2).astype(int)
+    d["y"] = 0.1 * d["unit"] + d["time"] + 2 * d["treated"] * d["post"] + rng.normal(size=len(d))
+    return d.iloc[: len(d) - drop]
+
+
+def _did(d, *, cluster=None, vcov_type="hc1", **kwargs):
+    init = {k: kwargs.pop(k) for k in ("inference", "n_bootstrap", "seed") if k in kwargs}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return diff_diff.DifferenceInDifferences(cluster=cluster, vcov_type=vcov_type, **init).fit(
+            d, outcome="y", treatment="treated", post="post", **kwargs
+        )
+
+
+def _inference(r):
+    return np.array([r.att, r.se, r.t_stat, r.p_value, *r.conf_int])
+
+
+NESTED = ["unit", "state", "time"]
+OVERLAPPING = ["unit", "state_time", "industry_time"]
+PAIRWISE = ["state_time", "industry_time", "state_industry"]
+
+
+class TestThreeOrMoreAbsorbedEffects:
+    """#1219: ``sum(levels) - N + 1`` counted redundant levels twice."""
+
+    @staticmethod
+    def _random_effects(rng):
+        kind = rng.integers(5)
+        if kind == 4:
+            n = rng.integers(8, 60)
+            effects = [rng.integers(0, rng.integers(2, 12), n) for _ in range(rng.integers(3, 5))]
+        else:
+            units, periods = rng.integers(4, 25), rng.integers(2, 8)
+            unit = np.repeat(np.arange(units), periods)
+            time = np.tile(np.arange(periods), units)
+            state = rng.integers(0, rng.integers(2, 6), units)[unit]
+            industry = rng.integers(0, rng.integers(2, 5), units)[unit]
+            state_time, industry_time = state * 100 + time, industry * 100 + time
+            effects = [
+                [unit, state, time],
+                [unit, state_time, industry_time],
+                [state_time, industry_time, state * 100 + industry],
+                [unit, time, state_time, industry],
+            ][kind]
+        keep = rng.random(len(effects[0])) < rng.choice([1.0, 0.8, 0.4])
+        keep[:3] = True
+        return pd.DataFrame({f"e{i}": e[keep] for i, e in enumerate(effects)})
+
+    @staticmethod
+    def _dummy_rank(d, names):
+        if not names:
+            return 0
+        dummies = [np.eye(d[c].nunique())[pd.factorize(d[c])[0]] for c in names]
+        return int(np.linalg.matrix_rank(np.hstack(dummies)))
+
+    def test_rank_equals_the_rank_of_the_dummies(self):
+        from diff_diff.utils import absorbed_fe_rank
+
+        rng = np.random.default_rng(1219)
+        over_counted = 0
+        for _ in range(200):
+            d = self._random_effects(rng)
+            names = list(d)
+            true = self._dummy_rank(d, names)
+            shuffled = list(rng.permutation(names))
+            assert absorbed_fe_rank(d, names, has_intercept_col=False) == true
+            assert absorbed_fe_rank(d, shuffled, has_intercept_col=False) == true
+            over_counted += sum(d.nunique()) - len(names) + 1 > true
+        assert over_counted > 100  # the designs do tell the two rules apart
+
+    def test_disconnected_panel_and_zero_weights(self):
+        from diff_diff.utils import absorbed_fe_rank
+
+        d = _three_effect_panel(24, 4)
+        other = d + 10_000
+        both = pd.concat([d, other], ignore_index=True)
+        one = self._dummy_rank(d, OVERLAPPING)
+        assert absorbed_fe_rank(both, OVERLAPPING, has_intercept_col=False) == 2 * one
+        w = np.r_[np.ones(len(d)), np.zeros(len(other))]
+        assert absorbed_fe_rank(both, OVERLAPPING, has_intercept_col=False, weights=w) == one
+
+    @pytest.mark.parametrize("steps", [12, 21, 60])
+    def test_nearly_redundant_effects_keep_their_rank(self, steps):
+        """Every step doubles the value of the last one, so one direction of the dummies
+        has a singular value near ``2 ** -steps``. The count is exact arithmetic, so it does
+        not matter how small that is."""
+        from diff_diff.utils import absorbed_fe_rank
+
+        rows = [(0, 0, 0), (1, 0, 0)]
+        for k in range(1, steps + 1):
+            rows += [(k, k, 0), (k, 0, k), (k + 1, k, k)]
+        # Unconnected copies must not blur each other.
+        for copies in (1, 16):
+            d = pd.DataFrame(
+                np.vstack([np.array(rows) + 1_000 * i for i in range(copies)]), columns=list("abc")
+            )
+            rank = absorbed_fe_rank(d, list("abc"), has_intercept_col=False)
+            assert rank == copies * (3 * steps + 2)
+
+    def test_one_unlucky_prime_does_not_lower_the_rank(self, monkeypatch):
+        """A chain of cells that forces ``prime * x = 0``: full rank, except modulo that prime."""
+        import diff_diff.utils as du
+
+        prime = 8_388_593
+        rows = [(0, 0, 0), (1, 1, 0), (1, 0, 1)]
+        last = 1
+        for bit in bin(prime)[3:]:
+            for other in [last, 1] if bit == "1" else [last]:
+                new = max(row[0] for row in rows) + 1  # effect of new = last + other
+                rows += [(new, last, other), (new, new, 0), (new, 0, new)]
+                last = new
+        rows.append((last, 0, 0))
+        d = pd.DataFrame(rows, columns=["a", "b", "c"])
+        true = 3 * (last + 1) - 2  # everything but the two shared constants
+        assert du.absorbed_fe_rank(d, ["a", "b", "c"], has_intercept_col=False) == true
+
+        for draws, rank in (([prime, 8_388_587], true), ([prime, prime], true - 1)):
+            primes = iter(draws)
+            monkeypatch.setattr(du, "_draw_prime", lambda rng: next(primes))
+            assert du.absorbed_fe_rank(d, ["a", "b", "c"], has_intercept_col=False) == rank
+
+    def test_level_limit_applies_to_the_best_choice_in_each_part(self, monkeypatch):
+        """All effects have 121 levels, but ``ac`` and ``bc`` have more than ``ab`` in the
+        part that joins the 30 blocks. Leaving ``ab`` out there would exceed the limit."""
+        import itertools
+
+        import diff_diff.utils as du
+
+        block, a, b, c = (z.ravel() for z in np.indices((30, 2, 2, 2)))
+        joined = pd.DataFrame(
+            {
+                "ab": np.where(2 * a + b == 0, 0, 3 * block + 2 * a + b),
+                "ac": 1_000 + 4 * block + 2 * a + c,
+                "bc": 1_000 + 4 * block + 2 * b + c,
+            }
+        )
+        apart = pd.DataFrame({"ab": 1_000 + np.arange(30), "ac": 0, "bc": 0})
+        d = pd.concat([joined, apart], ignore_index=True)
+        assert set(d.nunique()) == {121}
+        true = self._dummy_rank(d, list(d))
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 220)
+        for effects in itertools.permutations(d):
+            assert du.absorbed_fe_rank(d, list(effects), has_intercept_col=False) == true
+
+    def test_many_unconnected_parts_stay_exact(self):
+        """251 blocks of 2 x 2 x 2 cells with pairwise effects, 7 parameters in each: over
+        2,000 levels in all, but few in any connected part. A bound left no inference."""
+        from diff_diff.utils import absorbed_fe_rank
+
+        block, a, b, c = (z.ravel() for z in np.indices((251, 2, 2, 2)))
+        d = pd.DataFrame({"ab": 2 * a + b, "ac": 2 * a + c, "bc": 2 * b + c})
+        d = d.add(10 * block, axis=0)
+        effects = list(d)
+        assert absorbed_fe_rank(d, effects, has_intercept_col=False) == 251 * 7
+        rng = np.random.default_rng(1)
+        d["treated"], d["post"] = rng.integers(0, 2, len(d)), c
+        d["y"] = rng.normal(size=len(d))
+        d["crossed"] = rng.integers(0, 20, len(d))
+        for cluster in (None, "crossed"):
+            assert np.isfinite(_inference(_did(d, cluster=cluster, absorb=effects))).all()
+
+    @pytest.mark.parametrize("limit", [0, 2_000])
+    def test_bounds_above_the_level_limit(self, monkeypatch, limit):
+        """At limit 0 every design with three effects left takes the bounds."""
+        import diff_diff.utils as du
+
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", limit)
+        rng = np.random.default_rng(5)
+        loose = 0
+        for _ in range(150):
+            d = self._random_effects(rng)
+            # Some effects inside the clusters, some across them.
+            cluster = rng.integers(0, 4, len(d))
+            for c in list(d)[: rng.integers(0, d.shape[1] + 1)]:
+                d[c] = d[c] + 1_000 * cluster
+            names = list(d)
+            nested = du.cluster_nested_fe_dims(d, names, cluster)
+            true = self._dummy_rank(d, names)
+            true_increment = true - max(self._dummy_rank(d, nested), 1)
+
+            def counts(dims):
+                return (
+                    du.absorbed_fe_rank(d, dims, has_intercept_col=False),
+                    du.absorbed_fe_rank(d, dims, has_intercept_col=False, lower_bound=True),
+                    du.absorbed_fe_cr1_k_increment(d, dims, cluster, has_intercept_col=True),
+                )
+
+            upper, lower, increment = counts(names)
+            assert counts(list(rng.permutation(names))) == (upper, lower, increment)
+            assert lower <= true <= upper <= sum(d.nunique()) - len(names) + 1
+            assert increment >= true_increment
+            if len(nested) == len(names):
+                assert increment == 0
+            if limit:
+                assert (upper, lower, increment) == (true, true, true_increment)
+            loose += (upper, lower, increment) != (true, true, true_increment)
+        assert (loose > 0) == (limit == 0)
+
+    def test_a_contained_effect_is_exact_above_the_limit(self, monkeypatch):
+        import diff_diff.utils as du
+
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
+        d = _three_effect_panel(60, 4)
+        assert du.absorbed_fe_rank(d, NESTED, has_intercept_col=False) == 60 + 4 - 1
+
+    # ---- fits -------------------------------------------------------------
+
+    @pytest.mark.parametrize("vcov_type", ["classical", "hc1"])
+    @pytest.mark.parametrize("effects", [NESTED, OVERLAPPING, PAIRWISE])
+    def test_absorb_equals_explicit_dummies(self, effects, vcov_type):
+        d = _three_effect_panel(120, 4, interacted=effects is PAIRWISE)
+        absorbed = _did(d, vcov_type=vcov_type, absorb=effects)
+        dummies = _did(d, vcov_type=vcov_type, fixed_effects=effects)
+        assert absorbed.se > 0
+        np.testing.assert_allclose(_inference(absorbed), _inference(dummies), rtol=1e-7)
+
+    @pytest.mark.parametrize("cluster", ["unit", "state"])
+    def test_clustered_fit_ignores_a_contained_effect(self, cluster):
+        d = _three_effect_panel(120, 4)
+        three = _did(d, cluster=cluster, absorb=NESTED)
+        two = _did(d, cluster=cluster, absorb=["unit", "time"])
+        np.testing.assert_allclose(_inference(three), _inference(two), rtol=1e-7)
+
+    @pytest.mark.parametrize("units, periods", [(120, 4), (60, 20)])
+    @pytest.mark.parametrize("inference", ["analytical", "wild_bootstrap"])
+    def test_dummies_inside_the_cluster_are_subtracted_once(self, units, periods, inference):
+        """Subtracting too much gave NaN on the first panel and too small an SE on the second."""
+        d = _three_effect_panel(units, periods)
+        boot = {"inference": inference, "n_bootstrap": 99, "seed": 1}
+        many = _did(d, cluster="region", fixed_effects=["unit", "state", "region", "time"], **boot)
+        two = _did(d, cluster="region", fixed_effects=["unit", "time"], **boot)
+        assert two.se > 0
+        np.testing.assert_allclose(_inference(many), _inference(two), rtol=1e-6)
+
+    def test_absorb_at_the_limit_of_the_sample(self):
+        """12 rows and 8 parameters leave 4 degrees of freedom. The old count took off
+        another 4, one per redundant state effect, and returned NaN."""
+        d = _three_effect_panel(6, 2)
+        d["state"] = d["unit"].clip(upper=4)
+        effects = ["unit", "state", "time"]
+        fit, two = _did(d, absorb=effects), _did(d, fixed_effects=["unit", "time"])
+        assert np.isfinite(_inference(fit)).all()
+        np.testing.assert_allclose(_inference(fit), _inference(two), rtol=1e-7)
+        # Explicit dummies for the same effects are 14 columns, which 12 rows cannot take.
+        with pytest.raises(ValueError, match="Fewer observations"):
+            _did(d, fixed_effects=effects)
+
+    def test_bound_without_df_left_withholds_inference(self, monkeypatch):
+        """2,006 rows, rank 2,002, bound 2,288. With 3 degrees of freedom left p is 0.096;
+        the normal distribution, the fallback for a df that is not positive, gave 0.028."""
+        import diff_diff.utils as du
+
+        block, a, b, c = (z.ravel() for z in np.indices((286, 2, 2, 2)))
+        keep = (a * b * c == 0) | (block < 4)
+        block, a, b, c = block[keep], a[keep], b[keep], c[keep]
+        d = pd.DataFrame(
+            {
+                "block": block,
+                "ab": np.where(2 * a + b == 0, 0, 3 * block + 2 * a + b),
+                "ac": 4 * block + 2 * a + c,
+                "bc": 4 * block + 2 * b + c,
+                "treated": ((a == 0) & (b == 0)).astype(int),
+                "post": c,
+            }
+        )
+        slope = np.where(block < 2, 0.3, np.where(block < 4, 2.3, 1.3))
+        d["y"] = d["treated"] * d["post"] * slope
+        effects = ["ab", "ac", "bc"]
+
+        def fit(convention):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = diff_diff.DifferenceInDifferences(
+                    cluster="block", df_convention=convention
+                ).fit(d, outcome="y", treatment="treated", post="post", absorb=effects)
+            return np.array(_inference(r)), [str(w.message) for w in caught]
+
+        bounded, messages = fit("residual")
+        assert any("too many levels to count" in m for m in messages)
+        assert not any("Using normal distribution" in m for m in messages)
+        assert bounded[0] == pytest.approx(1.3)
+        assert np.isnan(bounded[2:]).all()
+        # The default takes its df from the clusters, so only the SE is affected.
+        by_cluster, messages = fit("cluster")
+        assert np.isfinite(by_cluster).all()
+        assert not any("too many levels to count" in m for m in messages)
+
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 10_000)
+        exact, messages = fit("residual")
+        assert not any("too many levels to count" in m for m in messages)
+        assert exact[3] == pytest.approx(0.0957, abs=1e-4)
+        assert exact[1] < by_cluster[1]
+
+    def test_saturated_fit_stays_nan(self):
+        d = pd.DataFrame({"unit": [0, 0, 1, 1], "time": [0, 1, 0, 1], "y": [0.0, 1.0, 0.5, 4.0]})
+        d["treated"], d["post"], d["state"] = d["unit"], d["time"], 0
+        r = _did(d, absorb=["unit", "state", "time"])
+        assert np.isnan(_inference(r)[1:]).all()
+
+    def test_nested_effects_above_the_limit_leave_the_fit_exact(self, monkeypatch):
+        """Three overlapping effects inside the clusters: the increment is 0, whatever the
+        limit. With explicit dummies the bound may only make the SE larger."""
+        import diff_diff.utils as du
+
+        d = _three_effect_panel(120, 6)
+        rng = np.random.default_rng(8)
+        for c in ("p", "q", "r"):
+            d[c] = d["region"] * 100 + rng.integers(0, 5, len(d))
+        inside = ["p", "q", "r"]
+        exact = _did(d, cluster="region", absorb=inside)
+        boot = {"inference": "wild_bootstrap", "n_bootstrap": 99, "seed": 1}
+        dummies = _did(d, cluster="region", fixed_effects=inside)
+        wild = _did(d, cluster="region", fixed_effects=inside, **boot)
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
+        assert _did(d, cluster="region", absorb=inside).se == pytest.approx(exact.se, rel=1e-9)
+        assert _did(d, cluster="region", fixed_effects=inside).se > dummies.se > 0
+        assert _did(d, cluster="region", fixed_effects=inside, **boot).se > wild.se > 0
+
+    def _lpdid(self, d, absorb):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = diff_diff.LPDiD(pre_window=2, post_window=1, cluster="zone").fit(
+                d, outcome="y", unit="unit", time="time", treatment="treated", absorb=absorb
+            )
+        return r.event_study.set_index("horizon")["se"].dropna()
+
+    @staticmethod
+    def _staggered():
+        rng = np.random.default_rng(2)
+        d = pd.DataFrame(
+            {"unit": np.repeat(np.arange(240), 7), "time": np.tile(np.arange(1, 8), 240)}
+        )
+        first = np.array([0, 4, 5, 6])[rng.integers(0, 4, 240)][d["unit"]]
+        d["treated"] = ((first > 0) & (d["time"] >= first)).astype(int)
+        d["zone"] = d["unit"] % 8
+        d["y"] = 0.1 * d["unit"] + d["time"] + d["treated"] + rng.normal(size=len(d))
+        return d
+
+    def test_lpdid_subtracts_nested_effects_once(self):
+        d = self._staggered()
+        d["city"], d["county"] = d["unit"] % 48, d["unit"] % 24
+        one, three = self._lpdid(d, ["city"]), self._lpdid(d, ["city", "county", "zone"])
+        assert len(one) >= 3
+        pd.testing.assert_series_equal(three, one, rtol=1e-8)
+
+    def test_lpdid_above_the_limit_never_reports_a_smaller_se(self, monkeypatch):
+        import diff_diff.utils as du
+
+        d = self._staggered()
+        rng = np.random.default_rng(4)
+        for c in ("p", "q", "r"):
+            d[c] = d["zone"] * 100 + rng.integers(0, 3, 240)[d["unit"]]
+        exact = self._lpdid(d, ["p", "q", "r"])
+        monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
+        bound = self._lpdid(d, ["p", "q", "r"])
+        assert len(exact) >= 3 and (bound > exact).all()
+
+
 def test_committed_doc_table_matches_generator():
     """The inventory doc's table is GENERATED — assert the committed markdown
     block is byte-equal to ``emit_markdown_table()`` so the doc cannot drift
@@ -1362,6 +1724,38 @@ class TestFixestKExactParity:
         # and the naive count reproduces the R DEFAULT
         naive = (d["state"].nunique() - 1) + (d["state_year"].nunique() - 1)
         assert naive + 2 == g["iid_default"]["df_k"]
+
+    @pytest.mark.parametrize("arm", ["nested", "overlapping", "pairwise"])
+    def test_three_effects_match_k_exact(self, arm):
+        """Unclustered, and with a cluster that crosses all three effects."""
+        from diff_diff.linalg import LinearRegression
+        from diff_diff.utils import (
+            absorbed_fe_cr1_k_increment,
+            absorbed_fe_rank,
+            demean_by_groups,
+        )
+
+        g = self._load()["three_effects"]
+        want = g["arms"][arm]
+        d = pd.DataFrame(g["data"])
+        effects = want["effects"]
+        rank = absorbed_fe_rank(d, effects, has_intercept_col=False)
+        assert 1 + rank == want["iid_k_exact"]["df_k"] < want["iid_default"]["df_k"]
+        crossed = d["crossed"].to_numpy()
+        inc = absorbed_fe_cr1_k_increment(d, effects, crossed, has_intercept_col=False)
+        assert 1 + inc == want["crossed_k_exact"]["df_k"]
+
+        dm, _ = demean_by_groups(d.copy(), ["out", "x"], effects)
+        X, y = dm[["x"]].values, dm["out"].values
+        iid = LinearRegression(include_intercept=False, vcov_type="classical").fit(
+            X, y, df_adjustment=rank
+        )
+        clustered = LinearRegression(include_intercept=False, cluster_ids=crossed).fit(
+            X, y, cluster_k_adjustment=inc
+        )
+        np.testing.assert_allclose(iid.coefficients_[0], want["coef"], rtol=1e-9)
+        for reg, key in ((iid, "iid_k_exact"), (clustered, "crossed_k_exact")):
+            np.testing.assert_allclose(np.sqrt(reg.vcov_[0, 0]), want[key]["se"], rtol=1e-9)
 
 
 # ---------------------------------------------------------------------------

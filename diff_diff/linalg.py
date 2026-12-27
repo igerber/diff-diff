@@ -4673,6 +4673,8 @@ class LinearRegression:
         self.n_params_: Optional[int] = None
         self.n_params_effective_: Optional[int] = None
         self.df_: Optional[int] = None
+        # Set by a caller whose df_adjustment is only an upper bound that uses up df_.
+        self._residual_df_unknown = False
         self.survey_df_: Optional[int] = None
         # Effective cluster count on a clustered fit (None otherwise);
         # feeds the df_convention="cluster" G-1 inference df.
@@ -5466,6 +5468,8 @@ class LinearRegression:
             # parallel with the event-study core's inline ladder (estimators.py,
             # "normal" branch).
             effective_df = None
+        elif self._residual_df_unknown:
+            effective_df = float("nan")  # the caller has warned; NaN inference
         else:
             effective_df = self.df_
 

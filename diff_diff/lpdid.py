@@ -1018,7 +1018,11 @@ class LPDiD(BaseEstimator):
                 )
                 if _nested_lp:
                     _cr1_k_adj_lp = -absorbed_fe_rank(
-                        sample, _nested_lp, has_intercept_col=True, weights=weights
+                        sample,
+                        _nested_lp,
+                        has_intercept_col=True,
+                        weights=weights,
+                        lower_bound=True,
                     )
             try:
                 coef, _, vcov = solve_ols(
