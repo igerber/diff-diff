@@ -55,7 +55,8 @@ error is then far too small. A survey PSU that the design fixes, such as one in 
 enumerated stratum, is exempt. When all data are in one cluster, a
 cluster-robust fit raises ``ValueError``.
 ``DifferenceInDifferences`` knows the units only when ``unit=``,
-``cluster=`` or the PSU of a survey design names them. For one treated unit use :class:`~diff_diff.SyntheticControl` with
+``cluster=`` or the PSU of a survey design names them. If you pass ``unit=`` and the column
+is absent, ``fit()`` raises ``ValueError`` naming it. For one treated unit use :class:`~diff_diff.SyntheticControl` with
 placebo tests, :class:`~diff_diff.SyntheticDiD` with the placebo variance, or
 ``LWDiD(vcov_type="classical")``. Two or three clusters on a side are not withheld, and their
 standard errors are still too small. Fixed effects (``absorb=``, ``fixed_effects=``) that leave

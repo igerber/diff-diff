@@ -87,6 +87,9 @@ did.fit(
 ) -> DiDResults
 ```
 
+For every variance option, `unit=` lets the fit detect a single treated or comparison unit.
+Passing a column name absent from `data` raises `ValueError`.
+
 The `time=` alias for `post=` (`time=` is now the calendar column of a Conley fit) and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
 
 **Usage:**

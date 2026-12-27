@@ -438,7 +438,8 @@ class DifferenceInDifferences(BaseEstimator):
             ``set_params()`` (which return constructor-arg dicts).
             With any ``vcov_type`` it also tells the fit when the treated or the
             comparison side is a single unit: inference is then NaN, with a warning.
-            It has no other effect unless ``vcov_type`` is ``"conley"``.
+            If supplied, ``unit`` must name a column in ``data`` for every
+            variance option. An unknown name raises ``ValueError``.
         time : str, optional
             Name of the calendar period column, for ``vcov_type="conley"`` only
             (``ValueError`` otherwise). The Conley sandwich sums spatial pairs within a
@@ -533,6 +534,8 @@ class DifferenceInDifferences(BaseEstimator):
 
         # Validate inputs
         self._validate_data(data, outcome, treatment, time, covariates)
+        if unit is not None and unit not in data.columns:
+            raise ValueError(f"Unit column '{unit}' not found in data")
 
         # Validate binary variables BEFORE any transformations
         validate_binary(data[treatment].values, "treatment")
@@ -1117,13 +1120,12 @@ class DifferenceInDifferences(BaseEstimator):
                 survey_metadata.df_survey = reg.survey_df_
 
         withheld_reason = None
-        _unit = unit if unit is not None and unit in data.columns else None
         _effects = [*(absorb or []), *(fixed_effects or [])]
         lone = two_by_two(
             data[treatment].to_numpy(),
             data[time].to_numpy(),
             sampling_levels(
-                unit=(_unit, data[_unit]) if _unit is not None else None,
+                unit=(unit, data[unit]) if unit is not None else None,
                 cluster=(user_cluster, data[user_cluster]) if user_cluster is not None else None,
                 psu=getattr(resolved_survey, "psu", None),
                 survey=resolved_survey is not None,

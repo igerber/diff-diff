@@ -297,7 +297,8 @@ where τ is the ATT.
 - **Note:** A standard error at the rounding level of the outcome is withheld, wild
   bootstrap included, see "Numerical conventions (all estimators)". `results.vcov` keeps
   the computed matrix. The same holds when one side is a single cluster or unit (Note "one
-  cluster or unit on a side" there); the units are known when `unit=` is passed.
+  cluster or unit on a side" there). When `unit=` is supplied, the fit uses that column
+  to count units and raises `ValueError` if the column is absent.
 - Optional: Wild cluster bootstrap for small number of clusters
   (`inference="wild_bootstrap"` with `cluster=` — required since 3.9, see the WCR Note)
 - With `absorb=`, the absorbed-FE degrees-of-freedom adjustment uses the
