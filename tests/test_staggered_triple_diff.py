@@ -1083,3 +1083,38 @@ class TestStaggeredGmmCellSEScaling:
         factor = np.sqrt((299 / 300) / (399 / 400))
         assert np.isclose(cell_with["se"], cell_without["se"] * factor, rtol=1e-10)
         assert cell_with["se"] > 0.99 * cell_without["se"]
+
+    @pytest.mark.parametrize(
+        "changes", [[1, 1, 8, 5, 6, 6, 7, 0, 5, 1], [8, 2, 9, 2, 4, 6, 1, 5, 5, 7]]
+    )
+    def test_comparisons_that_agree_exactly_take_the_warned_fallback(self, changes):
+        """No comparison unit moves, so both comparisons are the same and the covariance is
+        singular: equal weights, and the SE of a difference of two means."""
+        cohort = np.repeat([3, 5, 0, 1], 10)
+        unit, time = np.repeat(np.arange(40), 6), np.tile(np.arange(6), 40)
+        y = np.zeros(240)
+        treated = (cohort[unit] == 3) & (time >= 3)
+        y[treated] = np.asarray(changes, dtype=float)[unit[treated]]
+        df = pd.DataFrame(
+            {
+                "unit": unit,
+                "time": time,
+                "cohort": cohort[unit],
+                "eligible": np.tile(np.repeat([0, 1], 5), 4)[unit],
+                "y": y,
+            }
+        )
+        with pytest.warns(UserWarning, match="Singular covariance matrix in GMM"):
+            res = TripleDifference().fit(
+                df,
+                outcome="y",
+                partition="eligible",
+                time="time",
+                unit="unit",
+                first_treat="cohort",
+            )
+        halves = np.split(np.asarray(changes, dtype=float), 2)
+        variance = sum(np.sum((h - h.mean()) ** 2) / 25 for h in halves)
+        cell = res.group_time_effects[(3, 3)]
+        assert cell["effect"] == pytest.approx(halves[1].mean() - halves[0].mean())
+        assert cell["se"] == pytest.approx(np.sqrt(variance * 40 / 39), rel=1e-9)

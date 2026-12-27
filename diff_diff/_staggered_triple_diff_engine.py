@@ -1530,9 +1530,11 @@ class _StaggeredTripleDiffEngineMixin:
         Omega = np.cov(inf_func_matrix)
 
         ones = np.ones(k)
-        try:
+        # By rank: with rounding error in Omega, inv() often returns a meaningless inverse
+        # of a singular matrix instead of raising.
+        if not np.isfinite(Omega).all() or np.linalg.matrix_rank(Omega, hermitian=True) == k:
             Omega_inv = np.linalg.inv(Omega)
-        except np.linalg.LinAlgError:
+        else:
             warnings.warn(
                 "Singular covariance matrix in GMM combination. " "Using pseudoinverse.",
                 UserWarning,
