@@ -4860,9 +4860,19 @@ contract changes.
 - [x] Three-DiD decomposition: DDD = DiD_3 + DiD_2 - DiD_1 (matching R)
 - [x] Influence function SE: std(w3·IF_3 + w2·IF_2 - w1·IF_1) / sqrt(n)
 - [x] Cluster-robust SE via Liang-Zeger variance on influence function
-- [x] ATT and SE match R within <0.001% for all methods and DGP types
+- [x] ATT and SE match R within <0.001% for all methods and DGP types (`dr` with covariates: `triplediff` >= 0.3.0, see the deviation below)
 - [x] Survey design support: all methods (reg, IPW, DR) with weighted OLS/logit + TSL on combined influence functions. Weighted solve_logit() for propensity scores in IPW/DR paths.
-- **Note:** TripleDifference survey SE: for IPW/DR, pairwise IFs incorporate survey weights via weighted Riesz representers (`riesz *= weights`), so the combined IF is divided by per-observation survey weights (`inf / sw`) before passing to `compute_survey_vcov()` to prevent double-weighting. For regression (RA), pairwise IFs are already on the unweighted residual scale (WLS fits use weights internally but the IF is not Riesz-multiplied), so the combined IF passes directly to TSL without de-weighting. The OLS nuisance IF corrections in DR mode use weighted cross-products normalized by subgroup row count `n` (not `sum(weights)`).
+- **Note:** TripleDifference survey SE: the influence function of a row is the derivative of the ATT in
+  the row's relative weight, for every method. A pairwise influence function is the number of rows of
+  its pair times that derivative, so the three are combined with row counts (`w_j = n / n_j`), not
+  weight totals. The survey weight is then already included: `inf / n` goes to
+  `compute_survey_if_variance()` or `compute_replicate_if_variance()` as it is. Without covariates the
+  SE of `reg` equals that of R's `svyglm` three-way interaction. Through 4.3.0 the factors were weight
+  totals, and `reg` applied the weight twice to part of the influence function (#1248).
+- **Deviation from R:** the `dr` SE with covariates equals `triplediff` >= 0.3.0, not older versions. In
+  those, in `DRDID` before 1.4.0 (a single DiD), and here through 4.3.0, the term of the comparison group's pre-period outcome
+  regression had the wrong sign, which matters most when the treated group's covariates shift between
+  the periods (#1268). The effect, and the SE of `reg` and `ipw`, agree with old and new `triplediff`.
 - **Note (vcov_type contract):** `vcov_type` is permanently narrow to `{"hc1"}` per the IF-based variance decomposition. Analytical-sandwich families `{classical, hc2, hc2_bm}` are rejected at `__init__` with a methodology-rooted message citing Ortiz-Villavicencio & Sant'Anna (2025) — the 3-pairwise-DiD decomposition has no single design matrix on which hat-matrix leverage or Bell-McCaffrey Satterthwaite DOF can be defined. `cluster=` continues to invoke Liang-Zeger CR1 on the combined influence function (`(G/(G-1)) · Σ_c (Σ_{i∈c} ψ_i)² / n²`, plain CR1 — no Stata-style `(n-1)/(n-p)` finite-sample factor because the IF has no design-matrix `p` in the OLS sense); `survey_design=` continues to invoke TSL on the combined IF. `vcov_type='conley'` is deferred to the TripleDifference Conley follow-up row in `DEFERRED.md`. See ["IF-based variance estimators vs analytical-sandwich estimators"](#if-based-variance-estimators-vs-analytical-sandwich-estimators) above for the structural taxonomy.
 - **Note:** M-080 position (auto-cluster policy, category b in
   `docs/methodology/variance-conventions.md` "Default clustering roster"; shipped item
@@ -5270,8 +5280,15 @@ confidence bands (sup-t) for event study.
   in aggregate (next Note).
 - **Note:** Full survey design support (pweight only). Survey weights enter
   propensity score estimation (weighted IRLS), outcome regression (WLS), and
-  Riesz representer computation. IF combination weights (w1/w2/w3) use
-  survey-weighted cell sizes. Aggregated SEs use `compute_survey_if_variance()`
+  Riesz representer computation. A pairwise influence function is the number of
+  units of its pair times the derivative of the pairwise ATT in a unit's relative
+  weight, so the combination weights (w1/w2/w3) and the rescaling across comparison
+  groups use unit counts, not weight totals. The GMM weights are held fixed in the
+  influence function of a cell, as in R. Through 4.3.0 the factors were weight
+  totals, which distorted the SE and, through the GMM weights, the ATT (#1248).
+  Known defect, weighted or not: the analytical SE of a single cell with several
+  comparison groups is too small when the panel has cohorts that take no part in
+  the cell (#1256). Aggregated SEs use `compute_survey_if_variance()`
   (TSL) or `compute_replicate_if_variance()` (replicate weights). Per-(g,t)
   SEs follow the CallawaySantAnna per-cell contract
   (`staggered._design_se_for_cell`), applied to the GMM-combined influence
