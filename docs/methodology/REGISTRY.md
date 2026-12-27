@@ -3698,9 +3698,12 @@ Event-study/placebo transformations over ALL periods (Appendix D): demeaning (D.
 
 *Edge cases:*
 - Anchor periods: event-study omits `r = -1` (demeaning) / `r = -2, -1` (detrending); bootstrap excludes them. (Raw-effect exclusion; the public results surface emits observed anchors as `is_reference` rows — see the Standard errors note.)
-- **Note (gapped calendars):** when `r = -1` does not occur (periods two apart), the anchors are the last
-  pre-treatment event times that do occur (one for demeaning, two for detrending). The set is common to
-  all cohorts. With unevenly spaced waves a cohort's own last wave can lie further from its treatment
+- **Note (gapped calendars):** the anchors are the last pre-treatment event times that occur: one for
+  demeaning, two for detrending. On consecutive periods these are `-1`, or `-2, -1`. When one of them does
+  not occur, the next earlier event time takes its place: `-2` for demeaning with periods two apart, and
+  `-4, -1` for detrending when `-1` occurs but `-2` and `-3` do not. Event times come from the calendar of the
+  whole panel, so an anchor is marked also when no treated unit was observed in that wave, as `-1` is on
+  consecutive periods. The set is common to all cohorts. With unevenly spaced waves a cohort's own last wave can lie further from its treatment
   than the common anchor; that cell then stays in the event-time average. It is an ordinary deviation
   from the cohort's pre-treatment fit, with expectation zero under the same assumptions as the other
   placebos.

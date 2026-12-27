@@ -269,8 +269,9 @@ rows, unlike ``TwoStageDiD``'s filtering, so no observations are silently
 lost. Event times are clipped to ``[-horizon_max, +horizon_max]`` before the
 reference is omitted, so with ``horizon_max = 1`` the omitted reference bin
 pools every period at or before calendar ``g - 1 - anticipation`` (periods 0
-to 2 on a panel starting at 0, in the example above). With periods two apart
-the same holds for ``horizon_max = 2``. Under
+to 2 on a panel starting at 0, in the example above). In general the
+lower endpoint is the omitted bin whenever it is the reference period, for
+example with periods two apart, ``horizon_max = 2`` and no anticipation. Under
 ``event_study=True``, ``horizon_max`` must be ``None`` or ``>= 1``;
 ``horizon_max=0`` is rejected, because the single bin ``k = 0`` leaves no
 event-time pair to anchor the reference period (for a single aggregate
