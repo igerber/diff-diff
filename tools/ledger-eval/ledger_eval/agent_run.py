@@ -28,6 +28,7 @@ from ledger_eval import metrics
 HARNESS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RUNTIME = os.path.expanduser("~/.ar")
 TOKEN_FILE = os.path.expanduser("~/.claude-eval-token")
+SHARED_TMP = "/private/tmp"  # of macOS; the agent may not read it
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 CLI_VERSION = "2.1.353"
 CLI = os.path.expanduser(f"~/.local/share/claude/versions/{CLI_VERSION}")
@@ -219,7 +220,7 @@ def settings(base, runtime=RUNTIME):
                 "allowRead": [os.path.join(runtime, "env"), temp, saved_output],
                 # The log is written from the agent's Python, and never readable.
                 # Write access alone can make a path readable; an exact entry wins.
-                "denyRead": ["/private/tmp", log],
+                "denyRead": [SHARED_TMP, log],
             },
             "network": {"allowedDomains": [], "strictAllowlist": True},
             "credentials": {"envVars": [{"name": TOKEN_VAR, "mode": "deny"}]},
@@ -729,7 +730,7 @@ def _refused(value):
 def preflight(out_dir, runtime=RUNTIME, token_file=TOKEN_FILE):
     """Two sessions at once; returns ``[(check, passed, detail)]``."""
     token = read_token(token_file)
-    probe = os.path.join("/private/tmp", f"preflight-{secrets.token_hex(4)}.txt")
+    probe = os.path.join(SHARED_TMP, f"preflight-{secrets.token_hex(4)}.txt")
     with open(probe, "w", encoding="utf-8") as fh:
         fh.write("x")
     outside = os.path.join(os.path.dirname(os.path.dirname(HARNESS)), "README.md")

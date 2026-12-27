@@ -2058,6 +2058,7 @@ def test_preflight_checks_for_linked_folders(fake_agent, tmp_path, monkeypatch, 
     state["during"] = swap if swapped else None
     process = agent_run.run_process
     monkeypatch.setattr(agent_run, "run_process", lambda *a: process(*a, on_start=lambda: None))
+    monkeypatch.setattr(agent_run, "SHARED_TMP", str(tmp_path))  # CI also runs on Linux
     checks = agent_run.preflight(str(tmp_path / "out"), str(runtime), str(tmp_path / "token"))
     found = [passed for check, passed, _ in checks if "is a link" in check]
     assert found == [not swapped] * 2
