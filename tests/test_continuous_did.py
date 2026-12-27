@@ -2569,6 +2569,7 @@ class TestLeverageCorrection:
             fits.append(
                 [curve.se[0] / unit, curve.conf_int_lower[0] / unit, curve.conf_int_upper[0] / unit]
             )
+        assert np.isfinite(fits).all()
         np.testing.assert_allclose(fits[0], fits[1], rtol=1e-6)
         if n_boot == 0:
             A, r, h, s2 = dose_fit(self._cubic(self.ISOLATED, 1.1), dy - dy0.mean())
@@ -2576,6 +2577,29 @@ class TestLeverageCorrection:
             psi = psi - psi.mean()
             want = np.sqrt(160 / 159 * psi @ psi + h * s2 @ A[0] ** 2)
             assert fits[1][0] == pytest.approx(want, rel=1e-6)
+
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("scales", [(1e-80, 1e80), (1e80, 1e-80)])
+    def test_periods_on_very_different_scales(self, scales, n_boot):
+        dose, s = np.repeat([1.0, 0.0], 24), np.tile([1.0, -1.0], 24)
+        data = pd.concat(
+            pd.DataFrame(
+                dict(
+                    unit=np.arange(48),
+                    period=t + 1,
+                    first_treat=np.where(dose > 0, 2, 0),
+                    dose=dose,
+                    outcome=(dose + s) * k,
+                )
+            )
+            for t, k in enumerate((0.0, *scales))
+        )
+        res = self._fit(data, None, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        # The large period's weight is 1/2; h = 1/24 and s^2 = 24/23.
+        want = 0.5e80 * np.sqrt([1 / 23 + 1 / (24 * 23) + 1 / 24, 1 / 12])
+        got = [res.dose_response_att.se[0], res.se]
+        assert got == pytest.approx(want, rel=0.2 if n_boot else 1e-10)
+        assert np.isfinite([*res.conf_int, *res.overall_acrt_conf_int]).all()
 
     def test_seeded_draws_do_not_depend_on_the_grid(self):
         data, _, _ = self._panel(self.ISOLATED, 60, seed=0)

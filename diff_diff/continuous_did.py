@@ -509,13 +509,11 @@ def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> n
             if np.isfinite(q).all():
                 corr = q
     # The panel is balanced and doses and weights are fixed per unit, so the
-    # cells share one dose fit and their loads differ by sigma only.
-    first = pairs[0][0]
-    ratio = np.array([w * (a["sigma"] / first["sigma"]) for a, w in pairs])
-    rows = np.asarray(np.linalg.qr(first["unit"], mode="r"))
-    # One sign convention, so that seeded draws do not depend on the LAPACK build.
-    rows = rows * np.where(np.diagonal(rows) < 0, -1.0, 1.0)[:, np.newaxis]
-    return np.linalg.norm(ratio @ corr) * (rows @ first["target"])
+    # cells share one dose fit and their loads differ by sigma only. Relative to
+    # the largest sigma, so that no ratio overflows.
+    top = max((a for a, _ in pairs), key=lambda a: a["sigma"])
+    ratio = np.array([w * (a["sigma"] / top["sigma"]) for a, w in pairs])
+    return np.linalg.norm(ratio @ corr) * (top["unit"] @ top["target"])
 
 
 # Covariate-adjusted targets the controls do not identify (REGISTRY
@@ -4266,15 +4264,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         loading_i``, with that method's loading, error SD and design factor;
         zero for a unit fitted exactly, which has its own term there. The
         overall ATT does not use the dose fit. Returned as two factors, ``unit``
-        (units x coefficients) and ``target``, whose product is the load.
-        REGISTRY ContinuousDiD Note #18.
+        and ``target``, whose product has the load's sums of squares and cross
+        products over units: ``unit`` is the triangular factor of the units x
+        coefficients matrix. REGISTRY ContinuousDiD Note #18.
         """
         kept = ~np.isnan(cell["beta_hat"])
         targets = np.vstack([cell["dpsi_bar"], cell["Psi_eval"], cell["dPsi_eval"]])[:, kept]
         b = _coef_columns(cell["dose_op"], np.arange(len(h))).T
         size = np.sqrt(np.where(h >= _EXACT_FIT_LEVERAGE, 0.0, h) * cell["factor2"]) * cell["sd"]
         target = np.hstack([np.zeros((targets.shape[1], 1)), targets.T])
-        return {"unit": b * size[:, np.newaxis], "target": target}
+        unit = np.asarray(np.linalg.qr(b * size[:, np.newaxis], mode="r"))
+        # One sign convention, so that seeded draws do not depend on the LAPACK build.
+        unit = unit * np.where(np.diagonal(unit) < 0, -1.0, 1.0)[:, np.newaxis]
+        return {"unit": unit, "target": target}
 
     def _missing_error_terms(
         self,
