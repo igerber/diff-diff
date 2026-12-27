@@ -951,7 +951,8 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             warning, when the covariance of the leads is singular, as with
             fewer clusters or PSUs than leads; use a smaller ``n_leads``. The
             same holds for a survey design without degrees of freedom (one PSU
-            in every stratum). Without
+            in every stratum). They are NaN without a warning when there is no
+            lead to test (``n_leads`` is 0 in the result). Without
             ``survey_design=``, a lead regression with a single cluster raises
             ``ValueError``.
         """

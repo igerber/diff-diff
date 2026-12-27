@@ -749,8 +749,18 @@ class TestJointTestNeedsAFullRankCovariance:
         assert test["lead_coefficients"] == pytest.approx({-2 * step: -0.375})
         lead = _table(result).loc[-2 * step]
         assert lead.att == pytest.approx(-0.375)
-        assert (lead.se > 0.01) == (psu == "block")
-        assert np.isnan(lead[["t_stat", "p_value", "conf_int_lower"]].astype(float)).all()
+        assert lead.se > 0.01 if psu == "block" else 0 <= lead.se < 1e-11
+        inference = lead[["t_stat", "p_value", "conf_int_lower", "conf_int_upper"]]
+        assert np.isnan(inference.astype(float)).all()
+
+        # Without the first wave of the never-treated units, the only lead is a period dummy.
+        dropped = d[(d.arm == 1) | (d.wave > 0)]
+        est = ImputationDiD(pretrends=True, rank_deficient_action="silent")
+        result = est.fit(dropped, *COLS, survey_design=design)
+        with pytest.warns(UserWarning, match="no degrees of freedom"):
+            test = result.pretrend_test()
+        assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
+        assert np.isnan(test["lead_coefficients"][-2 * step])
 
     @pytest.mark.parametrize("step", [1, 2])
     def test_one_cluster_per_arm_on_three_waves(self, step):

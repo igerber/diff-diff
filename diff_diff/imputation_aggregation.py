@@ -1642,19 +1642,10 @@ class _ImputationAggregationMixin:
         else:
             df_denom = max(len(np.unique(cluster_ids)) - 1, 1)
         try:
-            if not np.isfinite(V_gamma).all():
-                # A lead without a coefficient has had the rank warning.
-                no_variance = np.isfinite(gamma) & ~np.isfinite(np.diag(V_gamma))
-                missing = [h for h, m in zip(pre_rel_times, no_variance) if m]
-                if missing:
-                    warnings.warn(
-                        f"pretrend_test: no variance is available for the lead(s) {missing}, "
-                        "so the joint test is undefined and f_stat and p_value are NaN.",
-                        UserWarning,
-                        stacklevel=3,
-                    )
-                raise np.linalg.LinAlgError("the covariance of the leads is not finite")
-            if df_denom <= 0:
+            # A lead without a coefficient has had the rank warning.
+            no_variance = np.isfinite(gamma) & ~np.isfinite(np.diag(V_gamma))
+            missing = [h for h, m in zip(pre_rel_times, no_variance) if m]
+            if df_denom <= 0 and not missing:
                 warnings.warn(
                     "pretrend_test: the survey design has no degrees of freedom (as many "
                     "strata as PSUs), so the joint test is undefined and f_stat and p_value "
@@ -1663,6 +1654,15 @@ class _ImputationAggregationMixin:
                     stacklevel=3,
                 )
                 raise np.linalg.LinAlgError("no degrees of freedom")
+            if not np.isfinite(V_gamma).all():
+                if missing:
+                    warnings.warn(
+                        f"pretrend_test: no variance is available for the lead(s) {missing}, "
+                        "so the joint test is undefined and f_stat and p_value are NaN.",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+                raise np.linalg.LinAlgError("the covariance of the leads is not finite")
             self._require_full_rank_leads(
                 V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
             )
