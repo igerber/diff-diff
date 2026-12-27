@@ -3173,40 +3173,51 @@ def compute_replicate_refit_variance_by_row(
     return vcov, min(n_valid, int(n_est[kept].min())), n_lost, n_partial
 
 
+def rows_that_vary(design: ResolvedSurveyDesign) -> np.ndarray:
+    """Boolean by row: the Taylor variance treats the row's PSU as sampled.
+
+    The design fixes the others (a fully enumerated stratum, for example). A PSU's own
+    stratum decides. Without a PSU column each row is one, and the FPC counts rows.
+    """
+    n = len(design.weights)
+    if design.psu is None:
+        design = replace(design, psu=np.arange(n))
+    layout = _precompute_psu_scaffolding(design)
+    if layout.psu_stratum is None:  # no strata
+        return np.full(n, bool(layout.adjustment_only))
+    assert layout.psu_codes is not None and layout.adjustment_h is not None
+    varies = layout.adjustment_h > 0
+    if design.lonely_psu == "adjust" and layout.singleton_strata is not None:  # whatever the FPC
+        varies = varies | layout.singleton_strata
+    return np.asarray(varies[layout.psu_stratum[layout.psu_codes]])
+
+
 def varying_clusters(
     resolved_survey: ResolvedSurveyDesign,
     clusters: np.ndarray,
     needed: List[int],
     bootstrap: bool,
 ) -> List[int]:
-    """The clusters in ``needed`` that the survey variance treats as sampled.
+    """The clusters in ``needed`` with a row that the survey variance treats as sampled.
 
-    The design fixes the others (a fully enumerated stratum, for example). A cluster's own
-    stratum decides, with the factors of the Taylor variance or the draws of the
-    bootstrap. ``clusters`` are codes 0, 1, ... by row.
+    ``bootstrap``: by the draws of the bootstrap, not the factors of the Taylor variance
+    (:func:`rows_that_vary`). ``clusters`` are codes 0, 1, ... by row.
     """
     from diff_diff.bootstrap_utils import generate_rao_wu_weights
 
-    design = resolved_survey
-    if design.psu is None:  # the draws resample units
-        design = replace(design, psu=clusters)
     if bootstrap:
+        design = resolved_survey
+        if design.psu is None:  # the draws resample units
+            design = replace(design, psu=clusters)
         # Every draw changes the weights of every PSU that it resamples.
         design = replace(design, weights=np.ones(len(clusters)))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            drawn = generate_rao_wu_weights(design, np.random.default_rng(0))
-        moved = np.bincount(clusters, weights=drawn != 1.0) > 0
-        return [k for k in needed if moved[k]]
-    layout = _precompute_psu_scaffolding(design)
-    if layout.psu_stratum is None:  # no strata
-        return needed if layout.adjustment_only else []
-    assert layout.psu_codes is not None and layout.adjustment_h is not None
-    varies = layout.adjustment_h > 0
-    if design.lonely_psu == "adjust" and layout.singleton_strata is not None:  # whatever the FPC
-        varies = varies | layout.singleton_strata
-    first = np.unique(clusters, return_index=True)[1]
-    return [k for k in needed if varies[layout.psu_stratum[layout.psu_codes[first[k]]]]]
+            varies = generate_rao_wu_weights(design, np.random.default_rng(0)) != 1.0
+    else:
+        varies = rows_that_vary(resolved_survey)
+    moved = np.bincount(clusters, weights=varies) > 0
+    return [k for k in needed if moved[k]]
 
 
 def aggregate_to_psu(

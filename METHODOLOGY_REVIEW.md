@@ -979,7 +979,7 @@ and covariate-adjusted specifications.)
 - [x] ATT matches R `triplediff::ddd()` for all 3 methods (DR, RA, IPW) — <0.001% relative difference
 - [x] SE matches R `triplediff::ddd()` for all 3 methods — <0.001% relative difference
 - [x] With-covariates ATT matches R — <0.001% relative difference
-- [x] With-covariates SE matches R — <0.001% relative difference
+- [x] With-covariates SE matches R — <0.001% relative difference (DR: `triplediff` 0.3.0; older versions have a sign error in this SE, see Deviations)
 - [x] Verified across all 4 DGP types from `gen_dgp_2periods()` (different model misspecification scenarios)
 - [x] Influence function-based SE: `SE = std(w3*IF_3 + w2*IF_2 - w1*IF_1, ddof=1) / sqrt(n)`
 - [x] Three-DiD decomposition: `DDD = DiD_3 + DiD_2 - DiD_1` matching R's approach
@@ -1012,17 +1012,21 @@ and covariate-adjusted specifications.)
 1. **Repeated cross-section mode only**: Implementation uses `panel=FALSE`. Panel mode with
    differenced outcomes is not yet implemented; users with balanced panel data and
    time-invariant covariates should compute first differences manually before fitting.
+2. **DR SE with covariates**: equals `triplediff` >= 0.3.0. Older versions, and `DRDID` before 1.4.0, have the
+   wrong sign on the term of the comparison group's pre-period outcome regression (#1268). Compared
+   with 0.3.0 on 2026-12-27: the four `gen_dgp_2periods()` designs and two repeated cross-sections, all
+   methods, relative difference below 1e-8.
 
 **R Comparison Results (panel=FALSE, n=500 per DGP):**
 | DGP | Method | Covariates | ATT Diff | SE Diff |
 |-----|--------|-----------|----------|---------|
 | 1 | DR | No | <0.001% | <0.001% |
-| 1 | DR | Yes | <0.001% | <0.001% |
+| 1 | DR | Yes | <0.001% | <0.001% (0.3.0) |
 | 1 | REG | No | <0.001% | <0.001% |
 | 1 | REG | Yes | <0.001% | <0.001% |
 | 1 | IPW | No | <0.001% | <0.001% |
 | 1 | IPW | Yes | <0.001% | <0.001% |
-| 2-4 | All | Both | <0.001% | <0.001% |
+| 2-4 | All | Both | <0.001% | <0.001% (DR with covariates: 0.3.0) |
 
 ---
 
@@ -1532,7 +1536,7 @@ Goldens at `benchmarks/data/r_conleyreg_conley_golden.json`; generator at `bench
 | Suite | R reference | Scenarios | Agreement |
 |-------|-------------|-----------|-----------|
 | svyglm DiD / TWFE / CS / BRR | `survey::svyglm` / `svydesign` / `svrepdesign`; `did::att_gt` | 10 synthetic (`test_survey_r_crossvalidation.py`) | ATT 1e-4, SE 1% |
-| Estimator validation S1-S4 | `survey::svyglm` (ImputationDiD / StackedDiD / SunAbraham / TripleDifference) | 4 (`test_survey_estimator_validation.py`) | coef 1e-8, SE ≤1.5% (S2 0.77%, S4 0.36% — documented) |
+| Estimator validation S1-S4 | `survey::svyglm` (ImputationDiD / StackedDiD / SunAbraham / TripleDifference) | 4 (`test_survey_estimator_validation.py`) | coef 1e-8, SE ≤1.5% (S2 0.77% — documented), S4 1e-8 |
 | Real data API / NHANES / RECS | `survey` on apistrat / NHANES / RECS-2020 | 13 (A1-A7, B1-B4, C1-C2; `test_survey_real_data.py`) | machine precision, atol 1e-8 |
 
 **Corrections Made:**
@@ -1546,7 +1550,7 @@ Goldens at `benchmarks/data/r_conleyreg_conley_golden.json`; generator at `bench
 - **Deviation from R:** survey df use the simple `n_PSU − n_strata` (Korn-Graubard) convention rather than a Satterthwaite-type approximation (REGISTRY "Survey Degrees of Freedom").
 - **Note:** under a survey design the bootstrap path is PSU-level Hall-Mammen wild clustering (vs R's default analytical TSL); strata-vs-no-strata bit-equality is **not** achievable under the Rust weight backend — the per-stratum numpy loop and the batched `generate_survey_multiplier_weights_batch` call diverge in RNG path, so distributional parity holds at large B but exact agreement at `atol=1e-10` does not (under the NumPy backend a single constant stratum and `strata=None` make the same draw call and the same centering, so their draws agree) (cross-ref REGISTRY HAD Stute survey-bootstrap "Distributional parity, NOT bit-exact").
 - **Note:** the replicate variance factor (`_replicate_variance_factor`) divides by the design replicate count `R`, not the surviving `n_valid`, when some replicate solves drop (the factor is a fixed design constant; a dropped replicate contributes 0 to the sum). `n_valid < 2` returns NaN.
-- **Note:** the documented R-parity SE gaps on the stacked / triple-difference paths are design artifacts — S2 StackedDiD 0.77% (R omits FPC on stacked data), S4 TripleDifference 0.36% (conservative FPC re-resolution), API subpopulation df differs (Python `subpopulation()` preserves all strata vs R `subset()` dropping empty strata — conservative per Lumley 2004) (`docs/benchmarks.rst`).
+- **Note:** the documented R-parity SE gap on the stacked path is a design artifact — S2 StackedDiD 0.77% (R omits FPC on stacked data); the earlier S4 TripleDifference gap of 0.36% was a defect (#1248) and is gone. API subpopulation df differs (Python `subpopulation()` preserves all strata vs R `subset()` dropping empty strata — conservative per Lumley 2004) (`docs/benchmarks.rst`).
 
 **Outstanding Concerns — cross-estimator survey coverage boundary** (intentional, fail-closed `NotImplementedError` deferrals, not bugs; line refs current as of this review — re-grep before relying on them):
 - **Conley + survey_design** (open methodological question — no canonical weighted spatial-HAC under probability sampling): `conley.py:298`, `linalg.py:1367` / `linalg.py:3501`, `spillover.py:3246`.

@@ -44,6 +44,14 @@ MAX_SAMPLE_SIZE = 2**31 - 1
 # ---------------------------------------------------------------------------
 
 
+class _LoneSideError(ValueError):
+    """A replicate without inference because one side is a single cluster or unit."""
+
+
+class _AllLoneSidesError(RuntimeError):
+    """Every replicate was such a :class:`_LoneSideError`: the sample is too small."""
+
+
 @dataclass
 class _EstimatorProfile:
     """Internal profile describing how to run power simulations for an estimator."""
@@ -303,7 +311,8 @@ def _basic_fit_kwargs(
     n_periods: int,
     treatment_period: int,
 ) -> Dict[str, Any]:
-    return dict(outcome="outcome", treatment="treated", post="post")
+    # unit= is for the check that neither side is a single unit.
+    return dict(outcome="outcome", treatment="treated", post="post", unit="unit")
 
 
 def _twfe_fit_kwargs(
@@ -432,6 +441,7 @@ def _survey_basic_fit_kwargs(
         outcome="outcome",
         treatment="ever_treated",
         post="post",
+        unit="unit",
         survey_design=survey_config._build_survey_design(),
     )
 
@@ -1157,7 +1167,7 @@ class SimulationPowerResults(Diagnostic):
     n_simulation_failures : int
         Number of simulations at the primary effect size whose `estimator.fit`
         (or result extraction) raised an exception, or whose standard error
-        was withheld as float64 rounding residue, and was skipped. Lets
+        was withheld (see :func:`simulate_power`), and was skipped. Lets
         callers programmatically detect fragile DGP/estimator pairings; a
         proportional warning is also emitted above a 10% failure rate.
     effect_sizes : List[float]
@@ -2098,6 +2108,9 @@ def simulate_power(
         ``DifferenceInDifferences`` or ``TwoWayFixedEffects`` fit with
         ``vcov_type="conley"`` whose units have several rows with one ``post`` value
         needs the generator's calendar column here, for example ``{"time": "period"}``.
+        With a ``data_generator`` that returns a panel, name its unit column for
+        ``DifferenceInDifferences``, for example ``{"unit": "unit"}``: the fit then
+        recognizes a side that is a single unit.
     result_extractor : callable, optional
         Custom function to extract results from the estimator output.
         Takes the estimator result object and returns a tuple of
@@ -2160,8 +2173,9 @@ def simulate_power(
     3. Repeat n_simulations times
     4. Power = fraction of simulations where p-value < alpha
 
-    A replicate whose standard error the estimator withheld as float64
-    rounding residue (no noise, e.g. ``sigma=0``) has no usable p-value and
+    A replicate whose standard error the estimator withheld (rounding residue
+    of data without noise, e.g. ``sigma=0``, or one cluster or unit on the
+    treated or comparison side) has no usable p-value and
     counts as a failed simulation; ``RuntimeError`` is raised when every
     replicate fails. A NaN p-value for another reason, such as a standard
     error of exactly 0, counts as a non-rejection. This check reads the headline
@@ -2439,7 +2453,7 @@ def simulate_power(
         p_values: List[float] = []
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
-        n_failures = 0
+        n_failures = n_lone = 0
         last_error = "no simulation was run"
 
         for sim in range(n_simulations):
@@ -2536,6 +2550,10 @@ def simulate_power(
                         fit_kwargs = profile.fit_kwargs_builder(
                             data, n_units, n_periods, treatment_period
                         )
+                        if estimator_name == "DifferenceInDifferences":
+                            # Optional there, and a "unit" column of the caller's own
+                            # generator may mean something else.
+                            fit_kwargs.pop("unit", None)
                         fit_kwargs.update(est_kwargs)
                     else:
                         fit_kwargs = dict(est_kwargs)
@@ -2544,7 +2562,10 @@ def simulate_power(
                 # The flag describes the headline ATT; a custom extractor may
                 # score another statistic and decides for itself.
                 if result_extractor is None and getattr(result, "_headline_se_withheld", False):
-                    raise ValueError("standard error at the rounding level of the outcome")
+                    reason = getattr(result, "_inference_withheld_reason", None)
+                    if reason is None:
+                        raise ValueError("standard error at the rounding level of the outcome")
+                    raise _LoneSideError(f"inference withheld: {reason}")
 
                 # --- Extract results ---
                 if result_extractor is not None:
@@ -2587,10 +2608,17 @@ def simulate_power(
                 ZeroDivisionError,
             ) as e:
                 n_failures += 1
-                last_error = f"{type(e).__name__}: {e}"
+                n_lone += isinstance(e, _LoneSideError)
+                last_error = str(e) if isinstance(e, _LoneSideError) else f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
+
+        if n_lone == n_simulations:
+            raise _AllLoneSidesError(
+                "All simulations failed: the sample is too small, or treats too few units. "
+                f"Last error: {last_error}"
+            )
 
         # Warn if too many simulations failed
         failure_rate = n_failures / n_simulations
@@ -2950,7 +2978,7 @@ def simulate_mde(
     ------
     RuntimeError
         If every replicate of a search step fails, including replicates whose
-        standard error is only rounding residue (see :func:`simulate_power`).
+        standard error is withheld (see :func:`simulate_power`).
 
     Examples
     --------
@@ -3186,8 +3214,10 @@ def simulate_sample_size(
     Raises
     ------
     RuntimeError
-        If every replicate of a search step fails, including replicates whose
-        standard error is only rounding residue (see :func:`simulate_power`).
+        If every replicate of a search step fails (see :func:`simulate_power`). A
+        sample size at which every replicate has a single cluster or unit on one side
+        does not stop the search: it counts as power 0, unless it is the largest one
+        tried (the upper end of ``n_range``, or of the automatic range).
 
     Examples
     --------
@@ -3269,10 +3299,15 @@ def simulate_sample_size(
         survey_config=survey_config,
     )
 
-    def _power_at_n(n: int) -> float:
+    def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
-        res = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
-        pwr = float(res.power)
+        try:
+            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
+        except _AllLoneSidesError:
+            # One unit on a side: no p-value at this n, so look at larger samples.
+            if largest:
+                raise
+            pwr = 0.0
         search_path.append({"n_units": float(n), "power": pwr})
         if progress:
             print(f"  Sample size search: n={n}, power={pwr:.3f}")
@@ -3335,7 +3370,7 @@ def simulate_sample_size(
                 estimator_name=estimator_name,
                 survey_config=survey_config,
             )
-        power_hi = _power_at_n(hi)
+        power_hi = _power_at_n(hi, largest=True)
         if power_hi < power:
             warnings.warn(
                 f"Target power {power} not bracketed: power at n={hi} "
@@ -3390,10 +3425,11 @@ def simulate_sample_size(
             # Fall through to bisection with lo..hi bracket
         else:
             hi = max(2 * lo, abs_min, 100)
-            for _ in range(10):
-                if _power_at_n(hi) >= power:
+            for attempt in range(10):
+                if _power_at_n(hi, largest=attempt == 9) >= power:
                     break
-                hi *= 2
+                if attempt < 9:
+                    hi *= 2
             else:
                 warnings.warn(
                     f"Could not bracket required N (power at n={hi} still "

@@ -1287,6 +1287,8 @@ class _PlaceboFit:
         self.n_raised = 0
         self.n_noiseless = 0
         self.errors: Dict[str, int] = {}
+        #: Why the estimator withheld inference, for those of ``n_nan`` where it says so.
+        self.withheld: Dict[str, int] = {}
 
     @property
     def n_lost(self) -> int:
@@ -1311,11 +1313,20 @@ class _PlaceboFit:
                 self.errors[message] = self.errors.get(message, 0) + 1
             raise
         if not _has_scalar_inference(result) or not _has_finite_inference(result):
+            message = _no_inference_message(result)
             self.n_nan += 1
-            raise ValueError("non-finite inference")
+            if getattr(result, "_inference_withheld_reason", None) is not None:
+                self.withheld[message] = self.withheld.get(message, 0) + 1
+            raise ValueError(message)
         if self._capture is not None:
             self._capture.append(_event_study_record(result, intervals=self._intervals))
         return result
+
+
+def _no_inference_message(result: Any) -> str:
+    """What to report for a fit without a finite SE, p-value or interval."""
+    reason = getattr(result, "_inference_withheld_reason", None)
+    return "non-finite inference" if reason is None else f"inference withheld: {reason}"
 
 
 def _clone(estimator: Any) -> Any:
@@ -2959,11 +2970,12 @@ def _preflight(
                 continue
             n_noiseless += 1
             continue
-        if _is_noiseless_window(frame):
+        told = getattr(result, "_inference_withheld_reason", None) is not None
+        if not told and _is_noiseless_window(frame):
             n_noiseless += 1  # zero variance: NaN inference on a window with no noise
             continue
         if first_error is None:
-            first_error = "non-finite inference"
+            first_error = _no_inference_message(result)
     if lost_wave is not None:
         raise ValueError(lost_wave)
     if n_noiseless == _PREFLIGHT_ATTEMPTS:
@@ -3049,7 +3061,8 @@ def _run_cell(
 def _lost_message(adapter: _PlaceboFit) -> str:
     parts = [f"{adapter.n_lost} of {adapter.n_fits} fits lost"]
     if adapter.n_nan:
-        parts.append(f"{adapter.n_nan} with non-finite inference")
+        why = ", ".join(f"{count} x {message}" for message, count in adapter.withheld.items())
+        parts.append(f"{adapter.n_nan} with non-finite inference" + (f" ({why})" if why else ""))
     for message, count in adapter.errors.items():
         parts.append(f"{count} x {message}")
     return "; ".join(parts)
@@ -3808,11 +3821,12 @@ def _preflight_dates(
                 return
             n_noiseless += 1
             continue
-        if _is_noiseless_window(window):
+        told = getattr(result, "_inference_withheld_reason", None) is not None
+        if not told and _is_noiseless_window(window):
             n_noiseless += 1  # zero variance: NaN inference on a window with no noise
             continue
         if first_error is None:
-            first_error = "non-finite inference"
+            first_error = _no_inference_message(result)
     if lost_wave is not None:
         raise ValueError(lost_wave)
     if n_noiseless == len(positions):

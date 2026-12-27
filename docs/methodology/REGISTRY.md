@@ -135,6 +135,63 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   about `1e7` the standard error came out 5 to 11 times too large, zero or NaN. The survey
   (Taylor linearization), two-stage HAD and local-polynomial variances still form
   the squares first (#1078).
+- **Note (one cluster or unit on a side):** an estimate compares a treated and a comparison
+  side, each in its target periods and at its baseline. When any of these four groups of rows
+  is a single cluster or a single unit, the data do not show how that side varies: the fit
+  absorbs its mean, its shock is in no residual, and the standard error is several times too
+  small, whatever the variance estimator (analytical, clustered or not, Conley, wild cluster
+  bootstrap). `DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study),
+  `StackedDiD`, `LPDiD` and `SunAbraham` then keep the estimate, set its standard error,
+  t-statistic, p-value and confidence interval to NaN, and give one warning per fit that names
+  the estimates and the side. No effect, one treated unit with a level shift of its own, 20
+  comparison units (`benchmarks/python/one_cluster_side_repro.py`): `TwoWayFixedEffects`
+  reported a mean standard error of 0.27 against a true spread of 1.36 and p < 0.05 in 71% of
+  panels. The other estimators still report such standard errors (#1133).
+  - What counts as one: the `cluster=` column and the `unit` column are both checked, so a
+    cluster finer than the unit, `cluster=False` or a one-way variance does not get around the
+    rule; with neither, the row. Under a survey design only the PSU counts, or the unit when the
+    design names no PSU, and a PSU that the design fixes (a fully enumerated stratum, or a
+    single-PSU stratum unless `lonely_psu="adjust"`) withholds nothing. Rows without a positive
+    weight do not count. When the design names no PSU and the variance counts rows, a stratum
+    is fully enumerated when all its rows are in the sample. Replicate-weight fits are not
+    checked, because the weights do not say what a PSU is.
+  - All data in one cluster: `DifferenceInDifferences`, `TwoWayFixedEffects` and `SunAbraham`
+    raise `ValueError` ("Need at least 2 clusters"), as before. With `vcov_type="conley"` the
+    column only limits which pairs of rows count, so one label for all rows changes nothing.
+  - Baseline: the reference period where all periods are compared with one, otherwise any row of
+    the same side outside the target. In a fit with unit effects a unit counts only if it has
+    both a target and a baseline row, since its own effect absorbs it otherwise. An effect
+    coarser than the unit (a state) with rows of both sides always counts.
+  - Fixed effects that the user chooses (`absorb=` and `fixed_effects=` of
+    `DifferenceInDifferences`) can leave a side with one unit although it has several: when four
+    of five treated units move to another place as treatment starts, the effects of the places
+    absorb them. The estimate is therefore also withheld when it is not identified without some
+    single cluster or unit. Rows that a survey design fixes stay in for this question. A side
+    that is a single unit already by count is withheld even if the fixed effects absorb the
+    only rows of it that were sampled. It is a
+    rank question answered in floating point: fixed effects that cancel only over a long chain of
+    ever larger terms, or a design too large for a direct solve on which the iterative one does
+    not finish, can go unnoticed.
+  - Periods: `StackedDiD` and `LPDiD(reweight=True)` average effects over sub-experiments or
+    event periods with weights that follow the treated counts, so one of them with a single
+    comparison unit is enough to withhold the estimate. The default `LPDiD` regression gives
+    such a period little weight and is judged over all periods with treated entries: with 3 units
+    entering while 18 are clean and 17 while one is, its mean standard error is 0.62 against a
+    spread of 0.63, and 0.37 against 1.11 with `reweight=True`.
+  - A withheld horizon also leaves the event-study covariance and takes no part in calibrating a
+    sup-t band, except in `SunAbraham` and `StackedDiD`, which keep its row and column as NaN.
+  - `SunAbraham` finds such event times and `cohort_effects` cells by refitting without each cluster or unit (its Note
+    "estimates that rest on one cluster").
+  - Limits. Two clusters on a side, or one that dominates it, still give a standard error that
+    is too small. A covariate can make an estimate depend on one cluster although both
+    sides have several, and in a panel with gaps an estimate can depend on one unit that alone
+    links two periods. `SunAbraham`'s refits see both, `DifferenceInDifferences` with fixed
+    effects sees the second, the other fits neither. `DifferenceInDifferences` knows the
+    units only from `unit=` (or `cluster=`, or the PSU column of a survey design). `wild_bootstrap_se()` called directly gets arrays
+    and does not know the sides.
+  - Built for one treated unit, and not affected: `SyntheticControl` with placebo tests,
+    `SyntheticDiD` with the placebo variance, and `LWDiD(vcov_type="classical")` without
+    bootstrap, which takes the variance from the comparison units under stated assumptions.
 - **Note (standard errors at rounding level):** a positive standard error at or below
   `1e-12` of the outcome's largest magnitude (`max|y|` over the positive-weight outcomes
   that enter the estimate, before any demeaning: an always-treated unit of
@@ -146,12 +203,24 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   Covered so far: `CallawaySantAnna`, staggered `TripleDifference`,
   `DifferenceInDifferences`, `TwoWayFixedEffects` (static and event study), `StackedDiD`,
   `WooldridgeDiD` (analytical inference only: cells, headline and every aggregation),
+  `ContinuousDiD` (overall ATT, overall ACRT, dose curves and event study),
   the pre-treatment leads of `ImputationDiD`
   and the public `LinearRegression` and `wild_bootstrap_se`
   (`RoundingScreen` in `diff_diff/utils.py`); the other estimators are under the known
   limitation below. A coefficient of the last two is in units of `y / x`, so its
   cutoff is `1e-12 * max|y|` divided by the range of its regressor, or by the regressor's
-  largest magnitude when it is constant or the design has no constant column. An
+  largest magnitude when it is constant or the design has no constant column.
+  `ContinuousDiD` slopes are in units of `y / dose`: the cutoff of ACRT(d) is
+  `1e-12 * max|y|` times the sum of the absolute values of the basis derivatives at `d`
+  (about one over the gap to the next dose level, or over the knot spacing), averaged over the
+  cells with their aggregation weights; the overall ACRT averages it over the treated doses.
+  Its `max|y|` runs over the units with positive weight at the two periods of the cells each
+  estimate averages, and the covariate predictions of the treated units,
+  with each term in absolute value because large terms leave residue when they cancel (except
+  where Note #17 computes the cell from exact level means, which leave no residue). It is one value for all doses,
+  because one regression on all the cell's units produces them: when the outcome level of one dose
+  group (or of the controls) is about `1e11` times the noise, inference is withheld at the other
+  doses too, with the warning. An
   estimate whose clustered variance is zero by construction, and comes out as positive residue, is withheld on ordinary data
   too: a unit dummy in a fit clustered by unit, or the effect when each arm is a single
   cluster (reported before with an SE near `1e-14` and p-values near 0). The cutoff withheld none of 1,908 standard errors of ordinary fits
@@ -227,7 +296,8 @@ where τ is the ATT.
 - Optional: Cluster-robust (specify `cluster` parameter)
 - **Note:** A standard error at the rounding level of the outcome is withheld, wild
   bootstrap included, see "Numerical conventions (all estimators)". `results.vcov` keeps
-  the computed matrix.
+  the computed matrix. The same holds when one side is a single cluster or unit (Note "one
+  cluster or unit on a side" there); the units are known when `unit=` is passed.
 - Optional: Wild cluster bootstrap for small number of clusters
   (`inference="wild_bootstrap"` with `cluster=` — required since 3.9, see the WCR Note)
 - With `absorb=`, the absorbed-FE degrees-of-freedom adjustment uses the
@@ -668,7 +738,8 @@ retired at 4.0 with it, row M-007 done).
 
 *Inference:*
 - **Note:** Standard errors at the rounding level of the outcome are withheld, in static
-  and event-study mode, see "Numerical conventions (all estimators)". A withheld period also
+  and event-study mode, see "Numerical conventions (all estimators)", and so are those of
+  estimates with one cluster or unit on a side (Note there). A withheld period also
   leaves the event-study covariance.
 - **Note:** the event-study mode auto-clusters at the unit level from 3.9
   (decision 2026-08-07; new API adopts the section-7 end-state policy
@@ -764,10 +835,31 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   Levels and connectivity are evaluated over POSITIVE-weight rows only, per the
   zero-weight-padding inference-invariance guarantee (see "Weight Type Effects on
   Inference"); the old all-rows `nunique()` count violated that guarantee on
-  weighted fits with inert rows. For 3+ absorbed dimensions the historical
-  `sum(levels - 1)` form is retained (exact for independent connected dims;
-  the general N-way rank is tracked in #1219). Full measured inventory:
+  weighted fits with inert rows. Full measured inventory:
   `docs/methodology/variance-conventions.md`.
+- **Note:** three or more absorbed effects (#1219). An effect contained in another one
+  (state besides unit) adds nothing and is dropped. If more than two effects are left, such as
+  unit, state-year and industry-year, the rank of their dummies is computed in integer arithmetic:
+  the largest effect is removed by its cell counts, separately in each unconnected part of the
+  data, and the matrix left for the other effects is eliminated modulo two primes, of which the
+  larger count is used. The primes are drawn from about 270,000 with a seed from the data, so
+  repeated fits agree. The count is never too high; it is too low only if both primes divide
+  determinants of the design, which has a negligible probability.
+  `absorb=` and `fixed_effects=` then agree wherever the fit with explicit dummies is possible
+  (it raises when the dummies, redundant ones included, make more columns than there are rows),
+  and the count equals `fixest`'s with `ssc(K.exact = TRUE)`
+  (`tests/test_variance_conventions.py::TestFixestKExactParity::test_three_effects_match_k_exact`).
+  The former `sum(levels - 1)` counted redundant levels twice: SEs were too large with
+  `absorb=`, and too small or NaN with `fixed_effects=` when three or more effects were nested in the
+  cluster. **Limits:** with more than two effects left and more than 2,000 levels in those
+  besides the largest within one connected part of the data, a bound is used that can only make the
+  SE larger. When it leaves no residual degrees of freedom, inference that needs them is
+  withheld: the SE is NaN if its scale uses them, and otherwise (clustered fits with
+  `df_convention="residual"`, Conley) the t-statistic, p-value and interval are, with a warning,
+  instead of the usual fallback to the normal distribution. Added ranks subtract the
+  pairwise connected components along the best tree connecting the effects, and subtracted
+  ranks (dummies nested in the cluster) use the best pair. `absorb=` and `fixed_effects=` can then
+  differ slightly.
 - **Note (absorbed-FE variance scale = fixest full-K):** for the *non-clustered* `classical`
   and `hc1` (hetero) variance families, the finite-sample scale (`sse/(n-k)` / `n/(n-k)`) now
   counts the absorbed FE in `k` -- i.e. `K_full = k_visible + df_adjustment` -- matching
@@ -779,7 +871,8 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   (`sum(levels) - C`), which matches `fixest::feols(..., ssc = ssc(K.exact = TRUE))`
   at machine precision but deviates from the fixest DEFAULT
   (`ssc(K.exact = FALSE)`), whose approximate `sum(levels - 1)` count reproduces the
-  library's own pre-2026-07 over-count on exactly those designs. Measured on the
+  library's own pre-2026-07 over-count on exactly those designs. The same holds for three or more
+  effects (Note above). Measured on the
   committed hierarchical golden (`benchmarks/data/fixest_kexact_golden.json`,
   6 states x 5 nested state-years, C = 6): fixest default `df.K = 36` / iid SE
   0.115064780324081 vs `K.exact = TRUE` `df.K = 31` / iid SE 0.111785906348027;
@@ -804,12 +897,9 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   nested-FE convention (`ssc(K.fixef = "nested")`) on connected designs
   (`tests/test_fixest_did_twfe_parity.py`, tightened to ~1e-9). Nested-in-cluster FE are
   dropped exactly as both references do. **Note (deviation from R, exact non-nested rank):**
-  the non-nested term is the exact RANK given the nested set for one- and two-dimensional
-  absorbed sets, extending the D3/K.exact principle above; for THREE or more absorbed dims
-  both ranks inherit the documented D3 `sum(levels) − N + 1` approximation (exact for
-  independent connected dims, an over-count for duplicated/nested triples — same limitation
-  note as D3, tracked in #1219; pinned by
-  `tests/test_variance_conventions.py::TestClusterKIncrement::test_three_dim_increment_inherits_the_documented_d3_approximation`).
+  the non-nested term is the exact RANK given the nested set, extending the D3/K.exact
+  principle above, within the limits of the Note on three or more absorbed effects. Above its
+  level limit the term is an upper bound, and still exactly 0 when every effect is nested.
   On connected designs the exact two-way rank equals the references' per-dim count; on
   DISCONNECTED designs it does not, and NO external reference implements the exact
   composition — fixest's `ssc(K.exact=TRUE)` composes incoherently with its nested drop, and
@@ -885,7 +975,8 @@ This matches the behavior of R's `fixest::feols()` with absorbed FE.
   jwdid/reghdfe + fixest arms) and (b) the internal equality gate — two
   documented-equivalent spellings of the same model must return the same SE (the
   D1 equivalence, which also holds under collinearity drops and on disconnected
-  designs because the kernel `k` is the design RANK). Full map:
+  designs because the kernel `k` is the design RANK; above the level limit for three or more
+  effects the two can differ slightly, see that Note). Full map:
   `docs/methodology/variance-conventions.md` (D1/D2, fixed 3.9).
 
 *Edge cases:*
@@ -2614,11 +2705,14 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   a fully enumerated stratum of two or more PSUs is exempt, also when a single PSU elsewhere
   in the design is adjusted. The Taylor fit reads this from the stratum factors of its
   variance, and the bootstrap from whether a Rao-Wu draw changes the PSU's weights.
-  Not checked: fits without clusters (`cluster=False`, `"hc2"`, `"classical"`, and Conley
-  without `cluster=`, unless they bootstrap, which draws units) and replicate weights, which
-  do not say what a PSU is. The per-cohort SEs in `cohort_effects` are not withheld: that of
-  a cohort in one cluster is too small in the same way, also when every pooled estimate that
-  uses it is fine and no warning is given.
+  Units are checked in the same way as clusters unless each lies in one cluster (then its
+  cluster decides), so the check covers fits without clusters (`cluster=False`, `"hc2"`,
+  `"classical"`, and Conley without `cluster=`) and clusters finer than the unit. Before, one
+  treated and 20 comparison units with `cluster=False` gave a mean SE of 0.28 against a spread
+  of 1.66. A `cohort_effects` cell gets a NaN SE when the refit without some cluster or
+  unit loses its coefficient, also when every pooled estimate that uses it keeps its inference;
+  the warning gives the number of such cells. Not checked:
+  replicate weights, which do not say what a PSU is.
 - **Note (draws without an estimate):** a draw whose refit fails, or that has no treated
   or no never-treated observation with a positive weight, is missing, and so is an event
   time absent from a draw (the overall ATT of that draw is kept: it weights event times by
@@ -3136,7 +3230,7 @@ With `anticipation > 0` both finite cutoffs gain `+ anticipation` (anticipation 
 - **Note (survey weights and the corrective weights - library extension; the paper has no survey weights):** with a survey design the unit masses are survey-weighted: `W_a^D` and `W_a^C` are the sums of the treated and control units' survey weights in sub-experiment `a` (the `w_s * pop_s` sum for population weighting), `pi_a` is the corresponding share (`W_a^D / W^D` for aggregate weighting), and `Q_sa = pi_a / (W_a^D / W^D)` or `pi_a / (W_a^C / W^C)`. The regression weight is `Q_sa * w_s`, so both arms carry `pi_a` in survey-weighted mass and the target is the design-weighted trimmed aggregate ATT `sum_a pi_a ATT(a, a+e)`. With uniform weights this is the unweighted estimator. The library previously formed `Q_sa` from raw unit counts, which left the treated arm on survey-weighted shares and the control arm on a mix of both: unit-constant weights of 1.5 / 0.5 / 1 across two cohorts and the controls returned an ATT of 2.46 for a true 2.50 on a noiseless panel. Survey columns must be constant within a unit (`ValueError` otherwise): a weight that changes over a unit's rows changes each event-time cell's weighted composition exactly as a missing row does (2.6174 for a true 2.5 with positive time-varying weights). A sub-experiment with no treated mass, no control mass, or a zero target share (all its units at weight 0; zero treated population) gets `Q = 0` on every row and is left out of the totals: it contributes nothing, its rows stay in the stack so the design is unchanged, it remains in `groups` / `n_sub_experiments` / the unit counts (which describe the stack), and `fit()` names it in a `UserWarning`. The Taylor-linearized variance conditions on the realized shares, as the analytical cluster-robust variance conditions on the unit-count shares; replicate refits recompute `Q` from each replicate's weights, and a replicate with no effective sub-experiment is dropped and counted. Cross-checked against an independent R implementation of the same formula with `survey::svyglm` (`benchmarks/R/benchmark_survey_estimators.R`, scenario S2: ATT agrees to 1e-11).
 - **Note (clean controls under anticipation):** library extension; Wing et al. (2024) assume no anticipation (Assumption 1) and state the clean-control rules for that case. With `anticipation = k > 0` a later adopter starts responding at `A_s - k`, so it is a clean control for event `a` only if that date falls after the event window closes: `A_s - k > a + kappa_post`, i.e. `A_s > a + kappa_post + k` (`not_yet_treated`), and `A_s > a + kappa_post + kappa_pre + k` (`strict`, which keeps the later cohort's own window, now starting at `A_s - kappa_pre - k`, disjoint from this one). `never_treated` is unaffected. IC2 and the stack builder apply the same rule through one helper, so an event whose only later cohort is inside the cutoff is trimmed. This matches the not-yet-treated rule of `CallawaySantAnna` under anticipation. Before this rule the cutoff ignored `anticipation`: on a noiseless balanced panel (periods 0-8, equal-sized cohorts 3, 6 and never-treated, an effect of 2 starting one period before adoption, `kappa_pre = kappa_post = 2`, `anticipation = 1`) cohort 6 was a control for cohort 3 through period 5 while already responding, giving 1.5 at event time 2 and an overall ATT of 1.875; both are now 2 exactly. Under `strict` a control was responding inside the window only when `anticipation > kappa_pre`, but the control set changes for any later cohort with `a + kappa_post + kappa_pre < A_s <= a + kappa_post + kappa_pre + anticipation`, which the new cutoff drops so that the cohort's own window (which now starts `anticipation` periods earlier) stays disjoint from this one. Fits with the default `anticipation = 0` are unchanged. Under `survey_design=` a cohort that the cutoff leaves out of every sub-experiment stays in the design (survey-domain Note below). Each fit records the rule on `StackedDiDResults.control_cutoff_includes_anticipation` (`True`); a result saved by diff-diff 4.1.0 or earlier has no such record (`None` after loading). The report descriptions (`describe_target_parameter`, the `BusinessReport` assumption block) state the adjusted cutoff only for a result that records it. For a not-yet-treated or strict result with `anticipation > 0` and no record they show the earlier cutoff, label it unverified and say to rerun the fit if it came from one of those versions.
 - **Note (survey PSU without an explicit `psu`):** applies to Taylor-linearized variance only (replicate-weight designs take their variance from the replicate weights and use no PSU). Under `survey_design=` with no `psu` column the Taylor-linearized variance treats each ORIGINAL unit as its own PSU, for either value of `cluster`. `cluster="unit_subexp"` does not apply to the survey variance (a `UserWarning` says so): a unit that serves in several sub-experiments is one sampled unit, and the number of `(unit, sub-experiment)` pairs moves with the stack, so pairs are not sampling units and an FPC cannot be checked against them. An explicit `survey_design.psu` still overrides `cluster`, as before. Before this rule `cluster="unit_subexp"` injected the pairs as PSUs. Measured on periods 0-8, cohorts 3, 6 and never-treated, three strata with two units per cohort, FPC 8 per stratum, `kappa_pre = kappa_post = 2`, `anticipation = 1`, treatment effects of 1.5 and 2.5 within each cohort and stratum: the pairs gave 24 PSUs (8 per stratum, read as a census against the FPC), SE 0 and 21 survey df, where the six sampled units per stratum give SE 0.07906 and 15 df, which is what the fit now returns and what `psu=<unit column>` returns. The unit column is declared as the PSU before the design is resolved on the supplied panel, so implicit unit PSUs pass through the same validation as an explicit `psu`, against the FULL supplied sample and not only the units that reach the stack: a stratum with a single PSU warns under `lonely_psu="remove"`, and an FPC below a stratum's PSU count raises `ValueError` (both were skipped when the PSU was injected after resolution). Fits with the default `cluster="unit"` on designs that pass those checks, and fits with an explicit `psu`, are unchanged.
-- **Note (one-cluster: an arm in a single PSU under `survey_design=`):** under Taylor linearization, when all treated units in the stack, or all clean controls, with positive weight belong to one sampled PSU, `fit()` keeps the estimates, sets the SE, t-statistic, p-value and confidence interval of every event time and of the overall ATT to NaN, and warns with the name of the arm. The regression fits that PSU's event-time means exactly, so its shock is in no residual, and the data do not show how that side varies between PSUs. Every unit is in all event times of its window, so the condition is the same for every contrast. It applies whatever leaves the arm with one PSU: the design itself, a missing window, or a trimmed event. A PSU that the design does not treat as sampled does not count (a fully enumerated stratum, or a single-PSU stratum unless `lonely_psu="adjust"`), as in the SunAbraham Note "estimates that rest on one cluster". Taylor linearization only: replicate weights do not name their PSUs, so such an arm is not recognized and the SE is too small (#1133). On 200 simulated panels of 41 units in which one treated unit has a complete window, the spread of the ATT is 1.04 and the mean SE was 0.22; with one complete control, 1.02 and 0.21. Fits without a survey design are not covered (#1133).
+- **Note (one cluster or unit on a side):** `fit()` withholds all inference (overall and every event time) when the treated units of the stack, or the clean controls of any sub-experiment, with positive weight are a single unit or, under a survey design, a single sampled PSU; see "Numerical conventions (all estimators)". Every unit is in all event times of its window, so the condition is the same for every contrast. It applies whatever leaves one unit: the data, a missing window, or a trimmed event. One sub-experiment is enough because the Q-weights give its control mean the share of its treated units: with one never-treated unit, 3 units treated at period 3 and 17 at period 6 (`control_group="not_yet_treated"`), the mean SE was 0.35 against a spread of 1.13. Replicate weights do not name their PSUs, so such a fit is not recognized and the SE is too small (#1133). On 200 simulated panels of 41 units in which one treated unit has a complete window, the spread of the ATT is 1.04 and the mean SE was 0.22; with one complete control, 1.02 and 0.21.
 - **Note (zero survey degrees of freedom):** when the Taylor-linearized design has `df_survey = n_PSU - n_strata = 0` (for example one PSU per stratum under `lonely_psu="adjust"`), the variance is not identified for inference. `fit()` reports the estimates and standard errors, sets every t-statistic, p-value and confidence interval to NaN (overall and per event time) and warns. Before this rule the df was clamped to 1 and the fit reported t(1) inference: p = 0.079 with a finite interval on a six-unit, six-stratum panel. `SunAbraham` still clamps the df to 1 for its aggregates; aligning it is tracked in `TODO.md`.
 - **Note (complete event windows):** a unit enters sub-experiment `a` only if it has an observation at every integer event time of the window `[-kappa_pre - anticipation, kappa_post]`. Equation 3's coefficients are contrasts of (treated x event-time) and (control x event-time) cell means, and those equal within-unit changes only when the same units sit in every cell. Wing et al. (2024) build the stack that way (Section 5.1: "In each sub-experiment, each unit will be observed for kappa_pre + kappa_post + 1 time periods"), define `N_a^D` / `N_a^C` as unit counts fixed over event time, and prove that the Q-weighted regression recovers `theta_kappa^e` under that fixed composition; the paper prescribes nothing for missing rows. On a ragged panel `fit()` therefore excludes, sub-experiment by sub-experiment, the units that are not observed across the whole window (a control can be kept in one sub-experiment and excluded from another) and emits one `UserWarning` with the per-event "kept of eligible" counts. The estimand is then the trimmed aggregate ATT over the units observed across their whole window: `N_a^D` counts those units, and `n_treated_units`, `n_control_units` and `stacked_data` reflect them. An adoption event left without a complete treated unit or a complete clean control - including an event whose window contains a calendar period that no unit observes - is dropped with a `UserWarning` naming the reason and is reported in `trimmed_groups`, not `groups`. If no event is left `fit()` raises `ValueError`; when integer periods between the first and last are absent from the panel the message names them and advises re-indexing `time` to consecutive integers (the list is computed only for spans of at most 10,000 periods, so a datetime-coded column is reported by its span). Because every sub-experiment then holds the same units at every event time, the observation-count `aggregate` Q-weights equal the paper's unit-count formula exactly. Before this rule a ragged panel returned shifted estimates with no warning: on a noiseless panel with a true ATT of 2.5 (cohorts 4 and 6, `kappa_pre = kappa_post = 2`), one never-treated observation missing gave 2.4978, 5% of rows missing at random 2.6020, half of one cohort missing its `e = -1` row 2.2965, and a calendar period absent for every unit 1.7667 or 2.6833 depending on the period; all of these now return 2.5 exactly or raise.
 - **Note (survey-domain: the stack is a domain of the sample):** Wing et al. (2024) have no survey design; this is the library's rule, the one of *Subpopulation Analysis*. A unit can have no row in the stack: its cohort is trimmed and is no one's clean control, the `anticipation` term excludes it, it has no complete window, or its adoption event cannot be formed. Under `survey_design=` such units leave the regression as they do without a design (same warnings, same estimand), and stay in the design with zero scores. The design is resolved once, on the supplied panel, before never-treated codes `0` and `inf` are made one, so a cohort column that also names the strata or PSUs keeps both codes apart. By route: (a) **Taylor linearization:** the scores `Q_sa * w_s * X * u` of a unit are summed over all its copies within its PSU; strata, PSU counts, stratum means, FPC fractions, the lonely-PSU rule and `df_survey = n_PSU - n_strata` use every sampled PSU and stratum, including those with no stacked row (the *Subpopulation Analysis* "Deviation from R" on df applies). When every stacked unit with positive weight lies in a single-PSU stratum under `lonely_psu="remove"`, the SE is NaN. (b) **Replicate weights:** a unit outside the stack changes no replicate estimate, so the variance and the replicate df use the replicate weights of the stacked rows. (c) **`survey_metadata`:** `n_psu`, `n_strata` and `df_survey` describe the full design; the weight summaries describe the stacked rows. Point estimates, the composition of `Q_sa` with the survey weights, and fits in which every unit has a stacked row are unchanged. Before this rule the design was resolved on the stacked rows and the cases above, except trimming by IC1 / IC2, were refused. On a stratified census (periods 0-8, cohorts 3, 8 and never-treated, three strata with two single-unit PSUs per cohort, FPC 6 per stratum, `strict`, `kappa_pre = kappa_post = 2`, `anticipation = 1`) the 12 PSUs in the stack alone give SE 0.136 with 9 df; the fit returns SE 0 with 15 df. The SEs equal a hand computation (`TestStackedDiDSurveyDomain`) and R `survey::svyglm` on `subset(design, in_stack)`, with and without FPC. In 3,000 simulated samples (4 strata of 30 two-unit PSUs, 45% of PSUs outside the stack) the sampling SD of the ATT was 0.425, the root mean square SE 0.415 (0.406 on the stacked rows) and the coverage of the 95% interval 94.0% (93.3%).
@@ -3468,9 +3562,10 @@ The paper specifies no standard-error formula (Section 1 defers to "standard, we
 6. **Note (pooled estimand):** The pooled pre/post ATT (the headline `results.att` is the pooled-post row) is the **unit-equal-weighted average of each unit-event-time's mean long difference** over the window - `mean_h(y_{i,t+h}) - baseline_{i,t}`, one observation per (unit, event-time), regressed on the treatment-switch indicator with event-time fixed effects on the **fixed-composition** sample (only units observing *every* pooled target, with clean controls required through `max(h)`). This equals the mean of the per-horizon event-study coefficients on a balanced panel. **PR-B2 validated it against the authors' runnable R reference**: the pooled estimand matches the authors' own R pooled recipe (`danielegirardi/lpdid`: a `slider` window-mean minus `y_{t-1}` on the clean-through-window-end sample) to ~1e-13 (`tests/test_methodology_lpdid.py::test_pooled`). A prior version of this note speculated the authors used a horizon-**stacked** pooled regression; the authors' R reference in fact uses this same fixed-composition mean-long-difference, so that speculation was incorrect. Unlike the event-study variants (where `alexCardazzi` is a cross-check gate), pooled is anchored to the authors' recipe **only**: `alexCardazzi`'s pooled uses a **laxer** clean-control window, so it differs and is recorded in the golden `meta` for transparency, not as a parity target.
 7. **Deviation from R:** `no_composition` is intentionally more faithful to the paper's fixed-composition intent (Section 3.6) than the R packages: it fixes the realized sample across *all* post horizons (every post coefficient shares one sample, even on unbalanced panels) and excludes cohorts with `p_g > T-H`, whereas `alexCardazzi/lpdid` uses a looser per-horizon sample and a stricter `treat_date < T-H` cutoff. It therefore has **no exact R-package anchor** and is validated by the pure-Python tests in `tests/test_lpdid.py` (the R-parity golden omits it; `alexCardazzi`'s looser-semantics value is recorded in the golden `meta`).
 8. **Note (survey design):** Complex-survey support (`survey_design=SurveyDesign(...)`, PR-D1) covers the **variance-weighted default path** (`reweight=False`, with or without direct-inclusion covariates): each horizon's long-difference regression is fit by WLS on the survey probability weights, and the SE is the stratified-PSU **Taylor-linearization (Binder 1983 TSL)** sandwich `meat = sum_h (1-f_h)*(n_h/(n_h-1))*sum_j (S_hj - S_h_bar)(S_hj - S_h_bar)'` with `df = n_PSU - n_strata`, reusing the shared `diff_diff/survey.py` helpers (`compute_survey_vcov` / `_compute_stratified_psu_meat`). The design is re-resolved on each realized (post-clean-control) sample so weights/strata/PSU align with the regression rows; with no explicit PSU the unit (LP-DiD's default cluster) is injected as the PSU. Supports pweight + strata + PSU + FPC + lonely-PSU handling. It **rejects** `survey_design` combined with `reweight=True` (the equally-weighted / regression-adjustment IF path has no validated survey reference - the same gap as the RA SE in Deviation #2), replicate-weight designs, and non-pweight (fweight/aweight) types, each a deferred follow-up. The non-survey path is byte-for-byte unchanged (gated on `survey_design is None`). **PR-D2 validated all three survey paths end-to-end against `survey::svyglm`** - per-horizon point/SE/df + pooled for the variance-weighted full design (strata+PSU+FPC), the weights-only unit-injected-PSU design, and the direct-covariate variant (`tests/test_methodology_lpdid.py::TestLPDiDSurveyParityR`; point ~1e-6, SE ~1e-5, df exact via the per-design `n_PSU - n_strata` / `n_PSU - 1` formula). `svyglm` is itself the reference implementation of the Binder TSL sandwich, so it anchors the variance directly (no third-party survey-package gate is needed); the clean-sample construction is independently cross-checked in the generator (the unweighted variance-weighted event study matches `alexCardazzi/lpdid` to <1e-8, and selection is weight-independent). A dedicated survey panel (`benchmarks/data/lpdid_survey_panel.csv`, own seed) keeps the absorbing / non-absorbing goldens byte-identical.
-9. **Note (clustered CR1 k, nested dummy blocks — 3.9 K_reference):** LPDiD's per-horizon design carries two built-in dummy blocks — the `_event_time` (time-FE) dummies added under `include_time_fe=True` and the inline `drop_first` `absorb=` dummies. The authors' reference recipe ABSORBS the time FE (`feols(... | time, vcov = ~unit)`, `benchmarks/R/generate_lpdid_golden.R`), so both blocks follow the nested convention: when a block is nested in the raw `cluster` (e.g. a time-like cluster for `_event_time`, or an absorb dim coarser than the cluster), its rank is SUBTRACTED from the CR1 factor's `k` via a negative `cluster_k_adjustment`, converging on the same `K_reference` accounting as `feols`/`reghdfe`. Non-nested configs are no-ops (unit clustering leaves `_event_time` non-nested → adjustment 0, preserving bit-identical Rust-lane output). The solve's broad `except (ValueError, ZeroDivisionError)` re-solve re-raises `InvalidClusterKAdjustment` so a contract violation can never degrade to a silent `se=NaN` (`tests/test_variance_conventions.py::TestKReferenceConvergence::test_lpdid_never_swallows_the_contract_raise`). The `t(G-1)` tail reference (Note 1) is unchanged and is, since 3.9, the `df_convention="cluster"` DEFAULT (see Note 1's knob addendum).
+9. **Note (clustered CR1 k, nested dummy blocks — 3.9 K_reference):** LPDiD's per-horizon design carries two built-in dummy blocks — the `_event_time` (time-FE) dummies added under `include_time_fe=True` and the inline `drop_first` `absorb=` dummies. The authors' reference recipe ABSORBS the time FE (`feols(... | time, vcov = ~unit)`, `benchmarks/R/generate_lpdid_golden.R`), so both blocks follow the nested convention: when a block is nested in the raw `cluster` (e.g. a time-like cluster for `_event_time`, or an absorb dim coarser than the cluster), its rank is SUBTRACTED from the CR1 factor's `k` via a negative `cluster_k_adjustment` (with three or more overlapping nested blocks and more than 2,000 levels, a lower bound on it: see the TwoWayFixedEffects Note on three or more absorbed effects), converging on the same `K_reference` accounting as `feols`/`reghdfe`. This applies when a horizon's sample has more rows than its design has columns (intercept, treatment, covariates and all dummies, redundant ones included). With as many rows as columns the horizon has no SE, and with fewer the fit raises, even where the rank would leave residual degrees of freedom (#1283). Non-nested configs are no-ops (unit clustering leaves `_event_time` non-nested → adjustment 0, preserving bit-identical Rust-lane output). The solve's broad `except (ValueError, ZeroDivisionError)` re-solve re-raises `InvalidClusterKAdjustment` so a contract violation can never degrade to a silent `se=NaN` (`tests/test_variance_conventions.py::TestKReferenceConvergence::test_lpdid_never_swallows_the_contract_raise`). The `t(G-1)` tail reference (Note 1) is unchanged and is, since 3.9, the `df_convention="cluster"` DEFAULT (see Note 1's knob addendum).
 10. **Note (to_dataframe schema, 4.0, [M-093] item 8b):** `to_dataframe(level='event_study')` returns `build_event_study_surface(self).to_dataframe()` - the unified `EVENT_STUDY_SCHEMA` frame (`horizon -1` the `is_reference` row; `n` = observations) - instead of a copy of the native per-horizon frame, which stays available as the `event_study` attribute (it keeps `n_clusters`); a fit with `only_pooled=True` raises `event_study dataframe was not computed`, and a zero-row stored frame raises the builder's absent-surface error (through 3.x it passed through as an empty frame). `'pooled'` is unchanged.
 11. **Note (input contract IC-03, missing outcomes):** a missing outcome (`NaN`, or a missing value in a nullable column) is accepted and treated as unobserved, with a `UserWarning` at entry naming the column and the count. The row is kept: it still supplies treatment status and timing (entry detection, the absorbing check), and it can anchor a long difference `y[t+h] - y[t-1]` that does not use its own outcome. A long difference or integer-`pmd` premean baseline that needs a missing outcome is skipped; `pmd="max"` averages the observed prior outcomes. An infinite outcome is refused with `ValueError` at entry. Known gaps (`n_obs`, `n_treated_units`, `n_control_units` and the `only_event` `n_clusters` count units or rows with no observed outcome) are tracked in `TODO.md` (IC-03, slice 2b).
+12. **Note (one cluster or unit on a side):** a horizon or pooled window whose treated entries, or whose clean controls, are a single unit or cluster keeps its estimate and has NaN inference, with one warning per fit. Only event periods with both treated entries and clean controls of positive weight count, since the others identify nothing. With `reweight=True` (regression adjustment included) one event period with a single clean control is enough; see "Numerical conventions (all estimators)" for the rule and the measurements.
 
 ### Implementation Checklist
 
@@ -4863,9 +4958,22 @@ contract changes.
 - [x] Three-DiD decomposition: DDD = DiD_3 + DiD_2 - DiD_1 (matching R)
 - [x] Influence function SE: std(w3·IF_3 + w2·IF_2 - w1·IF_1) / sqrt(n)
 - [x] Cluster-robust SE via Liang-Zeger variance on influence function
-- [x] ATT and SE match R within <0.001% for all methods and DGP types
+- [x] ATT and SE match R within <0.001% for all methods and DGP types (`dr` with covariates: `triplediff` >= 0.3.0, see the deviation below)
 - [x] Survey design support: all methods (reg, IPW, DR) with weighted OLS/logit + TSL on combined influence functions. Weighted solve_logit() for propensity scores in IPW/DR paths.
-- **Note:** TripleDifference survey SE: for IPW/DR, pairwise IFs incorporate survey weights via weighted Riesz representers (`riesz *= weights`), so the combined IF is divided by per-observation survey weights (`inf / sw`) before passing to `compute_survey_vcov()` to prevent double-weighting. For regression (RA), pairwise IFs are already on the unweighted residual scale (WLS fits use weights internally but the IF is not Riesz-multiplied), so the combined IF passes directly to TSL without de-weighting. The OLS nuisance IF corrections in DR mode use weighted cross-products normalized by subgroup row count `n` (not `sum(weights)`).
+- **Note:** TripleDifference survey SE: the influence function of a row is the derivative of the ATT in
+  the row's relative weight, for every method, unless `pscore_trim` clips fitted propensities: then
+  the SE of `ipw` and `dr` is only approximate, weighted or not (known defect, #1265). A pairwise influence function is the number of rows of
+  its pair times that derivative, so the three are combined with row counts (`w_j = n / n_j`), not
+  weight totals. The survey weight is then already included: `inf / n` goes to
+  `compute_survey_if_variance()` or `compute_replicate_if_variance()` as it is. Without covariates the
+  Taylor-linearized SE of `reg` equals that of R's `svyglm` three-way interaction. With replicate
+  weights the library reweights the influence function and does not refit per replicate, as R does;
+  the two differ in small samples. Through 4.3.0 the factors were weight
+  totals, and `reg` applied the weight twice to part of the influence function (#1248).
+- **Deviation from R:** the `dr` SE with covariates equals `triplediff` >= 0.3.0, not older versions. In
+  those, in `DRDID` before 1.4.0 (a single DiD), and here through 4.3.0, the term of the comparison group's pre-period outcome
+  regression had the wrong sign, which matters most when the treated group's covariates shift between
+  the periods (#1268). The effect, and the SE of `reg` and `ipw`, agree with old and new `triplediff`.
 - **Note (vcov_type contract):** `vcov_type` is permanently narrow to `{"hc1"}` per the IF-based variance decomposition. Analytical-sandwich families `{classical, hc2, hc2_bm}` are rejected at `__init__` with a methodology-rooted message citing Ortiz-Villavicencio & Sant'Anna (2025) — the 3-pairwise-DiD decomposition has no single design matrix on which hat-matrix leverage or Bell-McCaffrey Satterthwaite DOF can be defined. `cluster=` continues to invoke Liang-Zeger CR1 on the combined influence function (`(G/(G-1)) · Σ_c (Σ_{i∈c} ψ_i)² / n²`, plain CR1 — no Stata-style `(n-1)/(n-p)` finite-sample factor because the IF has no design-matrix `p` in the OLS sense); `survey_design=` continues to invoke TSL on the combined IF. `vcov_type='conley'` is deferred to the TripleDifference Conley follow-up row in `DEFERRED.md`. See ["IF-based variance estimators vs analytical-sandwich estimators"](#if-based-variance-estimators-vs-analytical-sandwich-estimators) above for the structural taxonomy.
 - **Note:** M-080 position (auto-cluster policy, category b in
   `docs/methodology/variance-conventions.md` "Default clustering roster"; shipped item
@@ -5273,8 +5381,17 @@ confidence bands (sup-t) for event study.
   in aggregate (next Note).
 - **Note:** Full survey design support (pweight only). Survey weights enter
   propensity score estimation (weighted IRLS), outcome regression (WLS), and
-  Riesz representer computation. IF combination weights (w1/w2/w3) use
-  survey-weighted cell sizes. Aggregated SEs use `compute_survey_if_variance()`
+  Riesz representer computation. A pairwise influence function is the number of
+  units of its pair times the derivative of the pairwise ATT in a unit's relative
+  weight, so the combination weights (w1/w2/w3) and the rescaling across comparison
+  groups use unit counts, not weight totals. The GMM weights are held fixed in the
+  influence function of a cell, as in R. Through 4.3.0 the factors were weight
+  totals, which distorted the SE and, through the GMM weights, the ATT (#1248).
+  Known defect, weighted or not: the analytical SE of a single cell with several
+  comparison groups is too small when the panel has cohorts that take no part in
+  the cell (#1256). Where `pscore_trim` clips fitted propensities, the influence
+  functions of `ipw` and `dr` are only approximately that derivative (#1265).
+  Aggregated SEs use `compute_survey_if_variance()`
   (TSL) or `compute_replicate_if_variance()` (replicate weights). Per-(g,t)
   SEs follow the CallawaySantAnna per-cell contract
   (`staggered._design_se_for_cell`), applied to the GMM-combined influence
@@ -7849,7 +7966,7 @@ where δ is the target effect.
 - **Note:** The `TripleDifference` registry adapter routes by `n_periods`. For `n_periods ≤ 2` it uses `generate_ddd_data`, a fixed 2×2×2 factorial DGP (group × partition × time): the `n_periods`, `treatment_period`, and `treatment_fraction` parameters are ignored — it always simulates 2 periods with balanced groups. `n_units` is mapped to `n_per_cell = max(2, n_units // 8)` (effective total N = `n_per_cell × 8`), so non-multiples of 8 are rounded down and values below 16 are clamped to 16. A `UserWarning` is emitted when simulation inputs differ from the effective DDD design. When rounding occurs, all result objects (`SimulationPowerResults`, `SimulationMDEResults`, `SimulationSampleSizeResults`) set `effective_n_units` to the actual sample size used; it is `None` when no rounding occurred. `simulate_sample_size()` snaps bisection candidates to multiples of 8 so that `required_n` is always a realizable DDD sample size. Passing `n_per_cell` in `data_generator_kwargs` suppresses the effective-N rounding warning but not warnings for ignored parameters (`treatment_period`, `treatment_fraction`).
 - **Note:** For `n_periods > 2`, `TripleDifference` power routes to `generate_ddd_panel_data` (a balanced panel with time-invariant `group`/`partition` and a derived `post` indicator), which **honors** `n_periods` and `treatment_period`. `n_units` maps directly to panel units (no `// 8` rounding; `effective_n_units` is `None`), and `simulate_sample_size()` uses a continuous (step-1) search. `treatment_fraction` is still ignored (the design is a balanced 2×2×2 with `group_frac = partition_frac = 0.5`); pass `group_frac`/`partition_frac` via `data_generator_kwargs` to vary the split, and a `UserWarning` fires if `treatment_fraction ≠ 0.5`. `n_per_cell` (a cross-sectional-only key) raises `ValueError`. **Clustering caveat:** the panel DGP has within-unit serial correlation, so unclustered standard errors are anti-conservative and overstate power — construct the estimator as `TripleDifference(cluster="unit")` (Liang-Zeger CR1; the panel DGP's unit column is named `"unit"`). A `UserWarning` is emitted when the estimator lacks `cluster="unit"`. The point estimate is invariant to clustering; the inference contract is not.
 - **Note:** The analytical power methods (`PowerAnalysis.power/mde/sample_size` and the `compute_power/compute_mde/compute_sample_size` convenience functions) accept a `deff` parameter (survey design effect, default 1.0). This inflates variance multiplicatively: `Var(ATT) *= deff`, and inflates required sample size: `n_total *= deff`. The `deff` parameter is **not redundant** with `rho` (intra-cluster correlation): `rho` models within-unit (serial) equicorrelation in panel data via the Burlig (2020) Eq. 2 equicorrelated factor `(1/m + 1/r)(1 - rho)`, while `deff` models the survey design effect from stratified multi-stage sampling (clustering + unequal weighting). A survey panel study may need both. Values `deff > 0` are accepted; `deff < 1.0` (net variance reduction, e.g., from stratification gain) emits a warning.
-- **Note:** `simulate_power()` catches a narrow set of exception types — `ValueError`, `numpy.linalg.LinAlgError`, `KeyError`, `RuntimeError`, `ZeroDivisionError` — raised inside the per-simulation fit and result-extraction block, increments a per-effect failure counter, and skips the replicate. Programming errors (`TypeError`, `AttributeError`, `NameError`, `IndexError`, etc.) are allowed to propagate so that bugs in the estimator or custom result extractor surface loudly instead of being absorbed as simulation failures. The primary-effect failure count is surfaced on the result object as `SimulationPowerResults.n_simulation_failures`; a `UserWarning` still fires when the failure rate exceeds 10% for any effect size, and all-failed runs raise `RuntimeError`. A replicate whose headline standard error the estimator withheld as rounding residue ("Numerical conventions (all estimators)") counts as a failure too: it has no usable p-value, and counting it as a non-rejection would report power 0. A NaN p-value for another reason (a standard error of exactly 0, as in a full census) stays a non-rejection. The check reads the headline ATT; a custom `result_extractor` takes precedence over the built-in extraction and decides for itself (a NaN p-value it returns is a non-rejection, a `ValueError` it raises is a failure). This replaces the prior bare `except Exception` that swallowed root causes and kept the counter internal to the function (axis C — silent fallback — under the Phase 2 audit).
+- **Note:** `simulate_power()` catches a narrow set of exception types — `ValueError`, `numpy.linalg.LinAlgError`, `KeyError`, `RuntimeError`, `ZeroDivisionError` — raised inside the per-simulation fit and result-extraction block, increments a per-effect failure counter, and skips the replicate. Programming errors (`TypeError`, `AttributeError`, `NameError`, `IndexError`, etc.) are allowed to propagate so that bugs in the estimator or custom result extractor surface loudly instead of being absorbed as simulation failures. The primary-effect failure count is surfaced on the result object as `SimulationPowerResults.n_simulation_failures`; a `UserWarning` still fires when the failure rate exceeds 10% for any effect size, and all-failed runs raise `RuntimeError`. A replicate whose headline standard error the estimator withheld ("Numerical conventions (all estimators)": rounding residue, or one cluster or unit on a side) counts as a failure too: it has no usable p-value, and counting it as a non-rejection would report power 0. A NaN p-value for another reason (a standard error of exactly 0, as in a full census) stays a non-rejection. The check reads the headline ATT; a custom `result_extractor` takes precedence over the built-in extraction and decides for itself (a NaN p-value it returns is a non-rejection, a `ValueError` it raises is a failure). This replaces the prior bare `except Exception` that swallowed root causes and kept the counter internal to the function (axis C — silent fallback — under the Phase 2 audit).
 - **Note:** `SurveyPowerConfig._build_survey_design()` no longer caches its return value in `self._cached_survey_design`. Reassigning `config.survey_design` (either replacing a user-supplied `SurveyDesign` with another, or toggling between `None` and a user-supplied design) after the first call used to silently return the stale cached design; the method now returns the live `self.survey_design` (or the default construction when `None`) every call. Other config fields (`n_strata`, `icc`, `weight_variation`, etc.) never influenced the returned design, so the staleness surface was specifically `survey_design` reassignment. Construction is microseconds — the cache never earned its complexity. Axis-J finding #28 in the Phase 2 silent-failures audit.
 - **Note:** The simulation-based power functions (`simulate_power/simulate_mde/simulate_sample_size`) accept a `survey_config` parameter (`SurveyPowerConfig` dataclass). When set, the simulation loop uses `generate_survey_did_data` instead of the default registry DGP, and automatically injects `SurveyDesign(weights="weight", strata="stratum", psu="psu", fpc="fpc")` into the estimator's `fit()` call. Supported estimators: DifferenceInDifferences, TwoWayFixedEffects (static mode; the event-study mode has had no power profile since the MultiPeriodDiD registry entry went at 4.0 - TODO.md row), CallawaySantAnna, SunAbraham, ImputationDiD, TwoStageDiD, StackedDiD, EfficientDiD. Unsupported (raises `ValueError`): TROP, SyntheticDiD, TripleDifference (generate_survey_did_data produces staggered cohort data incompatible with factor-model/DDD DGPs). `survey_config` and `data_generator` are mutually exclusive. `data_generator_kwargs` may not contain keys managed by `SurveyPowerConfig` (n_strata, psu_per_stratum, etc.) but may contain passthrough DGP params (unit_fe_sd, add_covariates, strata_sizes). Repeated cross-section survey power (`panel=False`) is only supported for `CallawaySantAnna(panel=False)` with a matching `data_generator_kwargs={"panel": False}`; both mismatch directions are rejected. `estimator_kwargs` may not contain `survey_design` when `survey_config` is set (use `SurveyPowerConfig(survey_design=...)` instead). Estimator settings that require a multi-cohort DGP (`control_group="not_yet_treated"`, `control_group="last_cohort"`, StackedDiD `control_group="strict"`) are rejected because the survey DGP uses a single cohort; use the custom `data_generator` path for these configurations. `simulate_sample_size` raises the bisection floor to `n_strata * psu_per_stratum * 2` to ensure viable survey structure and rejects `strata_sizes` in `data_generator_kwargs` (it depends on `n_units` which varies during bisection).
 

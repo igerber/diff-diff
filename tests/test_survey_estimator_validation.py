@@ -31,11 +31,12 @@ GOLDEN_FILE = (
     / "survey_estimator_validation_golden.json"
 )
 
-# Tolerances — observed gaps: S1 0.00%, S2 0.77%, S3 0.00%, S4 0.36%
+# Tolerances — observed gaps: S1 0.00%, S2 0.77%, S3 0.00%, S4 0.00%
 COEF_RTOL = 1e-8
 COEF_ATOL = 1e-8
-SE_RTOL = 0.015  # 1.5% — covers S2 (0.77%) and S4 (0.36%) with headroom
+SE_RTOL = 0.015  # 1.5% — covers S2 (0.77%) with headroom
 SE_ATOL = 1e-6
+DDD_TOL = 1e-8  # S4: the estimate is the same regression coefficient
 
 
 def _assert_close(py_val, r_val, rtol, atol, label):
@@ -310,7 +311,7 @@ class TestSurveyEstimatorValidation:
         )
 
         _assert_close(result.att, r["att"], COEF_RTOL, COEF_ATOL, "S4 DDD coef")
-        _assert_close(result.se, r["se"], SE_RTOL, SE_ATOL, "S4 DDD SE")
-        _assert_close(result.t_stat, r["t_stat"], SE_RTOL, SE_ATOL, "S4 t_stat")
-        _assert_close(result.conf_int[0], r["ci_lower"], SE_RTOL, SE_ATOL, "S4 CI lower")
-        _assert_close(result.conf_int[1], r["ci_upper"], SE_RTOL, SE_ATOL, "S4 CI upper")
+        _assert_close(result.se, r["se"], DDD_TOL, DDD_TOL, "S4 DDD SE")
+        _assert_close(result.t_stat, r["t_stat"], DDD_TOL, DDD_TOL, "S4 t_stat")
+        _assert_close(result.conf_int[0], r["ci_lower"], DDD_TOL, DDD_TOL, "S4 CI lower")
+        _assert_close(result.conf_int[1], r["ci_upper"], DDD_TOL, DDD_TOL, "S4 CI upper")
