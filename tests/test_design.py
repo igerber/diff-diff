@@ -784,9 +784,9 @@ class TestFailurePolicy:
         )
         assert res.power_results["StackedDiD"][0].n_simulations == 10
 
-    def test_draws_that_miss_a_wave_do_not_end_the_check(self):
-        """The first draw has one wave, on which the unfit window goes unnoticed."""
-        from diff_diff.design import _make_placebo_generator, _preflight, _replicate_seeds
+    def test_draws_that_miss_a_wave_do_not_hide_the_window(self):
+        """A pre-flight draw without the late wave does not show that the window is too long."""
+        from diff_diff.design import _make_placebo_generator, _replicate_seeds
 
         panel = make_panel(n_units=24, n_periods=20, seed=49)
         generator = _make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
@@ -795,20 +795,35 @@ class TestFailurePolicy:
             codes = generator(seed=seed)["_placebo_first_treat"]
             return set(codes[codes > 0])
 
-        def first_draws(seed):
+        def draws(seed):
             return [waves(s) for s in _replicate_seeds(seed, 5)]
 
-        seed = next(s for s in range(200) if first_draws(s)[:2] == [{13}, {13, 17}])
-        kwargs = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
-        with pytest.raises(ValueError, match="adopting at 17,"):
-            _preflight(
-                "s",
-                StackedDiD(kappa_pre=2, kappa_post=6),
-                generator,
-                kwargs,
-                seed,
-                {13: 13, 17: 17},
+        def diagnose(seed):
+            return diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=6)],
+                cohort_periods=[13, 17],
+                n_treated=2,
+                n_simulations=20,
+                seed=seed,
+                progress=False,
             )
+
+        # The next draw has both waves: refused.
+        late = next(s for s in range(500) if draws(s)[:2] == [{13}, {13, 17}])
+        with pytest.raises(ValueError, match="adopting at 17,"):
+            diagnose(late)
+
+        # No draw of the pre-flight has both: the fits that leave a wave out are lost.
+        never = next(s for s in range(500) if {13} in draws(s) and {13, 17} not in draws(s))
+        with pytest.warns(UserWarning, match="leaves out a wave"):
+            result = diagnose(never)
+        null = result.power_results["StackedDiD"][0]
+        assert null.n_simulation_failures > 0
+        assert not result.size_ok["StackedDiD"]
 
 
 class TestSizeCheck:

@@ -1250,13 +1250,13 @@ def _waves_in_estimate(result: Any) -> Set[Any]:
 
 
 def _lost_waves(window: pd.DataFrame, result: Any) -> List[Any]:
-    """Waves of a declared rollout that a placebo fit leaves out ([] for other frames)."""
-    return _left_out_waves(window, result) if window.attrs.get(_ROLLOUT_KEY, False) else []
+    """Waves of the units treated in ``window`` that a placebo fit leaves out.
 
-
-def _left_out_waves(frame: pd.DataFrame, result: Any) -> List[Any]:
-    """Adoption periods present in a placebo frame that a staggered fit leaves out."""
-    codes = frame[_FIRST_TREAT_COLUMN]
+    [] when the design has one adoption period.
+    """
+    if not window.attrs.get(_ROLLOUT_KEY, False):
+        return []
+    codes = window[_FIRST_TREAT_COLUMN]
     return sorted(set(codes[codes > 0].tolist()) - _waves_in_estimate(result))
 
 
@@ -2829,6 +2829,7 @@ def _make_placebo_generator(
         frame.attrs[_UNTREATED_KEY] = untreated
         frame[_FIRST_TREAT_COLUMN] = first_treat_rows
         frame[_TREATED_COLUMN] = ever_treated.astype(int)
+        frame.attrs[_ROLLOUT_KEY] = not common
         if common:
             frame[_POST_COLUMN] = (time_tiled >= cohorts[0]).astype(int)
         return frame
@@ -2922,9 +2923,7 @@ def _preflight(
             )
         if _has_finite_inference(result):
             if _rounding_problem(frame, result, estimator, fit_kwargs) is None:
-                if len(waves) == 1:
-                    return
-                lost_codes = _left_out_waves(frame, result)
+                lost_codes = _lost_waves(frame, result)
                 if lost_codes:
                     message, by_settings = _lost_wave_refusal(
                         label, estimator, frame, lost_codes, waves, fit_kwargs["time"]
