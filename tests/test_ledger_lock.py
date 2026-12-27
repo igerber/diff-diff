@@ -493,8 +493,12 @@ class TestRelations:
             dd.compute_honest_did(fitted.aggregate("event_study"))
         assert ledger.entry_for(table)["seq"] == 2
         no = "is not the locked analysis. "
-        assert (
-            presented(ledger, lock, 0) == f"{no}It was run by another lock ({another.sha256[:8]})."
+        by = f"{no}It was run by another lock ({another.sha256[:8]})."
+        assert presented(ledger, lock, 0) == f"{by} Its settings are the same."
+        wider = relock(lock, params={**lock.params, "alpha": 0.1})
+        assert presented(ledger, wider, 0) == f"{by} It differs in `alpha`."
+        assert presented(ledger, lock_for(lock, "SunAbraham"), 0) == (
+            f"{by} It is a `CallawaySantAnna` fit."
         )
         assert presented(ledger, lock, 1) == f"{no}It is a `SunAbraham` fit."
         assert presented(ledger, lock, 2) == (
@@ -609,6 +613,14 @@ class TestSection:
         text = part(older.report(lock=lock))
         assert "- Run by a lock that the record does not name: row 2." in text
         assert "the locked analysis aside: 2." in text
+
+    def test_a_lock_that_only_a_failed_fit_names(self, data, lock):
+        with FitLedger() as ledger:
+            with pytest.raises(ValueError):
+                relock(lock, seed=9).fit(data, treatment="d")
+        text = part(ledger.report(lock=lock))
+        assert "- Other design locks in the records: 1." in text
+        assert "they hold no entry for it" in text
 
     def test_two_locked_fits(self, data, lock):
         with FitLedger() as ledger:

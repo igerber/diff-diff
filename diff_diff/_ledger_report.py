@@ -880,6 +880,10 @@ def _locked_design(
             made.append(row)
         elif isinstance(digest, str):
             others.add(digest)
+    for row in sources_of("failed", "DesignLock.fit"):
+        digest = (entries[row].get("lock") or {}).get("sha256")
+        if digest is not None and digest != lock.sha256:
+            others.add(digest)
     first = made[0] if made else None
 
     def split(rows: Sequence[int]) -> Tuple[int, int]:
@@ -898,8 +902,7 @@ def _locked_design(
     diagnosed, failed = sources_of("design", DIAGNOSE), sources_of("failed", DIAGNOSE)
     if first is None:
         line = (
-            "The records do not show when the lock was made: it was made elsewhere, or while "
-            "recording was off. So nothing here is said to come before or after it. "
+            "The records do not show when the lock was made: they hold no entry for it. So nothing here is said to come before or after it. "
             f"{_calls(len(diagnosed))} {'is' if len(diagnosed) == 1 else 'are'} recorded."
         )
     else:
@@ -999,19 +1002,21 @@ def _locked_design(
         elif relation.kind == "same settings":
             line = f"{name} has the locked settings but was fitted outside the lock."
         else:
-            line = f"{name} is not the locked analysis. "
+            line = f"{name} is not the locked analysis."
             if relation.kind == "another lock":
-                line += f"It was run by another lock ({_short(relation.text)})."
+                line += f" It was run by another lock ({_short(relation.text)})."
+                if entries[row]["class_name"] != lock.estimator:
+                    line += f" It is a {code(entries[row]['class_name'], _MAX_TEXT)} fit."
+                elif not (relation.differs or relation.unknown):
+                    line += " Its settings are the same."
             elif relation.kind == "function":
-                line += f"It was made through {code(relation.text, _MAX_TEXT)}; its settings are not compared."
+                line += f" It was made through {code(relation.text, _MAX_TEXT)}; its settings are not compared."
             elif relation.kind == "another estimator":
-                line += f"It is a {code(relation.text, _MAX_TEXT)} fit."
-            else:
-                if relation.differs:
-                    line += f"It differs in {_names(relation.differs)}."
-                if relation.unknown:
-                    line += " " if relation.differs else ""
-                    line += f"What cannot be compared: {_names(relation.unknown)}."
+                line += f" It is a {code(relation.text, _MAX_TEXT)} fit."
+            if relation.differs:
+                line += f" It differs in {_names(relation.differs)}."
+            if relation.unknown:
+                line += f" What cannot be compared: {_names(relation.unknown)}."
         out.append(f"- {line}")
     if first is not None:
         line = (

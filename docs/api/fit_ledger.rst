@@ -109,21 +109,35 @@ which recorded fit is the locked analysis and how the others relate to it:
 
 .. code-block:: python
 
-   from diff_diff import DesignLock, diagnose_design
+   import numpy as np
+   import pandas as pd
+
+   from diff_diff import CallawaySantAnna, FitLedger, diagnose_design
+
+   # 60 units over 8 periods; units 0 to 29 are treated from period 6 on.
+   rng = np.random.default_rng(1)
+   panel = pd.DataFrame(
+       {"unit": np.repeat(range(60), 8), "period": np.tile(range(1, 9), 60)}
+   )
+   panel["first_treat"] = np.where(panel["unit"] < 30, 6, 0)
+   treated = (panel["unit"] < 30) & (panel["period"] >= 6)
+   panel["outcome"] = rng.normal(size=len(panel)) + 1.0 * treated
 
    planned = dict(outcome="outcome", unit="unit", time="period")
    with FitLedger() as ledger:
        diagnosis = diagnose_design(
-           df, **planned, first_treat="first_treat", estimators=[CallawaySantAnna()],
-           cohort_periods=[2], n_treated=30, n_simulations=20, seed=1, progress=False,
+           panel, **planned, first_treat="first_treat", estimators=[CallawaySantAnna()],
+           cohort_periods=[3], n_treated=30, n_simulations=20, seed=1, progress=False,
        )
        lock = diagnosis.lock(estimand="The average effect on the treated units.")
-       check = lock.fit(df, first_treat="first_treat")
+       check = lock.fit(panel, first_treat="first_treat")
        other = CallawaySantAnna(control_group="not_yet_treated").fit(
-           df, **planned, first_treat="first_treat"
+           panel, **planned, first_treat="first_treat"
        )
 
+   print(check.status)                              # "match"
    print(ledger.report(check, lock=lock))
+   print(ledger.report(other, lock=lock))           # differs in control_group
 
 The part "Locked design" gives, each with its row numbers:
 

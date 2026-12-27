@@ -3686,7 +3686,14 @@ def _relation(lock: Any, entry: Dict[str, Any]) -> "_ledger_report.Relation":
     if made_by is not None:
         if made_by["sha256"] == lock.sha256:
             return _ledger_report.Relation("locked", made_by["status"] or "")
-        return _ledger_report.Relation("another lock", made_by["sha256"])
+        digest = made_by["sha256"]
+        if entry["class_name"] != lock.estimator_name:
+            return _ledger_report.Relation("another lock", digest)
+        return _ledger_report.Relation(
+            "another lock",
+            digest,
+            *_call_differences(lock, entry["params"], entry["arguments"]),
+        )
     source, class_name = entry["source"], entry["class_name"]
     # Recorded before the entry named its lock. Such a fit can still be known not to
     # be this lock's: by its estimator, or by a setting.
