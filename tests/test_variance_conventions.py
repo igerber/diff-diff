@@ -358,7 +358,7 @@ ROWS = [
             reference_period=1,
         ),
         cr1_k=(7,),
-        tail_df=(348.0,) * 5,
+        tail_df=(348.0,) * 5 + (None,) * 5,  # None: each period is one cluster, so withheld
         status="legitimate",
         reason=(
             "TWFE event-study, pooled spec (4.0 cut, PR 4c-i): the NESTED "
@@ -378,7 +378,7 @@ ROWS = [
             absorb=["region"],
         ),
         cr1_k=(4, 4, 5, 5, 5, 6),
-        tail_df=(1.0,) * 6,
+        tail_df=(1.0,) * 6 + (None,) * 2,  # None: withheld, one comparison cluster
         status="legitimate",
         reason=(
             "LPDiD absorb dummies nested in the cluster subtract their rank "
@@ -679,7 +679,7 @@ ROWS = [
             reference_period=1,
         ),
         cr1_k=(7,),
-        tail_df=(5.0,) * 5,
+        tail_df=(5.0,) * 5 + (None,) * 5,  # None: withheld, as in the residual twin
         status="legitimate",
         reason=(
             "t(G-1): the 4.0 df_convention default (M-004..M-006, M-128..M-131) - "

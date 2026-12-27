@@ -1816,6 +1816,28 @@ sources:
         section: "HonestDiD (smoothness at M = 0 on small samples)"
         type: methodology
 
+  diff_diff/_lone_clusters.py:
+    drift_risk: high
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "Numerical conventions (all estimators)"
+        type: methodology
+        note: "Note 'one cluster or unit on a side': the rule, its limits and the list of estimators that follow it"
+      - path: docs/choosing_estimator.rst
+        section: "Recommendations by sample size"
+        type: user_guide
+      - path: docs/api/estimators.rst
+        type: api_reference
+      - path: docs/api/stacked_did.rst
+        type: api_reference
+      - path: docs/api/lpdid.rst
+        type: api_reference
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        section: "Step 5"
+        type: user_guide
+
   diff_diff/_input_boundary.py:
     drift_risk: high
     docs:

@@ -69,6 +69,11 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
   (reweighted) or to a Cengiz et al. (2019)-style stacked regression
   (variance-weighted), but much faster
 
+**One unit on a side.** A horizon or pooled window whose treated entries, or whose clean controls
+at the event periods with treated entries, are a single unit or cluster keeps its estimate and has
+NaN inference, with one ``UserWarning`` per fit: the data do not show how that side varies. With
+``reweight=True`` one event period with a single clean control is enough.
+
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local
 Projections Approach to Difference-in-Differences. *Journal of Applied
 Econometrics*, 40(7), 741-758.

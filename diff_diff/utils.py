@@ -601,6 +601,14 @@ ROUNDING_SE_RTOL = 1e-12
 _SCREEN_OFF: "ContextVar[bool]" = ContextVar("diff_diff_rounding_screen_off", default=False)
 
 
+def stacklevel_outside_package() -> int:
+    """The ``stacklevel`` with which the caller's warning names the first line outside this package."""
+    level, frame = 2, sys._getframe(2)
+    while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith("diff_diff."):
+        level, frame = level + 1, frame.f_back
+    return level
+
+
 @contextmanager
 def rounding_screen_off() -> Iterator[None]:
     """Screens created inside this block withhold nothing.
@@ -720,11 +728,6 @@ class RoundingScreen:
         example = (
             "a unit dummy in a fit clustered by unit" if coefficient else "one cluster per arm"
         )
-        level, frame = 2, sys._getframe(1)
-        while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith(
-            "diff_diff."
-        ):
-            level, frame = level + 1, frame.f_back
         warnings.warn(
             f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
             f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
@@ -734,7 +737,7 @@ class RoundingScreen:
             f"outcome's level is very large relative to its variation, subtract a constant "
             f"from it.",
             RuntimeWarning,
-            stacklevel=level,
+            stacklevel=stacklevel_outside_package(),
         )
 
 

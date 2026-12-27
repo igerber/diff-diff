@@ -83,8 +83,9 @@ class TestLeverageOneEstimatorInference:
         # The core's additional contrast-DOF calculation must not warn a second time.
         assert sum(f"{family} variance is undefined" in str(w.message) for w in caught) == 1
         if event_study:
-            # Per-period surface: every non-reference row fails closed.
-            assert np.isnan(result.vcov).all()
+            # Per-period surface: every non-reference row fails closed. Each period also
+            # rests on one treated row, so all of them have left the covariance.
+            assert result.vcov is None
             rows = np.where(~result.is_reference)[0]
             assert len(rows) > 0
             np.testing.assert_allclose(result.att[rows], baseline.att[rows])

@@ -45,6 +45,20 @@ This covers ``DifferenceInDifferences`` and ``TwoWayFixedEffects`` (static and
 event-study mode). With ``survey_design=``, data without noise can still give
 finite inference.
 
+**One cluster or unit on a side.** When the treated or the comparison side of an estimate,
+in its target periods or at its baseline, is a single cluster or unit, the data do not show
+how that side varies and a standard error would be several times too small. The estimate is
+kept; its standard error, t-statistic, p-value and confidence interval are NaN, and one
+``UserWarning`` names it. This holds for every variance option, the wild cluster
+bootstrap included, except replicate weights: those fits are not checked, and their standard
+error is then far too small. When all data are in one cluster, a
+cluster-robust fit raises ``ValueError``.
+``DifferenceInDifferences`` knows the units only when ``unit=``,
+``cluster=`` or the PSU of a survey design names them. For one treated unit use :class:`~diff_diff.SyntheticControl` with
+placebo tests, :class:`~diff_diff.SyntheticDiD` with the placebo variance, or
+``LWDiD(vcov_type="classical")``. Two or three clusters on a side are not withheld, and their
+standard errors are still too small.
+
 .. autoclass:: diff_diff.DifferenceInDifferences
    :no-index:
    :members:
