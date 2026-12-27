@@ -2900,8 +2900,6 @@ def _refuse_settings_that_lose_a_wave(
 
     Read from the settings and not from the placebo fits: a random draw can miss the wave.
     """
-    if len(waves) < 2:
-        return
     name = type(estimator).__name__
     lost: List[Any] = []
     if name == "StackedDiD":
@@ -2931,7 +2929,8 @@ def _preflight(
     n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
-        _refuse_settings_that_lose_a_wave(label, estimator, frame, waves, fit_kwargs["time"])
+        if len(waves) > 1:
+            _refuse_settings_that_lose_a_wave(label, estimator, frame, waves, fit_kwargs["time"])
         try:
             with rounding_screen_off():
                 result = _clone(estimator).fit(frame, **fit_kwargs)
