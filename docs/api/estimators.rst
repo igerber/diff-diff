@@ -58,7 +58,9 @@ cluster-robust fit raises ``ValueError``.
 ``cluster=`` or the PSU of a survey design names them. For one treated unit use :class:`~diff_diff.SyntheticControl` with
 placebo tests, :class:`~diff_diff.SyntheticDiD` with the placebo variance, or
 ``LWDiD(vcov_type="classical")``. Two or three clusters on a side are not withheld, and their
-standard errors are still too small.
+standard errors are still too small. The check counts the clusters or units on each side: when
+covariates, or fixed effects other than the unit's own, leave only one of several units to
+identify the effect, it does not see that.
 
 .. autoclass:: diff_diff.DifferenceInDifferences
    :no-index:

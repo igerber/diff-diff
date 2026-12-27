@@ -177,8 +177,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - `SunAbraham` finds such event times and `cohort_effects` cells by refitting without each cluster or unit (its Note
     "estimates that rest on one cluster").
   - Limits. Two clusters on a side, or one that dominates it, still give a standard error that
-    is too small. A covariate can make an estimate depend on one cluster although both sides
-    have several, and in a panel with gaps an estimate can depend on one unit that alone links
+    is too small. A covariate, or a fixed effect other than the unit's own (a location that
+    units change), can make an estimate depend on one cluster although both sides have several, and in a panel with gaps an estimate can depend on one unit that alone links
     two periods: only `SunAbraham`'s refits see these. `DifferenceInDifferences` knows the
     units only from `unit=` (or `cluster=`, or the PSU column of a survey design). `wild_bootstrap_se()` called directly gets arrays
     and does not know the sides.

@@ -8,7 +8,7 @@
   `TwoWayFixedEffects` gave p < 0.05 in 71% of simulated panels.
   - Applies to every variance option (`cluster=False`, `"classical"`, `"hc2"`, Conley, the
     wild cluster bootstrap) except replicate weights, and to `cluster=` columns finer than
-    the unit. `SunAbraham` and survey fits of `StackedDiD` already did this for clusters;
+    the unit. A survey PSU that the design fixes (a fully enumerated stratum) is exempt. `SunAbraham` and survey fits of `StackedDiD` already did this for clusters;
     `SunAbraham` now also withholds the standard errors of such `cohort_effects` cells.
   - `DifferenceInDifferences.fit(unit=...)` now also tells the fit what the units are for this
     check. Without `unit=`, `cluster=` and a survey PSU it cannot see that a side is a single unit.
