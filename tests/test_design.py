@@ -669,6 +669,241 @@ class TestFailurePolicy:
         with pytest.raises(ValueError, match="'StackedDiD'.*could not be fitted"):
             run(panel, [StackedDiD()], cohort_periods=[10])
 
+    def test_stacked_did_trimming_late_cohort_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=42)
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_post can be at most 3"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=6)],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_stacked_did_trimming_early_cohort_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=43)
+        with pytest.raises(ValueError, match="adopting at 13,.*kappa_pre can be at most 12"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=14, kappa_post=2)],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_stacked_did_fitting_all_cohorts_succeeds(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=44)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [StackedDiD(kappa_pre=2, kappa_post=3)],
+            cohort_periods=[13, 17],
+            n_treated=12,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["StackedDiD"][0].n_simulations == 10
+
+    def test_efficient_did_last_cohort_staggered_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=45)
+        with pytest.raises(ValueError, match="adopting at 17,.*control_group='last_cohort'"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [EfficientDiD(control_group="last_cohort")],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_efficient_did_never_treated_staggered_succeeds(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=46)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [EfficientDiD(control_group="never_treated")],
+            cohort_periods=[13, 17],
+            n_treated=12,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["EfficientDiD"][0].n_simulations == 10
+
+    def test_dropped_cohort_refusal_reports_original_shifted_labels(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=47, first_period=-5)
+        # Periods are -5..14; shifted to 0..19 internally, so 8 and 12 are >= 0.
+        with pytest.raises(ValueError, match="adopting at 12,"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [EfficientDiD(control_group="last_cohort")],
+                cohort_periods=[8, 12],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_random_draw_without_a_declared_wave_is_scored(self):
+        """The fit uses every wave of its own draw, so nothing is left out."""
+        from diff_diff.design import _make_placebo_generator, _PlaceboFit
+
+        panel = make_panel(n_units=24, n_periods=20, seed=48)
+        generator = _make_placebo_generator(panel, "y", "unit", "period", 3, [13, 17], False)
+        adapter = _PlaceboFit(StackedDiD(kappa_pre=2, kappa_post=3))
+        columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        missing = set()
+        for seed in range(30):
+            frame = generator(seed=seed)
+            absent = {13, 17} - set(frame["_placebo_first_treat"])
+            if absent:
+                missing |= absent
+                adapter.fit(frame, **columns)
+        assert missing == {13, 17}
+        assert adapter.n_fits > 0 and adapter.n_lost == 0
+
+    def test_window_is_refused_when_the_first_draws_miss_the_wave(self):
+        """With this seed the pre-flight draws treat units from period 13 only."""
+        panel = make_panel(n_units=24, n_periods=20, seed=49)
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_post can be at most 3"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=6)],
+                cohort_periods=[13, 17],
+                n_treated=3,
+                resample_units=False,
+                n_simulations=10,
+                seed=523600,
+                progress=False,
+            )
+
+    def test_skipped_period_is_named_on_a_calendar_of_large_floats(self):
+        """Labels near 2**52, where a float sum in the wrong order is one off."""
+        from diff_diff.design import _lost_wave_refusal
+
+        base = 2.0**52
+        frame = pd.DataFrame({"period": [base + t for t in range(1, 21) if t != 18]})
+        message, _ = _lost_wave_refusal(
+            "s",
+            StackedDiD(kappa_pre=2, kappa_post=3),
+            frame,
+            [base + 17],
+            {base + 13: base + 13, base + 17: base + 17},
+            "period",
+        )
+        assert f"needs period(s) {2**52 + 18}," in message
+
+    @pytest.mark.parametrize("first_period", [1, -5])
+    def test_skipped_period_that_loses_every_trial_fit_is_refused(self, first_period):
+        """The window around the second wave needs a period that the calendar skips."""
+        start = first_period - 1
+        panel = make_panel(n_units=24, n_periods=20, seed=51, first_period=first_period)
+        panel = panel[panel["period"] != start + 18]
+        with pytest.raises(
+            ValueError, match=rf"adopting at {start + 17},.* needs period\(s\) {start + 18},"
+        ):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=3)],
+                cohort_periods=[start + 13, start + 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_draws_affected_by_a_skipped_period_are_lost(self):
+        """Two of these ten draws treat units from period 12 only, whose window is complete."""
+        panel = make_panel(n_units=24, n_periods=20, seed=53)
+        panel = panel[panel["period"] != 16]
+        with pytest.warns(UserWarning, match="8/10 simulations .* failed for effect_size=0.0"):
+            result = diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=3)],
+                cohort_periods=[12, 17],
+                n_treated=3,
+                resample_units=False,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+        null = result.power_results["StackedDiD"][0]
+        assert (null.n_simulations, null.n_simulation_failures) == (2, 8)
+        assert not result.size_controlled["StackedDiD"]
+
+    def test_estimator_that_always_leaves_a_wave_out_is_refused(self, monkeypatch):
+        """Also when its settings do not show it."""
+        from diff_diff import design
+
+        monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
+        with pytest.raises(ValueError, match="'CallawaySantAnna'.*adopting at 17,"):
+            diagnose_design(
+                make_panel(n_units=24, n_periods=20, seed=52),
+                "y",
+                "unit",
+                "period",
+                [CallawaySantAnna()],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_random_draw_whose_fit_leaves_a_wave_out_is_lost(self, monkeypatch):
+        """Draws that never assigned the wave are scored."""
+        from diff_diff import design
+
+        panel = make_panel(n_units=24, n_periods=20, seed=50)
+        generator = design._make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
+        monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
+        adapter = design._PlaceboFit(CallawaySantAnna())
+        columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        seen = set()
+        for seed in range(12):
+            frame = generator(seed=seed)
+            has_wave = bool((frame["_placebo_first_treat"] == 17).any())
+            seen.add(has_wave)
+            before = adapter.n_lost
+            if has_wave:
+                with pytest.raises(ValueError, match="leaves out a wave"):
+                    adapter.fit(frame, **columns)
+            else:
+                adapter.fit(frame, **columns)
+            assert adapter.n_lost - before == has_wave
+        assert seen == {True, False}
+
 
 class TestSizeCheck:
     def test_bound(self):
