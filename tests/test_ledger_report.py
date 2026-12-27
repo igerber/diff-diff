@@ -390,6 +390,25 @@ class TestListing:
         assert "20 rows, below" in ledger.report()
         assert "For a `" not in ledger.report()
 
+    def test_mixed_positional_arguments(self, two_period):
+        class Windowed(dd.DifferenceInDifferences):
+            def fit(self, *args):
+                return super().fit(args[0], **DID)
+
+        with FitLedger() as ledger:
+            first = fit(two_period)
+            for window in (2, 4):
+                Windowed().fit(two_period, first, window)
+        rows = table(ledger.report(), "Specifications")
+        assert [row["Settings that differ"] for row in rows[1:]] == ["`args[2]=2`", "`args[2]=4`"]
+        assert [row["Data"] for row in rows] == ["A", "A (`args[0]`)", "A (`args[0]`)"]
+        assert "`args[1]` from row 0" in ledger.report()
+        # A check with the same arguments: its source, data and window are all shown.
+        checks = loaded(ledger, lambda entries: [e.update(kind="diagnostic") for e in entries[1:]])
+        rows = table(checks.report(), "Checks")
+        assert [row["Run on"] for row in rows] == ["row 0; data A (`args[0]`)"] * 2
+        assert [row["Settings that differ"] for row in rows] == ["`args[2]=2`", "`args[2]=4`"]
+
     def test_event_study_function(self, staggered):
         with FitLedger() as ledger:
             study = dd.event_study(staggered, estimator="CS", **STAG)
@@ -744,6 +763,8 @@ class TestNotes:
             lambda e: e.update(result={"att": 1.0, "conf_int": 3}),
             lambda e: e.update(result={"vector": True}),
             lambda e: e.update(result={"grid": {"n": 3, "columns": {"M": [1]}}}),
+            lambda e: e.update(result={"grid": {"n": 0, "columns": {"M": [1, 2]}}}),
+            lambda e: e.update(result={"vector": True, "n": 1, "coefficients": {"key": [0, 1]}}),
             lambda e: e.update(params="x"),
             lambda e: e.update(status="fine"),
             lambda e: e.pop("recorded_at"),
@@ -787,6 +808,20 @@ class TestNotes:
             fit(two_period)
         edited = loaded(ledger, lambda entries: entries.append("x"))
         assert own_rows(edited.report()) == [0, 1]
+
+    def test_lines_that_are_no_entry(self, project, two_period):
+        for alpha in (0.05, 0.1, 0.2):
+            fit(two_period, alpha=alpha)
+        (path,) = files(project)
+        lines = [json.loads(line) for line in path.read_text().splitlines()]
+        for line in lines[1:3]:
+            del line["line"]
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        text = FitLedger.from_project().report()
+        listed = part(text, "Entries that cannot be read")
+        assert f"`{path.name}`, line 2" in listed and f"`{path.name}`, line 3" in listed
+        assert "1 entry: every one that was recorded and can be read." in text
+        assert own_rows(text) == [0]
 
     def test_a_line_that_is_not_json(self, project, two_period):
         fit(two_period)

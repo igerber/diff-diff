@@ -297,6 +297,24 @@ def _settings(params: Dict[str, Any], arguments: Dict[str, Any]) -> Dict[str, An
     return found
 
 
+def _one_by_one(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """``arguments`` with a list that mixes a dataset or an earlier result with
+    anything else (as ``*args`` can) as one argument per element, ``args[0]``
+    and so on: each kind is shown in a place of its own."""
+    found: Dict[str, Any] = {}
+    for name, value in arguments.items():
+        if isinstance(value, list) and not _is_gap(value):
+            kinds = {
+                "data" if _frame(name, item) else "result" if _is_result(item) else "value"
+                for item in value
+            }
+            if len(kinds) > 1:
+                found.update({f"{name}[{index}]": item for index, item in enumerate(value)})
+                continue
+        found[name] = value
+    return found
+
+
 def read(entry: Any, row: int) -> _Entry:
     """Raises one of ``UNREADABLE`` for an entry that is not as recorded."""
     _ledger_files.canonical(entry)  # JSON data, and not too deep
@@ -317,7 +335,7 @@ def read(entry: Any, row: int) -> _Entry:
     data: List[Tuple[str, str, int]] = []
     results: List[Dict[str, Any]] = []
     given: Dict[str, Any] = {}
-    for name, value in sorted((arguments or {}).items()):
+    for name, value in sorted(_one_by_one(arguments or {}).items()):
         if "data" in entry and name in ("X", "y") and not _is_gap(value):
             continue  # a regression's rows: one dataset, below
         found = _frame(name, value)
@@ -393,8 +411,11 @@ def _read_result(out: _Entry, result: Dict[str, Any]) -> None:
         out.interval = (_decoded(lower), _decoded(upper))
     elif interval is not None and not _is_gap(interval):
         raise ValueError("not an interval")
-    if result.get("vector") and type(result["n"]) is not int:
-        raise ValueError("not a count")
+    if result.get("vector"):
+        held = result.get("coefficients")
+        keys = held.get("key") if isinstance(held, dict) else None
+        if type(result["n"]) is not int or (isinstance(keys, list) and len(keys) > result["n"]):
+            raise ValueError("not a count")
     if not isinstance(result.get("fields", {}), dict):
         raise ValueError("not fields")
     if "grid" in result:
@@ -403,7 +424,10 @@ def _read_result(out: _Entry, result: Dict[str, Any]) -> None:
         lengths = {len(values) for values in columns.values() if isinstance(values, list)}
         if type(grid["n"]) is not int or not all(isinstance(v, list) for v in columns.values()):
             raise ValueError("not a grid")
-        if len(lengths) > 1 or (lengths and min(lengths) < min(grid["n"], _MAX_GRID)):
+        # As many rows as it says, or the first of them when it was cut.
+        if len(lengths) > 1 or any(
+            not min(grid["n"], _MAX_GRID) <= length <= grid["n"] for length in lengths
+        ):
             raise ValueError("not a grid")
 
 
@@ -779,7 +803,8 @@ def section(
             "recorded are left out."
         )
     else:
-        out.append(f"{count}: every one that was recorded{' and can be read' * bool(unreadable)}.")
+        more = " and can be read" if unreadable or lines_unread else ""
+        out.append(f"{count}: every one that was recorded{more}.")
     rows = {row for row, _remark in marked}
     if marked:
         texts = [f"row {row}{f' ({remark})' if remark else ''}" for row, remark in marked]

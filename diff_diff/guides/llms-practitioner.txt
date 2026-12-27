@@ -617,8 +617,10 @@ section = ledger.report(label="wage-2026-12-22/*")   # its agents; or script=, s
 print(section)
 ```
 End the report with this section. It is Markdown: every fit with its data, estimate and
-interval and the settings in which the fits differ, then checks and failed calls. It says
-how many entries the filter left out. Mark the fits behind the headline, and say how the
+interval and the settings in which the fits differ, then checks and failed calls. A fit
+without one overall estimate (an event study only, a regression) shows how many
+coefficients it has: report those from `ledger.to_dataframe()["coefficients"]`. The section
+says how many entries the filter left out. Mark the fits behind the headline, and say how the
 headline follows from them if it is not one of the estimates itself:
 ```python
 rows = [0]                             # the row numbers in the section, or the results

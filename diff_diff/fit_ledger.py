@@ -4470,7 +4470,12 @@ class FitLedger:
                 for run in runs:
                     name = code(str(run.get("file", "")))
                     for index, line in enumerate(run["lines"]):
-                        if not isinstance(line, dict):
+                        if not isinstance(line, dict) or line.get("line") not in (
+                            "start",
+                            "entry",
+                            "limit",
+                            "end",
+                        ):
                             lines.append(f"{name}, line {index + 1}")
                     if run.get("cut_off"):
                         notes.append(f"The last line of {name} is incomplete.")

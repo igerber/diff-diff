@@ -86,7 +86,9 @@ report, so that a reader sees every specification that was tried.
   time zone. The section always says how many entries are left out.
 
 Fits that are equal in class, settings, data and recorded result share one row,
-with all their row numbers. Settings that are the same in every fit of an
+with all their row numbers. A fit without one overall estimate (an event study
+only, or a ``LinearRegression``) shows its number of coefficients: what is
+recorded of them is in the ``coefficients`` column of ``to_dataframe()``. Settings that are the same in every fit of an
 estimator are listed once below the table. A robustness check stands in a table
 of its own, with the row it was run on, and is not counted as a specification.
 Of a failed call and of a recorder error only the type is shown, since the message can

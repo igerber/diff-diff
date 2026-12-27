@@ -1,7 +1,8 @@
 ### Added
 - **`FitLedger.report()` lists every recorded fit for a write-up**: a Markdown section with the
   settings in which the fits differ, the data, the estimates and intervals, robustness checks,
-  failed calls, and what the list can miss. `presented=` marks the fits behind the headline and
+  failed calls, and what the list can miss. A fit without one overall estimate shows its number of
+  coefficients, which `to_dataframe()` holds. `presented=` marks the fits behind the headline and
   `derivation=` adds the author's own sentence on how it follows from them. For a project ledger,
   `label=`, `script=` and `since=` select fits, and the section says how many are left out.
   `python -m diff_diff ledger report` prints the same section. Nothing is written to a file.
