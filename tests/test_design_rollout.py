@@ -962,6 +962,7 @@ class TestFitAndReconcile:
         [
             ([101, 102, 103, 104, 105, 106, 108, 109], "not evenly spaced"),
             (range(101, 117, 2), "2 apart, and 1 apart in the diagnosis"),
+            ([101.1, 102.8, 103.1, 104.8, 105.1, 106.8, 107.1, 108.8], "not whole numbers"),
             (range(101, 109), None),
         ],
     )

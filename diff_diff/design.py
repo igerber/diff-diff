@@ -6684,6 +6684,8 @@ def _calendar_problem(ordered: np.ndarray, step: Optional[int]) -> Optional[str]
     a calendar with another step is another design, although the number of
     periods is the same.
     """
+    if np.any(np.mod(ordered.astype(float), 1) != 0):
+        return "the period labels are not whole numbers"
     reason = _uneven_periods_problem(ordered)
     if reason is None and step is not None and len(ordered) > 1:
         found = int(ordered[1] - ordered[0])

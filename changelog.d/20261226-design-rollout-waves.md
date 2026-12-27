@@ -9,5 +9,5 @@
     `treated_units` (`None` with one adoption period).
   - The lock file schema is 1.2; files of 1.0 and 1.1 load unchanged.
   - The warning of a lock of declared units now says that choosing among estimators on the same placebo
-    dates overstated power by up to 5 percentage points in the simulations (2 before): the effect was larger
-    in the simulated rollouts.
+    dates overstated power by 5 percentage points or less in the simulations (2 before). In the simulated
+    rollouts the estimate was up to 2.3 points, and its upper 95% bound 4.6.
