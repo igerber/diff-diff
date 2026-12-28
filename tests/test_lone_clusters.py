@@ -1853,14 +1853,22 @@ def test_lwdid_without_noise_still_says_why():
 
 def test_lwdid_classical_multiplier_bootstrap_covers_the_event_periods_only():
     df = make_panel(1, 12)
-    fits = [lwdid(df, vcov_type="classical", **kw) for kw in ({}, dict(n_bootstrap=99, seed=1))]
-    plain, drawn = fits
-    assert drawn.se == plain.se and drawn.p_value == plain.p_value
+    plain, drawn = (
+        lwdid(df, vcov_type="classical", **kw) for kw in ({}, dict(n_bootstrap=99, seed=1))
+    )
+
+    def inference(row):
+        return [row["se"], row["p_value"], *row["conf_int"]]
+
+    assert (drawn.att, drawn.se, drawn.p_value) == (plain.att, plain.se, plain.p_value)
+    assert drawn.conf_int == plain.conf_int
+    assert plain.cohort_time_effects
     for key, cell in plain.cohort_time_effects.items():
-        assert drawn.cohort_time_effects[key]["se"] == pytest.approx(cell["se"], nan_ok=True)
-    changed = [
-        drawn.event_study_effects[e]["se"] != effect["se"]
-        for e, effect in plain.event_study_effects.items()
-        if np.isfinite(effect["se"])
-    ]
-    assert changed and all(changed)
+        np.testing.assert_array_equal(inference(drawn.cohort_time_effects[key]), inference(cell))
+    eligible = [e for e, row in plain.event_study_effects.items() if np.isfinite(row["se"])]
+    assert eligible
+    for event in eligible:
+        row = drawn.event_study_effects[event]
+        assert np.isfinite(inference(row)).all() and np.isfinite(row["cband_conf_int"]).all()
+        assert row["effect"] == plain.event_study_effects[event]["effect"]
+        assert row["se"] != plain.event_study_effects[event]["se"]
