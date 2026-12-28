@@ -774,7 +774,7 @@ intensity of exposure differs):
   `"WAS"` for Design 1' and `"WAS_d_lower"` for Design 1 with lower-dose
   comparison under Assumption 6. If untreated units (dose 0) sit next to
   doses that start well above 0, the default fit raises `ValueError` ("too
-  few distinct doses near 0") or warns that it extrapolates; then use
+  few distinct doses near 0") or warns about the gap; then use
   `HeterogeneousAdoptionDiD(design="mass_point")`, which compares with the
   untreated units and targets `"WAS"`. `fit()` selects the mode from the panel
   shape: a two-period panel returns a single scalar WAS; a

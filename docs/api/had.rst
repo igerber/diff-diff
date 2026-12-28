@@ -52,7 +52,7 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    that gives the number of units at dose 0, the next dose and the number of
    distinct doses near 0. A fit that runs warns in two cases: the gap from 0 to the
    lowest positive dose is wider than the span of the lowest 21 distinct positive
-   doses, so the baseline is extrapolated; or a local polynomial fit has fewer
+   doses, so the baseline depends on the fit across the gap; or a local polynomial fit has fewer
    distinct doses than coefficients, so rounding error can decide whether the fit
    runs and what bandwidth it gets. A smaller gap, or milder rounding, gives no
    warning.

@@ -620,8 +620,8 @@ select a bandwidth reliably".
 **Cause:** the continuous designs fit a local-linear regression to units with doses
 close to the lowest one. That fails when untreated units (dose 0) sit next to doses that
 start well above 0, when most units are untreated, or when doses are rounded to a few
-values. When it runs across a gap, the baseline at 0 is extrapolated and can be far off
-if the response is curved.
+values. When it runs across a gap, the baseline at 0 depends on the fit across it and can
+be far off if the response is curved.
 
 **Solutions:** if the units at dose 0 are untreated, use them as the comparison group with
 ``HeterogeneousAdoptionDiD(design="mass_point")``; the target stays the WAS.

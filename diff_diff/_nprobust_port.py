@@ -670,7 +670,7 @@ def pilot_support(
     Looks at the two most demanding ones (``p=1``, ``q=2``): order 4 at the preliminary
     bandwidth and order 6 over the whole range. The outcome plays no role. Returns whether
     both designs have full rank, the preliminary bandwidth, and the number of distinct
-    values of ``x`` inside it.
+    values of ``x`` with positive kernel weight at it.
     """
     distance = np.abs(x - eval_point)
     window = _rule_of_thumb_bandwidth(x, eval_point, kernel)
@@ -689,7 +689,8 @@ def pilot_support(
         return bool(np.min(left) > _PILOT_RANK_TOL)
 
     supported = full_rank(window, 4) and full_rank(float(x.max() - x.min()), 6)
-    return supported, window, int(np.unique(x[distance < window]).size)
+    inside_window = kernel_W(distance / window, kernel) > 0 if window > 0 else distance < 0
+    return supported, window, int(np.unique(x[inside_window]).size)
 
 
 def lpbwselect_mse_dpi(

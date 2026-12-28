@@ -4,13 +4,14 @@
   untreated units, divided by the mean dose, and it targets the WAS. This extends the
   paper's Section 3.2.4. It was refused before; `design="auto"` never selects it.
   `vcov_type` defaults to `"hc1"` there and stays `"classical"` for `d_lower > 0`. With one
-  untreated (or one treated) unit or cluster the inference is NaN with a warning.
+  untreated (or one treated) unit or cluster, or a standard error at rounding level, the
+  inference is NaN with a warning.
 
 ### Changed
 - **`HeterogeneousAdoptionDiD` warns about doses that make a continuous-design fit
   unreliable**: at most one `UserWarning` per fit, when the gap from 0 to the lowest
   positive dose is wider than the span of the lowest 21 distinct positive doses (the
-  baseline is extrapolated), or when a local polynomial fit has fewer distinct doses than
+  baseline depends on the fit across the gap), or when a local polynomial fit has fewer distinct doses than
   coefficients (coarsely rounded doses). Estimates do not change.
 
 ### Fixed

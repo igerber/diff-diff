@@ -96,7 +96,14 @@ from diff_diff.survey import (
     SurveyMetadata,
     compute_survey_metadata,
 )
-from diff_diff.utils import ClusterArg, safe_inference, validate_cluster, validate_n_bootstrap
+from diff_diff.utils import (
+    ClusterArg,
+    RoundingScreen,
+    outcome_scale,
+    safe_inference,
+    validate_cluster,
+    validate_n_bootstrap,
+)
 
 __all__ = [
     "HeterogeneousAdoptionDiD",
@@ -233,6 +240,28 @@ def _check_zero_d_lower(design: str, d_lower: float, d: np.ndarray) -> float:
     # The minimum is 0. An override that is 0 only next to a huge dose stays as it is, for the
     # check against the minimum to refuse.
     return d_lower if abs(d_lower) > 1e-12 else 0.0
+
+
+def _positive_weight_rows(data: pd.DataFrame, survey: Any) -> pd.DataFrame:
+    """The rows that enter the estimate; units outside a survey domain have weight 0."""
+    if survey is None or survey.weights is None:
+        return data
+    return data[data[survey.weights] > 0]
+
+
+def _screen_mass_point_se(
+    screen: RoundingScreen,
+    label: Tuple[str, Any],
+    se: float,
+    d: np.ndarray,
+    weights: Optional[np.ndarray],
+) -> float:
+    """``se``, or NaN if it is rounding residue of the outcome divided by the mean dose."""
+    if not np.isfinite(se):
+        return se
+    treated = d > 0
+    dose = np.average(d[treated], weights=None if weights is None else weights[treated])
+    return float(screen.se([se], [label], units=1.0 / float(dose))[0])
 
 
 def _check_constant_dose(
@@ -377,11 +406,12 @@ def _warn_dose_gap(d: np.ndarray, stacklevel: int) -> bool:
         if n_zero >= 2
         else ""
     )
+    baseline = "fitted across that gap" if n_zero else "extrapolated from the doses above it"
     warnings.warn(
         f"HeterogeneousAdoptionDiD: the positive doses do not start near 0. The lowest is "
         f"{lowest:.6g}, and the next {min(positive.size, _GAP_DOSES) - 1} distinct doses span "
-        f"less than that. The baseline at dose 0 is extrapolated from the doses above "
-        f"{lowest:.6g} and can be far off if the outcome change is not close to a straight "
+        f"less than that. The baseline at dose 0 is {baseline} "
+        f"and can be far off if the outcome change is not close to a straight "
         f"line or parabola in the dose.{advice}",
         UserWarning,
         stacklevel=stacklevel + 1,
@@ -4153,6 +4183,14 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 resolved_survey_unit_full,
             ):
                 se = float("nan")
+            if d_lower_val == 0.0:
+                screen = RoundingScreen(
+                    outcome_scale([_positive_weight_rows(data, survey)[outcome_col]])
+                )
+                se = _screen_mass_point_se(
+                    screen, ("overall", None), se, d_arr_full, weights_unit_full
+                )
+                screen.warn("HeterogeneousAdoptionDiD", ("overall",))
             bc_fit = None
             bw_diag = None
             inference_method = "analytical_2sls"
@@ -4688,7 +4726,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # ---- Regime-partition guards (mirror Phase 2a) ----
         d_lower_val = _check_zero_d_lower(resolved_design, d_lower_val, d_arr)
         if resolved_design == "mass_point" and d_lower_val == 0.0:
-            _check_constant_dose(data_filtered, dose_col, time_col, unit_col, t_post_list)
+            _check_constant_dose(
+                _positive_weight_rows(data_filtered, survey),
+                dose_col,
+                time_col,
+                unit_col,
+                t_post_list,
+            )
 
         if resolved_design in ("continuous_near_d_lower", "mass_point"):
             d_min_orig = float(d_arr.min())
@@ -4927,6 +4971,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # Track the Binder-TSL den for continuous paths so we can
         # reconstruct the per-unit IF (psi / den) for the sup-t bootstrap
         # where both numerator IF and denominator divide are needed.
+        screen = RoundingScreen(
+            outcome_scale([_positive_weight_rows(data_filtered, survey)[outcome_col]])
+        )
         for i, e in enumerate(event_times_sorted):
             dy_e = dy_dict_loop[e]
             if resolved_design in ("continuous_at_zero", "continuous_near_d_lower"):
@@ -5006,6 +5053,10 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
             if lone_side:
                 se_e = float("nan")
+            if resolved_design == "mass_point" and d_lower_val == 0.0:
+                se_e = _screen_mass_point_se(
+                    screen, ("event", e), se_e, d_arr_full, weights_unit_full
+                )
             t_stat_e, p_value_e, conf_int_e = safe_inference(
                 att_e, se_e, alpha=float(self.alpha), df=df_infer
             )
@@ -5016,6 +5067,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             ci_lo_arr[i] = float(conf_int_e[0])
             ci_hi_arr[i] = float(conf_int_e[1])
 
+        screen.warn("HeterogeneousAdoptionDiD", ("event",))
         if bw_diags is not None and np.isfinite(att_arr).any():
             _warn_doses(d_arr, d_lower_val, self.kernel, bw_diags, stacklevel=3)
 

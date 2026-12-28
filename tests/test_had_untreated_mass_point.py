@@ -349,6 +349,43 @@ class TestUntreatedMassPoint:
             with pytest.raises(ValueError, match=r"80 unit\(s\) differs"):
                 _fit(doubled, design="mass_point", survey_design=design)
 
+    def test_event_study_ignores_the_dose_of_a_unit_with_zero_weight(self):
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.zeros(30), rng.uniform(0.5, 1, 70), 1e-13]
+        panel = _panel(dose, 2 * dose + rng.normal(0, 0.1, 101), True)
+        panel["w"] = (panel.unit < 100).astype(float)
+        ends = panel.assign(dose=panel.dose.mask((panel.unit == 100) & (panel.period == 4), 0.0))
+        design = SurveyDesign(weights="w")
+        expected, _ = _fit(panel, design="mass_point", survey_design=design, seed=1)
+        result, _ = _fit(ends, design="mass_point", survey_design=design, seed=1)
+        assert np.all(np.isfinite(result.se))
+        for field in ("att", "se", "p_value", "cband_low"):
+            np.testing.assert_array_equal(getattr(result, field), getattr(expected, field))
+
+    @pytest.mark.parametrize("config", ["hc1", "classical", "cluster", "survey"])
+    @pytest.mark.parametrize("dose_unit", [1e-9, 1.0, 1e9])
+    @pytest.mark.parametrize("event_study", [False, True])
+    def test_a_standard_error_at_rounding_level_is_withheld(self, event_study, dose_unit, config):
+        """Every unit changes by 0.1, so the effect and its standard error are 0."""
+        panel = _panel(np.r_[0.0, 0.0, np.ones(6)] * dose_unit, np.zeros(8), event_study)
+        post = panel.period >= (3 if event_study else 2)
+        panel["y"] = np.where(post, 0.1, 0.0)
+        panel["w"], panel["c"] = 1.0, panel.unit
+        options = {
+            "cluster": {"cluster": "c"},
+            "survey": {"survey_design": SurveyDesign(weights="w")},
+        }.get(config, {"vcov_type": config})
+        result, messages = _fit(panel, design="mass_point", **options)
+        later = np.asarray(result.event_times) >= 0 if event_study else np.array([True])
+        assert np.all(np.abs(np.atleast_1d(result.att)[later]) * dose_unit < 1e-15)
+        for field in ("se", "t_stat", "p_value"):
+            assert np.all(np.isnan(np.atleast_1d(getattr(result, field))[later]))
+        assert sum("rounding level" in m for m in messages) == 1
+
+        noisy = panel.assign(y=panel.y + np.random.default_rng(0).normal(0, 1e-6, len(panel)))
+        result, messages = _fit(noisy, design="mass_point", **options)
+        assert np.all(np.isfinite(result.se)) and not any("rounding level" in m for m in messages)
+
     def test_event_study_linear_trends(self):
         dose, change = _sample(600, 60, 0.5)
         panel = _panel(dose, change, True)
