@@ -1,8 +1,8 @@
-"""The split of the pure Python fallback into halves, and the check of their balance.
+"""The split of the pure Python fallback into halves, and the report on their balance.
 
 CI runs the fallback in two halves side by side (``.github/workflows/rust-test.yml``):
 ``DIFF_DIFF_TEST_SHARD=k/n`` makes ``tests/conftest.py`` keep part k of n, and the
-nightly's ``tools/ci_fallback_balance.py`` checks that the halves take about the same time.
+nightly's ``tools/ci_fallback_balance.py`` reports whether the halves take about the same time.
 """
 
 import importlib.util
@@ -122,28 +122,37 @@ class TestBalanceCheck:
         )
 
     @pytest.mark.parametrize(
-        "first, second, limit, code",
+        "first, second, limit, warns",
         [
             # The default, 0.65, which the nightly passes.
-            (50, 50, (), 0),
-            (65, 35, (), 0),
-            (66, 34, (), 1),
+            (50, 50, (), False),
+            (65, 35, (), False),
+            (66, 34, (), True),
             # Exactly 65%, which float division puts a hair above 0.65.
-            (666.965, 359.135, (), 0),
+            (666.965, 359.135, (), False),
             # Any other limit is compared the same way.
-            (60, 40, ("--max-share", "0.60"), 0),
-            (61, 39, ("--max-share", "0.60"), 1),
+            (60, 40, ("--max-share", "0.60"), False),
+            (61, 39, ("--max-share", "0.60"), True),
         ],
     )
-    def test_the_limit(self, balance, tmp_path, capsys, first, second, limit, code):
-        assert self._run(balance, tmp_path, first, second, *limit) == code
+    def test_the_limit(self, balance, tmp_path, capsys, first, second, limit, warns):
+        # An uneven share never fails the job: the halves run on machines of different speed.
+        assert self._run(balance, tmp_path, first, second, *limit) == 0
         out = capsys.readouterr().out
-        assert ("::error::" in out) == bool(code)
-        if code:
-            assert "_SHARD_SALT" in out
+        assert "::error::" not in out
+        assert ("::warning::" in out) == warns
+        assert ("_SHARD_SALT" in out) == warns
 
-    def test_a_tighter_limit(self, balance, tmp_path):
-        assert self._run(balance, tmp_path, 55, 45, "--max-share", "0.5") == 1
+    @pytest.mark.parametrize("first, second, half", [(66, 34, 1), (34, 66, 2)])
+    def test_the_warning_names_the_larger_half(
+        self, balance, tmp_path, capsys, first, second, half
+    ):
+        assert self._run(balance, tmp_path, first, second) == 0
+        assert f"::warning::Fallback balance: half {half} takes 66.0%" in capsys.readouterr().out
+
+    def test_a_tighter_limit(self, balance, tmp_path, capsys):
+        assert self._run(balance, tmp_path, 55, 45, "--max-share", "0.5") == 0
+        assert "::warning::" in capsys.readouterr().out
 
     @pytest.mark.parametrize("limit", ["nan", "0.4", "1.5", "inf"])
     def test_an_unusable_limit(self, balance, tmp_path, limit):
