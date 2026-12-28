@@ -79,3 +79,45 @@ def test_a_later_cohort_without_an_untreated_period(case, estimator):
         [found[h] for h in range(5)], [without[h] for h in range(5)], atol=1e-8
     )
     assert np.isfinite(list(found.values())).all()
+
+
+@pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+def test_replicate_weights_use_the_same_cohorts(estimator):
+    """JK1 over eight groups: estimates and standard errors as without the cohort of 2002."""
+    rng = np.random.default_rng(3)
+    unit, year = np.repeat(np.arange(120), 8), np.tile(np.arange(2001, 2009), 120)
+    cohort = np.array([2002, 2004, 0])[unit % 3]
+    y = 0.1 * year + 1.3 * ((cohort > 0) & (year >= cohort)) + rng.normal(0, 0.3, len(unit))
+    data = pd.DataFrame({"unit": unit, "year": year, "cohort": cohort, "y": y, "w": 1.0})
+    names = [f"r{j}" for j in range(8)]
+    for j, name in enumerate(names):
+        data[name] = np.where(data["unit"] % 8 == j, 0.0, 8 / 7)
+    design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="JK1")
+
+    def effects(frame):
+        fit = estimator(anticipation=1).fit(
+            frame, "y", "unit", "year", "cohort", survey_design=design
+        )
+        table = fit.aggregate("event_study", balance_e=0)
+        found = zip(np.asarray(table.event_time), table.att, table.se)
+        return np.array([[h, att, se] for h, att, se in found if 0 <= h <= 4], dtype=float)
+
+    found = effects(data)
+    assert found.shape == (5, 3) and np.isfinite(found).all()
+    np.testing.assert_allclose(found, effects(data[data["cohort"] != 2002]), rtol=1e-6)
+
+
+@pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+def test_the_cohort_does_not_set_the_last_event_time(estimator):
+    """The cohort of 2004 is not observed within ``horizon_max``, so nothing is balanced."""
+    rng = np.random.default_rng(3)
+    unit, year = np.repeat(np.arange(120), 8), np.tile(np.arange(2001, 2009), 120)
+    cohort = np.array([2002, 2004, 0])[unit % 3]
+    data = pd.DataFrame({"unit": unit, "year": year, "cohort": cohort})
+    data["y"] = rng.normal(size=len(data))
+    data = data[(data["cohort"] != 2002) | (data["year"] >= 2002)]
+    data = data[(data["cohort"] != 2004) | ~data["year"].isin([2004, 2005, 2006])]
+    fit = estimator(horizon_max=2, pretrends=True).fit(data, "y", "unit", "year", "cohort")
+    with pytest.warns(UserWarning, match="balance_e=2"):
+        table = fit.aggregate("event_study", balance_e=2)
+    assert len(table.event_time) == 1

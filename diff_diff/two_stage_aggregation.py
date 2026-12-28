@@ -1520,8 +1520,8 @@ class _TwoStageAggregationMixin:
         rows = treated & np.isfinite(rel_times)
         if survey_weights is not None:
             rows = rows & (survey_weights > 0)
-        observed = set(rel_times[rows].astype(int)).intersection(horizons)
         occurring: Set[int] = set().union(*cohort_rel_times.values())
+        observed = set(rel_times[rows].astype(int)).intersection(horizons, occurring)
         if not observed or min(occurring, default=0) > -balance_e:
             return set()
         # Only event times that occur in the data: periods two apart have no odd ones.
