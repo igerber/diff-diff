@@ -20,7 +20,7 @@ pip install diff-diff matplotlib jupyter
 jupyter notebook
 ```
 
-Every notebook is self-contained (data is simulated or loaded by the library).
+Every notebook is self-contained (data is simulated, loaded by the library, or a public file that the notebook downloads).
 Those that need only diff-diff run on Python 3.11-3.15. Three need an extra package
 that is not a diff-diff dependency: `26_composition_drift_calibration` (`balance`),
 `29_mmm_calibration_pymc` (`pymc-marketing`) and `30_mmm_calibration_meridian`

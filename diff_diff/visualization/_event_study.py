@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     )
     from diff_diff.honest_did import HonestDiDResults
     from diff_diff.imputation import ImputationDiDResults
+    from diff_diff.lwdid_results import LWDiDResults
     from diff_diff.results_base import EventStudyResults
     from diff_diff.stacked_did import StackedDiDResults
     from diff_diff.staggered import CallawaySantAnnaResults
@@ -25,6 +26,7 @@ PlottableResults = Union[
     "CallawaySantAnnaResults",
     "SunAbrahamResults",
     "ImputationDiDResults",
+    "LWDiDResults",
     "TwoStageDiDResults",
     "StackedDiDResults",
     "ChaisemartinDHaultfoeuilleResults",
@@ -124,7 +126,8 @@ def plot_event_study(
         any producer's ``aggregate('event_study')`` or
         ``build_event_study_surface``), a results object that carries an
         event study (for example from SunAbraham, StackedDiD or
-        ChaisemartinDHaultfoeuille), a
+        ChaisemartinDHaultfoeuille), an ``LWDiDResults`` (including the
+        reference periods from its event-study table), a
         :class:`~diff_diff.WooldridgeDiDResults` on which
         ``aggregate('event_study')`` has been called (it is converted to
         the unified container, so its stored intervals are drawn as-is;
@@ -274,11 +277,19 @@ def plot_event_study(
             results = build_event_study_surface(results)
 
     # Extract data from results if provided
+    interval_owner = results
     ci_lower_override = None
     ci_upper_override = None
     reference_marks: Optional[Set[Any]] = None
     undefined_inference: Set[Any] = set()
     if results is not None:
+        from diff_diff.lwdid_results import LWDiDResults as _LWDiDResults
+
+        if isinstance(results, _LWDiDResults) and results.event_study_effects:
+            # LWDiD stores reference periods separately from the estimates.
+            # Use its table for plotting, but name the fit in any alpha warning.
+            results = results.aggregate("event_study")
+
         (
             effects,
             se,
@@ -400,12 +411,12 @@ def plot_event_study(
     if ci_lower_override is not None and not isinstance(results, pd.DataFrame):
         from diff_diff.results_base import _coverage_pct
 
-        stored_alpha = getattr(results, "alpha", None)
+        stored_alpha = getattr(interval_owner, "alpha", None)
         if stored_alpha is not None and not np.isclose(float(stored_alpha), alpha, atol=0):
             owner, remedy = (
                 ("an EventStudyResults container", "Re-aggregate from a fit")
-                if isinstance(results, EventStudyResults)
-                else (f"a {type(results).__name__} object", "Fit the estimator")
+                if isinstance(interval_owner, EventStudyResults)
+                else (f"a {type(interval_owner).__name__} object", "Fit the estimator")
             )
             warnings.warn(
                 f"plot_event_study(alpha={alpha}) does not apply to {owner}: "

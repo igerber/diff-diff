@@ -1,7 +1,7 @@
 """Monte Carlo oracle-consistency tests for weighted HAD (Phase 4.5).
 
-No public weighted-CCF bias-corrected local-linear reference exists in
-any language, so methodology confidence under informative sampling
+nprobust 0.5.0, the ported version, has no weight argument, and the
+``weights`` argument of nprobust 1.0.0 has not been compared, so methodology confidence under informative sampling
 weights is carried by these MC oracle tests + the uniform-weights
 bit-parity lock (``TestHADSurvey``) + the cross-language weighted-OLS
 parity (``test_np_npreg_weighted_parity.py``).

@@ -72,6 +72,7 @@ from diff_diff.staggered import (
     _build_aggregation_kit,
     _cluster_robust_se_from_per_gt_if,
     _nan_gt_entry,
+    _observed_at,
 )
 from diff_diff.staggered import (
     check_universal_bases as _check_universal_bases_impl,
@@ -3063,7 +3064,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         # Universal base period: per-cohort zero reference cells (full
         # nine-key CS dict; the kit hard-reads effect AND n_treated, the
-        # aggregators read n_treated as the pg mass, renderers read se). A
+        # aggregators read agg_weight as the pg mass, renderers read se). A
         # cohort with no estimated cell gets none, with a warning (CS rule,
         # REGISTRY universal-mode zero reference cells). reference_event_times
         # holds the base event times of the materialized reference cells.
@@ -3104,19 +3105,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "t_stat": np.nan,
                     "p_value": np.nan,
                     "conf_int": (np.nan, np.nan),
-                    "n_treated": int(round(cohort_mass)),
+                    "n_treated": _observed_at(precomputed, unit_cohorts == g, base),
                     "n_control": 0,
                     "skip_reason": None,
                     "is_reference": True,
                 }
                 if _ref_weighted_mass is not None:
                     ref_entry["survey_weight_sum"] = _ref_weighted_mass
-                if not self.panel:
-                    # Keep the RCS pg basis uniform: reference cells carry the
-                    # same fixed cohort row mass as estimated cells.
-                    ref_entry["agg_weight"] = precomputed["rcs_cohort_masses"].get(
-                        g, int(round(cohort_mass))
-                    )
+                # The fixed cohort mass; on RCS the same basis as estimated cells.
+                ref_entry["agg_weight"] = (
+                    cohort_mass
+                    if self.panel
+                    else precomputed["rcs_cohort_masses"].get(g, int(round(cohort_mass)))
+                )
                 group_time_effects[(g, base)] = ref_entry
                 influence_func_info[(g, base)] = {
                     "treated_idx": np.array([], dtype=np.int64),

@@ -60,6 +60,19 @@ def fits(tmp_path_factory):
     }
 
 
+def _cells():
+    """Source and printed or displayed text of each code cell."""
+    cells = []
+    for cell in _read_notebook(NB)["cells"]:
+        if cell["cell_type"] == "code":
+            texts = [
+                "".join(out.get("text", out.get("data", {}).get("text/plain", "")))
+                for out in cell["outputs"]
+            ]
+            cells.append(("".join(cell["source"]), "".join(texts)))
+    return cells
+
+
 def _scripts():
     """The SCRIPTS dict the notebook writes into the project folder."""
     for cell in _read_notebook(NB)["cells"]:
@@ -104,12 +117,52 @@ def test_quoted_estimates(fits):
 
 def test_every_interval_covers_the_truth(fits):
     # The prose says so, and the table's covers_truth column shows it.
+    ((_, shown),) = [cell for cell in _cells() if "covers_truth=" in cell[0]]
     for result in fits.values():
         low, high = result.conf_int
         assert low <= TRUE_ATT <= high
         assert abs(result.att - TRUE_ATT) < 0.05
-    assert notebook_output_text(NB).count("True") == 5
-    assert "False" not in notebook_output_text(NB)
+    assert shown.count("True") == 5
+    assert "False" not in shown
+
+
+def test_sections_for_the_write_up(fits):
+    sections = [output for source, output in _cells() if ".report(" in source]
+    assert len(sections) == 2
+    single, project = sections
+
+    def row(rows, name, setting, fit):
+        low, high = fit.conf_int
+        return f"| {rows} | `{name}` | {setting} | A | {fit.att:.4g} | {fit.se:.4g} |", (
+            f"[{low:.4g}, {high:.4g}] |"
+        )
+
+    cs, nyt = "`control_group=never_treated`", "`control_group=not_yet_treated`"
+    expected = [
+        (single, "**0**", "CallawaySantAnna", cs, fits["cs"]),
+        (single, "1", "CallawaySantAnna", nyt, fits["cs_nyt"]),
+        (project, "0, **4**", "CallawaySantAnna", cs, fits["cs"]),
+        (project, "1", "ImputationDiD", "-", fits["bjs"]),
+        (project, "2", "CallawaySantAnna", nyt, fits["cs_nyt"]),
+        (project, "3", "SunAbraham", cs, fits["sa"]),
+    ]
+    for text, rows, name, setting, fit in expected:
+        start, end = row(rows, name, setting, fit)
+        (line,) = [line for line in text.splitlines() if line.startswith(start)]
+        assert line.endswith(end), line
+    assert "2 entries: every one that was recorded." in single
+    assert "5 entries: every one that was recorded." in project
+    # The heading of what is always missing, and nothing else to report.
+    for text in sections:
+        assert text.split("### What this list can miss")[1].count("\n- ") == 1
+
+
+def test_export_and_check():
+    ((_, output),) = [cell for cell in _cells() if "from_json(text)" in cell[0]]
+    assert output.splitlines() == [
+        "entries: 2 - problem found: None",
+        "after an edit: entry 1: contents changed",
+    ]
 
 
 def test_ledger_counts_and_checks():

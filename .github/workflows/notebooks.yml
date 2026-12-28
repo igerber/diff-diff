@@ -109,6 +109,9 @@ jobs:
         # test (t26) importorskips here and runs in interop-notebooks below.
         env:
           DIFF_DIFF_BACKEND: python
+          # Tutorial 38 downloads public data. The weekly run fails when that
+          # file is gone or revised; any other run then skips the comparison.
+          DIFF_DIFF_CLAIMS_DATA: ${{ github.event_name == 'schedule' && 'require' || 'try' }}
         run: |
           pytest tests/test_t*_drift.py -v --tb=short
 

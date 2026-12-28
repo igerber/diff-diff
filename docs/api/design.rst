@@ -60,6 +60,7 @@ candidate unit this way). ``cohort_periods`` is still a period of the panel, not
 the future launch date: pass the period that begins the last stretch of the
 panel as long as the campaign. This mode is experimental: its arguments, its
 checks and what it reports may change in a later release.
+:doc:`/tutorials/38_declared_units` works through a campaign on real weekly data.
 
 One call runs two checks, and an estimator passes the size check only if it
 passes both. ``summary()`` prints each rejection rate, each check's bound (the
@@ -122,10 +123,110 @@ same reason).
 candidate sets on this same history (keeping the set with the smallest minimum
 detectable effect, say), the rejection rates and the minimum detectable effect
 are in-sample and optimistic, even though both checks pass. Choose the set on
-one part of the history and diagnose it on another: pass ``diagnose_design``
-only the rows of the periods that the choice did not use. Chen, Longfils and
-Remy (2021) split the pre-period the same way, because "if the pairing data
-... is reused for the RMSE evaluation, RMSE may be under-estimated".
+the earlier part of the history and diagnose it on the later part, up to the
+launch: pass ``diagnose_design`` only the rows of the periods that the choice
+did not use. Chen, Longfils and Remy (2021) also use separate periods for choosing
+and evaluating, because "if the pairing data ... is reused for the RMSE evaluation,
+RMSE may be under-estimated". The order is this library's advice and differs from
+theirs: they pair on the most recent weeks and evaluate on earlier ones. Diagnosing
+the later part means that the diagnosis covers the weeks that become the campaign's
+baseline.
+
+**How the markets were chosen.** In practice some markets are always in (the
+largest ones, say) and others are picked for many reasons. That is workable, with
+these points in mind:
+
+- *Markets that must be in* can be used. Naming the two largest markets and drawing
+  the rest at random did no visible harm in the real data below. Outcomes in totals
+  are a risk with markets of very different size, because a large market's total
+  moves more with the season. Outcomes per capita or in logs remove that mismatch
+  only if the outcome scales with size, and they change what is estimated: a log
+  outcome gives a relative effect.
+- *The estimate is the effect in the named markets*, not a national effect. With
+  one adoption period each named market counts equally by default; in a rollout the
+  default ``CallawaySantAnna`` average gives markets of earlier waves more weight.
+- *Recent results are a risky reason.* "Pick the markets that are down" is a common
+  rule of thumb. Part of a recent dip or rise usually reverses on its own
+  (regression to the mean, see Daw and Hatfield 2018), and the campaign estimate
+  includes that reversal. A level over a long period, such as a year, is a safer
+  reason. A trend of the markets' own continues, and biases the estimate too.
+- *Whole regions* are risky when their markets share shocks: the campaign estimate
+  moves with the region, and standard errors clustered on the market do not show it.
+  Spread the markets over regions where you can.
+- *Searching many sets* for the smallest detectable effect makes the planned power
+  optimistic (72% realized against 80% planned in the simulations).
+- *Write down why each market was chosen* before the campaign starts.
+
+To see what such rules can cost, the library's benchmarks replay them on two real
+weekly panels, pretending that a campaign started at each of hundreds of past dates.
+None did, so every effect found is false. Outcomes are in logs, so the average "lift"
+is in log points times 100, close to a percentage change of a typical named market (not
+of total sales). With 20 of 50 markets named:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 25 25
+
+   * - Markets named
+     - Spirits orders, Iowa counties
+     - Unemployment claims, U.S. states
+   * - at random
+     - 0
+     - 0
+   * - all for weak recent growth
+     - about +10
+     - about +5
+   * - all for strong recent growth
+     - about -10
+     - about -5
+
+Seasons that differ by market are part of this, but not all: naming the markets that
+are weakest against the 12 weeks that end 52 weeks earlier still gives about +8 and
++2. And how often a 5% test calls the false effect real:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 25 25
+
+   * - Markets named
+     - Spirits orders, Iowa counties
+     - Unemployment claims, U.S. states
+   * - at random
+     - 5%
+     - 5%
+   * - the two largest, the rest at random
+     - 6%
+     - 5%
+   * - half for weak recent growth, half at random
+     - 20%
+     - 17%
+   * - all for weak recent growth
+     - 46%
+     - 33%
+   * - all for strong recent growth
+     - 49%
+     - 38%
+
+Two panels show how a rule can go wrong, not how often it will for you. The replay looks
+back: it uses the series as downloaded today, including figures and revisions that were
+not available yet at the launch date. **Passing both size checks does not vouch for the campaign.** The checks describe
+placebo runs in the history: of the lists named entirely for
+weak or strong recent growth, they stopped nearly all in the claims data but passed more
+than half in the sales data, and about half of those that passed found a false effect.
+Of the half-and-half lists they passed 52% in the claims data and 89% in the sales data.
+
+``diagnose_design`` cannot know why a market was chosen, so it does not judge the
+list. It reports ``recent_gap``: the named markets' average minus the others', over the
+last ``n_pre`` periods and over the periods before, in the units of the outcome.
+``summary()`` and the lock also say how far a plain 2x2 difference-in-differences on
+all ``n_pre`` periods would move if the gap went back to its earlier level by itself.
+Compare its size with the minimum detectable effect. An estimator with another baseline
+can move differently, even the other way: ``CallawaySantAnna`` compares with the last
+period before the start.
+It is a description, not a test: a small gap is no proof, and a large one does not say
+that the markets are wrong. It describes the end of the panel you pass, so pass data up
+to the launch. The numbers are in the Methodology Registry, ``Note (recent gap of
+declared units)``.
 
 **A rollout in waves.** When the declared units start at different times, pass a
 dict from each adoption period to its units, with the same periods in
@@ -160,7 +261,10 @@ declared and assigns them to waves of the same sizes. Four things to know:
   leave a wave out is refused, with the setting to change: ``StackedDiD`` when
   its event window does not fit around every wave, and
   ``EfficientDiD(control_group="last_cohort")``, which uses the last wave as
-  controls.
+  controls. The same holds for several ``cohort_periods`` with units drawn at random,
+  where ``StackedDiD`` is refused when a window runs past the panel. When a window only
+  needs a period that the calendar skips, the draws it affects count as lost, and the
+  estimator is refused only if none of the first five draws can be scored.
 - What counts for the standard errors is the number of treated units in total and
   per wave. A few units spread over two waves are still a few units, and the
   random-units check is there to show it.
@@ -270,7 +374,9 @@ simulations (Methodology Registry, ``Note (lock rerun)``). With one estimator
 nothing was chosen and there is no rerun, so a search made of separate
 one-estimator calls is not corrected. The lock is plain JSON data: write
 ``lock.to_json()`` to a file and read it back with
-:meth:`~diff_diff.DesignLock.from_json`.
+:meth:`~diff_diff.DesignLock.from_json`. ``lock(estimand="...")`` adds one sentence
+that says which effect the analysis is to estimate. It is stored and printed as
+stated: nothing checks it, and the reconciliation does not compare it.
 
 **Locking declared units.** With ``treated_units`` the rerun can redraw only
 the random-units check: the placebo dates are the panel's own history, so the
@@ -281,8 +387,9 @@ warning says so. Because the dates are common to every estimator, choosing on
 them overstated the chosen estimator's power only slightly in the library's
 simulations; the warning quotes the bound (Methodology Registry, ``Note (lock
 rerun with declared units)``). The lock also records the declared units,
-``n_pre``, a fingerprint of each diagnosed period and both size checks
-(``size_checks``). :meth:`~diff_diff.DesignLock.fit` then fits the window each
+``n_pre``, a fingerprint of each diagnosed period, both size checks
+(``size_checks``) and ``recent_gap``, so the caveat travels with the plan;
+the reconciliation does not compare that last one. :meth:`~diff_diff.DesignLock.fit` then fits the window each
 placebo fit used - ``n_pre`` periods before the real adoption and the post
 periods from it - and warns when it leaves periods of the data out; the
 reconciliation adds the declared units and ``n_pre`` to its checks and compares
@@ -307,7 +414,10 @@ the locked one by construction; what can still deviate is the realized design
 (how many units, how many treated, how long the post window is) and the data in
 the diagnosed periods. Inside an open :class:`~diff_diff.FitLedger`, or in
 a project that records, the call records one entry for the locked estimator (a call started from a debugger may
-not be recorded; see the FitLedger page).
+not be recorded; see the FitLedger page). ``diagnose_design`` and ``lock`` record one
+entry each as well, and ``ledger.report(lock=lock)`` says which recorded fit is the
+locked analysis and how many others were recorded before the lock and after it
+(:doc:`fit_ledger`, "Against a design lock").
 
 **Reconcile.** :meth:`~diff_diff.DesignLock.reconcile` runs the same checks on an
 analysis you fitted yourself. It compares what you declare with the lock: fitted

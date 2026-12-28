@@ -1509,17 +1509,23 @@ class _TwoStageAggregationMixin:
         treated: np.ndarray,
         survey_weights: Optional[np.ndarray],
     ) -> Set[Any]:
-        """Cohorts observed at every event time from ``-balance_e`` to the last horizon.
+        """Cohorts observed at every occurring event time from ``-balance_e`` to the last horizon.
 
         The last horizon comes from the treatment window (``treated`` rows of positive
         weight). Without one, or when it is before ``-balance_e`` (a window of
         anticipation only), there is nothing to balance on and no cohort qualifies.
+        Nor does one when no cohort is observed as far back as ``-balance_e``.
         """
         rows = treated & np.isfinite(rel_times)
         if survey_weights is not None:
             rows = rows & (survey_weights > 0)
         observed = set(rel_times[rows].astype(int)).intersection(horizons)
-        required = set(range(-balance_e, max(observed) + 1)) if observed else set()
+        occurring: Set[int] = set().union(*cohort_rel_times.values())
+        if not observed or min(occurring, default=0) > -balance_e:
+            return set()
+        # Only event times that occur in the data: periods two apart have no odd ones.
+        last = max(observed)
+        required = {h for h in occurring if -balance_e <= h <= last}
         if not required:
             return set()
         return {g for g, seen in cohort_rel_times.items() if required.issubset(seen)}

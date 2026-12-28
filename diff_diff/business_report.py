@@ -628,6 +628,9 @@ class BusinessReport:
         sample = self._extract_sample()
         heterogeneity = _lift_heterogeneity(dr_schema)
         pre_trends = _lift_pre_trends(dr_schema)
+        if pre_trends.get("method") == "hausman":
+            # From the headline's own fit: diagnostics= can come from another one.
+            pre_trends["pt_assumption"] = getattr(self._results, "pt_assumption", None)
         sensitivity = _lift_sensitivity(dr_schema)
         robustness = _lift_robustness(dr_schema)
         assumption = _apply_anticipation_to_assumption(
@@ -2603,7 +2606,36 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             else ""
         )
         sens_tail_see_reliable = " See the sensitivity analysis below." if sens_ran else ""
-        if verdict == "clear_violation":
+        if method == "hausman" and verdict in ("clear_violation", "some_evidence_against"):
+            # The Hausman pretest questions PT-All only, not PT-Post.
+            found = (
+                "rejects PT-All"
+                if verdict == "clear_violation"
+                else "shows some evidence against PT-All"
+            )
+            if pt.get("pt_assumption") == "post":
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}. This fit assumes only PT-Post, "
+                    "which the test does not question."
+                )
+            elif pt.get("pt_assumption") != "all":
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}. It does not show whether the "
+                    "assumption behind this headline fails."
+                )
+            elif verdict == "clear_violation":
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}, the assumption this fit uses; the "
+                    "headline should be treated as tentative" + sens_tail_major + "."
+                )
+            else:
+                sentences.append(
+                    f"{subject} {found}{jp_phrase}, the assumption this fit uses; "
+                    "interpret the headline"
+                    + (sens_tail_alongside if sens_ran else " with caution")
+                    + "."
+                )
+        elif verdict == "clear_violation":
             sentences.append(
                 f"{subject} clearly reject parallel trends{jp_phrase}; the "
                 "headline should be treated as tentative" + sens_tail_major + "."
@@ -2987,6 +3019,7 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
                 _normalize_cohort_list,
             )
 
+            lines.append("- Assumption tested: PT-All (PT-Post is not tested)")
             compared = _normalize_cohort_list(pt.get("cohorts_compared"))
             if compared is not None:
                 comp_label = _format_cohort_labels(compared) if compared else "none"

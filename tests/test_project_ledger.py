@@ -1834,7 +1834,9 @@ class TestBothTargets:
             with FitLedger() as ledger:
                 with pytest.raises(TypeError):
                     lock.fit([{"y": 12345.5, "u": "patient-1"}], first_treat="g")
-        (mine,), (theirs,) = ledger.entries, FitLedger.from_project().entries
+        # The project holds the diagnosis and the lock as well.
+        (mine,), (*steps, theirs) = ledger.entries, FitLedger.from_project().entries
+        assert [step["class_name"] for step in steps] == ["DesignDiagnosis", "DesignLock"]
         assert mine["error"].startswith("TypeError: ") and theirs["error"] == "TypeError"
         assert theirs["arguments"]["data"] == ["<not recordable>", "list"]
         assert "patient-1" not in files(project)[0].read_text()

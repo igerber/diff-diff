@@ -108,6 +108,8 @@ Example
    Its ``X`` must hold every regressor, fixed-effect dummies included. With data demeaned by a
    fixed effect instead, the p-value and interval are wrong unless every level of the effect lies
    inside one cluster. The estimators handle absorbed effects themselves.
+   It cannot tell when the treated or the comparison side is a single cluster. The bootstrap does
+   not help there; the estimators then report NaN inference.
 
 WildBootstrapResults
 ~~~~~~~~~~~~~~~~~~~~
