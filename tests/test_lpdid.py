@@ -17,6 +17,7 @@ will live in ``tests/test_methodology_lpdid.py`` (added in PR-B2).
 """
 
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
