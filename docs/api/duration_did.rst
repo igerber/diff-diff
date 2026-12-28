@@ -141,6 +141,9 @@ The Algorithm 2 fixed-anchor pre-treatment specification test.
 Example Usage
 -------------
 
+:doc:`/tutorials/39_duration_did` works through a customer churn example, from the choice
+between ``cd`` and ``ph`` to the write-up.
+
 Every block below builds its own absorbing panel from population survival
 curves (one uniform draw per individual), so it runs on its own.
 

@@ -946,6 +946,8 @@ sources:
         type: methodology
       - path: docs/api/duration_did.rst
         type: api_reference
+      - path: docs/tutorials/39_duration_did.ipynb
+        type: tutorial
       - path: README.md
         section: "Estimators (one-line catalog entry)"
         type: user_guide
@@ -979,6 +981,8 @@ sources:
     docs:
       - path: docs/api/duration_did.rst
         type: api_reference
+      - path: docs/tutorials/39_duration_did.ipynb
+        type: tutorial
       - path: docs/methodology/REGISTRY.md
         section: "DurationDiD"
         type: methodology
