@@ -31,14 +31,26 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 import numpy as np
 import pandas as pd
 
-from diff_diff._dr_scores import _LOGIT_SOLVE_COND, _OUTCOME_SOLVE_COND, first_stage_score
+from diff_diff._dr_scores import (
+    _LOGIT_SOLVE_COND,
+    _OUTCOME_SOLVE_COND,
+    first_stage_score,
+    logit_working_weights,
+    odds_move,
+)
 from diff_diff._treated_support import record_no_influence
 from diff_diff.linalg import (
     _RANK_GUARD_SE_NOTE,
     _check_propensity_diagnostics,
     solve_logit,
 )
-from diff_diff.staggered import _build_aggregation_kit, _design_se_for_cell
+from diff_diff.staggered import (
+    _build_aggregation_kit,
+    _design_se_for_cell,
+    add_reference_cells,
+    select_base_period,
+    valid_periods_for_group,
+)
 from diff_diff.triple_diff_results import TripleDifferenceResults
 from diff_diff.utils import (
     RoundingScreen,
@@ -356,29 +368,25 @@ class _StaggeredTripleDiffEngineMixin:
                     )
 
             for g in treatment_groups:
-                # In universal mode, skip the reference period (t == g-1-anticipation)
-                # so it's omitted from GT estimation. The event-study mixin injects
-                # a synthetic reference row with effect=0, matching CS behavior.
-                if self.base_period == "universal":
-                    universal_base = g - 1 - self.anticipation
-                    valid_periods = [t for t in time_periods if t != universal_base]
-                else:
-                    valid_periods = time_periods
+                if self._get_base_period(g, g, time_periods) is None:
+                    before = f"{g} - {self.anticipation}" if self.anticipation else f"{g}"
+                    warnings.warn(
+                        f"Enabling cohort g={g} has no observed period before {before} "
+                        f"(the panel starts at {time_periods[0]}), so it has no base period "
+                        f"and none of its effects can be estimated. The cohort is left out "
+                        f"of the ATT; the reported estimate covers the remaining cohort(s) "
+                        f"only.",
+                        UserWarning,
+                        stacklevel=2 + _frame_offset,
+                    )
+                    continue
 
-                for t in valid_periods:
-                    base_period_val = self._get_base_period(g, t)
-                    if base_period_val is None:
-                        continue
-                    if base_period_val not in time_to_col:
-                        warnings.warn(
-                            f"Base period {base_period_val} for (g={g}, t={t}) is "
-                            "outside the observed panel. Skipping this cell.",
-                            UserWarning,
-                            stacklevel=2 + _frame_offset,
-                        )
-                        continue
-                    if t not in time_to_col:
-                        continue
+                # Every period but the universal base, or (varying base) every
+                # period but the first observed one, which has no earlier base.
+                for t in valid_periods_for_group(
+                    self.base_period, self.anticipation, g, time_periods, time_periods
+                ):
+                    base_period_val: Any = self._get_base_period(g, t, time_periods)
 
                     has_never_enabled = bool(np.any(unit_cohorts == 0))
 
@@ -408,9 +416,8 @@ class _StaggeredTripleDiffEngineMixin:
                         continue
 
                     att_vec = []
-                    inf_raw = []  # unrescaled IFs
+                    inf_matrix = []
                     gc_labels = []
-                    gc_cell_sizes = []  # size_gt_ctrl per surviving gc
 
                     for gc in valid_gc:
                         result = self._compute_ddd_gt_gc(
@@ -425,31 +432,21 @@ class _StaggeredTripleDiffEngineMixin:
                         )
                         if result is None:
                             continue
-                        att_gc, inf_gc, size_gt_ctrl = result
+                        att_gc, inf_gc = result
                         if not np.isfinite(att_gc):
                             continue
 
                         att_vec.append(att_gc)
-                        inf_raw.append(inf_gc)
+                        inf_matrix.append(inf_gc)
                         gc_labels.append(gc)
-                        gc_cell_sizes.append(size_gt_ctrl)
 
                     if not att_vec:
                         continue
 
-                    # Compute size_gt from SURVIVING comparison cohorts only
-                    # (not from all initially valid gc's)
+                    # The units that enter this cell: SURVIVING comparison cohorts only.
                     surviving_units = treated_mask.copy()
                     for gc in gc_labels:
                         surviving_units |= (unit_cohorts == gc) | (unit_cohorts == g)
-                    size_gt = float(np.sum(surviving_units))
-
-                    # Apply IF rescaling now that size_gt is known
-                    inf_matrix = []
-                    for inf_gc, size_gt_ctrl in zip(inf_raw, gc_cell_sizes):
-                        if size_gt_ctrl > 0:
-                            inf_gc = inf_gc * (size_gt / size_gt_ctrl)
-                        inf_matrix.append(inf_gc)
 
                     att_gmm, inf_gmm, gmm_w, se_gt = self._combine_gmm(
                         np.array(att_vec),
@@ -460,29 +457,14 @@ class _StaggeredTripleDiffEngineMixin:
                     if not np.isfinite(att_gmm):
                         continue
 
-                    # R's single-gc SE uses size_gt in denominator, not n_total.
-                    # For multi-gc (GMM), the size_gt factor is already in Omega
-                    # via the per-gc rescaling, so n_total is correct.
-                    if len(gc_labels) == 1:
-                        se_gt = float(np.sqrt(np.sum(inf_gmm**2) / size_gt**2))
-
-                    # Rescale IF for mixin compatibility.
-                    # R stores IF * (n/size_gt) in inf_func_mat, then uses
-                    # SE = sqrt(sum(IF^2)/n^2) = sqrt(sum(psi^2)) with psi = IF/n.
-                    # We need psi = IF_rescaled / n so mixin's sqrt(sum(psi^2)) works.
-                    # IF is already at size_gt/size_gt_ctrl scale from above.
-                    # Apply the final n/size_gt factor, then divide by n for mixin.
-                    inf_gmm_rescaled = inf_gmm * (n_units / size_gt)
-                    inf_gmm_scaled = inf_gmm_rescaled / n_units
-
                     # INVARIANT: np.where over boolean masks -> duplicate-free
                     # index arrays (fancy-+= scatter contract, see
                     # staggered_aggregation._combined_if_fast).
                     treated_idx = np.where(treated_mask)[0]
-                    treated_inf = inf_gmm_scaled[treated_idx]
-                    nonzero_mask = (inf_gmm_scaled != 0) & ~treated_mask
+                    treated_inf = inf_gmm[treated_idx]
+                    nonzero_mask = (inf_gmm != 0) & ~treated_mask
                     control_idx = np.where(nonzero_mask)[0]
-                    control_inf = inf_gmm_scaled[control_idx]
+                    control_inf = inf_gmm[control_idx]
                     n_control = int(np.sum(nonzero_mask))
                     inf_info_gt = {
                         "treated_idx": treated_idx,
@@ -500,7 +482,7 @@ class _StaggeredTripleDiffEngineMixin:
                     # cell-local df, or CR1 on the PSU totals (NaN = clustered
                     # variance unidentified, propagated). Every other fit
                     # keeps `se_gt` bit-identically - R's GMM formula for
-                    # multi-comparison-group cells, sqrt(sum(IF^2))/size_gt
+                    # multi-comparison-group cells, sqrt(sum(IF^2))/n
                     # for single-comparison-group ones.
                     se_gt, cell_df = _design_se_for_cell(
                         inf_info_gt,
@@ -606,6 +588,26 @@ class _StaggeredTripleDiffEngineMixin:
             df_agg = df.copy()
             df_agg.loc[df_agg[eligibility] == 0, first_treat] = 0
 
+            # Universal base: each estimated cohort's base period enters as a zero
+            # reference cell, as in CallawaySantAnna.fit, weighted (like the other
+            # cells) by the cohort's eligible-treated mass.
+            reference_event_times: Optional[Tuple[Any, ...]] = None
+            if self.base_period == "universal":
+                realized = {g for g, _ in group_time_effects}
+                reference_event_times, _ = add_reference_cells(
+                    [g for g in treatment_groups if g in realized],
+                    self.anticipation,
+                    group_time_effects,
+                    influence_func_info,
+                    precomputed_agg,
+                    time_periods,
+                )
+                for (g, _), cell in group_time_effects.items():
+                    if cell.get("is_reference"):  # units, as in the other cells, not survey mass
+                        cell["n_treated"] = int(
+                            np.sum((unit_cohorts == g) & (eligibility_per_unit == 1))
+                        )
+
             # Withhold inference at the rounding level of the outcome (one screen
             # per inference regime, as in CallawaySantAnna.fit).
             # The scale comes from the outcomes that enter an estimated cell: its
@@ -617,7 +619,7 @@ class _StaggeredTripleDiffEngineMixin:
                     np.isin(unit_cohorts, [g, *comparison]) & in_domain, time_to_col[period]
                 ]
                 for (g, t), comparison in gmm_weights_store.items()
-                for period in (self._get_base_period(g, t), t)
+                for period in (self._get_base_period(g, t, time_periods), t)
             )
             screen = RoundingScreen(scale)
             screen.rows(group_time_effects, "cell")
@@ -766,6 +768,7 @@ class _StaggeredTripleDiffEngineMixin:
                 cband_crit_value=cband_crit_value,
                 comparison_group_counts=comparison_group_counts,
                 gmm_weights=gmm_weights_store,
+                reference_event_times=reference_event_times,
             )
             # Post-fit aggregation kit (spec section 6): built HERE because
             # neither the eligibility-zeroed `precomputed_agg` nor
@@ -1002,15 +1005,23 @@ class _StaggeredTripleDiffEngineMixin:
     # Base period
     # ------------------------------------------------------------------
 
-    def _get_base_period(self, g: Any, t: Any) -> Optional[Any]:
-        """Determine base period for a (g, t) pair."""
-        if self.base_period == "universal":
-            return g - 1 - self.anticipation
-        else:
-            if t < g - self.anticipation:
-                return t - 1
-            else:
-                return g - 1 - self.anticipation
+    def _get_base_period(self, g: Any, t: Any, observed_sorted: List) -> Optional[Any]:
+        """Base period of cell ``(g, t)``: an observed period, or None if there is none.
+
+        CallawaySantAnna's positional rule (:func:`select_base_period`): the last
+        observed period before ``g - anticipation``, and under the varying base the
+        last observed period before ``t`` for pre-treatment cells. Unlike there, the
+        varying base counts the cells inside the anticipation window
+        (``g - anticipation <= t < g``) as post-treatment, as the ATT does.
+        """
+        in_window = t >= g - self.anticipation
+        return select_base_period(
+            "universal" if in_window else self.base_period,
+            self.anticipation,
+            g,
+            t,
+            observed_sorted,
+        )
 
     # ------------------------------------------------------------------
     # Three-DiD DDD for one (g, g_c, t) triple
@@ -1026,11 +1037,12 @@ class _StaggeredTripleDiffEngineMixin:
         covariates: Optional[List[str]],
         pscore_cache: Dict,
         epv_diagnostics: Optional[Dict] = None,
-    ) -> Optional[Tuple[float, np.ndarray, float]]:
+    ) -> Optional[Tuple[float, np.ndarray]]:
         """
         Compute DDD ATT for one (g, g_c, t) triple.
 
-        Returns (att_ddd, inf_full_n_units, size_gt_ctrl) or None.
+        Returns (att_ddd, inf_full) or None. ``inf_full`` is by unit and on the scale of
+        its contribution to the estimate: SE = sqrt(sum(inf_full^2)).
         """
         outcome_matrix = precomputed["outcome_matrix"]
         time_to_col = precomputed["time_to_col"]
@@ -1171,13 +1183,13 @@ class _StaggeredTripleDiffEngineMixin:
 
         att_ddd = att_a + att_b - att_c
 
-        # Three-DiD IF combination: w_j = n_cell / n_pair_j (R's att_dr convention).
-        # Row counts for survey-weighted fits too: a pairwise IF is its number of
-        # rows times the derivative of the pairwise ATT in a row's relative weight.
-        n_cell = n_treated + n_a + n_b + n_c
-        w_3 = n_cell / (n_treated + n_a)
-        w_2 = n_cell / (n_treated + n_b)
-        w_1 = n_cell / (n_treated + n_c)
+        # A pairwise influence function divided by its number of units is the derivative of
+        # the estimate in the unit's (log) weight. Unit counts, with survey weights too. R
+        # keeps the factor n: (n_cell / n_pair_j) in att_dr, times n / n_cell in att_gt
+        # (triplediff 0.3.0).
+        w_3 = 1.0 / (n_treated + n_a)
+        w_2 = 1.0 / (n_treated + n_b)
+        w_1 = 1.0 / (n_treated + n_c)
 
         # Scatter pair-level IFs into n_units-length vector
         inf_full = np.zeros(n_units)
@@ -1189,7 +1201,7 @@ class _StaggeredTripleDiffEngineMixin:
         inf_full[pair_b_idx] += w_2 * inf_b
         inf_full[pair_c_idx] -= w_1 * inf_c
 
-        return att_ddd, inf_full, float(n_cell)
+        return att_ddd, inf_full
 
     # ------------------------------------------------------------------
     # Pairwise DiD (matches R's compute_did)
@@ -1306,7 +1318,7 @@ class _StaggeredTripleDiffEngineMixin:
         PA4 : treated indicator (n_pair,)
         PAa : control indicator (n_pair,)
         covX : covariate matrix with intercept (n_pair, p) or None
-        pscore : propensity scores (n_pair,) or None
+        pscore : fitted (not clipped) propensity scores (n_pair,) or None
         ps_score : first_stage_score of the propensity fit (n_pair, p) or None
         or_score : first_stage_score of the outcome fit (n_pair, p) or None
         or_delta : OR predictions (n_pair,), zeros if no covariates
@@ -1325,7 +1337,9 @@ class _StaggeredTripleDiffEngineMixin:
             w_control = PAa.copy()
         else:
             w_treat = PA4.copy()
-            pscore_safe = np.clip(pscore, self.pscore_trim, 1 - self.pscore_trim)
+            # Clipped for the weights only: the logit score keeps the fitted values
+            trim = max(self.pscore_trim, 1e-6)
+            pscore_safe = np.clip(pscore, trim, 1 - trim)
             w_control = pscore_safe * PAa / (1 - pscore_safe)
 
         # Incorporate survey weights into Riesz representers
@@ -1355,11 +1369,13 @@ class _StaggeredTripleDiffEngineMixin:
         # PS correction (R lines 262-273) — IPW and DR only
         inf_control_pscore = 0.0
         if est != "reg" and ps_score is not None and covX is not None:
-            M2 = np.mean((w_control * (resid - att_control))[:, None] * covX, axis=0)
+            # A clipped weight does not move with the logit coefficients
+            moves = w_control * odds_move(pscore_safe, pscore)
+            M2 = np.mean((moves * (resid - att_control))[:, None] * covX, axis=0)
             if survey_weights is not None:
-                score_ps = survey_weights * (PA4 - pscore_safe)
+                score_ps = survey_weights * (PA4 - pscore)
             else:
-                score_ps = PA4 - pscore_safe
+                score_ps = PA4 - pscore
             inf_control_pscore = score_ps * n_pair * (ps_score @ M2)
 
         # OR correction (R lines 278-300) — reg and DR only
@@ -1460,9 +1476,7 @@ class _StaggeredTripleDiffEngineMixin:
             if epv_diagnostics_out is not None and diag:
                 epv_diagnostics_out.update(diag)
 
-        pscore = np.clip(pscore, 1e-6, 1 - 1e-6)
-
-        W = pscore * (1 - pscore)
+        W = logit_working_weights(pscore)
         if survey_weights is not None:
             W = W * survey_weights
         return pscore, first_stage_score(
@@ -1531,24 +1545,35 @@ class _StaggeredTripleDiffEngineMixin:
         """
         Combine comparison-group-specific estimates via GMM-optimal weights.
 
+        ``inf_func_matrix`` holds contributions to the estimates (R's influence
+        functions divided by ``n_units``), so SE = sqrt(sum(psi^2)).
+
         Returns (att_gmm, inf_gmm, weights, se_gmm).
         """
         k = len(att_vec)
+        # Squares and the inverse are formed on a common scale: neither may leave the
+        # floating-point range for an outcome that is inside it.
+        scale = float(np.max(np.abs(inf_func_matrix), initial=0.0))
+        if scale > 0 and np.isfinite(scale):
+            inf_func_matrix = inf_func_matrix / scale
+        else:
+            scale = 1.0
 
         if k == 1:
             att_gmm = float(att_vec[0])
-            inf_gmm = inf_func_matrix[0].copy()
-            # R's SE: sqrt(sum(IF^2) / n^2)
-            se_gmm = float(np.sqrt(np.sum(inf_gmm**2) / n_units**2))
+            inf_gmm = inf_func_matrix[0] * scale
+            se_gmm = scale * float(np.sqrt(np.sum(inf_func_matrix[0] ** 2)))
             return att_gmm, inf_gmm, np.array([1.0]), se_gmm
 
         # R: OMEGA <- cov(inf_mat_local) — sample covariance, ddof=1
         Omega = np.cov(inf_func_matrix)
 
         ones = np.ones(k)
-        try:
+        # By rank: with rounding error in Omega, inv() often returns a meaningless inverse
+        # of a singular matrix instead of raising.
+        if not np.isfinite(Omega).all() or np.linalg.matrix_rank(Omega, hermitian=True) == k:
             Omega_inv = np.linalg.inv(Omega)
-        except np.linalg.LinAlgError:
+        else:
             warnings.warn(
                 "Singular covariance matrix in GMM combination. " "Using pseudoinverse.",
                 UserWarning,
@@ -1561,12 +1586,12 @@ class _StaggeredTripleDiffEngineMixin:
             weights = np.full(k, 1.0 / k)
             att_gmm = float(weights @ att_vec)
             inf_gmm = weights @ inf_func_matrix
-            se_gmm = float(np.sqrt(np.sum(inf_gmm**2) / n_units**2))
+            se_gmm = scale * float(np.sqrt(np.sum(inf_gmm**2)))
         else:
             weights = (Omega_inv @ ones) / denom
             att_gmm = float(weights @ att_vec)
             inf_gmm = weights @ inf_func_matrix
-            # R: gmm_se <- sqrt(1 / (n * sum(inv_OMEGA)))
-            se_gmm = float(np.sqrt(1.0 / (n_units * denom)))
+            # R: gmm_se <- sqrt(1 / (n * sum(inv_OMEGA))), Omega = n^2 * cov(psi)
+            se_gmm = scale * float(np.sqrt(n_units / denom))
 
-        return att_gmm, inf_gmm, weights, se_gmm
+        return att_gmm, inf_gmm * scale, weights, se_gmm

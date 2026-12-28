@@ -2120,6 +2120,91 @@ class TestSyntheticDiD:
         with pytest.raises(TypeError):
             SyntheticDiD(bogus_param=True)
 
+    @pytest.mark.parametrize("bad_post", [[4, 6, 7], [4, 5, 6], [5, 6]])
+    def test_post_periods_non_suffix_raises(self, sdid_panel_data, bad_post):
+        """Non-suffix post_periods lists (gaps or dropped trailing periods) raise."""
+        sdid = SyntheticDiD(n_bootstrap=2, seed=1)
+        with pytest.raises(ValueError, match="contiguous suffix"):
+            sdid.fit(
+                sdid_panel_data,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                post_periods=bad_post,
+            )
+
+    def test_post_periods_deduplicated_and_sorted(self, sdid_panel_data):
+        """Duplicate and unsorted post_periods match the canonical suffix."""
+        base = SyntheticDiD(n_bootstrap=10, seed=1).fit(
+            sdid_panel_data,
+            outcome="outcome",
+            treatment="treated",
+            unit="unit",
+            time="period",
+            post_periods=[4, 5, 6, 7],
+        )
+        for post in ([4, 5, 6, 7, 7], [7, 4, 6, 5, 4]):
+            res = SyntheticDiD(n_bootstrap=10, seed=1).fit(
+                sdid_panel_data,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                post_periods=post,
+            )
+            assert res.post_periods == [4, 5, 6, 7]
+            assert res.att == pytest.approx(base.att)
+            assert res.se == pytest.approx(base.se)
+
+    @pytest.mark.parametrize("as_given", [pd.Timestamp, np.datetime64])
+    def test_post_periods_accept_equal_dates_of_another_type(self, sdid_panel_data, as_given):
+        """Before numpy 2.2 equal dates of these two types have different hashes."""
+        data = sdid_panel_data.assign(
+            period=pd.to_datetime((2000 + sdid_panel_data["period"]).astype(str) + "-01-01")
+        )
+        columns = dict(outcome="outcome", treatment="treated", unit="unit", time="period")
+        expected = SyntheticDiD(n_bootstrap=2, seed=1).fit(
+            sdid_panel_data, post_periods=[4, 5, 6, 7], **columns
+        )
+        given = [as_given(f"{year}-01-01") for year in (2004, 2005, 2006, 2007)]
+        result = SyntheticDiD(n_bootstrap=2, seed=1).fit(data, post_periods=given, **columns)
+        assert result.att == pytest.approx(expected.att)
+        assert list(result.post_periods) == given
+
+    def test_post_periods_tell_the_repeated_hour_apart(self, sdid_panel_data):
+        """01:00 comes twice when daylight saving ends; the two datetimes compare equal."""
+        hours = pd.date_range("2024-11-02 19:00", periods=8, freq="h", tz="America/New_York")
+        data = sdid_panel_data.assign(period=hours[sdid_panel_data["period"]])
+        columns = dict(outcome="outcome", treatment="treated", unit="unit", time="period")
+        for first in (6, 7):
+            expected = SyntheticDiD(n_bootstrap=2, seed=1).fit(
+                sdid_panel_data, post_periods=list(range(first, 8)), **columns
+            )
+            given = [hour.to_pydatetime() for hour in hours[first:]]
+            result = SyntheticDiD(n_bootstrap=2, seed=1).fit(
+                data, post_periods=[*reversed(given), given[0]], **columns
+            )
+            assert result.att == pytest.approx(expected.att)
+            assert result.post_periods == list(hours[first:])
+
+    @pytest.mark.parametrize(
+        "bad_post, match",
+        [([], "at least one post-treatment period"), ([4, 5, 6, 7, 99], "not found")],
+    )
+    def test_post_periods_empty_or_unknown_raises(self, sdid_panel_data, bad_post, match):
+        """Empty and unknown post_periods keep their explicit error messages."""
+        sdid = SyntheticDiD(n_bootstrap=2, seed=1)
+        with pytest.raises(ValueError, match=match):
+            sdid.fit(
+                sdid_panel_data,
+                outcome="outcome",
+                treatment="treated",
+                unit="unit",
+                time="period",
+                post_periods=bad_post,
+            )
+
 
 class TestSyntheticWeightsUtils:
     """Tests for synthetic weight utility functions."""

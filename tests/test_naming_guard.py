@@ -120,6 +120,7 @@ _NEXT_RELEASE = {
     (4, 1): "4.2",
     (4, 2): "4.3",
     (4, 3): "4.4",
+    (4, 4): "4.5",
 }
 
 # Section-8 vocabulary predicate (Duty A). Every param/field rename token in
@@ -1323,6 +1324,13 @@ CONSUMER_ALLOWLIST = {
         "prose/schema use of the word, not a read of CiC's results field"
     ),
     ("estimator", "diff_diff/fit_ledger.py"): (
+        'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
+    ),
+    ("estimator", "diff_diff/design.py"): (
+        "the fit ledger's record of the locked fit holds the estimator INSTANCE, "
+        "not a read of CiC's results field"
+    ),
+    ("estimator", "diff_diff/_ledger_report.py"): (
         'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
     ),
     ("estimator", "diff_diff/utils.py"): (

@@ -298,7 +298,6 @@ def fit_staggered(
         )
 
     all_times = sorted(pd.unique(df[time]))
-    observed_time_set = set(all_times)
     # Integer event-time contract (round-9 review): aggregation stores
     # effects under int(t - g), so a fractional horizon (numeric calendar
     # with non-integer spacing relative to a cohort) would silently MERGE
@@ -317,7 +316,11 @@ def fit_staggered(
                     f"Encode the time and cohort columns as consecutive "
                     f"integer periods or as datetime/Period values."
                 )
-    reference_periods = (-1,) if estimator.rolling in ("demean", "demeanq") else (-2, -1)
+    # Anchors are the last pre-treatment event times that occur in the data
+    # (-1, or -2 and -1, on consecutive periods).
+    n_anchors = 1 if estimator.rolling in ("demean", "demeanq") else 2
+    observed_pre = {int(round(t - g)) for g in treated_cohorts for t in all_times if t < g}
+    reference_periods = tuple(sorted(observed_pre)[-n_anchors:])
     global_cluster_ids = None
     if cluster is not None:
         if cluster == unit:
@@ -827,15 +830,7 @@ def fit_staggered(
             for label, value in event_effects.items()
             if value.get("df") is not None
         },
-        # Only OBSERVED anchors are emitted (Registry: the zero-valued
-        # is_reference rows are a display convention for anchors that
-        # exist in the panel; round-4 review - a numeric time gap could
-        # otherwise synthesize a zero effect at a nonexistent event time).
-        reference_periods=tuple(
-            r
-            for r in reference_periods
-            if any((g + r) in observed_time_set for g in treated_cohorts)
-        ),
+        reference_periods=reference_periods,
         cband_method=cband_method,
         cband_crit_value=cband_crit_value,
         cband_n_bootstrap=cband_n_bootstrap,

@@ -1284,6 +1284,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "Plan the sensitivity analysis (section 5); drift-locked at tests/test_t34_design_diagnosis_drift.py"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "power_by_M for declared treated units on real data; drift-locked at tests/test_t38_declared_units_drift.py"
       - path: README.md
         section: "Diagnostics & Sensitivity (one-line entry)"
         type: user_guide
@@ -1413,6 +1416,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "Planned pre-trend power section"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "power_by_pre_periods for declared treated units on real data"
       - path: docs/tutorials/04_parallel_trends.ipynb
         type: tutorial
       - path: docs/tutorials/07_pretrends_power.ipynb
@@ -1462,7 +1468,7 @@ sources:
         note: "What is and is not recorded, entry contents, integrity limits, recording mechanism by Python version, project ledger"
       - path: docs/api/design.rst
         type: api_reference
-        note: "DesignLock.fit records one entry"
+        note: "diagnose_design, lock and DesignLock.fit record one entry each; report(lock=)"
       - path: docs/api/honest_did.rst
         type: api_reference
         note: "compute_honest_did and the HonestDiD helpers record one entry each"
@@ -1479,6 +1485,25 @@ sources:
       - path: docs/tutorials/36_project_ledger.ipynb
         type: tutorial
         note: "drift-locked at tests/test_t36_project_ledger_drift.py"
+
+  diff_diff/_ledger_report.py:
+    drift_risk: medium
+    docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "A section for the write-up: what report() lists, filters, marks; Against a design lock"
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+        section: "FitLedger"
+      - path: diff_diff/guides/llms-practitioner.txt
+        type: user_guide
+        section: "Step 8"
+      - path: docs/methodology/REGISTRY.md
+        type: methodology
+        section: "Placebo tests: what se and conf_int of permutation and leave-one-out tests are"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "prints two sections; drift-locked at tests/test_t36_project_ledger_drift.py"
 
   diff_diff/_ledger_files.py:
     drift_risk: medium
@@ -1615,7 +1640,7 @@ sources:
     docs:
       - path: docs/api/fit_ledger.rst
         type: api_reference
-        note: "DesignLock.fit records one ledger entry"
+        note: "Design steps and DesignLock.fit as ledger entries; Against a design lock"
       - path: docs/methodology/REGISTRY.md
         section: "DesignDiagnosis"
         type: methodology
@@ -1643,6 +1668,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "diagnose_design, lock, DesignLock.fit, reconcile and the report keyword on one worked panel; drift-locked at tests/test_t34_design_diagnosis_drift.py"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "diagnose_design(treated_units=...), recent_gap, lock and DesignLock.fit on real claims; drift-locked at tests/test_t38_declared_units_drift.py"
       - path: docs/api/pretrends.rst
         type: api_reference
         note: "Design-stage input: PreTrendsPower on a placebo event study recorded by diagnose_design(event_study=True)"
