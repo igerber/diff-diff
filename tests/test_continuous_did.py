@@ -2603,6 +2603,27 @@ class TestLeverageCorrection:
         np.testing.assert_allclose(rows[1e8], rows[0.0], rtol=1e-6)
         assert np.isnan(rows[1.55e8]).all() and np.isnan(rows[2.0**32]).all()
 
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_spread_of_the_draws_at_zero_design_variance_is_rounding(self, n_boot):
+        """Changes constant within strata: the design variance is exactly zero.
+        Nearly equal doses blow the draws' rounding up to an SD of 2.6e-10."""
+        from diff_diff import SurveyDesign
+
+        dose = np.repeat([0.5, 0.5 + 2.0**-11, 0.5 + 2.0**-10, 4.0], 32)
+        stratum = np.repeat(np.arange(10), 16)
+        change = np.where(stratum % 2 == 0, -1.0, 1.0) + np.r_[dose - 3.0, np.zeros(32)]
+        data, _, _ = self._panel(dose, 32, 0, s=stratum, N=np.full(160, 32.0))
+        data["outcome"] = np.r_[np.zeros(160), change]
+        design = SurveyDesign(strata="s", fpc="N")
+        res = self._fit(data, [3.0], design, n_bootstrap=n_boot, seed=7)
+        for curve in (res.dose_response_att, res.dose_response_acrt):
+            row = curve.to_dataframe().iloc[0]
+            assert row["se"] == 0 if n_boot == 0 else np.isnan(row["se"])
+            assert np.isnan(
+                row[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)
+            ).all()
+        assert np.isnan([res.overall_acrt_p_value, *res.overall_acrt_conf_int]).all()
+
     def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
         """Placebo cells need it for exactly fitted units only."""
         rng = np.random.default_rng(3)

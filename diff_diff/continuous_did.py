@@ -5188,7 +5188,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         variance under it is zero without the leverage correction (at most
         rounding) is returned without the correction, whatever the units'
         residuals are (Note #18). ``withhold["rounding_se"]`` has the standard
-        errors of the targets at the rounding level, NaN for the others.
+        errors of the targets at zero or the rounding level, NaN for the others.
         """
         withhold = _new_withhold(n_grid)
         if unsupported is not None:
@@ -5303,7 +5303,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 fixed[j] = not v > cutoff[j] ** 2
                 if fixed[j]:
                     psi[:, j] = raw
-                if 0 < v <= cutoff[j] ** 2:
+                if 0 <= v <= cutoff[j] ** 2:
                     withhold["rounding_se"][j] = np.sqrt(v)
         # Then the rows of the error variance the fits absorb (Note #18). A
         # unit's cells are all of one cohort, so cohorts add up.
@@ -5700,12 +5700,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             result["es_p"] = es_p
 
         # Where the design variance is at the rounding level, it and not the
-        # draws' SD, which can lie above the cutoff, is what fit() screens.
+        # draws' SD, which can lie above the cutoff, is what fit() screens. Where
+        # it is zero, any spread of the draws is rounding: no inference.
         at_rounding = withhold.get("rounding_se")
         if at_rounding is not None:
 
             def _screened(se: Any, level: np.ndarray) -> np.ndarray:
-                return np.where(np.isnan(se) | np.isnan(level), se, level)
+                screened = np.where(np.isnan(se) | np.isnan(level), se, level)
+                return np.where(level == 0, np.nan, screened)
 
             result["overall_acrt_se"] = float(_screened(result["overall_acrt_se"], at_rounding[1]))
             result["att_d_se"] = _screened(att_d_se, at_rounding[2 : 2 + n_grid])
