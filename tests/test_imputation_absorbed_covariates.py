@@ -71,6 +71,24 @@ def assert_same(res, ref, rtol=1e-10):
 
 @pytest.mark.parametrize("cls", ESTIMATORS)
 class TestAbsorbedCovariate:
+    @pytest.mark.parametrize("overlap", [["firm"], ["year"], ["firm", "year"]])
+    def test_rejects_fixed_effect_columns(self, cls, overlap):
+        df = absorbed_panel(0).rename(columns={"unit": "firm", "time": "year"})
+        with pytest.raises(ValueError, match="covariates") as exc:
+            cls().fit(df, "y", "firm", "year", "first_treat", covariates=["z", *overlap])
+
+        for name in overlap:
+            assert name in str(exc.value)
+
+    def test_separately_named_time_trend_is_absorbed(self, cls):
+        df = absorbed_panel(0)
+        df["trend"] = df["time"]
+        res, messages = fit(cls, df, ["z", "trend"])
+        ref, _ = fit(cls, df, ["z"])
+
+        assert_same(res, ref)
+        assert any(ABSORBED in m and "trend" in m for m in messages)
+
     @pytest.mark.parametrize("seed", range(10))
     def test_equals_fit_without_it(self, cls, seed):
         df = absorbed_panel(seed)

@@ -320,7 +320,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             Name of column indicating when unit was first treated.
             Use 0 (or np.inf) for never-treated units.
         covariates : list of str, optional
-            List of covariate column names.
+            List of covariate column names. Omit the unit and time columns,
+            which the fixed effects already account for.
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference. Supports
             pweight only (aweight/fweight raise ValueError). Supports strata,
@@ -363,6 +364,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             labels=(time, first_treat),
             negative_cohorts=True,
             key_columns=(unit, time),
+            fe_covariates=covariates,
             unit=unit,
         )
 

@@ -61,6 +61,7 @@ Class structure (Verified Components):
   sieves when the nuisances are nonlinear.
 """
 
+import itertools
 import warnings
 
 import numpy as np
@@ -71,6 +72,7 @@ from diff_diff import CallawaySantAnna, EfficientDiD
 from diff_diff.efficient_did import _hausman_quadratic_form, _hausman_untestable_contrast
 from diff_diff.efficient_did_covariates import (
     _silverman_bandwidth,
+    compute_per_unit_weights,
     estimate_inverse_propensity_sieve,
     estimate_outcome_regression,
     estimate_propensity_ratio_sieve,
@@ -80,7 +82,9 @@ from diff_diff.efficient_did_weights import (
     compute_generated_outcomes_nocov,
     compute_omega_star_nocov,
     enumerate_valid_triples,
+    weights_undefined,
 )
+from diff_diff.survey import SurveyDesign
 
 # =============================================================================
 # Helpers
@@ -2142,3 +2146,235 @@ def test_pt_post_covariate_se_matches_callaway_santanna_dr(omega_ridge):
         )
     assert edid.att == pytest.approx(cs.att, abs=0.05)
     assert edid.se == pytest.approx(cs.se, rel=0.05)
+
+
+def _units_panel(scale=1.0, level=6.0, noise=1.0, far=False):
+    """120 units, cohorts 4 and 6 and never treated, eight periods. ``far`` puts two units
+    at covariate values that no other unit comes near."""
+    rng = np.random.default_rng(1)
+    n, periods = 120, np.arange(1, 9)
+    units = pd.DataFrame(
+        dict(
+            unit=np.arange(n),
+            first_treat=np.resize([0, 4, 6], n),
+            x=rng.normal(size=n),
+            w=rng.uniform(0.5, 2.0, size=n),
+            cl=np.arange(n) // 4,
+            stratum=np.arange(n) % 3,
+            a=rng.normal(size=n),
+        )
+    )
+    if far:
+        units.loc[[7, 8], "x"] = [60.0, -60.0]
+    df = units.merge(pd.DataFrame(dict(time=periods)), how="cross")
+    on = (df["first_treat"] > 0) & (df["time"] >= df["first_treat"])
+    y = level + df["a"] + 0.05 * df["time"] + 0.5 * on + noise * rng.normal(size=len(df))
+    return df.assign(y=scale * y)
+
+
+_UNITS_DESIGN = SurveyDesign(weights="w", strata="stratum")
+_UNITS_FITS = {
+    "plain": ({}, {}),
+    "unregularised": ({"omega_ridge": 0.0}, {}),
+    "survey": ({}, {"survey_design": _UNITS_DESIGN}),
+    "cluster": ({"cluster": "cl"}, {}),
+    "bootstrap": ({"n_bootstrap": 59, "seed": 1}, {}),
+    "covariates": ({}, {"covariates": ["x"]}),
+    "covariates-unregularised": ({"omega_ridge": 0.0}, {"covariates": ["x"]}),
+    "covariates-survey": ({}, {"covariates": ["x"], "survey_design": _UNITS_DESIGN}),
+    "covariates-cluster-bootstrap": (
+        {"cluster": "cl", "n_bootstrap": 59, "seed": 1},
+        {"covariates": ["x"]},
+    ),
+}
+
+
+class TestOutcomeUnits:
+    """REGISTRY "Numerical conventions": the units of the outcome rescale the result."""
+
+    @staticmethod
+    def _fit(df, est=None, fit=None):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = EfficientDiD(**(est or {})).fit(
+                df, "y", "unit", "time", "first_treat", **(fit or {})
+            )
+            es = res.aggregate("event_study").to_dataframe()
+        return res, es, [str(w.message) for w in caught]
+
+    @pytest.mark.parametrize("scale", [1e-12, 1e-8, 1e-5, 1e8, 1e12])
+    @pytest.mark.parametrize("design", list(_UNITS_FITS))
+    def test_rescaled_outcome_rescales_the_result(self, design, scale):
+        est, fit = _UNITS_FITS[design]
+        base, base_es, _ = self._fit(_units_panel(), est, fit)
+        res, es, messages = self._fit(_units_panel(scale), est, fit)
+        assert not any("uniform weights" in m for m in messages)
+        assert res.att / scale == pytest.approx(base.att, rel=1e-7)
+        assert res.se / scale == pytest.approx(base.se, rel=1e-7)
+        assert res.p_value == pytest.approx(base.p_value, rel=1e-6)
+        np.testing.assert_allclose(es["att"] / scale, base_es["att"], rtol=1e-6, atol=1e-9)
+        np.testing.assert_allclose(es["se"] / scale, base_es["se"], rtol=1e-6)
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("scale", [1.0, 1e-5])
+    def test_a_constant_added_to_the_outcome_changes_nothing(self, covariates, scale):
+        base, _, _ = self._fit(_units_panel(scale), fit={"covariates": covariates})
+        moved, _, _ = self._fit(_units_panel(scale, level=1e6), fit={"covariates": covariates})
+        assert moved.att == pytest.approx(base.att, rel=1e-5)
+        assert moved.se == pytest.approx(base.se, rel=1e-5)
+
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    @pytest.mark.parametrize("scale", [2.0**-24, 2.0**30])
+    def test_units_far_out_in_the_covariate(self, omega_ridge, scale):
+        """Powers of two rescale exactly, so the badly conditioned matrices of the
+        far units cannot hide behind rounding."""
+        fit = {"covariates": ["x"]}
+        base, _, _ = self._fit(_units_panel(far=True), {"omega_ridge": omega_ridge}, fit)
+        res, _, _ = self._fit(_units_panel(scale, far=True), {"omega_ridge": omega_ridge}, fit)
+        assert res.att / scale == pytest.approx(base.att, rel=1e-9)
+        assert res.se / scale == pytest.approx(base.se, rel=1e-9)
+
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    @pytest.mark.parametrize("scale", [1e-4, 1.0, 1e8])
+    def test_a_unit_far_from_every_other_has_no_covariance(self, omega_ridge, scale):
+        """Outcome changes are constant within the cohorts, so every covariance is 0 and the
+        weights are uniform, also at the two treated units far out."""
+        rows = []
+        for unit in range(24):
+            treated = unit >= 12
+            x = {22: 8.9, 23: -8.9}.get(unit, 0.1 * (-1) ** unit)
+            y = (0, 2, 6) if treated else (0, 1, 4)
+            rows += [(unit, t + 1, 3 * treated, x, scale * y[t]) for t in range(3)]
+        df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
+        est = {"omega_ridge": omega_ridge, "kernel_bandwidth": 1.0, "sieve_k_max": 1}
+        res = self._fit(df, est, {"covariates": ["x"]})[0]
+        assert res.att / scale == pytest.approx(1.5, abs=1e-9)
+        assert res.se / scale < 1e-9
+
+    @staticmethod
+    def _cancelling_panel(scale, small, near=0.0):
+        """Three moments per cell that sum to a constant for every unit, up to ``near``."""
+        rows = []
+        for unit, (g, x, a, b) in enumerate(itertools.product([0, 4], [-1, 1], [1, -1], [1, -1])):
+            y = [0.0, 2 * small * b, 3 * a + small * b, a + small * b + near * a + (g == 4)]
+            rows += [(unit, t + 1, g, x, scale * y[t]) for t in range(4)]
+        return pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("scale", [2.0**-20, 7 * 2.0**-20, 1.0, 7.0, 100.0])
+    @pytest.mark.parametrize("small", [2.0**-10, 2.0**-16, 2.0**-22])
+    def test_moments_that_cancel_get_uniform_weights(self, small, covariates, scale):
+        """The ones vector is in the null space of a rank-two Omega*. Rounding used to give
+        weights in the thousands and an SE of several hundred outcome units. The smaller
+        ``small``, the less the second eigenvector is determined."""
+        df = self._cancelling_panel(scale, small)
+        est = {"omega_ridge": 0.0, "kernel_bandwidth": 0.01 if covariates else None}
+        cell = self._fit(df, est, {"covariates": covariates})[0].group_time_effects[(4, 4)]
+        assert cell["effect"] / scale == pytest.approx(1.0, abs=1e-9)
+        assert cell["se"] / scale < 1e-9
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("scale", [1.0, 7.0])
+    def test_moments_that_almost_cancel_get_uniform_weights(self, covariates, scale):
+        df = self._cancelling_panel(scale, 2.0**-16, near=1e-6)
+        est = {"omega_ridge": 0.0, "kernel_bandwidth": 0.01 if covariates else None}
+        cell = self._fit(df, est, {"covariates": covariates})[0].group_time_effects[(4, 4)]
+        assert cell["effect"] / scale == pytest.approx(1.0, abs=1e-5)
+        assert cell["se"] / scale == pytest.approx(5e-7, rel=1e-3)
+
+    @pytest.mark.parametrize("scale", [1e-7, 1.0, 1e7])
+    @pytest.mark.parametrize("level", [6.0, 1e6])
+    def test_outcome_without_noise_keeps_uniform_weights(self, scale, level):
+        res, _, messages = self._fit(_units_panel(scale, level=level, noise=0.0))
+        assert any("Omega* matrix is all zeros; using uniform weights" in m for m in messages)
+        assert res.att / scale == pytest.approx(0.5, abs=1e-8)
+        for w in res.efficient_weights.values():
+            np.testing.assert_array_equal(w, np.full(len(w), 1.0 / len(w)))
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    @pytest.mark.parametrize("factor, shift", [(1e9, 0.0), (1.0, 2e14)])
+    @pytest.mark.parametrize("cohort, period", [(None, 8), (4, 5)])
+    def test_outcomes_outside_the_moments_do_not_count(
+        self, covariates, omega_ridge, factor, shift, cohort, period
+    ):
+        """No moment of cell (4, 4) uses period 8, or period 5 of cohort 4."""
+        df = _units_panel()
+        unused = df["time"] == period
+        if cohort is not None:
+            unused &= df["first_treat"] == cohort
+        changed = df.assign(y=df["y"].where(~unused, factor * df["y"] + shift))
+        est, fit = {"omega_ridge": omega_ridge}, {"covariates": covariates}
+        base, res = (self._fit(d, est, fit)[0].group_time_effects[(4, 4)] for d in (df, changed))
+        assert res["effect"] == pytest.approx(base["effect"], rel=1e-9)
+        assert res["se"] == pytest.approx(base["se"], rel=1e-9)
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    @pytest.mark.parametrize("weight, jump", [(1e-14, 1e7), (1e-30, 1e14)])
+    def test_units_with_almost_no_weight_do_not_count(self, covariates, omega_ridge, weight, jump):
+        """Two units of cohort 4 with opposite jumps in period 4. They barely enter
+        Omega*, so the cell keeps its efficient weights and does not move."""
+        df = _units_panel(noise=0.03).assign(w=1.0)
+        df.loc[df["unit"].isin([1, 4]), "w"] = weight
+        sign = df["unit"].map({1: 1.0, 4: -1.0}).fillna(0.0) * (df["time"] == 4)
+        est = {"omega_ridge": omega_ridge}
+        fit = {"covariates": covariates, "survey_design": SurveyDesign(weights="w")}
+        base, res = (
+            self._fit(d, est, fit)[0].group_time_effects[(4, 4)]
+            for d in (df, df.assign(y=df["y"] + jump * sign))
+        )
+        assert res["effect"] == pytest.approx(base["effect"], abs=0.05 * base["se"])
+        assert res["se"] == pytest.approx(base["se"], rel=0.05)
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    def test_large_frequency_weights_do_not_overflow(self, covariates, omega_ridge):
+        """Frequency weights keep their size, so the cutoff has to normalise them first."""
+        design = SurveyDesign(weights="w", weight_type="fweight")
+        est = {"omega_ridge": omega_ridge}
+        fit = {"covariates": covariates, "survey_design": design}
+        base, res = (
+            self._fit(_units_panel(scale, level=1e5).assign(w=w), est, fit)[0].group_time_effects[
+                (4, 4)
+            ]
+            for scale, w in ((1.0, 1.0), (1e100, 1e105))
+        )
+        assert res["effect"] / 1e100 == pytest.approx(base["effect"], rel=1e-6)
+
+    def test_weights_need_a_finite_nonzero_denominator(self):
+        den = np.array([np.nan, np.inf, -np.inf, 0.0, 1e-16, 1.0, -1.0])
+        np.testing.assert_array_equal(weights_undefined(den, 1.0), [True] * 5 + [False] * 2)
+        assert weights_undefined(float("nan"), 1.0)
+        assert not weights_undefined(2.0, 1.0)
+
+    @pytest.mark.parametrize("scale", [1e-6, 1e8])
+    def test_hausman_pretest(self, scale):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            base, res = (
+                EfficientDiD.hausman_pretest(_units_panel(c), "y", "unit", "time", "first_treat")
+                for c in (1.0, scale)
+            )
+        assert res.df == base.df
+        assert res.statistic == pytest.approx(base.statistic, rel=1e-6)
+
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    @pytest.mark.parametrize("scale", [1e-30, 1e-10, 1e16, 1e30])
+    def test_weights_do_not_depend_on_the_size_of_omega(self, omega_ridge, scale):
+        omega = np.array([[2.0, 0.5, 0.0], [0.5, 1.0, 0.2], [0.0, 0.2, 3.0]])
+        expected = np.linalg.solve(omega, np.ones(3))
+        expected /= expected.sum()
+        w, _, _ = compute_efficient_weights(scale * omega, omega_ridge=omega_ridge)
+        np.testing.assert_allclose(w, expected, atol=1e-5)
+        per_unit = compute_per_unit_weights(scale * omega[None], omega_ridge=omega_ridge)
+        np.testing.assert_allclose(per_unit[0], w, atol=1e-10)
+
+    @pytest.mark.parametrize("scale", [1e-20, 1.0, 1e20])
+    def test_weights_without_a_solution_stay_uniform(self, scale):
+        """``1' Omega^+ 1`` is zero: the ones vector spans the null space."""
+        omega = scale * np.array([[1.0, -1.0], [-1.0, 1.0]])
+        with pytest.warns(UserWarning, match="near zero or not finite; using uniform"):
+            w, _, _ = compute_efficient_weights(omega)
+        np.testing.assert_array_equal(w, [0.5, 0.5])
+        np.testing.assert_array_equal(compute_per_unit_weights(omega[None])[0], [0.5, 0.5])
