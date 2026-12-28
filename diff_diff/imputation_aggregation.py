@@ -322,10 +322,13 @@ class _ImputationAggregationMixin:
         first_treat: str,
         working_cols: Optional[Mapping[str, str]] = None,
         survey_weights: Optional[np.ndarray] = None,
+        anticipation: int = 0,
     ) -> Dict[Any, Set[int]]:
         """Build mapping of cohort -> set of observed relative times from full panel.
 
         Rows of survey weight zero are outside the estimation domain and do not count.
+        A cohort with no untreated period (before ``-anticipation``) has no
+        identified effect and is left out.
 
         Precondition: df must have the never-treated and relative-time working
         columns named in ``working_cols`` (set by fit() before any aggregation
@@ -343,7 +346,7 @@ class _ImputationAggregationMixin:
             h = rt_vals[i]
             if np.isfinite(h):
                 result.setdefault(ft_vals[i], set()).add(int(h))
-        return result
+        return {g: times for g, times in result.items() if min(times) < -anticipation}
 
     def _fit_untreated_model(
         self,
@@ -1122,7 +1125,9 @@ class _ImputationAggregationMixin:
         # Apply balance_e filter
         balanced_cohorts: Optional[Set[Any]] = None
         if balance_e is not None:
-            cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
+            cohort_rel_times = self._build_cohort_rel_times(
+                df, first_treat, wc, survey_weights, self.anticipation
+            )
             balanced_cohorts = self._balanced_cohorts(all_horizons, balance_e, cohort_rel_times)
             balanced_mask = pd.Series(
                 self._compute_balanced_cohort_mask(
@@ -2132,7 +2137,7 @@ class _ImputationAggregationMixin:
                 all_horizons_full = [h for h in all_horizons_full if abs(h) <= self.horizon_max]
             # Balance is a property of the full sample, not of a replicate.
             cohort_rel_times = self._build_cohort_rel_times(
-                df, first_treat, wc, resolved_survey.weights
+                df, first_treat, wc, resolved_survey.weights, self.anticipation
             )
             _balanced_mask_treated = self._compute_balanced_cohort_mask(
                 df_1, first_treat, all_horizons_full, balance_e, cohort_rel_times
