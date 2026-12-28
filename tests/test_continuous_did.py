@@ -2567,6 +2567,42 @@ class TestLeverageCorrection:
                 assert np.all((values[:, 0] == 0) | np.isnan(values[:, 0]))
                 assert np.isnan(values[:, 1:]).all()
 
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    def test_both_routes_withhold_at_the_rounding_level(self, n_boot):
+        """The design SE decides: at 1.55e8 the draws' SD is above the cutoff
+        (1e-12 of the outcome), the design SE below it."""
+        from diff_diff import SurveyDesign
+
+        stratum = np.repeat(np.arange(4), 12)
+        noise = np.tile([1.0, -1.0], 24) * np.repeat([2.0**-10, 0.0], 24)
+        change = np.array([-15.75, 16.25, 0.0, 0.0])[stratum] + noise
+        data, _, _ = self._panel(np.ones(24), 24, 0, s=stratum, N=np.full(48, 24.0))
+        design = SurveyDesign(strata="s", fpc="N")
+        rows = {}
+        for level in (0.0, 1e8, 1.55e8, 2.0**32):
+            base = np.full(48, level)
+            data["outcome"] = np.r_[base, base + change]
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = ContinuousDiD(treatment_type="discrete", n_bootstrap=n_boot, seed=7).fit(
+                    data, "outcome", "unit", "period", "first_treat", "dose", survey_design=design
+                )
+            rows[level] = np.array(
+                [
+                    curve.to_dataframe().iloc[0][
+                        ["se", "p_value", "conf_int_lower", "conf_int_upper"]
+                    ]
+                    for curve in (res.dose_response_att, res.dose_response_acrt)
+                ]
+                + [[res.overall_acrt_se, res.overall_acrt_p_value, *res.overall_acrt_conf_int]],
+                dtype=float,
+            )
+            warned = any("rounding level" in str(w.message) for w in caught)
+            assert warned == (level > 1e8)
+        assert (rows[0.0][:, 0] > 0.4).all()
+        np.testing.assert_allclose(rows[1e8], rows[0.0], rtol=1e-6)
+        assert np.isnan(rows[1.55e8]).all() and np.isnan(rows[2.0**32]).all()
+
     def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
         """Placebo cells need it for exactly fitted units only."""
         rng = np.random.default_rng(3)
