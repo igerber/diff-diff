@@ -1,5 +1,5 @@
 .. meta::
-   :description: Hands-on diff-diff tutorials — 38 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
+   :description: Hands-on diff-diff tutorials — 39 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
    :keywords: DiD tutorial, difference-in-differences examples, causal inference notebooks
 
 Tutorials
@@ -345,6 +345,13 @@ Assess identifying assumptions and size your study before committing to it.
       Check candidate estimators on your own untreated history, lock the
       chosen one, and report how the analysis compares with the lock.
 
+   .. grid-item-card:: Planning a Campaign in Markets You Already Picked
+      :link: 38_declared_units
+      :link-type: doc
+
+      Real unemployment claims: what naming the weak markets can cost, how to
+      check a list you already have, and what it can detect.
+
    .. grid-item-card:: Project Ledger
       :link: 36_project_ledger
       :link-type: doc
@@ -363,4 +370,5 @@ Assess identifying assumptions and size your study before committing to it.
    Pre-Trends Power <07_pretrends_power>
    Staggered vs Collapsed Power <24_staggered_vs_collapsed_power>
    Design Diagnosis and Lock <34_design_diagnosis>
+   Markets Already Picked <38_declared_units>
    Project Ledger <36_project_ledger>

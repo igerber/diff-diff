@@ -313,6 +313,7 @@ class SurveyDesign:
 
         # --- Strata ---
         strata_arr = None
+        stratum_labels = None
         n_strata = 0
         if self.strata is not None:
             if self.strata not in data.columns:
@@ -323,8 +324,10 @@ class SurveyDesign:
                     f"Strata column '{self.strata}' contains missing values. "
                     "All observations must have valid strata identifiers."
                 )
-            strata_arr = _factorize_cluster_ids(strata_vals)
-            n_strata = len(np.unique(strata_arr))
+            strata_arr, uniques = pd.factorize(strata_vals)
+            # messages name the caller's strata, not the internal codes
+            stratum_labels = tuple(uniques)
+            n_strata = len(stratum_labels)
 
         # --- PSU ---
         psu_arr = None
@@ -386,7 +389,8 @@ class SurveyDesign:
                     if len(np.unique(fpc_vals)) > 1:
                         raise ValueError(
                             f"FPC values must be constant within each stratum. "
-                            f"Stratum {h} has values: {np.unique(fpc_vals)}"
+                            f"Stratum {_stratum_label(stratum_labels, h)} has values: "
+                            f"{np.unique(fpc_vals)}"
                         )
             else:
                 # No strata: require FPC is a single constant value
@@ -398,8 +402,8 @@ class SurveyDesign:
 
         # With cluster= and no psu, _inject_cluster_as_psu runs these checks
         if psu_arr is not None:
-            _check_fpc_covers_psus(fpc_arr, strata_arr, psu_arr)
-            _warn_lonely_psu(strata_arr, psu_arr, self.lonely_psu)
+            _check_fpc_covers_psus(fpc_arr, strata_arr, psu_arr, stratum_labels)
+            _warn_lonely_psu(strata_arr, psu_arr, self.lonely_psu, stratum_labels)
 
         return ResolvedSurveyDesign(
             weights=weights,
@@ -411,6 +415,7 @@ class SurveyDesign:
             n_psu=n_psu,
             lonely_psu=self.lonely_psu,
             nest=self.nest,
+            stratum_labels=stratum_labels,
         )
 
     def subpopulation(
@@ -589,6 +594,12 @@ class ResolvedSurveyDesign:
     # `_inject_cluster_as_psu` honors `nest` when substituting cluster=<col>
     # for an absent PSU column).
     nest: bool = False
+    # The user's label of each code in `strata`, for messages: position = code.
+    stratum_labels: Optional[Tuple[Any, ...]] = None
+
+    def stratum_label(self, code: Any) -> Any:
+        """The user's label of a stratum code (the code itself without labels)."""
+        return _stratum_label(self.stratum_labels, code)
 
     @property
     def uses_replicate_variance(self) -> bool:
@@ -683,6 +694,7 @@ class ResolvedSurveyDesign:
             replicate_rscales=self.replicate_rscales,
             mse=self.mse,
             nest=self.nest,
+            stratum_labels=self.stratum_labels,
         )
 
     def subset_to_units_by_row_idx(
@@ -1292,6 +1304,7 @@ def collapse_survey_to_unit_level(resolved_survey, df, unit_col, all_units):
         replicate_rscales=resolved_survey.replicate_rscales,
         mse=resolved_survey.mse,
         nest=resolved_survey.nest,
+        stratum_labels=resolved_survey.stratum_labels,
     )
 
 
@@ -1394,8 +1407,16 @@ def _resolve_effective_cluster(resolved_survey, cluster_ids, cluster_name=None):
     return resolved_survey.psu
 
 
+def _stratum_label(stratum_labels: Optional[Tuple[Any, ...]], code: Any) -> Any:
+    """The user's label of a stratum code (the code itself without labels)."""
+    return code if stratum_labels is None else stratum_labels[int(code)]
+
+
 def _check_fpc_covers_psus(
-    fpc: Optional[np.ndarray], strata: Optional[np.ndarray], psu: np.ndarray
+    fpc: Optional[np.ndarray],
+    strata: Optional[np.ndarray],
+    psu: np.ndarray,
+    stratum_labels: Optional[Tuple[Any, ...]] = None,
 ) -> None:
     """Raise when a population size is smaller than the number of sampled PSUs."""
     if fpc is None:
@@ -1415,11 +1436,17 @@ def _check_fpc_covers_psus(
         if fpc_h < n_psu_h:
             raise ValueError(
                 f"FPC ({fpc_h}) is less than the number of PSUs "
-                f"({n_psu_h}) in stratum {h}. FPC must be >= n_PSU."
+                f"({n_psu_h}) in stratum {_stratum_label(stratum_labels, h)}. "
+                "FPC must be >= n_PSU."
             )
 
 
-def _warn_lonely_psu(strata: Optional[np.ndarray], psu: np.ndarray, lonely_psu: str) -> None:
+def _warn_lonely_psu(
+    strata: Optional[np.ndarray],
+    psu: np.ndarray,
+    lonely_psu: str,
+    stratum_labels: Optional[Tuple[Any, ...]] = None,
+) -> None:
     """Warn about strata, or an unstratified design, with fewer than 2 PSUs.
 
     The stack level points past the caller of ``SurveyDesign.resolve()`` or
@@ -1433,7 +1460,7 @@ def _warn_lonely_psu(strata: Optional[np.ndarray], psu: np.ndarray, lonely_psu: 
             n_psu_h = len(np.unique(psu[strata == h]))
             if n_psu_h < 2:
                 warnings.warn(
-                    f"Stratum {h} has only {n_psu_h} PSU(s). "
+                    f"Stratum {_stratum_label(stratum_labels, h)} has only {n_psu_h} PSU(s). "
                     "It will be excluded from variance estimation "
                     "(lonely_psu='remove').",
                     UserWarning,
@@ -1451,7 +1478,7 @@ def _warn_lonely_psu(strata: Optional[np.ndarray], psu: np.ndarray, lonely_psu: 
         elif lonely_psu == "certainty":
             msg = (
                 f"Only {n_psu} PSU(s) found (unstratified design). "
-                "Treated as certainty PSU; zero variance contribution."
+                "Treated as certainty PSU; design-based variance will be NaN."
             )
         else:
             msg = (
@@ -1522,8 +1549,8 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
 
     # The variance of a replicate-weight fit does not use the PSUs
     if not resolved.uses_replicate_variance:
-        _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes)
-        _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu)
+        _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes, resolved.stratum_labels)
+        _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu, resolved.stratum_labels)
     return replace(resolved, psu=codes, n_psu=n_clusters)
 
 

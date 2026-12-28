@@ -3,7 +3,8 @@
 
 REGISTRY.md, "Numerical conventions (all estimators)", Note "one cluster or unit on a
 side". Each unit gets a N(0, 1) level shift at treatment on top of N(0, 1) noise, and there
-is no effect. For every fit the script prints the mean reported standard error, the true
+is no effect. In the last design the first of two cohorts has one unit; its shift and that of the
+comparison units come with the cohort's own start (never treated: period 4 or 5). For every fit the script prints the mean reported standard error, the true
 spread of the estimate, the share of panels with p < 0.05 and the share with no inference.
 
 Run on a version from before the rule (``PYTHONPATH=<old checkout>``, from another
@@ -22,9 +23,11 @@ import diff_diff
 from diff_diff import (
     DifferenceInDifferences,
     LPDiD,
+    LWDiD,
     StackedDiD,
     SunAbraham,
     TwoWayFixedEffects,
+    WooldridgeDiD,
 )
 
 PERIODS, START, PANELS = 7, 4, 100
@@ -53,8 +56,29 @@ def panel(n_treated, n_comparison, seed):
     )
 
 
+def cohorts(seed):
+    """Cohorts of 1 (starts at 4) and 10 (starts at 5) units and 20 never treated."""
+    rng = np.random.default_rng(seed)
+    g = np.repeat([4, 5, 0], [1, 10, 20])
+    shift = np.where(g > 0, g, rng.choice([4, 5], size=len(g)))
+    unit, t = np.repeat(np.arange(len(g)), PERIODS), np.tile(np.arange(PERIODS), len(g))
+    y = rng.normal(size=len(unit)) + rng.normal(size=len(g))[unit] * (t >= shift[unit])
+    return pd.DataFrame(
+        dict(unit=unit, t=t, g=g[unit], on=((g[unit] > 0) & (t >= g[unit])).astype(int), y=y)
+    )
+
+
 def _twfe(df, fit=None, **kw):
     return TwoWayFixedEffects(**kw).fit(df, "y", "d", post="post", unit="unit", **(fit or {}))
+
+
+def _etwfe(df, **kw):
+    return WooldridgeDiD(**kw).fit(df, "y", "unit", "t", first_treat="g")
+
+
+def _lwdid(df, common=False, **kw):
+    timing = {} if common else dict(first_treat="g")
+    return LWDiD(**kw).fit(df, "y", "unit", "t", treatment="on", **timing)
 
 
 CONLEY = dict(
@@ -74,6 +98,27 @@ FITS = {
     "SunAbraham(cluster=False)": lambda df: SunAbraham(cluster=False).fit(
         df, "y", "unit", "t", "g"
     ),
+    "WooldridgeDiD": lambda df: _etwfe(df),
+    "WooldridgeDiD(n_bootstrap=100)": lambda df: _etwfe(df, n_bootstrap=100, seed=1),
+    "LWDiD(hc1)": lambda df: _lwdid(df),
+    "LWDiD(hc1, common, bootstrap)": lambda df: _lwdid(df, True, n_bootstrap=100, seed=1),
+    "LWDiD(classical, common)": lambda df: _lwdid(df, True, vcov_type="classical"),
+    "LWDiD(classical, common, bootstrap)": lambda df: _lwdid(
+        df, True, vcov_type="classical", n_bootstrap=100, seed=1
+    ),
+}
+
+
+def _staggered_cell(cells):
+    return cells[(START, START)]
+
+
+COHORTS = "cohorts of 1 and 10, 20 never treated"
+STAGGERED = {
+    "WooldridgeDiD, first cohort's cell": lambda df: _staggered_cell(_etwfe(df).group_time_effects),
+    "WooldridgeDiD, overall": lambda df: _etwfe(df),
+    "LWDiD(hc1), first cohort's cell": lambda df: _staggered_cell(_lwdid(df).cohort_time_effects),
+    "LWDiD(hc1), overall": lambda df: _lwdid(df),
 }
 
 
@@ -83,8 +128,14 @@ def cell(task):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for seed in range(PANELS):
-            r = FITS[name](panel(*SIDES[sizes], seed))
-            out.append((r.att, r.se, r.p_value))
+            if sizes == COHORTS:
+                r = STAGGERED[name](cohorts(seed))
+            else:
+                r = FITS[name](panel(*SIDES[sizes], seed))
+            if isinstance(r, dict):
+                out.append((r["att"], r["se"], r["p_value"]))
+            else:
+                out.append((r.att, r.se, r.p_value))
     att, se, p = np.array(out, dtype=float).T
     none = np.isnan(se)
     if none.all():
@@ -98,8 +149,9 @@ def cell(task):
 if __name__ == "__main__":
     print(diff_diff.__file__)
     tasks = [(sizes, name) for sizes in SIDES for name in FITS]
+    tasks += [(COHORTS, name) for name in STAGGERED]
     with ProcessPoolExecutor() as pool:
         for (sizes, name), line in zip(tasks, pool.map(cell, tasks)):
-            if name == next(iter(FITS)):
+            if name in (next(iter(FITS)), next(iter(STAGGERED))):
                 print(f"{sizes}\n  {'':40s} mean SE spread p<.05  withheld")
             print(line)
