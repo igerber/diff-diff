@@ -1853,9 +1853,9 @@ class TestLPDiDSurvey:
         df["weight"] = df["weight"].astype(float)
         df["fpc"] = 16.0
         design = SurveyDesign(weights="weight", fpc="fpc" if fpc else None, psu="unit")
-        model = LPDiD(pre_window=2, post_window=0, only_event=True, rank_deficient_action="error")
+        model = LPDiD(pre_window=2, post_window=0, rank_deficient_action="error")
         with pytest.warns(UserWarning, match=r"positive weight at event time\(s\) \[5\]"):
-            result = model.fit(df, survey_design=design, **_FIT_KW)
+            result = model.fit(df, survey_design=design, only_event=True, **_FIT_KW)
         row = result.event_study.query("horizon == 0").iloc[0]
         assert row["coefficient"] == pytest.approx(3)
         assert row["n_clusters"] == 16
