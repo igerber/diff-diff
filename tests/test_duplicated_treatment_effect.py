@@ -475,3 +475,45 @@ def test_rows_without_weight_do_not_change_the_check():
         _unidentified_effects(padded, coefficients, [0, 1, 2], weights), alone
     )
     assert alone.tolist() == [False, True, True]
+
+
+def test_a_withheld_period_does_not_decide_which_replicates_count():
+    """Two of the four half-samples lose ``z``, which matters only next to the lost period.
+
+    The effect at time 0 is 0 and 2 in the PSUs of the first stratum and 1 in the others.
+    The half-samples give 0.5, 0.5, 1.5 and 1.5 around 1, so the SE is 0.5.
+    """
+    d = pd.DataFrame(
+        [(p, a, i, t) for p in range(4) for a in (0, 1) for i in (0, 1) for t in range(3)],
+        columns=["psu", "treated", "i", "t"],
+    )
+    d["unit"], sign = d.psu * 4 + d.treated * 2 + d.i, (-1.0) ** d.i
+    lead = np.array([0.0, 2.0, 1.0, 1.0])[d.psu]
+    d["y"] = d.treated * ((d.t == 0) * lead + 2 * (d.t == 2)) + 0.3 * sign * (-1.0) ** d.t
+    d["policy"] = 1.0 * d.treated * (d.t == 2)
+    d["z"] = np.where((d.psu == 0) & (d.policy == 1), sign, 0.0)
+    d["w"] = 1.0
+    reps = [f"r{j}" for j in range(4)]
+    for name, half in zip(reps, [(0, 2), (0, 3), (1, 2), (1, 3)]):
+        d[name] = 2.0 * d.psu.isin(half)
+    design = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="BRR", mse=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = TwoWayFixedEffects(vcov_type="hc1").fit(
+            d,
+            "y",
+            "treated",
+            time="t",
+            unit="unit",
+            event_study=True,
+            spec="pooled",
+            reference_period=1,
+            post_periods=[2],
+            covariates=["policy", "z"],
+            survey_design=design,
+        )
+    rows = {int(t): j for j, t in enumerate(res.event_time)}
+    assert res.att[rows[0]] == pytest.approx(1.0, abs=1e-9)
+    assert res.se[rows[0]] == pytest.approx(0.5, rel=1e-9)
+    assert np.isnan(res.att[rows[2]]) and np.isnan(res.se[rows[2]])
+    assert not any("replicate solves failed" in str(w.message) for w in caught)
