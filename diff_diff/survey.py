@@ -326,7 +326,7 @@ class SurveyDesign:
                 )
             strata_arr, uniques = pd.factorize(strata_vals)
             # messages name the caller's strata, not the internal codes
-            stratum_labels = tuple(pd.Index(uniques))
+            stratum_labels = tuple(uniques)
             n_strata = len(stratum_labels)
 
         # --- PSU ---
