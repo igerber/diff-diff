@@ -517,8 +517,8 @@ def cohorts_without_estimates(group_time_effects: Dict) -> set:
 def _observed_at(precomputed: Dict[str, Any], rows: np.ndarray, period: Any) -> int:
     """Units (rows on repeated cross-sections) of ``rows`` with an outcome at ``period``."""
     if precomputed.get("is_panel", True):
-        columns = precomputed.get("period_to_col", precomputed.get("time_to_col"))
-        y = precomputed["outcome_matrix"][rows, columns[period]]
+        key = "period_to_col" if "period_to_col" in precomputed else "time_to_col"
+        y = precomputed["outcome_matrix"][rows, precomputed[key][period]]
     else:
         y = precomputed["obs_outcome"][rows & (precomputed["obs_time"] == period)]
     return int(np.count_nonzero(np.isfinite(np.asarray(y, dtype=float))))
