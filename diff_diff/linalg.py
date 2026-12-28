@@ -3982,7 +3982,8 @@ def solve_logit(
     outcome_model : bool, default False
         Whether ``y`` is the outcome rather than the treatment. Messages then
         speak of the outcome model, and few events per variable only warn,
-        whatever ``rank_deficient_action`` says.
+        whatever ``rank_deficient_action`` says. The events are counted only if
+        every outcome with positive weight is 0 or 1.
 
     Returns
     -------
@@ -4115,14 +4116,16 @@ def solve_logit(
     # the intercept. k_solve includes the intercept column, so use k_solve - 1.
     n_predictors = k_solve - 1  # exclude intercept
     epv = n_events / n_predictors if n_predictors > 0 else float("inf")
+    # A fractional outcome (a share between 0 and 1) has no events to count.
+    has_events = not outcome_model or bool(np.all((y_eff == 0) | (y_eff == 1)))
 
-    if diagnostics_out is not None:
+    if diagnostics_out is not None and has_events:
         diagnostics_out["epv"] = epv
         diagnostics_out["n_events"] = n_events
         diagnostics_out["k"] = n_predictors
         diagnostics_out["is_low"] = epv < epv_threshold
 
-    if epv < epv_threshold:
+    if has_events and epv < epv_threshold:
         ctx = f" for {context_label}" if context_label else ""
         msg = (
             f"Low Events Per Variable (EPV = {epv:.1f}) in {model} "

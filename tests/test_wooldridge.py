@@ -517,6 +517,26 @@ class TestWooldridgeDiDLogit:
         assert fit("error") == expected
         assert fit("silent") == expected
 
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_a_fractional_outcome_has_no_events_to_count(self, weighted):
+        """Shares that sum to less than 10 per regressor, on either side."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(80), 2), "time": np.tile([1, 2], 80)})
+        df["cohort"] = np.where(df.unit < 40, 2, 0)
+        df["y"] = (1 + (df.unit + df.time * (df.unit % 3)) % 4) / 32
+        df.loc[(df.cohort == 2) & (df.time == 2), "y"] += 1 / 16
+        df["w"] = 1.0
+        if weighted:  # the 0/1 rows are outside the sample, so they do not matter
+            df.loc[df.unit % 10 == 0, ["y", "w"]] = 0.0
+        design = SurveyDesign(weights="w") if weighted else None
+        for data in (df, df.assign(y=1 - df["y"])):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = WooldridgeDiD(method="logit", rank_deficient_action="error").fit(
+                    data, "y", "unit", "time", "cohort", survey_design=design
+                )
+            assert np.isfinite(r.att) and r.se > 0
+            assert not any("Events Per Variable" in str(w.message) for w in caught)
+
 
 class TestWooldridgeDiDPoisson:
     @pytest.fixture

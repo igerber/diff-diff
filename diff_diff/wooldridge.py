@@ -1734,7 +1734,8 @@ class WooldridgeDiD(BaseEstimator):
         Random seed for reproducibility.
     rank_deficient_action : {"warn", "error", "silent"}
         How to handle rank-deficient design matrices. It does not apply to
-        few events per variable in a logit fit, which always only warn.
+        few events per variable in a logit fit of a 0/1 outcome, which always
+        only warn.
     vcov_type : {"classical", "hc1", "hc2", "hc2_bm", "conley"}, default "hc1"
         Variance-covariance family for the analytical sandwich, OLS path only.
         ``hc1`` (default) is the CR1 Liang-Zeger cluster-robust sandwich via
