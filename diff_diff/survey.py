@@ -324,10 +324,10 @@ class SurveyDesign:
                     f"Strata column '{self.strata}' contains missing values. "
                     "All observations must have valid strata identifiers."
                 )
-            strata_arr = _factorize_cluster_ids(strata_vals)
-            n_strata = len(np.unique(strata_arr))
+            strata_arr, uniques = pd.factorize(strata_vals)
             # messages name the caller's strata, not the internal codes
-            stratum_labels = tuple(pd.Index(pd.factorize(strata_vals)[1]))
+            stratum_labels = tuple(pd.Index(uniques))
+            n_strata = len(stratum_labels)
 
         # --- PSU ---
         psu_arr = None
@@ -389,7 +389,8 @@ class SurveyDesign:
                     if len(np.unique(fpc_vals)) > 1:
                         raise ValueError(
                             f"FPC values must be constant within each stratum. "
-                            f"Stratum {stratum_labels[h]} has values: {np.unique(fpc_vals)}"
+                            f"Stratum {_stratum_label(stratum_labels, h)} has values: "
+                            f"{np.unique(fpc_vals)}"
                         )
             else:
                 # No strata: require FPC is a single constant value
