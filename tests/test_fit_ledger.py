@@ -522,7 +522,7 @@ class TestInternalFitsExcluded:
         assert len(ledger) == 0
         assert UserDiD.calls - before >= 3  # the user subclass really ran
 
-    def test_diagnose_design_records_nothing(self):
+    def test_diagnose_design_records_one_entry(self):
         panel = dd.generate_did_data(n_units=20, n_periods=8, seed=4)[["unit", "period", "outcome"]]
         before = UserDiD.calls
         with _quiet(), FitLedger() as ledger:
@@ -538,7 +538,8 @@ class TestInternalFitsExcluded:
                 seed=1,
                 progress=False,
             )
-        assert len(ledger) == 0
+        # The call itself; none of its replicates, of a user subclass either.
+        assert [entry["source"] for entry in ledger.entries] == ["diagnose_design"]
         assert UserDiD.calls - before >= 3
 
     def test_alias_helper_inside_a_library_fit_records_nothing(self, cs_event_study, mechanism):
@@ -4250,6 +4251,21 @@ class TestLinearRegression:
         assert ledger.to_dataframe()["n_coefficients"].tolist() == [3]
         assert FitLedger.from_json(ledger.to_json()).verify() is None
 
+    def test_an_se_that_is_rounding_residue(self):
+        # One cluster per arm: the cluster scores sum to zero, and get_se() is NaN.
+        arm = np.repeat([0.0, 1.0], 50)
+        y = 2 * arm + np.random.default_rng(0).normal(size=100)
+        with FitLedger() as ledger:
+            fitted = dd.LinearRegression(cluster_ids=arm.astype(int)).fit(arm[:, None], y)
+        assert np.isnan([fitted.get_se(0), fitted.get_se(1)]).all()
+        (entry,) = ledger.entries
+        assert entry["result"]["coefficients"] == {
+            "key": [0, 1],
+            "estimate": fitted.coefficients_.tolist(),
+            "se": [{"$float": "nan"}] * 2,
+        }
+        assert "recorder_error" not in entry
+
     def test_fits_inside_estimators_are_not_recorded(self, two_period, staggered):
         with _quiet(), FitLedger() as ledger:
             dd.DifferenceInDifferences().fit(two_period, **DID)
@@ -5243,8 +5259,8 @@ def test_older_schema_exports_load(two_period):
     with FitLedger() as ledger:
         dd.DifferenceInDifferences().fit(two_period, **DID)
     export = json.loads(ledger.to_json())
-    assert export["header"]["schema_version"] == "1.2"
-    for older in ("1.1", "1.0"):
+    assert export["header"]["schema_version"] == "1.3"
+    for older in ("1.2", "1.1", "1.0"):
         export["header"]["schema_version"] = older
         assert len(FitLedger.from_json(json.dumps(export))) == 1
 

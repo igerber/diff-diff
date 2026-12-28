@@ -3574,7 +3574,7 @@ class TestEstimatesOnOneCluster:
         (text,) = [t for t in texts if t.startswith(start)]
         assert "event time(s) 4 cannot be estimated" in text
         # Every other number is that of a fit without the check
-        monkeypatch.setattr(SunAbraham, "_rest_on_one_cluster", lambda *a, **k: set())
+        monkeypatch.setattr(SunAbraham, "_rest_on_one_cluster", lambda *a, **k: (set(), set()))
         plain, _, _ = self._fit(cohorts, route, **est)
         assert plain.event_study_effects[4]["se"] > 0
         kept = [e for e in sorted(res.event_study_effects) if e != 4]
@@ -3597,16 +3597,17 @@ class TestEstimatesOnOneCluster:
     @pytest.mark.parametrize(
         "est", [{"cluster": False}, {"vcov_type": "hc2"}, {"vcov_type": "classical"}]
     )
-    def test_a_fit_without_clusters_is_not_checked(self, est):
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    def test_a_fit_without_clusters_is_checked_over_the_units(self, est, n_bootstrap):
+        """The variance option does not show how one unit varies (#1133)."""
         data = _cluster_panel({4: 1, 5: 9, 0: 20}, per_cluster=1, seed=16)
-        res, texts = _cluster_fit(data, **est)
-        assert not any("Without one of the" in t for t in texts)
-        if est.get("vcov_type") != "hc2":  # NaN with or without the check (leverage 1)
-            assert _withheld(res) == set()
-        # Its bootstrap draws units
-        res, texts = _cluster_fit(data, **est, n_bootstrap=50, seed=1)
-        assert _withheld(res) == {4}
-        assert any(t.startswith("Without one of the 'unit' clusters") for t in texts)
+        res, texts = _cluster_fit(data, **est, n_bootstrap=n_bootstrap, seed=1)
+        if est.get("vcov_type") == "hc2" and not n_bootstrap:
+            assert 4 in _withheld(res)  # leverage 1 leaves no HC2 variance at all
+        else:
+            assert _withheld(res) == {4}
+        (text,) = [t for t in texts if t.startswith("Without one of the 'unit' clusters")]
+        assert "event time(s) 4 cannot be estimated" in text
 
     @pytest.mark.parametrize("n_bootstrap", [0, 50])
     def test_a_psu_that_the_design_fixes_withholds_nothing(self, n_bootstrap):

@@ -1253,3 +1253,221 @@ class TestPlaceboDatesLockScript:
         assert lock_script.same_value(None, None)
         assert not lock_script.same_value(None, 0.0)
         assert not lock_script.same_value(0.1, 0.2)
+
+
+PROCESS_EVIDENCE = REPO_ROOT / "benchmarks" / "data" / "declared_units_process.json"
+CHOICE_EVIDENCE = REPO_ROOT / "benchmarks" / "data" / "declared_units_choice.json"
+REAL_EVIDENCE = REPO_ROOT / "benchmarks" / "data" / "declared_units_real_panels.json"
+
+
+def _load_evidence(path):
+    # Installed without the benchmarks folder there is nothing to check; in a
+    # checkout that has it, a missing file is an error.
+    if not (REPO_ROOT / "benchmarks").exists():
+        pytest.skip("this installation has no benchmarks folder")
+    return json.loads(path.read_text())
+
+
+@pytest.fixture(scope="module")
+def process_study():
+    return _load_evidence(PROCESS_EVIDENCE)
+
+
+@pytest.fixture(scope="module")
+def choice_study():
+    return _load_evidence(CHOICE_EVIDENCE)
+
+
+@pytest.fixture(scope="module")
+def real_study():
+    return _load_evidence(REAL_EVIDENCE)
+
+
+class TestDeclaredUnitsProcessEvidence:
+    """The first table of `Note (recent gap of declared units)` of REGISTRY."""
+
+    QUOTED = {
+        # cell: (passes, false positives when passing, power when passing)
+        "random_K20": (0.972, 0.057, 0.829),
+        "noisy_K20": (0.992, 0.055, 0.827),
+        "smallest_K20": (0.995, 0.037, 0.716),
+        "weak_K20": (0.360, 0.417, 0.380),
+        "random_K10": (0.625, 0.077, 0.814),
+        "noisy_K10": (0.775, 0.083, 0.814),
+        "smallest_K10": (0.655, 0.051, 0.719),
+        "weak_K10": (0.238, 0.309, 0.518),
+    }
+
+    @pytest.fixture
+    def study(self, process_study):
+        return process_study
+
+    def test_configuration(self, study):
+        meta = study["meta"]
+        assert meta["complete"] is True
+        assert (meta["n_units"], meta["n_periods"], meta["n_pre"], meta["n_post"]) == (
+            50,
+            104,
+            12,
+            4,
+        )
+        assert meta["limits"] == {
+            "false_positives": 0.075,
+            "bad_designs_pass": 0.10,
+            "power": 0.75,
+            "min_passing": 20,
+        }
+        extra = {f"{cell}_CallawaySantAnna" for cell in ("random_K20", "random_K10", "noisy_K10")}
+        fives = {f"{named}_K5" for named in ("random", "noisy", "weak", "smallest")}
+        did = {f"{cell}_DifferenceInDifferences" for cell in set(self.QUOTED) | fives}
+        assert set(study["cells"]) == did | extra
+        assert all(study["cells"][name]["n_histories"] == 400 for name in did)
+
+    def test_quoted_figures(self, study):
+        for name, (passes, false_positives, power) in self.QUOTED.items():
+            cell = study["cells"][f"{name}_DifferenceInDifferences"]
+            weaker = min(
+                cell[f"realized_power_{side}"]["mean"] for side in ("positive", "negative")
+            )
+            assert cell["passes"]["share"] == pytest.approx(passes, abs=6e-4), name
+            rate = cell["realized_false_positive_rate_when_passing"]["mean"]
+            assert rate == pytest.approx(false_positives, abs=6e-4), name
+            assert weaker == pytest.approx(power, abs=6e-4), name
+
+    def test_five_units_and_missed_limits(self, study):
+        cells = {
+            name.split("_Diff")[0]: cell
+            for name, cell in study["cells"].items()
+            if name.endswith("DifferenceInDifferences")
+        }
+        fives = [cell["passes"]["share"] for name, cell in cells.items() if name.endswith("K5")]
+        assert max(fives) == pytest.approx(0.0075)
+        missed = {
+            limit: {name for name, cell in cells.items() if cell["holds"][limit] is False}
+            for limit in ("false_positives", "power", "bad_designs_pass")
+        }
+        weak = {"weak_K10", "weak_K20"}
+        assert missed["false_positives"] == weak
+        assert missed["power"] == weak | {"smallest_K10", "smallest_K20"}
+        assert missed["bad_designs_pass"] == weak | {"random_K10", "noisy_K10"}
+
+
+class TestChoiceOfUnitsEvidence:
+    """The second table of `Note (recent gap of declared units)` of REGISTRY."""
+
+    # rule: (passes, false effects when passing), without / with seasonality, in percent
+    SIMULATED = {
+        "random": ((97, 98), (5.2, 5.2)),
+        "lowgrowth12": ((79, 36), (45.1, 38.0)),
+        "highgrowth12": ((80, 37), (45.7, 39.5)),
+        "halfgrowth12": ((97, 85), (15.6, 11.6)),
+        "lowlevel12": ((98, 91), (20.6, 22.7)),
+        "lowlevel52": ((98, 98), (6.0, 5.8)),
+    }
+    # rule: (passes, false effects of all lists), Iowa / claims, in percent
+    REAL = {
+        "random": ((98, 5.4), (96, 5.1)),
+        "lowgrowth": ((66, 45.9), (3, 33.4)),
+        "highgrowth": ((57, 49.3), (2, 37.8)),
+        "halfgrowth": ((89, 20.1), (52, 16.7)),
+        "lowyoy": ((79, 37.1), (65, 16.2)),
+        "highyoy": ((81, 33.7), (67, 20.3)),
+        "largest": ((100, 6.8), (75, 18.4)),
+        "twolargest": ((98, 6.0), (96, 5.4)),
+    }
+
+    def test_simulated_configuration(self, choice_study):
+        meta = choice_study["meta"]
+        assert meta["complete"] is True and len(choice_study["cells"]) == 56
+        assert (meta["n_units"], meta["n_periods"], meta["n_pre"], meta["n_post"]) == (
+            50,
+            104,
+            12,
+            4,
+        )
+        assert all(cell["n_histories"] == 1000 for cell in choice_study["cells"].values())
+        compared = meta["compared_with_diagnose_design"]
+        assert compared["same_verdicts"] is True and compared["largest_difference"] < 1e-9
+
+    @pytest.mark.parametrize("rule", SIMULATED)
+    def test_simulated_figures(self, choice_study, rule):
+        for season, passes, rate in zip(("noseason", "season"), *self.SIMULATED[rule]):
+            cell = choice_study["cells"][f"{season}_{rule}_K20"]
+            assert 100 * cell["passes"]["share"] == pytest.approx(passes, abs=0.51)
+            found = cell["false_positive_rate_when_passing"]["mean"]
+            assert 100 * found == pytest.approx(rate, abs=0.051)
+
+    def test_simulated_regions(self, choice_study):
+        for share, regions, spread in ((0.25, 18.6, 5.4), (0.5, 26.9, 5.0)):
+            for rule, quoted in (("regions", regions), ("spread", spread)):
+                cell = choice_study["cells"][f"shared{share}_{rule}_K20"]
+                found = cell["false_positive_rate_when_passing"]["mean"]
+                assert 100 * found == pytest.approx(quoted, abs=0.051), (share, rule)
+
+    def test_closed_form_never_scores_what_the_library_withholds(self):
+        if not (REPO_ROOT / "benchmarks").exists():
+            pytest.skip("this installation has no benchmarks folder")
+        from benchmarks.python.declared_units_choice import diagnosis, long_frame
+
+        rng = np.random.default_rng(0)
+        noise, treated = rng.normal(size=(104, 50)), np.arange(20)
+        quiet = 1e9 + noise * np.where(np.arange(104) < 72, 1.0, 2e-4)[:, None]
+        with pytest.raises(ValueError, match="rounding level"):
+            diagnosis(quiet, treated, 0)
+        # A large shock common to all units is no reason to stop.
+        noise[50] += 1e7
+        mine = diagnosis(noise, treated, 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = diagnose_design(
+                long_frame(noise, 1),
+                "y",
+                "unit",
+                "period",
+                {"did": DifferenceInDifferences(cluster="unit")},
+                cohort_periods=[101],
+                treated_units=treated.tolist(),
+                n_pre=12,
+                power=0.8,
+                n_simulations=500,
+                seed=0,
+                progress=False,
+            )
+        assert mine["passes"] is result.size_controlled["did"] is True
+        assert mine["mde"] == pytest.approx(result.mde["did"], rel=1e-6)
+
+    def test_real_configuration(self, real_study):
+        meta = real_study["meta"]
+        assert meta["largest_difference_from_library"] < 1e-9
+        iowa, claims = meta["panels"]["iowa_sales"], meta["panels"]["state_claims"]
+        assert (iowa["launch_dates"], claims["launch_dates"]) == (205, 365)
+        assert (iowa["values_filled"], iowa["markets"] * iowa["weeks"]) == (234, 15600)
+        assert claims["values_filled"] == 0
+
+    @pytest.mark.parametrize("rule", REAL)
+    def test_real_figures(self, real_study, rule):
+        for panel, (passes, rate) in zip(("iowa_sales", "state_claims"), self.REAL[rule]):
+            cell = real_study["cells"][f"{panel}_{rule}_K20"]
+            assert 100 * cell["passes"]["mean"] == pytest.approx(passes, abs=0.51)
+            assert 100 * cell["false_effects"]["mean"] == pytest.approx(rate, abs=0.051)
+
+    def test_real_mean_estimates(self, real_study):
+        for rule, quoted in (
+            ("random", (-0.1, 0.0)),
+            ("lowgrowth", (10.0, 4.8)),
+            ("highgrowth", (-10.0, -5.1)),
+            ("halfgrowth", (5.8, 2.7)),
+            ("lowyoy", (8.2, 2.4)),
+            ("highyoy", (-7.8, -2.5)),
+        ):
+            for panel, value in zip(("iowa_sales", "state_claims"), quoted):
+                found = real_study["cells"][f"{panel}_{rule}_K20"]["mean_estimate"]["mean"]
+                assert 100 * found == pytest.approx(value, abs=0.051), (panel, rule)
+
+    def test_real_lists_that_pass_and_regions(self, real_study):
+        cells = real_study["cells"]
+        weak = cells["iowa_sales_lowgrowth_K20"]["false_effects_when_passing"]["mean"]
+        assert 100 * weak == pytest.approx(49.6, abs=0.051)
+        region = cells["state_claims_region"]
+        assert 100 * region["false_effects"]["mean"] == pytest.approx(44.6, abs=0.051)
+        assert 100 * region["passes"]["mean"] == pytest.approx(3.6, abs=0.051)

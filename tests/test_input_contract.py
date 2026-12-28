@@ -2258,7 +2258,7 @@ def test_ic09_not_covered_paths_unchanged(name, label, ctor, data, kw):
         assert "IC-09" not in str(error)
 
 
-def test_ic24_fixed_effect_covariates():
+def test_ic25_fixed_effect_covariates():
     df = pd.DataFrame({"firm": [1, 2], "year": [2010, 2011], "trend": [2010, 2011]})
     keys = ("firm", "year")
     with pytest.raises(ValueError, match="Est: Remove .* from covariates.*fixed effects") as exc:

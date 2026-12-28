@@ -596,7 +596,7 @@ class SpilloverDiDResults(DiDResults):
             )
             if self.horizon_max is not None:
                 h = int(self.horizon_max)
-                if h >= 2:
+                if self.reference_period != -h:
                     insert_blocks.append(
                         f"Rows -{h} and +{h} pool all event times at or beyond "
                         f"the cap (horizon_max = {h})."

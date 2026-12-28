@@ -23,7 +23,7 @@ and ``+inf``, and unevenly spaced periods give a warning). The unit and time col
 fit groups by (``unit_time=`` or ``key_columns=``) are read into storage pandas can
 group (IC-07, IC-10): ``float16`` becomes ``float64`` and a non-native byte order
 becomes native, with the values unchanged. Fits that pass ``fe_covariates`` refuse
-the fixed-effect keys as covariates (IC-24).
+the fixed-effect keys as covariates (IC-25).
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
@@ -120,7 +120,7 @@ def check_inputs(
         pandas Sparse column is refused (IC-07).
     fe_covariates : list of str, optional
         Covariates for a fit whose fixed effects absorb the grouping keys. Passing
-        this list refuses names from ``key_columns`` or ``unit_time`` (IC-24).
+        this list refuses names from ``key_columns`` or ``unit_time`` (IC-25).
 
     Returns
     -------
@@ -140,12 +140,12 @@ def check_inputs(
         outcome holds a missing or infinite value that is not exempt (IC-03), or a
         (unit, time) pair repeats (IC-09). A label is missing, infinite, fractional,
         too large, or a cohort code the contract refuses (IC-11, IC-15, IC-19). Also
-        raised for a fixed-effect key in the covariates (IC-24) or an unknown
+        raised for a fixed-effect key in the covariates (IC-25) or an unknown
         ``missing_outcome`` or ``label_exempt`` entry.
 
     Notes
     -----
-    The order is the label clauses, IC-09, IC-24, then IC-01 to IC-03, so a duplicate row
+    The order is the label clauses, IC-09, IC-25, then IC-01 to IC-03, so a duplicate row
     whose copy has a missing outcome is reported as a duplicate. An unhashable, absent or
     repeated column name is skipped: the estimator's own checks report it.
     """

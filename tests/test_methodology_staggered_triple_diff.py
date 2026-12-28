@@ -22,6 +22,7 @@ import pytest
 
 from diff_diff import TripleDifference, generate_staggered_ddd_data
 from diff_diff.survey import SurveyDesign
+from tests.conftest import assert_clipping_binds, weight_derivatives
 
 BENCHMARK_DIR = Path(__file__).parent.parent / "benchmarks" / "data" / "synthetic"
 RESULTS_FILE = BENCHMARK_DIR / "staggered_ddd_r_results.json"
@@ -960,3 +961,185 @@ class TestStaggeredTripleDiffCovariateScaleEquilibration:
             s = shifted.group_time_effects[gt]["effect"]
             if np.isfinite(b):
                 assert b == pytest.approx(s, abs=1e-7), f"ATT{gt} not offset-invariant"
+
+
+class TestSEMatchesDerivatives:
+    """Unequal survey weights: the influence function of a unit is the derivative of the
+    estimate in its weight.
+
+    The SE of a cell with one comparison cohort and the overall SE are the plain root sum
+    of squares; several cohorts are combined through a sample covariance.
+    """
+
+    PERIODS = 5
+
+    def _data(self, cohorts=(3, 5, 0), m=20):
+        rng = np.random.default_rng(1)
+        cohort = np.repeat(cohorts, m)
+        n, periods = len(cohort), self.PERIODS
+        eligible = np.tile([0, 1], n // 2)
+        x = rng.normal(size=n) + 0.3 * (cohort == 3)
+        weight = rng.lognormal(0, 0.85, n) * (1 + 2 * (cohort == 3)) * (1 + eligible)
+        unit, time = np.repeat(np.arange(n), periods), np.tile(np.arange(1, periods + 1), n)
+        y = rng.normal(size=n)[unit] + 0.4 * x[unit] * time + rng.normal(size=n * periods)
+        return n, pd.DataFrame(
+            {
+                "unit": unit,
+                "time": time,
+                "cohort": cohort[unit],
+                "eligible": eligible[unit],
+                "x": x[unit],
+                "w": weight[unit],
+                "y": y,
+            }
+        )
+
+    @staticmethod
+    def _fit(
+        d,
+        method,
+        covariates,
+        control_group="never_treated",
+        n_bootstrap=0,
+        pscore_trim=0.01,
+        **design,
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return TripleDifference(
+                estimation_method=method,
+                control_group=control_group,
+                n_bootstrap=n_bootstrap,
+                pscore_trim=pscore_trim,
+                seed=1,
+            ).fit(
+                d,
+                "y",
+                partition="eligible",
+                time="time",
+                unit="unit",
+                first_treat="cohort",
+                covariates=covariates,
+                survey_design=SurveyDesign(weights="w", **design),
+            )
+
+    @staticmethod
+    def _reweighted(d, u):
+        return d.assign(w=d["w"] * u[d["unit"]])
+
+    TRIM = 0.25  # clips some units of every pair, see test_trim_clips
+
+    def test_trim_clips(self):
+        _, d = self._data()
+        first = d.drop_duplicates("unit")
+        target = (first["cohort"] == 3) & (first["eligible"] == 1)
+        for comparison in (0, 5):
+            for cohort, eligible in ((3, 0), (comparison, 1), (comparison, 0)):
+                pair = first[
+                    target | ((first["cohort"] == cohort) & (first["eligible"] == eligible))
+                ]
+                treated = (pair["cohort"] == 3) & (pair["eligible"] == 1)
+                assert_clipping_binds(pair["x"], treated, self.TRIM, pair["w"].to_numpy())
+
+    @pytest.mark.parametrize(
+        "method, covariates, trim",
+        [(m, c, 0.01) for m in ("reg", "ipw", "dr") for c in (None, ["x"])]
+        + [("ipw", ["x"], TRIM), ("dr", ["x"], TRIM)],
+    )
+    def test_cell_and_overall(self, method, covariates, trim):
+        n, d = self._data()
+
+        def estimates(u):
+            fit = self._fit(self._reweighted(d, u), method, covariates, pscore_trim=trim)
+            return fit.group_time_effects[(3, 3)]["effect"], fit.att
+
+        cell, overall = np.sqrt(np.sum(weight_derivatives(estimates, n, 1e-4) ** 2, axis=0))
+        fit = self._fit(d, method, covariates, pscore_trim=trim)
+        assert fit.group_time_effects[(3, 3)]["se"] == pytest.approx(cell, rel=1e-5)
+        assert fit.se == pytest.approx(overall, rel=1e-5)
+
+    def test_clipped_constant_propensity(self, monkeypatch):
+        """Without a propensity fit the weights are constant: clipping them changes nothing."""
+
+        def fail(*args, **kwargs):
+            raise ValueError("no fit")
+
+        monkeypatch.setattr("diff_diff._staggered_triple_diff_engine.solve_logit", fail)
+        d = self._data()[1]
+        cells = []
+        for trim in (1e-6, 0.49):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fit = TripleDifference(
+                    estimation_method="ipw",
+                    control_group="never_treated",
+                    pscore_trim=trim,
+                    pscore_fallback="unconditional",
+                ).fit(
+                    d[(d["cohort"] != 3) | (d["unit"] % 4 < 2)],
+                    "y",
+                    partition="eligible",
+                    time="time",
+                    unit="unit",
+                    first_treat="cohort",
+                    covariates=["x"],
+                )
+            cells.append(fit.group_time_effects[(3, 3)])
+        assert cells[1]["effect"] == pytest.approx(cells[0]["effect"], rel=1e-9)
+        assert cells[1]["se"] == pytest.approx(cells[0]["se"], rel=1e-9)
+
+    @pytest.mark.parametrize(
+        "method, trim",
+        [("reg", 0.01), ("ipw", 0.01), ("dr", 0.01), ("ipw", TRIM), ("dr", TRIM)],
+    )
+    def test_two_comparison_cohorts(self, method, trim):
+        """The comparison weights, and with them the ATT, come from the influence functions."""
+        n, d = self._data()
+        atts, slopes = [], []
+        for comparison in (0, 5):
+            part = d[d["cohort"].isin([3, comparison])]
+
+            def att(u):
+                fit = self._fit(
+                    self._reweighted(part, u), method, ["x"], "not_yet_treated", pscore_trim=trim
+                )
+                return fit.group_time_effects[(3, 3)]["effect"]
+
+            atts.append(att(np.ones(n)))
+            slopes.append(weight_derivatives(att, n, 1e-4))
+        # Efficient GMM (sample covariance, as in R)
+        inverse = np.linalg.inv(np.cov(n * np.array(slopes)))
+        weights = inverse.sum(axis=0) / inverse.sum()
+
+        fit = self._fit(d, method, ["x"], "not_yet_treated", pscore_trim=trim)
+        got = fit.gmm_weights[(3, 3)]
+        np.testing.assert_allclose([got[0], got[5]], weights, rtol=1e-5)
+        cell = fit.group_time_effects[(3, 3)]
+        assert cell["effect"] == pytest.approx(weights @ atts, rel=1e-5)
+        assert cell["se"] == pytest.approx(np.sqrt(1 / (n * inverse.sum())), rel=1e-5)
+
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    def test_replicate_weights(self, method):
+        """JK1 of an estimate that is linear in the weights, from the derivatives."""
+        n, d = self._data()
+        n_rep = 12
+        block = np.random.default_rng(0).permutation(n) % n_rep
+        names = [f"r{r}" for r in range(n_rep)]
+        for r, name in enumerate(names):
+            d[name] = d["w"] * np.where(block == r, 0.0, n_rep / (n_rep - 1))[d["unit"]]
+        slopes = weight_derivatives(
+            lambda u: self._fit(self._reweighted(d, u), method, ["x"]).att, n
+        )
+        totals = np.bincount(block, weights=slopes)
+        expected = np.sqrt(n_rep / (n_rep - 1) * np.sum(totals**2))
+        fit = self._fit(d, method, ["x"], replicate_weights=names, replicate_method="JK1")
+        assert fit.se == pytest.approx(expected, rel=1e-5)
+
+    def test_bootstrap(self):
+        _, d = self._data()
+        analytical = self._fit(d, "dr", ["x"])
+        boot = self._fit(d, "dr", ["x"], n_bootstrap=1999)
+        assert boot.se == pytest.approx(analytical.se, rel=0.08)
+        assert boot.group_time_effects[(3, 3)]["se"] == pytest.approx(
+            analytical.group_time_effects[(3, 3)]["se"], rel=0.08
+        )

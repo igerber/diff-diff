@@ -1,0 +1,1059 @@
+{
+ "cells": {
+  "noisy_K10_CallawaySantAnna": {
+   "bias_when_passing": {
+    "mc_error": 0.051632376160904186,
+    "mean": 0.04245476042387898,
+    "n": 98
+   },
+   "estimator": "CallawaySantAnna",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.03534826728426727,
+    "n": 200,
+    "share": 0.51
+   },
+   "holds": {
+    "bad_designs_pass": null,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 98,
+   "locked_fits_matching": 98,
+   "mde": {
+    "mc_error": 0.010167176653468646,
+    "mean": 2.315502150992784,
+    "n": 98
+   },
+   "n_histories": 200,
+   "n_named": 10,
+   "n_scored": 200,
+   "named": "noisy",
+   "passes": {
+    "mc_error": 0.03534826728426727,
+    "n": 200,
+    "share": 0.49
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002375424181119381,
+    "mean": 0.09016853932584269,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0008548249108096367,
+    "mean": 0.07484,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.007288040040929451,
+    "mean": 0.06990000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.009713894091719383,
+    "mean": 0.06959183673469388,
+    "n": 98
+   },
+   "realized_power_negative": {
+    "mc_error": 0.01958372614222125,
+    "mean": 0.8293877551020409,
+    "n": 98
+   },
+   "realized_power_positive": {
+    "mc_error": 0.017123823503226762,
+    "mean": 0.8557142857142855,
+    "n": 98
+   }
+  },
+  "noisy_K10_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.022613902091940887,
+    "mean": 0.021475611881015114,
+    "n": 310
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0049749371855331,
+    "n": 400,
+    "share": 0.01
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.02062727260206739,
+    "n": 400,
+    "share": 0.2175
+   },
+   "holds": {
+    "bad_designs_pass": false,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 310,
+   "locked_fits_matching": 310,
+   "mde": {
+    "mc_error": 0.006964549821970819,
+    "mean": 1.9436366360415223,
+    "n": 310
+   },
+   "n_histories": 400,
+   "n_named": 10,
+   "n_scored": 400,
+   "named": "noisy",
+   "passes": {
+    "mc_error": 0.02087911636061258,
+    "n": 400,
+    "share": 0.775
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002525023249635099,
+    "mean": 0.08022471910112358,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0005549074185012932,
+    "mean": 0.065905,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.003513496846123431,
+    "mean": 0.08217500000000001,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.004076762026115096,
+    "mean": 0.08293548387096776,
+    "n": 310
+   },
+   "realized_power_negative": {
+    "mc_error": 0.008988256503426701,
+    "mean": 0.8138709677419356,
+    "n": 310
+   },
+   "realized_power_positive": {
+    "mc_error": 0.009114590527507174,
+    "mean": 0.8269032258064517,
+    "n": 310
+   }
+  },
+  "noisy_K20_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.013242050245305264,
+    "mean": 0.0018078244519301174,
+    "n": 397
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.00431385848168435,
+    "n": 400,
+    "share": 0.0075
+   },
+   "holds": {
+    "bad_designs_pass": null,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 397,
+   "locked_fits_matching": 397,
+   "mde": {
+    "mc_error": 0.00429666252469479,
+    "mean": 1.4300565511202448,
+    "n": 397
+   },
+   "n_histories": 400,
+   "n_named": 20,
+   "n_scored": 400,
+   "named": "noisy",
+   "passes": {
+    "mc_error": 0.004313858481684336,
+    "n": 400,
+    "share": 0.9925
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002097743449103425,
+    "mean": 0.05713483146067416,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0005009499122031471,
+    "mean": 0.051975000000000014,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.002753433718669794,
+    "mean": 0.05485000000000001,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.002764297939569668,
+    "mean": 0.054811083123425704,
+    "n": 397
+   },
+   "realized_power_negative": {
+    "mc_error": 0.007675458386174597,
+    "mean": 0.8267002518891688,
+    "n": 397
+   },
+   "realized_power_positive": {
+    "mc_error": 0.007728434357551538,
+    "mean": 0.8276826196473552,
+    "n": 397
+   }
+  },
+  "noisy_K5_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.3082913181154883,
+    "mean": -0.22802663416017585,
+    "n": 3
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.014128318194321643,
+    "n": 400,
+    "share": 0.0875
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.004313858481684336,
+    "n": 400,
+    "share": 0.9925
+   },
+   "holds": {
+    "bad_designs_pass": true,
+    "false_positives": null,
+    "power": null
+   },
+   "locked_fits": 3,
+   "locked_fits_matching": 3,
+   "mde": {
+    "mc_error": 0.04949347389322339,
+    "mean": 2.5997958330643125,
+    "n": 3
+   },
+   "n_histories": 400,
+   "n_named": 5,
+   "n_scored": 400,
+   "named": "noisy",
+   "passes": {
+    "mc_error": 0.00431385848168435,
+    "n": 400,
+    "share": 0.0075
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0030413585335866055,
+    "mean": 0.13957865168539324,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007079694922841045,
+    "mean": 0.11027,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004437635062719183,
+    "mean": 0.138025,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.025166114784235836,
+    "mean": 0.09000000000000001,
+    "n": 3
+   },
+   "realized_power_negative": {
+    "mc_error": 0.06691619966628244,
+    "mean": 0.8566666666666666,
+    "n": 3
+   },
+   "realized_power_positive": {
+    "mc_error": 0.0876229295206328,
+    "mean": 0.7666666666666666,
+    "n": 3
+   }
+  },
+  "random_K10_CallawaySantAnna": {
+   "bias_when_passing": {
+    "mc_error": 0.03267735803726406,
+    "mean": 0.009881702689902261,
+    "n": 66
+   },
+   "estimator": "CallawaySantAnna",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0332490601370926,
+    "n": 200,
+    "share": 0.67
+   },
+   "holds": {
+    "bad_designs_pass": false,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 66,
+   "locked_fits_matching": 66,
+   "mde": {
+    "mc_error": 0.005654141792804176,
+    "mean": 1.0205803559142692,
+    "n": 66
+   },
+   "n_histories": 200,
+   "n_named": 10,
+   "n_scored": 200,
+   "named": "random",
+   "passes": {
+    "mc_error": 0.0332490601370926,
+    "n": 200,
+    "share": 0.33
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002144201434192328,
+    "mean": 0.07606741573033708,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0008910487299783216,
+    "mean": 0.08102000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.008194614606112576,
+    "mean": 0.08410000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.01529641667421727,
+    "mean": 0.08060606060606061,
+    "n": 66
+   },
+   "realized_power_negative": {
+    "mc_error": 0.02724967298050891,
+    "mean": 0.8283333333333334,
+    "n": 66
+   },
+   "realized_power_positive": {
+    "mc_error": 0.023463634301468382,
+    "mean": 0.8343939393939394,
+    "n": 66
+   }
+  },
+  "random_K10_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.01304776666236372,
+    "mean": -0.005664967861328149,
+    "n": 250
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0035266839949164713,
+    "n": 400,
+    "share": 0.005
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.024140215409146622,
+    "n": 400,
+    "share": 0.37
+   },
+   "holds": {
+    "bad_designs_pass": false,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 250,
+   "locked_fits_matching": 250,
+   "mde": {
+    "mc_error": 0.0045311067674935115,
+    "mean": 0.9019635984670688,
+    "n": 250
+   },
+   "n_histories": 400,
+   "n_named": 10,
+   "n_scored": 400,
+   "named": "random",
+   "passes": {
+    "mc_error": 0.024206145913796356,
+    "n": 400,
+    "share": 0.625
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0024345485834367806,
+    "mean": 0.06660112359550562,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0005823201369132246,
+    "mean": 0.07102,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004203522026952838,
+    "mean": 0.075575,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.005549065553231122,
+    "mean": 0.07660000000000002,
+    "n": 250
+   },
+   "realized_power_negative": {
+    "mc_error": 0.010830922858179694,
+    "mean": 0.8280799999999999,
+    "n": 250
+   },
+   "realized_power_positive": {
+    "mc_error": 0.012311659410076243,
+    "mean": 0.81376,
+    "n": 250
+   }
+  },
+  "random_K20_CallawaySantAnna": {
+   "bias_when_passing": {
+    "mc_error": 0.017361675350862103,
+    "mean": -0.01177071993484386,
+    "n": 176
+   },
+   "estimator": "CallawaySantAnna",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.022978250586152115,
+    "n": 200,
+    "share": 0.12
+   },
+   "holds": {
+    "bad_designs_pass": null,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 176,
+   "locked_fits_matching": 176,
+   "mde": {
+    "mc_error": 0.002669515589641704,
+    "mean": 0.8419688315565903,
+    "n": 176
+   },
+   "n_histories": 200,
+   "n_named": 20,
+   "n_scored": 200,
+   "named": "random",
+   "passes": {
+    "mc_error": 0.022978250586152115,
+    "n": 200,
+    "share": 0.88
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0020346958676486578,
+    "mean": 0.06106741573033707,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007857320627108578,
+    "mean": 0.06268000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.00786746688432048,
+    "mean": 0.060700000000000004,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.00862126050378621,
+    "mean": 0.06267045454545456,
+    "n": 176
+   },
+   "realized_power_negative": {
+    "mc_error": 0.017120156115673406,
+    "mean": 0.8241477272727272,
+    "n": 176
+   },
+   "realized_power_positive": {
+    "mc_error": 0.016822338464927266,
+    "mean": 0.8037500000000001,
+    "n": 176
+   }
+  },
+  "random_K20_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.008258395685077191,
+    "mean": 0.00021200285109464255,
+    "n": 389
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0035266839949164713,
+    "n": 400,
+    "share": 0.005
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.007415144974981945,
+    "n": 400,
+    "share": 0.0225
+   },
+   "holds": {
+    "bad_designs_pass": null,
+    "false_positives": true,
+    "power": true
+   },
+   "locked_fits": 389,
+   "locked_fits_matching": 389,
+   "mde": {
+    "mc_error": 0.002694635567222393,
+    "mean": 0.7467701890310758,
+    "n": 389
+   },
+   "n_histories": 400,
+   "n_named": 20,
+   "n_scored": 400,
+   "named": "random",
+   "passes": {
+    "mc_error": 0.00817675822071314,
+    "n": 400,
+    "share": 0.9725
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002414958671046208,
+    "mean": 0.05733146067415731,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0005117053408845019,
+    "mean": 0.053430000000000005,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.0035623263709172307,
+    "mean": 0.057150000000000006,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.003638216392185729,
+    "mean": 0.05742930591259641,
+    "n": 389
+   },
+   "realized_power_negative": {
+    "mc_error": 0.009045169995117962,
+    "mean": 0.8304627249357327,
+    "n": 389
+   },
+   "realized_power_positive": {
+    "mc_error": 0.009243956692626001,
+    "mean": 0.8286118251928019,
+    "n": 389
+   }
+  },
+  "random_K5_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.013564659966250536,
+    "n": 400,
+    "share": 0.08
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 1.0
+   },
+   "holds": {
+    "bad_designs_pass": true,
+    "false_positives": null,
+    "power": null
+   },
+   "locked_fits": 0,
+   "locked_fits_matching": 0,
+   "mde": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "n_histories": 400,
+   "n_named": 5,
+   "n_scored": 400,
+   "named": "random",
+   "passes": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0033708448902795758,
+    "mean": 0.1221629213483146,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007085036209874873,
+    "mean": 0.118895,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.005340833737585484,
+    "mean": 0.12335000000000002,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_power_negative": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_power_positive": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   }
+  },
+  "smallest_K10_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.0091027545296017,
+    "mean": -0.00043756109889209617,
+    "n": 262
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.023768413914268656,
+    "n": 400,
+    "share": 0.345
+   },
+   "holds": {
+    "bad_designs_pass": null,
+    "false_positives": true,
+    "power": false
+   },
+   "locked_fits": 262,
+   "locked_fits_matching": 262,
+   "mde": {
+    "mc_error": 0.0014694718800546502,
+    "mean": 0.7568728176846219,
+    "n": 262
+   },
+   "n_histories": 400,
+   "n_named": 10,
+   "n_scored": 400,
+   "named": "smallest",
+   "passes": {
+    "mc_error": 0.023768413914268656,
+    "n": 400,
+    "share": 0.655
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0012593239729304844,
+    "mean": 0.024073033707865166,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0006077114615928997,
+    "mean": 0.070595,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.002242581755997053,
+    "mean": 0.050600000000000006,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.0027916430858626867,
+    "mean": 0.05148854961832061,
+    "n": 262
+   },
+   "realized_power_negative": {
+    "mc_error": 0.010758901506929637,
+    "mean": 0.7275190839694655,
+    "n": 262
+   },
+   "realized_power_positive": {
+    "mc_error": 0.011709195400625526,
+    "mean": 0.7191984732824427,
+    "n": 262
+   }
+  },
+  "smallest_K20_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.006284305915641275,
+    "mean": -0.00826360058627289,
+    "n": 398
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0035266839949164713,
+    "n": 400,
+    "share": 0.005
+   },
+   "holds": {
+    "bad_designs_pass": null,
+    "false_positives": true,
+    "power": false
+   },
+   "locked_fits": 398,
+   "locked_fits_matching": 398,
+   "mde": {
+    "mc_error": 0.000959723266457739,
+    "mean": 0.6381953200531082,
+    "n": 398
+   },
+   "n_histories": 400,
+   "n_named": 20,
+   "n_scored": 400,
+   "named": "smallest",
+   "passes": {
+    "mc_error": 0.0035266839949164726,
+    "n": 400,
+    "share": 0.995
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0008341536121799943,
+    "mean": 0.011573033707865167,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.000465746429768501,
+    "mean": 0.052905000000000015,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.001984865986019243,
+    "mean": 0.036750000000000005,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.0019925698396503233,
+    "mean": 0.03688442211055277,
+    "n": 398
+   },
+   "realized_power_negative": {
+    "mc_error": 0.009290242785552872,
+    "mean": 0.7405527638190955,
+    "n": 398
+   },
+   "realized_power_positive": {
+    "mc_error": 0.00990752042070741,
+    "mean": 0.7164572864321608,
+    "n": 398
+   }
+  },
+  "smallest_K5_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 1.0
+   },
+   "holds": {
+    "bad_designs_pass": true,
+    "false_positives": null,
+    "power": null
+   },
+   "locked_fits": 0,
+   "locked_fits_matching": 0,
+   "mde": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "n_histories": 400,
+   "n_named": 5,
+   "n_scored": 400,
+   "named": "smallest",
+   "passes": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002199595941858725,
+    "mean": 0.0749438202247191,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007091708597162441,
+    "mean": 0.11844000000000002,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.0035609058012412076,
+    "mean": 0.10039999999999999,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_power_negative": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_power_positive": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   }
+  },
+  "weak_K10_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.024679745636259673,
+    "mean": 0.38475437177592586,
+    "n": 95
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.024036105653786763,
+    "n": 400,
+    "share": 0.6375
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.023768413914268656,
+    "n": 400,
+    "share": 0.345
+   },
+   "holds": {
+    "bad_designs_pass": false,
+    "false_positives": false,
+    "power": false
+   },
+   "locked_fits": 95,
+   "locked_fits_matching": 95,
+   "mde": {
+    "mc_error": 0.008759075141411464,
+    "mean": 0.9953302485853187,
+    "n": 95
+   },
+   "n_histories": 400,
+   "n_named": 10,
+   "n_scored": 400,
+   "named": "weak",
+   "passes": {
+    "mc_error": 0.0212775556631865,
+    "n": 400,
+    "share": 0.2375
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.005196860579350563,
+    "mean": 0.2766011235955056,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0005755088736580417,
+    "mean": 0.07054500000000001,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.01189005812192931,
+    "mean": 0.23342500000000002,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.026521969462090334,
+    "mean": 0.3089473684210526,
+    "n": 95
+   },
+   "realized_power_negative": {
+    "mc_error": 0.02776700880294654,
+    "mean": 0.5176842105263157,
+    "n": 95
+   },
+   "realized_power_positive": {
+    "mc_error": 0.0064599997390673266,
+    "mean": 0.978421052631579,
+    "n": 95
+   }
+  },
+  "weak_K20_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": 0.016186227473848635,
+    "mean": 0.4190636030806233,
+    "n": 144
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.024106210299422844,
+    "n": 400,
+    "share": 0.6325
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.007415144974981945,
+    "n": 400,
+    "share": 0.0225
+   },
+   "holds": {
+    "bad_designs_pass": false,
+    "false_positives": false,
+    "power": false
+   },
+   "locked_fits": 144,
+   "locked_fits_matching": 144,
+   "mde": {
+    "mc_error": 0.005847041521980768,
+    "mean": 0.8259246260095987,
+    "n": 144
+   },
+   "n_histories": 400,
+   "n_named": 20,
+   "n_scored": 400,
+   "named": "weak",
+   "passes": {
+    "mc_error": 0.024,
+    "n": 400,
+    "share": 0.36
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.005562310267776807,
+    "mean": 0.2819943820224719,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.00048665808348938777,
+    "mean": 0.05368000000000001,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.013565149352010683,
+    "mean": 0.25205,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": 0.023922993851306213,
+    "mean": 0.4166666666666667,
+    "n": 144
+   },
+   "realized_power_negative": {
+    "mc_error": 0.023988266465943195,
+    "mean": 0.3801388888888889,
+    "n": 144
+   },
+   "realized_power_positive": {
+    "mc_error": 0.002206872002847176,
+    "mean": 0.992777777777778,
+    "n": 144
+   }
+  },
+  "weak_K5_DifferenceInDifferences": {
+   "bias_when_passing": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "estimator": "DifferenceInDifferences",
+   "fails_placebo_date_check": {
+    "mc_error": 0.02251076131542423,
+    "n": 400,
+    "share": 0.7175
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.002496873044429746,
+    "n": 400,
+    "share": 0.9975
+   },
+   "holds": {
+    "bad_designs_pass": true,
+    "false_positives": null,
+    "power": null
+   },
+   "locked_fits": 0,
+   "locked_fits_matching": 0,
+   "mde": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "n_histories": 400,
+   "n_named": 5,
+   "n_scored": 400,
+   "named": "weak",
+   "passes": {
+    "mc_error": 0.0,
+    "n": 400,
+    "share": 0.0
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.004914974175177871,
+    "mean": 0.28853932584269665,
+    "n": 400
+   },
+   "random_units_rate": {
+    "mc_error": 0.0007565565955072455,
+    "mean": 0.11928500000000002,
+    "n": 400
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.010596102454112319,
+    "mean": 0.25615000000000004,
+    "n": 400
+   },
+   "realized_false_positive_rate_when_passing": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_power_negative": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_power_positive": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   }
+  }
+ },
+ "meta": {
+  "alpha": 0.05,
+  "complete": true,
+  "continuations": 100,
+  "diff_diff_version": "4.3.0",
+  "draws": 500,
+  "limits": {
+   "bad_designs_pass": 0.1,
+   "false_positives": 0.075,
+   "min_passing": 20,
+   "power": 0.75
+  },
+  "n_periods": 104,
+  "n_post": 4,
+  "n_pre": 12,
+  "n_units": 50,
+  "power": 0.8,
+  "script": "benchmarks/python/declared_units_process.py",
+  "seeding": "SeedSequence([20261228, cell index, m]).spawn(3): history and markets, diagnosis, continuations"
+ }
+}
