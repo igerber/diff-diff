@@ -4898,6 +4898,9 @@ def _invariance_paths():
     staggered = lw_wide.assign(first=first.transform("min").fillna(0).astype(int))
     lw_kw = dict(lw_kw, first_treat="first")
     add("LWDiD", "staggered-cluster", dict(lw_ctor, cluster="psu"), staggered, lw_kw)
+    lw_boot, lw_kw = dict(lw_ctor, n_bootstrap=20, seed=0), RECIPES["LWDiD"][0][3]
+    add("LWDiD", "bootstrap", lw_boot, lw_wide, lw_kw)
+    add("LWDiD", "cluster-bootstrap", dict(lw_boot, cluster="psu"), lw_wide, lw_kw)
     coarse = dict(RECIPES["DMLDiD"][0][1], cluster="psu")
     add("DMLDiD", "coarse-cluster", coarse, wide, RECIPES["DMLDiD"][0][3])
 
@@ -5076,6 +5079,8 @@ SEEDED = {
     ("DMLDiD-rcs+cov", tuple(ROW_ORDERS)): _FOLDS,
     ("DMLDiD-rcs-cluster", tuple(ROW_ORDERS)): _FOLDS,
     ("DurationDiD-bootstrap", PERMUTED): INFERENCE,
+    ("LWDiD-bootstrap", PERMUTED): INFERENCE,
+    ("LWDiD-cluster-bootstrap", PERMUTED): INFERENCE,
     ("SunAbraham-bootstrap", tuple(ROW_ORDERS)): INFERENCE,
     ("SyntheticDiD-bootstrap", PERMUTED): INFERENCE,
     ("TROP-default", PERMUTED): INFERENCE,

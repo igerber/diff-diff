@@ -4,5 +4,6 @@
   with a plain list, which numpy reads as `float64`. Neighbouring large ids were rounded to the same
   number, so a unit could be given another unit's outcomes, or its cluster in `LWDiD` with a
   `cluster` column other than the unit, without an error. The conformal tests and intervals of
-  `SyntheticControl` read the donors in the same way and are fixed too. Results from such ids should
+  `SyntheticControl` read the donors in the same way and are fixed too, and the bootstrap of `LWDiD`
+  with one treatment date no longer stops with an error on such ids. Results from such ids should
   be recomputed. Results with any other unit ids are unchanged. Fixes #1310.

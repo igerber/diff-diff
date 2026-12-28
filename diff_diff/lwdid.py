@@ -4264,8 +4264,13 @@ class LWDiD(BaseEstimator):
         # filters (round-5 review: the raw-panel population let a raw
         # cluster map claim G clusters when fewer contribute).
         surviving = set(cs_df[unit])
-        treated_arr = np.array([u for u in treated_units if u in surviving])
-        control_arr = np.array([u for u in control_units if u in surviving])
+        unit_index = pd.Index(df[unit])
+        treated_arr = _input_boundary._labels_like(
+            [u for u in treated_units if u in surviving], unit_index
+        ).to_numpy()
+        control_arr = _input_boundary._labels_like(
+            [u for u in control_units if u in surviving], unit_index
+        ).to_numpy()
         n_treated = len(treated_arr)
         n_control = len(control_arr)
         unit_counts = df.groupby(unit).size().to_dict()
