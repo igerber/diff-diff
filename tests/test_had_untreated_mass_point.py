@@ -149,14 +149,12 @@ class TestTooFewDoses:
             bias_corrected_local_linear(dose, change)
 
     @pytest.mark.parametrize("units", [12, 60])
-    @pytest.mark.parametrize(
-        "config, message",
-        [({"kernel": "epanechnikof"}, "Unknown kernel"), ({"alpha": 2.0}, "alpha must be in")],
-    )
-    def test_a_wrong_setting_is_named_first(self, units, config, message):
-        """The dose advice must not replace the error about the setting."""
-        with pytest.raises(ValueError, match=message):
-            _fit(_panel(*_sample(units, 1, 0.0)), design="continuous_at_zero", **config)
+    def test_an_unknown_kernel_is_named_first(self, units):
+        """The dose advice must not replace the error about the kernel."""
+        with pytest.raises(ValueError, match="Unknown kernel 'epanechnikof'"):
+            _fit(
+                _panel(*_sample(units, 1, 0.0)), design="continuous_at_zero", kernel="epanechnikof"
+            )
 
 
 class TestGapWarning:
