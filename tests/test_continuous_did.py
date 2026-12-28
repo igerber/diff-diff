@@ -8783,8 +8783,12 @@ class TestRoundingLevelStandardErrors:
 
     @pytest.mark.parametrize("n_bootstrap", [0, 99])
     @pytest.mark.parametrize("method", ["reg", "dr"])
-    def test_covariate_terms_that_cancel_leave_residue(self, method, n_bootstrap):
-        """x - z is small, x and z are near 1e6; the slope at dose 2 is exactly 0."""
+    @pytest.mark.parametrize("order", [None, 3, 10])
+    def test_covariate_terms_that_cancel_leave_residue(self, order, method, n_bootstrap):
+        """x - z is small, x and z are near 1e6; the slope at dose 2 is exactly 0.
+
+        The residue depends on the order of the units and on the platform.
+        """
         common = np.random.default_rng(0).integers(-16, 17, (40, 2)) / 8
         profiles = []
         for d in (1, 2, 4):
@@ -8792,6 +8796,9 @@ class TestRoundingLevelStandardErrors:
             profiles += [common, np.column_stack([far, far])]
         x, z = np.vstack(profiles * 2).T  # every treated unit has a matched control
         dose = np.r_[np.repeat([1.0, 2.0, 4.0], 80), np.zeros(240)]
+        if order is not None:
+            rows = np.random.default_rng(order).permutation(480)
+            x, z, dose = x[rows], z[rows], dose[rows]
         df = pd.concat(
             pd.DataFrame(
                 dict(unit=np.arange(480), period=t, first_treat=2 * (dose > 0), dose=dose, x=x, z=z)

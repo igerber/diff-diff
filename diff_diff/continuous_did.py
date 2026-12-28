@@ -382,14 +382,16 @@ def _collinear_covariates(
 
 def _treated_covariate_basis(
     X: np.ndarray, names: Sequence[str]
-) -> Tuple[np.ndarray, Optional[List[str]]]:
+) -> Tuple[np.ndarray, Optional[List[str]], Tuple[np.ndarray, np.ndarray]]:
     """Orthogonal basis of the treated covariates about their treated mean.
 
     Each column has mean square 1, so that its products with an orthonormal
     dose basis are on the scale of that basis.
     The second value names the covariates when some are nearly collinear among
     the treated units, else None. Constant and duplicated covariates add
-    nothing to the basis. REGISTRY ContinuousDiD Note #19.
+    nothing to the basis. The third value is the pair ``(D, T)`` with the
+    basis equal to ``D @ T``: the scaled covariates it was formed from, whose
+    terms can be far larger than the basis. REGISTRY ContinuousDiD Note #19.
     """
     n, p = X.shape
     W = X - X[0]  # a constant covariate becomes exact zeros
@@ -403,7 +405,8 @@ def _treated_covariate_basis(
     collinear, involved = _collinear_covariates(
         r, kept, names, lambda: _dropped_column_differs(np.zeros((0, p)), X, kept, names)
     )
-    return q[:, 1:] * np.sqrt(n), involved if collinear else None
+    to_basis = np.linalg.pinv(r)[:, 1:] * np.sqrt(n)
+    return q[:, 1:] * np.sqrt(n), involved if collinear else None, (Dk / norm, to_basis)
 
 
 def _block_fit_operator(Z: np.ndarray, groups: np.ndarray, q: int) -> Dict[str, np.ndarray]:
@@ -444,6 +447,7 @@ def _covariate_dose_fit(
     delta_y: np.ndarray,
     C: np.ndarray,
     q: int,
+    terms: Tuple[np.ndarray, np.ndarray],
     groups: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Regression of the treated outcome changes on dose, covariates and products.
@@ -455,7 +459,10 @@ def _covariate_dose_fit(
     its treated mean, so a large common level does not round the slopes. In
     the result ``b`` holds the coefficients on ``Q`` (the curve at the average
     treated covariates), ``slopes`` those on the products (terms x covariates)
-    and ``size`` the magnitude of the fitted terms before they cancel.
+    and ``size`` the magnitude of the fitted terms before they cancel, with the
+    slopes on the covariates themselves (``terms`` of
+    ``_treated_covariate_basis``): where large covariates nearly cancel, the
+    basis carries their rounding.
     ``design`` is ``Z`` with its factorisation, ``q`` the number of columns of
     ``Q``. With discrete doses (``groups``) each level is measured from
     ``refs``, the outcome change of its first unit, so that the outcomes at one
@@ -469,6 +476,9 @@ def _covariate_dose_fit(
         refs = delta_y[np.unique(groups, return_index=True)[1]]
         y_fit = delta_y - refs[groups]
     coef = (op["vs"] @ (op["basis"].T @ y_fit)) / op["col_norm"]
+    slopes = coef[q:].reshape(q, C.shape[1])
+    D, to_basis = terms
+    of_covariates = np.abs(Z[:, :q]) * (np.abs(D) @ np.abs(to_basis @ slopes.T))
     return {
         "op": op,
         "design": Z,
@@ -476,9 +486,9 @@ def _covariate_dose_fit(
         "y": y,
         "refs": refs,
         "b": coef[:q],
-        "slopes": coef[q:].reshape(q, C.shape[1]),
+        "slopes": slopes,
         "residuals": y_fit - Z @ coef,
-        "size": np.abs(Z) @ np.abs(coef),
+        "size": np.abs(Z[:, :q]) @ np.abs(coef[:q]) + of_covariates.sum(axis=1),
     }
 
 
@@ -3946,7 +3956,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     @staticmethod
     def _cached_treated_basis(
         precomp: Dict[str, Any], X_t: np.ndarray
-    ) -> Tuple[np.ndarray, Optional[List[str]]]:
+    ) -> Tuple[np.ndarray, Optional[List[str]], Tuple[np.ndarray, np.ndarray]]:
         """``_treated_covariate_basis``, once per set of treated covariate values."""
         cache = precomp["covariate_span_cache"]
         key = ("treated", X_t.shape, hashlib.sha256(X_t.tobytes()).digest())
@@ -4857,7 +4867,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         unit_slopes = np.zeros(0)
         if cov_adj is not None and covariate_by_period is not None:
             X_t = covariate_by_period[base_t][treated_mask]
-            C, collinear = self._cached_treated_basis(precomp, X_t)
+            C, collinear, terms = self._cached_treated_basis(precomp, X_t)
             groups = None
             Q = dose_op["basis"]
             to_q = _bread_root(dose_op, kept_basis, 1.0)  # Q's coefficients to the basis'
@@ -4866,7 +4876,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 to_q = np.diag(1.0 / np.sqrt(Psi.sum(axis=0)))
                 Q = Psi @ to_q
             design = self._cached_covariate_design(precomp, Q, C, groups)
-            curve = _covariate_dose_fit(design, delta_y_treated, C, Q.shape[1], groups)
+            curve = _covariate_dose_fit(design, delta_y_treated, C, Q.shape[1], terms, groups)
             fit_op, residuals = curve["op"], curve["residuals"]
             # Each target's loading on a constant, in the order overall ATT,
             # overall ACRT, ATT(d), ACRT(d): only the first discrete slope,
