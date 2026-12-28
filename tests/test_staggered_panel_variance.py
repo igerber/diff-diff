@@ -221,7 +221,7 @@ class TestPanelVarianceUnidentified:
     @pytest.mark.parametrize("variant", ["dr", "survey_reg", "cluster_reg", "reg_error"])
     def test_single_control_general_route_raises(self, variant):
         # Fewer controls than outcome-regression parameters: the general route
-        # aborts the fit (tracked in TODO.md); the vectorized reg route fits
+        # aborts the fit (tracked in #1333); the vectorized reg route fits
         # the reduced design instead.
         data = single_control()
         data["w"] = 1.0
