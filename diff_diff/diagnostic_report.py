@@ -433,7 +433,8 @@ class DiagnosticReport:
         and calls without ``unit``, test the gap between the group means; a warning in
         the section then names the assumption this needs. If the fit is clustered by
         another column than ``unit``, the check clusters by that column too; it is
-        inconclusive if ``data`` lack the column or it changes within a unit.
+        inconclusive if ``data`` lack the column or it changes within a unit, and for a
+        panel fit with a Conley variance, which the check does not have.
         ``first_treat`` is the column with each unit's first treated period (0, infinite
         or missing for never-treated units). If ``pre_periods`` is not given, the 2x2
         check uses the periods before the earliest first treatment of any unit. It gives
@@ -1873,11 +1874,17 @@ class DiagnosticReport:
                         f" unit='{self._unit}' is not used, because the data do not look like a "
                         f"panel: {no_panel}."
                     )
-                if self._pre_periods is None and len(pre_periods) < (2 if unit else 3):
+                if self._pre_periods is None and len(pre_periods) < (3 if unit is None else 2):
                     return not_tested(
                         f"'{self._first_treat}' leaves {len(pre_periods)} period(s) before the first "
                         "treatment, and the test needs two (three if it cannot follow units)."
                         + no_panel
+                    )
+                if unit is not None and getattr(self._results, "vcov_type", None) == "conley":
+                    return not_tested(
+                        "the fit allows for spatial dependence (Conley), and the test cannot. Pass a "
+                        "test of your own as precomputed={'parallel_trends': ...}, for example "
+                        "check_parallel_trends with cluster= set to regions that are independent."
                     )
                 cluster = getattr(self._results, "cluster_name", None) if unit is not None else None
                 if cluster is not None and cluster not in self._data.columns:

@@ -339,6 +339,16 @@ class TestSample:
             np.testing.assert_equal(list(got.values()), list(want.values()))
             assert np.isnan(want["p_value"]) == (d is exact)
 
+    def test_a_large_outcome_level_does_not_merge_the_changes(self):
+        """Changes 0 to 39, each closer to the next than the rounding level of 2e12."""
+        d = pd.DataFrame([(u, t, int(u >= 20), u * t) for u in range(40) for t in (0, 1)])
+        d.columns = ["unit", "t", "treated", "y"]
+        kw = dict(pre_periods=[0, 1], seed=0, **UNIT)
+        want = check_parallel_trends_robust(d, **kw)
+        got = check_parallel_trends_robust(d.assign(y=d["y"] + 2e12), **kw)
+        assert got["ks_statistic"] == pytest.approx(want["ks_statistic"]) == 1
+        assert got["ks_p_value"] == want["ks_p_value"] < 0.01
+
     def test_bad_arguments(self):
         for bad in (0, -5, 99.0, True, "100", None):
             with pytest.raises(ValueError, match="n_permutations"):
@@ -814,6 +824,32 @@ class TestReports:
         report = self.clustered(d, data, BusinessReport)
         assert report.to_dict()["pre_trends"]["verdict"] == "inconclusive"
         assert reason in report.full_report()
+
+    @pytest.mark.parametrize("cls", [DiagnosticReport, BusinessReport])
+    def test_no_verdict_for_a_conley_fit(self, cls):
+        """The check has no spatial variance; a result of the user's own is taken."""
+        d = panel(26, periods=12).assign(lat=lambda x: 30 + 0.2 * x["unit"], lon=-90.0)
+        d["post"] = (d["t"] >= 6).astype(int)
+        fit = DifferenceInDifferences(
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=50.0,
+            conley_lag_cutoff=0,
+        )
+        fit = fit.fit(d, outcome="y", treatment="treated", post="post", unit="unit", time="t")
+        key = "parallel_trends" if cls is DiagnosticReport else "pre_trends"
+
+        def section(unit="unit", **kw):
+            cols = dict(outcome="y", time="t", treatment="treated", unit=unit)
+            return quiet(cls(fit, data=d, **cols, pre_periods=range(6), **kw).to_dict)[key]
+
+        assert section()["verdict"] == "inconclusive" and section()["joint_p_value"] is None
+        assert "Conley" in section()["reason"] and "precomputed=" in section()["reason"]
+        own = section(precomputed={"parallel_trends": {"p_value": 0.4}})
+        assert own["joint_p_value"] == 0.4 and own["verdict"] == "no_detected_violation"
+        # The gap between the group means does not rest on independent units.
+        gap = quiet(check_parallel_trends, d, pre_periods=range(6), **COLS)
+        assert section(unit=None)["joint_p_value"] == pytest.approx(gap["p_value"], rel=1e-9)
 
     def test_one_treated_unit_is_a_panel(self):
         d = panel(26, treated=1, control=20, periods=12)

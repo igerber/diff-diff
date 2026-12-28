@@ -418,6 +418,8 @@ what is reconciled.
   `cluster=`. If `data` lack it, or it changes within a unit, the section is
   `inconclusive` with a `reason`; the check does not fall back to clustering
   by unit, which rejects equal trends too often when a cluster shares shocks.
+  A panel fit with a Conley variance is `inconclusive` as well: the check
+  has no spatial variance. Pass a test of your own as `precomputed`.
   Otherwise (no `unit`, or repeated cross-sections, also when a few IDs occur
   twice) the helper tests the gap between the group means. If `unit` was
   passed, the section's warning says why the data do not look like a panel.

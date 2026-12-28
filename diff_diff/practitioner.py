@@ -355,21 +355,31 @@ def _covariates_step() -> Dict[str, Any]:
 # Per-type handlers — each returns (steps, warnings)
 # ---------------------------------------------------------------------------
 def _handle_did(results: Any):
-    if getattr(results, "survey_metadata", None) is not None:
+    is_survey = getattr(results, "survey_metadata", None) is not None
+    if is_survey:
         trends_code = (
             "# check_parallel_trends cannot use survey weights. Refit on the periods before\n"
             "# treatment, as if treatment had begun at one of them; the effect should be near 0:\n"
-            "before = data[data['period'] < first_treated_period]\n"
+            "# subpopulation() keeps the PSUs that have no rows before treatment\n"
+            "design_before, before = design.subpopulation(\n"
+            "    data, data['period'] < first_treated_period)  # the design of your fit\n"
             "before = before.assign(post=(before['period'] >= placebo_period).astype(int))\n"
             "placebo = estimator.fit(before, outcome='y', treatment='treated', post='post',\n"
-            "                        survey_design=design)  # the design of your fit\n"
+            "                        survey_design=design_before)\n"
             "print(placebo.att, placebo.conf_int)"
         )
     else:
         # As in the reports: the check allows for the same dependence as the fit.
         name = getattr(results, "cluster_name", None)
         cluster = "" if name is None else f", cluster={name!r}"
-        trends_code = (
+        note = ""
+        if getattr(results, "vcov_type", None) == "conley":
+            cluster = ", cluster='region_id'"
+            note = (
+                "# The check has no spatial (Conley) variance. Cluster by regions that are\n"
+                "# large enough to be independent of each other:\n"
+            )
+        trends_code = note + (
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(data, outcome='y', time='period',\n"
             "                           treatment_group='treated',\n"
@@ -387,7 +397,9 @@ def _handle_did(results: Any):
             code=trends_code,
             step_name="parallel_trends",
         ),
-        _placebo_step(),  # valid: basic 2x2 DiD with binary time
+        # Valid: basic 2x2 DiD with binary time. The battery takes no survey design; the
+        # placebo refit of step 3 stands in for it.
+        *([] if is_survey else [_placebo_step()]),
         _step(
             baker_step=4,
             label="Check if data is actually staggered",

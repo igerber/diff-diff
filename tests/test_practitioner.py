@@ -246,15 +246,30 @@ class TestReturnSchema:
             )
         )
         assert "check_parallel_trends(" in plain and "survey_design" not in plain
-        assert "check_parallel_trends(" not in survey and "survey_design=design" in survey
-        rows = [(u, t, int(u < 10), 1.0 + u % 3) for u in range(20) for t in range(6)]
-        panel = pd.DataFrame(rows, columns=["unit", "period", "treated", "w"])
+        assert "check_parallel_trends(" not in survey
+        steps = practitioner_next_steps(estimator.fit(data, **args, survey_design=design))
+        assert not any("run_all_placebo_tests" in s["code"] for s in steps["next_steps"])
+
+        # Two PSUs are sampled after treatment only; the design has to keep them.
+        rows = [(u, t, int(u < 12), 1.0 + u % 3, u // 3) for u in range(24) for t in range(6)]
+        panel = pd.DataFrame(rows, columns=["unit", "period", "treated", "w", "psu"])
+        panel = panel[(panel["period"] >= 4) | ~panel["psu"].isin([3, 7])]
         panel["y"] = np.random.default_rng(0).normal(size=len(panel))
-        names = dict(data=panel, first_treated_period=4, placebo_period=2)
-        names.update(estimator=estimator, design=design)
+        names = dict(data=panel, first_treated_period=4, placebo_period=2, estimator=estimator)
+        names["design"] = SurveyDesign(weights="w", psu="psu")
         exec(survey, names)
-        assert np.isfinite(names["placebo"].se)
-        assert names["placebo"].survey_metadata is not None
+        placebo = names["placebo"]
+        assert np.isfinite(placebo.se)
+        assert placebo.survey_metadata.n_psu == 8 and placebo.survey_metadata.df_survey == 7
+
+    def test_trend_check_of_a_conley_fit(self, did_data):
+        args = dict(outcome="outcome", treatment="treated", post="post")
+        fit = DifferenceInDifferences().fit(did_data, **args)
+        fit.vcov_type = "conley"
+        steps = practitioner_next_steps(fit, verbose=False)["next_steps"]
+        code = next(s["code"] for s in steps if s["baker_step"] == 3)
+        assert "Conley" in code and "cluster='region_id')" in code
+        compile(code, "snippet", "exec")
 
     def test_trend_check_of_a_clustered_fit(self, did_data, did_results):
         data = did_data.assign(state=did_data["unit"] // 5)
