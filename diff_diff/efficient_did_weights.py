@@ -560,14 +560,12 @@ def weights_undefined(denominator, omega_size):
 def pinv_times_ones(omega: np.ndarray) -> np.ndarray:
     """``1' Omega*^+`` for a singular Omega*, exactly zero if that is zero up to rounding.
 
-    When the ones vector lies in the null space, the product is a sum of large entries of
-    the pseudoinverse that cancel, and rounding would leave weights in the thousands. The
-    eigenvectors show it before that: the ones vector has no part in the others.
+    When the ones vector lies in the null space (every row of Omega* sums to zero), the
+    product is a sum of large entries of the pseudoinverse that cancel, and rounding would
+    leave weights in the thousands.
     """
     ones = np.ones(len(omega))
-    values, vectors = np.linalg.eigh(omega)
-    kept = np.abs(values) > 1e-15 * np.max(np.abs(values))
-    if np.sum((ones @ vectors[:, kept]) ** 2) <= 1e-8 * len(omega):
+    if np.max(np.abs(omega @ ones)) <= 1e-12 * np.max(np.abs(omega)):
         return np.zeros(len(omega))
     return ones @ np.linalg.pinv(omega)
 
