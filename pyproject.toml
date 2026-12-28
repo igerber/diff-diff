@@ -69,7 +69,7 @@ dev = [
     "scikit-learn",
     # Lint/format/type tools are pinned exactly so local results match the
     # Lint CI workflow (.github/workflows/lint.yml) — update both together.
-    "black==26.10.1",
+    "black==26.12.0",
     "ruff==0.17.8",
     "mypy==2.5.0",
     "maturin>=1.4,<2.0",
