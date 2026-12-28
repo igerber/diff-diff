@@ -1843,6 +1843,14 @@ sources:
         type: tutorial
         note: "aggregate('total') container route taught end-to-end"
 
+  diff_diff/_covariate_support.py:
+    drift_risk: high
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "CallawaySantAnna"
+        type: methodology
+        note: "Note 'comparison units that do not cover the covariates': the rule, its cutoffs and limits; short Notes under TripleDifference, LPDiD, LWDiD and ChangesInChanges point to it"
+
   diff_diff/_treated_support.py:
     drift_risk: medium
     docs:

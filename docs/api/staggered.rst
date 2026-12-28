@@ -33,6 +33,19 @@ covariate-unconfoundedness approach with extra covariates :math:`W`, use
 :class:`~diff_diff.DMLDiD` with ``fit(..., bad_control=,
 bad_control_covariates=)``.
 
+**Covariates that comparison units do not cover.** A cell has no estimate when
+some treated unit has covariate values, or a combination of them, that no
+comparison unit helps to predict, for example a region without comparison
+units. The number would depend on which region is the omitted one. Such a cell
+is ``NaN`` with ``skip_reason="uncovered_covariates"``, a warning names the cells
+and covariates, and the overall ATT and all other averages use the remaining
+cells. This holds for ``reg``, ``dr`` and ``ipw``;
+``rank_deficient_action="error"`` raises instead; a delete-one refit of the
+jackknife leaves out the cell. (Repeated cross-sections:
+``reg`` and ``dr`` first skip a cell in which a group has fewer rows than
+regression parameters, as ``"non_finite_regression"``.) To get an estimate,
+merge categories or leave out the covariate.
+
 **Missing outcomes.** A missing outcome is read as unobserved (input
 contract IC-03). Without a survey design, a unit with no observed outcome in
 any period (with ``panel=False``, a row whose outcome is missing) leaves the

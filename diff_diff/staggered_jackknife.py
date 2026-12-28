@@ -373,7 +373,8 @@ def run_replicates(
     """Re-estimate on every delete-one sample.
 
     Each refit is a fresh estimator with the fitted estimator's parameters
-    and ``vcov_type="hc1"``; every other parameter, ``cluster`` included, is
+    and ``vcov_type="hc1"``, and with ``rank_deficient_action="warn"`` when it
+    was ``"error"``; every other parameter, ``cluster`` included, is
     unchanged, so a refit takes the same routing and the same aggregation
     weights as the full-sample fit. Returns the replicate payload, the
     refit warnings that the full-sample configuration does not raise itself,
@@ -439,6 +440,10 @@ def run_replicates(
             )
         refit = type(estimator)(**params)
         refit._jackknife_refit = True
+        # "error" is about the full sample. A deletion that leaves one cell without
+        # coverage, or with a redundant covariate, must not lose the other cells.
+        if refit.rank_deficient_action == "error":
+            refit.rank_deficient_action = "warn"
         reason: Optional[str] = None
         rep_results = None
         with warnings.catch_warnings(record=True) as caught:

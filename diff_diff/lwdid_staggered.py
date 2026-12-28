@@ -9,6 +9,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff._covariate_support import (
+    UNCOVERED_COVARIATES,
+    covariate_names,
+    uncovered_message,
+)
 from diff_diff._lone_clusters import LoneSide, lone_arm, warn_lone_sides
 from diff_diff.lwdid_results import LWDiDResults
 from diff_diff.utils import safe_inference
@@ -283,11 +288,13 @@ def fit_staggered(
     cluster: Optional[str],
     controls: List[str],
     season_col: Optional[str] = None,
+    label_maps: Optional[Dict[str, Dict[int, Any]]] = None,
 ) -> LWDiDResults:
     """Estimate all supported cohort-time cells and aggregate them jointly.
 
     ``season_col`` names the calendar-quarter column of a frame whose time
     scale was encoded as positions (``_encode_staggered_time_scale``), or is None.
+    ``label_maps`` holds the user's labels of those positions, for warnings.
     """
     varying = df.groupby(unit)[cohort].nunique(dropna=False)
     if (varying > 1).any():
@@ -367,6 +374,9 @@ def fit_staggered(
     lone_sides: Dict[Tuple[str, Any], LoneSide] = {}
     cell_lone_controls: Dict[CellKey, LoneSide] = {}
     skipped: List[Tuple[Any, Any, str]] = []
+    # Cells whose control units do not cover the covariates of the treated ones.
+    uncovered: List[Tuple[str, Tuple[str, ...]]] = []
+    maps = label_maps or {"cohort": {}, "time": {}}
     cohort_sizes: Dict[Any, int] = {}
 
     for g in treated_cohorts:
@@ -463,6 +473,12 @@ def fit_staggered(
                     skipped.append((g, t, "insufficient_sample"))
                     continue
                 raise
+            gap_names = covariate_names(info.get("uncovered", ()), controls)
+            if gap_names is not None:
+                cell_effects[key] = _empty_cell(g, t, UNCOVERED_COVARIATES, n_treated, n_control)
+                cell_label = f"({maps['cohort'].get(g, g)}, {maps['time'].get(t, t)})"
+                uncovered.append((cell_label, gap_names))
+                continue
             # Matching leaves treated units without a match out of the ATT, so they carry
             # no weight in the aggregates either (#1131).
             contributing = info.get("contributing", np.ones(len(cell), dtype=bool))
@@ -559,6 +575,20 @@ def fit_staggered(
             stacklevel=2,
         )
 
+    owner = type(estimator).__name__
+    if uncovered:
+        warnings.warn(
+            uncovered_message(
+                owner,
+                uncovered,
+                "They are NaN, and the overall ATT and all other averages use the "
+                "remaining cells only.",
+                "cohort-time cell(s)",
+            ),
+            UserWarning,
+            stacklevel=3,
+        )
+
     cohort_effects: Dict[Any, Dict[str, Any]] = {}
     cohort_influence: Dict[Any, np.ndarray] = {}
     # Treated-unit positions per cohort, for CONTRIBUTING-mass weighting
@@ -646,7 +676,10 @@ def fit_staggered(
             cohort_influence[g] = influence
 
     if not cohort_effects:
-        raise ValueError("No supported post-treatment cohort-time cells were estimable.")
+        message = "No supported post-treatment cohort-time cells were estimable."
+        if uncovered:
+            message += " " + uncovered_message(owner, uncovered, what="cohort-time cell(s)")
+        raise ValueError(message)
 
     valid_cohorts = list(cohort_effects)
     overall_keys = [

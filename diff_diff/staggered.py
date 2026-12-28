@@ -14,6 +14,12 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import (
+    UNCOVERED_COVARIATES,
+    ComparisonSupport,
+    covariate_names,
+    uncovered_message,
+)
 from diff_diff._dr_scores import (
     _LOGIT_SOLVE_COND,
     _OUTCOME_SOLVE_COND,
@@ -710,7 +716,7 @@ def _nan_gt_entry(
     inspectable (``to_dataframe`` / direct dict access) and the reason is
     machine-readable via ``skip_reason`` (one of ``"missing_period"``,
     ``"zero_treated_control"``, ``"zero_weight_mass"``,
-    ``"non_finite_regression"``, or — DMLDiD cells only —
+    ``"non_finite_regression"``, ``"uncovered_covariates"``, or — DMLDiD cells only —
     ``"cross_fit_degenerate"``, ``"non_finite_score"``; estimable cells
     carry ``None``).
 
@@ -1595,6 +1601,31 @@ class CallawaySantAnna(
             self.base_period, self.anticipation, g, time_periods, observed_sorted
         )
 
+    def _is_uncovered(
+        self,
+        g: Any,
+        t: Any,
+        covariates: Optional[Sequence[Any]],
+        pairs: Sequence[Tuple[ComparisonSupport, np.ndarray, Optional[np.ndarray]]],
+    ) -> bool:
+        """Record cell ``(g, t)`` if its fits do not cover the units they predict for.
+
+        ``pairs`` holds, per fit, the support of the units it is fitted on and the
+        covariates and weights of the units it predicts for.
+        """
+        found = sorted({j for support, X, w in pairs for j in support.uncovered(X, w)})
+        names = covariate_names(found, covariates)
+        if names is None:
+            return False
+        if self.rank_deficient_action == "error":
+            raise ValueError(uncovered_message(type(self).__name__, [(f"({g}, {t})", names)]))
+        self._uncovered_cells.append(((g, t), names))
+        return True
+
+    def _uncovered_message(self, consequence: str = "") -> str:
+        found = [(f"({g}, {t})", names) for (g, t), names in self._uncovered_cells]
+        return uncovered_message(type(self).__name__, found, consequence)
+
     def _compute_att_gt_fast(
         self,
         precomputed: PrecomputedData,
@@ -1624,7 +1655,7 @@ class CallawaySantAnna(
         skip_reason : str or None
             When ``att_gt is None`` (non-estimable cell), the machine-readable
             reason (``"missing_period"`` / ``"zero_treated_control"`` /
-            ``"zero_weight_mass"``) so the caller can materialize a NaN cell with
+            ``"zero_weight_mass"`` / ``"uncovered_covariates"``) so the caller can materialize a NaN cell with
             a ``skip_reason``. ``None`` on a successful return.
         """
         period_to_col = precomputed["period_to_col"]
@@ -1713,6 +1744,12 @@ class CallawaySantAnna(
                 )
                 X_treated = None
                 X_control = None
+
+        if X_treated is not None and X_control is not None:
+            support = ComparisonSupport(X_control, sw_control)
+            if self._is_uncovered(g, t, covariates, [(support, X_treated, sw_treated)]):
+                n_t, n_c = int(n_treated), int(n_control)
+                return None, 0.0, n_t, n_c, None, None, UNCOVERED_COVARIATES
 
         # Compute cache key for propensity score reuse
         pscore_key = None
@@ -2026,6 +2063,7 @@ class CallawaySantAnna(
         treatment_groups: List[Any],
         time_periods: List[Any],
         min_period: Any,
+        covariates: Optional[Sequence[Any]] = None,
     ) -> Tuple[Dict, Dict, Dict]:
         """
         Optimized computation of all ATT(g,t) for the covariate regression case.
@@ -2148,6 +2186,9 @@ class CallawaySantAnna(
             # With a shared control regression, its influence-function score is
             # too: computed by the first task, reused by the others.
             group_score = None
+            group_support: Optional[ComparisonSupport] = None
+            rank_message: Optional[str] = None
+            n_uncovered_before = len(self._uncovered_cells)
             if not ctrl_has_nan:
                 X_ctrl = np.column_stack([np.ones(n_c_base), X_ctrl_raw])
 
@@ -2160,13 +2201,11 @@ class CallawaySantAnna(
                 rank, dropped_cols, _ = _detect_rank_deficiency(X_ctrl)
                 if len(dropped_cols) > 0 and self.rank_deficient_action == "warn":
                     col_info = _format_dropped_columns(dropped_cols)
-                    warnings.warn(
+                    rank_message = (
                         f"Rank-deficient covariate design (control_key={control_key}): "
                         f"dropped columns {col_info}. Rank {rank} < {X_ctrl.shape[1]}. "
                         "Using a rank-reduced least-squares solution (dropped columns "
-                        "excluded from the prediction).",
-                        UserWarning,
-                        stacklevel=2,
+                        "excluded from the prediction)."
                     )
 
             # Process each (g, t) pair in this group
@@ -2231,6 +2270,16 @@ class CallawaySantAnna(
                     # convention sqrt(sum(phi^2)); prior ddof=1 plug-in).
                     se = float(np.sqrt(np.sum(inf_treated**2) + np.sum(inf_control**2)))
                 else:
+                    shared_controls = is_balanced and self.control_group == "never_treated"
+                    support = group_support if shared_controls else None
+                    if support is None:
+                        support = group_support = ComparisonSupport(X_control_pair)
+                    if self._is_uncovered(g, t, covariates, [(support, X_treated_pair, None)]):
+                        group_time_effects[(g, t)] = _nan_gt_entry(
+                            n_treated=n_t, n_control=n_c, skip_reason=UNCOVERED_COVARIATES
+                        )
+                        continue
+
                     # Build per-pair X_ctrl if control_valid differs from base
                     if is_balanced and self.control_group == "never_treated" and X_ctrl is not None:
                         pair_X_ctrl = X_ctrl
@@ -2395,6 +2444,11 @@ class CallawaySantAnna(
                 cell_dfs.append(cell_df)
                 task_keys.append((g, t))
 
+            # The rank-reduced fit was used unless every cell was withheld.
+            n_uncovered = len(self._uncovered_cells) - n_uncovered_before
+            if rank_message is not None and n_uncovered < len(tasks):
+                warnings.warn(rank_message, UserWarning, stacklevel=2)
+
         if n_nan_cells > 0:
             warnings.warn(
                 f"{n_nan_cells} group-time cell(s) have non-finite regression results "
@@ -2500,6 +2554,9 @@ class CallawaySantAnna(
         # column or a direction. Surfaced as ONE aggregate warning at the end of
         # fit rather than per cell.
         self._first_stage_tracker: List[float] = []
+        # Cells whose comparison units do not cover the covariates of the
+        # treated units, with the covariates' names. One warning per fit.
+        self._uncovered_cells: List[Tuple[Tuple[Any, Any], Tuple[str, ...]]] = []
 
         # Re-validate vcov_type at fit-time: __init__ and set_params (via
         # the BaseEstimator probe re-init) both validate eagerly, so this
@@ -3206,7 +3263,7 @@ class CallawaySantAnna(
                         # uniform across paths. att_gt is None -> the helper
                         # reported the reason; a non-finite att_gt (solve produced
                         # NaN/inf) -> "non_finite_regression".
-                        _n_skipped_other += 1
+                        _n_skipped_other += skip_reason != UNCOVERED_COVARIATES
                         group_time_effects[(g, t)] = _nan_gt_entry(
                             n_treated=n_treat,
                             n_control=n_ctrl,
@@ -3270,7 +3327,7 @@ class CallawaySantAnna(
             # is fit through the shared scale-equilibrated solve_ols.
             group_time_effects, influence_func_info, _skip_info = (
                 self._compute_all_att_gt_covariate_reg(
-                    precomputed, treatment_groups, time_periods, min_period
+                    precomputed, treatment_groups, time_periods, min_period, covariates
                 )
             )
             epv_diagnostics = None  # No logit in this path
@@ -3308,7 +3365,7 @@ class CallawaySantAnna(
                         # uniform across paths. att_gt is None -> the helper
                         # reported the reason; a non-finite att_gt (solve produced
                         # NaN/inf) -> "non_finite_regression".
-                        _n_skipped_other += 1
+                        _n_skipped_other += skip_reason != UNCOVERED_COVARIATES
                         group_time_effects[(g, t)] = _nan_gt_entry(
                             n_treated=n_treat,
                             n_control=n_ctrl,
@@ -3358,9 +3415,27 @@ class CallawaySantAnna(
         if not group_time_effects or not any(
             np.isfinite(v["effect"]) for v in group_time_effects.values()
         ):
-            raise ValueError(
+            message = (
                 "Could not estimate any group-time effects. "
                 "Check that data has sufficient observations."
+            )
+            if self._uncovered_cells:
+                message += " " + self._uncovered_message()
+            raise ValueError(message)
+        if self._uncovered_cells and not self._jackknife_refit:
+            consequence = (
+                "They are NaN, and the overall ATT and all other averages use the "
+                "remaining cells only."
+            )
+            if not self.panel:
+                consequence += (
+                    " In repeated cross-sections the comparison units of each period have "
+                    "to cover the treated units of both periods."
+                )
+            warnings.warn(
+                self._uncovered_message(consequence),
+                UserWarning,
+                stacklevel=2,
             )
 
         # Panel variance-identification rule (the repeated-cross-section route
@@ -4762,7 +4837,8 @@ class CallawaySantAnna(
         skip_reason : str or None
             When ``att_gt is None`` (non-estimable cell), the machine-readable
             reason (``"missing_period"`` / ``"zero_treated_control"`` /
-            ``"zero_weight_mass"``); ``None`` on a successful return.
+            ``"zero_weight_mass"`` / ``"non_finite_regression"`` /
+            ``"uncovered_covariates"``); ``None`` on a successful return.
         """
         cohort_masks = precomputed["cohort_masks"]
         never_treated_mask = precomputed["never_treated_mask"]
@@ -4885,6 +4961,21 @@ class CallawaySantAnna(
             regressed = n_pos[2:] if self.estimation_method == "reg" else n_pos
             if min(regressed) < X_gt.shape[1] + 1:
                 return None, 0.0, n_gt, n_ct, None, None, None, "non_finite_regression"
+
+        # The comparison group at each of the two periods has to cover the
+        # treated units of both periods, and for "dr", which also fits outcome
+        # regressions on the treated, so does the treated group.
+        if has_covariates:
+            fitted_on = [(X_ct, sw_ct), (X_cs, sw_cs)]
+            if self.estimation_method == "dr":
+                fitted_on += [(X_gt, sw_gt), (X_gs, sw_gs)]
+            pairs = [
+                (support, X, w)
+                for support in (ComparisonSupport(X_f, w_f) for X_f, w_f in fitted_on)
+                for X, w in ((X_gt, sw_gt), (X_gs, sw_gs))
+            ]
+            if self._is_uncovered(g, t, covariates, pairs):
+                return None, 0.0, n_gt, n_ct, None, None, None, UNCOVERED_COVARIATES
 
         # Variance identification, per group (treated/comparison at t and at the
         # base). A sampling unit is a PSU, or a row when the design has none. Each

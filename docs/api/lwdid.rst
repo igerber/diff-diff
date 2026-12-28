@@ -209,6 +209,15 @@ Key Assumptions
    have comparison support in its control pool — covariate patterns of
    treated units must occur among controls with positive probability.
    Full-rank and residual-df guards do not substitute for overlap.
+   One case is checked: when some treated unit has covariate values, or a
+   combination of them, that no control unit helps to predict (for example a
+   region without controls), ``reg`` with separate slopes, ``dr`` and ``ipw``
+   give ``NaN`` with a warning that names the covariates. In staggered fits
+   only the cells concerned are ``NaN``, with
+   ``skip_reason="uncovered_covariates"``. ``reg`` with one common slope (small
+   samples) is withheld only if treatment is itself a combination of the
+   covariates, for example when all treated units are in a region without
+   controls. ``psm`` is not checked.
 
 Small-Sample Inference
 ----------------------
