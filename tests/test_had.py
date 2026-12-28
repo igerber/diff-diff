@@ -5986,12 +5986,14 @@ class TestZeroWeightUnitsAndPanelContract:
         np.testing.assert_allclose(result.att, expected.att)
         np.testing.assert_allclose(result.se, expected.se)
 
-    def test_two_period_ignores_zero_weight_dose_path(self):
+    @pytest.mark.parametrize("first_treat_col", [None, "first"])
+    def test_two_period_ignores_zero_weight_dose_path(self, first_treat_col):
         df = self._panel()
         df = df[df.period.isin([2, 3])].copy()
         expected = self._fit(df)
         df.loc[(df.unit == 200) & (df.period == 2), "dose"] = 1.0
-        result = self._fit(df)
+        df.loc[df.unit == 200, "first"] = 2
+        result = self._fit(df, first_treat_col)
         np.testing.assert_allclose(result.att, expected.att)
         np.testing.assert_allclose(result.se, expected.se)
 

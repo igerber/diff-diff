@@ -1099,9 +1099,10 @@ def _mask_zero_weight_doses(
     if treated.empty:
         return data
     starts = treated.sort_values(time_col, kind="stable").drop_duplicates(unit_col)
-    if first_treat_col is not None:
-        # The last-cohort filter drops earlier cohorts by itself, before the other checks.
-        periods = data[time_col].drop_duplicates().sort_values().tolist()
+    periods = data[time_col].drop_duplicates().sort_values().tolist()
+    if first_treat_col is not None and len(periods) > 2:
+        # The event study's last-cohort filter drops earlier cohorts by itself, before the
+        # other checks. The two-period fit has no such filter.
         earlier = periods[: periods.index(starts[time_col].iloc[-1])]
         zero &= ~data[first_treat_col].isin(earlier)
     donor_rows = data.loc[(data[unit_col] == starts[unit_col].iloc[-1]).to_numpy()]
