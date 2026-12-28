@@ -5995,6 +5995,54 @@ class TestZeroWeightUnitsAndPanelContract:
         np.testing.assert_allclose(result.att, expected.att)
         np.testing.assert_allclose(result.se, expected.se)
 
+    def test_design_column_can_be_the_adoption_date(self):
+        df = self._panel()
+        late = df.unit >= 180
+        df["w"] = (~late).astype(float)
+        df.loc[late & (df.period == 3), "dose"] = 0.0
+        df.loc[late, "first"] = 4
+        df["stratum"], df["fpc"] = df["first"], 240.0
+        results = []
+        for strata in ("first", "stratum"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                results.append(
+                    HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
+                        *(df, "y", "dose", "period", "unit", "first"),
+                        survey_design=SurveyDesign(weights="w", strata=strata, fpc="fpc"),
+                    )
+                )
+        shared, separate = results
+        np.testing.assert_allclose(shared.se, separate.se, rtol=1e-12)
+        assert shared.survey_metadata.df_survey == separate.survey_metadata.df_survey
+
+    def test_filter_counts_and_index_labels(self):
+        """The largest dose in two cohorts: neither row order nor index labels matter."""
+        df = self._panel()
+        early = df.unit.between(40, 79)
+        df.loc[early & (df.period == 2), "dose"] = df.loc[early & (df.period == 3), "dose"].values
+        df.loc[early, "first"] = 2
+        df.loc[df.unit.isin([79, 150]) & (df.dose > 0), "dose"] = 3.0
+        expected = self._fit(df, "first")
+        assert expected.filter_info["n_dropped"] == 40
+        for other in (df[::-1], df.set_index("unit", drop=False).rename_axis(None)):
+            result = self._fit(other, "first")
+            assert result.filter_info == expected.filter_info
+            np.testing.assert_allclose(result.att, expected.att)
+            np.testing.assert_allclose(result.se, expected.se)
+
+    def test_untreated_share_counts_positive_weights_only(self):
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.zeros(15), rng.uniform(0.01, 2, 185)]
+        df = pd.DataFrame({"unit": np.repeat(np.arange(200), 2), "period": np.tile([1, 2], 200)})
+        df["dose"] = np.repeat(dose, 2) * (df.period == 2)
+        df["y"] = df.dose + rng.normal(0, 0.1, 400)
+        df["w"] = (df.unit < 100).astype(float)
+        with pytest.warns(UserWarning, match=r"15/100 units \(15%\) have exactly-zero"):
+            HeterogeneousAdoptionDiD(design="continuous_at_zero").fit(
+                df, "y", "dose", "period", "unit", survey_design=SurveyDesign(weights="w")
+            )
+
     def test_positive_weight_unit_still_rejected(self):
         df = self._panel()
         df.loc[(df.unit == 0) & (df.period == 4), "dose"] = 0.0

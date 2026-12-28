@@ -1093,9 +1093,13 @@ def _mask_zero_weight_doses(
     zero = zero.fillna(False).astype(bool)
     if not zero.any() or zero.all():
         return data
-    # A treated donor, so that the masked units do not look untreated.
-    donor = data.loc[data.loc[~zero, dose_col].idxmax(), unit_col]
-    donor_rows = data.loc[data[unit_col] == donor]
+    # A donor treated in the last cohort: the masked units then look neither untreated
+    # nor like an earlier cohort, whatever the order or the index of the rows.
+    treated = data.loc[(~zero & (data[dose_col] > 0)).to_numpy(), [time_col, unit_col]]
+    if treated.empty:
+        return data
+    starts = treated.sort_values(time_col, kind="stable").drop_duplicates(unit_col)
+    donor_rows = data.loc[(data[unit_col] == starts[unit_col].iloc[-1]).to_numpy()]
     donor_dose = dict(zip(donor_rows[time_col], donor_rows[dose_col]))
     out = data.copy()
     mapped = data[time_col].astype(object).map(donor_dose)
@@ -2027,8 +2031,10 @@ def _resolve_unit_survey_domain(
         raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
     kept_rows = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
     if kept_rows.all():
-        resolved = survey.resolve(data_filtered)
-        return _aggregate_unit_resolved_survey(data_filtered, resolved, unit_col), None
+        # On ``data``: in ``data_filtered`` the adoption dates of zero-weight units are
+        # masked, and a design column can be the adoption date.
+        resolved = survey.resolve(data)
+        return _aggregate_unit_resolved_survey(data, resolved, unit_col), None
     if survey.weights is not None and survey.weights not in data.columns:
         raise ValueError(f"Weight column '{survey.weights}' not found in data")
     # Unlike subpopulation(), take a weight name that no design, key or data
@@ -3403,34 +3409,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             None,
         )
 
-        # ---- Extensive-margin / positive-untreated-mass warning (TODO L74) ----
-        # d_arr is the per-unit post-period dose D_{g,2} (D_{g,1}=0, so dD = D_2);
-        # exactly-zero entries are genuinely untreated units. The `== 0.0` test
-        # mirrors the qug_test `d == 0` convention (had_pretests.py). Fraction-only
-        # (no absolute floor); fires at/above the library-convention cutoff. See the
-        # _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC definition for the paper rationale.
-        # This runs on the overall path only: the event-study dispatch returns
-        # above, and the event-study path requires never-treated units (App. B.2).
-        n_zero = int((d_arr == 0.0).sum())
-        if n_zero and n_zero / d_arr.shape[0] >= _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:
-            frac_zero = n_zero / d_arr.shape[0]
-            warnings.warn(
-                f"{n_zero}/{d_arr.shape[0]} units ({frac_zero:.0%}) have exactly-"
-                f"zero post-period dose. HeterogeneousAdoptionDiD targets a "
-                f"Weighted Average Slope under the assumption that all units "
-                f"receive a positive, heterogeneous dose with no genuine control "
-                f"group (de Chaisemartin et al. 2026, Section 2 / Assumption 3). A "
-                f"substantial untreated mass suggests a genuine extensive margin, "
-                f"where a standard DiD using the untreated units as controls may be "
-                f"more appropriate. (The paper retains small untreated shares — "
-                f"e.g. 12/2954 in Garrett et al. — with nominal coverage; this "
-                f"warning fires only at/above a "
-                f"{_HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:.0%} library-convention "
-                f"cutoff.)",
-                UserWarning,
-                stacklevel=2,
-            )
-
         # Resolve survey/weights into per-unit weights + optional
         # ResolvedSurveyDesign (for PSU/strata/FPC composition).
         # - `survey_design=SurveyDesign(weights="col", ...)` → resolve the design
@@ -3535,6 +3513,35 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 d_arr = d_arr[positive_mask]
                 dy_arr = dy_arr[positive_mask]
                 weights_unit = weights_unit[positive_mask]
+
+        # ---- Extensive-margin / positive-untreated-mass warning (TODO L74) ----
+        # d_arr is the per-unit post-period dose D_{g,2} (D_{g,1}=0, so dD = D_2);
+        # exactly-zero entries are genuinely untreated units. The `== 0.0` test
+        # mirrors the qug_test `d == 0` convention (had_pretests.py). Fraction-only
+        # (no absolute floor); fires at/above the library-convention cutoff. See the
+        # _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC definition for the paper rationale.
+        # Units with weight 0 are outside the domain and are not counted.
+        # This runs on the overall path only: the event-study dispatch returns
+        # above, and the event-study path requires never-treated units (App. B.2).
+        n_zero = int((d_arr == 0.0).sum())
+        if n_zero and n_zero / d_arr.shape[0] >= _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:
+            frac_zero = n_zero / d_arr.shape[0]
+            warnings.warn(
+                f"{n_zero}/{d_arr.shape[0]} units ({frac_zero:.0%}) have exactly-"
+                f"zero post-period dose. HeterogeneousAdoptionDiD targets a "
+                f"Weighted Average Slope under the assumption that all units "
+                f"receive a positive, heterogeneous dose with no genuine control "
+                f"group (de Chaisemartin et al. 2026, Section 2 / Assumption 3). A "
+                f"substantial untreated mass suggests a genuine extensive margin, "
+                f"where a standard DiD using the untreated units as controls may be "
+                f"more appropriate. (The paper retains small untreated shares — "
+                f"e.g. 12/2954 in Garrett et al. — with nominal coverage; this "
+                f"warning fires only at/above a "
+                f"{_HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:.0%} library-convention "
+                f"cutoff.)",
+                UserWarning,
+                stacklevel=2,
+            )
 
         n_obs = int(d_arr.shape[0])
         if n_obs < 3:
