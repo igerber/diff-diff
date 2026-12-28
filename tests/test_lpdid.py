@@ -17,6 +17,7 @@ will live in ``tests/test_methodology_lpdid.py`` (added in PR-B2).
 """
 
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -1793,6 +1794,106 @@ def _full_design():
 class TestLPDiDSurvey:
     # ``survey_design`` is a fit()-time argument (data-binding), matching the
     # library-wide convention (CallawaySantAnna / SpilloverDiD / ...).
+
+    @pytest.mark.parametrize("positive_cohort", [5, np.inf])
+    def test_no_positive_weight_comparison(self, positive_cohort):
+        df = make_lpdid_panel(cohorts=(3, 5), n_per_cohort=8, n_never=8, n_periods=8)
+        df["weight"] = df["first_treat"].eq(positive_cohort).astype(float)
+        # Either only the last cohort has weight, or only the never-treated do.
+        with pytest.warns(UserWarning, match="positive weight.*5"):
+            result = LPDiD(pre_window=2, post_window=1, rank_deficient_action="silent").fit(
+                df, survey_design=SurveyDesign(weights="weight"), **_FIT_KW
+            )
+        assert np.isnan([result.att, result.se, result.p_value]).all()
+        estimated = result.event_study.query("horizon != -1")
+        assert estimated["coefficient"].isna().all()
+
+    def test_zero_weight_controls_leave_supported_cohort(self):
+        df = make_lpdid_panel(cohorts=(3, 5), n_per_cohort=8, n_never=8, n_periods=8)
+        # Cohort 5 can still serve as a control for cohort 3, but not vice versa.
+        df["weight"] = np.isfinite(df["first_treat"]).astype(float)
+        design = SurveyDesign(weights="weight")
+        model = LPDiD(pre_window=2, post_window=1, rank_deficient_action="silent")
+        with pytest.warns(UserWarning, match="positive weight.*5"):
+            result = model.fit(df, survey_design=design, **_FIT_KW)
+        with pytest.warns(UserWarning, match="positive weight.*5"):
+            expected = model.fit(df[df["weight"] > 0], survey_design=design, **_FIT_KW)
+        assert np.isfinite(result.att)
+        assert result.att == pytest.approx(expected.att)
+        np.testing.assert_allclose(
+            result.event_study["coefficient"], expected.event_study["coefficient"]
+        )
+
+    def test_cohort_outside_the_domain_stays_in_the_design(self):
+        # Cohort 1 has weight zero. With one period before it, its units are in the
+        # sample only as treated entries, and their PSUs still count.
+        df = make_lpdid_panel(cohorts=(1, 4), n_per_cohort=8, n_never=8, n_periods=7)
+        df["weight"] = df["first_treat"].ne(1).astype(float)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = LPDiD(pre_window=2, post_window=1).fit(
+                df, survey_design=SurveyDesign(weights="weight"), **_FIT_KW
+            )
+        assert not [w for w in caught if "unidentified" in str(w.message)]
+        assert np.isfinite([result.att, result.se]).all()
+        post = result.event_study.query("horizon == 0")
+        assert post["n_clusters"].tolist() == [df["unit"].nunique()]
+
+    @staticmethod
+    def _census_of_16():
+        # Four units each: cohorts 3 and 5, controls of weight one (observed through
+        # period 4) and of weight zero. Period 5 has no control of positive weight, and
+        # with never-treated controls the units of cohort 5 are in the sample only there.
+        rows = []
+        for unit in range(16):
+            group = unit // 4
+            cohort = (3, 5, np.inf, np.inf)[group]
+            for time in range(2, 5 if group == 2 else 6):
+                change = (3 if group == 0 else 0) + 2 * (unit % 2)
+                rows.append((unit, time, int(time >= cohort), change * (time >= 3), group))
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "group"])
+        df["weight"] = df["group"].ne(3).astype(float)
+        df["stratum"] = df["weight"]
+        df["region"] = np.where(df["unit"] == 4, "only in period 5", "elsewhere")
+        df["population"] = 16.0
+        return df
+
+    @staticmethod
+    def _census_fit(design, **kwargs):
+        model = LPDiD(
+            pre_window=2,
+            post_window=0,
+            control_group="never_treated",
+            rank_deficient_action="error",
+        )
+        with pytest.warns(UserWarning, match=r"positive weight at event time\(s\) \[5\]"):
+            result = model.fit(
+                TestLPDiDSurvey._census_of_16(),
+                survey_design=SurveyDesign(weights="weight", psu="unit", **design),
+                only_event=True,
+                **kwargs,
+                **_FIT_KW,
+            )
+        row = result.event_study.query("horizon == 0").iloc[0]
+        assert row["coefficient"] == pytest.approx(3)
+        assert row["n_clusters"] == 16
+        return row
+
+    def test_unsupported_entries_keep_their_psus(self):
+        # All 16 of 16 units were sampled: no sampling error, whatever the period.
+        row = self._census_fit({"fpc": "population"})
+        assert row["se"] == pytest.approx(0, abs=1e-12)
+
+    def test_strata_do_not_follow_the_weights_of_left_out_entries(self):
+        shared = self._census_fit({"strata": "weight"})
+        separate = self._census_fit({"strata": "stratum"})
+        assert shared["se"] == pytest.approx(separate["se"])
+        assert shared["se"] > 0
+
+    def test_absorbed_level_of_left_out_entries_gets_no_dummy(self):
+        plain = self._census_fit({})
+        absorbed = self._census_fit({}, absorb=["region"])
+        assert absorbed["se"] == pytest.approx(plain["se"])
 
     # --- reduction / clustering ---
     def test_weights_only_clusters_at_unit(self):

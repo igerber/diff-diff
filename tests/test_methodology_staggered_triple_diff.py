@@ -22,7 +22,7 @@ import pytest
 
 from diff_diff import TripleDifference, generate_staggered_ddd_data
 from diff_diff.survey import SurveyDesign
-from tests.conftest import weight_derivatives
+from tests.conftest import assert_clipping_binds, weight_derivatives
 
 BENCHMARK_DIR = Path(__file__).parent.parent / "benchmarks" / "data" / "synthetic"
 RESULTS_FILE = BENCHMARK_DIR / "staggered_ddd_r_results.json"
@@ -995,13 +995,22 @@ class TestSEMatchesDerivatives:
         )
 
     @staticmethod
-    def _fit(d, method, covariates, control_group="never_treated", n_bootstrap=0, **design):
+    def _fit(
+        d,
+        method,
+        covariates,
+        control_group="never_treated",
+        n_bootstrap=0,
+        pscore_trim=0.01,
+        **design,
+    ):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return TripleDifference(
                 estimation_method=method,
                 control_group=control_group,
                 n_bootstrap=n_bootstrap,
+                pscore_trim=pscore_trim,
                 seed=1,
             ).fit(
                 d,
@@ -1018,22 +1027,72 @@ class TestSEMatchesDerivatives:
     def _reweighted(d, u):
         return d.assign(w=d["w"] * u[d["unit"]])
 
-    @pytest.mark.parametrize("covariates", [None, ["x"]])
-    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
-    def test_cell_and_overall(self, method, covariates):
+    TRIM = 0.25  # clips some units of every pair, see test_trim_clips
+
+    def test_trim_clips(self):
+        _, d = self._data()
+        first = d.drop_duplicates("unit")
+        target = (first["cohort"] == 3) & (first["eligible"] == 1)
+        for comparison in (0, 5):
+            for cohort, eligible in ((3, 0), (comparison, 1), (comparison, 0)):
+                pair = first[
+                    target | ((first["cohort"] == cohort) & (first["eligible"] == eligible))
+                ]
+                treated = (pair["cohort"] == 3) & (pair["eligible"] == 1)
+                assert_clipping_binds(pair["x"], treated, self.TRIM, pair["w"].to_numpy())
+
+    @pytest.mark.parametrize(
+        "method, covariates, trim",
+        [(m, c, 0.01) for m in ("reg", "ipw", "dr") for c in (None, ["x"])]
+        + [("ipw", ["x"], TRIM), ("dr", ["x"], TRIM)],
+    )
+    def test_cell_and_overall(self, method, covariates, trim):
         n, d = self._data()
 
         def estimates(u):
-            fit = self._fit(self._reweighted(d, u), method, covariates)
+            fit = self._fit(self._reweighted(d, u), method, covariates, pscore_trim=trim)
             return fit.group_time_effects[(3, 3)]["effect"], fit.att
 
-        cell, overall = np.sqrt(np.sum(weight_derivatives(estimates, n) ** 2, axis=0))
-        fit = self._fit(d, method, covariates)
+        cell, overall = np.sqrt(np.sum(weight_derivatives(estimates, n, 1e-4) ** 2, axis=0))
+        fit = self._fit(d, method, covariates, pscore_trim=trim)
         assert fit.group_time_effects[(3, 3)]["se"] == pytest.approx(cell, rel=1e-5)
         assert fit.se == pytest.approx(overall, rel=1e-5)
 
-    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
-    def test_two_comparison_cohorts(self, method):
+    def test_clipped_constant_propensity(self, monkeypatch):
+        """Without a propensity fit the weights are constant: clipping them changes nothing."""
+
+        def fail(*args, **kwargs):
+            raise ValueError("no fit")
+
+        monkeypatch.setattr("diff_diff._staggered_triple_diff_engine.solve_logit", fail)
+        d = self._data()[1]
+        cells = []
+        for trim in (1e-6, 0.49):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fit = TripleDifference(
+                    estimation_method="ipw",
+                    control_group="never_treated",
+                    pscore_trim=trim,
+                    pscore_fallback="unconditional",
+                ).fit(
+                    d[(d["cohort"] != 3) | (d["unit"] % 4 < 2)],
+                    "y",
+                    partition="eligible",
+                    time="time",
+                    unit="unit",
+                    first_treat="cohort",
+                    covariates=["x"],
+                )
+            cells.append(fit.group_time_effects[(3, 3)])
+        assert cells[1]["effect"] == pytest.approx(cells[0]["effect"], rel=1e-9)
+        assert cells[1]["se"] == pytest.approx(cells[0]["se"], rel=1e-9)
+
+    @pytest.mark.parametrize(
+        "method, trim",
+        [("reg", 0.01), ("ipw", 0.01), ("dr", 0.01), ("ipw", TRIM), ("dr", TRIM)],
+    )
+    def test_two_comparison_cohorts(self, method, trim):
         """The comparison weights, and with them the ATT, come from the influence functions."""
         n, d = self._data()
         atts, slopes = [], []
@@ -1041,16 +1100,18 @@ class TestSEMatchesDerivatives:
             part = d[d["cohort"].isin([3, comparison])]
 
             def att(u):
-                fit = self._fit(self._reweighted(part, u), method, ["x"], "not_yet_treated")
+                fit = self._fit(
+                    self._reweighted(part, u), method, ["x"], "not_yet_treated", pscore_trim=trim
+                )
                 return fit.group_time_effects[(3, 3)]["effect"]
 
             atts.append(att(np.ones(n)))
-            slopes.append(weight_derivatives(att, n))
+            slopes.append(weight_derivatives(att, n, 1e-4))
         # Efficient GMM (sample covariance, as in R)
         inverse = np.linalg.inv(np.cov(n * np.array(slopes)))
         weights = inverse.sum(axis=0) / inverse.sum()
 
-        fit = self._fit(d, method, ["x"], "not_yet_treated")
+        fit = self._fit(d, method, ["x"], "not_yet_treated", pscore_trim=trim)
         got = fit.gmm_weights[(3, 3)]
         np.testing.assert_allclose([got[0], got[5]], weights, rtol=1e-5)
         cell = fit.group_time_effects[(3, 3)]

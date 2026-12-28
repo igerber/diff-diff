@@ -3546,6 +3546,7 @@ class SunAbraham(BaseEstimator):
             n_strata=resolved_survey.n_strata,
             n_psu=resolved_survey.n_psu,
             lonely_psu=resolved_survey.lonely_psu,
+            stratum_labels=resolved_survey.stratum_labels,
         )
 
         # Build unit -> row indices mapping for expanding unit-level weights

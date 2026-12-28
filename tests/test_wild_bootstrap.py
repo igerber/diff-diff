@@ -23,6 +23,7 @@ from diff_diff.utils import (
     _generate_webb_weights,
     wild_bootstrap_se,
 )
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
 # Fixtures
@@ -2114,6 +2115,7 @@ class TestAbsorbedProjection:
     def test_many_levels_warn_once_without_convergence(self, monkeypatch):
         import diff_diff.utils as du
 
+        refuse_fe_system(monkeypatch)
         monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
         original = du.demean_by_groups
         monkeypatch.setattr(

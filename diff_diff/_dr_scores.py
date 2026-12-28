@@ -180,6 +180,26 @@ def first_stage_score(
     return out
 
 
+def logit_working_weights(ps_fit: np.ndarray) -> np.ndarray:
+    """``p (1 - p)`` of a logit fit, at its fitted (not clipped) probabilities.
+
+    They are bounded away from 0 and 1 as in ``linalg.solve_logit``'s own weights.
+    """
+    p = np.clip(ps_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
+    return p * (1 - p)
+
+
+def odds_move(ps: np.ndarray, ps_fit: np.ndarray) -> np.ndarray:
+    """1.0 where the odds of ``ps`` move with the logit coefficients, else 0.0.
+
+    ``ps`` is ``ps_fit`` after clipping. The derivative of the odds is odds times the
+    design row, and 0 where clipping changed the probability. One that sits on a bound
+    up to rounding was not changed: it moves with the fit. The test is
+    ``|odds(ps) / odds(ps_fit) - 1| <= 1e-9``: near 1, the probabilities barely differ.
+    """
+    return np.where(np.abs(ps - ps_fit) <= 1e-9 * ps_fit * (1 - ps), 1.0, 0.0)
+
+
 def drdid_panel_inf_func(
     dY: np.ndarray,
     D: np.ndarray,
@@ -291,20 +311,15 @@ def drdid_panel_inf_func(
     asy_wols[control] = (dY - out_delta)[control, np.newaxis] * _normal_equation_score(
         X[control], masks[0], n, _OUTCOME_SOLVE_COND
     )
-    # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the
-    # fitted p, bounded away from 0 and 1 as in solve_logit's own weights.
-    p_w = np.clip(p_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
+    # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the fitted p.
     asy_ps = (D - p_fit)[:, np.newaxis] * _normal_equation_score(
-        X, masks[1], n, _LOGIT_SOLVE_COND, np.sqrt(p_w * (1 - p_w))
+        X, masks[1], n, _LOGIT_SOLVE_COND, np.sqrt(logit_working_weights(p_fit))
     )
     inf_treat_1 = dr_treat - w_treat * eta_treat
     M1 = (w_treat[:, np.newaxis] * X).mean(axis=0)
     inf_treat = (inf_treat_1 - asy_wols @ M1) / w_treat.mean()
     inf_cont_1 = dr_cont - w_cont * eta_cont
-    # d(odds) = odds X' d(coef), and 0 where clipping changed the probability. One
-    # that sits on a bound up to rounding was not changed: it moves with the fit.
-    # The test is |odds(ps) / odds(p_fit) - 1| <= 1e-9: near 1, p barely differs.
-    moves = np.where(np.abs(ps - p_fit) <= 1e-9 * p_fit * (1 - ps), w_cont, 0.0)
+    moves = w_cont * odds_move(ps, p_fit)
     M2 = (moves[:, np.newaxis] * (dY - out_delta - eta_cont)[:, np.newaxis] * X).mean(axis=0)
     M3 = (w_cont[:, np.newaxis] * X).mean(axis=0)
     inf_control = (inf_cont_1 + asy_ps @ M2 - asy_wols @ M3) / w_cont_mean

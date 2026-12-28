@@ -369,8 +369,8 @@ supported / out of scope; `warn` supported but with documented caveats;
   transformation collapses the panel to one row per unit).
 - `LWDiD` + few-treated (`partial`): supports few or even a single treated
   unit, but the mechanism is exact small-sample inference on the collapsed
-  regression (classical exact t / randomization inference, valid at one
-  treated unit) - NOT synthetic weighting; the column's synthetic-control
+  regression (`vcov_type='classical'` exact t / randomization inference,
+  valid at one treated unit; `hc1` returns NaN inference there) - NOT synthetic weighting; the column's synthetic-control
   reading applies to `SyntheticDiD`/`TROP`.
 - `TwoWayFixedEffects` + staggered: fits but mixes positive and negative
   cohort-weights that violate the ATT interpretation; consult
@@ -737,7 +737,8 @@ but derivable from `cohort_sizes` + `has_never_treated`):
   regression: `vcov_type='classical'` (with `n_bootstrap=0`; a positive
   `n_bootstrap` replaces the common-timing headline inference with the
   unit/cluster bootstrap) gives an exact t reference
-  distribution valid down to a single treated unit. Causal only under the
+  distribution valid down to a single treated unit; the default `hc1`,
+  `cluster=` and the unit and wild bootstraps return NaN inference there. Causal only under the
   LWDiD identifying assumptions (no anticipation + parallel trends - the
   heterogeneous-linear-trends variant for `rolling='detrend'` - +
   overlap) and exact only under the classical error assumptions; the

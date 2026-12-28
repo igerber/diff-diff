@@ -932,11 +932,13 @@ differences helps interpret results and choose appropriate inference.
 - **Very few clusters (< 10)**: Use Webb 6-point distribution (``bootstrap_weights='webb'``)
 - **One cluster or unit on the treated or comparison side**: no clustered, robust or bootstrap
   standard error measures how that side varies. ``DifferenceInDifferences`` (with ``unit=`` or
-  ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD`` and ``SunAbraham`` report the
+  ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD`` and
+  ``LWDiD`` (except ``vcov_type='classical'``) report the
   estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
   that the design fixes is exempt); several other estimators still report a standard
   error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),
-  ``SyntheticDiD`` (placebo variance) or ``LWDiD(vcov_type='classical')``
+  ``SyntheticDiD`` (placebo variance) or ``LWDiD(vcov_type='classical', n_bootstrap=0)``, which
+  assumes normal errors with equal variance on both sides
 
 **Common pitfall:** Forgetting to cluster when units are observed multiple times.
 For panel data, always cluster at the unit level unless you have a strong reason not to.

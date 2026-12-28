@@ -1957,6 +1957,7 @@ def _aggregate_unit_resolved_survey(
         replicate_scale=None,
         replicate_rscales=None,
         mse=resolved.mse,
+        stratum_labels=resolved.stratum_labels,
     )
 
 

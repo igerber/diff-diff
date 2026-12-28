@@ -24,10 +24,15 @@ import pytest
 
 import diff_diff
 from diff_diff import TripleDifference
+from diff_diff.linalg import solve_logit
 from diff_diff.prep_dgp import generate_ddd_data
 from diff_diff.survey import SurveyDesign
 from diff_diff.utils import safe_inference
-from tests.conftest import assert_nan_inference, derivative_se, weight_derivatives
+from tests.conftest import (
+    assert_nan_inference,
+    derivative_se,
+    weight_derivatives,
+)
 
 # Resolve repo root from the package location (robust against pytest-xdist
 # chdir to temp directories, which breaks Path(__file__)-relative paths).
@@ -1805,10 +1810,10 @@ class TestSEMatchesDerivatives:
         return d
 
     @staticmethod
-    def _fit(d, method, covariates, **design):
+    def _fit(d, method, covariates, pscore_trim=0.01, **design):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return TripleDifference(estimation_method=method).fit(
+            return TripleDifference(estimation_method=method, pscore_trim=pscore_trim).fit(
                 d,
                 outcome="y",
                 group="group",
@@ -1827,6 +1832,66 @@ class TestSEMatchesDerivatives:
         )
         se = self._fit(d, method, covariates).se
         assert se == pytest.approx(expected * np.sqrt(n / (n - 1)), rel=1e-5)
+
+    @pytest.mark.parametrize(
+        "unequal, shift, trim", [(True, 0, 0.055), (True, 1, 0.2), (False, 1, 0.1)]
+    )
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_clipped_propensities(self, method, unequal, shift, trim):
+        """Clipped weights do not move with the propensity fit (#1265)."""
+        d, n = self._data(unequal), self.N
+        d["x"] += shift * d["group"] * d["partition"]
+        treated = d["group"] * d["partition"] == 1
+        shares = []
+        for g, p in ((0, 0), (0, 1), (1, 0)):
+            pair = treated | ((d["group"] == g) & (d["partition"] == p))
+            ps = solve_logit(
+                d.loc[pair, ["x"]].to_numpy(),
+                treated[pair].to_numpy(dtype=float),
+                weights=d.loc[pair, "w"].to_numpy(),
+            )[1]
+            assert min(np.abs(ps - trim).min(), np.abs(ps - 1 + trim).min()) > 1e-5
+            shares.append(np.mean((ps < trim) | (ps > 1 - trim)))
+        assert 0 < max(shares) < 1
+        if shift == 0:  # too few for the overlap warning
+            assert max(shares) < 0.05
+
+        expected = derivative_se(
+            lambda u: self._fit(d.assign(w=d["w"] * u), method, ["x"], trim).att, n, step=1e-4
+        )
+        se = self._fit(d, method, ["x"], trim).se
+        assert se == pytest.approx(expected * np.sqrt(n / (n - 1)), rel=1e-5)
+
+    @pytest.mark.parametrize("fallback", [False, True])
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_clipped_constant_propensity(self, method, fallback, monkeypatch):
+        """Without a propensity model the weights are constant: clipping them changes nothing."""
+        d = self._data()
+        d = d[(d["group"] * d["partition"] == 0) | (np.arange(len(d)) % 3 == 0)]
+        if fallback:
+
+            def fail(*args, **kwargs):
+                raise ValueError("no fit")
+
+            monkeypatch.setattr("diff_diff.triple_diff.solve_logit", fail)
+        fits = []
+        for trim in (1e-6, 0.4):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fits.append(
+                    TripleDifference(
+                        estimation_method=method, pscore_trim=trim, pscore_fallback="unconditional"
+                    ).fit(
+                        d,
+                        outcome="y",
+                        group="group",
+                        partition="partition",
+                        post="post",
+                        covariates=["x"] if fallback else None,
+                    )
+                )
+        assert fits[1].att == pytest.approx(fits[0].att, rel=1e-9)
+        assert fits[1].se == pytest.approx(fits[0].se, rel=1e-9)
 
     def test_dr_when_treated_covariates_shift(self):
         """No survey weights matter here: the sign of the pre-period control fit does."""

@@ -468,10 +468,10 @@ jobs:
           # finds the other's report.
           retention-days: 35
 
-  # Whether the two fallback halves still take about the same time. It fails only the
-  # nightly, which emails the failure; a run by hand, such as the release check, reports the
-  # share and stays green. The fix it names: change _SHARD_SALT in tests/conftest.py, or
-  # shorten the heavy tests it lists.
+  # Whether the two fallback halves still take about the same time. An uneven share is only a
+  # warning: the halves run on different machines, whose speed alone can cause it. The job
+  # fails when the timings are missing or unreadable, which turns only the nightly red; a run
+  # by hand, such as the release check, stays green.
   fallback-balance:
     name: Fallback balance
     needs: [select, python-fallback]
