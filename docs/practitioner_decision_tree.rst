@@ -563,8 +563,8 @@ The six scenarios above cover the most common business use cases.
   (inference is NaN pending an Abadie-Imbens matching variance, and
   ``cluster=`` is rejected). Works for both common
   timing and staggered adoption designs, and uniquely offers exact
-  small-sample inference (``vcov_type='classical'`` exact t, valid down to
-  a single treated unit; causal only under the LWDiD identifying
+  small-sample inference (``vcov_type='classical'`` exact t with ``n_bootstrap=0``,
+  valid down to a single treated unit, where the default ``hc1`` gives none; causal only under the LWDiD identifying
   assumptions — no anticipation, parallel trends or its
   heterogeneous-trends variant for detrending, and overlap — and exact
   only under the classical error assumptions; full contract on the

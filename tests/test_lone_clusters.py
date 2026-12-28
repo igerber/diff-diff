@@ -4,6 +4,7 @@ The rule is REGISTRY.md, "Numerical conventions (all estimators)", Note "one clu
 unit on a side" (``diff_diff/_lone_clusters.py``).
 """
 
+import pickle
 import warnings
 
 import numpy as np
@@ -15,10 +16,12 @@ from diff_diff import (
     DiagnosticReport,
     DifferenceInDifferences,
     LPDiD,
+    LWDiD,
     StackedDiD,
     SunAbraham,
     SurveyDesign,
     TwoWayFixedEffects,
+    WooldridgeDiD,
     compute_honest_did,
     compute_pretrends_power,
     simulate_power,
@@ -26,6 +29,7 @@ from diff_diff import (
 )
 from diff_diff._lone_clusters import LoneSides, two_by_two
 from diff_diff.design import _lost_message, _PlaceboFit
+from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
 from tests.conftest import assert_nan_inference
 
 GROUPS = {"treated": (1, 12), "comparison": (12, 1)}
@@ -86,6 +90,16 @@ def sun_abraham(df, fit=None, **kw):
     return SunAbraham(**kw).fit(df, "y", "unit", "t", "g", **(fit or {}))
 
 
+def etwfe(df, fit=None, **kw):
+    return WooldridgeDiD(**kw).fit(df, "y", "unit", "t", first_treat="g", **(fit or {}))
+
+
+def lwdid(df, fit=None, common=False, **kw):
+    timing = {} if common else dict(first_treat="g")
+    est = LWDiD(**{"vcov_type": "hc1", **kw})
+    return est.fit(df, "y", "unit", "t", treatment="on", **timing, **(fit or {}))
+
+
 CONLEY = dict(
     vcov_type="conley",
     conley_coords=("lat", "lon"),
@@ -120,6 +134,21 @@ FITS = {
     "sunab-unclustered": lambda df: sun_abraham(df, cluster=False),
     "sunab-fine-cluster": lambda df: sun_abraham(df, cluster="fine"),
     "sunab-classical": lambda df: sun_abraham(df, vcov_type="classical"),
+    "etwfe": etwfe,
+    "etwfe-never": lambda df: etwfe(df, control_group="never_treated"),
+    "etwfe-unclustered": lambda df: etwfe(df, cluster=False),
+    "etwfe-fine-cluster": lambda df: etwfe(df, cluster="fine"),
+    "etwfe-classical": lambda df: etwfe(df, vcov_type="classical"),
+    "etwfe-trends": lambda df: etwfe(df, cohort_trends=True),
+    "etwfe-conley": lambda df: etwfe(df, **CONLEY),
+    "etwfe-bootstrap": lambda df: etwfe(df, n_bootstrap=20, seed=1),
+    "etwfe-logit": lambda df: etwfe(df.assign(y=1 / (1 + np.exp(-df.y))), method="logit"),
+    "etwfe-poisson": lambda df: etwfe(df.assign(y=np.exp(df.y)), method="poisson"),
+    "lwdid": lwdid,
+    "lwdid-common": lambda df: lwdid(df, common=True),
+    "lwdid-common-bootstrap": lambda df: lwdid(df, common=True, n_bootstrap=20, seed=1),
+    "lwdid-bands": lambda df: lwdid(df, n_bootstrap=20, seed=1),
+    "lwdid-detrend": lambda df: lwdid(df, rolling="detrend"),
 }
 
 
@@ -156,12 +185,19 @@ def rows_of(result):
             )
         return rows
     rows.append((result.att, result.se, result.t_stat, result.p_value, *result.conf_int))
-    effects = getattr(result, "event_study_effects", None)
-    if effects:
-        for row in effects.values():
-            if not row.get("is_reference"):
-                keys = ("effect", "se", "t_stat", "p_value")
-                rows.append((*(row[k] for k in keys), *row["conf_int"]))
+    for name in (
+        "event_study_effects",
+        "group_time_effects",
+        "cohort_time_effects",
+        "cohort_effects",
+        "group_effects",
+        "calendar_effects",
+    ):
+        for row in (getattr(result, name, None) or {}).values():
+            if "t_stat" in row and not row.get("is_reference"):
+                effect = row["effect"] if "effect" in row else row["att"]
+                keys = ("se", "t_stat", "p_value")
+                rows.append((effect, *(row[k] for k in keys), *row["conf_int"]))
     table = getattr(result, "event_study", None)
     if isinstance(table, pd.DataFrame):
         cols = ["coefficient", "se", "t_stat", "p_value", "conf_low", "conf_high"]
@@ -223,6 +259,10 @@ def test_one_treated_cluster_of_several_units():
         lambda d: twfe(d, cluster="state"),
         lambda d: lpdid(d, cluster="state"),
         lambda d: sun_abraham(d, cluster="state"),
+        lambda d: etwfe(d, cluster="state"),
+        lambda d: etwfe(d.assign(y=np.exp(d.y)), cluster="state", method="poisson"),
+        lambda d: lwdid(d, cluster="state"),
+        lambda d: lwdid(d, cluster="state", common=True),
     ):
         with pytest.warns(UserWarning, match="'state'"):
             assert np.isnan(fit(df).se)
@@ -1077,3 +1117,659 @@ def test_only_sampled_rows_make_an_effect_rest_on_one_unit(effects, sampled):
     assert np.isfinite(result.att)
     assert np.isnan(result.se) == sampled
     assert any("treated side" in str(w.message) for w in caught) == sampled
+
+
+# --------------------------------------------------------------------------------------
+# WooldridgeDiD: every cell, and the averages that aggregate() forms later
+# --------------------------------------------------------------------------------------
+
+AGGREGATES = {
+    "group": "group_effects",
+    "calendar": "calendar_effects",
+    "event_study": "event_study_effects",
+}
+
+
+def withheld_keys(rows):
+    assert all(np.isfinite(row["effect" if "effect" in row else "att"]) for row in rows.values())
+    for row in rows.values():
+        nan = np.isnan([row["se"], row["t_stat"], row["p_value"], *row["conf_int"]])
+        assert nan.all() or not nan.any()
+    return {key for key, row in rows.items() if np.isnan(row["se"])}
+
+
+@pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+def test_etwfe_withholds_the_cohort_of_one_unit_and_not_the_averages(control_group):
+    df = staggered(n_never=12, n_early=1)
+    result, told = fit_with_warnings(lambda d: etwfe(d, control_group=control_group), df)
+    assert len(told) == 1 and "ATT(g=3, t=4)" in str(told[0].message)
+    assert np.isfinite(result.se) and result._inference_withheld_reason is None
+    assert withheld_keys(result.group_time_effects) == {
+        cell for cell in result.group_time_effects if cell[0] == 3
+    }
+    # the covariance matrix behind the averages stays as computed
+    assert np.isfinite(result._gt_vcov).all()
+    expected = {"group": {3}, "calendar": {3, 4}, "event_study": {3, 4}}
+    if control_group == "never_treated":  # placebo cells: event times -3 and -2 have both
+        assert min(t - g for g, t in result.group_time_effects) == -5
+    for kind, attribute in AGGREGATES.items():
+        _, told = fit_with_warnings(lambda _: result.aggregate(kind), df)
+        assert withheld_keys(getattr(result, attribute)) == expected[kind]
+        assert len(told) == 1 and told[0].filename == __file__
+
+
+@pytest.mark.parametrize("weights", ["cell", "cohort_share"])
+def test_etwfe_simple_aggregate_stays_withheld_and_does_not_warn_again(weights):
+    with pytest.warns(UserWarning, match="the overall ATT"):
+        result = etwfe(make_panel(1, 12))
+    _, told = fit_with_warnings(lambda _: result.aggregate("simple", weights=weights), None)
+    assert not told
+    assert np.isfinite(result.att) and np.isnan([result.se, result.p_value]).all()
+    assert result._headline_se_withheld
+
+
+def test_etwfe_comparison_side_is_judged_in_every_period():
+    """Until period 5 the late cohort is compared with too; then only one unit is left."""
+    df = staggered()
+    with pytest.warns(UserWarning, match="overall ATT rests on a single unit in at least one"):
+        result = etwfe(df)
+    assert np.isnan(result.se)
+    kept = {cell for cell in result.group_time_effects if cell[1] < 5}
+    assert kept == {(3, 3), (3, 4)}
+    assert withheld_keys(result.group_time_effects) == set(result.group_time_effects) - kept
+    with pytest.warns(UserWarning, match="single unit"):
+        never = etwfe(df, control_group="never_treated")
+    assert withheld_keys(never.group_time_effects) == set(never.group_time_effects)
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 20])
+@pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+def test_etwfe_average_with_a_comparison_unit_seen_only_in_its_periods(control_group, n_bootstrap):
+    """The only comparison unit of period 4 is seen in 4 and 5, both part of the averages."""
+    df = make_panel(6, 12)
+    alone = (df.unit == 6) & df.t.isin([4, 5])
+    df = df[(df.d == 1) | alone | ((df.unit != 6) & (df.t != 4))]
+    kw = dict(control_group=control_group, n_bootstrap=n_bootstrap, seed=1)
+    result, told = fit_with_warnings(lambda d: etwfe(d, **kw), df)
+    assert len(told) == 1 and "ATT(g=4, t=4) rests on a single unit" in str(told[0].message)
+    assert "overall ATT rests on a single unit in at least one period" in str(told[0].message)
+    assert np.isfinite(result.att)
+    assert np.isnan([result.se, result.t_stat, result.p_value, *result.conf_int]).all()
+    assert withheld_keys(result.group_time_effects) == {(4, 4)}
+    with pytest.warns(UserWarning, match="group 4 rests on a single unit in at least one period"):
+        result.aggregate("group")
+    assert withheld_keys(result.group_effects) == {4}
+
+
+@pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+def test_etwfe_periods_of_an_average_can_be_linked_through_each_other(control_group):
+    """One comparison unit links period 4 with the baseline, but six link it through period 3."""
+    seen = [(3, (1, 2, 3, 4))] * 10 + [(0, (1, 2, 3))] * 6 + [(0, (3, 4))] * 6 + [(0, (1, 2, 4))]
+    rows = [(unit, t, g) for unit, (g, periods) in enumerate(seen) for t in periods]
+    df = pd.DataFrame(rows, columns=["unit", "t", "g"])
+    df["y"] = np.random.default_rng(0).normal(size=len(df))
+
+    def fit(d):
+        return etwfe(d, control_group=control_group)
+
+    result, told = fit_with_warnings(fit, df)
+    assert not told and all(np.isfinite(row).all() for row in rows_of(result))
+    assert np.isfinite(result.aggregate("group").group_effects[3]["se"])
+    left_out = [fit_with_warnings(fit, df[df.unit != u])[0].att for u in df.unit.unique()]
+    assert np.isfinite(left_out).all()  # no single unit is needed
+    # without the six there is only the one
+    with pytest.warns(UserWarning, match="overall ATT rests on a single unit"):
+        assert np.isnan(fit(df[(df.g > 0) | ~df.unit.isin(range(16, 22))]).se)
+
+
+@pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+@pytest.mark.parametrize("n_seen", [1, 2])
+def test_etwfe_one_comparison_unit_seen_before_treatment(method, n_seen):
+    """The other ones compare the periods after treatment with each other only."""
+    df = staggered(n_never=12, n_early=0, n_late=6)
+    df = df[(df.g > 0) | (df.t >= 5) | (df.unit < n_seen)]
+    if method != "ols":
+        noise = np.random.default_rng(1).random(len(df))
+        df["y"] = (noise < 0.5).astype(float) if method == "logit" else np.floor(4 * noise)
+    result, told = fit_with_warnings(lambda d: etwfe(d, method=method), df)
+    assert (len(told) == 1) == (n_seen == 1)
+    tables = [result.group_time_effects] + [
+        getattr(result.aggregate(kind), f"{name}_effects")
+        for kind, name in [
+            ("group", "group"),
+            ("calendar", "calendar"),
+            ("event_study", "event_study"),
+        ]
+    ]
+    for table in tables:
+        after = {k: row for k, row in table.items() if not row.get("is_reference")}
+        assert withheld_keys(after) == (set(after) if n_seen == 1 else set())
+    assert np.isnan(result.se) == (n_seen == 1)
+
+
+def test_etwfe_one_comparison_unit_links_two_later_periods():
+    """Late treated units reach their baseline through period 5, and period 6 through one unit."""
+    seen = [(4, range(6))] * 3 + [(4, range(5, 8))] * 3
+    seen += [(0, range(6))] * 5 + [(0, (5, 6))] + [(0, (6, 7))] * 6
+    rows = [(unit, t, g) for unit, (g, periods) in enumerate(seen) for t in periods]
+    df = pd.DataFrame(rows, columns=["unit", "t", "g"])
+    df["y"] = np.random.default_rng(0).normal(size=len(df))
+    result, told = fit_with_warnings(etwfe, df)
+    assert len(told) == 1
+    assert withheld_keys(result.group_time_effects) == {(4, 6), (4, 7)}
+    assert np.isnan(result.se) and np.isfinite(result.att)
+    assert withheld_keys(result.aggregate("event_study").event_study_effects) == {2, 3}
+    with pytest.warns(UserWarning, match="at least one period"):
+        assert np.isnan(etwfe(df, n_bootstrap=20, seed=1).se)
+    second = df[df.unit == 11].assign(unit=99, y=[0.3, -0.4])
+    result, told = fit_with_warnings(etwfe, pd.concat([df, second]))
+    assert not told and withheld_keys(result.group_time_effects) == set()
+
+
+@pytest.mark.parametrize("sampled_link", [False, True])
+def test_etwfe_link_of_a_unit_with_fixed_and_sampled_rows(sampled_link):
+    """Only the rows that the design samples can be missing in another sample."""
+    seen = [(4, range(6))] * 3 + [(4, range(5, 8))] * 3
+    seen += [(0, range(6))] * 5 + [(0, (4, 5, 6))] + [(0, (6, 7))] * 6
+    rows = [(unit, t, g) for unit, (g, periods) in enumerate(seen) for t in periods]
+    df = pd.DataFrame(rows, columns=["unit", "t", "g"]).assign(w=1.0)
+    df["y"] = np.random.default_rng(0).normal(size=len(df))
+    census = (df.unit == 11) & (df.t > 4)
+    df["s"], df["size"] = census.astype(int), np.where(census, census.sum(), 1e6)
+    if sampled_link:
+        df["s"], df["size"] = 0, 1e6
+    design = SurveyDesign(weights="w", strata="s", fpc="size")
+    result, told = fit_with_warnings(lambda d: etwfe(d, dict(survey_design=design)), df)
+    withheld = withheld_keys(result.group_time_effects)
+    assert withheld == ({(4, 6), (4, 7)} if sampled_link else set())
+    assert len(told) == sampled_link and np.isfinite(result.se) != sampled_link
+
+
+@pytest.mark.parametrize("kind", ["unit", "pair of units", "row", "mover"])
+def test_links_against_the_rank_of_the_design(kind):
+    """Leave out every label in turn and ask the least-squares design for each cell."""
+    from diff_diff._lone_clusters import LoneSides
+
+    def identified(group, mean, cell, period, n):
+        design = np.zeros((len(group), group.max() + 1 + n))
+        design[np.arange(len(group)), group] = 1
+        design[np.arange(len(group)), group.max() + 1 + mean] = 1
+        effect = np.zeros(design.shape[1])
+        effect[group.max() + 1 + cell], effect[group.max() + 1 + period] = 1, -1
+        solved = np.linalg.lstsq(design.T, effect, rcond=None)[0]
+        return np.abs(design.T @ solved - effect).max() < 1e-8
+
+    found, checked = 0, 0
+    for draw in range(60):
+        rng = np.random.default_rng([ord(kind[0]), draw])
+        cohort_of = np.repeat([0, 2, 3], rng.integers(1, 5, 3))
+        n, t = len(cohort_of), 5
+        unit, period = np.repeat(np.arange(n), t), np.tile(np.arange(t), n)
+        seen = rng.random(n * t) < rng.choice([0.4, 0.6, 0.9])
+        unit, period = unit[seen], period[seen]
+        cohort = cohort_of[unit]
+        treated = (cohort > 0) & (period >= cohort)
+        mean = np.where(treated, t + 5 * (cohort == 3) + period, period)
+        group = unit if draw % 3 else cohort
+        label = {
+            "unit": unit,
+            "pair of units": unit // 2,
+            "row": np.arange(len(unit)),
+            "mover": rng.integers(0, 4, len(unit)),
+        }[kind]
+        links = LoneSides(cohort > 0, {"x": label}, unit_effects=group).links(mean, cohort, 3 * t)
+        for cell in np.unique(mean[treated]):
+            g, at = (3 if cell >= 2 * t else 2), cell % t
+            needed = identified(group, mean, cell, at, 3 * t) and not all(
+                identified(group[left], mean[left], cell, at, 3 * t)
+                for left in ((label != x) | (cohort == g) for x in np.unique(label))
+            )
+            assert (links.single(cell, at, g) is not None) == needed
+            found, checked = found + needed, checked + 1
+    assert found > 20 and checked - found > 20
+
+
+def test_etwfe_event_time_with_a_comparison_unit_seen_only_in_its_periods():
+    """Event time 0 averages periods 3 and 5; the only comparison unit of 3 is seen in both."""
+    df = staggered(n_never=12, n_early=5, n_late=5)
+    df["state"] = df.unit
+    alone = (df.unit == 0) & df.t.isin([3, 5])
+    df = df[((df.g > 0) & ~((df.g == 5) & (df.t == 3))) | alone | ((df.unit > 0) & (df.t != 3))]
+    for fit in (None, dict(survey_design=SurveyDesign(weights="w", psu="state"))):
+        with pytest.warns(UserWarning, match=r"ATT\(g=3, t=3\)"):
+            result = etwfe(df, fit)
+        assert withheld_keys(result.group_time_effects) == {(3, 3)}
+        with pytest.warns(UserWarning, match="event time 0"):
+            result.aggregate("event_study")
+        assert withheld_keys(result.event_study_effects) == {0}
+
+
+def test_etwfe_anticipation_cells_are_no_baseline():
+    """Two treated units, one of them first seen in the anticipation period."""
+    df = make_panel(2, 12)
+    df = df[~((df.unit == 1) & (df.t < 3))]
+    assert np.isfinite(etwfe(df).se)
+    with pytest.warns(UserWarning, match="treated side .* single unit"):
+        assert np.isnan(etwfe(df, anticipation=1).se)
+
+
+@pytest.mark.parametrize("method", ["ols", "poisson"])
+def test_etwfe_units_without_a_baseline_row(method):
+    """Unit effects absorb them; the cohort effects of a Poisson fit do not."""
+    df = make_panel(5, 12)
+    df = df[~((df.d == 1) & (df.unit > 0) & (df.post == 0))].assign(y=lambda x: np.exp(x.y))
+    df = pd.concat([df, df[(df.d == 1) & (df.unit == 0)].assign(unit=99)])
+    seen_twice = etwfe(df, method=method)
+    assert np.isfinite(seen_twice.se)
+    df = df[df.unit != 99]
+    with pytest.warns(UserWarning, match="treated side"):
+        # one unit has all baseline rows of the cohort, with either kind of effect
+        assert np.isnan(etwfe(df, method=method).se)
+    # one unit has all target rows of the last period, with a baseline or without
+    late = make_panel(5, 12).assign(y=lambda x: np.exp(x.y))
+    late = late[
+        ~((late.unit == 0) & (late.t < 4)) & ~((late.d == 1) & (late.unit > 1) & (late.t == 6))
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        cells = etwfe(late, method=method).group_time_effects
+    assert np.isnan(cells[(4, 6)]["se"]) == (method == "ols")
+
+
+def test_etwfe_each_cohort_has_its_own_reference_period():
+    """Never treated: all units at the late cohort's reference, one at the early one's."""
+    df = staggered(n_never=6, n_early=5)
+    df = df[~((df.g == 0) & (df.unit > 0) & (df.t == 2))]
+    with pytest.warns(UserWarning, match="comparison side"):
+        result = etwfe(df, control_group="never_treated")
+    assert withheld_keys(result.group_time_effects) == {
+        cell for cell in result.group_time_effects if cell[0] == 3 or cell == (5, 2)
+    }
+    assert np.isnan(result.se)  # it averages the early cohort's effects too
+    with pytest.warns(UserWarning, match="group 3 "):
+        result.aggregate("group")
+    assert withheld_keys(result.group_effects) == {3}
+
+
+def test_etwfe_survey_designs():
+    df = make_panel(6, 12)
+    df["psu"] = np.where(df.d == 1, 0, df.unit)
+    with pytest.warns(UserWarning, match=r"single sampled cluster \(PSU\)"):
+        assert np.isnan(etwfe(df, dict(survey_design=SurveyDesign(weights="w", psu="psu"))).se)
+    # the treated PSU is all of its stratum: nothing about it was sampled
+    df["stratum"], df["fpc"] = df.d, np.where(df.d == 1, 1, 10_000)
+    census = SurveyDesign(weights="w", strata="stratum", psu="psu", fpc="fpc")
+    result, told = fit_with_warnings(lambda d: etwfe(d, dict(survey_design=census)), df)
+    assert not told and np.isfinite(result.se)
+    # five of the six treated units have no weight; OLS refuses units without any
+    df["w"] = np.where((df.d == 1) & (df.unit > 0), 0.0, 1.0)
+    with pytest.warns(UserWarning, match="treated side .* single unit"):
+        design = SurveyDesign(weights="w")
+        result = etwfe(df.assign(y=np.exp(df.y)), dict(survey_design=design), method="poisson")
+    assert np.isnan(result.se)
+
+
+def test_etwfe_conley_with_one_cluster_label_for_all_rows():
+    result, told = fit_with_warnings(lambda d: etwfe(d, cluster="one", **CONLEY), make_panel(6, 12))
+    assert not told and np.isfinite(result.se)
+
+
+def test_etwfe_estimate_withheld_for_rounding_is_named_once():
+    df = make_panel(1, 12)
+    df["y"] = 1.0 * df.unit + df.t + df.on
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = etwfe(df)
+    assert np.isnan(result.se)
+    named = [w for w in caught if "the overall ATT" in str(w.message)]
+    assert len(named) <= 1
+
+
+def test_etwfe_results_from_older_pickles_are_not_checked():
+    with pytest.warns(UserWarning, match="treated side"):
+        result = etwfe(make_panel(1, 12))
+    again = pickle.loads(pickle.dumps(result))
+    with pytest.warns(UserWarning, match="group 4 rests on a single unit"):
+        again.aggregate("group")
+    state = dict(result.__dict__)
+    del state["_lone_sides"]
+    old = object.__new__(type(result))
+    old.__setstate__(state)
+    assert np.isfinite(old.aggregate("group").group_effects[4]["se"])
+
+
+def test_looking_at_two_units_of_a_kind_changes_nothing(monkeypatch):
+    """The shortcut for large panels against all rows, on panels with gaps."""
+    import diff_diff.wooldridge as module
+
+    def outcome(df, **kw):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return etwfe(df, **kw)._lone_sides
+        except ValueError as refused:
+            return str(refused)
+
+    found, kept = 0, 0
+    for seed in range(30):
+        rng = np.random.default_rng(seed)
+        df = staggered(*rng.integers(1, 6, size=3))
+        df = df[rng.random(len(df)) < 0.9].reset_index(drop=True)
+        df["state"] = df.unit // 3
+        kw = dict(
+            cluster=[None, "state"][seed % 2],
+            control_group=["not_yet_treated", "never_treated"][seed // 2 % 2],
+        )
+        short = outcome(df, **kw)
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "enough_rows", lambda unit, *_: np.arange(len(unit)))
+            assert outcome(df, **kw) == short
+        found += isinstance(short, dict) and bool(short)
+        kept += short == {}
+    assert found >= 5 and kept >= 1
+    df = staggered(50, 50, 50)
+    rows = module.enough_rows(df.unit.to_numpy(), [df.g, df.t])
+    assert df.iloc[rows].groupby("g").unit.nunique().tolist() == [2, 2, 2]
+
+
+# --------------------------------------------------------------------------------------
+# LWDiD: cross-sections with one row per unit
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rolling", ["demean", "detrend", "demeanq", "detrendq"])
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+def test_lwdid_methods_and_transformations(method, rolling):
+    df = make_panel(2, 14, periods=14, start=10)
+    covariates = None if method == "reg" else dict(covariates=["x0"])
+    df["x0"] = np.random.default_rng(5).normal(size=16)[df.unit]
+    kw = dict(estimation_method=method, rolling=rolling, common=True, pscore_trim=0.01)
+    two, told = fit_with_warnings(lambda d: lwdid(d, covariates, **kw), df)
+    assert not told and np.isfinite(two.se)
+    with pytest.warns(UserWarning, match="treated side .* single unit"):
+        one = lwdid(df[df.unit != 0], covariates, **kw)
+    for effect, *inference in rows_of(one):
+        assert np.isfinite(effect) and np.isnan(inference).all()
+
+
+@pytest.mark.parametrize("side", GROUPS)
+@pytest.mark.parametrize("common", [False, True])
+def test_lwdid_classical_keeps_its_inference(common, side):
+    """It takes the variance of a lone unit's arm from the other one."""
+    df = make_panel(*GROUPS[side])
+    result, told = fit_with_warnings(lambda d: lwdid(d, common=common, vcov_type="classical"), df)
+    assert not told
+    assert all(np.isfinite(row).all() for row in rows_of(result))
+    bands = lwdid(df, common=False, vcov_type="classical", n_bootstrap=20, seed=1)
+    assert np.isfinite(bands.se) and bands.cband_crit_value is not None
+    # The unit bootstrap draws the lone unit every time, so it shows no variance of it.
+    with pytest.warns(UserWarning, match="the overall ATT rests on a single unit"):
+        boot = lwdid(df, common=True, vcov_type="classical", n_bootstrap=20, seed=1)
+    assert np.isnan(boot.se) and boot._headline_se_withheld
+    assert boot.att == pytest.approx(result.att)
+    assert all(np.isfinite(row["se"]) for row in boot.event_study_effects.values())
+
+
+def test_lwdid_classical_averages_need_the_same_units_in_every_cell():
+    """The lone unit's residual is 0 in each cell, so only the others carry the covariance."""
+    df = make_panel(1, 12)
+    post = sorted(df.t[df.on == 1].unique())
+    gap = df[~((df.unit == 5) & (df.t == post[0]))]
+    with pytest.warns(UserWarning, match="same units in all of them") as told:
+        result = lwdid(gap, vcov_type="classical")
+    assert not any("Methods built for one treated unit" in str(w.message) for w in told)
+    assert np.isnan(result.se) and result._headline_se_withheld
+    assert withheld_keys(result.cohort_effects) == set(result.cohort_effects)
+    assert withheld_keys(result.cohort_time_effects) == set()
+    assert withheld_keys(result.event_study_effects) == set()  # one cell each
+    assert result.att == pytest.approx(lwdid(gap, vcov_type="hc1").att)
+    # a gap without a lone unit
+    two = make_panel(2, 12)
+    two = two[~((two.unit == 5) & (two.t == post[0]))]
+    result, told = fit_with_warnings(lambda d: lwdid(d, vcov_type="classical"), two)
+    assert not told and np.isfinite(result.se)
+
+
+def test_lwdid_classical_cohort_whose_comparison_group_shrinks():
+    kw = dict(vcov_type="classical")
+    with pytest.warns(UserWarning, match="treated side of cohort 3 rests on a single unit"):
+        result = lwdid(staggered(n_never=12, n_early=1), **kw)
+    assert withheld_keys(result.cohort_effects) == {3}
+    assert withheld_keys(result.cohort_time_effects) == set()
+    assert np.isfinite(result.se) and result._inference_withheld_reason is None
+    with pytest.warns(UserWarning, match="single unit in at least one cohort-time cell"):
+        result = lwdid(staggered(), **kw)
+    # the cells of the late cohort all have its units and the never-treated one
+    assert np.isnan(result.se) and withheld_keys(result.cohort_effects) == {3}
+    assert withheld_keys(result.cohort_time_effects) == set()
+
+
+def test_lwdid_classical_overall_effect_from_one_regression():
+    """With never-treated controls it is the t test of one row per unit, gaps or not."""
+    df = make_panel(1, 12)
+    df = df[~((df.unit == 5) & (df.t == df.t.max()))]
+    with pytest.warns(UserWarning, match="same units in all of them"):
+        result = lwdid(df, vcov_type="classical", control_group="never_treated")
+    assert withheld_keys(result.cohort_effects) == set(result.cohort_effects)
+    assert result._inference_withheld_reason is None and not result._headline_se_withheld
+    start = df.t[df.on == 1].min()
+    after = df[df.t >= start].groupby("unit").y.mean()
+    change = after - df[df.t < start].groupby("unit").y.mean()
+    lone = df.groupby("unit").on.max() == 1
+    controls = change[~lone]
+    assert result.att == pytest.approx(change[lone].iloc[0] - controls.mean())
+    assert result.se == pytest.approx(controls.std() * np.sqrt(1 + 1 / len(controls)))
+    assert result.df_inference == len(controls) - 1
+    # a unit that this regression has to drop: the overall ATT is an average again
+    dropped = df[~((df.unit == 6) & (df.t >= start))]
+    with pytest.warns(UserWarning, match="has to be dropped"):
+        result = lwdid(dropped, vcov_type="classical", control_group="never_treated")
+    assert np.isnan(result.se) and result._headline_se_withheld
+    assert np.isfinite(result.att_tau_omega_complete_case)
+    # no comparison unit serves both cohorts, so that regression has no estimate
+    df = staggered(n_never=8, n_early=3, n_late=3)
+    df = df[(df.g > 0) | (df.t <= 4) & (df.unit % 2 == 0) | (df.t >= 3) & (df.unit % 2 == 1)]
+    with pytest.warns(UserWarning, match="composite cannot be estimated"):
+        result = lwdid(df, vcov_type="classical", control_group="never_treated")
+    assert np.isfinite(result.att) and result.att_tau_omega_complete_case is None
+
+
+@pytest.mark.parametrize("vcov_type", ["hc2", "hc3"])
+def test_lwdid_hc2_and_hc3_have_their_own_reason(vcov_type):
+    """A lone unit has leverage 1, so these are undefined already, and so is any average."""
+    result, told = fit_with_warnings(
+        lambda d: lwdid(d, vcov_type=vcov_type), staggered(n_never=12, n_early=1)
+    )
+    assert not told
+    assert np.isnan(result.se) and np.isfinite(result.cohort_effects[5]["se"])
+
+
+def test_lwdid_withholds_the_cohort_of_one_unit_and_not_the_averages():
+    df = staggered(n_never=12, n_early=1)
+    result, told = fit_with_warnings(lwdid, df)
+    assert len(told) == 1
+    assert np.isfinite(result.se) and result._inference_withheld_reason is None
+    assert withheld_keys(result.cohort_effects) == {3}
+    assert withheld_keys(result.event_study_effects) == {3, 4}
+    assert withheld_keys(result.cohort_time_effects) == {
+        cell for cell in result.cohort_time_effects if cell[0] == 3
+    }
+    # the average has the variance of a sum of influence functions, computed by hand
+    late = df[df.g != 3]
+    alone = lwdid(late)
+    assert result.cohort_effects[5]["att"] == pytest.approx(alone.att)
+    assert set(result.event_study_vcov_index) == set(result.event_study_effects) - {3, 4}
+
+
+def test_lwdid_one_cell_with_a_single_comparison_unit_withholds_its_averages():
+    with pytest.warns(UserWarning, match="single unit in at least one cohort-time cell"):
+        result = lwdid(staggered(), n_bootstrap=20, seed=1)
+    assert np.isnan(result.se)
+    assert withheld_keys(result.cohort_effects) == {3, 5}
+    kept = set(result.cohort_time_effects) - withheld_keys(result.cohort_time_effects)
+    assert kept == {(3, t) for t in (0, 1, 3, 4)}
+    for row in result.event_study_effects.values():
+        assert np.isfinite(row["se"]) == ("cband_conf_int" in row)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_lwdid_pools_the_treated_clusters_of_an_average(split):
+    """Each cohort is one state. Two states make an average, one state does not."""
+    df = staggered(n_never=12, n_early=4, n_late=4)
+    df["state"] = np.where(df.g == 0, df.unit, 90 + (df.g == 5) * split)
+    with pytest.warns(UserWarning, match="treated side of .* single 'state' cluster"):
+        result = lwdid(df, cluster="state")
+    assert withheld_keys(result.cohort_effects) == {3, 5}
+    assert np.isfinite(result.se) == split
+    assert np.isfinite(result.event_study_effects[0]["se"]) == split
+    assert np.isnan(result.event_study_effects[4]["se"])
+
+
+@pytest.mark.parametrize("cluster", [None, "state"])
+def test_lwdid_covariance_of_a_withheld_fit(cluster):
+    df = make_panel(1, 12)
+    df["state"] = df.unit
+    with pytest.warns(UserWarning, match="treated side of the overall ATT"):
+        assert np.isnan(lwdid(df, common=True, cluster=cluster).vcov).all()
+    analytical = lwdid(df, common=True, vcov_type="classical")
+    with pytest.warns(UserWarning, match="treated side of the overall ATT"):
+        boot = lwdid(df, common=True, vcov_type="classical", n_bootstrap=20, seed=1)
+    np.testing.assert_array_equal(boot.vcov, analytical.vcov)
+    assert np.isfinite(boot.vcov).all()
+
+
+def test_lwdid_event_periods_of_a_fit_without_a_headline_are_named():
+    """No unit is seen in all periods after treatment, so only the event periods are left."""
+    df = make_panel(2, 12)
+    post = sorted(df.t[df.on == 1].unique())
+    df = df[(df.t < post[0]) | (df.t.isin(post[::2]) == (df.unit % 2 == 0))]
+    result, told = fit_with_warnings(lambda d: lwdid(d, common=True), df)
+    assert np.isnan(result.att) and len(told) == 1 and "event time 0" in str(told[0])
+    assert withheld_keys(result.event_study_effects) == set(result.event_study_effects)
+
+
+def test_lwdid_event_periods_have_samples_of_their_own():
+    df = make_panel(6, 12)
+    df = df[~((df.d == 1) & (df.unit > 0) & (df.t == 6))]
+    result = None
+    with pytest.warns(UserWarning, match="event time 2"):
+        result = lwdid(df, common=False, n_bootstrap=20, seed=1)
+    assert withheld_keys(result.event_study_effects) == {2}
+    assert "cband_conf_int" not in result.event_study_effects[2]
+    assert "cband_conf_int" in result.event_study_effects[1]
+    assert np.isfinite(result.se)
+
+
+def test_lwdid_matching_gives_no_second_reason():
+    df = make_panel(1, 12)
+    df["x0"] = np.random.default_rng(5).normal(size=13)[df.unit]
+    result, told = fit_with_warnings(
+        lambda d: lwdid(d, dict(covariates=["x0"]), estimation_method="psm"), df
+    )
+    assert not told and np.isnan(result.se)
+
+
+@pytest.mark.parametrize("side", GROUPS)
+def test_lwdid_wild_cluster_bootstrap(side):
+    """One cluster of several units on a side, by either way to the bootstrap."""
+    n_treated, n_comparison = GROUPS[side]
+    df = make_panel(4 * n_treated, 4 * n_comparison)
+    df["state"] = df.unit // 4
+    with pytest.warns(UserWarning, match="single 'state' cluster"):
+        fit = lwdid(df, common=True, cluster="state")
+    with pytest.warns(UserWarning, match=f"{side} side of the ATT rests on"):
+        boot = fit.wild_cluster_bootstrap(n_bootstrap=99, seed=1)
+    spec = fit._replay_spec
+    with pytest.warns(UserWarning, match=f"{side} side of the ATT rests on"):
+        direct = wild_cluster_bootstrap(spec["y"], spec["treatment"], spec["cluster_ids"])
+    for result in (boot, direct):
+        assert result.att == pytest.approx(fit.att) and result.n_bootstrap == 0
+        assert np.isnan([result.se, result.p_value, result.ci_lower, result.ci_upper]).all()
+    # a randomization test needs no variance of the lone unit
+    assert 0 < lwdid_one_unit(side).randomization_test(n_reps=99, seed=1).pvalue <= 1
+
+
+def lwdid_one_unit(side):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return lwdid(make_panel(*GROUPS[side]), common=True)
+
+
+# --------------------------------------------------------------------------------------
+# What reads these two estimators
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fit", [etwfe, lwdid])
+def test_reports_and_serialization_of_etwfe_and_lwdid(fit):
+    with pytest.warns(UserWarning, match="treated side"):
+        result = fit(make_panel(1, 12))
+    assert result._inference_withheld_reason == "the treated side rests on a single unit"
+    row = result.to_dict()
+    assert np.isfinite(row["att"]) and np.isnan([row["se"], row["p_value"]]).all()
+    assert np.isnan(pickle.loads(pickle.dumps(result)).se)
+    assert isinstance(result.summary(), str)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        text = BusinessReport(result).summary().lower()
+    assert "statistically significant" not in text
+
+
+@pytest.mark.parametrize("noise", [True, False])
+@pytest.mark.parametrize(
+    "estimator",
+    [WooldridgeDiD(), LWDiD(), LWDiD(vcov_type="hc3")],
+    ids=["etwfe", "hc1", "hc3"],
+)
+@pytest.mark.parametrize("common", [True, False])
+def test_simulate_power_counts_no_fit_without_inference(estimator, noise, common):
+    """Also when the SE is NaN for another reason first: rounding or leverage 1."""
+
+    def panels(n_units, n_periods, seed=None, **_):
+        df = make_panel(1, n_units - 1, periods=n_periods, start=3, seed=seed)
+        return df if noise else df.assign(y=1.0 * df.unit + df.t + df.on)
+
+    args = dict(outcome="y", unit="unit", time="t")
+    if isinstance(estimator, LWDiD):
+        args["treatment"] = "on"
+    elif common:
+        pytest.skip("WooldridgeDiD always takes first_treat")
+    if not common:
+        args["first_treat"] = "g"
+    kw = dict(n_units=10, n_periods=5, n_simulations=4, seed=1, progress=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(RuntimeError, match="single unit"):
+            simulate_power(estimator, data_generator=panels, estimator_kwargs=args, **kw)
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 20])
+@pytest.mark.parametrize("common", [True, False])
+def test_simulate_power_when_one_cluster_is_left(common, n_bootstrap):
+    """Several units on both sides. The other clusters are not observed in the periods of
+    the estimate (common timing) or of one of its cells."""
+
+    def panels(n_units, n_periods, seed=None, **_):
+        if common:
+            df = make_panel(4, 8, periods=6, seed=seed)
+            df["state"] = np.where(df.unit % 4 < 3, 0, 1)
+            return df[(df.state == 0) | (df.t < 4)]
+        df = staggered(n_never=12, n_early=4, n_late=4)
+        df["state"] = df.unit % 4
+        return df[(df.state == 0) | (df.t != 3)]
+
+    args = dict(outcome="y", unit="unit", time="t", treatment="on")
+    if not common:
+        args["first_treat"] = "g"
+    kw = dict(n_units=10, n_periods=5, n_simulations=2, seed=1, progress=False)
+    estimator = LWDiD(cluster="state", n_bootstrap=n_bootstrap, seed=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(RuntimeError, match="single 'state' cluster"):
+            simulate_power(estimator, data_generator=panels, estimator_kwargs=args, **kw)
+
+
+def test_lwdid_without_noise_still_says_why():
+    df = make_panel(1, 9)
+    with pytest.warns(UserWarning, match="treated side of the overall ATT rests on a single unit"):
+        assert np.isnan(lwdid(df.assign(y=1.0 * df.unit + df.t + df.on), common=True).se)

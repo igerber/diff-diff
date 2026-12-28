@@ -8,11 +8,12 @@ estimators)", Note "one cluster or unit on a side", states the rule and its limi
 import warnings
 from dataclasses import dataclass
 from itertools import chain
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
 from scipy import sparse
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsmr
 
 from diff_diff.utils import stacklevel_outside_package
@@ -41,6 +42,30 @@ class LoneSide:
     def reason(self) -> str:
         """Why the estimate has no inference, as a clause."""
         return f"the {self.side} side rests on {self.on}"
+
+
+def enough_rows(
+    unit: np.ndarray,
+    labels: Sequence[Any],
+    design: Optional["ResolvedSurveyDesign"] = None,
+) -> np.ndarray:
+    """Positions of the rows of at most two units of each kind.
+
+    Units are of one kind if their rows agree in all ``labels`` (cohort, period, cluster,
+    whether the weight is positive, ...). A check asks only whether a side has one unit or
+    cluster or several, so two units of a kind tell as much as all of them.
+    """
+    columns = [_codes(column) for column in labels]
+    if design is not None:
+        from diff_diff.survey import rows_that_vary
+
+        columns.append(rows_that_vary(design).astype(np.int64))
+    kind_of_row = pd.DataFrame(dict(enumerate(columns))).groupby(list(range(len(columns))))
+    units = _codes(unit)
+    rows = pd.Series(kind_of_row.ngroup().to_numpy()).sort_values(kind="stable")
+    kind_of_unit = rows.groupby(units[rows.index]).agg(tuple)
+    few = kind_of_unit.index[kind_of_unit.groupby(kind_of_unit).cumcount() < 2]
+    return np.flatnonzero(np.isin(units, few))
 
 
 def _codes(labels: Any) -> np.ndarray:
@@ -75,6 +100,9 @@ class LoneSides:
     design : ResolvedSurveyDesign, optional
         A cluster that this design fixes (a fully enumerated stratum, for example)
         withholds nothing.
+    rows : np.ndarray, optional
+        Positions of the rows to look at (:func:`enough_rows`). The arguments above still
+        cover the whole sample; the masks given to the checks cover only these rows.
     """
 
     def __init__(
@@ -85,23 +113,28 @@ class LoneSides:
         weights: Optional[np.ndarray] = None,
         unit_effects: Optional[Any] = None,
         design: Optional["ResolvedSurveyDesign"] = None,
+        rows: Optional[np.ndarray] = None,
     ) -> None:
-        self._treated = np.asarray(treated, dtype=bool)
+        looked_at = slice(None) if rows is None else rows
+        self._treated = np.asarray(treated, dtype=bool)[looked_at]
         n = len(self._treated)
         self._used = (
-            np.ones(n, dtype=bool) if weights is None else np.asarray(weights, dtype=float) > 0
+            np.ones(n, dtype=bool)
+            if weights is None
+            else np.asarray(weights, dtype=float)[looked_at] > 0
         )
         self._levels: Dict[str, np.ndarray] = {
-            name: _codes(labels) for name, labels in levels.items()
+            name: _codes(np.asarray(labels)[looked_at]) for name, labels in levels.items()
         } or {"row": np.arange(n)}
         # The codes, and which of them have both sides inside. Such an effect is coarser
         # than the unit and absorbs neither side.
         self._effects: Optional[Tuple[np.ndarray, np.ndarray]] = None
         if unit_effects is not None:
-            codes = _codes(unit_effects)
+            codes = _codes(np.asarray(unit_effects)[looked_at])
             arms = [_present(codes, self._used & (self._treated == arm)) for arm in (True, False)]
             self._effects = (codes, arms[0] & arms[1])
         self._design = design
+        self._looked_at = looked_at
         self._varies: Optional[np.ndarray] = None  # by row, once a side needs it
         self.withheld: Dict[Any, LoneSide] = {}
 
@@ -195,7 +228,7 @@ class LoneSides:
         if self._varies is None:
             from diff_diff.survey import rows_that_vary
 
-            self._varies = rows_that_vary(design)
+            self._varies = rows_that_vary(design)[self._looked_at]
         return self._varies
 
     def _single(self, rows: np.ndarray) -> Optional[str]:
@@ -210,6 +243,38 @@ class LoneSides:
             if not self._is_fixed(rows):
                 return name
         return None
+
+    def links(self, means: np.ndarray, own: np.ndarray, n_means: int) -> "Links":
+        """What the rows of a saturated fit compare with each other, and what they no longer
+        compare without one cluster or unit.
+
+        ``means`` holds a code by row: which period or cell effect the row has next to its
+        ``unit_effects``. ``own`` is the cohort by row: for an effect on a cohort only the
+        rows of the others are left out, as its treated side is a question of its own. Rows
+        that the survey design fixes always stay.
+        """
+        assert self._effects is not None
+        at = np.flatnonzero(self._used)
+        mean, cohort, n = means[at], own[at], n_means
+        group = _codes(self._effects[0][at])
+        found = Links(_linked(group, mean, n))
+        for level, codes in self._levels.items():
+            label = codes[at]
+            if self._design is not None:
+                label = np.where(
+                    self._rows_that_vary(self._design)[at], label, codes.max(initial=-1) + 1
+                )
+            set_of, labels, open_rows = _linking(group, mean, label, n)
+            for one in labels:
+                if one > codes.max(initial=-1):
+                    continue  # the rows that always stay
+                cohorts = np.unique(cohort[label == one])
+                # The same rows go for every cohort without a row of this label
+                for spared in [None, *cohorts]:
+                    left = open_rows & ~((label == one) & (cohort != spared))
+                    linked = _linked(group[left], set_of[mean[left]], n)[set_of]
+                    found.without.append((level, spared, set(cohorts), linked))
+        return found
 
     def check_effects(
         self, label: Any, treated: np.ndarray, post: np.ndarray, effects: Sequence[Any]
@@ -241,6 +306,81 @@ class LoneSides:
     def warn(self, estimator: str, names: Mapping[Any, str]) -> None:
         """:func:`warn_lone_sides` for the estimates withheld here."""
         warn_lone_sides(estimator, self.withheld, names)
+
+
+class Links:
+    """Which effects of a saturated fit are identified, and by which single cluster or unit.
+
+    Every row is the sum of a unit effect and a mean: that of its period, or of its cell of
+    cohort and period if it has one. A unit compares all means in which it has a row, so the
+    data identify the difference of two means if, and only if, a chain of units leads from
+    one to the other. An effect is the difference of the mean of its cell and its period.
+    """
+
+    def __init__(self, linked: np.ndarray) -> None:
+        self._linked = linked  #: by mean: the number of the set that is linked with it
+        #: level, cohort whose rows stay (None: of no cohort in the next), its cohorts, sets
+        self.without: List[Tuple[str, Any, Set[Any], np.ndarray]] = []
+
+    def single(self, cell: int, period: int, cohort: Any) -> Optional[str]:
+        """The level on which a single label of other cohorts is needed for this effect."""
+        if self._linked[cell] != self._linked[period]:
+            return None  # not identified in the first place
+        for level, spared, cohorts, linked in self.without:
+            applies = spared == cohort if cohort in cohorts else spared is None
+            if applies and linked[cell] != linked[period]:
+                return level
+        return None
+
+
+def _linked(group: np.ndarray, mean: np.ndarray, n_means: int) -> np.ndarray:
+    """By mean: the number of its component in the graph of groups and means."""
+    nodes = n_means + int(group.max(initial=-1)) + 1
+    edges = sparse.coo_matrix((np.ones(len(group)), (mean, n_means + group)), (nodes, nodes))
+    return connected_components(edges, directed=False)[1][:n_means]
+
+
+def _linking(
+    group: np.ndarray, mean: np.ndarray, label: np.ndarray, n_means: int
+) -> Tuple[np.ndarray, List[int], np.ndarray]:
+    """What to look at when one label at a time is left out.
+
+    Links that two labels give separately hold without any one of them. Returns the sets of
+    means linked like this (by mean), the labels that may be needed to link these sets, and
+    the rows (a mask) of the groups that do.
+    """
+    n_groups, top = int(group.max(initial=-1)) + 1, int(label.max(initial=-1)) + 1
+    low = np.full((n_means, n_groups), top)
+    high = np.full((n_means, n_groups), -1)
+    np.minimum.at(low, (mean, group), label)
+    np.maximum.at(high, (mean, group), label)
+    several, present = low < high, high >= 0
+    set_of = np.full(n_means, -1)
+    for start in range(n_means):
+        if set_of[start] >= 0:
+            continue
+        set_of[start], waiting = start, [start]
+        while waiting:
+            here = waiting.pop()
+            who = np.flatnonzero(present[here])
+            free = np.flatnonzero(set_of < 0)
+            free = free[present[np.ix_(free, who)].any(axis=1)]
+            if len(free) == 0:
+                continue
+            at = np.ix_(free, who)
+            # a group with several labels at both ends keeps a row at each
+            robust = (several[at] & several[here, who]).any(axis=1)
+            same = present[at] & ~several[at] & ~several[here, who] & (low[at] == low[here, who])
+            first = np.where(same, low[at], top).min(axis=1)
+            last = np.where(same, low[at], -1).max(axis=1)
+            robust |= first < last
+            set_of[free[robust]] = start
+            waiting.extend(free[robust].tolist())
+    first = np.where(present, set_of[:, None], n_means).min(axis=0)
+    last = np.where(present, set_of[:, None], -1).max(axis=0)
+    open_rows = (first != last)[group]
+    alone = ~several[mean, group]
+    return set_of, np.unique(label[open_rows & alone]).tolist(), open_rows
 
 
 _ALWAYS_IN = -1  # the cluster code of rows that no check leaves out
@@ -297,9 +437,15 @@ def _needed(rows: pd.DataFrame) -> List[int]:
 
 
 def warn_lone_sides(
-    estimator: str, withheld: Mapping[Any, LoneSide], names: Mapping[Any, str]
+    estimator: str,
+    withheld: Mapping[Any, LoneSide],
+    names: Mapping[Any, str],
+    advice: Optional[str] = None,
 ) -> None:
-    """One warning for the fit; ``names`` says how to call each estimate."""
+    """One warning for the fit; ``names`` says how to call each estimate.
+
+    ``advice`` replaces the pointer to methods built for one treated unit.
+    """
     if not withheld:
         return
     by_reason: Dict[LoneSide, List[str]] = {}
@@ -316,12 +462,22 @@ def warn_lone_sides(
         "Standard errors, t-statistics, p-values and confidence intervals are NaN; the "
         "estimates are unaffected."
     )
-    if any(found.side == "treated" for found in by_reason):
+    if advice is not None:
+        text += advice
+    elif any(found.side == "treated" for found in by_reason):
         text += (
             " Methods built for one treated unit: SyntheticControl (placebo tests), "
-            "SyntheticDiD (placebo variance) and LWDiD(vcov_type='classical')."
+            "SyntheticDiD (placebo variance) and LWDiD(vcov_type='classical', n_bootstrap=0)."
         )
     warnings.warn(text, UserWarning, stacklevel=stacklevel_outside_package())
+
+
+def lone_arm(treated: np.ndarray, cluster: Optional[Tuple[str, Any]] = None) -> Optional[LoneSide]:
+    """The arm of a cross-section (one row per unit) that is one unit or cluster, if any."""
+    units = np.arange(len(treated))
+    lone = LoneSides(np.asarray(treated) != 0, sampling_levels(unit=("", units), cluster=cluster))
+    lone.check("it", np.ones(len(units), dtype=bool))
+    return lone.withheld.get("it")
 
 
 def two_by_two(
