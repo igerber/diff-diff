@@ -1188,7 +1188,7 @@ class BaconDecomposition(BaseEstimator):
             if not pre_periods or not post_periods:
                 return None
 
-            time_window = (min(time_periods), g_late - 1)
+            time_window = (min(time_periods), max(post_periods))
 
         else:  # later_vs_earlier (forbidden)
             # Later treated vs Earlier treated (used as control after treatment)
@@ -1203,7 +1203,7 @@ class BaconDecomposition(BaseEstimator):
             if not pre_periods or not post_periods:
                 return None
 
-            time_window = (g_early, max(time_periods))
+            time_window = (min(pre_periods), max(time_periods))
 
         # Compute 2x2 DiD estimate using weighted means if survey weights provided
         w = weights if weights is not None else np.ones(len(df))

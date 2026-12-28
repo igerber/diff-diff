@@ -587,6 +587,49 @@ class TestEdgeCases:
         # Should have comparisons from all cohort pairs
         assert len(results.comparisons) > 5
 
+    @pytest.mark.parametrize("step", [1, 2, 10])
+    def test_time_window_holds_observed_periods(self, step):
+        """Both ends of every window are periods in the data, whatever their spacing."""
+        data = generate_staggered_data(n_units=60, n_periods=8, n_cohorts=2)
+        treated = data["first_treat"] > 0
+        data["time"] = 2000 + step * data["time"]
+        data.loc[treated, "first_treat"] = 2000 + step * data.loc[treated, "first_treat"]
+
+        results = _bacon_fit(
+            data, outcome="outcome", unit="unit", time="time", first_treat="first_treat"
+        )
+
+        periods = sorted(data["time"].unique())
+        early, late = sorted(data.loc[treated, "first_treat"].unique())
+        windows = {c.comparison_type: c.time_window for c in results.comparisons}
+        assert windows == {
+            "treated_vs_never": (periods[0], periods[-1]),
+            "earlier_vs_later": (periods[0], late - step),
+            "later_vs_earlier": (early, periods[-1]),
+        }
+
+    def test_time_window_with_cohorts_treated_between_waves(self):
+        """With uneven waves and treatment in years without data, windows still hold waves."""
+        waves = [2000, 2002, 2005, 2009, 2010]
+        rng = np.random.default_rng(3)
+        data = pd.DataFrame(
+            [(u, t, (0, 2001, 2008)[u % 3]) for u in range(60) for t in waves],
+            columns=["unit", "time", "first_treat"],
+        )
+        treated = (data["first_treat"] > 0) & (data["time"] >= data["first_treat"])
+        data["outcome"] = 2.0 * treated + rng.normal(0, 0.1, len(data))
+
+        results = _bacon_fit(
+            data, outcome="outcome", unit="unit", time="time", first_treat="first_treat"
+        )
+
+        windows = {c.comparison_type: c.time_window for c in results.comparisons}
+        assert windows == {
+            "treated_vs_never": (2000, 2010),
+            "earlier_vs_later": (2000, 2005),
+            "later_vs_earlier": (2002, 2010),
+        }
+
     def test_inf_for_never_treated(self):
         """Test using np.inf for never-treated units."""
         data = generate_staggered_data()

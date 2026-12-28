@@ -1270,7 +1270,7 @@ class _TwoStageAggregationMixin:
         # singular X_2'WX_2 would otherwise flow a garbage inverse (~1e13)
         # straight into the SE. `_rank_guarded_inv` truncates redundant
         # directions on the equilibrated Gram -> finite SE on the identified
-        # subspace (NaN only at rank 0), matching the covariate IF rank-guard.
+        # subspace (NaN only at rank 0).
         # Sibling of finding #17 (axis A): the prior fallback fired only on an
         # exactly-singular matrix. X_2 is the Stage-2 indicator design (not user
         # covariates), so the diagnostic guidance points at that layer.

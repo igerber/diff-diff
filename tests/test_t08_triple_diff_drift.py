@@ -11,8 +11,8 @@ The tutorial's narrative rests on these claims:
 2. **Without covariates the estimate is the cell-mean DDD**, and the three
    estimation methods coincide; with covariates they differ and all cover.
 3. **Staggered mode** (true effect 3.0 in every treated period): the overall
-   ATT and every post-enabling event-study interval cover the truth, the fit
-   warns about the two period-1 cells it cannot compute, and the two overall
+   ATT and every post-enabling event-study interval cover the truth, there is
+   no estimate for period 1 (nothing earlier was observed), and the two overall
    summaries (cohort-size-weighted cells vs the plain average of event-study
    estimates) are close.
 
@@ -177,11 +177,10 @@ class TestStaggered:
             surface="output",
         )
 
-    def test_warns_about_the_first_period_cells(self, staggered_fit):
-        _, _, messages = staggered_fit
-        skipped = [m for m in messages if "is outside the observed panel" in m]
-        assert len(skipped) == 2  # "skipped two cells"
-        assert all("t=1" in m for m in skipped)
+    def test_no_estimate_for_the_first_period(self, staggered_fit):
+        _, res, messages = staggered_fit
+        assert sorted({t for _, t in res.group_time_effects}) == [2, 3, 4, 5, 6]
+        assert messages == []
 
     def test_event_study_and_cohorts_cover_truth(self, staggered_fit):
         _, res, _ = staggered_fit

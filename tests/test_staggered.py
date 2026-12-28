@@ -1577,14 +1577,11 @@ class TestCallawaySantAnnaNonEstimableMaterialization:
 
 
 class TestRankGuardedAnalyticalSE:
-    """Rank-guarded influence-function SE (constant/collinear covariate).
+    """Influence-function SE with a constant, collinear or nearly collinear covariate.
 
-    A constant or collinear covariate makes the per-(g,t) propensity-score
-    Hessian / outcome-regression bread near-singular. The old ``_safe_inv``
-    only caught *exactly* singular matrices (``LinAlgError``), so a near-singular
-    Gram returned a garbage inverse that produced ``overall_se`` ~1e13. The
-    rank-guarded inverse drops the redundant direction -> finite SE on the
-    identified subset (equal to dropping the covariate), NaN only on true rank-0.
+    The estimation effect of a propensity or outcome fit is computed on the directions
+    that fit used (``_dr_scores.first_stage_score``): a covariate the fit dropped gives
+    the SE of the fit without it, and one the fit kept is never dropped.
     """
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
@@ -1616,9 +1613,6 @@ class TestRankGuardedAnalyticalSE:
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_constant_covariate_emits_single_rank_guard_warning(self, method):
-        # reg/ipw now route their IF breads (OLS bread / PS Hessian) through
-        # _safe_inv like dr, so the aggregate warning fires for ALL methods
-        # on a collinear design (previously dr/survey-ipw only).
         data = generate_staggered_data_with_covariates(seed=789)
         data["xc"] = 5.0
         with warnings.catch_warnings(record=True) as caught:
@@ -1626,25 +1620,22 @@ class TestRankGuardedAnalyticalSE:
             CallawaySantAnna(estimation_method=method).fit(
                 data, "outcome", "unit", "time", "first_treat", covariates=["x1", "xc"]
             )
-        rank_guard = [w for w in caught if "rank-guarded inverse" in str(w.message)]
+        rank_guard = [w for w in caught if "rank-deficient first-stage fit" in str(w.message)]
         # The per-fit aggregate warning fires exactly once, not per cell.
         assert len(rank_guard) == 1
 
     def test_well_conditioned_covariates_take_fast_path(self):
-        # Well-conditioned covariates must NOT trigger the rank-guard (the fast
-        # path returns the exact solve, so R-parity goldens are unchanged).
         data = generate_staggered_data_with_covariates(seed=789)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             res = CallawaySantAnna(estimation_method="dr").fit(
                 data, "outcome", "unit", "time", "first_treat", covariates=["x1", "x2"]
             )
-        assert not any("rank-guarded inverse" in str(w.message) for w in caught)
+        assert not any("rank-deficient first-stage fit" in str(w.message) for w in caught)
         assert np.isfinite(res.se)
 
     def test_clustered_constant_covariate_finite_se(self):
-        # The clustered SE path reuses the same per-cell influence functions, so
-        # fixing the bread fixes it too.
+        # The clustered SE path reuses the same per-cell influence functions.
         data = generate_staggered_data_with_covariates(seed=789)
         data["xc"] = 5.0
         data["cl"] = data["unit"] % 20
@@ -1656,28 +1647,19 @@ class TestRankGuardedAnalyticalSE:
         assert np.isfinite(res.se)
         assert res.se < 1.0
 
-    @pytest.mark.parametrize("method", ["ipw", "dr"])
-    def test_rank0_bread_propagates_nan_not_zero(self, monkeypatch, method):
-        # rank-0 is unreachable through covariates alone (the always-present
-        # intercept guarantees rank >= 1), so simulate an all-NaN bread to
-        # exercise the NaN-masking fix: var_psi becomes NaN and must yield a NaN
-        # SE, NOT 0.0 via the old ``var_psi > 0 else 0.0`` guard. ipw's PS
-        # Hessian and dr's breads are over [1, X], so all-NaN there is a true
-        # pathology that must propagate. reg is deliberately EXCLUDED: its
-        # estimation-effect bread is over the CENTERED covariate Gram (the
-        # intercept is handled analytically), where rank-0 is the benign
-        # constant-covariate case mapped to a zero correction — see
-        # test_reg_constant_only_covariate_matches_no_covariate below.
-        # The point estimate does NOT depend on the bread, so it stays
-        # finite (NaN inference on an estimable cell, not _nan_gt_entry).
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    def test_undefined_first_stage_propagates_nan_not_zero(self, monkeypatch, method):
+        # A first stage without an estimation effect (all weights zero) cannot be
+        # reached through the data, so simulate it: the SE must be NaN, not 0.0. The
+        # point estimate does not depend on it and stays finite.
         import diff_diff.staggered as staggered_mod
         from tests.conftest import assert_nan_inference
 
-        def _all_nan_inv(A, tracker=None):
-            k = A.shape[0]
-            return np.full((k, k), np.nan)
-
-        monkeypatch.setattr(staggered_mod, "_safe_inv", _all_nan_inv)
+        monkeypatch.setattr(
+            staggered_mod,
+            "first_stage_score",
+            lambda X, *args, **kwargs: np.full(X.shape, np.nan),
+        )
         data = generate_staggered_data_with_covariates(seed=7)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1685,17 +1667,185 @@ class TestRankGuardedAnalyticalSE:
                 data, "outcome", "unit", "time", "first_treat", covariates=["x1", "x2"]
             )
         for cell in res.group_time_effects.values():
-            assert np.isfinite(cell["effect"]), "point estimate is bread-independent"
-            assert np.isnan(cell["se"]), "rank-0 bread must give NaN SE, not 0.0"
+            assert np.isfinite(cell["effect"])
             assert_nan_inference(cell)
-        assert np.isnan(res.se)
+        assert np.isfinite(res.att)
+        assert_nan_inference(
+            {"se": res.se, "t_stat": res.t_stat, "p_value": res.p_value, "conf_int": res.conf_int}
+        )
+
+    @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("value", [0.1, 1000.1])
+    def test_constant_with_rounding_equals_the_fit_without_it(self, value, panel, method):
+        # The mean of such a column is not exactly its value, so centering leaves
+        # rounding noise. That noise used to become a regressor for reg (SE up to 9e9).
+        data = generate_staggered_data_with_covariates(seed=789)
+        if not panel:
+            data["unit"] = np.arange(len(data))
+        data["xc"] = value
+        est = CallawaySantAnna(estimation_method=method, panel=panel)
+        args = (data, "outcome", "unit", "time", "first_treat")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            without = est.fit(*args, covariates=["x1"])
+            result = est.fit(*args, covariates=["x1", "xc"])
+        assert result.att == pytest.approx(without.att, rel=1e-9)
+        assert result.se == pytest.approx(without.se, rel=1e-9)
+
+    @pytest.mark.parametrize("method", ["reg", "dr"])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("case", ["constant", "pair"])
+    def test_covariate_degenerate_only_among_controls(self, case, panel, method):
+        """The SE is that of the reported estimate, whose fit dropped the column among
+        the comparison units. Checked against derivatives of the ATT."""
+        from diff_diff.survey import SurveyDesign
+        from tests.conftest import derivative_se
+
+        n = 60
+        rng = np.random.default_rng(3)
+        first = np.repeat([0, 3], [35, 25])
+        z, e = rng.normal(size=(2, n)) + 0.4 * (first == 3)
+        other = 1000.1 + z * (first == 3) if case == "constant" else 2 * z + e * (first == 3)
+        unit, time = np.repeat(np.arange(n), 2), np.tile([2, 3], n)
+        y = rng.normal(size=2 * n) + (time == 3) * (z + 0.5 * e + (first == 3))[unit]
+        data = pd.DataFrame(
+            {"unit": unit, "time": time, "g": first[unit], "y": y, "z": z[unit], "o": other[unit]}
+        )
+        if not panel:
+            data["unit"] = np.arange(2 * n)
+
+        def fit(w):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return CallawaySantAnna(estimation_method=method, panel=panel).fit(
+                    data.assign(w=w[data["unit"].to_numpy()]),
+                    "y",
+                    "unit",
+                    "time",
+                    "g",
+                    covariates=["z", "o"],
+                    survey_design=SurveyDesign(weights="w"),
+                )
+
+        n_units = data["unit"].nunique()
+        cell = fit(np.ones(n_units)).group_time_effects[(3, 3)]
+        expected = derivative_se(lambda w: fit(w).group_time_effects[(3, 3)]["effect"], n_units)
+        assert cell["se"] == pytest.approx(expected, rel=1e-5)
+
+    @staticmethod
+    def _selected_on_x(panel, n=120):
+        """Periods 1 to 3 (panel) or 1 and 2; treatment from 2 on, more likely for a high x."""
+        rng = np.random.default_rng(3)
+        x = rng.normal(size=n)
+        treated = rng.random(n) < 1 / (1 + np.exp(0.5 - 1.6 * x))
+        periods = 3 if panel else 2
+        unit, time = np.repeat(np.arange(n), periods), np.tile(np.arange(1, periods + 1), n)
+        y = rng.normal(size=n)[unit] + time * (x + 0.5 * x**2)[unit] + rng.normal(size=len(unit))
+        d = pd.DataFrame({"unit": unit, "time": time, "g": 2 * treated[unit], "y": y, "x": x[unit]})
+        if not panel:
+            d["unit"] = np.arange(len(d))
+        d["w"] = rng.lognormal(0, 0.8, d["unit"].nunique())[d["unit"]]
+        return d
+
+    @staticmethod
+    def _fit_selected(d, method, panel, trim, weighted=True):
+        from diff_diff.survey import SurveyDesign
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return CallawaySantAnna(estimation_method=method, panel=panel, pscore_trim=trim).fit(
+                d,
+                "y",
+                "unit",
+                "time",
+                "g",
+                covariates=["x"],
+                survey_design=SurveyDesign(weights="w") if weighted else None,
+            )
+
+    @pytest.mark.parametrize("trim", [0.05, 0.2])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_clipped_propensities(self, method, panel, trim):
+        """The SE is that of an estimate whose weights stop moving where they are clipped
+        (#1265). In the panel, cell (2, 3) reads the propensity fit of (2, 2) from the cache."""
+        from tests.conftest import assert_clipping_binds, weight_derivatives
+
+        d = self._selected_on_x(panel)
+        cells = [(2, 2), (2, 3)] if panel else [(2, 2)]
+        first = d.drop_duplicates("unit")
+        ps = assert_clipping_binds(first["x"], first["g"] > 0, trim, first["w"].to_numpy())
+        if trim == 0.2:  # comparison units on both sides
+            comparison = ps[(first["g"] == 0).to_numpy()]
+            assert comparison.min() < trim and comparison.max() > 1 - trim
+
+        def effects(u):
+            fit = self._fit_selected(d.assign(w=d["w"] * u[d["unit"]]), method, panel, trim)
+            return [fit.group_time_effects[c]["effect"] for c in cells]
+
+        slopes = weight_derivatives(effects, len(first), step=1e-4)
+        fit = self._fit_selected(d, method, panel, trim)
+        got = [fit.group_time_effects[c]["se"] for c in cells]
+        np.testing.assert_allclose(got, np.sqrt(np.sum(slopes**2, axis=0)), rtol=1e-5)
+
+        # The unweighted fit has its own code path.
+        plain = self._fit_selected(d, method, panel, trim, weighted=False)
+        ones = self._fit_selected(d.assign(w=1.0), method, panel, trim)
+        for c in cells:
+            assert plain.group_time_effects[c]["se"] == pytest.approx(
+                ones.group_time_effects[c]["se"], rel=1e-9
+            )
+
+    def test_most_rows_clipped(self):
+        """The case of #1265: 20 of 4,000 units treated at x = 0, a propensity of 0.005
+        clipped to 0.01. The SE was 0.0317; a unit bootstrap (300 draws) gives 0.0573."""
+        x = np.repeat([0.0, 0.0, 1.0, 1.0], [20, 3980, 20, 20])
+        n = len(x)
+        d = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "time": np.tile([1, 2], n),
+                "g": np.repeat(np.repeat([2, 0, 2, 0], [20, 3980, 20, 20]), 2),
+                "x": np.repeat(x, 2),
+            }
+        )
+        d["y"] = d["time"] * d["x"]
+        fit = self._fit_selected(d, "ipw", True, 0.01, weighted=False)
+        assert fit.group_time_effects[(2, 2)]["se"] == pytest.approx(0.0564, abs=1e-4)
+
+    def test_nearly_collinear_covariates_use_the_full_regression(self):
+        """The panel of #1006: covariates that differ by 2**-17, which the fit keeps. The
+        reduced regression without that direction gives an SE of 0.1768."""
+        z, u = np.meshgrid([-1.0, 1.0], [-1.0, 1.0])
+        control = np.column_stack([np.repeat(z.ravel(), 8), np.repeat(u.ravel(), 8)])
+        treated = np.column_stack([np.tile([-1.0, 1.0], 16), np.repeat([1.0, -1.0], [28, 4])])
+        x = np.vstack([control, treated])
+        change = np.concatenate([np.tile([1.0, -1.0], 16), np.full(32, 0.38)])
+        data = pd.DataFrame(
+            {
+                "unit": np.tile(np.arange(64), 2),
+                "time": np.repeat([1, 2], 64),
+                "g": np.tile(np.repeat([0, 2], 32), 2),
+                "y": np.concatenate([np.zeros(64), change]),
+                "x1": np.tile(x[:, 0], 2),
+                "x2": np.tile(x[:, 0] + 2.0**-17 * x[:, 1], 2),
+            }
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = CallawaySantAnna(estimation_method="reg").fit(
+                data, "y", "unit", "time", "g", covariates=["x1", "x2"]
+            )
+        assert not [w for w in caught if "rank-deficient first-stage fit" in str(w.message)]
+        assert res.att == pytest.approx(0.38, abs=1e-9)
+        # Control projection 1/32 + u-term: residuals are +-1 and the mean of u is 0.75.
+        assert res.se == pytest.approx(np.sqrt(1 / 32 + 0.75**2 / 32), rel=1e-8)
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_rcs_panel_false_constant_covariate_finite_se(self, method):
-        # The repeated-cross-section (panel=False) analytical SE branches use
-        # the same _safe_inv -> _rank_guarded_inv path (the *_rc methods). Build
-        # RCS data (one row per unit) and confirm a constant covariate gives a
-        # finite SE equal to dropping it.
+        # Repeated cross-sections (panel=False, the *_rc methods), one row per
+        # unit: a constant covariate gives the SE of the fit without it.
         rng = np.random.default_rng(7)
         rows = []
         unit = 0
@@ -1735,13 +1885,13 @@ class TestRankGuardedAnalyticalSE:
 
     @pytest.mark.parametrize("method", ["reg", "dr"])
     def test_control_cell_aliasing_close_to_drop_one(self, method):
-        # Column-drop rank-guard: a covariate collinear ONLY within the control
+        # A covariate collinear ONLY within the control
         # cell (x2 == 2*x1 for never-treated, varying in treated) is dropped from
         # the central control OR regression (column-drop, matching the point
         # estimate / R), so the SE is FINITE (not the old 1e13 garbage) and ≈
         # dropping the covariate. The small residual (< a few %) is the
         # covariate's genuine effect in the treated-side / propensity terms,
-        # where it is full-rank — not a rank-guard artifact.
+        # where it is full-rank.
         base = generate_staggered_data_with_covariates(seed=789)
         rng = np.random.default_rng(0)
         d = base.copy()
@@ -1766,7 +1916,7 @@ class TestRankGuardedAnalyticalSE:
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_survey_weighted_constant_covariate_finite_se(self, method):
-        # Exercises the *survey-weighted* CS bread / PS-Hessian branches
+        # Exercises the *survey-weighted* CS outcome and propensity fits
         # (W includes survey weights), mirroring the TripleDifference weighted tests.
         # Panel estimator -> weights constant within unit.
         from diff_diff.survey import SurveyDesign
@@ -1836,12 +1986,8 @@ class TestRankGuardedAnalyticalSE:
     def test_error_mode_raises_before_rank_guard(self, method):
         # rank_deficient_action="error" raises upstream at the point-estimate
         # solve when the covariate DESIGN is rank-deficient at its 1e-7 threshold
-        # (here an EXACT duplicate), before the IF rank-guard. NOTE: this is not a
-        # promise that every near-singular IF bread raises under "error" — a cell
-        # that is near-singular yet still design-full-rank can pass this gate and
-        # still be IF-column-dropped, because the IF guard's 1e-10 equilibrated-Gram
-        # threshold is stricter than the 1e-7 design check (the Gram squares X's
-        # condition number); see REGISTRY "rank_deficient_action enforcement".
+        # (here an EXACT duplicate). The influence functions have no rank rule of
+        # their own.
         data = generate_staggered_data_with_covariates(seed=789)
         data["x2c"] = 2.0 * data["x1"]  # exactly collinear with x1
         with pytest.raises(ValueError, match="(?i)rank-deficient"):
@@ -1856,18 +2002,10 @@ class TestRankGuardedAnalyticalSE:
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_exact_duplicate_covariate(self, method):
-        # A WELL-SCALED exact duplicate (xdup == x1) is dropped exactly: the
-        # rank-guard's column-drop matches the point estimate, SE == dropping it.
-        # The SE is also order-invariant under exact collinearity (well-defined
-        # regardless of which proportional column is listed first), including the
-        # MIXED-SCALE case (xbig == 1e8*x1), for ALL methods: the variance flows
-        # through the equilibrated rank-guarded inverse, and since the OR
-        # scale-equilibration change the `reg`/`dr` point-estimate OR fit also
-        # routes through the equilibrated `solve_ols`. Equilibration scales x1 and
-        # 1e8*x1 to identical unit-norm columns, so the SE is order-invariant even
-        # though which member is dropped differs. (Previously `reg`'s un-equilibrated
-        # local OR solve hit a near-singular X'WX whose 1e8-scale SE was column-order-
-        # and BLAS-dependent; that is now fixed.)
+        # A well-scaled exact duplicate (xdup == x1) is dropped by the fit, and the
+        # SE is that of the fit without it. The SE does not depend on the order of
+        # the columns either, mixed scales included (xbig == 1e8*x1): the rank check
+        # scales both columns to the same unit-norm column.
         base = generate_staggered_data_with_covariates(seed=789)
         d = base.copy()
         d["xdup"] = d["x1"]  # well-scaled exact duplicate
@@ -1891,18 +2029,13 @@ class TestRankGuardedAnalyticalSE:
         # Mixed-scale exact duplicate: finite for every method.
         assert np.isfinite(big_ab.se) and big_ab.se > 0
         assert np.isfinite(big_ba.se) and big_ba.se > 0
-        # Order-invariance holds for ALL methods now: ipw/dr via the equilibrated
-        # rank-guarded inverse, and reg via the equilibrated point-estimate OR
-        # solve (post OR scale-equilibration change) — mixed-scale exact-duplicate
-        # columns become identical after equilibration, so the SE is order-invariant.
         np.testing.assert_allclose(big_ab.se, big_ba.se, rtol=1e-9)
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_exact_duplicate_covariate_survey_weighted(self, method):
         # Weighted branch of the exact-duplicate contract (reviewer-requested):
-        # the survey-weighted bread / PS-Hessian must give the same finite SE for
-        # a WELL-SCALED exact duplicate as dropping it, and the rank-guard's
-        # equilibrated column selection must be order-invariant under MIXED-SCALE
+        # the survey-weighted fits must give the same finite SE for a WELL-SCALED
+        # exact duplicate as dropping it, and be order-invariant under MIXED-SCALE
         # exact collinearity (xbig == 1e8*x1) for BOTH column orders even with
         # non-uniform survey weights in W.
         from diff_diff.survey import SurveyDesign
@@ -1997,8 +2130,8 @@ class TestRegIpwIFBehavior:
             np.testing.assert_allclose(cell["se"], ref["se"], rtol=1e-12)
 
     def test_bootstrap_nan_cell_if_poisons_only_its_own_cell(self, monkeypatch):
-        """A cell whose stored IF is non-finite (e.g. the #619 rank-0 [1,X]
-        bread semantics on ipw/dr) must NaN only its OWN bootstrap SE: in the
+        """A cell whose stored IF is non-finite (e.g. a first stage
+        whose weights are all zero) must NaN only its OWN bootstrap SE: in the
         fused perturbation GEMM each cell column is an independent dot
         product, so neighbor cells stay finite. (The overall/aggregate SEs
         legitimately consume the poisoned cell and are not asserted here.)"""
@@ -2102,11 +2235,8 @@ class TestRegIpwIFBehavior:
         assert np.isfinite(res.se)
 
     def test_reg_constant_only_covariate_matches_no_covariate(self):
-        """A constant as the ONLY reg covariate makes the CENTERED
-        estimation-effect Gram rank-0 (all-zero). The correction on the
-        identified (intercept-only) subset is exactly zero, so effects AND
-        SEs must equal the no-covariate fit - finite, never NaN (the rank-0
-        centered bread maps to a zero correction, not an all-NaN inverse)."""
+        """A constant as the ONLY reg covariate leaves every fit with
+        the intercept only, so effects AND SEs must equal the no-covariate fit."""
         data = generate_staggered_data_with_covariates(seed=789)
         data["xc"] = 5.0
         with warnings.catch_warnings():
@@ -5239,24 +5369,18 @@ class TestSilentWarningAudit:
 
 
 # ---------------------------------------------------------------------------
-# Silent-failure audit PR #9 follow-up: the CS analytical SE path calls
-# `_safe_inv()` in ~13 places (PS Hessian, OR bread, etc.). Previously the
-# LinAlgError → lstsq fallback was silent — a rank-deficient bread produced
-# degraded SEs with no user-visible signal. Now fit() emits ONE aggregate
-# warning tracking all fallbacks.
+# A first-stage fit that drops a covariate direction gives ONE aggregate
+# warning per fit().
 # ---------------------------------------------------------------------------
 
 
-class TestCallawaySantAnnaSafeInvFallback:
-    def test_collinear_covariates_emit_safe_inv_warning(self):
-        """Perfectly collinear covariates should trigger the aggregate
-        `_safe_inv` rank-guard warning across analytical SE paths (default
-        rank_deficient_action='warn'; suppressed under 'silent')."""
+class TestCallawaySantAnnaRankDeficientFirstStage:
+    def test_collinear_covariates_emit_one_warning(self):
+        """Perfectly collinear covariates trigger the aggregate first-stage
+        warning (default rank_deficient_action='warn'; suppressed under
+        'silent')."""
         data = generate_staggered_data(n_units=150, n_periods=6, n_cohorts=3, seed=55)
         rng = np.random.default_rng(0)
-        # Add a covariate and a redundant (collinear) copy — forces rank-
-        # deficient X'WX in the OR bread and the PS Hessian within at
-        # least one (g, t) cell.
         data["x1"] = rng.normal(0, 1, len(data))
         data["x2"] = 2.0 * data["x1"]
         cs = CallawaySantAnna(estimation_method="dr")  # default action="warn"
@@ -5273,15 +5397,16 @@ class TestCallawaySantAnnaSafeInvFallback:
         fallback_warnings = [
             w
             for w in caught
-            if "analytical SE paths" in str(w.message) and "rank-guarded inverse" in str(w.message)
+            if "analytical SE paths" in str(w.message)
+            and "rank-deficient first-stage fit" in str(w.message)
         ]
         assert len(fallback_warnings) == 1, (
-            f"Expected exactly one aggregate _safe_inv rank-guard warning; "
+            f"Expected exactly one aggregate first-stage warning; "
             f"got {len(fallback_warnings)}: "
             f"{[str(w.message) for w in fallback_warnings]}"
         )
 
-    def test_well_conditioned_no_safe_inv_warning(self):
+    def test_well_conditioned_covariates_emit_no_warning(self):
         """Clean data should NOT trigger the aggregate warning —
         regression-safety for the happy path."""
         data = generate_staggered_data(n_units=200, n_periods=6, n_cohorts=3, seed=42)
@@ -5296,13 +5421,10 @@ class TestCallawaySantAnnaSafeInvFallback:
                 first_treat="first_treat",
             )
         fallback_warnings = [
-            w
-            for w in caught
-            if "Rank-deficient matrix encountered" in str(w.message)
-            and "analytical SE paths" in str(w.message)
+            w for w in caught if "rank-deficient first-stage fit" in str(w.message)
         ]
         assert fallback_warnings == [], (
-            f"Unexpected _safe_inv fallback warning on clean data: "
+            f"Unexpected first-stage warning on clean data: "
             f"{[str(w.message) for w in fallback_warnings]}"
         )
 

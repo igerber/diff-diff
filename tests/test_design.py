@@ -33,6 +33,7 @@ from diff_diff import (
 from diff_diff.design import (
     _CELL_FIELDS,
     _DECLARED_LOCK_FIELDS,
+    _OPTIONAL_LOCK_FIELDS,
     _data_fingerprint,
     _dates_check_cause,
     _encode_cell,
@@ -47,6 +48,7 @@ from diff_diff.design import (
     _outcome_as_float,
     _range_line,
     _rate_range,
+    _recent_gap,
     _size_bound,
     _size_controlled,
     _units_check_cause,
@@ -668,6 +670,241 @@ class TestFailurePolicy:
         panel["period"] = panel["period"] * 2  # 2, 4, ..., 16: no period before adoption
         with pytest.raises(ValueError, match="'StackedDiD'.*could not be fitted"):
             run(panel, [StackedDiD()], cohort_periods=[10])
+
+    def test_stacked_did_trimming_late_cohort_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=42)
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_post can be at most 3"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=6)],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_stacked_did_trimming_early_cohort_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=43)
+        with pytest.raises(ValueError, match="adopting at 13,.*kappa_pre can be at most 12"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=14, kappa_post=2)],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_stacked_did_fitting_all_cohorts_succeeds(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=44)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [StackedDiD(kappa_pre=2, kappa_post=3)],
+            cohort_periods=[13, 17],
+            n_treated=12,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["StackedDiD"][0].n_simulations == 10
+
+    def test_efficient_did_last_cohort_staggered_is_refused(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=45)
+        with pytest.raises(ValueError, match="adopting at 17,.*control_group='last_cohort'"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [EfficientDiD(control_group="last_cohort")],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_efficient_did_never_treated_staggered_succeeds(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=46)
+        res = diagnose_design(
+            panel,
+            "y",
+            "unit",
+            "period",
+            [EfficientDiD(control_group="never_treated")],
+            cohort_periods=[13, 17],
+            n_treated=12,
+            n_simulations=10,
+            seed=7,
+            progress=False,
+        )
+        assert res.power_results["EfficientDiD"][0].n_simulations == 10
+
+    def test_dropped_cohort_refusal_reports_original_shifted_labels(self):
+        panel = make_panel(n_units=24, n_periods=20, seed=47, first_period=-5)
+        # Periods are -5..14; shifted to 0..19 internally, so 8 and 12 are >= 0.
+        with pytest.raises(ValueError, match="adopting at 12,"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [EfficientDiD(control_group="last_cohort")],
+                cohort_periods=[8, 12],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_random_draw_without_a_declared_wave_is_scored(self):
+        """The fit uses every wave of its own draw, so nothing is left out."""
+        from diff_diff.design import _make_placebo_generator, _PlaceboFit
+
+        panel = make_panel(n_units=24, n_periods=20, seed=48)
+        generator = _make_placebo_generator(panel, "y", "unit", "period", 3, [13, 17], False)
+        adapter = _PlaceboFit(StackedDiD(kappa_pre=2, kappa_post=3))
+        columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        missing = set()
+        for seed in range(30):
+            frame = generator(seed=seed)
+            absent = {13, 17} - set(frame["_placebo_first_treat"])
+            if absent:
+                missing |= absent
+                adapter.fit(frame, **columns)
+        assert missing == {13, 17}
+        assert adapter.n_fits > 0 and adapter.n_lost == 0
+
+    def test_window_is_refused_when_the_first_draws_miss_the_wave(self):
+        """With this seed the pre-flight draws treat units from period 13 only."""
+        panel = make_panel(n_units=24, n_periods=20, seed=49)
+        with pytest.raises(ValueError, match="adopting at 17,.*kappa_post can be at most 3"):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=6)],
+                cohort_periods=[13, 17],
+                n_treated=3,
+                resample_units=False,
+                n_simulations=10,
+                seed=523600,
+                progress=False,
+            )
+
+    def test_skipped_period_is_named_on_a_calendar_of_large_floats(self):
+        """Labels near 2**52, where a float sum in the wrong order is one off."""
+        from diff_diff.design import _lost_wave_refusal
+
+        base = 2.0**52
+        frame = pd.DataFrame({"period": [base + t for t in range(1, 21) if t != 18]})
+        message, _ = _lost_wave_refusal(
+            "s",
+            StackedDiD(kappa_pre=2, kappa_post=3),
+            frame,
+            [base + 17],
+            {base + 13: base + 13, base + 17: base + 17},
+            "period",
+        )
+        assert f"needs period(s) {2**52 + 18}," in message
+
+    @pytest.mark.parametrize("first_period", [1, -5])
+    def test_skipped_period_that_loses_every_trial_fit_is_refused(self, first_period):
+        """The window around the second wave needs a period that the calendar skips."""
+        start = first_period - 1
+        panel = make_panel(n_units=24, n_periods=20, seed=51, first_period=first_period)
+        panel = panel[panel["period"] != start + 18]
+        with pytest.raises(
+            ValueError, match=rf"adopting at {start + 17},.* needs period\(s\) {start + 18},"
+        ):
+            diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=3)],
+                cohort_periods=[start + 13, start + 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_draws_affected_by_a_skipped_period_are_lost(self):
+        """Two of these ten draws treat units from period 12 only, whose window is complete."""
+        panel = make_panel(n_units=24, n_periods=20, seed=53)
+        panel = panel[panel["period"] != 16]
+        with pytest.warns(UserWarning, match="8/10 simulations .* failed for effect_size=0.0"):
+            result = diagnose_design(
+                panel,
+                "y",
+                "unit",
+                "period",
+                [StackedDiD(kappa_pre=2, kappa_post=3)],
+                cohort_periods=[12, 17],
+                n_treated=3,
+                resample_units=False,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+        null = result.power_results["StackedDiD"][0]
+        assert (null.n_simulations, null.n_simulation_failures) == (2, 8)
+        assert not result.size_controlled["StackedDiD"]
+
+    def test_estimator_that_always_leaves_a_wave_out_is_refused(self, monkeypatch):
+        """Also when its settings do not show it."""
+        from diff_diff import design
+
+        monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
+        with pytest.raises(ValueError, match="'CallawaySantAnna'.*adopting at 17,"):
+            diagnose_design(
+                make_panel(n_units=24, n_periods=20, seed=52),
+                "y",
+                "unit",
+                "period",
+                [CallawaySantAnna()],
+                cohort_periods=[13, 17],
+                n_treated=12,
+                n_simulations=10,
+                seed=7,
+                progress=False,
+            )
+
+    def test_random_draw_whose_fit_leaves_a_wave_out_is_lost(self, monkeypatch):
+        """Draws that never assigned the wave are scored."""
+        from diff_diff import design
+
+        panel = make_panel(n_units=24, n_periods=20, seed=50)
+        generator = design._make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
+        monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
+        adapter = design._PlaceboFit(CallawaySantAnna())
+        columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")
+        seen = set()
+        for seed in range(12):
+            frame = generator(seed=seed)
+            has_wave = bool((frame["_placebo_first_treat"] == 17).any())
+            seen.add(has_wave)
+            before = adapter.n_lost
+            if has_wave:
+                with pytest.raises(ValueError, match="leaves out a wave"):
+                    adapter.fit(frame, **columns)
+            else:
+                adapter.fit(frame, **columns)
+            assert adapter.n_lost - before == has_wave
+        assert seen == {True, False}
 
 
 class TestSizeCheck:
@@ -1426,11 +1663,46 @@ class TestLock:
             lock.label = "twfe"
         assert lock.label == "did" and lock.estimator_name == "DifferenceInDifferences"
         assert lock.params == _json_value(DifferenceInDifferences().get_params(), "params")
-        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.1"
+        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.4"
         text = lock.summary()
         assert "did (DifferenceInDifferences)" in text and lock.sha256 in text
         assert "rerun of the chosen estimator (new placebo draws, same panel)" in text
         assert repr(lock).startswith("DesignLock(label='did'")
+
+    def test_estimand(self):
+        panel, result = diagnosed()
+        plain = result.lock("did", data=panel, progress=False)
+        assert plain.estimand is None and "estimand" not in plain.to_dict()
+        assert "Estimand" not in plain.summary()
+        text = "The average effect on y of the\nreform, in the units it reached, over its years."
+        lock = result.lock("did", data=panel, progress=False, estimand=f" {text} ")
+        assert lock.estimand == text.replace("\n", " ")
+        assert DesignLock.from_json(lock.to_json()) == lock
+        assert lock.sha256 != plain.sha256
+        shown = " ".join(lock.summary().split())
+        assert f"Estimand (stated, not checked): {lock.estimand}" in shown
+        long = result.lock("did", data=panel, progress=False, estimand="word " * 60)
+        assert max(map(len, long.summary().splitlines())) == max(
+            map(len, plain.summary().splitlines())
+        )
+        checks = lock.reconcile(
+            DifferenceInDifferences(), outcome="y", unit="unit", time="period"
+        ).checks
+        assert not any("estimand" in check["item"] for check in checks)
+        # A file from someone else cannot steer the terminal.
+        odd = DesignLock.from_json(
+            result.lock(
+                "did", data=panel, progress=False, estimand="a \x1b[2Jreal \u202eeffect"
+            ).to_json()
+        )
+        shown = odd.summary()
+        assert "real" in shown and "effect" in shown
+        assert "\x1b" not in shown and "\u202e" not in shown
+        for wrong in ("", " \n", 3, ["y"]):
+            with pytest.raises(ValueError, match="estimand must be"):
+                result.lock("did", data=panel, progress=False, estimand=wrong)
+            with pytest.raises(ValueError, match="estimand must be"):
+                DesignLock.from_dict({**lock.to_dict(), "estimand": wrong})
         assert "rerun=True" in repr(lock)
 
 
@@ -1448,7 +1720,7 @@ class TestLockSerialization:
         assert payload["schema_version"] == DESIGN_LOCK_SCHEMA_VERSION
         # A lock of random assignment leaves out the declared-units fields.
         assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - set(
-            _DECLARED_LOCK_FIELDS
+            _DECLARED_LOCK_FIELDS + _OPTIONAL_LOCK_FIELDS
         )
         # The rerun rows are part of what is serialized and hashed.
         assert len(payload["rerun_results"]) == 2
@@ -2525,7 +2797,7 @@ class TestTreatedUnitsRefusals:
             ({"n_pre": 39}, ValueError, "leaves no placebo date"),
             ({"n_pre": 20}, ValueError, "Too few periods.*holds 19 placebo"),
             ({"n_simulations": 50}, ValueError, "n_simulations must be at least 81"),
-            ({"cohort_periods": [30, 39]}, NotImplementedError, "several adoption periods"),
+            ({"cohort_periods": [30, 39]}, ValueError, "2 adoption periods.*pass a dict"),
             ({"resample_units": True}, ValueError, "resample_units=True cannot"),
             ({"alpha": 0.5}, ValueError, "alpha must be below 1/3"),
             ({"alpha": 1 / 3}, ValueError, "alpha must be below 1/3"),
@@ -2785,6 +3057,17 @@ class TestTreatedUnitsNoiselessOutcome:
         runner = run_dates if declared else run
         with pytest.raises(ValueError, match="at the rounding level of the outcome"):
             runner(panel, [estimator], **kwargs)
+
+    @pytest.mark.filterwarnings("ignore")
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_one_treated_unit_is_the_reason_given(self, declared):
+        """No noise and one treated unit: recentering the outcome would not help."""
+        kwargs = {"treated_units": DECLARED[:1]}
+        if not declared:
+            kwargs = {"cohort_periods": [36], "n_treated": 1}
+        runner = run_dates if declared else run
+        with pytest.raises(ValueError, match="the treated side rests on a single unit"):
+            runner(self.common_trend(20.0), [TwoWayFixedEffects()], **kwargs)
 
     @pytest.mark.parametrize("declared", [True, False])
     def test_small_genuine_noise_is_scored(self, declared):
@@ -3477,7 +3760,7 @@ class TestTreatedUnitsLock:
         lock = declared_cs_lock
         label = "CallawaySantAnna"
         assert lock.rerun_results == []
-        assert lock.schema_version == "1.1"
+        assert lock.schema_version == "1.4"
         assert lock.treated_units == [_encode_cell(unit) for unit in DECLARED]
         assert lock.n_pre == 4
         assert lock.period_sha256 == result._period_sha256
@@ -3506,7 +3789,11 @@ class TestTreatedUnitsLock:
             expected["placebo_dates"]["passed"] and expected["random_units"]["passed"]
         )
         payload = json.loads(lock.to_json())
-        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)}
+        # One adoption period and no estimand: every field but these two.
+        assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - {
+            "treated_periods",
+            "estimand",
+        }
         assert DesignLock.from_json(lock.to_json()) == lock
 
     def test_summary(self, declared_cs_lock):
@@ -5715,3 +6002,231 @@ class TestSharedLabelCheck:
                 n_treated=10,
                 n_simulations=4,
             )
+
+
+# ---------------------------------------------------------------------------
+# Recent gap of declared units
+# ---------------------------------------------------------------------------
+
+
+def shifted_panel(shift, units=DECLARED):
+    """The panel with the units moved by ``shift`` in its last four periods."""
+    panel = dates_panel()
+    panel.loc[panel["unit"].isin(units) & (panel["period"] > 36), "y"] += shift
+    return panel
+
+
+def hand_gap(panel, units=DECLARED):
+    """The two averages, from the long frame."""
+    named, recent = panel["unit"].isin(units), panel["period"] > 36
+
+    def gap(rows):
+        return panel.loc[rows & named, "y"].mean() - panel.loc[rows & ~named, "y"].mean()
+
+    return {"recent": gap(recent), "earlier": gap(~recent)}
+
+
+class TestRecentGap:
+    @pytest.mark.parametrize("units", [DECLARED, [6, 9], list(range(18))])
+    @pytest.mark.parametrize("shift", [0.0, -1.5])
+    def test_matches_the_definition(self, units, shift):
+        panel = shifted_panel(shift, units)
+        result = quiet(run_dates, panel, [DifferenceInDifferences()], treated_units=units)
+        assert result.recent_gap == pytest.approx(hand_gap(panel, units))
+        assert result.to_dict()["recent_gap"] == result.recent_gap
+
+    @pytest.mark.parametrize("units", [[6], list(range(19))])
+    def test_one_unit_on_a_side(self, units):
+        """Few estimators report inference then, but the gap is defined."""
+        panel = shifted_panel(-1.5, units)
+        values = panel.pivot(index="period", columns="unit", values="y")
+        found = _recent_gap(values.to_numpy(), values.columns.get_indexer(units), 4)
+        assert found == pytest.approx(hand_gap(panel, units))
+
+    def test_a_dip_moves_the_estimate_by_its_reversal(self):
+        """What the summary says: a gap that closes is the estimate's shift."""
+        panel, dipped = dates_panel(), shifted_panel(-1.5)
+        shift = {}
+        for name, data in (("plain", panel), ("dipped", dipped)):
+            result = quiet(run_dates, data, [DifferenceInDifferences()])
+            shift[name] = result.recent_gap["earlier"] - result.recent_gap["recent"]
+        assert shift["dipped"] - shift["plain"] == pytest.approx(1.5)
+        # A campaign without effect, in which the outcome is back to normal.
+        later = panel[panel["period"].between(1, 4)].assign(period=lambda d: d["period"] + 40)
+        fits = [
+            quiet(
+                DifferenceInDifferences().fit,
+                pd.concat([data[data["period"] > 36], later]).assign(
+                    d=lambda f: f["unit"].isin(DECLARED).astype(int),
+                    post=lambda f: (f["period"] > 40).astype(int),
+                ),
+                outcome="y",
+                treatment="d",
+                post="post",
+            ).att
+            for data in (panel, dipped)
+        ]
+        assert fits[1] - fits[0] == pytest.approx(1.5)
+
+    def test_no_other_number_depends_on_it(self, monkeypatch):
+        def outputs():
+            panel, estimators = shifted_panel(-1.5), [DifferenceInDifferences()]
+            result = quiet(run_dates, panel, estimators, power=0.8)
+            assert np.isfinite(result.mde["DifferenceInDifferences"])
+            out = result.to_dict()
+            return out.pop("recent_gap"), repr(out)
+
+        gap, others = outputs()
+        monkeypatch.setattr("diff_diff.design._recent_gap", lambda *args: None)
+        assert gap is not None and outputs() == (None, others)
+
+    def test_no_warning(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_dates(shifted_panel(-1.5), [DifferenceInDifferences()])
+        assert not [w for w in caught if "gap" in str(w.message).lower()]
+
+    @pytest.mark.parametrize("scale", [1e100, 1e-100, 1e307])
+    def test_units_of_measurement(self, scale):
+        values = np.random.default_rng(1).uniform(-1, 1, size=(40, 6))
+        plain, scaled = (_recent_gap(v, [0, 3], 4) for v in (values, values * scale))
+        for name in ("recent", "earlier"):
+            assert scaled[name] == pytest.approx(plain[name] * scale, rel=1e-9, abs=0)
+
+    def test_constant_panel(self):
+        assert _recent_gap(np.zeros((40, 6)), [0], 4) == {"recent": 0.0, "earlier": 0.0}
+
+    def test_summaries_name_the_periods_and_the_shift(self):
+        panel = shifted_panel(-1.5)
+        later = panel[panel["period"] <= 4].assign(period=lambda d: d["period"] + 40, y=99.0)
+        full = pd.concat([panel, later], ignore_index=True)
+        full["g"] = np.where(full["unit"].isin(DECLARED), 41, 0)
+        # With first_treat= only untreated periods are used.
+        result = quiet(run_dates, full, [DifferenceInDifferences()], first_treat="g")
+        gap = hand_gap(panel)
+        assert result.recent_gap == pytest.approx(gap)
+        lock = quiet(result.lock, progress=False)
+        for text in (result.summary(), lock.summary()):
+            assert re.search(
+                rf"periods 37 to 40 +{re.escape(format(gap['recent'], '.4g'))}\n", text
+            )
+            assert re.search(
+                rf"periods 1 to 36 +{re.escape(format(gap['earlier'], '.4g'))}\n", text
+            )
+            assert (
+                f"move by about {gap['earlier'] - gap['recent']:+.4g} without any effect"
+                in text.replace("\n  ", " ")
+            )
+            assert "it is not a test" in text
+
+    def test_random_assignment_has_none(self):
+        panel, result = diagnosed()
+        assert result.recent_gap is None and result.to_dict()["recent_gap"] is None
+        assert "Recent gap" not in result.summary()
+        lock = result.lock("did", data=panel, progress=False)
+        assert "recent_gap" not in lock.to_dict() and "Recent gap" not in lock.summary()
+
+
+class TestRecentGapLock:
+    def test_the_shift_is_that_of_a_plain_did(self):
+        """An estimator with another baseline can move the other way."""
+        panel = dates_panel()
+        recent = panel["period"] > 36
+        gap = panel["unit"].isin(DECLARED) * panel["period"].map({37: -3, 38: -3, 39: -3, 40: 1})
+        panel["y"] += gap.where(recent, 0.0)
+        flat = dates_panel()
+        later = flat[flat["period"] <= 4].assign(period=lambda d: d["period"] + 40)
+        moved = {}
+        for name, estimator in (("did", DifferenceInDifferences()), ("cs", CallawaySantAnna())):
+            att = []
+            for data in (flat, panel):
+                full = pd.concat([data[data["period"] > 36], later], ignore_index=True)
+                full["d"] = full["unit"].isin(DECLARED).astype(int)
+                full["post"] = (full["period"] > 40).astype(int)
+                full["g"] = full["d"] * 41
+                if name == "did":
+                    fit = quiet(estimator.fit, full, outcome="y", treatment="d", post="post")
+                    att.append(fit.att)
+                else:
+                    fit = quiet(
+                        estimator.fit,
+                        full,
+                        outcome="y",
+                        unit="unit",
+                        time="period",
+                        first_treat="g",
+                    )
+                    att.append(fit.att)
+            moved[name] = att[1] - att[0]
+        assert moved == pytest.approx({"did": 2.0, "cs": -1.0})
+        summary = quiet(run_dates, panel, [CallawaySantAnna()]).summary()
+        assert "plain 2x2 DiD" in summary and "even the other way" in summary
+
+    def test_a_shift_beyond_the_range_of_floats(self):
+        """Each gap fits into a float, their difference does not."""
+        values = np.zeros((40, 2))
+        values[:-4] = [0.7e308, -0.7e308]
+        values[-4:] = [-0.7e308, 0.7e308]
+        assert _recent_gap(values, [0], 4) is None
+
+    def test_extreme_outcomes_still_give_a_readable_lock(self):
+        panel = dates_panel()
+        end = panel["period"] > 36
+        named = panel["unit"].isin(DECLARED)
+        panel.loc[end & named, "y"], panel.loc[end & ~named, "y"] = 1.4e308, -1.4e308
+        result = quiet(run_dates, panel, [DifferenceInDifferences()])
+        assert result.recent_gap is None and "not recorded" in result.summary()
+        lock = quiet(result.lock, progress=False)
+        assert "not recorded" in lock.summary()
+        assert DesignLock.from_json(lock.to_json()) == lock
+
+    def test_round_trip_and_match(self):
+        panel = shifted_panel(-1.5)
+        result = quiet(run_dates, panel, [DifferenceInDifferences()])
+        lock = quiet(result.lock, progress=False)
+        assert lock.recent_gap == result.recent_gap
+        assert DesignLock.from_json(lock.to_json()) == lock
+        fitted = quiet(lock.fit, declared_frame(panel), treatment="treated", post="post")
+        assert fitted.status == "match"
+
+    def test_older_pickle(self):
+        result = quiet(run_dates, dates_panel(), [DifferenceInDifferences()])
+        state = dict(result.__dict__)
+        del state["recent_gap"]
+        old = DesignDiagnosisResults.__new__(DesignDiagnosisResults)
+        old.__setstate__(state)
+        lock = quiet(old.lock, progress=False)
+        assert old.recent_gap is None and "recent_gap" not in lock.to_dict()
+        assert "not recorded" in old.summary() and "not recorded" in lock.summary()
+
+    @pytest.mark.parametrize(
+        "given, match",
+        [
+            ({"recent": 1.0}, "exactly recent and earlier"),
+            ({"recent": 1.0, "earlier": 0.5, "extra": 1.0}, "exactly recent and earlier"),
+            ([1.0, 0.5], "exactly recent and earlier"),
+            ({"recent": None, "earlier": 0.5}, "finite decimal"),
+            ({"recent": "1", "earlier": 0.5}, "finite decimal"),
+            ({"recent": True, "earlier": 0.5}, "finite decimal"),
+            ({"recent": 10**400, "earlier": 0.5}, "finite decimal"),
+            ({"recent": float("nan"), "earlier": 0.5}, "finite decimal"),
+            ({"recent": 1.0, "earlier": float("inf")}, "finite decimal"),
+            ({"recent": -1.4e308, "earlier": 1.4e308}, "difference of recent and earlier"),
+        ],
+    )
+    def test_malformed(self, declared_cs_lock, given, match):
+        payload = {**declared_cs_lock.to_dict(), "recent_gap": given}
+        try:
+            payload["sha256"] = _lock_digest({k: v for k, v in payload.items() if k != "sha256"})
+        except ValueError:
+            pass  # NaN and infinity have no digest; the field check comes first
+        with pytest.raises(ValueError, match=match):
+            DesignLock.from_dict(payload)
+
+    def test_refused_without_declared_units(self, declared_cs_lock):
+        panel, result = diagnosed()
+        payload = result.lock("did", data=panel, progress=False).to_dict()
+        payload["recent_gap"] = declared_cs_lock.recent_gap
+        payload["sha256"] = _lock_digest({k: v for k, v in payload.items() if k != "sha256"})
+        with pytest.raises(ValueError, match="applies only to declared"):
+            DesignLock.from_dict(payload)
