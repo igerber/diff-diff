@@ -3451,8 +3451,8 @@ class LWDiD(BaseEstimator):
 
         psi_ht = np.zeros(n_obs)
         psi_ht[treat_mask] = (y[treat_mask] - att_treated) / p_bar
-        # Divide by the sum of the clipped odds, as the estimate does: clipping
-        # moves that sum away from n_treated.
+        # Divide by the sum of the clipped odds, as the estimate does: it can
+        # differ from n_treated, above all with clipping.
         psi_ht[ctrl_mask] = -w_ctrl * (y[ctrl_mask] - att_control) / w_ctrl_sum * n_obs
 
         # --- Propensity score estimation uncertainty correction ---
