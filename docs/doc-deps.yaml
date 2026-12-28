@@ -1468,7 +1468,7 @@ sources:
         note: "What is and is not recorded, entry contents, integrity limits, recording mechanism by Python version, project ledger"
       - path: docs/api/design.rst
         type: api_reference
-        note: "DesignLock.fit records one entry"
+        note: "diagnose_design, lock and DesignLock.fit record one entry each; report(lock=)"
       - path: docs/api/honest_did.rst
         type: api_reference
         note: "compute_honest_did and the HonestDiD helpers record one entry each"
@@ -1491,7 +1491,7 @@ sources:
     docs:
       - path: docs/api/fit_ledger.rst
         type: api_reference
-        note: "A section for the write-up: what report() lists, filters, marks"
+        note: "A section for the write-up: what report() lists, filters, marks; Against a design lock"
       - path: diff_diff/guides/llms-full.txt
         type: user_guide
         section: "FitLedger"
@@ -1640,7 +1640,7 @@ sources:
     docs:
       - path: docs/api/fit_ledger.rst
         type: api_reference
-        note: "DesignLock.fit records one ledger entry"
+        note: "Design steps and DesignLock.fit as ledger entries; Against a design lock"
       - path: docs/methodology/REGISTRY.md
         section: "DesignDiagnosis"
         type: methodology

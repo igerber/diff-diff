@@ -101,6 +101,69 @@ the records do not verify or a file is incomplete. For a project, its last part
 names every line of a record file that no longer matches its digest. An edit that
 also recomputes the digests is not detected. ``report()`` writes no file.
 
+Against a design lock
+~~~~~~~~~~~~~~~~~~~~~
+
+With a :class:`~diff_diff.DesignLock` (see :doc:`design`), the section also says
+which recorded fit is the locked analysis and how the others relate to it:
+
+.. code-block:: python
+
+   import numpy as np
+   import pandas as pd
+
+   from diff_diff import CallawaySantAnna, FitLedger, diagnose_design
+
+   # 60 units over 8 periods; units 0 to 29 are treated from period 6 on.
+   rng = np.random.default_rng(1)
+   panel = pd.DataFrame(
+       {"unit": np.repeat(range(60), 8), "period": np.tile(range(1, 9), 60)}
+   )
+   panel["first_treat"] = np.where(panel["unit"] < 30, 6, 0)
+   treated = (panel["unit"] < 30) & (panel["period"] >= 6)
+   panel["outcome"] = rng.normal(size=len(panel)) + 1.0 * treated
+
+   planned = dict(outcome="outcome", unit="unit", time="period")
+   with FitLedger() as ledger:
+       diagnosis = diagnose_design(
+           panel, **planned, first_treat="first_treat", estimators=[CallawaySantAnna()],
+           cohort_periods=[3], n_treated=30, n_simulations=20, seed=1, progress=False,
+       )
+       lock = diagnosis.lock(estimand="The average effect on the treated units.")
+       check = lock.fit(panel, first_treat="first_treat")
+       other = CallawaySantAnna(control_group="not_yet_treated").fit(
+           panel, **planned, first_treat="first_treat"
+       )
+
+   print(check.status)                              # "match"
+   print(ledger.report(check, lock=lock))
+   print(ledger.report(other, lock=lock))           # differs in control_group
+
+The part "Locked design" gives, each with its row numbers:
+
+- the row where the lock was made, and the calls of ``diagnose_design`` before it;
+- the locked analysis, which is the fit that ``lock.fit()`` made, with its status
+  ``match`` or ``deviates``;
+- fits with the locked settings that were made outside the lock;
+- how many other fits were recorded before the lock and after it;
+- for each ``presented`` row, whether it is the locked analysis, and if not, the
+  settings in which it differs.
+
+Its limits:
+
+- An entry is recorded when its call ends, by the local clock of its process. The
+  order does not prove when the design was fixed. If the records hold
+  no entry for the making of the lock, the section says so and gives one count.
+- Settings are compared: the parameters and the other ``fit()`` arguments. The data
+  and the realized design are not; :meth:`~diff_diff.DesignLock.reconcile` does that.
+  The columns that name the treatment are not in the lock and are not compared.
+- The estimator is compared by class name, so a subclass of the same name cannot be
+  told apart. A fit made through another function, such as ``event_study``, is named
+  as such and its settings are not compared.
+- A setting recorded as a digest, and the outcome of a ``formula=`` fit, can stand under
+  "What cannot be compared".
+- The counts cover all entries that can be read, whatever the filters.
+
 Project ledger
 --------------
 
@@ -139,8 +202,8 @@ latest, in one line on stderr that names the project folder and the off switch.
    python -m diff_diff ledger report    # the Markdown section described above
    python -m diff_diff ledger off       # turn it off; the records are kept
 
-``report`` takes ``--label``, ``--script``, ``--since``, ``--presented ROW`` and
-``--derivation TEXT``; ``--label``, ``--script`` and ``--presented`` can be
+``report`` takes ``--label``, ``--script``, ``--since``, ``--presented ROW``,
+``--derivation TEXT`` and ``--lock FILE`` (a file written from ``lock.to_json()``); ``--label``, ``--script`` and ``--presented`` can be
 repeated. ``ledger show`` prints the row numbers. A fit that another process
 records in between can move later rows, so look the number up again then.
 
@@ -156,7 +219,8 @@ turns recording off for them. Results go to stdout, problems to stderr. The exit
 code is 0 when the command did its work; 1 when there is no project ledger, its
 folder cannot be used, or ``show`` or ``report`` finds that the records do not
 verify (the problem is printed on stderr, and what can be read on stdout); 2 for
-wrong arguments, such as a row that does not exist or that the filters leave out. When the reader of stdout
+wrong arguments, such as a row that does not exist or that the filters leave out, or a
+file that holds no design lock. When the reader of stdout
 goes away (``ledger show | head``), the command still does its work and keeps
 its exit code.
 
@@ -270,7 +334,8 @@ diff-diff estimator or diagnostic class (``HonestDiD``, ``PreTrendsPower`` and
 ``compute_pretrends_power`` and ``compute_mdv`` record one entry each, tagged
 with the function's name in ``source``. :meth:`~diff_diff.DesignLock.fit`
 records one entry for the locked estimator, which ``entry_for`` finds from
-both the reconciliation and its ``results``. :func:`~diff_diff.event_study`
+both the reconciliation and its ``results``; its ``lock`` key holds the digest of
+the lock and the status (None when the call failed). :func:`~diff_diff.event_study`
 records one entry for the estimator it fits, which ``entry_for`` finds from the
 returned table.
 
@@ -296,6 +361,19 @@ the results object or table the helper returned, and for
 ``run_all_placebo_tests`` from each result in the returned dict; a helper that
 returns a number, or ``sensitivity_plot``, gives nothing to look up. A helper that library code calls
 (``DiagnosticReport``, for example) is not recorded.
+
+The two design steps are one entry each, with ``kind`` ``diagnostic``:
+:func:`~diff_diff.diagnose_design` (``class_name`` ``DesignDiagnosis``) and
+:meth:`~diff_diff.DesignDiagnosisResults.lock` (``DesignLock``). The first holds the
+size of the panel, the diagnosis's own fingerprint of the rows it used, and per
+estimator the size and the minimum detectable effect; the second the digest of the
+lock, its label and its estimand. The recorder does not read ``data`` in either
+call, since rows after the first adoption are never read there, and leaves out
+``progress``; a table given as the value of another argument is recorded by its type, while an
+array inside ``estimator_kwargs`` is recorded as a digest. Unit
+labels in ``treated_units`` are recorded as values when the list or mapping is
+short, and as a digest when it is long or an array. ``report()`` lists these calls
+under "Design steps", and they cannot be ``presented``.
 
 ``LinearRegression.fit()`` is recorded too. It takes the rows themselves, not
 column names, so every NumPy array, list, tuple, Series, pandas Index or pandas

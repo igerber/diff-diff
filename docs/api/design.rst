@@ -374,7 +374,9 @@ simulations (Methodology Registry, ``Note (lock rerun)``). With one estimator
 nothing was chosen and there is no rerun, so a search made of separate
 one-estimator calls is not corrected. The lock is plain JSON data: write
 ``lock.to_json()`` to a file and read it back with
-:meth:`~diff_diff.DesignLock.from_json`.
+:meth:`~diff_diff.DesignLock.from_json`. ``lock(estimand="...")`` adds one sentence
+that says which effect the analysis is to estimate. It is stored and printed as
+stated: nothing checks it, and the reconciliation does not compare it.
 
 **Locking declared units.** With ``treated_units`` the rerun can redraw only
 the random-units check: the placebo dates are the panel's own history, so the
@@ -412,7 +414,10 @@ the locked one by construction; what can still deviate is the realized design
 (how many units, how many treated, how long the post window is) and the data in
 the diagnosed periods. Inside an open :class:`~diff_diff.FitLedger`, or in
 a project that records, the call records one entry for the locked estimator (a call started from a debugger may
-not be recorded; see the FitLedger page).
+not be recorded; see the FitLedger page). ``diagnose_design`` and ``lock`` record one
+entry each as well, and ``ledger.report(lock=lock)`` says which recorded fit is the
+locked analysis and how many others were recorded before the lock and after it
+(:doc:`fit_ledger`, "Against a design lock").
 
 **Reconcile.** :meth:`~diff_diff.DesignLock.reconcile` runs the same checks on an
 analysis you fitted yourself. It compares what you declare with the lock: fitted

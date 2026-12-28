@@ -522,7 +522,7 @@ class TestInternalFitsExcluded:
         assert len(ledger) == 0
         assert UserDiD.calls - before >= 3  # the user subclass really ran
 
-    def test_diagnose_design_records_nothing(self):
+    def test_diagnose_design_records_one_entry(self):
         panel = dd.generate_did_data(n_units=20, n_periods=8, seed=4)[["unit", "period", "outcome"]]
         before = UserDiD.calls
         with _quiet(), FitLedger() as ledger:
@@ -538,7 +538,8 @@ class TestInternalFitsExcluded:
                 seed=1,
                 progress=False,
             )
-        assert len(ledger) == 0
+        # The call itself; none of its replicates, of a user subclass either.
+        assert [entry["source"] for entry in ledger.entries] == ["diagnose_design"]
         assert UserDiD.calls - before >= 3
 
     def test_alias_helper_inside_a_library_fit_records_nothing(self, cs_event_study, mechanism):
@@ -5258,8 +5259,8 @@ def test_older_schema_exports_load(two_period):
     with FitLedger() as ledger:
         dd.DifferenceInDifferences().fit(two_period, **DID)
     export = json.loads(ledger.to_json())
-    assert export["header"]["schema_version"] == "1.2"
-    for older in ("1.1", "1.0"):
+    assert export["header"]["schema_version"] == "1.3"
+    for older in ("1.2", "1.1", "1.0"):
         export["header"]["schema_version"] = older
         assert len(FitLedger.from_json(json.dumps(export))) == 1
 
