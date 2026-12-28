@@ -1,4 +1,5 @@
 import warnings
+from dataclasses import replace
 from typing import Dict, Iterable, List, Optional, Union
 
 import numpy as np
@@ -138,6 +139,7 @@ class LPDiD(BaseEstimator):
             "_long_diff",
             "_pooled_diff",
             "_rw_event_weight",
+            "_domain_weight",
             "_rw_pooled_weight",
             *(f"_y_lag_{lag}" for lag in range(1, ylags + 1)),
             *(f"_dy_lag_{lag}" for lag in range(1, dylags + 1)),
@@ -911,6 +913,19 @@ class LPDiD(BaseEstimator):
         }
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn)
 
+    @staticmethod
+    def _level_dummies(sample, column, prefix, weight):
+        """Dummies of ``column`` without the first level.
+
+        With a ``weight`` column, levels without positive weight get none: they would be
+        zero columns in the weighted regression.
+        """
+        dummies = pd.get_dummies(sample[column], prefix=prefix, dtype=float)
+        if weight is not None:
+            in_domain = sample[weight].astype(float).gt(0).to_numpy(dtype=float)
+            dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
+        return dummies.iloc[:, 1:]
+
     def _estimate_sample(
         self,
         sample: pd.DataFrame,
@@ -949,6 +964,7 @@ class LPDiD(BaseEstimator):
         if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
             return empty_result
 
+        weight = None
         if include_time_fe:
             # Clean-control support: a treated observation at an event time with no
             # clean control has a time fixed effect collinear with the treatment
@@ -957,25 +973,53 @@ class LPDiD(BaseEstimator):
             # comparisons, so drop those unsupported treated observations (and
             # surface the drop) rather than emit a spurious estimate. Mirrors the
             # regression-adjustment path's event-time identification check.
-            control_event_times = set(
-                sample.loc[sample[wn["_entry"]].eq(0.0), wn["_event_time"]].unique()
-            )
-            unsupported = sample[wn["_entry"]].eq(1.0) & ~sample[wn["_event_time"]].isin(
-                control_event_times
-            )
-            if bool(unsupported.any()):
-                n_drop = int(unsupported.sum())
+            event_time = sample[wn["_event_time"]]
+            treated = sample[wn["_entry"]].eq(1.0)
+            unsupported = treated & ~event_time.isin(event_time[~treated])
+            reason = "no clean control"
+            outside = unsupported & False
+            if survey_design is not None and survey_design.weights is not None:
+                # Zero-weight rows stay in the survey design, but cannot supply
+                # either side of a within-period comparison.
+                weight = survey_design.weights
+                in_domain = sample[weight].astype(float).gt(0)
+                controls = event_time[in_domain & ~treated]
+                outside = in_domain & treated & ~unsupported & ~event_time.isin(controls)
+                reason = "no clean control of positive weight"
+            left_out = unsupported | outside
+            if bool(left_out.any()):
+                n_drop = int(left_out.sum())
+                periods = sorted(event_time[left_out].unique().tolist())
                 warnings.warn(
-                    f"LPDiD: dropped {n_drop} treated observation(s) at event time(s) with no "
-                    "clean control (the treatment effect is unidentified at that event time).",
+                    f"LPDiD: dropped {n_drop} treated observation(s) with {reason} "
+                    f"at event time(s) {periods} (the treatment effect is unidentified there).",
                     UserWarning,
                     stacklevel=2,
                 )
                 sample = sample.loc[~unsupported].copy()
+                if survey_design is not None and bool(outside.any()):
+                    # Outside the estimation domain, but their PSUs were sampled. In a
+                    # column of its own: the design may use the weight column elsewhere.
+                    masked = sample[weight].astype(float)
+                    weight = wn["_domain_weight"]
+                    sample[weight] = masked.mask(outside[~unsupported].to_numpy(), 0.0)
+                    survey_design = replace(survey_design, weights=weight)
                 n_obs = int(len(sample))
                 if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
                     return {**empty_result, "n_obs": n_obs}
-
+            if weight is not None:
+                in_domain = sample[weight].astype(float).gt(0)
+                treated = sample[wn["_entry"]].eq(1.0)
+                if not bool((in_domain & treated).any()):
+                    if not bool(left_out.any()):
+                        periods = sorted(sample.loc[treated, wn["_event_time"]].unique().tolist())
+                        warnings.warn(
+                            "LPDiD: no treated observation has positive weight at event "
+                            f"time(s) {periods} (the treatment effect is unidentified).",
+                            UserWarning,
+                            stacklevel=2,
+                        )
+                    return {**empty_result, "n_obs": n_obs}
         design_columns = [
             np.ones(n_obs, dtype=float),
             sample[wn["_entry"]].to_numpy(dtype=float),
@@ -992,18 +1036,13 @@ class LPDiD(BaseEstimator):
             column_names.append(col)
 
         if include_time_fe:
-            time_dummies = pd.get_dummies(
-                sample[wn["_event_time"]],
-                prefix="time",
-                drop_first=True,
-                dtype=float,
-            )
+            time_dummies = self._level_dummies(sample, wn["_event_time"], "time", weight)
             if not time_dummies.empty:
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())
 
         for col in absorb_columns:
-            dummies = pd.get_dummies(sample[col], prefix=col, drop_first=True, dtype=float)
+            dummies = self._level_dummies(sample, col, col, weight)
             if not dummies.empty:
                 design_columns.append(dummies.to_numpy(dtype=float))
                 column_names.extend(dummies.columns.tolist())

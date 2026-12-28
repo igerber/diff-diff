@@ -1190,12 +1190,12 @@ class TestGateFIntrospectionAndValidation:
 class TestGateGAttributionAndThreading:
     def test_user_attributed_warnings_land_on_the_CALLER(self, stag):
         """The facade adds a frame; _frame_offset must absorb it. Uses the
-        base-period-outside-panel warning, which fires from the fit body."""
+        no-base-period warning, which fires from the fit body."""
         df = generate_staggered_ddd_data(**{**STAG_KW, "cohort_periods": [1, 3]})
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
             _fit_new(df)
-        fired = [x for x in w if "outside the observed panel" in str(x.message)]
+        fired = [x for x in w if "has no base period" in str(x.message)]
         assert fired, "expected the base-period warning"
         assert all(x.filename.endswith("test_v4_merge_ddd.py") for x in fired), [
             x.filename for x in fired
