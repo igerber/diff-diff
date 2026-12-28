@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from diff_diff.survey import compute_survey_if_variance
-from diff_diff.utils import safe_inference
+from diff_diff.utils import RoundingScreen, outcome_scale, safe_inference
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -224,6 +224,27 @@ def _event_study_influence(
     units_bin = np.concatenate(u_parts) if u_parts else np.zeros(0, dtype=int)
     m_bin = np.concatenate(m_parts) if m_parts else np.zeros(0)
     return psi, withheld, m_bin, units_bin
+
+
+class _DoseRoundingScreen(RoundingScreen):
+    """The shared rounding screen, with names for the dose-response estimates."""
+
+    _NAMES = {
+        **RoundingScreen._NAMES,
+        "att_d": "ATT(d) at",
+        "acrt_d": "ACRT(d) (cutoff per unit of dose) at",
+        "overall_acrt": "the overall ACRT (cutoff per unit of dose)",
+    }
+
+    def event_rows(
+        self, rows: Dict[int, Dict[str, Any]], cell_scales: Dict[Tuple, Optional[float]]
+    ) -> None:
+        """Screen event-study rows, each against the outcomes of its own cells."""
+        for e, row in rows.items():
+            own = [s for (g, t), s in cell_scales.items() if t - g == e and s is not None]
+            screen = _DoseRoundingScreen(outcome_scale([own]))
+            screen.rows({e: row}, "event")
+            self.withheld.extend(screen.withheld)
 
 
 class _ContinuousDiDAggregationMixin:

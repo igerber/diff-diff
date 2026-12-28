@@ -466,6 +466,15 @@ what is reconciled.
   `hausman_cohorts_excluded` caveat in `BusinessReport`), and name any
   left-out cohorts in rendered DR/BR prose.
 
+- **Note:** A Hausman rejection is evidence against PT-All only; PT-Post is
+  not tested. Both reports say so, and call the headline tentative only for a
+  fit with `pt_assumption="all"`. The `parallel_trends` block carries the
+  `pt_assumption` of the fit behind the headline for this check. It is `None`
+  when a supplied Hausman result accompanies another estimator's fit; the
+  reports then say that the test does not show whether the assumption behind
+  the headline fails. It can be weaker than PT-All and stronger than PT-Post,
+  as for `CallawaySantAnna` with not-yet-treated controls.
+
 - **Note:** Pre-trends verdict is a three-bin heuristic, not a field
   convention. DR maps the joint p-value as follows:
 

@@ -34,8 +34,9 @@ sha: <40 characters>
 mergeable: MERGEABLE
 autonomous pushes used: 1 of 4
 eligible: yes
-review file: .../.claude/reviews/ci-review-pr123-<8 characters>.md
+review file: .../.claude/reviews/ci-review-pr123-<8 characters>-<review id>.md
 review url: https://github.com/...
+review id: 1234567890-0123456789ab
 ```
 
 | Outcome | What to do |
@@ -188,9 +189,26 @@ python3 -I .claude/scripts/pr_review_watch.py watch --pr "$PR" --sha "$SHA"
 ### 9. Nothing needed changing
 
 Do not push. Look at `mergeable`, running `watch --once` again if it is `UNKNOWN`. If it is
-`CONFLICTING`, follow "Conflict". If it is `MERGEABLE`, report that the PR is ready for the user's
-label, or already has it. If it is still `UNKNOWN`, report that nothing needs fixing, but that GitHub
+`CONFLICTING`, follow "Conflict". If it is `MERGEABLE`, record that this commit is ready, then report
+that the PR is ready for the user's label, or already has it (then record nothing). If it is still `UNKNOWN`, report that nothing needs fixing, but that GitHub
 has not yet said whether the PR has conflicts.
+
+Recording it puts the PR in front of the user in AgentSpire; it changes nothing on GitHub:
+
+```bash
+PR=123; SHA=0000000000000000000000000000000000000000; REVIEW=1234567890-0123456789ab
+python3 -I .claude/scripts/pr_review_watch.py ready --pr "$PR" --sha "$SHA" --review "$REVIEW"
+```
+
+`SHA` is the commit CI reviewed and you ruled on, `REVIEW` the `review id` printed with that review: if a
+newer review of the same commit has come, it refuses, and that one is to be ruled on first. It also refuses
+when another review has been asked for since, when the PR was reopened since, and when it got another base after
+CI first saw this commit. When the review does not say "Looks good", the user
+wants to know why the label is right all the same: write that with the Write tool to the path that
+`git rev-parse --git-path "ready-reason-$REVIEW.txt"` prints, and add `--reason-file` with that path. For each P0
+and P1, say in a sentence or two why it does not block (your ruling, with its evidence); plain
+sentences, 1,200 characters at most, no Markdown. If it prints `not recorded`, put the reason in the report and
+go on; do not work around it.
 
 ## Conflict
 
