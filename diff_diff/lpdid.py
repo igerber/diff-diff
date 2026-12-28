@@ -949,6 +949,7 @@ class LPDiD(BaseEstimator):
         if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
             return empty_result
 
+        weight = None
         if include_time_fe:
             # Clean-control support: a treated observation at an event time with no
             # clean control has a time fixed effect collinear with the treatment
@@ -961,17 +962,19 @@ class LPDiD(BaseEstimator):
             treated = sample[wn["_entry"]].eq(1.0)
             unsupported = treated & ~event_time.isin(event_time[~treated])
             reason = "no clean control"
-            in_domain = None
+            outside = unsupported & False
             if survey_design is not None and survey_design.weights is not None:
                 # Zero-weight rows stay in the survey design, but cannot supply
                 # either side of a within-period comparison.
-                in_domain = sample[survey_design.weights].astype(float).gt(0)
+                weight = survey_design.weights
+                in_domain = sample[weight].astype(float).gt(0)
                 controls = event_time[in_domain & ~treated]
-                unsupported |= in_domain & treated & ~event_time.isin(controls)
+                outside = in_domain & treated & ~unsupported & ~event_time.isin(controls)
                 reason = "no clean control of positive weight"
-            if bool(unsupported.any()):
-                n_drop = int(unsupported.sum())
-                periods = sorted(event_time[unsupported].unique().tolist())
+            left_out = unsupported | outside
+            if bool(left_out.any()):
+                n_drop = int(left_out.sum())
+                periods = sorted(event_time[left_out].unique().tolist())
                 warnings.warn(
                     f"LPDiD: dropped {n_drop} treated observation(s) with {reason} "
                     f"at event time(s) {periods} (the treatment effect is unidentified there).",
@@ -979,20 +982,27 @@ class LPDiD(BaseEstimator):
                     stacklevel=2,
                 )
                 sample = sample.loc[~unsupported].copy()
+                if weight is not None and bool(outside.any()):
+                    # Outside the estimation domain, but their PSUs were sampled.
+                    sample[weight] = sample[weight].astype(float).mask(
+                        outside[~unsupported].to_numpy(), 0.0
+                    )
                 n_obs = int(len(sample))
                 if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
                     return {**empty_result, "n_obs": n_obs}
-            if in_domain is not None and not bool((in_domain & treated & ~unsupported).any()):
+            if weight is not None:
+                in_domain = sample[weight].astype(float).gt(0)
+                treated = sample[wn["_entry"]].eq(1.0)
                 if not bool((in_domain & treated).any()):
-                    periods = sorted(event_time[treated].unique().tolist())
-                    warnings.warn(
-                        "LPDiD: no treated observation has positive weight "
-                        f"at event time(s) {periods} (the treatment effect is unidentified).",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                return {**empty_result, "n_obs": n_obs}
-
+                    if not bool(left_out.any()):
+                        periods = sorted(sample.loc[treated, wn["_event_time"]].unique().tolist())
+                        warnings.warn(
+                            "LPDiD: no treated observation has positive weight at event "
+                            f"time(s) {periods} (the treatment effect is unidentified).",
+                            UserWarning,
+                            stacklevel=2,
+                        )
+                    return {**empty_result, "n_obs": n_obs}
         design_columns = [
             np.ones(n_obs, dtype=float),
             sample[wn["_entry"]].to_numpy(dtype=float),
@@ -1009,12 +1019,12 @@ class LPDiD(BaseEstimator):
             column_names.append(col)
 
         if include_time_fe:
-            time_dummies = pd.get_dummies(
-                sample[wn["_event_time"]],
-                prefix="time",
-                drop_first=True,
-                dtype=float,
-            )
+            time_dummies = pd.get_dummies(sample[wn["_event_time"]], prefix="time", dtype=float)
+            if weight is not None:
+                # A period without positive weight would be a zero column.
+                in_domain = sample[weight].astype(float).gt(0).to_numpy()
+                time_dummies = time_dummies.loc[:, time_dummies[in_domain].any()]
+            time_dummies = time_dummies.iloc[:, 1:]
             if not time_dummies.empty:
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())

@@ -1839,6 +1839,31 @@ class TestLPDiDSurvey:
         post = result.event_study.query("horizon == 0")
         assert post["n_clusters"].tolist() == [df["unit"].nunique()]
 
+    @pytest.mark.parametrize("fpc", [False, True])
+    def test_unsupported_entries_keep_their_psus(self, fpc):
+        # Four units each: cohorts 3 and 5, controls of weight one (observed through
+        # period 4) and of weight zero. Period 5 has no control of positive weight.
+        rows = []
+        for unit in range(16):
+            cohort = (3, 5, np.inf, np.inf)[unit // 4]
+            for time in range(2, 6 if unit // 4 != 2 else 5):
+                change = (3 if unit // 4 == 0 else 0) + 2 * (unit % 2)
+                rows.append((unit, time, int(time >= cohort), change * (time >= 3), unit // 4 != 3))
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "weight"])
+        df["weight"] = df["weight"].astype(float)
+        df["fpc"] = 16.0
+        design = SurveyDesign(weights="weight", fpc="fpc" if fpc else None, psu="unit")
+        model = LPDiD(pre_window=2, post_window=0, only_event=True, rank_deficient_action="error")
+        with pytest.warns(UserWarning, match=r"positive weight at event time\(s\) \[5\]"):
+            result = model.fit(df, survey_design=design, **_FIT_KW)
+        row = result.event_study.query("horizon == 0").iloc[0]
+        assert row["coefficient"] == pytest.approx(3)
+        assert row["n_clusters"] == 16
+        if fpc:  # all 16 of 16 units were sampled: no sampling error
+            assert row["se"] == pytest.approx(0, abs=1e-12)
+        else:
+            assert row["se"] > 0
+
     # --- reduction / clustering ---
     def test_weights_only_clusters_at_unit(self):
         # Constant weights + weights-only design injects the unit as the PSU, so the
