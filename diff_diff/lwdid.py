@@ -1875,7 +1875,7 @@ class LWDiD(BaseEstimator):
             if cluster == unit:
                 global_cluster_ids = unit_rows.index.to_numpy()
             else:
-                global_cluster_ids = unit_rows.loc[all_units, cluster].to_numpy()
+                global_cluster_ids = unit_rows[cluster].to_numpy()
 
         event_effects: Dict[int, Dict[str, Any]] = {}
         event_influence: Dict[int, np.ndarray] = {}

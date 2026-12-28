@@ -359,6 +359,15 @@ def _refuse_sparse_unit(data: pd.DataFrame, unit: Optional[Hashable], *, owner: 
     )
 
 
+def _labels_like(labels: List[Any], index: pd.Index) -> pd.Index:
+    """``labels`` in the type of ``index``, for a lookup in it (IC-07).
+
+    As a plain list, small integers next to integers above ``2**63`` become ``float64``,
+    which rounds neighbouring labels to the same number.
+    """
+    return pd.Index(labels, dtype=index.dtype, tupleize_cols=False)
+
+
 def _drop_unused_unit_categories(data: pd.DataFrame, unit: Hashable) -> pd.DataFrame:
     """``data`` with unused categories dropped from a categorical ``unit`` column.
 

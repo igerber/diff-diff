@@ -1,0 +1,8 @@
+### Fixed
+- **`SyntheticControl`, `SyntheticDiD` and `LWDiD` keep large integer unit ids apart**: with a
+  `uint64` unit column that holds both small ids and ids above `2**63`, the units were looked up
+  with a plain list, which numpy reads as `float64`. Neighbouring large ids were rounded to the same
+  number, so a unit could be given another unit's outcomes, or its cluster in `LWDiD` with a
+  `cluster` column other than the unit, without an error. The conformal tests and intervals of
+  `SyntheticControl` read the donors in the same way and are fixed too. Results from such ids should
+  be recomputed. Results with any other unit ids are unchanged. Fixes #1310.
