@@ -1706,14 +1706,12 @@ class TestRankGuardedAnalyticalSE:
 
         return fit
 
-    def test_collinear_only_among_controls(self):
-        """The control fits drop one of the pair, so the treated units are predicted
-        without it and the SE says so. Checked against derivatives of the ATT."""
+    def test_collinear_pair(self):
+        """Every fit drops one of the pair, and the SE says so. Checked against
+        derivatives of the ATT."""
         data = generate_ddd_data(n_per_cell=25, seed=42, add_covariates=True)
         n = len(data)
-        controls = ~((data["group"] == 1) & (data["partition"] == 1))
-        noise = np.random.default_rng(0).normal(size=n)
-        data["aged"] = np.where(controls, 2.0 * data["age"], noise)
+        data["aged"] = 2.0 * data["age"]
         fit = self._survey_fit(data, "reg", ["age", "aged"])
         expected = derivative_se(lambda w: fit(w).att, n)
         assert fit(np.ones(n)).se == pytest.approx(expected * np.sqrt(n / (n - 1)), rel=1e-5)
@@ -1747,8 +1745,10 @@ class TestRankGuardedAnalyticalSE:
 
     @pytest.mark.parametrize("method", ["reg", "dr"])
     def test_collinear_only_among_treated_pre(self, method):
-        # The fit of that cell drops a column; the result equals the limit of a
-        # nearly collinear pair, which every fit keeps.
+        # The comparison groups cover both covariates, which is all "reg" needs: the
+        # result equals the limit of a nearly collinear pair. "dr" also fits an outcome
+        # regression on that cell, which does not cover the treated rows of the other
+        # period.
         data = generate_ddd_data(n_per_cell=200, seed=42, add_covariates=True)
         rng = np.random.default_rng(0)
         mask = (data["group"] == 1) & (data["partition"] == 1) & (data["time"] == 0)
@@ -1777,6 +1777,9 @@ class TestRankGuardedAnalyticalSE:
                 post="time",
                 covariates=["age", "aged_near"],
             )
+        if method == "dr":
+            assert np.isnan(r_guard.att) and np.isnan(r_guard.se)
+            return
         assert np.isfinite(r_guard.se) and r_guard.se > 0  # not 1e17 garbage
         np.testing.assert_allclose(r_guard.se, r_full.se, rtol=1e-3)
         np.testing.assert_allclose(r_guard.att, r_full.att, rtol=1e-6)

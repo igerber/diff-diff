@@ -548,6 +548,15 @@ class TestBalancedPanelWarning:
             unbalanced_warnings = [x for x in w if "unbalanced" in str(x.message).lower()]
             assert len(unbalanced_warnings) > 0
 
+    def test_warning_when_every_unit_misses_one_period(self):
+        """Equal row counts per unit do not make a panel balanced."""
+        data = generate_staggered_data(n_units=50, n_periods=10)
+        data = data[data["time"] != data["unit"] % 10]
+        assert data.groupby("unit")["time"].nunique().eq(9).all()
+
+        with pytest.warns(UserWarning, match="Unbalanced panel detected"):
+            _bacon_fit(data, outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+
     def test_balanced_panel_no_warning(self):
         """Test that balanced panel does not trigger warning."""
         data = generate_staggered_data()

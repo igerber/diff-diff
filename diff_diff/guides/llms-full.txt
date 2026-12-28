@@ -87,6 +87,10 @@ did.fit(
 ) -> DiDResults
 ```
 
+`unit=` lets the fit detect a single treated or comparison unit. A survey fit counts the PSUs
+instead when the design names them, and replicate weights are not checked. With every variance
+option, a column name absent from `data` raises `ValueError`.
+
 The `time=` alias for `post=` (`time=` is now the calendar column of a Conley fit) and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
 
 **Usage:**
@@ -978,7 +982,7 @@ HeterogeneousAdoptionDiD(
     d_lower: float | None = None,      # Support infimum; auto-detected when None
     kernel: str = "epanechnikov",      # Local-linear kernel
     alpha: float = 0.05,
-    vcov_type: str | None = None,      # Mass-point only: "classical" (default) or "hc1"
+    vcov_type: str | None = None,      # Mass-point only: "classical" (default at d_lower > 0) or "hc1" (default at d_lower = 0)
     cluster: str | None | False = None,  # Cluster column for cluster-robust SEs (all designs; event-study adds a cluster-robust sup-t band); False = accepted no-op. cluster= + survey_design= rejected
     n_bootstrap: int = 999,            # Multiplier-bootstrap iterations for sup-t bands (event-study, when weighted/survey OR clustered)
     seed: int | None = None,
@@ -1040,7 +1044,9 @@ print(es.aggregate('event_study').to_dataframe())   # unified EventStudyResults 
 
 **Staggered panels.** On multi-cohort multi-period panels (the event-study mode), `fit()` auto-filters to the last treatment cohort plus never-treated units (paper Appendix B.2) and emits a `UserWarning` naming kept/dropped counts. The estimand is then a **last-cohort-only WAS**, not a multi-cohort average. For full multi-cohort staggered support, see `ChaisemartinDHaultfoeuille`.
 
-**Mass-point + survey constraint.** When fitting `design="mass_point"` with `survey_design=SurveyDesign(...)`, `vcov_type="hc1"` is required: the survey path composes the standard error via Binder-TSL on the HC1-scale influence function, so the default classical sandwich path raises `NotImplementedError` — on both the static path and the event-study path (the event-study rejection fires regardless of `cband`, since the Binder-TSL analytical SE consumes the HC1-scaled IF either way). The one exception is `cluster=`: a clustered mass-point fit resolves to the CR1 sandwich regardless of `vcov_type` (and uses the clustered sup-t band), so there is no classical-vs-HC1 mismatch. Passing `vcov_type="hc1"` is a safe default on weighted survey + sup-t examples since `vcov_type` is unused on the continuous designs (CCT-2014 robust SE is the only formula there).
+**Mass-point + survey constraint.** When fitting `design="mass_point"` with `survey_design=SurveyDesign(...)`, `vcov_type="hc1"` is required: the survey path composes the standard error via Binder-TSL on the HC1-scale influence function, so the classical sandwich (the default at `d_lower > 0`) raises `NotImplementedError` — on both the static path and the event-study path (the event-study rejection fires regardless of `cband`, since the Binder-TSL analytical SE consumes the HC1-scaled IF either way). The one exception is `cluster=`: a clustered mass-point fit resolves to the CR1 sandwich regardless of `vcov_type` (and uses the clustered sup-t band), so there is no classical-vs-HC1 mismatch. Passing `vcov_type="hc1"` is a safe default on weighted survey + sup-t examples since `vcov_type` is unused on the continuous designs (CCT-2014 robust SE is the only formula there).
+
+**Untreated units and a gap above 0.** When units with dose 0 sit next to doses that start well above 0 (or doses are rounded to a few values), the continuous design can stop with a `ValueError` ("too few distinct doses near 0 ...", with the counts). A fit that runs gives a `UserWarning` if the gap above 0 is wider than the span of the lowest 21 distinct positive doses (the baseline depends on the fit across the gap), or if a local polynomial fit has fewer distinct doses than coefficients (result depends on rounding error). If the units at dose 0 are untreated, use `HeterogeneousAdoptionDiD(design="mass_point")`: the estimate is `(mean(dY) - mean(dY of untreated)) / mean(D)`, `target_parameter` is `"WAS"`, and Assumptions 5/6 are not needed. `"auto"` never selects it. `vcov_type` defaults to `"hc1"` here (`"classical"` is wrong when the effect per dose unit varies); with fewer than about 15 untreated units the interval is too narrow; with one untreated (or one treated) unit or cluster, or an SE at rounding level, the inference is NaN with a warning.
 
 ### RegressionDiscontinuity
 
@@ -1797,7 +1803,7 @@ Returned by `CallawaySantAnna.fit()`.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell |
+| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell; `"uncovered_covariates"` means that the comparison units do not cover the covariates of the treated units (e.g. a region without comparison units): merge categories or drop the covariate |
 | `att` | `float` | Overall ATT |
 | `se` | `float` | SE of overall ATT |
 | `t_stat` | `float` | T-statistic |
@@ -2154,7 +2160,7 @@ Single-period results container for `HeterogeneousAdoptionDiD`. The table below 
 | `conf_int` | `tuple[float, float]` | Confidence interval |
 | `alpha` | `float` | CI level used at fit time |
 | `design` | `str` | Resolved design: `"continuous_at_zero"`, `"continuous_near_d_lower"`, or `"mass_point"` |
-| `target_parameter` | `str` | `"WAS"` (Design 1') or `"WAS_d_lower"` (Design 1 / mass-point) |
+| `target_parameter` | `str` | `"WAS"` (Design 1', and mass-point at `d_lower = 0`) or `"WAS_d_lower"` (Design 1 / mass-point) |
 | `d_lower` | `float` | Support infimum (`0.0` on Design 1', `min(d)` otherwise) |
 | `dose_mean` | `float` | `D_bar = (1/G) * sum(D_{g,2})` |
 | `n_obs` | `int` | Units contributing to estimation |
@@ -2325,7 +2331,7 @@ dropped no unit by its own complete-case rules (DMLDiD records this; results
 pickled by <= 3.12.0 carry no record and are refused). Gaps the estimator
 itself could not fill are handled rather than raised, each with a
 `UserWarning`, keyed on the cells' `skip_reason` (`missing_period`,
-`zero_treated_control`, `zero_weight_mass`): a cohort with no estimable post
+`zero_treated_control`, `zero_weight_mass`, `uncovered_covariates`): a cohort with no estimable post
 cell under the anticipation window is dropped from the table and the cohort
 shares for every `type` (`did`'s first-period drop), and a cohort that keeps
 one estimable post cell has its absent cells carved out, so `"overall"` /
@@ -2665,7 +2671,8 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 ```python
 from diff_diff import PowerAnalysis, compute_mde, compute_power, compute_sample_size, simulate_power
 
-# Class-based interface
+# Class-based interface. alternative='less' tests for a decrease: pass negative effects;
+# mde() then returns a positive .mde and .effect_size == -mde, and power_curve() defaults to negatives
 pa = PowerAnalysis(alpha=0.05, power=0.80, alternative='two-sided')
 mde_result = pa.mde(n_treated=50, n_control=50, sigma=1.0)
 sample_result = pa.sample_size(effect_size=0.5, sigma=1.0)
@@ -3372,7 +3379,7 @@ modes:
 
 `DifferenceInDifferences(vcov_type="conley").fit(..., unit="<col>")` is
 supported. `unit` is a fit-time kwarg (NOT on `__init__`;
-unused unless Conley is set; not part of `get_params()` / `set_params()`)
+required with Conley, optional otherwise; not part of `get_params()` / `set_params()`)
 mirroring `TwoWayFixedEffects.fit(unit=...)`. On a panel that spans more than
 two dates, static fits of both classes also need `time="<calendar col>"`: the
 0/1 `post` column does not say which rows belong to the same period.

@@ -55,6 +55,7 @@ from scipy.optimize import linprog
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import uncovered_covariates, uncovered_message
 from diff_diff.bootstrap_utils import warn_bootstrap_failure_rate
 from diff_diff.changes_in_changes_results import ChangesInChangesResults
 from diff_diff.utils import (
@@ -439,6 +440,20 @@ def _qdid_point(cells: Dict[str, np.ndarray], quantiles: np.ndarray) -> Tuple[fl
     return att, q1 - q0
 
 
+def _uncovered(
+    cells: Dict[str, np.ndarray], covariates: Optional[List[str]] = None
+) -> Optional[Tuple[str, ...]]:
+    """Covariates of the treated pre-period rows that a comparison cell does not cover.
+
+    Both quantile-regression fits of the comparison group are evaluated at the
+    treated pre-period rows, so each of the two cells has to cover them.
+    """
+    found: List[str] = []
+    for key in ("x00", "x01"):
+        found.extend(uncovered_covariates(cells["x10"], cells[key], covariates) or ())
+    return tuple(dict.fromkeys(found)) or None
+
+
 def _cic_point_cov(
     cells: Dict[str, np.ndarray], quantiles: np.ndarray
 ) -> Optional[Tuple[float, np.ndarray, np.ndarray, np.ndarray]]:
@@ -456,8 +471,11 @@ def _cic_point_cov(
     Returns ``(att, qte, y0t_sorted, envelope_flags)`` - the flags mark
     observations outside their conditional quantile envelope for the
     fit-level support diagnostic (ignored by the bootstrap) - or ``None``
-    when any quantile-regression LP fails.
+    when any quantile-regression LP fails or a comparison cell does not cover
+    the treated covariates.
     """
+    if _uncovered(cells) is not None:
+        return None
     coefs00 = _rq_fit(cells["y00"], cells["x00"], _QR_TAU_GRID)
     coefs01 = _rq_fit(cells["y01"], cells["x01"], _QR_TAU_GRID)
     if coefs00 is None or coefs01 is None:
@@ -486,8 +504,11 @@ def _qdid_point_cov(
     Asymmetric quantile types, ported verbatim (qte wart, REGISTRY Note):
     ``q1`` uses R's DEFAULT type-7 on the treated post-period sample while
     ``q0`` is the type-1 quantile of the imputed sample (via ``quantile.ecdf``
-    in R, which reconstructs the sample exactly).
+    in R, which reconstructs the sample exactly). ``None`` as for
+    :func:`_cic_point_cov`.
     """
+    if _uncovered(cells) is not None:
+        return None
     coefs00 = _rq_fit(cells["y00"], cells["x00"], _QR_TAU_GRID)
     coefs01 = _rq_fit(cells["y01"], cells["x01"], _QR_TAU_GRID)
     coefs10 = _rq_fit(cells["y10"], cells["x10"], _QR_TAU_GRID)
@@ -714,7 +735,8 @@ def _bootstrap_replicates(
     rows, and the covariate point functions refit every per-cell quantile
     regression inside each replicate (qte's ``bootiter`` re-runs the whole
     estimator). Replicates with an empty cell - or, on the covariate path, a
-    failed quantile-regression LP - produce a NaN row rather than an
+    failed quantile-regression LP or a comparison cell that does not cover the
+    treated covariates - produce a NaN row rather than an
     exception. The RNG draw sequence is identical with and without covariates
     (the quantile regressions consume no randomness), preserving seed
     determinism.
@@ -1024,10 +1046,25 @@ def _fit_distributional(
         "solver did not converge). This typically indicates degenerate or collinear "
         "covariates; check the covariate design within each 2x2 cell."
     )
-    if kind == "cic":
+    uncovered = _uncovered(cells, covariates) if covariates is not None else None
+    if uncovered is not None:
+        warnings.warn(
+            uncovered_message(
+                estimator_name,
+                [(None, uncovered)],
+                "Each comparison cell (before and after treatment) has to cover the "
+                "treated units observed before treatment.",
+            ),
+            UserWarning,
+            stacklevel=3,
+        )
+    point_fn: Callable[..., Any]
+    if uncovered is not None:
+        att, qte = np.nan, np.full(quantiles.shape[0], np.nan)
+    elif kind == "cic":
         if covariates is None:
             att, qte, _ = _cic_point(cells, quantiles)
-            point_fn: Callable[..., Any] = _cic_point
+            point_fn = _cic_point
         else:
             cic_cov = _cic_point_cov(cells, quantiles)
             if cic_cov is None:
@@ -1050,7 +1087,7 @@ def _fit_distributional(
 
     # ---- bootstrap ----------------------------------------------------------
     n_valid = 0
-    if est.n_bootstrap > 0:
+    if est.n_bootstrap > 0 and uncovered is None:
         rng = np.random.default_rng(est.seed)
         replicates = _bootstrap_replicates(
             point_fn, y, g, t, unit_ids, est.panel, est.n_bootstrap, quantiles, rng, X=X

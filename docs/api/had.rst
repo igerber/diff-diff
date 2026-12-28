@@ -23,7 +23,8 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    Design 1', ``continuous_near_d_lower`` for Design 1) get that baseline as
    the intercept of a local-linear regression at the boundary of the dose
    support. The ``mass_point`` path (Design 1) uses the units at the lowest
-   dose. The estimate is the mean outcome change minus the baseline, divided by
+   dose; on request that can be the untreated units (see below). The estimate
+   is the mean outcome change minus the baseline, divided by
    the mean of ``dose - d_lower`` over all units (survey-weighted when a design
    is given). ``d_lower`` is the lowest dose for Design 1 and 0 for Design 1'.
    The path is auto-detected from the dose distribution.
@@ -42,6 +43,43 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    units. For panels with a never-treated control group and continuous
    treatment, use :class:`~diff_diff.ContinuousDiD` instead. For binary
    reversible treatments, use :class:`~diff_diff.ChaisemartinDHaultfoeuille`.
+
+.. note::
+
+   **Untreated units and a gap above 0.** The Design 1' fit needs doses close to
+   0. If some units are untreated (dose 0) and the other doses start well above 0,
+   or if doses are rounded to a few values, the fit can stop with a ``ValueError``
+   that gives the number of units at dose 0, the next dose and the number of
+   distinct doses near 0. A fit that runs warns in two cases: the gap from 0 to the
+   lowest positive dose is wider than the span of the lowest 21 distinct positive
+   doses, so the baseline depends on the fit across the gap; or a local polynomial fit has fewer
+   distinct doses than coefficients, so rounding error can decide whether the fit
+   runs and what bandwidth it gets. A smaller gap, or milder rounding, gives no
+   warning.
+
+   ``HeterogeneousAdoptionDiD(design="mass_point")`` uses the untreated units as
+   the comparison group. The estimate is the mean outcome change minus that of
+   the untreated units, divided by the mean dose, and ``target_parameter`` is
+   ``"WAS"``. It needs parallel trends between the untreated units and all
+   units, and neither Assumption 5 nor 6. This use of the mass-point design is
+   an extension of the paper, and ``design="auto"`` never selects it.
+   ``vcov_type`` defaults to ``"hc1"`` here, and to ``"classical"`` when the
+   lowest dose is positive. The classical SE assumes homoskedastic
+   structural residuals, which fails for example when the effect per dose unit
+   varies; its 95% interval then covered 67% to 83% in
+   simulation with 80% untreated. The ``"hc1"`` interval covered 85% to 91% with
+   5 untreated units and 93% to 95% with 15 or more. If one side is a single
+   unit or cluster, the estimate is kept and the inference is NaN.
+
+.. note::
+
+   **Interval on the continuous designs.** Its standard error covers the fitted
+   baseline only, as in the paper's Equation 8, and leaves out the sampling
+   variation of the mean outcome change and the mean dose. That is negligible in
+   large samples without untreated units. With many untreated units and an effect
+   per dose unit that varies, the interval is too narrow: with 2,000 units, 30%
+   untreated and doses from 0, coverage was 39% to 84% in simulation. The Registry
+   has the numbers.
 
 .. note::
 
@@ -99,8 +137,8 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    ``V_HC1`` consistently; mixing it with a classical analytical SE
    would silently report a ``V_HC1``-targeted variance under a
    ``classical`` label. Use ``vcov_type="hc1"``
-   explicitly (the constructor default ``vcov_type="classical"``
-   triggers the guard).
+   explicitly (when the lowest dose is positive, the default is classical and
+   triggers the guard; with untreated units as the mass point it is HC1).
 
    ``cluster=`` **+** ``survey_design=`` **deviation.** On both designs,
    ``cluster=`` + ``survey_design=SurveyDesign(...)`` (static and

@@ -54,6 +54,11 @@ Example
    result = pa.mde(n_treated=100, n_control=100, sigma=1.0)
    print(f"MDE: {result.mde:.3f}")
 
+   # One-sided test for a decrease: effects are negative, the MDE stays a size
+   pa_less = PowerAnalysis(alpha=0.05, power=0.80, alternative="less")
+   result = pa_less.mde(n_treated=100, n_control=100, sigma=1.0)
+   print(result.mde, result.effect_size)  # about 0.497 and -0.497
+
    # Required sample size
    result = pa.sample_size(effect_size=0.5, sigma=1.0)
    print(f"Required N: {result.required_n}")

@@ -3383,6 +3383,39 @@ class TestInvalidWeightsCannotHideBehindExclusion:
         assert (4, 3) not in res.group_time_effects, "zero-weight cell should be unsupported"
         assert [w for w in caught if "no pre-treatment period" in str(w.message)] == []
 
+    def test_filtered_out_categorical_units_are_not_zero_weight_units(self):
+        """A categorical unit column keeps the units that were filtered out. pandas 2
+        sums them to 0, which must not count as a unit with zero weight (#1291)."""
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(24), 4),
+                "time": np.tile([1, 2, 3, 4], 24),
+                "cohort": np.repeat([0, 4], 48),
+                "w": 1.0,
+            }
+        )
+        df["y"] = 0.3 * df["time"] + rng.normal(0, 0.2, len(df))
+        df.loc[0, "w"] = 0.0  # one zero-weight row; its unit keeps a positive total
+
+        def fit(unit):
+            return WooldridgeDiD(method="ols").fit(
+                df.assign(unit=unit).query("unit != 23"),
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="cohort",
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+        by_int = fit(df["unit"])
+        by_category = fit(df["unit"].astype("category"))
+        assert np.isfinite(by_int.att)
+        assert by_category.att == pytest.approx(by_int.att, rel=1e-12)
+        assert by_category.se == pytest.approx(by_int.se, rel=1e-12)
+
     @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
     def test_survey_plus_unidentified_cohort_is_refused(self, method):
         """Excluding a cohort under a survey design is DOMAIN estimation, and

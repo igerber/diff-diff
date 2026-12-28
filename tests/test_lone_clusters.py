@@ -246,9 +246,17 @@ def test_the_estimate_is_the_one_a_fit_without_the_unit_column_gives():
     assert withheld._inference_withheld_reason == "the treated side rests on a single unit"
 
 
-def test_did_still_ignores_a_unit_name_that_is_not_in_the_data():
+@pytest.mark.parametrize("unit", ["untt", ""])
+def test_did_rejects_a_unit_name_that_is_not_in_the_data(unit):
     df = make_panel(*GROUPS["treated"])
-    assert did(df, dict(unit="nope")).se == did(df).se
+    with pytest.raises(ValueError, match=f"Unit column '{unit}' not found in data"):
+        did(df, dict(unit=unit))
+
+
+def test_did_formula_rejects_missing_unit_even_with_cluster():
+    df = make_panel(4, 12)
+    with pytest.raises(ValueError, match="Unit column 'untt' not found in data"):
+        DifferenceInDifferences(cluster="unit").fit(df, formula="y ~ d * post", unit="untt")
 
 
 def test_one_treated_cluster_of_several_units():
