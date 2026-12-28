@@ -1398,12 +1398,13 @@ def _mask_zero_weight_doses(
     periods = data[time_col].drop_duplicates().sort_values().tolist()
     if first_treat_col is not None and len(periods) > 2:
         # The event study's last-cohort filter drops earlier cohorts by itself, before the
-        # other checks. The two-period fit has no such filter.
-        earlier = periods[: periods.index(starts[time_col].iloc[-1])]
+        # other checks. The two-period fit has no such filter. 0 means never treated, also
+        # when the periods start at 0.
+        earlier = [p for p in periods[: periods.index(starts[time_col].iloc[-1])] if p != 0]
         zero &= ~data[first_treat_col].isin(earlier)
     donor_rows = data.loc[(data[unit_col] == starts[unit_col].iloc[-1]).to_numpy()]
     donor_dose = dict(zip(donor_rows[time_col], donor_rows[dose_col]))
-    out = data.copy()
+    out = data.copy(deep=False)
     mapped = data[time_col].astype(object).map(donor_dose)
     out[dose_col] = data[dose_col].mask(zero & data[dose_col].notna() & mapped.notna(), mapped)
     if first_treat_col is not None:
@@ -4712,7 +4713,10 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             weight_col_name = getattr(survey, "weights", None)
             if isinstance(weight_col_name, str):
                 # From ``data``: the weight column can be one that is masked in ``panel``.
-                kept = data.loc[data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()]
+                kept = data.loc[
+                    data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy(),
+                    [unit_col, weight_col_name],
+                ]
                 raw_row_w = np.asarray(kept[weight_col_name], dtype=np.float64)
                 raw_weights_unit = _aggregate_unit_weights(kept, raw_row_w, unit_col)
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)

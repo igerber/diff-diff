@@ -5995,6 +5995,21 @@ class TestZeroWeightUnitsAndPanelContract:
         with pytest.raises(ValueError, match="nobody is treated in the first period"):
             self._fit(df, first_treat_col)
 
+    def test_never_treated_marker_on_periods_that_start_at_zero(self):
+        df = self._panel()
+        df["period"] -= 1
+        outside = df.unit == 200
+        df["first"] = np.where(outside, 0, 2)
+        df.loc[outside, "dose"] = 0.0
+        expected = self._fit(df, "first")
+        df.loc[outside & (df.period == 3), "dose"] = 1.0
+        before = df.copy()
+        result = self._fit(df, "first")
+        pd.testing.assert_frame_equal(df, before)
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+        assert result.survey_metadata.df_survey == expected.survey_metadata.df_survey
+
     @pytest.mark.parametrize("outsider_adopts_late", [False, True])
     def test_uneven_periods_warn(self, outsider_adopts_late):
         df = self._panel()
