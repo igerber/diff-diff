@@ -709,10 +709,12 @@ class TestLprobustSingleEval:
 class TestWeightedLprobust:
     """Validation harness for weighted ``lprobust`` (Phase 4.5 A).
 
-    No public weighted-CCF reference exists; the uniform-weights bit-parity
+    nprobust 0.5.0 has no weight argument, and its 1.0.0 ``weights`` have not
+    been compared with this port; the uniform-weights bit-parity
     against the unweighted path is the primary regression lock. Informative-
     weight behavior is validated via MC oracle tests in ``test_had_mc.py``
-    and ``np::npreg`` partial parity in ``test_np_npreg_weighted_parity.py``.
+    and parity with a weighted ``lm`` fit in R of the raw local linear in
+    ``test_np_npreg_weighted_parity.py``.
     """
 
     def _panel(self, seed=42, n=200):

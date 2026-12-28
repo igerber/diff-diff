@@ -1775,10 +1775,10 @@ class LWDiD(BaseEstimator):
         follows the staggered storage contract (integer event-time keys,
         position-difference convention).
 
-        Reference anchors are the transformation's nominal anchors
-        (``-1`` for demean/demeanq, ``-2, -1`` for detrend/detrendq)
-        restricted to genuinely observed relative times: an unobserved
-        anchor is never synthesized.
+        Reference anchors are the last pre-treatment event times that occur
+        in the data: one for demean/demeanq, two for detrend/detrendq
+        (``-1``, or ``-2, -1``, on consecutive periods). An unobserved
+        event time is never synthesized.
 
         Returns
         -------
@@ -1824,9 +1824,8 @@ class LWDiD(BaseEstimator):
                         f"datetime/Period values."
                     )
                 relative_of[t] = int(round(rel))
-        nominal_anchors = (-1,) if self.rolling in ("demean", "demeanq") else (-2, -1)
-        observed_relative = set(relative_of.values())
-        reference_periods = tuple(r for r in nominal_anchors if r in observed_relative)
+        n_anchors = 1 if self.rolling in ("demean", "demeanq") else 2
+        reference_periods = tuple(sorted(r for r in relative_of.values() if r < 0)[-n_anchors:])
 
         unit_rows = df.drop_duplicates(subset=[unit], keep="first").set_index(unit)
         all_units = unit_rows.index.to_list()

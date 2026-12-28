@@ -49,6 +49,7 @@ from diff_diff.two_stage import _compute_gmm_corrected_meat, _LSMRUnconvergedErr
 from diff_diff.utils import (
     ClusterArg,
     _iterative_fe_solve,
+    last_pre_event_time,
     resolve_tail_df,
     safe_inference,
     validate_anticipation,
@@ -1876,7 +1877,9 @@ class SpilloverDiD(BaseEstimator):
         semantic honors the library's no-silent-data-drop policy. When ``None``, the helper
         auto-detects the bin set from observed K values. Event time is
         measured from the anticipation-adjusted onset ``g - anticipation``
-        and the reference period is ``-1`` on that clock (calendar period
+        and the reference period is ``-1`` on that clock, or the last
+        negative event time in the data when ``-1`` does not occur, for
+        example ``-2`` with periods two apart (calendar period
         ``g - 1 - anticipation``; ``TwoStageDiD`` labels that period
         ``-1 - anticipation``, so raw SpilloverDiD event times are
         ``anticipation`` higher than ``TwoStageDiD``'s).
@@ -3030,7 +3033,11 @@ class SpilloverDiD(BaseEstimator):
             # anticipation, the same period TwoStageDiD omits (which it
             # labels -1 - anticipation on its unadjusted clock). Subtracting
             # anticipation here as well would shift the reference twice.
-            ref_period = -1
+            # When -1 does not occur (periods two apart), the reference is the
+            # last pre-treatment event time that does.
+            ref_period = last_pre_event_time(
+                np.concatenate([K_direct_binned, K_spill_binned]), anticipation=0
+            )
             # Event-time grid:
             #   - With horizon_max: [-H, ..., +H].
             #   - With None: auto-detect from observed finite K values across
@@ -3640,7 +3647,7 @@ class SpilloverDiD(BaseEstimator):
         # singular A_22 would otherwise flow a garbage inverse (~1e13) into the
         # SE. `_rank_guarded_inv` truncates redundant directions on the
         # equilibrated Gram -> finite SE on the identified subspace (NaN at
-        # rank 0), matching the covariate IF rank-guard. A_22_kept is already
+        # rank 0). A_22_kept is already
         # column-dropped upstream; this is the within-kept near-singular guard
         # (its rank-0 all-NaN return composes with the (k,k) re-inflation below).
         bread_kept, n_dropped, _, dropped = _rank_guarded_inv(A_22_kept, return_dropped=True)
