@@ -9303,11 +9303,17 @@ unequal selection probabilities).
 - **Note:** (limit of the solver for long chains) Differences in the outcome that are close to
   its floating-point resolution can be lost without a warning when this solver finishes the
   fit. With outcomes up to 7e16 and effects of 1 to 4, `ImputationDiD` and `TwoStageDiD`
-  returned an ATT of 6.5 instead of 2.5, where the iteration returned 2.44 with a warning; with
-  outcomes up to 3e14 it was 2.484, and up to 1e9 it was 2.5. No check of the outcomes alone
-  recognizes every such panel. Accepted, because it takes effects some 14 orders of magnitude
-  below the largest outcome. A change of units does not help; subtracting a level that all
-  outcomes share does.
+  returned an ATT of 6.5 instead of 2.5, where the iteration returned 2.44 with a warning;
+  with outcomes up to 3e14 it was 2.484, and up to 1e9 it was 2.5. What counts is the size of
+  the fitted effects, which can add up along a chain to far more than the largest outcome:
+  where all but the first unit of a chain of 6,000 periods rose by the same amount, the ATT
+  was 2.5 with rises up to 2.7e11 but 3.5 with 4.4e12, some 12 orders of magnitude above the
+  effects. The iteration returned 54 with rises of 1e3 and 2.2e11 with 4.4e12 there, with a
+  warning. On the same panel the SE of `TwoStageDiD` drifts earlier, 0.471 instead of 0.395 at
+  1.7e10 and 66 at 4.4e12; the numbers are the same after the iteration, but only that warned.
+  No check of the outcomes alone recognizes every such panel. Accepted, because it takes
+  effects some 12 to 14 orders of magnitude below the largest outcome (10 for that SE). A
+  change of units does not help; subtracting a level that all outcomes share does.
 - **Note:** The MAP inner loop factorizes each absorbed dimension once
   (`pd.factorize`) and forms group means via `np.bincount` accumulation. Plain
   summation is not Kahan-compensated the way pandas `groupby().mean()` is, so
