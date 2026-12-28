@@ -1717,13 +1717,6 @@ class LPDiD(BaseEstimator):
             # re-checks below; this just moves the public error before first access.
             if not isinstance(survey_design, SurveyDesign):
                 raise TypeError("survey_design must be a SurveyDesign instance")
-            for _col in self._survey_columns(survey_design):
-                if isinstance(_col, str) and (_col.startswith("_") or _col == "horizon"):
-                    raise ValueError(
-                        f"survey_design column '{_col}' collides with an LPDiD "
-                        "reserved/internal name (names starting with '_' or named "
-                        "'horizon' are reserved by the estimator); rename it."
-                    )
             resolved_panel, _, _, _ = _resolve_survey_for_fit(survey_design, data, "analytical")
             if resolved_panel.weight_type != "pweight":
                 raise ValueError(
