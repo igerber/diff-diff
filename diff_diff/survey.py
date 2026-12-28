@@ -1478,7 +1478,7 @@ def _warn_lonely_psu(
         elif lonely_psu == "certainty":
             msg = (
                 f"Only {n_psu} PSU(s) found (unstratified design). "
-                "Treated as certainty PSU; variance will be NaN."
+                "Treated as certainty PSU; design-based variance will be NaN."
             )
         else:
             msg = (

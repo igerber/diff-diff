@@ -22,13 +22,6 @@ def test_fpc_error_names_the_callers_stratum():
         SurveyDesign(weights="w", strata="region", psu="psu", fpc="fpc").resolve(data)
 
 
-def test_single_certainty_psu_warning_does_not_promise_a_zero_contribution():
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        SurveyDesign(weights="w", psu="one", lonely_psu="certainty").resolve(_data())
-    assert any("variance will be NaN" in str(w.message) for w in caught)
-
-
 def _panel():
     # 24 units, 6 periods; units 0-3 treated from period 4.
     unit, time = np.repeat(np.arange(24), 6), np.tile(np.arange(6), 24)
@@ -66,3 +59,20 @@ def test_synthetic_did_names_the_callers_stratum(variance_method, fpc, region, m
         SyntheticDiD(variance_method=variance_method, n_bootstrap=50, seed=1).fit(
             data, "y", "d", "unit", "time", post_periods=[4, 5], survey_design=design
         )
+
+
+def test_single_certainty_psu_warning_agrees_with_the_standard_errors():
+    data = _panel().assign(one=0)
+    design = SurveyDesign(weights="w", psu="one", lonely_psu="certainty")
+    message = "certainty PSU; design-based variance will be NaN"
+    with pytest.warns(UserWarning, match=message):
+        did = DifferenceInDifferences().fit(
+            data, outcome="y", treatment="d", post="post", survey_design=design
+        )
+    assert np.isnan(did.se)
+    # The placebo permutes units, so it does not need between-PSU variation.
+    with pytest.warns(UserWarning, match=message):
+        placebo = SyntheticDiD(variance_method="placebo", n_bootstrap=50, seed=1).fit(
+            data, "y", "d", "unit", "time", post_periods=[4, 5], survey_design=design
+        )
+    assert placebo.se > 0
