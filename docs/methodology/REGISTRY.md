@@ -6828,6 +6828,12 @@ reports the selected pair alongside `J_IMSE`, `J_MV`, the implied scale
   places the ceiling over the rescaled product, so `RDPlot` applies that
   paper-faithful ceiling and supports per-side scale pairs; integer-product
   configs remain golden-identical to R.
+- **Deviation from R (last bin edge):** R computes the last edge of a side as
+  `start + J * (range / J)` (for quantile spacing, the last probability as
+  `J * (1 / J)`), which can round to just below the end of the side. Units at
+  the end then go to an extra bin with `NA` edges that the plot does not show.
+  `RDPlot` sets the last edge to the end of the side. Results differ from R only
+  where this rounding occurs, e.g. 49 bins on a range of 1.
 - **Deviation from R (covs message):** R prints an unconditional `message()`
   whenever `covs=` is used with the global fit; that caveat lives in the
   `fit()` docstring instead of an unavoidable runtime warning.
