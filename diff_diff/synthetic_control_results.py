@@ -1434,6 +1434,9 @@ class SyntheticControlResults(BaseResults):
         else:
             self._loo_status = "all_refits_failed"
         self._loo_df = pd.DataFrame(ordered, columns=self._LOO_COLS)
+        # object: next to the baseline's None, integer ids would become floats, which merge
+        # ids above 2**53.
+        self._loo_df["dropped_unit"] = pd.Series([r["dropped_unit"] for r in ordered], dtype=object)
         return self._loo_df.copy()
 
     def get_leave_one_out_df(self) -> pd.DataFrame:
