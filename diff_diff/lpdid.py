@@ -922,8 +922,8 @@ class LPDiD(BaseEstimator):
         """
         dummies = pd.get_dummies(sample[column], prefix=prefix, dtype=float)
         if weight is not None:
-            in_domain = sample[weight].astype(float).gt(0).to_numpy()
-            dummies = dummies.loc[:, dummies[in_domain].any()]
+            in_domain = sample[weight].astype(float).gt(0).to_numpy(dtype=float)
+            dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
         return dummies.iloc[:, 1:]
 
     def _estimate_sample(
