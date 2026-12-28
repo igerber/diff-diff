@@ -4139,13 +4139,18 @@ the finite-dimensional `p_0` is handled by the variance correction below.
   no weight in training or in the score. If only one PSU of a
   coarser-than-unit design has a positive weight, `fit()` raises a
   `ValueError` that says so, since the fold that holds it would have no
-  weight left to train on. Under a globally-eligible design a CELL with
-  fewer in-cell PSUs than folds (zero-weight PSUs not counted) skips as
-  `cross_fit_degenerate`;
-  if EVERY cell does, the existing all-degenerate check aborts with the
-  generic "Could not estimate any group-time effects" ValueError (raised
-  before the consolidated skip warning; no skip detail in the message) —
-  remediation there is fewer folds.
+  weight left to train on.
+  With `survey_design=`, both panel and repeated cross-section fits count
+  PSUs with positive weight again within each group-time cell. For example,
+  a PSU whose only positive-weight units belong to another cohort takes
+  no fold of its own here. With at least two such active PSUs, the cell
+  uses the smaller of their count and the design-wide fold limit. A warning
+  reports how many cells use fewer folds. The count for each draw is in
+  `cross_fit_diagnostics[(g, t)]["n_folds"]`. The full design still enters
+  the variance. A single active PSU cannot be split and the cell skips as
+  `cross_fit_degenerate`. With bare `cluster=`, a cell with fewer PSUs than
+  the design-wide fold limit still skips. If every cell skips, the fit raises
+  "Could not estimate any group-time effects".
   The same `seed` yields DIFFERENT folds with vs without a coarse PSU
   design (different RNG consumption — a config change, not a
   reproducibility break); `diagnostics["psu_folds"]` records the mode.
@@ -4175,7 +4180,7 @@ the finite-dimensional `p_0` is handled by the variance correction below.
 - Few treated units per cell: all bounds carry powers of `1/p_0`; a one-treated
   cell dies as `cross_fit_degenerate` (singleton stratum) — see the
   D-stratification Note.
-- Cell smaller than `n_folds`: `assign_folds` raises → `cross_fit_degenerate`.
+- Cell smaller than its effective fold count: `assign_folds` raises → `cross_fit_degenerate`.
 - Empty untreated training complement: `cross_fit_predict` raises
   `DegenerateFoldError` → `cross_fit_degenerate`.
 - All-pre-treatment estimable cells: the fit survives (≥1 finite cell) but the
