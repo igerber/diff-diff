@@ -5983,6 +5983,46 @@ class TestZeroWeightUnitsAndPanelContract:
         np.testing.assert_allclose(result.att, expected.att)
         np.testing.assert_allclose(result.se, expected.se)
 
+    @pytest.mark.parametrize("first_treat_col", [None, "first"])
+    def test_treatment_that_ends_is_refused(self, first_treat_col):
+        """The outsider's dose used to stop this fit; its own doses must do so now."""
+        df = self._panel()
+        df = df[df.period.isin([2, 3])].copy()
+        outside = df.unit == 200
+        ends = df["dose"].to_numpy().reshape(-1, 2)[:, ::-1].ravel()
+        df["dose"] = np.where(outside, df["dose"], ends)
+        df["first"] = np.where(outside, 3, 2)
+        with pytest.raises(ValueError, match="nobody is treated in the first period"):
+            self._fit(df, first_treat_col)
+
+    @pytest.mark.parametrize("outsider_adopts_late", [False, True])
+    def test_uneven_periods_warn(self, outsider_adopts_late):
+        df = self._panel()
+        if outsider_adopts_late:
+            df.loc[(df.unit == 200) & (df.period == 3), "dose"] = 0.0
+        kw = dict(survey_design=SurveyDesign(weights="w"))
+        est = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1")
+        args = ("y", "dose", "period", "unit")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            est.fit(df, *args, **kw)
+        assert not any("not one apart" in str(w.message) for w in caught)
+        df["period"] = df["period"].replace(4, 5)
+        with pytest.warns(UserWarning, match="Event times count periods") as record:
+            result = est.fit(df, *args, **kw)
+        assert result.event_times.tolist() == [-2, 0, 1]
+        (warning,) = [w for w in record if "not one apart" in str(w.message)]
+        assert warning.filename == __file__
+        assert "trends_lin" not in str(warning.message)
+
+    def test_uneven_periods_warn_about_the_trend(self):
+        df = self._panel()
+        df["period"] = df["period"].replace(4, 5)
+        with pytest.warns(UserWarning, match="part of each unit's trend stays"):
+            HeterogeneousAdoptionDiD(design="mass_point").fit(
+                df, "y", "dose", "period", "unit", trends_lin=True
+            )
+
     def test_design_column_can_be_the_adoption_date(self):
         df = self._panel()
         late = df.unit >= 180
