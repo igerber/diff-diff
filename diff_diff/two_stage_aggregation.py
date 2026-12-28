@@ -523,6 +523,7 @@ class _TwoStageAggregationMixin:
                 first_treat,
                 wc,
                 domain_weights,
+                self.anticipation,
             )
             balanced_cohorts = self._balanced_cohorts(
                 cohort_rel_times,
@@ -1557,10 +1558,13 @@ class _TwoStageAggregationMixin:
         first_treat: str,
         working_cols: Optional[Mapping[str, str]] = None,
         survey_weights: Optional[np.ndarray] = None,
+        anticipation: int = 0,
     ) -> Dict[Any, Set[int]]:
         """Build mapping of cohort -> set of observed relative times.
 
         Rows of survey weight zero are outside the estimation domain and do not count.
+        A cohort with no untreated period (before ``-anticipation``) has no
+        identified effect and is left out.
         """
         wc = working_cols or _TS_WORKING_COLS
         treated_mask = ~df[wc["never_treated"]].values.astype(bool)
@@ -1574,7 +1578,7 @@ class _TwoStageAggregationMixin:
             h = rt_vals[i]
             if np.isfinite(h):
                 result.setdefault(ft_vals[i], set()).add(int(h))
-        return result
+        return {g: times for g, times in result.items() if min(times) < -anticipation}
 
     def _replay_replicate_inference(
         self,
