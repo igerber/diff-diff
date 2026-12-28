@@ -1381,9 +1381,10 @@ class PowerAnalysis:
 
     Critical values use the **normal (z)** distribution following Bloom (1995):
     ``MDE = (z_{1-alpha/2} + z_{kappa}) * SE`` for a two-sided test, with kappa the target power
-    (``z_{1-alpha}`` replaces ``z_{1-alpha/2}`` for a one-sided test).
-    This is a large-sample approximation to Burlig et al.'s t-based multiplier (their Eq. 1) and is
-    mildly anti-conservative for very small numbers of units.
+    (``z_{1-alpha}`` replaces ``z_{1-alpha/2}`` for a one-sided test). The two-sided form leaves out
+    the chance of rejecting in the wrong direction, which is negligible at the usual target power.
+    The normal distribution is a large-sample approximation to Burlig et al.'s t-based multiplier
+    (their Eq. 1) and is mildly anti-conservative for very small numbers of units.
 
     The variance is the **within-unit equicorrelated special case of Burlig,
     Preonas & Woerman (2020), Eq. 2** (psi^B = psi^A = psi^X = rho * sigma^2), for
