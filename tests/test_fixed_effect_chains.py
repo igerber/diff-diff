@@ -327,6 +327,14 @@ class TestDemeaning:
             du.demean_by_groups(f, ["z", "y"], ["unit", "t"], suffix="_dm", weights=weights)
         assert len(takeovers) == 1
 
+    def test_warning_names_only_the_columns_that_gave_up(self):
+        """Weights that rule the solver out say nothing about a column that converged."""
+        f = _chain()
+        f["z"], w = 0.0, np.ones(len(f))
+        w[0] = 1e10
+        with pytest.warns(UserWarning, match=r"variables: \['y'\]\) did not converge"):
+            du.demean_by_groups(f, ["y", "z"], ["unit", "t"], suffix="_dm", weights=w)
+
     def test_tiny_numbers_beside_a_large_block(self, refused, takeovers, recwarn):
         """1e-143 beside 1e24, within the contract's range: both parts come out right."""
         f = _chain_beside_a_large_block()

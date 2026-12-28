@@ -5033,15 +5033,17 @@ def demean_by_groups(
         iters_last, label, tol_last = _iters, "", tol
 
     unfinished = [it < 0 for it in iters_last]
+    gave_up = any(unfinished)
     # Scanned only when needed: most calls converge.
-    finite = [any(unfinished) and bool(np.isfinite(x).all()) for x in demeaned_values]
+    finite = [gave_up and bool(np.isfinite(x).all()) for x in demeaned_values]
     if any(late and ok for late, ok in zip(unfinished, finite)) and (
         residuals or all(_similar_in_size(x0, weights) for x0, ok in zip(x_cols, finite) if ok)
     ):
         # All columns, not only the late ones: ``tol`` is absolute, so a column in small
         # units can count as converged while it is as far off as they are.
         system = _FixedEffectSystem(codes_list, n_groups_list, weights, max_iter)
-        for j in range(len(demeaned_values)):
+        # Weights that rule the solver out say nothing about the columns that converged.
+        for j in range(len(demeaned_values)) if system.solvable else ():
             finished = system.remove(x_cols[j]) if finite[j] else None
             unfinished[j] = finished is None
             if finished is not None:
