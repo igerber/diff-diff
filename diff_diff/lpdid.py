@@ -959,18 +959,16 @@ class LPDiD(BaseEstimator):
             # regression-adjustment path's event-time identification check.
             event_time = sample[wn["_event_time"]]
             treated = sample[wn["_entry"]].eq(1.0)
+            unsupported = treated & ~event_time.isin(event_time[~treated])
+            reason = "no clean control"
+            in_domain = None
             if survey_design is not None and survey_design.weights is not None:
-                # Zero-weight rows belong to the survey design but cannot supply
+                # Zero-weight rows stay in the survey design, but cannot supply
                 # either side of a within-period comparison.
-                positive = sample[survey_design.weights].astype(float).gt(0)
-                supported = set(event_time[positive & treated].unique()) & set(
-                    event_time[positive & ~treated].unique()
-                )
-                reason = "missing positive weight on treated entries or clean controls"
-            else:
-                supported = set(event_time[~treated].unique())
-                reason = "no clean control"
-            unsupported = treated & ~event_time.isin(supported)
+                in_domain = sample[survey_design.weights].astype(float).gt(0)
+                controls = event_time[in_domain & ~treated]
+                unsupported |= in_domain & treated & ~event_time.isin(controls)
+                reason = "no clean control of positive weight"
             if bool(unsupported.any()):
                 n_drop = int(unsupported.sum())
                 periods = sorted(event_time[unsupported].unique().tolist())
@@ -984,6 +982,16 @@ class LPDiD(BaseEstimator):
                 n_obs = int(len(sample))
                 if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
                     return {**empty_result, "n_obs": n_obs}
+            if in_domain is not None and not bool((in_domain & treated & ~unsupported).any()):
+                if not bool((in_domain & treated).any()):
+                    periods = sorted(event_time[treated].unique().tolist())
+                    warnings.warn(
+                        "LPDiD: no treated observation has positive weight "
+                        f"at event time(s) {periods} (the treatment effect is unidentified).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                return {**empty_result, "n_obs": n_obs}
 
         design_columns = [
             np.ones(n_obs, dtype=float),

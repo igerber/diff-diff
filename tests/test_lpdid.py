@@ -1823,6 +1823,21 @@ class TestLPDiDSurvey:
             result.event_study["coefficient"], expected.event_study["coefficient"]
         )
 
+    def test_cohort_outside_the_domain_stays_in_the_design(self):
+        # Cohort 1 has weight zero. With one period before it, its units are in the
+        # sample only as treated entries, and their PSUs still count.
+        df = make_lpdid_panel(cohorts=(1, 4), n_per_cohort=8, n_never=8, n_periods=7)
+        df["weight"] = df["first_treat"].ne(1).astype(float)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = LPDiD(pre_window=2, post_window=1).fit(
+                df, survey_design=SurveyDesign(weights="weight"), **_FIT_KW
+            )
+        assert not [w for w in caught if "unidentified" in str(w.message)]
+        assert np.isfinite([result.att, result.se]).all()
+        post = result.event_study.query("horizon == 0")
+        assert post["n_clusters"].tolist() == [df["unit"].nunique()]
+
     # --- reduction / clustering ---
     def test_weights_only_clusters_at_unit(self):
         # Constant weights + weights-only design injects the unit as the PSU, so the
