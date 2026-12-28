@@ -32,6 +32,17 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    ATT\ :sup:`glob` only when SPT holds. See Callaway, Goodman-Bacon & Sant'Anna
    (2024), Assumptions 1–2.
 
+**Standard errors at rounding level.** When the model explains the outcome
+exactly (for example simulated data without noise), a standard error can be pure
+floating-point rounding. A positive standard error of at most ``1e-12`` of the outcome's
+largest magnitude (for ACRT, converted to outcome units per dose) is reported as
+NaN, with its p-value and confidence interval, and one ``RuntimeWarning`` names
+the affected estimates. The point estimates are kept. All doses share one
+outcome magnitude (each slope's cutoff converts it to its own dose units), so an extreme outcome level in one dose group (about ``1e11`` times the
+noise) withholds inference at the others too; subtracting a constant from that
+group's outcomes at every date avoids it. This applies to ``fit()``,
+with or without the bootstrap, and to ``aggregate("event_study")``.
+
 **When to use Continuous DiD:**
 
 - Treatment varies in **intensity or dose** across units (not just binary on/off)
@@ -47,7 +58,7 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
 - With several adoption cohorts, the spline ATT(d) and ACRT(d) are not reported at doses outside
   a cohort's dose range (its lowest to highest modelled dose; under a survey design, among units
   with positive weight). The default grid, chosen before the cells are fitted, stops at the
-  common range of the cohorts that have a post-treatment period and its base period in the panel
+  common range of the cohorts that have a post-treatment period and a base period in the panel
   (one of them whose cells are all skipped can still narrow it; grid points are lost, values are
   not changed). When those ranges do not overlap, the pooled grid is kept, and a dose outside the
   range of a cohort that actually contributes is NaN, with a warning.

@@ -1,0 +1,1531 @@
+{
+ "checks": {
+  "effective_count": true,
+  "mde": true,
+  "over_rejection": true,
+  "planning_covariance": true,
+  "planning_effective_count": true,
+  "planning_pretrend_power": true,
+  "planning_sensitivity_power": true,
+  "rerun_reproduces_dates": true,
+  "selection_effect": false,
+  "sound_design": true
+ },
+ "choice": {
+  "S1_rollout": {
+   "chosen_realized_power": 0.6768499999999998,
+   "estimators": [
+    "CallawaySantAnna",
+    "SunAbraham",
+    "ImputationDiD",
+    "StackedDiD"
+   ],
+   "n_exact_ties": 0,
+   "n_histories": 100,
+   "n_mde_consistent": 100,
+   "n_mde_repeated": 84,
+   "n_mde_reported_by_both": 84,
+   "n_no_pick": 0,
+   "n_picks": 100,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 100,
+   "n_reruns": 100,
+   "n_units_verdict_flips": 16,
+   "near_duplicates": [],
+   "picks": {
+    "CallawaySantAnna": 24,
+    "ImputationDiD": 71,
+    "StackedDiD": 4,
+    "SunAbraham": 1
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.6373417721518988,
+    "ImputationDiD": 0.7220422535211267,
+    "StackedDiD": 0.69675,
+    "SunAbraham": 0.6427472527472526
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S1",
+   "selection_effect": -0.02305949784392823,
+   "selection_effect_check": false,
+   "selection_effect_lower": -0.04596187320805854,
+   "selection_effect_se": 0.011684885389862405
+  },
+  "S4_rollout": {
+   "chosen_realized_power": 0.7501999999999999,
+   "estimators": [
+    "CallawaySantAnna",
+    "SunAbraham",
+    "ImputationDiD",
+    "StackedDiD"
+   ],
+   "n_exact_ties": 0,
+   "n_histories": 100,
+   "n_mde_consistent": 100,
+   "n_mde_repeated": 76,
+   "n_mde_reported_by_both": 76,
+   "n_no_pick": 0,
+   "n_picks": 100,
+   "n_picks_lost": 0,
+   "n_rerun_reproduces_dates": 100,
+   "n_reruns": 100,
+   "n_units_verdict_flips": 24,
+   "near_duplicates": [],
+   "picks": {
+    "CallawaySantAnna": 25,
+    "ImputationDiD": 63,
+    "StackedDiD": 8,
+    "SunAbraham": 4
+   },
+   "realized_power_overall": {
+    "CallawaySantAnna": 0.7437058823529412,
+    "ImputationDiD": 0.7706818181818182,
+    "StackedDiD": 0.7368499999999999,
+    "SunAbraham": 0.7391758241758244
+   },
+   "rerun_reproduces_dates_check": true,
+   "scenario": "S4",
+   "selection_effect": -0.009771049009813737,
+   "selection_effect_check": false,
+   "selection_effect_lower": -0.031151221554312644,
+   "selection_effect_se": 0.010908251298213729
+  }
+ },
+ "meta": {
+  "alpha": 0.05,
+  "complete": true,
+  "dates_selection_pp": 5,
+  "diff_diff_version": "4.3.0",
+  "gap": 4,
+  "n_periods": 104,
+  "n_post": 8,
+  "n_pre": 12,
+  "n_units": 50,
+  "power": 0.8,
+  "script": "benchmarks/python/placebo_dates_rollout.py",
+  "seeding": "SeedSequence([20261226, part index, cell index, m]): history, diagnosis and, for choice and planning, continuations",
+  "waves": {
+   "20": [
+    10,
+    10
+   ],
+   "5": [
+    3,
+    2
+   ]
+  }
+ },
+ "planning": {
+  "S1_T104_K20_CallawaySantAnnaUniversal": {
+   "checks": [
+    "covariance",
+    "pretrend_power",
+    "sensitivity_power",
+    "effective_count"
+   ],
+   "covariance_check": {
+    "applies": true,
+    "holds": true,
+    "max": 1.228154346185802,
+    "median": 1.0134142807101583,
+    "median_max_corr_difference": 0.28457808943520957,
+    "min": 0.7853440679878209,
+    "n": 100,
+    "share_within": 1.0
+   },
+   "effective_count_check": {
+    "applies": true,
+    "holds": true,
+    "indicators": {
+     "pretest": {
+      "bootstrap_se": 0.022453431251220228,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.48400000000000004,
+      "n": 100,
+      "n_effective": 4.25,
+      "ratio": 0.17339300303879557
+     },
+     "relative_magnitude_M0.5": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 4.25
+     },
+     "relative_magnitude_M1": {
+      "exempt": true,
+      "holds": true,
+      "mean_rate": 0.0,
+      "n": 100,
+      "n_effective": 4.25
+     },
+     "smoothness_M0": {
+      "bootstrap_se": 0.01838715012183646,
+      "exempt": false,
+      "holds": true,
+      "mean_rate": 0.2677647058823529,
+      "n": 100,
+      "n_effective": 4.25,
+      "ratio": 0.15195570534956368
+     }
+    }
+   },
+   "histories_planned": 100,
+   "histories_with_surface": 100,
+   "lean": {
+    "mc_error": 0.003470581562346206,
+    "mean": 0.07091487651263885,
+    "n": 100
+   },
+   "n_continuations": 100,
+   "n_dates": {
+    "mc_error": 0.0,
+    "mean": 85.0,
+    "n": 100
+   },
+   "n_declared": 20,
+   "n_effective": {
+    "mc_error": 0.0,
+    "mean": 4.25,
+    "n": 100
+   },
+   "n_histories": 100,
+   "n_periods": 104,
+   "planning_errors": [],
+   "pretrend_power_check": {
+    "applies": true,
+    "counted_realized_weaker": {
+     "mc_error": 0.005974427291942272,
+     "mean": 0.7905681818181818,
+     "n": 88
+    },
+    "formula_mdv": {
+     "mc_error": 0.0007436941100663862,
+     "mean": 0.05739794632237652,
+     "n": 88
+    },
+    "formula_n_with_realized_power": 88,
+    "formula_realized_minus": {
+     "mc_error": 0.006205957674550094,
+     "mean": 0.84375,
+     "n": 88
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.006137379458471659,
+     "mean": 0.8345454545454545,
+     "n": 88
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.0061321050279422975,
+     "mean": 0.8188636363636363,
+     "n": 88
+    },
+    "holds": true,
+    "mdv": {
+     "mc_error": 0.0005878759857722354,
+     "mean": 0.053911678581643384,
+     "n": 88
+    },
+    "n_not_withheld": 88,
+    "n_reported_mdv": 88,
+    "n_with_realized_power": 88,
+    "realized_in_own_weaker_sign": {
+     "mc_error": 0.006379558655780057,
+     "mean": 0.8153409090909091,
+     "n": 88
+    },
+    "realized_minus": {
+     "mc_error": 0.006008280518312944,
+     "mean": 0.818409090909091,
+     "n": 88
+    },
+    "realized_plus": {
+     "mc_error": 0.006253098405544367,
+     "mean": 0.8106818181818182,
+     "n": 88
+    }
+   },
+   "sensitivity_power_check": {
+    "applies": true,
+    "coverage": 88,
+    "holds": true,
+    "rows": {
+     "relative_magnitude_M0.5": {
+      "mde": {
+       "mc_error": 0.01844019813754213,
+       "mean": 2.68972252497576,
+       "n": 88
+      },
+      "mean_bound": {
+       "mc_error": 5.9514201058308e-18,
+       "mean": 0.2572089028294023,
+       "n": 88
+      },
+      "n_powered": 88,
+      "n_size_passing": 88,
+      "null_above_1_5_alpha": false,
+      "null_excess": {
+       "mc_error": 5.9514201058308e-18,
+       "mean": -0.2572089028294023,
+       "n": 88
+      },
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_minus": {
+       "mc_error": 0.009700063692171506,
+       "mean": 0.8112499999999998,
+       "n": 88
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_plus": {
+       "mc_error": 0.009389556398200712,
+       "mean": 0.7995454545454546,
+       "n": 88
+      },
+      "verdict": "holds"
+     },
+     "relative_magnitude_M1": {
+      "mde": {
+       "mc_error": 0.038691585072525875,
+       "mean": 4.640567530437733,
+       "n": 88
+      },
+      "mean_bound": {
+       "mc_error": 5.9514201058308e-18,
+       "mean": 0.2572089028294023,
+       "n": 88
+      },
+      "n_powered": 88,
+      "n_size_passing": 88,
+      "null_above_1_5_alpha": false,
+      "null_excess": {
+       "mc_error": 5.9514201058308e-18,
+       "mean": -0.2572089028294023,
+       "n": 88
+      },
+      "planned_rate": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_minus": {
+       "mc_error": 0.010272590586841825,
+       "mean": 0.8014772727272728,
+       "n": 88
+      },
+      "realized_null": {
+       "mc_error": 0.0,
+       "mean": 0.0,
+       "n": 88
+      },
+      "realized_plus": {
+       "mc_error": 0.010140135877264436,
+       "mean": 0.7964772727272728,
+       "n": 88
+      },
+      "verdict": "holds"
+     },
+     "smoothness_M0": {
+      "mde": {
+       "mc_error": 0.00658232484110935,
+       "mean": 0.700079821156623,
+       "n": 43
+      },
+      "mean_bound": {
+       "mc_error": 0.0,
+       "mean": 0.25720890282940234,
+       "n": 43
+      },
+      "n_powered": 43,
+      "n_size_passing": 43,
+      "null_above_1_5_alpha": true,
+      "null_excess": {
+       "mc_error": 0.006350238569333852,
+       "mean": 0.0067445855426906875,
+       "n": 43
+      },
+      "planned_rate": {
+       "mc_error": 0.005548934152367079,
+       "mean": 0.1923392612859097,
+       "n": 43
+      },
+      "realized_minus": {
+       "mc_error": 0.008391910837447567,
+       "mean": 0.8016279069767444,
+       "n": 43
+      },
+      "realized_null": {
+       "mc_error": 0.006350238569333854,
+       "mean": 0.263953488372093,
+       "n": 43
+      },
+      "realized_plus": {
+       "mc_error": 0.007681630223502234,
+       "mean": 0.7823255813953488,
+       "n": 43
+      },
+      "verdict": "holds"
+     }
+    }
+   },
+   "withheld_by_dates_check": {
+    "mc_error": 0.0,
+    "mean": 0.0,
+    "n": 100
+   },
+   "withheld_by_units_check": {
+    "mc_error": 0.03265986323710904,
+    "mean": 0.12,
+    "n": 100
+   },
+   "withheld_formula_comparison": {
+    "counted_realized_weaker": {
+     "mc_error": 0.014947297988991763,
+     "mean": 0.7891666666666666,
+     "n": 12
+    },
+    "formula_n_with_realized_power": 12,
+    "formula_realized_minus": {
+     "mc_error": 0.015543601106356768,
+     "mean": 0.8541666666666666,
+     "n": 12
+    },
+    "formula_realized_plus": {
+     "mc_error": 0.015415130963642915,
+     "mean": 0.8516666666666666,
+     "n": 12
+    },
+    "formula_realized_weaker": {
+     "mc_error": 0.015347407901431733,
+     "mean": 0.8341666666666668,
+     "n": 12
+    }
+   },
+   "withheld_share": {
+    "mc_error": 0.03265986323710904,
+    "mean": 0.12,
+    "n": 100
+   },
+   "withholding_report": {
+    "causes": [
+     "it rejects too often when 20 units (in waves of 10 + 10) are treated at random ("
+    ],
+    "n_withheld": 12,
+    "planned_no_violation_not_withheld": {
+     "mc_error": 0.010463680099945687,
+     "mean": 0.4788770053475936,
+     "n": 88
+    },
+    "realized_no_violation_not_withheld": {
+     "mc_error": 0.004798207225723191,
+     "mean": 0.46625,
+     "n": 88
+    },
+    "realized_no_violation_withheld": {
+     "mc_error": 0.017600720256152974,
+     "mean": 0.4908333333333333,
+     "n": 12
+    }
+   }
+  }
+ },
+ "size": {
+  "S1_T104_K20_CallawaySantAnna": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.005737268192230986,
+    "holds": true,
+    "mean_rate": 0.06611764705882353,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.04802212046704292,
+    "variance": 0.0006976891377301733
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.028801041647829335,
+    "n": 200,
+    "share": 0.21
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.021676600286945368,
+    "n": 200,
+    "share": 0.105
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.0026226796430812737,
+     "mean": 0.8115111914736889,
+     "n": 158
+    },
+    "n_reported": 158,
+    "n_with_realized_power": 158,
+    "realized_power_negative": {
+     "mc_error": 0.023012004787106678,
+     "mean": 0.7591139240506329,
+     "n": 158
+    },
+    "realized_power_positive": {
+     "mc_error": 0.020256896299153632,
+     "mean": 0.8152531645569621,
+     "n": 158
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0018677381210038162,
+    "mean": 0.06611764705882353,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0008436505385263372,
+    "mean": 0.06575000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.009460629208732663,
+    "mean": 0.06945,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.014875550703703534,
+    "mean": 0.045238095238095244,
+    "n": 42
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.011268826595914508,
+    "mean": 0.0758860759493671,
+    "n": 158
+   },
+   "size_controlled": {
+    "mc_error": 0.028801041647829335,
+    "n": 200,
+    "share": 0.79
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": false
+   }
+  },
+  "S1_T104_K20_ImputationDiD": {
+   "checked": false,
+   "effective_count_check": {
+    "bootstrap_se": 0.013997216808471402,
+    "holds": true,
+    "mean_rate": 0.06523529411764706,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.15354748943089813,
+    "variance": 0.0022031228808401873
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.032846232660687286,
+    "n": 200,
+    "share": 0.315
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.029527529527544293,
+    "n": 200,
+    "share": 0.225
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.002518426446317012,
+     "mean": 0.48268828520987256,
+     "n": 137
+    },
+    "n_reported": 137,
+    "n_with_realized_power": 137,
+    "realized_power_negative": {
+     "mc_error": 0.01297249805468971,
+     "mean": 0.82992700729927,
+     "n": 137
+    },
+    "realized_power_positive": {
+     "mc_error": 0.016108785450606896,
+     "mean": 0.7829927007299271,
+     "n": 137
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0033189779155940367,
+    "mean": 0.06523529411764706,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0008333392294598784,
+    "mean": 0.07006,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.004733076172031384,
+    "mean": 0.07300000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.009109658749099936,
+    "mean": 0.08238095238095239,
+    "n": 63
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.005479202176059327,
+    "mean": 0.06868613138686132,
+    "n": 137
+   },
+   "size_controlled": {
+    "mc_error": 0.03284623266068728,
+    "n": 200,
+    "share": 0.685
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  },
+  "S1_T104_K20_StackedDiD": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.00631818150648227,
+    "holds": true,
+    "mean_rate": 0.02805882352941176,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.06062839725907378,
+    "variance": 0.0003890420962946219
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.004987484335815001,
+    "n": 200,
+    "share": 0.005
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.0035343021005348548,
+     "mean": 0.9736180252701522,
+     "n": 200
+    },
+    "n_reported": 200,
+    "n_with_realized_power": 200,
+    "realized_power_negative": {
+     "mc_error": 0.01043102193425768,
+     "mean": 0.8017500000000001,
+     "n": 200
+    },
+    "realized_power_positive": {
+     "mc_error": 0.010043873604587255,
+     "mean": 0.8220000000000001,
+     "n": 200
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0013947080273208116,
+    "mean": 0.02805882352941176,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0005099196901986246,
+    "mean": 0.028580000000000005,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.0023131587748332237,
+    "mean": 0.028900000000000002,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.0023131587748332237,
+    "mean": 0.028900000000000002,
+    "n": 200
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "sound_design_check": {
+    "applies": true,
+    "holds": true,
+    "near_nominal": true
+   }
+  },
+  "S1_T104_K5_CallawaySantAnna": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.005655710614334019,
+    "holds": true,
+    "mean_rate": 0.1449411764705882,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.055037120143886786,
+    "variance": 0.0016049242753560188
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.007035623639735145,
+    "n": 200,
+    "share": 0.01
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.02378024390118823,
+    "n": 200,
+    "share": 0.87
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002832776266629628,
+    "mean": 0.1449411764705882,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.001115114073530114,
+    "mean": 0.15373999999999996,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.014112334228855787,
+    "mean": 0.16575000000000004,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.35999999999999993,
+    "mean": 0.36,
+    "n": 2
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.014112334228855787,
+    "mean": 0.16575000000000004,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  },
+  "S1_T104_K5_CallawaySantAnnaJackknife": {
+   "checked": false,
+   "effective_count_check": {
+    "bootstrap_se": 0.012055935767198923,
+    "holds": true,
+    "mean_rate": 0.08529411764705883,
+    "n": 40,
+    "n_effective": 4.25,
+    "ratio": 0.05519402060038495,
+    "variance": 0.0010132197675450272
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 40,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.07895805848676878,
+    "n": 40,
+    "share": 0.475
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.07405656621799313,
+    "n": 40,
+    "share": 0.325
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 40,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.01957679886221207,
+     "mean": 1.6522486767223337,
+     "n": 21
+    },
+    "n_reported": 21,
+    "n_with_realized_power": 21,
+    "realized_power_negative": {
+     "mc_error": 0.05287215574012195,
+     "mean": 0.8495238095238096,
+     "n": 21
+    },
+    "realized_power_positive": {
+     "mc_error": 0.05895230402333623,
+     "mean": 0.7885714285714285,
+     "n": 21
+    }
+   },
+   "n_continuations": 25,
+   "n_declared": 5,
+   "n_draws": 200,
+   "n_histories": 40,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.005032940908517174,
+    "mean": 0.08529411764705883,
+    "n": 40
+   },
+   "random_units_rate": {
+    "mc_error": 0.003235173280343134,
+    "mean": 0.08425,
+    "n": 40
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.019351008719483812,
+    "mean": 0.08600000000000001,
+    "n": 40
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.03242530540953802,
+    "mean": 0.09894736842105263,
+    "n": 19
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.02280947410273936,
+    "mean": 0.0742857142857143,
+    "n": 21
+   },
+   "size_controlled": {
+    "mc_error": 0.07895805848676878,
+    "n": 40,
+    "share": 0.525
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  },
+  "S1_T104_K5_ImputationDiD": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.01970528395769367,
+    "holds": true,
+    "mean_rate": 0.18594117647058822,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.200505786200236,
+    "variance": 0.007141169515397055
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.028546015483776367,
+    "n": 200,
+    "share": 0.205
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.026561249970586856,
+    "n": 200,
+    "share": 0.83
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.005975437019748871,
+    "mean": 0.18594117647058822,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0011972831472435276,
+    "mean": 0.18930999999999998,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.007378768094537517,
+    "mean": 0.19455000000000003,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.018687049790247167,
+    "mean": 0.21024390243902438,
+    "n": 41
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.007378768094537517,
+    "mean": 0.19455000000000003,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  },
+  "S2_T104_K20_CallawaySantAnna": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.012212789460180309,
+    "holds": true,
+    "mean_rate": 0.06488235294117647,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.10737616311514349,
+    "variance": 0.0015328928378918819
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.030411757594719844,
+    "n": 200,
+    "share": 0.245
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.027166155414412252,
+    "n": 200,
+    "share": 0.18
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.0030594148868148896,
+     "mean": 0.668287851396898,
+     "n": 151
+    },
+    "n_reported": 151,
+    "n_with_realized_power": 151,
+    "realized_power_negative": {
+     "mc_error": 0.01532886237159299,
+     "mean": 0.8047019867549668,
+     "n": 151
+    },
+    "realized_power_positive": {
+     "mc_error": 0.01389533597911285,
+     "mean": 0.8290728476821192,
+     "n": 151
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.002768476871758081,
+    "mean": 0.06488235294117647,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0008085361174779588,
+    "mean": 0.06674000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.005834224746438878,
+    "mean": 0.06905000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.01707911497306648,
+    "mean": 0.09163265306122448,
+    "n": 49
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.005297141208585962,
+    "mean": 0.06172185430463576,
+    "n": 151
+   },
+   "size_controlled": {
+    "mc_error": 0.030411757594719844,
+    "n": 200,
+    "share": 0.755
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": false
+   }
+  },
+  "S2_T104_K20_ImputationDiD": {
+   "checked": false,
+   "effective_count_check": {
+    "bootstrap_se": 0.023922707752773203,
+    "holds": true,
+    "mean_rate": 0.07411764705882354,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.2783476285037458,
+    "variance": 0.004494444541044322
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.008595056718835542,
+    "n": 200,
+    "share": 0.015
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.03298484500494128,
+    "n": 200,
+    "share": 0.32
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.031016124838541645,
+    "n": 200,
+    "share": 0.26
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": 0.0051264350463792316,
+     "mean": 0.709851704781655,
+     "n": 133
+    },
+    "n_reported": 133,
+    "n_with_realized_power": 133,
+    "realized_power_negative": {
+     "mc_error": 0.015482720425058896,
+     "mean": 0.8224060150375939,
+     "n": 133
+    },
+    "realized_power_positive": {
+     "mc_error": 0.014234721500498213,
+     "mean": 0.8192481203007518,
+     "n": 133
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.004740487602053359,
+    "mean": 0.07411764705882354,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0006887374655719056,
+    "mean": 0.07015,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.0048467727438111586,
+    "mean": 0.0695,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.06385748020222673,
+    "mean": 0.14333333333333334,
+    "n": 3
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.008313872522227097,
+    "mean": 0.07850746268656715,
+    "n": 67
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.005948077973653377,
+    "mean": 0.06496240601503758,
+    "n": 133
+   },
+   "size_controlled": {
+    "mc_error": 0.0333747659167821,
+    "n": 200,
+    "share": 0.665
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  },
+  "S2_T104_K20_StackedDiD": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.007725108931035508,
+    "holds": true,
+    "mean_rate": 0.02041176470588235,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.07228410026878204,
+    "variance": 0.0003400775503816661
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": true,
+    "holds": true,
+    "mde": {
+     "mc_error": 0.0033037372098651406,
+     "mean": 0.7971327313226035,
+     "n": 200
+    },
+    "n_reported": 200,
+    "n_with_realized_power": 200,
+    "realized_power_negative": {
+     "mc_error": 0.008141759097764448,
+     "mean": 0.8158000000000001,
+     "n": 200
+    },
+    "realized_power_positive": {
+     "mc_error": 0.00939228741117255,
+     "mean": 0.80455,
+     "n": 200
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 20,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": false,
+    "holds": null,
+    "over_rejects": null
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.001303989168631523,
+    "mean": 0.02041176470588235,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0004878812772627349,
+    "mean": 0.021820000000000003,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.0012786957472637312,
+    "mean": 0.02035,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": 0.0012786957472637312,
+    "mean": 0.02035,
+    "n": 200
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "sound_design_check": {
+    "applies": true,
+    "holds": true,
+    "near_nominal": true
+   }
+  },
+  "S2_T104_K5_CallawaySantAnna": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.008113114147133442,
+    "holds": true,
+    "mean_rate": 0.15835294117647059,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.08374078686384963,
+    "variance": 0.002626057623758933
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.015411035007422441,
+    "n": 200,
+    "share": 0.05
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.022124646889837583,
+    "n": 200,
+    "share": 0.89
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.0036235739427800647,
+    "mean": 0.15835294117647059,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.0012408213765253285,
+    "mean": 0.15760999999999997,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.007161861581078809,
+    "mean": 0.14780000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.06352252443906106,
+    "mean": 0.262,
+    "n": 10
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.007161861581078809,
+    "mean": 0.14780000000000001,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  },
+  "S2_T104_K5_ImputationDiD": {
+   "checked": true,
+   "effective_count_check": {
+    "bootstrap_se": 0.028858096940060075,
+    "holds": true,
+    "mean_rate": 0.17829411764705883,
+    "n": 200,
+    "n_effective": 4.25,
+    "ratio": 0.2706507323437768,
+    "variance": 0.009329829076176731
+   },
+   "fails_placebo_date_check": {
+    "mc_error": 0.027456784225396828,
+    "n": 200,
+    "share": 0.185
+   },
+   "fails_random_units_check": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 1.0
+   },
+   "fails_with_dates_counted_singly": {
+    "mc_error": 0.0282842712474619,
+    "n": 200,
+    "share": 0.8
+   },
+   "histories_losing_a_date": 0,
+   "histories_with_realized_rate": 200,
+   "mde_check": {
+    "applies": false,
+    "holds": null,
+    "mde": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "n_reported": 0,
+    "n_with_realized_power": 0,
+    "realized_power_negative": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    },
+    "realized_power_positive": {
+     "mc_error": null,
+     "mean": null,
+     "n": 0
+    }
+   },
+   "n_continuations": 100,
+   "n_declared": 5,
+   "n_draws": 500,
+   "n_histories": 200,
+   "over_rejection_check": {
+    "applies": true,
+    "holds": true,
+    "over_rejects": true
+   },
+   "placebo_date_rate": {
+    "mc_error": 0.006830017963437845,
+    "mean": 0.17829411764705883,
+    "n": 200
+   },
+   "random_units_rate": {
+    "mc_error": 0.001140373737555602,
+    "mean": 0.18909999999999996,
+    "n": 200
+   },
+   "realized_false_positive_rate": {
+    "mc_error": 0.008376407854367739,
+    "mean": 0.19135,
+    "n": 200
+   },
+   "realized_false_positive_rate_failing_dates_check": {
+    "mc_error": 0.021404882148486633,
+    "mean": 0.20756756756756758,
+    "n": 37
+   },
+   "realized_false_positive_rate_when_not": {
+    "mc_error": 0.008376407854367739,
+    "mean": 0.19135,
+    "n": 200
+   },
+   "realized_false_positive_rate_when_size_controlled": {
+    "mc_error": null,
+    "mean": null,
+    "n": 0
+   },
+   "size_controlled": {
+    "mc_error": 0.0,
+    "n": 200,
+    "share": 0.0
+   },
+   "sound_design_check": {
+    "applies": false,
+    "holds": null,
+    "near_nominal": null
+   }
+  }
+ }
+}

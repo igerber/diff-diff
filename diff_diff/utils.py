@@ -2,6 +2,7 @@
 Utility functions for difference-in-differences estimation.
 """
 
+import hashlib
 import inspect
 import numbers
 import os
@@ -28,7 +29,7 @@ from typing import (
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import sparse, stats
 
 # Import Rust backend if available (from _backend to avoid circular imports)
 from diff_diff._backend import (
@@ -601,6 +602,14 @@ ROUNDING_SE_RTOL = 1e-12
 _SCREEN_OFF: "ContextVar[bool]" = ContextVar("diff_diff_rounding_screen_off", default=False)
 
 
+def stacklevel_outside_package() -> int:
+    """The ``stacklevel`` with which the caller's warning names the first line outside this package."""
+    level, frame = 2, sys._getframe(2)
+    while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith("diff_diff."):
+        level, frame = level + 1, frame.f_back
+    return level
+
+
 @contextmanager
 def rounding_screen_off() -> Iterator[None]:
     """Screens created inside this block withhold nothing.
@@ -720,11 +729,6 @@ class RoundingScreen:
         example = (
             "a unit dummy in a fit clustered by unit" if coefficient else "one cluster per arm"
         )
-        level, frame = 2, sys._getframe(1)
-        while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith(
-            "diff_diff."
-        ):
-            level, frame = level + 1, frame.f_back
         warnings.warn(
             f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
             f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
@@ -734,7 +738,7 @@ class RoundingScreen:
             f"outcome's level is very large relative to its variation, subtract a constant "
             f"from it.",
             RuntimeWarning,
-            stacklevel=level,
+            stacklevel=stacklevel_outside_package(),
         )
 
 
@@ -895,6 +899,20 @@ def staggered_ddd_ctor_offenders(estimator: Any) -> List[str]:
         for name, default in staggered_ddd_ctor_defaults(estimator).items()
         if getattr(estimator, name, default) != default
     ]
+
+
+def last_pre_event_time(event_times: Any, anticipation: int) -> int:
+    """Last event time before the treatment and its anticipation window.
+
+    ``event_times`` are the event times that occur in the data (NaN for
+    never-treated rows). The result is ``-1 - anticipation`` on periods one
+    apart, and earlier when that event time does not occur, for example ``-2``
+    when periods are two apart. ``-1 - anticipation`` is also the label when
+    no event time lies before the window.
+    """
+    times = np.asarray(event_times, dtype=float)
+    pre = times[np.isfinite(times) & (times < -anticipation)]
+    return int(pre.max()) if pre.size else -1 - anticipation
 
 
 def validate_anticipation(anticipation: Any) -> int:
@@ -1205,7 +1223,9 @@ def _wild_weight_matrix(
     weight_type: str,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Build the ``(B, n_clusters)`` matrix of cluster-level bootstrap weights.
+    """Build the ``(1 + B, n_clusters)`` matrix of cluster-level bootstrap weights.
+
+    Row 0 is the sample itself: all weights 1. The ``B`` draws follow.
 
     For Rademacher weights with few clusters all ``2**n_clusters`` sign-vectors
     are enumerated (deterministic) once ``n_bootstrap`` reaches the number of
@@ -1224,7 +1244,9 @@ def _wild_weight_matrix(
     if weight_type == "rademacher" and n_clusters <= 20 and 2**n_clusters <= n_bootstrap:
         n_enum = 2**n_clusters
         bits = (np.arange(n_enum)[:, None] >> np.arange(n_clusters)) & 1
-        return np.where(bits == 1, 1.0, -1.0)
+        weights = np.ones((1 + n_enum, n_clusters))
+        weights[1:][bits == 0] = -1.0
+        return weights
 
     generators = {
         "rademacher": _generate_rademacher_weights,
@@ -1232,16 +1254,174 @@ def _wild_weight_matrix(
         "mammen": _generate_mammen_weights,
     }
     generate = generators[weight_type]
-    weights = np.empty((n_bootstrap, n_clusters))
+    weights = np.ones((1 + n_bootstrap, n_clusters))
     for b in range(n_bootstrap):
-        weights[b] = generate(n_clusters, rng)
+        weights[1 + b] = generate(n_clusters, rng)
     return weights
 
 
-# Per-chunk byte budget for wild_bootstrap_se's r-independent precompute
-# pass (divided by a conservative x8 peak-temporary multiplier to size the
-# draw-rows per chunk). Read at CALL time so tests can monkeypatch it.
+# Byte budget for one block of clusters in wild_bootstrap_se's r-independent
+# precompute pass (divided by a conservative x8 peak-temporary multiplier to size
+# the block). Read at CALL time so tests can monkeypatch it.
 _WILD_PRECOMPUTE_CHUNK_BYTES = 256 * 1024 * 1024
+
+# Most levels, over all absorbed effects but the largest, that _AbsorbedProjection
+# removes directly and _fe_rank_exact counts exactly for three or more effects: the
+# cost grows with their cube (about 1 s at 2,000 for the projection, less for the count).
+_DIRECT_PROJECTION_MAX_LEVELS = 2_000
+
+
+class _AbsorbedProjection:
+    """Removes absorbed fixed effects from columns of data, to rounding.
+
+    The within transformation of the fit iterates and stops about 1e-10 away. That
+    is enough to break exact ties between bootstrap draws, so the wild bootstrap
+    projects directly: the effect with the most levels by group means, the dummies of
+    the others, net of that one, through the pseudo-inverse of their cross products.
+    With more than ``_DIRECT_PROJECTION_MAX_LEVELS`` of those it iterates as well.
+    """
+
+    def __init__(self, columns: Sequence[Any]):
+        codes = [pd.factorize(np.asarray(c))[0] for c in columns]
+        # An effect that is constant within the levels of another one adds nothing.
+        finest: List[np.ndarray] = []
+        for c in sorted(codes, key=lambda c: -int(c.max())):
+            width = int(c.max()) + 1
+            if all(len(np.unique(f * width + c)) > f.max() + 1 for f in finest):
+                finest.append(c)
+        self._codes = codes = finest
+        self._warned = False
+        self._extra: Optional[np.ndarray] = None
+        self._resolved = True
+        rest = codes[1:]
+        self.direct = sum(int(c.max()) + 1 for c in rest) <= _DIRECT_PROJECTION_MAX_LEVELS
+        n = len(codes[0])
+
+        def dummies(c: np.ndarray) -> Any:
+            return sparse.csr_matrix((np.ones(n), (np.arange(n), c)))
+
+        self._first = dummies(codes[0])
+        self._sizes = np.bincount(codes[0]).astype(float)
+        self._rest: Any = sparse.hstack([dummies(c) for c in rest]).tocsr() if rest else None
+        if self._rest is None or not self.direct:
+            return
+        cross = (self._first.T @ self._rest).tocsr()
+        gram = (self._rest.T @ self._rest).toarray()
+        # In units of each level's row count, so that a very large level does not set
+        # the precision of the others.
+        unit = 1.0 / np.sqrt(np.diag(gram))
+        gram -= (cross.T @ sparse.diags(1.0 / self._sizes) @ cross).toarray()
+        values, vectors = np.linalg.eigh(unit[:, None] * gram * unit)
+        # Zero ones belong to redundant effects (at least the shared constant). Two
+        # effects have one per connected component.
+        if len(codes) == 2:
+            levels = [int(c.max()) + 1 for c in codes]
+            zeros = sum(levels) - _fe_rank_from_codes(codes, levels)
+        else:
+            zeros = int(np.sum(values <= 1e-10))
+        self._half_inverse = unit[:, None] * vectors[:, zeros:] / np.sqrt(values[zeros:])
+        if len(codes) > 2:
+            # More than two can also be nearly redundant. The products above are squares,
+            # so they cannot tell; the dummies themselves can, down to rounding.
+            # In blocks, because usually nothing but rounding is left of any of them.
+            kept = [np.empty((n, 0))]
+            step = max(1, _WILD_PRECOMPUTE_CHUNK_BYTES // (32 * n))  # about four arrays
+            for j in range(0, zeros, step):
+                block = self._rest @ (unit[:, None] * vectors[:, j : min(j + step, zeros)])
+                for _ in range(2):
+                    block = self._net_of_rest(self._net_of_first(block))
+                block = self._net_of_first(block)
+                kept.append(block[:, np.linalg.norm(block, axis=0) > 1e-14 / np.sqrt(zeros)])
+            basis, size, _ = np.linalg.svd(np.hstack(kept), full_matrices=False)
+            self._extra = basis[:, size > 1e-14]
+            self._resolved = not np.any((size > 1e-14) & (size < 1e-9))
+
+    def _net_of_first(self, z: np.ndarray) -> np.ndarray:
+        return z - self._first @ ((self._first.T @ z) / self._sizes[:, None])
+
+    def _net_of_rest(self, z: np.ndarray) -> np.ndarray:
+        h = self._half_inverse
+        return z - self._rest @ (h @ (h.T @ (self._rest.T @ z)))
+
+    def __call__(self, z: np.ndarray) -> np.ndarray:
+        """The columns of ``z`` (n, m) net of all absorbed effects.
+
+        Warns once when an effect is left in them.
+        """
+        before = np.abs(z)
+        if self.direct:
+            # The second pass removes the rounding of the first.
+            for _ in range(2):
+                z = self._net_of_first(z)
+                if self._rest is not None:
+                    z = self._net_of_first(self._net_of_rest(z))
+                    if self._extra is not None:
+                        z = z - self._extra @ (self._extra.T @ z)
+            removed = self._resolved
+        else:
+            z, removed = self._iterate(z)
+        if not self._warned and not (removed and self._is_free(z, before)):
+            self._warned = True
+            warnings.warn(
+                "Wild cluster bootstrap: the absorbed fixed effects could not be removed "
+                "accurately, so the results of this fit may be inaccurate.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return z
+
+    def _is_free(self, z: np.ndarray, before: np.ndarray) -> bool:
+        """Whether the columns sum to zero within every level, up to rounding."""
+        tol = 1e-12 if self.direct else 1e-9
+        for effect in (self._first, self._rest):
+            if effect is not None:
+                left = np.abs(effect.T @ z).max(axis=0)
+                size = (effect.T @ np.abs(z)).max(axis=0)
+                rounding = (effect.T @ before).max(axis=0)
+                if np.any(left > np.maximum(tol * size, 1e-14 * rounding)):
+                    return False
+        return True
+
+    def demean(self, data: pd.DataFrame, variables: List[str], suffix: str = "") -> pd.DataFrame:
+        """Direct counterpart of :func:`demean_by_groups`: a copy with the demeaned columns."""
+        z = self(data[variables].to_numpy(dtype=np.float64))
+        out = data.copy()
+        for i, v in enumerate(variables):
+            out[f"{v}{suffix}" if suffix else v] = z[:, i]
+        return out
+
+    def _iterate(self, z: np.ndarray) -> Tuple[np.ndarray, bool]:
+        """Columns after iterative demeaning, and whether it converged."""
+        names = [f"x{i}" for i in range(z.shape[1])]
+        effects = [f"g{i}" for i in range(len(self._codes))]
+        frame = pd.concat(
+            [pd.DataFrame(z, columns=names), pd.DataFrame(dict(zip(effects, self._codes)))], axis=1
+        )
+        # Its own warning lists the internal columns, once per block.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            frame, _ = demean_by_groups(frame, names, effects, inplace=True, rescaled_pass=True)
+        # A copy: pandas 3 hands out a single column as a read-only view.
+        return frame[names].to_numpy(copy=True), not caught
+
+
+def _wild_absorbed_projection(
+    columns: Sequence[Any], cluster_ids: np.ndarray
+) -> Optional[_AbsorbedProjection]:
+    """The projection a wild bootstrap on demeaned data needs, or None if it needs none.
+
+    A draw multiplies the residuals by cluster weights. Where every level of every
+    absorbed effect lies inside one cluster, the weight is constant within the level
+    and the product stays free of the effects. Otherwise it brings them back.
+    """
+    # Positional names: two effects can be the same column.
+    names = [str(i) for i in range(len(columns))]
+    frame = pd.DataFrame({k: pd.factorize(np.asarray(c))[0] for k, c in zip(names, columns)})
+    if (frame < 0).to_numpy().any():
+        return None  # A missing key: the fit's own demeaning refuses it, naming the column.
+    if len(cluster_nested_fe_dims(frame, names, cluster_ids)) == len(names):
+        return None
+    return _AbsorbedProjection(columns)
 
 
 def wild_bootstrap_se(
@@ -1298,7 +1478,12 @@ def wild_bootstrap_se(
     Parameters
     ----------
     X : np.ndarray
-        Design matrix of shape (n, k).
+        Design matrix of shape (n, k). It must hold every regressor of the model,
+        fixed effects included. With ``X`` and ``y`` demeaned by a fixed effect
+        instead, the draws bring that effect back and the p-value and interval are
+        wrong, unless every level of the effect lies inside one cluster (unit
+        effects with unit or coarser clusters). ``DifferenceInDifferences(absorb=)`` and
+        ``TwoWayFixedEffects`` handle absorbed effects themselves.
     y : np.ndarray
         Outcome vector of shape (n,).
     residuals : np.ndarray
@@ -1413,8 +1598,14 @@ def _wild_bootstrap(
     return_distribution: bool,
     p_val_type: str,
     cluster_k_adjustment: int,
+    absorbed: Optional[_AbsorbedProjection] = None,
 ) -> WildBootstrapResults:
-    """:func:`wild_bootstrap_se` with the caller's rounding screen, which the caller warns from."""
+    """:func:`wild_bootstrap_se` with the caller's rounding screen, which the caller warns from.
+
+    ``absorbed`` removes the fixed effects that ``X`` and ``y`` were demeaned by from
+    every draw. ``X`` (except an intercept) and ``y`` must already be free of them, through
+    the same projection when it is direct.
+    """
     # Validate inputs. The adjustment TYPE is checked at entry — before the
     # dropped-coefficient / saturation early returns below — so a non-int
     # cannot be silently absorbed into a degenerate NaN result on those
@@ -1534,21 +1725,22 @@ def _wild_bootstrap(
     # CI. Kept for fidelity with the analytical CR1 SE.
     corr = (n_clusters / (n_clusters - 1)) * ((n - 1) / (n - _k_inf_eff))
 
-    # Cluster membership: indicator matrix C (G, n) for fast per-cluster score sums.
+    # Cluster membership: sparse indicator matrix (G, n) for per-cluster sums.
     cluster_pos = {c: i for i, c in enumerate(unique_clusters)}
     cl_idx = np.array([cluster_pos[c] for c in cluster_ids])
-    cluster_indicator = np.zeros((n_clusters, n))
-    cluster_indicator[cl_idx, np.arange(n)] = 1.0
+    cluster_indicator = sparse.csr_matrix(
+        (np.ones(n), (cl_idx, np.arange(n))), shape=(n_clusters, n)
+    )
 
     # Fixed bootstrap weights, held constant across the whole test inversion so
     # that p(r) is a stable (monotone, step) function amenable to root-finding.
     weights = _wild_weight_matrix(n_clusters, n_bootstrap, weight_type, rng)
-    n_boot_eff = int(weights.shape[0])
+    n_boot_eff = int(weights.shape[0]) - 1  # row 0 is the sample itself
 
     # ---- r-independent precompute for the test inversion --------------------
     # The draw y*(r) = X beta(r) + w * u(r) has X beta(r) in the column space of
     # X with coefficient j equal to r. With d = r - beta_hat, M the residual
-    # maker of X and a = a_vec,
+    # maker of X and the absorbed effects together, and a = a_vec,
     #     beta_j*(r) - r  = a . (w * u(r))              = n0 - d * n1
     #     scores(r)       = sums by cluster of a * M(w * u(r)) = S0 - d * S1
     #     se*(r)^2 / corr = |S0 - d * S1|^2 = low + q1 * (d - vertex)^2.
@@ -1558,39 +1750,45 @@ def _wild_bootstrap(
     # noise: neither the outcome's level nor the effect enters, and nothing
     # large has to cancel after squaring. The CI inversion calls _t_star
     # ~O(100) times; with these five (B,) vectors each call is O(B).
-    # The cluster-level weights matrix is only (B, G); the (B, n)
-    # observation-level expansion is built PER CHUNK below so no full
-    # (B, n) array is ever materialized.
+    # M is symmetric, so the score of cluster h is (w * u) . Q_h with
+    # Q_h = M(a restricted to cluster h): linear in the cluster weights, and M is
+    # applied once per cluster instead of once per draw.
     # Row 0 is the sample itself (all weights 1), so that the observed statistic and
     # the draws that reproduce it come out of the same arithmetic and tie.
-    n0, n1, low, q1, vertex = np.empty((5, n_boot_eff + 1), dtype=np.float64)
-    # Conservative sizing: up to ~8 (Bc, n) float64 arrays/temporaries can
-    # be live around the residual + score construction (w_blk, Z0, Z1, R0,
-    # R1, plus elementwise/GEMM temporaries), so the divisor uses that peak
-    # multiplier against the byte cap below
-    # (module constant, read at call time so tests can monkeypatch it to
-    # force the multi-chunk branch).
-    _rows_per_chunk = max(1, int(_WILD_PRECOMPUTE_CHUNK_BYTES // (8 * 8 * max(n, 1))))
-    for _cs in range(0, n_boot_eff + 1, _rows_per_chunk):
-        blk = slice(_cs, min(_cs + _rows_per_chunk, n_boot_eff + 1))
-        w_g = weights[max(_cs - 1, 0) : blk.stop - 1]
-        if _cs == 0:
-            w_g = np.vstack([np.ones(n_clusters), w_g])
-        w_blk = w_g[:, cl_idx]  # (Bc, n)
-        Z0 = w_blk * resid
-        Z1 = w_blk * m_xj
-        n0[blk] = Z0 @ a_vec
-        n1[blk] = Z1 @ a_vec
-        # Residual-maker applied to each draw row: R = Z - (Z @ proj.T) @ X_eff.T
-        R0 = Z0 - (Z0 @ proj.T) @ X_eff.T  # (Bc, n)
-        R1 = Z1 - (Z1 @ proj.T) @ X_eff.T
-        S0 = (a_vec * R0) @ cluster_indicator.T  # (Bc, G)
-        S1 = (a_vec * R1) @ cluster_indicator.T
-        q1[blk] = np.sum(S1 * S1, axis=1)
+    n0 = weights @ (cluster_indicator @ (resid * a_vec))
+    n1 = weights @ (cluster_indicator @ (m_xj * a_vec))
+    low, cross, q1, vertex = np.zeros((4, n_boot_eff + 1), dtype=np.float64)
+    # Clusters h go in blocks, sized so that ~8 arrays of (n, block) or (B, block)
+    # fit the byte budget (module constant, read at call time so tests can
+    # monkeypatch it to force several blocks).
+    _block = max(1, int(_WILD_PRECOMPUTE_CHUNK_BYTES // (8 * 8 * max(n, n_boot_eff + 1))))
+    for _start in range(0, n_clusters, _block):
+        _stop = min(_start + _block, n_clusters)
+        rows = np.flatnonzero((cl_idx >= _start) & (cl_idx < _stop))
+        Q = np.zeros((n, _stop - _start))
+        Q[rows, cl_idx[rows] - _start] = a_vec[rows]
+        if absorbed is not None:
+            Q = absorbed(Q)
+        Q -= X_eff @ (proj @ Q)
+        S0 = weights @ (cluster_indicator @ (resid[:, None] * Q))  # (B, block)
+        S1 = weights @ (cluster_indicator @ (m_xj[:, None] * Q))
+        cross_b, q1_b = np.sum(S0 * S1, axis=1), np.sum(S1 * S1, axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            v = np.sum(S0 * S1, axis=1) / q1[blk]
-        vertex[blk] = v = np.where(np.isfinite(v), v, 0.0)
-        low[blk] = np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
+            v = cross_b / q1_b
+        v = np.where(np.isfinite(v), v, 0.0)
+        # Add the block's low + q1 * (d - vertex)^2 to the total, which has the same
+        # form. Scaled before squaring: v alone can be too large to square. The new
+        # vertex comes from the sums, not from the old one: a block with almost no
+        # slope has a huge vertex, and moving it back would lose the digits.
+        low += np.sum((S0 - v[:, None] * S1) ** 2, axis=1)
+        total = q1 + q1_b
+        cross += cross_b
+        with np.errstate(divide="ignore", invalid="ignore"):
+            weight = np.sqrt(q1 / total) * np.sqrt(q1_b)
+            low += np.where(total > 0, weight * (v - vertex), 0.0) ** 2
+            vertex = cross / total
+        vertex = np.where(np.isfinite(vertex), vertex, 0.0)
+        q1 = total
 
     root_low, root_q1 = np.sqrt(low), np.sqrt(q1)
     size0, size1 = np.abs(a_vec) @ np.abs(resid), np.abs(a_vec) @ np.abs(m_xj)
@@ -3858,6 +4056,7 @@ def absorbed_fe_rank(
     *,
     has_intercept_col: bool,
     weights: Optional[np.ndarray] = None,
+    lower_bound: bool = False,
 ) -> int:
     """Degrees of freedom absorbed by a set of fixed-effect dimensions.
 
@@ -3867,26 +4066,20 @@ def absorbed_fe_rank(
 
     The rank INCLUDING an implicit intercept is::
 
-        N == 2:  sum(levels) - C     C = connected components of the bipartite
-                                     level graph (Abowd-Creecy-Kramarz)
-        else:    sum(levels) - N + 1
+        one effect:   levels
+        two effects:  sum(levels) - C     C = connected components of the bipartite
+                                          level graph (Abowd-Creecy-Kramarz)
+        more:         an effect contained in another one adds nothing and is dropped;
+                      if more than two are left, the rank of their dummies is computed
 
-    For a single connected component the two-dimensional form collapses to the
-    historical ``sum_d (n_d - 1) + 1``, so every existing caller is unchanged on
-    a connected panel. It differs — correctly — in two supported cases the old
-    count over-stated:
+    So redundant levels count once: on a disconnected panel, for nested effects
+    (``["state", "state_year"]``, or a state effect besides unit effects), and for effects
+    that overlap without containing each other (``["unit", "state_year", "industry_year"]``).
 
-    - **Disconnected panels** (``C > 1``): the FE are not jointly identified
-      across components, so the dummy space is rank ``sum(levels) - C``.
-    - **Nested / hierarchical dimensions** (e.g. ``["state", "state_year"]``):
-      each parent level forms its own component, so ``C = n_parents`` and the
-      absorbed rank is that of the finer dimension alone.
-
-    ``N >= 3`` keeps the ``sum(levels) - N + 1`` form, which is exact for
-    mutually independent, connected dimensions and over-states rank otherwise
-    (a duplicated third dimension is the simplest counterexample). Computing the
-    general N-way rank is a hypergraph problem and is deliberately not attempted
-    here (issue #1219).
+    With more than two effects left, and more than 2,000 levels in those besides the
+    largest within one connected part of the data, the result is an upper bound: ``sum(levels)`` minus the pairwise components
+    along the best tree connecting the effects. ``lower_bound=True`` gives the largest
+    rank of any two effects instead.
 
     Parameters
     ----------
@@ -3901,6 +4094,9 @@ def absorbed_fe_rank(
         Observation weights. Levels and connectivity are evaluated over
         POSITIVE-weight rows only, per the REGISTRY guarantee that zero-weight
         padding is inference-invariant on the generic HC1/classical paths.
+    lower_bound : bool, default False
+        For callers that subtract the rank: where it is not computed exactly, err on the
+        low side, so that the standard error is never too small because of it.
 
     Returns
     -------
@@ -3911,10 +4107,34 @@ def absorbed_fe_rank(
         return 0
 
     codes_list, levels, _ = _factorize_fe_codes(data, group_vars, weights)
-    rank = _fe_rank_from_codes(codes_list, levels)
+    rank = _fe_rank_from_codes(codes_list, levels, lower_bound=lower_bound)
     if rank == 0:
         return 0
     return rank - 1 if has_intercept_col else rank
+
+
+def absorbed_fe_bound_leaves_no_df(
+    data: pd.DataFrame, group_vars: List[str], weights: Optional[np.ndarray], df: int
+) -> bool:
+    """Whether a residual df is used up only as far as we know, and warn if so.
+
+    Above the level limit :func:`absorbed_fe_rank` is an upper bound, so a non-positive
+    ``df`` does not show that the fit is saturated. The normal distribution, the usual
+    fallback, would then understate the p-value: callers report NaN inference instead.
+    """
+    if df > 0 or len(group_vars) < 3:
+        return False
+    codes_list, levels, _ = _factorize_fe_codes(data, group_vars, weights)
+    if sum(levels) == 0 or _fe_rank_exact(codes_list, levels) is not None:
+        return False
+    warnings.warn(
+        f"The absorbed fixed effects {list(group_vars)} have too many levels to count their "
+        "degrees of freedom exactly, and the upper bound used instead leaves no residual degrees "
+        "of freedom. The t-statistic, p-value and confidence interval will be NaN.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return True
 
 
 def _factorize_fe_codes(
@@ -3957,36 +4177,204 @@ def _factorize_fe_codes(
     return codes_list, levels, mask
 
 
-def _fe_rank_from_codes(codes_list: List[np.ndarray], levels: List[int]) -> int:
+def _fe_components(left: np.ndarray, right: np.ndarray, n_left: int, n_right: int) -> int:
+    """Connected components of the graph that joins the levels of two effects."""
+    from scipy.sparse.csgraph import connected_components
+
+    total = n_left + n_right
+    adjacency = sparse.coo_matrix(
+        (np.ones(left.shape[0], dtype=np.int8), (left, right + n_left)), shape=(total, total)
+    )
+    # Weak connectivity of the directed one-way bipartite graph equals
+    # undirected connectivity, and skips materializing A + A.T (~2.4x).
+    return int(connected_components(adjacency, directed=True, connection="weak")[0])
+
+
+# The rank of the dummies is an exact question, which a floating-point cut-off cannot
+# answer for nearly redundant effects. Elimination modulo a prime never finds too much, and
+# too little only if the prime divides certain determinants of the design. Any one of them
+# has few prime factors of this size, against some 270,000 primes to draw from. So the larger
+# count from two primes is used, drawn with a seed from the data: the result is reproducible,
+# and no design is singular for a prime known in advance.
+# Below 2 ** 23, sums of 64 products are exact in float64, so BLAS can do the work.
+_RANK_BLOCK = 64
+
+
+def _draw_prime(rng: np.random.Generator) -> int:
+    """A random prime between ``2 ** 22`` and ``2 ** 23``."""
+    divisors = np.arange(3, 2_897, 2)  # up to the root of 2 ** 23
+    while True:
+        candidate = 2 * int(rng.integers(2**21, 2**22)) + 1
+        if (candidate % divisors).all():
+            return candidate
+
+
+def _mod_prime(a: np.ndarray, prime: int) -> np.ndarray:
+    """``a % prime``, much faster. Exact for integers up to ``64 * prime ** 2``:
+    the quotient is at least ``1 / prime`` below the next integer, more than its rounding.
+    """
+    return a - prime * np.floor(a / prime)
+
+
+def _rank_mod_prime(a: np.ndarray, prime: int) -> int:
+    """Rank of a square float64 matrix of integers in ``[0, prime)``. Overwrites it."""
+    n = a.shape[0]
+    rank = 0
+    for start in range(0, n, _RANK_BLOCK):
+        stop = min(start + _RANK_BLOCK, n)
+        active = a[rank:]
+        lower = np.zeros((n - rank, stop - start))
+        k = 0
+        for j in range(start, stop):
+            nonzero = np.flatnonzero(active[k:, j])
+            if not len(nonzero):
+                continue
+            pivot = k + nonzero[0]
+            if pivot != k:
+                active[[k, pivot], start:] = active[[pivot, k], start:]
+                lower[[k, pivot]] = lower[[pivot, k]]
+            inverse = pow(int(active[k, j]), -1, prime)
+            factor = _mod_prime(active[k + 1 :, j] * inverse, prime)
+            lower[k + 1 :, k] = factor
+            block = active[k + 1 :, j:stop]
+            block[:] = _mod_prime(block - np.outer(factor, active[k, j:stop]), prime)
+            k += 1
+        # The same row operations on the columns after the block.
+        rest = active[:, stop:]
+        for i in range(1, k):
+            rest[i] = _mod_prime(rest[i] - lower[i, :i] @ rest[:i], prime)
+        rest[k:] = _mod_prime(rest[k:] - lower[k:, :k] @ rest[:k], prime)
+        rank += k
+    return rank
+
+
+def _fe_rank_exact(codes_list: List[np.ndarray], levels: List[int]) -> Optional[int]:
+    """Rank of the FE dummy span including the shared constant.
+
+    None when three or more effects are left after dropping the contained ones and, in one
+    connected part of the data, those besides the largest have more than
+    ``_DIRECT_PROJECTION_MAX_LEVELS`` levels.
+    """
+    from scipy.sparse.csgraph import connected_components
+
+    kept: List[int] = []
+    components = 0
+    for i in sorted(range(len(levels)), key=lambda i: -levels[i]):
+        found = [_fe_components(codes_list[j], codes_list[i], levels[j], levels[i]) for j in kept]
+        # As many components as levels: every level of i is a union of levels of j.
+        if levels[i] not in found:
+            kept.append(i)
+            components = sum(found)
+    if len(kept) <= 2:
+        return sum(levels[i] for i in kept) - components
+
+    # One row per distinct combination of levels has the same rank.
+    n_effects = len(kept)
+    offsets = np.cumsum([0] + [levels[i] for i in kept])
+    cells = pd.DataFrame({e: codes_list[i] + offsets[e] for e, i in enumerate(kept)})
+    columns = cells.drop_duplicates().to_numpy()
+    # Connected parts have separate ranks. In each, the effect with the most levels there
+    # is removed by its cell counts, which leaves a matrix over the levels of the others.
+    pairs = np.repeat(columns[:, 0], n_effects - 1), columns[:, 1:].ravel()
+    graph = sparse.csr_matrix((np.ones(len(pairs[0])), pairs), shape=(offsets[-1], offsets[-1]))
+    n_parts, part = connected_components(graph, directed=False)
+    effect = np.repeat(np.arange(n_effects), np.diff(offsets))
+    counts = np.bincount(part * n_effects + effect, minlength=n_parts * n_effects)
+    counts = counts.reshape(n_parts, n_effects)
+    first = effect == counts.argmax(axis=1)[part]
+    n_first = counts.max(axis=1)
+    n_others = counts.sum(axis=1) - n_first
+    if n_others.max() > _DIRECT_PROJECTION_MAX_LEVELS:
+        return None
+    n = len(columns)
+    dummies = sparse.csr_matrix(
+        (np.ones(n * n_effects, dtype=np.int64), columns.ravel(), np.arange(n + 1) * n_effects),
+        shape=(n, offsets[-1]),
+    )
+    gram = (dummies.T @ dummies).tocsr()
+    by_part = np.argsort(part, kind="stable")
+    firsts, others = by_part[first[by_part]], by_part[~first[by_part]]
+    sizes = gram.diagonal()[firsts]
+    cross, gram = gram[others][:, firsts], gram[others][:, others]
+    ends = np.cumsum(n_first), np.cumsum(n_others)
+    rng = np.random.default_rng(list(hashlib.sha256(columns.tobytes()).digest()))
+    ranks = [_fe_rank_modular(cross, gram, sizes, ends, _draw_prime(rng)) for _ in range(2)]
+    return len(firsts) + max(ranks)
+
+
+def _fe_rank_modular(
+    cross: Any, gram: Any, sizes: np.ndarray, ends: Tuple[np.ndarray, np.ndarray], prime: int
+) -> int:
+    """What the other effects add to the rank of the removed one, modulo ``prime``.
+
+    ``ends`` holds the last removed and the last other level of each connected part.
+    """
+    end_first, end_others = ends
+    distinct, position = np.unique(sizes, return_inverse=True)
+    if not (distinct % prime).all():  # over four million cells in one level
+        return 0
+    inverse = np.array([pow(int(v), -1, prime) for v in distinct], dtype=np.int64)[position]
+    rank = p = f = o = 0
+    while p < len(end_first):
+        # As many whole parts as fit in 100 levels, at least one.
+        p = max(p + 1, int(np.searchsorted(end_others, o + 100, side="right")))
+        f_end, o_end = int(end_first[p - 1]), int(end_others[p - 1])
+        x = cross[o:o_end, f:f_end]
+        scaled = x @ sparse.diags(inverse[f:f_end], dtype=np.int64)
+        scaled.data %= prime
+        net = (gram[o:o_end, o:o_end] - scaled @ x.T).toarray() % prime
+        rank += _rank_mod_prime(net.astype(np.float64), prime)
+        f, o = f_end, o_end
+    return rank
+
+
+def _fe_rank_added(codes_list: List[np.ndarray], levels: List[int], inside: List[int]) -> int:
+    """Upper bound on the rank the other effects add to those in ``inside``.
+
+    An effect adds at most its levels minus the components it forms with any one
+    effect already there. Taking the largest such number next (Prim's algorithm for a
+    maximum spanning tree) gives the smallest total, whatever the order of the effects.
+    """
+    tree = list(inside)
+    todo = [i for i in range(len(levels)) if i not in tree]
+    best = {i: 0 for i in todo}
+    joined = tree
+    added = 0
+    while todo:
+        for i in todo:
+            for j in joined:
+                found = _fe_components(codes_list[j], codes_list[i], levels[j], levels[i])
+                best[i] = max(best[i], found)
+        nearest = max(todo, key=lambda i: best[i])
+        added += levels[nearest] - best[nearest]
+        todo.remove(nearest)
+        joined = [nearest]
+    return added
+
+
+def _fe_rank_from_codes(
+    codes_list: List[np.ndarray], levels: List[int], *, lower_bound: bool = False
+) -> int:
     """Rank of the FE dummy span INCLUDING the shared constant.
 
-    N == 2: ``sum(levels) - C`` with C the connected components of the
-    bipartite level graph (Abowd-Creecy-Kramarz); N == 1: ``levels``;
-    N >= 3: ``sum(levels) - N + 1`` (the documented approximate form).
+    Exact, except above the level limit of :func:`_fe_rank_exact`. There it is an upper
+    bound, or with ``lower_bound`` the largest rank of any two of the effects.
     """
-    total_levels = sum(levels)
-    if total_levels == 0:
+    if sum(levels) == 0:
         return 0
-
-    n_dims = len(codes_list)
-    if n_dims == 2:
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
-
-        left, right = codes_list
-        offset = levels[0]
-        adjacency = coo_matrix(
-            (
-                np.ones(left.shape[0], dtype=np.int8),
-                (left, right + offset),
-            ),
-            shape=(total_levels, total_levels),
+    rank = _fe_rank_exact(codes_list, levels)
+    if rank is not None:
+        return rank
+    if lower_bound:
+        return max(
+            levels[i]
+            + levels[j]
+            - _fe_components(codes_list[i], codes_list[j], levels[i], levels[j])
+            for i in range(len(levels))
+            for j in range(i)
         )
-        # Weak connectivity of the directed one-way bipartite graph equals
-        # undirected connectivity, and skips materializing A + A.T (~2.4x).
-        n_components = int(connected_components(adjacency, directed=True, connection="weak")[0])
-        return total_levels - n_components
-    return total_levels - n_dims + 1
+    largest = int(np.argmax(levels))
+    return levels[largest] + _fe_rank_added(codes_list, levels, [largest])
 
 
 def _factorize_cluster_codes(
@@ -4082,12 +4470,9 @@ def absorbed_fe_cr1_k_increment(
     R fixest 0.14.2 (~1e-12); see the absorbed-FE degrees-of-freedom Note in
     the Methodology Registry, *TwoWayFixedEffects* section.
 
-    Both rank terms inherit :func:`absorbed_fe_rank`'s dimensionality
-    contract: exact (component-aware) for one and two dims; for THREE or
-    more dims the documented ``sum(levels) - N + 1`` approximation
-    applies - exact for independent connected dims, an over-count for
-    duplicated/nested triples (see the same Registry Note), so the
-    increment is approximate on such designs.
+    Both ranks are exact, except above the level limit of :func:`absorbed_fe_rank`. There
+    the increment is an upper bound on what the other effects add to the nested ones; it
+    stays exactly 0 (plus the constant) when every effect is nested.
     """
     if not group_vars:
         return 0
@@ -4098,15 +4483,19 @@ def absorbed_fe_cr1_k_increment(
         return 0
     ccodes = _factorize_cluster_codes(cluster_ids, len(data), mask)
     nested_names = _nested_dims_from_codes(group_vars, codes_list, levels, ccodes)
-    full_rank = _fe_rank_from_codes(codes_list, levels)
-    if nested_names:
-        nested_idx = [i for i, g in enumerate(group_vars) if g in nested_names]
-        nested_rank = _fe_rank_from_codes(
-            [codes_list[i] for i in nested_idx], [levels[i] for i in nested_idx]
-        )
-    else:
-        nested_rank = 0
-    return (0 if has_intercept_col else 1) + full_rank - max(nested_rank, 1)
+    constant = 0 if has_intercept_col else 1
+    nested = [i for i, g in enumerate(group_vars) if g in nested_names]
+    if len(nested) == len(group_vars):
+        return constant
+    full_rank = _fe_rank_exact(codes_list, levels)
+    if full_rank is None:
+        if nested:
+            return constant + _fe_rank_added(codes_list, levels, nested)
+        largest = int(np.argmax(levels))
+        added = _fe_rank_added(codes_list, levels, [largest])
+        return constant + levels[largest] + added - 1
+    nested_rank = _fe_rank_from_codes([codes_list[i] for i in nested], [levels[i] for i in nested])
+    return constant + full_rank - max(nested_rank, 1)
 
 
 def demean_by_groups(

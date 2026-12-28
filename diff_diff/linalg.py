@@ -35,7 +35,18 @@ This is controlled by the `rank_deficient_action` parameter:
 import os
 import warnings
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple, Union, overload
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    overload,
+)
 
 import numpy as np
 import pandas as pd
@@ -501,6 +512,13 @@ def _expand_vcov_with_nan(
     return vcov_full
 
 
+def _kept_positions(cols: Optional[Sequence[int]], kept_cols: np.ndarray) -> Optional[List[int]]:
+    """Positions within ``kept_cols`` of the columns ``cols`` that were kept."""
+    if cols is None:
+        return None
+    return [int(p) for p in np.flatnonzero(np.isin(kept_cols, list(cols)))]
+
+
 def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Solve OLS via column-equilibrated lstsq for scale robustness.
 
@@ -637,11 +655,11 @@ def _solve_ols_chol_numpy(
     return coefficients, gram
 
 
-# Ends the rank warnings of the influence-function standard errors.
+# Ends the warnings that a first-stage fit of an influence function was rank-deficient.
 _RANK_GUARD_SE_NOTE = (
     "If the covariates are not collinear but one has a level far larger than its "
-    "spread (such as a timestamp), the standard errors may be wrong: subtract its "
-    "mean before fitting."
+    "spread (such as a timestamp), the effects and standard errors may be wrong: "
+    "subtract its mean before fitting."
 )
 
 
@@ -674,9 +692,8 @@ def _rank_guarded_inv(
 ) -> Union[Tuple[np.ndarray, int, int], Tuple[np.ndarray, int, int, np.ndarray]]:
     """Rank-guarded (generalized) inverse of a symmetric PSD Gram matrix.
 
-    Influence-function standard errors invert a covariate Gram matrix
-    ``A = X'WX`` (or a propensity-score Hessian). A constant or collinear
-    covariate makes ``A`` *near*-singular, but ``np.linalg.solve`` / ``inv``
+    Sandwich variances invert the Gram matrix ``A = X'WX`` of a regression
+    design. A constant or collinear column makes ``A`` *near*-singular, but ``np.linalg.solve`` / ``inv``
     only raise ``LinAlgError`` on an *exactly* singular matrix, so they return a
     garbage inverse (entries ~1e13) that flows straight into the SE. This helper
     detects near-singularity in a scale-invariant way and returns a finite
@@ -4660,6 +4677,8 @@ class LinearRegression:
         self.n_params_: Optional[int] = None
         self.n_params_effective_: Optional[int] = None
         self.df_: Optional[int] = None
+        # Set by a caller whose df_adjustment is only an upper bound that uses up df_.
+        self._residual_df_unknown = False
         self.survey_df_: Optional[int] = None
         # Effective cluster count on a clustered fit (None otherwise);
         # feeds the df_convention="cluster" G-1 inference df.
@@ -4676,6 +4695,7 @@ class LinearRegression:
         cluster_ids: Optional[np.ndarray] = None,
         df_adjustment: int = 0,
         cluster_k_adjustment: int = 0,
+        _effect_cols: Optional[Sequence[int]] = None,
     ) -> "LinearRegression":
         """
         Fit OLS regression.
@@ -4703,6 +4723,13 @@ class LinearRegression:
             computes survey variance the kwarg is INERT by design — the
             survey vcov replaces the CR1 sandwich wholesale, so estimator
             callers pass 0 on those lanes.
+        _effect_cols : sequence of int, optional
+            Internal, for the estimators; used with a replicate-weight survey
+            design only. Columns of the fitted design (including the intercept, if one is added) whose
+            coefficients are the reported effects. A replicate then counts when
+            it identifies these; another coefficient that some counted
+            replicate does not identify gets a NaN variance. By default a
+            replicate counts only when it identifies every coefficient.
 
         Returns
         -------
@@ -4987,6 +5014,8 @@ class LinearRegression:
                             coefficients[kept_cols],
                             _effective_survey_design,
                             weight_type=_fit_weight_type,
+                            effect_cols=_kept_positions(_effect_cols, kept_cols),
+                            left_out=X[:, nan_mask],
                         )
                         vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept_cols)
                     else:
@@ -4999,6 +5028,7 @@ class LinearRegression:
                         coefficients,
                         _effective_survey_design,
                         weight_type=_fit_weight_type,
+                        effect_cols=_effect_cols,
                     )
                 # Dropped replicates can only LOWER the rank-based design df
                 # (survey.reduced_replicate_df); None = use the design df.
@@ -5442,6 +5472,8 @@ class LinearRegression:
             # parallel with the event-study core's inline ladder (estimators.py,
             # "normal" branch).
             effective_df = None
+        elif self._residual_df_unknown:
+            effective_df = float("nan")  # the caller has warned; NaN inference
         else:
             effective_df = self.df_
 

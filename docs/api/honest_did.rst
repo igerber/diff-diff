@@ -32,6 +32,8 @@ which the interval excludes zero too often are shown with that rate and without
 planned numbers. With declared treated units the placebo draws are the
 placebo dates, and the size rule uses the effective number of dates; nothing
 is planned when the estimator failed a size check of the diagnosis.
+The sensitivity analysis needs event times one unit apart, so number the periods
+of the panel 1, 2, 3, ... before the diagnosis.
 ``fit``, ``sensitivity_analysis`` and ``breakdown_value``
 describe an estimate and refuse a placebo event study. See
 :doc:`design` and the ``HonestDiD`` section of the methodology registry.

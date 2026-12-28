@@ -17,6 +17,7 @@
       ~FitLedger.from_project
       ~FitLedger.project_off
       ~FitLedger.project_on
+      ~FitLedger.report
       ~FitLedger.summary
       ~FitLedger.to_dataframe
       ~FitLedger.to_dict

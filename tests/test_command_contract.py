@@ -428,6 +428,11 @@ def test_address_ci_review_pushes_only_through_the_script():
     assert not re.search(r"\bgit push\b", bash)
 
 
+def test_address_ci_review_records_readiness_through_the_script():
+    bash = _bash_text("address-ci-review.md")
+    assert 'pr_review_watch.py ready --pr "$PR" --sha "$SHA" --review "$REVIEW"' in bash
+
+
 def test_address_ci_review_sends_forks_away_before_it_runs_a_script():
     text = _read("address-ci-review.md")
     assert text.index(
@@ -441,9 +446,19 @@ def test_address_ci_review_never_labels_or_merges():
 
 
 def test_contrib_pr_leaves_the_maintainers_actions_alone():
-    """No GitHub merge, edit, comment, review or label, no run approval, and no push of its own:
-    the push command comes from `contrib_pr.py outgoing`, which leases the commit that was read."""
+    """No GitHub merge, edit, review or label, no run approval, no comment but the one that starts
+    CI's AI review, and no push of its own: the push command comes from `contrib_pr.py outgoing`,
+    which leases the commit that was read."""
     text = _read("contrib-pr.md")
+    comment = 'gh pr comment "$PR" --repo igerber/diff-diff --body "/ai-review $SHA"'
+    assert text.count("gh pr comment") == text.count(comment) == 1
+    assert (
+        text.index("When the maintainer's yes named the comment")
+        < text.index("only when the opener or another comment of theirs is on the PR")
+        < text.index(comment)
+        < text.index("show the\n      opener with it, to be posted first")
+    )
+    text = text.replace(comment, "")
     assert not re.search(r"gh (pr|issue) (merge|edit|comment|review|close)|-label\b", text)
     assert not re.search(r"--force|--amend|/approve|gh api -X|gh run", text)
     assert "git push" not in text
@@ -544,6 +559,7 @@ def test_ci_review_of_a_fork_is_the_maintainers_to_start():
     step = text[text.index("### 6.") : text.index("### 7.")]
     assert (
         step.index("`CI REVIEW:`")
+        < step.index("gh pr comment")
         < step.index("say that it is posted")
         < step.index("<watch> watch")
     )
