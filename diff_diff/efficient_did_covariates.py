@@ -27,6 +27,7 @@ import numpy as np
 from scipy.spatial.distance import cdist
 
 from diff_diff._backend import HAS_RUST_BACKEND, _rust_batched_ridge_chol_solve
+from diff_diff.efficient_did_weights import OutcomeChanges, omega_zero_floor, weights_undefined
 from diff_diff.linalg import solve_ols
 
 # Default ridge for the Omega* inversion (see ``compute_per_unit_weights`` /
@@ -1590,6 +1591,10 @@ def compute_conditional_cells_tiled(
         (spec["g"], spec["t"]): np.empty(n_units) for spec in cell_specs
     }
 
+    changes = OutcomeChanges(
+        outcome_wide, {gkey: _mask_for(gkey) for gkey in registry}, unit_weights
+    )
+
     for lo in range(0, n_units, tile_units):
         hi = min(lo + tile_units, n_units)
 
@@ -1616,6 +1621,7 @@ def compute_conditional_cells_tiled(
         m_hat_tile = {k: v[lo:hi] for k, v in m_hat_cache.items()}
         r_hat_tile = {k: v[lo:hi] for k, v in r_hat_cache.items()}
         outcome_tile = outcome_wide[lo:hi]
+        s_tile = {k: v[lo:hi] for k, v in s_all.items()}
 
         for spec in cell_specs:
             g = spec["g"]
@@ -1646,7 +1652,10 @@ def compute_conditional_cells_tiled(
             omega_tile = _assemble_omega_tile(
                 cell_asm[(g, t)], tables, g, never_treated_val, hi - lo
             )
-            w_units = _ridge_solve_weights(omega_tile, omega_ridge)
+            zero_floor = omega_zero_floor(
+                changes, g, t, pairs, period_to_col, y1_col, s_tile, never_treated_val
+            )
+            w_units = _ridge_solve_weights(omega_tile, omega_ridge, zero_floor)
             scores[(g, t)][lo:hi] = np.sum(w_units * gen_out_tile, axis=1)
 
     out: Dict[Tuple[float, float], Tuple[float, np.ndarray]] = {}
@@ -1668,15 +1677,19 @@ def compute_conditional_cells_tiled(
 # ---------------------------------------------------------------------------
 
 
-def _ridge_solve_weights(omega_stack: np.ndarray, omega_ridge: float) -> np.ndarray:
+def _ridge_solve_weights(
+    omega_stack: np.ndarray,
+    omega_ridge: float,
+    zero_floor: Union[float, np.ndarray] = 0.0,
+) -> np.ndarray:
     """Batched ridge-regularized efficient weights for a stack of Omega*.
 
     Solves ``(Omega_i + lam * max(trace(Omega_i)/H, 0) * I) x = 1`` per unit
     and normalizes ``w_i = x / (1'x)``. The trace-scaled ridge is
     scale-equivariant and O(H) to compute (no SVD); the ``max(..., 0)`` guards
     a machine-noise-negative trace from producing a negative ridge. Special
-    cases match the legacy path: an (approximately) all-zero matrix or a
-    near-zero denominator yields uniform weights ``1/H``.
+    cases match the legacy path: a matrix with no entry above ``zero_floor``
+    or a zero denominator yields uniform weights ``1/H``.
 
     Parameters
     ----------
@@ -1684,6 +1697,8 @@ def _ridge_solve_weights(omega_stack: np.ndarray, omega_ridge: float) -> np.ndar
         Stack of covariance matrices (H >= 2).
     omega_ridge : float
         Relative ridge scale ``lam > 0``.
+    zero_floor : float or ndarray, shape (n,)
+        See :func:`~diff_diff.efficient_did_weights.omega_zero_floor`.
 
     Returns
     -------
@@ -1692,8 +1707,8 @@ def _ridge_solve_weights(omega_stack: np.ndarray, omega_ridge: float) -> np.ndar
     n, H, _ = omega_stack.shape
     ones = np.ones(H)
 
-    # np.allclose(omega_i, 0.0) == elementwise |x| <= atol (1e-8), rtol inert
-    zero_mask = np.all(np.abs(omega_stack) <= 1e-8, axis=(1, 2))
+    size = np.max(np.abs(omega_stack), axis=(1, 2))
+    zero_mask = size <= zero_floor
     rest = np.flatnonzero(~zero_mask)
     if rest.size == 0:
         return np.full((n, H), 1.0 / H)
@@ -1725,7 +1740,7 @@ def _ridge_solve_weights(omega_stack: np.ndarray, omega_ridge: float) -> np.ndar
     else:
         num = _ridge_solve_numpy(om, ridge)
     den = num @ ones
-    ok = np.abs(den) >= 1e-15
+    ok = ~weights_undefined(den, size[rest])
     solved = np.full((rest.size, H), 1.0 / H)
     solved[ok] = num[ok] / den[ok, None]
     if rest.size == n:
@@ -1765,6 +1780,7 @@ def compute_per_unit_weights(
     omega_conditional: np.ndarray,
     cond_threshold: float = 1e12,
     omega_ridge: float = 0.0,
+    zero_floor: Union[float, np.ndarray] = 0.0,
 ) -> np.ndarray:
     """Per-unit efficient weights from conditional Omega* inverse.
 
@@ -1789,6 +1805,9 @@ def compute_per_unit_weights(
         Condition number threshold for pseudoinverse fallback (legacy path).
     omega_ridge : float
         Relative ridge scale; 0 = legacy inv/pinv path.
+    zero_floor : float or ndarray, shape (n_units,)
+        A unit whose matrix has no entry above this gets uniform weights; see
+        :func:`~diff_diff.efficient_did_weights.omega_zero_floor`. Default: exactly zero only.
 
     Returns
     -------
@@ -1802,15 +1821,17 @@ def compute_per_unit_weights(
         return np.ones((n_units, 1))
 
     if omega_ridge > 0:
-        return _ridge_solve_weights(omega_conditional, omega_ridge)
+        return _ridge_solve_weights(omega_conditional, omega_ridge, zero_floor)
 
     ones = np.ones(H)
     weights = np.zeros((n_units, H))
+    size = np.max(np.abs(omega_conditional), axis=(1, 2), initial=0.0)
+    is_zero = size <= zero_floor
 
     for i in range(n_units):
         omega_i = omega_conditional[i]
 
-        if np.allclose(omega_i, 0.0):
+        if is_zero[i]:
             weights[i] = ones / H
             continue
 
@@ -1826,7 +1847,7 @@ def compute_per_unit_weights(
         numerator = ones @ omega_inv
         denominator = numerator @ ones
 
-        if abs(denominator) < 1e-15:
+        if weights_undefined(denominator, size[i]):
             weights[i] = ones / H
         else:
             weights[i] = numerator / denominator
