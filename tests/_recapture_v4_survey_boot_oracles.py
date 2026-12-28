@@ -51,7 +51,8 @@ fixture there proves this routine captures the same quantities the contract
 tests assert. ``--write`` splices only the arms named in ``--arms`` and refuses
 if any other registered arm moved; it records the re-baseline under
 ``provenance.rebaselines[<--record-key>]`` (``bootstrap.survey_centering`` and
-``bootstrap.continuous_share_variance``, ``bootstrap.efficient_share_variance``), once per backend.
+``bootstrap.continuous_share_variance``, ``bootstrap.efficient_share_variance``,
+``bootstrap.continuous_leverage``), once per backend.
 """
 
 from __future__ import annotations
