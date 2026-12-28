@@ -9297,8 +9297,10 @@ unequal selection probabilities).
     rounding, and the fit has checked its own columns.
   - In both cases the last iterate is returned with the warning, as before. The solver also
     gives up with very uneven weights (always when the largest is more than 1e9 times the
-    smallest positive one, sometimes from a ratio of about 1e6 on), in rare designs with three
+    smallest positive one, sometimes from a ratio of about 1e6 on), in some designs with three
     or more effects that are partly redundant, and for a column with NaN or infinite values.
+    With units, state-years and industry-years rounding decides: it gave up for 175 of 300
+    outcomes on one panel. The iteration converged there, so that the fit did not need it.
     Chains of 20,000 periods with even weights are solved.
 - **Note:** (limit of the solver for long chains) Differences in the outcome that are close to
   its floating-point resolution can be lost without a warning when this solver finishes the
