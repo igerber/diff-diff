@@ -19,6 +19,7 @@ from typing import Any, List, Mapping, NoReturn, Optional
 
 from diff_diff import _ledger_files, _ledger_report
 from diff_diff._deprecation import NOT_SUPPLIED
+from diff_diff.design import DesignLock
 from diff_diff.fit_ledger import FitLedger
 
 PROG = "python -m diff_diff"
@@ -131,6 +132,14 @@ def _parser() -> argparse.ArgumentParser:
         "--derivation",
         metavar="TEXT",
         help="how the headline was computed from the presented rows, in one sentence",
+    )
+    report.add_argument(
+        "--lock",
+        metavar="FILE",
+        help=(
+            "the design lock of the study, as DesignLock.to_json wrote it: say which fit is the "
+            "locked analysis and how the others relate to it"
+        ),
     )
     return parser
 
@@ -481,7 +490,24 @@ def _show(path: Optional[str]) -> int:
     return code
 
 
+def _read_lock(path: str) -> DesignLock:
+    """The design lock in a file; ArgumentError for one that holds none."""
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8-sig") as handle:
+            return DesignLock.from_json(handle.read())
+    except OSError as exc:
+        problem = exc.strerror or type(exc).__name__
+    except (KeyError, RecursionError, TypeError, ValueError) as exc:
+        problem = str(exc) or type(exc).__name__
+    raise _ledger_report.ArgumentError(f"--lock {path}: {problem}")
+
+
 def _report(arguments: argparse.Namespace) -> int:
+    try:
+        lock = None if arguments.lock is None else _read_lock(arguments.lock)
+    except _ledger_report.ArgumentError as exc:
+        _err(str(exc))
+        return 2
     ledger = FitLedger.from_project(_require(arguments.path).root)
     problem = ledger.verify()
     try:
@@ -492,6 +518,7 @@ def _report(arguments: argparse.Namespace) -> int:
             arguments.script,
             arguments.since,
             problem,
+            lock,
         )
     except _ledger_report.ArgumentError as exc:
         _err(str(exc))

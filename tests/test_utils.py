@@ -40,6 +40,7 @@ from diff_diff.utils import (
     validate_design_term_names,
     within_transform,
 )
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
 # Fixtures
@@ -1656,8 +1657,9 @@ class TestDemeanByGroups:
         gt = _full_dummy_slopes(df, ["unit", "period"], ["x1", "x2"])
         np.testing.assert_allclose(map_slopes, gt, atol=1e-9, rtol=0)
 
-    def test_nonconvergence_emits_warning(self):
-        """A starved iteration budget on an unbalanced panel warns (not silent)."""
+    def test_nonconvergence_emits_warning(self, monkeypatch):
+        """A starved iteration budget warns (not silent) when the solver behind it gives up too."""
+        refuse_fe_system(monkeypatch)
         df = _unbalanced_2way_panel(seed=9)
         with pytest.warns(UserWarning, match="did not converge"):
             demean_by_groups(df, ["y"], ["unit", "period"], suffix="_dm", max_iter=1, tol=1e-15)
@@ -1722,7 +1724,7 @@ class TestDemeanByGroups:
             warnings.simplefilter("error")  # a convergence warning fails the test
             demean_by_groups(df, ["y"], ["unit", "period"], suffix="_dm", max_iter=2, tol=1e-10)
 
-    def test_correlated_fe_needs_over_100_iterations_and_converges(self):
+    def test_correlated_fe_needs_over_100_iterations_and_converges(self, monkeypatch):
         """The headline max_iter change: banded (contiguous-lifetime) two-way
         incidence genuinely needs >100 MAP iterations. Under the old cap of 100
         this warned and returned slightly-off residuals; under the 10,000
@@ -1740,8 +1742,9 @@ class TestDemeanByGroups:
         df["x1"] = rng.normal(size=len(df))
         df["y"] = 1.5 * df["x1"] + rng.normal(size=len(df))
 
-        # the fixture is honest: the old cap genuinely fails on it
-        with pytest.warns(UserWarning, match="did not converge"):
+        # the fixture is honest: 100 iterations genuinely fail on it
+        with monkeypatch.context() as patch, pytest.warns(UserWarning, match="did not converge"):
+            refuse_fe_system(patch)
             demean_by_groups(df.copy(), ["y", "x1"], ["unit", "period"], suffix="_dm", max_iter=100)
 
         # the new default converges silently and matches ground truth
@@ -2260,7 +2263,8 @@ class TestIterativeFeSolve:
         for k, v in u_sub.items():
             np.testing.assert_allclose(u_fe[k], v, rtol=0, atol=1e-12)
 
-    def test_warns_on_nonconvergence_with_label(self):
+    def test_warns_on_nonconvergence_with_label(self, monkeypatch):
+        refuse_fe_system(monkeypatch)
         y, units, times = self._panel("unbalanced")
         unit_codes, unit_uniques = pd.factorize(units, sort=False)
         time_codes, time_uniques = pd.factorize(times, sort=False)

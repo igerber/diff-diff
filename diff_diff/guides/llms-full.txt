@@ -2,7 +2,7 @@
 
 > A Python library for Difference-in-Differences causal inference analysis. Provides sklearn-like estimators with statsmodels-style output for econometric analysis.
 
-- Version: 4.3.0
+- Version: 4.4.0
 - Repository: https://github.com/igerber/diff-diff
 - License: MIT
 - Dependencies: numpy, pandas, scipy (no statsmodels dependency)
@@ -787,7 +787,7 @@ TripleDifference(
 
 **Alias:** `DDD`
 
-Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`).
+Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`). The base period is the last observed period before `g - anticipation`, so a panel with skipped years or two-yearly waves keeps its cohorts (event times stay label differences: 0, 2, 4, ...); a cohort with no such period is left out of the ATT with a warning. `base_period="universal"` lists each cohort's base as a zero reference cell (`is_reference`).
 
 **fit() parameters:**
 
@@ -1336,7 +1336,7 @@ results = qdid.fit(data, outcome='y', treatment='treated', time='post')
 
 ### LWDiD
 
-Lee & Wooldridge (2025, 2026) rolling-transformation DiD. Unit-specific demeaning/detrending over each unit's pre-treatment window converts the panel into per-(cohort, period) cross-sectional treatment-effects problems, estimated on the collapsed cross-section. Unique capability in this library: exact small-sample inference (classical exact t on the collapsed regression), valid down to a SINGLE treated unit.
+Lee & Wooldridge (2025, 2026) rolling-transformation DiD. Unit-specific demeaning/detrending over each unit's pre-treatment window converts the panel into per-(cohort, period) cross-sectional treatment-effects problems, estimated on the collapsed cross-section. Unique capability in this library: exact small-sample inference (classical exact t on the collapsed regression), valid down to a SINGLE treated unit with `vcov_type='classical'` and `n_bootstrap=0` (the default `hc1`, `cluster=`, ipw/dr and every unit or wild bootstrap return NaN inference with a UserWarning when one arm of an estimate is a single unit or cluster).
 
 **Identification and inference contract** (the CANONICAL statement - other guide surfaces reference this paragraph rather than restating it; full equations in `docs/methodology/REGISTRY.md` "LWDiD" and `docs/api/lwdid.rst` "Key Assumptions"):
 
@@ -1836,12 +1836,15 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
-study), `StackedDiD`, `LPDiD` and `SunAbraham` keeps the estimate and returns NaN SE, t, p and CI with one
+study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD` (also `aggregate()`) and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
 UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
 fully enumerated stratum, is exempt). Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
-`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical")`. The other estimators still report an SE
-there that is far too small.
+`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical", n_bootstrap=0)`, the one exempt `LWDiD` option, which assumes
+normal errors with equal variance in both arms (staggered: NaN for an average over cells with different units; with
+`control_group="never_treated"`, `rolling="demean"` or `"detrend"` and no covariates the overall ATT is one regression and has a p-value if it drops no unit). With several cohorts each cell, cohort, event time and the overall effect of
+`WooldridgeDiD` and `LWDiD` is judged on its own: a one-unit cohort loses its SEs, an average over other treated units too does not.
+The other estimators still report an SE there that is far too small.
 
 ### ChainedDiDResults
 
@@ -1985,6 +1988,7 @@ staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 | `groups`, `time_periods` | `list` | Staggered: enabling cohorts that produced cells; calendar periods |
 | `n_treated_units`, `n_control_units`, `n_never_enabled`, `n_eligible`, `n_ineligible` | `int \| None` | Staggered unit counts (None in 2x2x2) |
 | `control_group`, `base_period`, `anticipation`, `pscore_trim` | | Staggered engine configuration (`pscore_trim` in both designs) |
+| `reference_event_times` | `tuple \| None` | Staggered, `base_period="universal"`: the distinct event times of the cohorts' base periods (more than one is possible on panels with gaps) |
 | `bootstrap_results` | `CSBootstrapResults \| None` | Staggered multiplier-bootstrap payload |
 | `epv_diagnostics` | `dict \| None` | Keyed by subgroup (2x2x2) or `(g, t)` cell (staggered) |
 
@@ -2897,10 +2901,11 @@ the window, an adoption period the data does not have, or uneven periods.
 `data_sha256`, `comparison_results` (every estimator compared),
 `rerun_results` (the chosen one's rerun; empty with one estimator),
 `size_controlled`, `mde`,
-`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.3"; 1.0 to 1.2 files still load),
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.4"; 1.0 to 1.3 files still load),
 `sha256`, and with declared treated units `treated_units`, `n_pre`,
 `period_sha256`, `size_checks`, `recent_gap` (left out otherwise), and with several adoption
-periods for them `treated_periods`. Methods:
+periods for them `treated_periods`. `lock(..., estimand="...")` adds `estimand`: one
+sentence on the effect to estimate, printed as stated and never checked. Methods:
 `to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
 `to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
 
@@ -3737,7 +3742,7 @@ FitLedger.from_json(text).verify()   # None when the hash chain is intact
 print(ledger.report(cs))       # Markdown section for the write-up: every fit, cs marked
 ```
 
-`report(presented=NOT_SUPPLIED, derivation=None, *, label=None, script=None, since=None)`
+`report(presented=NOT_SUPPLIED, derivation=None, *, label=None, script=None, since=None, lock=None)`
 returns a string: the settings in which the fits differ, data, estimates and
 intervals, robustness checks, failed calls, and what the list can miss. End the
 report with it. A fit without one overall estimate (an event study only, a
@@ -3754,8 +3759,14 @@ show it: take the SE from `get_se()` of the fit, run again if needed, or leave i
 - `label`, `script` (project only; `*` and `?` are wildcards) and `since` (ISO
   text, UTC without an offset, or a `datetime` with a time zone) select fits. The
   section says how many are left out.
-- `ValueError` for an object the ledger did not record, a failed call, or a row
-  the filters leave out.
+- `lock` (a `DesignLock`) adds a part "Locked design": the row where the lock was
+  made, the locked analysis (the fit `lock.fit()` made) with its status, fits with the
+  same settings made outside the lock, the number of other fits recorded before and
+  after the lock, and for each presented row the settings in which it differs. Data
+  and realized design are not compared there (`lock.reconcile` does that). The order
+  of the records does not prove when the design was fixed.
+- `ValueError` for an object the ledger did not record, a failed call, a design step
+  (`diagnose_design`, `lock`), a row the filters leave out, or a lock that was edited.
 
 Project ledger: when the user has turned it on, the processes in the project that
 import diff-diff record their fits; each that records prints one line on stderr
@@ -3774,7 +3785,7 @@ FitLedger.project_off()             # stops recording, keeps the records
 From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show` / `report`
 (the project folder as an optional last argument). `show` prints the summary and
 one line per entry with its row number; `report` prints the section of `report()`
-(`--label`, `--script`, `--since`, `--presented ROW`, `--derivation TEXT`). Both exit
+(`--label`, `--script`, `--since`, `--presented ROW`, `--derivation TEXT`, `--lock FILE`). Both exit
 1 when the records do not verify.
 
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
@@ -3810,6 +3821,11 @@ error messages.
   `result` adds the `coefficients` of the returned table; a direct
   `CallawaySantAnna` / `SunAbraham` / `ImputationDiD` fit keeps its scalar
   headline.
+- `diagnose_design` and `DesignDiagnosisResults.lock` record one entry each
+  (`class_name` `DesignDiagnosis` / `DesignLock`, listed under "Design steps"). Their
+  `data` is not read by the recorder. `treated_units` is recorded as values when short,
+  as a digest when long or an array. The entry of `DesignLock.fit` has a key `lock`
+  with the lock's `sha256` and the status.
 - Robustness helpers record one entry per call: `HonestDiD.sensitivity_analysis`
   / `breakdown_value` / `power_by_M`, `sensitivity_plot`,
   `PreTrendsPower.power_at` / `sensitivity_to_honest_did`, `run_placebo_test`,

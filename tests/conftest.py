@@ -30,8 +30,8 @@ import pytest
 # CI runs the pure Python fallback in two halves side by side
 # (.github/workflows/rust-test.yml): DIFF_DIFF_TEST_SHARD=k/n keeps the tests whose
 # name hashes to part k of n. A new test lands in either part at random, so the parts
-# stay about even as the suite grows. When the nightly's "Fallback balance" job reports
-# uneven halves, change _SHARD_SALT (every test is then assigned afresh), or shorten the
+# stay about even as the suite grows. When the "Fallback balance" job warns about the same
+# half in most runs (one warning can be a slow machine), change _SHARD_SALT (every test is then assigned afresh), or shorten the
 # heavy tests the job lists. Marking one slow takes it out of the fallback altogether.
 _SHARD_SALT = "23"
 _SHARD_ENV = "DIFF_DIFF_TEST_SHARD"
@@ -372,3 +372,21 @@ def derivative_se(att, n, step=1e-3):
     without using its formula. ``att`` maps a weight vector of length ``n`` to the estimate.
     """
     return float(np.sqrt(np.sum(np.square(weight_derivatives(att, n, step)))))
+
+
+def assert_clipping_binds(x, treated, trim, weights=None):
+    """Clipping at ``trim`` changes some fitted propensities, not all, and none is on the bound.
+
+    On the bound the estimate has a kink, so there is no derivative to compare with.
+    Returns the fitted propensities.
+    """
+    from diff_diff.linalg import solve_logit
+
+    treated = np.asarray(treated, dtype=float)
+    ps = solve_logit(
+        np.asarray(x, dtype=float).reshape(len(treated), -1), treated, weights=weights
+    )[1]
+    clipped = (ps < trim) | (ps > 1 - trim)
+    assert 0 < clipped.sum() < len(ps)
+    assert min(np.abs(ps - trim).min(), np.abs(ps - 1 + trim).min()) > 1e-5
+    return ps

@@ -58,7 +58,7 @@ cluster-robust fit raises ``ValueError``.
 ``cluster=`` or the PSU of a survey design names them. If you pass ``unit=`` and the column
 is absent, ``fit()`` raises ``ValueError`` naming it. For one treated unit use :class:`~diff_diff.SyntheticControl` with
 placebo tests, :class:`~diff_diff.SyntheticDiD` with the placebo variance, or
-``LWDiD(vcov_type="classical")``. Two or three clusters on a side are not withheld, and their
+``LWDiD(vcov_type="classical")`` without a bootstrap. Two or three clusters on a side are not withheld, and their
 standard errors are still too small. Fixed effects (``absorb=``, ``fixed_effects=``) that leave
 a single unit to identify the effect count as well: for example when all other treated units move
 to another location as treatment starts. Covariates that do so are not seen.

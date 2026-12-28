@@ -279,7 +279,8 @@ Is treatment adoption staggered (multiple cohorts, different timing)?
 |                                 LWDiD(estimation_method="reg",
 |                                 vcov_type="classical") - the DEFAULT
 |                                 vcov_type="hc1" is asymptotic robust
-|                                 inference, NOT the exact t. Causal
+|                                 inference, NOT the exact t, and gives
+|                                 no SE at N1 = 1. Causal
 |                                 only under the LWDiD identifying
 |                                 assumptions (no anticipation +
 |                                 parallel trends - the heterogeneous-
@@ -338,9 +339,9 @@ print(data.groupby(ever_treated)[cluster_col].nunique())  # each side needs seve
 ```
 
 With a single treated or comparison cluster, `DifferenceInDifferences`, `TwoWayFixedEffects`,
-`StackedDiD`, `LPDiD` and `SunAbraham` return NaN inference with a warning; other estimators, and
+`StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD` and `LWDiD` (except `vcov_type='classical'`) return NaN inference with a warning; other estimators, and
 any fit with replicate weights, can report an SE that is far too small. For one treated unit use `SyntheticControl` (placebo tests),
-`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type='classical')`.
+`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type='classical', n_bootstrap=0)`, which assumes normal errors with equal variance in both groups (staggered: averages over cells with different units are NaN; `control_group='never_treated'` gives an overall p-value if its one regression drops no unit).
 
 Now run the estimator chosen in Step 4. Examples for common designs:
 
@@ -640,10 +641,15 @@ section = ledger.report(rows, "The estimate of row 0.", label="wage-2026-12-22/*
 ```
 For a `with` block, call `ledger.report(cs)` with the result itself. `ledger.entries` holds
 each entry in full.
+If the design was locked before the fits (`lock = diagnose_design(...).lock(estimand="...")`,
+then `check = lock.fit(...)`), pass the lock as well: `ledger.report(check, lock=lock)`. The
+section then names the locked analysis, counts the fits recorded before and after the lock,
+and says how a presented fit differs from it. Do not call a result pre-registered on the
+strength of this: the order of the records does not prove when the design was fixed.
 An entry whose `source` is a robustness helper (`run_placebo_test`,
 `HonestDiD.sensitivity_analysis`, ...) is a check, not another specification of
 the effect: the section lists it under "Checks".
-From a terminal, `python -m diff_diff ledger report` prints the same section, and
+From a terminal, `python -m diff_diff ledger report` prints the same section (`--lock FILE` for a saved lock), and
 `python -m diff_diff ledger show` one line per entry.
 
 ### Report with and without covariates — REQUIRED
