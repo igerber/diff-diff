@@ -24,6 +24,10 @@ __all__: List[str] = []
 #: and on a results object whose event study is computed at fit.
 SUPPORT_ATTR = "_event_support"
 
+#: Attribute that carries the adoption periods with a weight in the estimate, on
+#: the results of estimators that do not list effects per adoption period.
+ESTIMATED_COHORTS_ATTR = "_estimated_cohorts"
+
 #: Treated (or comparison) units needed per pre-period for a joint test or a
 #: smoothness interval at ``M = 0``: a library rule, set from
 #: ``benchmarks/data/pretrend_small_sample.json``.

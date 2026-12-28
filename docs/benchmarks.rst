@@ -977,8 +977,8 @@ cohorts at *t* = 3 and *t* = 4; 200-observation DDD cross-section (4 strata,
      - ``TripleDifference``
      - ``svyglm()`` three-way interaction (``group:partition:time``)
      - < 1e-10
-     - 0.36%
-     - 1.5%
+     - 0.00%
+     - 1e-8
 
 **Key details:**
 

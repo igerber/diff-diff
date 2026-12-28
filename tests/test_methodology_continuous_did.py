@@ -1338,9 +1338,11 @@ class TestDiscreteSaturated:
             effects, n_per_level=40, n_control=90, noise=0.0, seed=5, cohorts=(2, 3)
         )
         res = ContinuousDiD(treatment_type="discrete", n_bootstrap=0).fit(df, **self._KW)
-        # Homogeneous effects across cohorts + no noise -> exact recovery.
+        # Homogeneous effects across cohorts + no noise -> exact recovery. With
+        # no noise there is no inference (an SE of exactly 0 stays 0).
         assert np.allclose(res.dose_response_att.effects, [0.5, 1.5, 2.5], atol=1e-9)
-        assert np.all(np.isfinite(res.dose_response_att.se))
+        assert np.all(np.isnan(res.dose_response_att.conf_int_lower))
+        assert not np.any(res.dose_response_att.se > 0)
 
     @pytest.mark.slow
     def test_coverage(self, ci_params):
@@ -2802,12 +2804,12 @@ class TestShareAndDoseMixVariance:
         assert np.isnan(res.se) and np.isnan(res.dose_response_att.se).all()
 
     def test_single_unit_warning_names_only_returned_targets(self):
-        """Cohort 4 has no baseline for a post cell (no period 3), only a placebo cell."""
+        """The panel ends before cohort 4 is treated: it has only a placebo cell."""
         for n_early in (10, 1):
             cohort = np.repeat([2, 4, 0], [n_early, 1, 25])
             n = len(cohort)
-            noise = np.random.default_rng(4).normal(size=(n, 3))
-            df = _share_panel(cohort, np.ones(n), np.ones(n), noise, periods=(1, 2, 4))
+            noise = np.random.default_rng(4).normal(size=(n, 2))
+            df = _share_panel(cohort, np.ones(n), np.ones(n), noise, periods=(1, 2))
             with pytest.warns(UserWarning, match="a single treated unit in total") as caught:
                 ContinuousDiD(treatment_type="discrete").fit(df, **_SHARE_KW)
             message = next(str(w.message) for w in caught if "in total" in str(w.message))

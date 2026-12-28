@@ -44,6 +44,14 @@ MAX_SAMPLE_SIZE = 2**31 - 1
 # ---------------------------------------------------------------------------
 
 
+class _LoneSideError(ValueError):
+    """A replicate without inference because one side is a single cluster or unit."""
+
+
+class _AllLoneSidesError(RuntimeError):
+    """Every replicate was such a :class:`_LoneSideError`: the sample is too small."""
+
+
 @dataclass
 class _EstimatorProfile:
     """Internal profile describing how to run power simulations for an estimator."""
@@ -303,7 +311,8 @@ def _basic_fit_kwargs(
     n_periods: int,
     treatment_period: int,
 ) -> Dict[str, Any]:
-    return dict(outcome="outcome", treatment="treated", post="post")
+    # unit= is for the check that neither side is a single unit.
+    return dict(outcome="outcome", treatment="treated", post="post", unit="unit")
 
 
 def _twfe_fit_kwargs(
@@ -432,6 +441,7 @@ def _survey_basic_fit_kwargs(
         outcome="outcome",
         treatment="ever_treated",
         post="post",
+        unit="unit",
         survey_design=survey_config._build_survey_design(),
     )
 
@@ -1007,7 +1017,10 @@ class PowerResults(Diagnostic):
     n_post : int
         Number of post-treatment periods.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     rho : float
         Within-unit (serial) equicorrelation (Burlig 2020 Eq. 2 equicorrelated case).
     deff : float
@@ -1068,7 +1081,7 @@ class PowerResults(Diagnostic):
             "-" * 60,
             "Variance Parameters".center(60),
             "-" * 60,
-            f"{'Residual SD (sigma):':<30} {self.sigma:>10.4f}",
+            f"{'Outcome SD (sigma):':<30} {self.sigma:>10.4f}",
             f"{'Within-unit equicorrelation:':<30} {self.rho:>10.4f}",
             *([f"{'Design effect (DEFF):':<30} {self.deff:>10.4f}"] if self.deff != 1.0 else []),
             "",
@@ -1154,7 +1167,7 @@ class SimulationPowerResults(Diagnostic):
     n_simulation_failures : int
         Number of simulations at the primary effect size whose `estimator.fit`
         (or result extraction) raised an exception, or whose standard error
-        was withheld as float64 rounding residue, and was skipped. Lets
+        was withheld (see :func:`simulate_power`), and was skipped. Lets
         callers programmatically detect fragile DGP/estimator pairings; a
         proportional warning is also emitted above a 10% failure rate.
     effect_sizes : List[float]
@@ -1367,8 +1380,8 @@ class PowerAnalysis:
     The power calculations are based on the variance of the DiD estimator.
 
     Critical values use the **normal (z)** distribution following Bloom (1995):
-    ``MDE = (z_{1-alpha/2} + z_{1-kappa}) * SE``. This is a large-sample
-    approximation to Burlig et al.'s t-based multiplier (their Eq. 1) and is
+    ``MDE = (z_{1-alpha/2} + z_{kappa}) * SE``, with kappa the target power.
+    This is a large-sample approximation to Burlig et al.'s t-based multiplier (their Eq. 1) and is
     mildly anti-conservative for very small numbers of units.
 
     The variance is the **within-unit equicorrelated special case of Burlig,
@@ -1489,7 +1502,10 @@ class PowerAnalysis:
         n_post : int
             Number of post-treatment periods.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         rho : float
             Within-unit (serial) equicorrelation for the panel design (Burlig
             2020 Eq. 2, equicorrelated case); higher rho lowers the variance.
@@ -1510,7 +1526,7 @@ class PowerAnalysis:
         # n_pre=0) and out-of-range rho cannot fall through to basic_did silently.
         self._validate_design_params(n_pre, n_post, rho)
         if not np.isfinite(sigma) or sigma < 0:
-            raise ValueError(f"sigma (residual SD) must be finite and >= 0, got {sigma}")
+            raise ValueError(f"sigma (outcome SD) must be finite and >= 0, got {sigma}")
         if n_treated <= 0 or n_control <= 0:
             raise ValueError(
                 "n_treated and n_control must be > 0, got "
@@ -1571,7 +1587,10 @@ class PowerAnalysis:
         n_control : int
             Number of control units.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1679,7 +1698,10 @@ class PowerAnalysis:
         n_control : int
             Number of control units.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1749,7 +1771,7 @@ class PowerAnalysis:
         # Validate inputs before routing (mirrors _compute_variance).
         self._validate_design_params(n_pre, n_post, rho)
         if not np.isfinite(sigma) or sigma < 0:
-            raise ValueError(f"sigma (residual SD) must be finite and >= 0, got {sigma}")
+            raise ValueError(f"sigma (outcome SD) must be finite and >= 0, got {sigma}")
         if not 0 < treat_frac < 1:
             raise ValueError(f"treat_frac must be in (0, 1), got {treat_frac}")
 
@@ -1810,7 +1832,10 @@ class PowerAnalysis:
         effect_size : float
             Treatment effect to detect.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1892,7 +1917,10 @@ class PowerAnalysis:
         n_control : int
             Number of control units.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         effect_sizes : list of float, optional
             Effect sizes to evaluate. If None, uses a range from 0 to 3*MDE.
         n_pre : int, default=1
@@ -1959,7 +1987,10 @@ class PowerAnalysis:
         effect_size : float
             Treatment effect size.
         sigma : float
-            Residual standard deviation.
+            Standard deviation of the outcome around its group-by-period mean,
+            stable differences between units included. Do not combine an SD
+            with the unit effects removed and a positive ``rho``: that
+            discounts the unit effects twice.
         sample_sizes : list of int, optional
             Total sample sizes to evaluate. If None, uses sensible range.
         n_pre : int, default=1
@@ -2049,7 +2080,12 @@ def simulate_power(
     treatment_period : int, default=2
         First post-treatment period (0-indexed).
     sigma : float, default=1.0
-        Residual standard deviation (noise level).
+        Standard deviation of the random noise added to each observation
+        (``noise_sd`` of the data generator). The built-in panel generators
+        also add stable unit effects; the cross-sectional generator behind
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=500
         Number of Monte Carlo simulations.
     alpha : float, default=0.05
@@ -2058,7 +2094,9 @@ def simulate_power(
         Multiple effect sizes to evaluate for power curve.
         If None, uses only treatment_effect.
     seed : int, optional
-        Random seed for reproducibility.
+        Random seed for the simulated data only. An estimator that draws random
+        numbers itself (a bootstrap or placebo variance) needs its own ``seed``
+        for identical results across runs.
     data_generator : callable, optional
         Custom data generation function. When provided, bypasses the
         registry DGP and calls this function with the standard kwargs
@@ -2070,6 +2108,9 @@ def simulate_power(
         ``DifferenceInDifferences`` or ``TwoWayFixedEffects`` fit with
         ``vcov_type="conley"`` whose units have several rows with one ``post`` value
         needs the generator's calendar column here, for example ``{"time": "period"}``.
+        With a ``data_generator`` that returns a panel, name its unit column for
+        ``DifferenceInDifferences``, for example ``{"unit": "unit"}``: the fit then
+        recognizes a side that is a single unit.
     result_extractor : callable, optional
         Custom function to extract results from the estimator output.
         Takes the estimator result object and returns a tuple of
@@ -2132,8 +2173,9 @@ def simulate_power(
     3. Repeat n_simulations times
     4. Power = fraction of simulations where p-value < alpha
 
-    A replicate whose standard error the estimator withheld as float64
-    rounding residue (no noise, e.g. ``sigma=0``) has no usable p-value and
+    A replicate whose standard error the estimator withheld (rounding residue
+    of data without noise, e.g. ``sigma=0``, or one cluster or unit on the
+    treated or comparison side) has no usable p-value and
     counts as a failed simulation; ``RuntimeError`` is raised when every
     replicate fails. A NaN p-value for another reason, such as a standard
     error of exactly 0, counts as a non-rejection. This check reads the headline
@@ -2411,7 +2453,7 @@ def simulate_power(
         p_values: List[float] = []
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
-        n_failures = 0
+        n_failures = n_lone = 0
         last_error = "no simulation was run"
 
         for sim in range(n_simulations):
@@ -2508,6 +2550,10 @@ def simulate_power(
                         fit_kwargs = profile.fit_kwargs_builder(
                             data, n_units, n_periods, treatment_period
                         )
+                        if estimator_name == "DifferenceInDifferences":
+                            # Optional there, and a "unit" column of the caller's own
+                            # generator may mean something else.
+                            fit_kwargs.pop("unit", None)
                         fit_kwargs.update(est_kwargs)
                     else:
                         fit_kwargs = dict(est_kwargs)
@@ -2516,7 +2562,10 @@ def simulate_power(
                 # The flag describes the headline ATT; a custom extractor may
                 # score another statistic and decides for itself.
                 if result_extractor is None and getattr(result, "_headline_se_withheld", False):
-                    raise ValueError("standard error at the rounding level of the outcome")
+                    reason = getattr(result, "_inference_withheld_reason", None)
+                    if reason is None:
+                        raise ValueError("standard error at the rounding level of the outcome")
+                    raise _LoneSideError(f"inference withheld: {reason}")
 
                 # --- Extract results ---
                 if result_extractor is not None:
@@ -2559,10 +2608,17 @@ def simulate_power(
                 ZeroDivisionError,
             ) as e:
                 n_failures += 1
-                last_error = f"{type(e).__name__}: {e}"
+                n_lone += isinstance(e, _LoneSideError)
+                last_error = str(e) if isinstance(e, _LoneSideError) else f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
+
+        if n_lone == n_simulations:
+            raise _AllLoneSidesError(
+                "All simulations failed: the sample is too small, or treats too few units. "
+                f"Last error: {last_error}"
+            )
 
         # Warn if too many simulations failed
         failure_rate = n_failures / n_simulations
@@ -2876,7 +2932,12 @@ def simulate_mde(
     treatment_period : int, default=2
         First post-treatment period (0-indexed).
     sigma : float, default=1.0
-        Residual standard deviation.
+        Standard deviation of the random noise added to each observation
+        (``noise_sd`` of the data generator). The built-in panel generators
+        also add stable unit effects; the cross-sectional generator behind
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=200
         Simulations per bisection step.
     power : float, default=0.80
@@ -2890,7 +2951,9 @@ def simulate_mde(
     max_steps : int, default=15
         Maximum bisection steps.
     seed : int, optional
-        Random seed for reproducibility.
+        Random seed for the simulated data only. An estimator that draws random
+        numbers itself (a bootstrap or placebo variance) needs its own ``seed``
+        for identical results across runs.
     data_generator : callable, optional
         Custom data generation function.
     data_generator_kwargs : dict, optional
@@ -2915,7 +2978,7 @@ def simulate_mde(
     ------
     RuntimeError
         If every replicate of a search step fails, including replicates whose
-        standard error is only rounding residue (see :func:`simulate_power`).
+        standard error is withheld (see :func:`simulate_power`).
 
     Examples
     --------
@@ -3106,7 +3169,12 @@ def simulate_sample_size(
     treatment_period : int, default=2
         First post-treatment period (0-indexed).
     sigma : float, default=1.0
-        Residual standard deviation.
+        Standard deviation of the random noise added to each observation
+        (``noise_sd`` of the data generator). The built-in panel generators
+        also add stable unit effects; the cross-sectional generator behind
+        two-period ``TripleDifference`` simulations does not. A custom
+        ``data_generator`` receives the value as ``noise_sd`` and decides how
+        to use it.
     n_simulations : int, default=200
         Simulations per bisection step.
     power : float, default=0.80
@@ -3118,7 +3186,9 @@ def simulate_sample_size(
     max_steps : int, default=15
         Maximum bisection steps.
     seed : int, optional
-        Random seed for reproducibility.
+        Random seed for the simulated data only. An estimator that draws random
+        numbers itself (a bootstrap or placebo variance) needs its own ``seed``
+        for identical results across runs.
     data_generator : callable, optional
         Custom data generation function.
     data_generator_kwargs : dict, optional
@@ -3144,8 +3214,10 @@ def simulate_sample_size(
     Raises
     ------
     RuntimeError
-        If every replicate of a search step fails, including replicates whose
-        standard error is only rounding residue (see :func:`simulate_power`).
+        If every replicate of a search step fails (see :func:`simulate_power`). A
+        sample size at which every replicate has a single cluster or unit on one side
+        does not stop the search: it counts as power 0, unless it is the largest one
+        tried (the upper end of ``n_range``, or of the automatic range).
 
     Examples
     --------
@@ -3227,10 +3299,15 @@ def simulate_sample_size(
         survey_config=survey_config,
     )
 
-    def _power_at_n(n: int) -> float:
+    def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
-        res = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
-        pwr = float(res.power)
+        try:
+            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
+        except _AllLoneSidesError:
+            # One unit on a side: no p-value at this n, so look at larger samples.
+            if largest:
+                raise
+            pwr = 0.0
         search_path.append({"n_units": float(n), "power": pwr})
         if progress:
             print(f"  Sample size search: n={n}, power={pwr:.3f}")
@@ -3293,7 +3370,7 @@ def simulate_sample_size(
                 estimator_name=estimator_name,
                 survey_config=survey_config,
             )
-        power_hi = _power_at_n(hi)
+        power_hi = _power_at_n(hi, largest=True)
         if power_hi < power:
             warnings.warn(
                 f"Target power {power} not bracketed: power at n={hi} "
@@ -3348,10 +3425,11 @@ def simulate_sample_size(
             # Fall through to bisection with lo..hi bracket
         else:
             hi = max(2 * lo, abs_min, 100)
-            for _ in range(10):
-                if _power_at_n(hi) >= power:
+            for attempt in range(10):
+                if _power_at_n(hi, largest=attempt == 9) >= power:
                     break
-                hi *= 2
+                if attempt < 9:
+                    hi *= 2
             else:
                 warnings.warn(
                     f"Could not bracket required N (power at n={hi} still "
@@ -3424,7 +3502,10 @@ def compute_mde(
     n_control : int
         Number of control units.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     power : float, default=0.80
         Target statistical power.
     alpha : float, default=0.05
@@ -3478,7 +3559,10 @@ def compute_power(
     n_control : int
         Number of control units.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     alpha : float, default=0.05
         Significance level.
     n_pre : int, default=1
@@ -3526,7 +3610,10 @@ def compute_sample_size(
     effect_size : float
         Treatment effect to detect.
     sigma : float
-        Residual standard deviation.
+        Standard deviation of the outcome around its group-by-period mean,
+        stable differences between units included. Do not combine an SD
+        with the unit effects removed and a positive ``rho``: that
+        discounts the unit effects twice.
     power : float, default=0.80
         Target statistical power.
     alpha : float, default=0.05

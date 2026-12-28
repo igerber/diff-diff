@@ -2,7 +2,7 @@
 
 > A Python library for Difference-in-Differences causal inference analysis. Provides sklearn-like estimators with statsmodels-style output for econometric analysis.
 
-- Version: 4.3.0
+- Version: 4.4.0
 - Repository: https://github.com/igerber/diff-diff
 - License: MIT
 - Dependencies: numpy, pandas, scipy (no statsmodels dependency)
@@ -484,9 +484,9 @@ sa.fit(
 An event time or overall ATT that cannot be computed without one of the clusters (the units by default,
 or the survey PSUs) keeps its estimate and gets NaN SE, t, p-value and CI, with a UserWarning that names
 it, with or without a bootstrap: for example an event time that a single unit reaches, or a single treated
-cluster. Not checked: replicate weights, and analytical fits without clusters (`cluster=False`, `"hc2"`,
-`"classical"`, Conley without `cluster=`). With `n_bootstrap > 0` the first three resample units and are
-checked over them; Conley has no bootstrap. The SEs in `cohort_effects` are not withheld.
+cluster. Fits without clusters (`cluster=False`, `"hc2"`, `"classical"`, Conley) and clusters finer than the
+unit are checked over the units. A `cohort_effects` cell that one cluster or unit identifies has a NaN SE; the
+warning gives the number of such cells. Not checked: replicate weights.
 
 **Usage:**
 
@@ -784,7 +784,7 @@ TripleDifference(
 
 **Alias:** `DDD`
 
-Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`).
+Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`). The base period is the last observed period before `g - anticipation`, so a panel with skipped years or two-yearly waves keeps its cohorts (event times stay label differences: 0, 2, 4, ...); a cohort with no such period is left out of the ATT with a warning. `base_period="universal"` lists each cohort's base as a zero reference cell (`is_reference`).
 
 **fit() parameters:**
 
@@ -845,11 +845,12 @@ Continuous Difference-in-Differences estimator (Callaway, Goodman-Bacon & Sant'A
 ```python
 ContinuousDiD(
     degree: int = 3,                          # B-spline degree (3 = cubic)
-    num_knots: int = 0,                       # Interior knots
+    num_knots: int = 0,                       # Interior knots at dose quantiles; one on the lowest/highest dose is left out, with a warning
     dvals: np.ndarray | None = None,          # Custom dose evaluation grid
     control_group: str = "never_treated",     # "never_treated", "not_yet_treated", or "lowest_dose" (Remark 3.1, P(D=0)=0)
     anticipation: int = 0,  # non-negative integer; bool rejected
-    base_period: str = "varying",             # "varying" or "universal"
+    base_period: str = "varying",             # "varying" or "universal"; post cells use the last observed
+                                              #   period before g - anticipation (panels with gaps included)
     alpha: float = 0.05,
     n_bootstrap: int = 0,
     bootstrap_weights: str = "rademacher",
@@ -902,7 +903,7 @@ the square root of the design-based variance of the survey-weighted influence fu
 linearization or replicate weights). Discrete multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 On the spline path cohorts may differ in dose range: the default grid keeps only the doses inside the
-range of every cohort that can contribute (a post-treatment period and its base period in the panel;
+range of every cohort that can contribute (a post-treatment period and a base period in the panel;
 when those ranges do not overlap, the pooled grid is kept and its doses outside the range of a
 cohort that actually contributes are NaN), and an explicit `dvals` value outside a contributing cohort's range gets NaN
 `ATT(d)`/`ACRT(d)` and NaN inference with one UserWarning (that cohort's curve would be extrapolated);
@@ -1135,7 +1136,7 @@ StackedDiD(
 
 **Weighting schemes (Wing et al. 2024, Table 1):** each scheme fixes the share `pi_a` with which sub-experiment `a` enters the aggregate `sum_a pi_a ATT(a, a+e)`: the share of treated units (`"aggregate"`), of the treated units' population (`"population"`, needs `fit(population=...)`: finite, non-negative, constant within a unit) or of all units (`"sample_share"`). Treated AND control rows are weighted so that each arm carries `pi_a`; treated rows have weight 1 only under `"aggregate"`. Under `survey_design=` the shares are formed from survey-weighted unit masses (the design-weighted aggregate), survey columns must be constant within a unit, and replicate refits recompute the weights. A sub-experiment with no treated or control unit of positive weight, or a zero treated population, carries zero weight and is named in a `UserWarning`.
 
-**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` the same units leave the regression and stay in the design: every sampled unit without a row in the stack (a trimmed cohort included) has a zero score, so its PSU and stratum still count in the Taylor-linearized variance and `df_survey`. With replicate weights such a unit changes no replicate estimate, and the variance and its df use the replicate weights of the stacked rows. Under Taylor linearization, when all treated units, or all clean controls, in the stack belong to one sampled PSU, the estimates are kept and inference is NaN, with a warning. Replicate weights do not name their PSUs: such a fit is not recognized and its SE is too small. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
+**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` the same units leave the regression and stay in the design: every sampled unit without a row in the stack (a trimmed cohort included) has a zero score, so its PSU and stratum still count in the Taylor-linearized variance and `df_survey`. With replicate weights such a unit changes no replicate estimate, and the variance and its df use the replicate weights of the stacked rows. When the treated units of the stack, or the clean controls of any sub-experiment, are a single unit (under `survey_design=`: a single sampled PSU), the estimates are kept and inference is NaN, with a warning. Replicate weights do not name their PSUs: such a fit is not recognized and its SE is too small. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
 
 **Clean controls under anticipation:** with `anticipation=k` a later adopter is a clean control for event `a` only if it starts responding after the window closes: `A_s > a + kappa_post + k` (`"not_yet_treated"`), `A_s > a + kappa_post + kappa_pre + k` (`"strict"`). With the default `anticipation=0` these are the paper's rules.
 
@@ -1825,9 +1826,19 @@ A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be to
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
 undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
-staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`
+staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
+`ContinuousDiD` (dose curves included; the ACRT cutoff is in outcome units per dose)
 and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
 (with `survey_design=`, noiseless data can still give finite inference there).
+
+When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
+`DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
+study), `StackedDiD`, `LPDiD` and `SunAbraham` keeps the estimate and returns NaN SE, t, p and CI with one
+UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
+fully enumerated stratum, is exempt). Do not
+work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
+`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical")`. The other estimators still report an SE
+there that is far too small.
 
 ### ChainedDiDResults
 
@@ -1971,6 +1982,7 @@ staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 | `groups`, `time_periods` | `list` | Staggered: enabling cohorts that produced cells; calendar periods |
 | `n_treated_units`, `n_control_units`, `n_never_enabled`, `n_eligible`, `n_ineligible` | `int \| None` | Staggered unit counts (None in 2x2x2) |
 | `control_group`, `base_period`, `anticipation`, `pscore_trim` | | Staggered engine configuration (`pscore_trim` in both designs) |
+| `reference_event_times` | `tuple \| None` | Staggered, `base_period="universal"`: the distinct event times of the cohorts' base periods (more than one is possible on panels with gaps) |
 | `bootstrap_results` | `CSBootstrapResults \| None` | Staggered multiplier-bootstrap payload |
 | `epv_diagnostics` | `dict \| None` | Keyed by subgroup (2x2x2) or `(g, t)` cell (staggered) |
 
@@ -2470,7 +2482,7 @@ all_results = run_all_placebo_tests(
 ```python
 # Fake timing test
 placebo_timing_test(data, outcome, treatment, time,
-                    fake_treatment_period, post_periods=None, alpha=0.05)
+                    fake_treatment_period, post_periods=None, alpha=0.05, unit=None)
 
 # Fake group test
 placebo_group_test(data, outcome, time, unit,
@@ -2768,8 +2780,19 @@ test inference (size, power) on the panel's error structure, not parallel trends
 
 **Declared treated units (experimental):** when the treated units are known,
 pass `treated_units=[...]` (values of `unit`) with `n_pre=` (baseline periods
-per fit) and one adoption period. `cohort_periods=[P]` is still a period of the
+per fit). `cohort_periods=[P]` is still a period of the
 panel: the one that begins the last stretch as long as the planned campaign.
+For a rollout in waves pass a dict with the same periods,
+`cohort_periods=[97, 101], treated_units={97: ["A", "B"], 101: ["C"]}`: the whole
+schedule moves through the history, a placebo date is the start of the first
+wave, `n_pre` counts the periods before it, the window runs from there to as many
+periods after it as the panel has, and the random-units check keeps the wave
+sizes. A rollout needs evenly spaced periods (number them 1, 2, 3, ...) and an
+estimator for staggered adoption that uses every wave: `StackedDiD` needs
+`kappa_post` at most the periods from the last wave on, minus one, and
+`EfficientDiD(control_group="last_cohort")` is refused. On the result
+`treated_units` stays one list, in adoption order, and `treated_periods` (`None`
+with one adoption period) holds the period of each entry.
 Every other unit is a control, and each period where `n_pre` earlier periods
 and the post window fit is used once as a placebo adoption date (Doudchenko,
 Gilinson, Taylor & Wernerfelt 2019). One call runs two checks and
@@ -2800,8 +2823,9 @@ weaker direction, and the MDV is exact (no Roth formula; the set's placebo
 lean is included). `PreTrendsPower.alpha` must equal the diagnosis `alpha`;
 the Wald form is refused. `HonestDiD.power_by_M` scores each date's robust
 interval with the effective count. Both raise `ValueError`, with the cause,
-when the estimator failed either size check. Not yet supported there
-(`NotImplementedError`): several adoption periods.
+when the estimator failed either size check. In a rollout the earliest
+pre-periods of `CallawaySantAnna` rest on some of the waves only; plan on the
+nearer ones with `pre_periods=` or `power_by_pre_periods`.
 `resample_units=True` is refused, and so is an estimator whose `cluster` names
 a column other than `unit`. Limit of the two checks: random units are typical
 sets, so declared units that differ from the others (more variable outcomes,
@@ -2813,7 +2837,20 @@ scored placebo dates, and a large gap to the reported one means the history may 
 resemble the campaign period (diagnose the recent part of the panel then). The
 declared units are taken as given: if they were chosen by comparing candidate
 sets on the same history, the rates and the MDE are in-sample and optimistic,
-so choose on one part of the history and diagnose the chosen set on the rest. The mode is experimental: arguments, checks and
+so choose on the earlier part of the history and diagnose the chosen set on the
+later part, up to the launch. `recent_gap` (also in `summary()`, `to_dict()`
+and the lock) is `{"recent", "earlier"}`: the declared units' mean minus the other
+units' mean over the last `n_pre` periods and over the periods before, in outcome
+units. If the gap closed by itself, a plain 2x2 DiD on all `n_pre` periods would
+move by about `earlier - recent` without any effect; compare its size with the MDE.
+An estimator with another baseline (`CallawaySantAnna`: the last pre-period) can
+move differently, even the other way. It is a
+description, not a test, and never comes with a warning. Units chosen for recent
+results partly revert: on two real panels without a campaign, naming 20 of 50
+markets for weak recent growth gave false effects in 33% to 46% of cases (5% for
+random markets), and both checks can pass all the same. Whole regions that share
+shocks are risky too. Record why each unit was chosen and report it with the
+result. The mode is experimental: arguments, checks and
 reported fields may change in a later release.
 
 ```python
@@ -2847,16 +2884,22 @@ fingerprint per diagnosed period) and `size_checks`; `lock.fit` fits the
 window of each placebo fit (`n_pre` periods before the real adoption and the
 post periods from it, by position) and warns when it leaves periods out, and
 the reconciliation adds `treated_units` and `n_pre` and compares the
-fingerprint on the diagnosed periods the analysis holds.
+fingerprint on the diagnosed periods the analysis holds. The lock of a rollout
+also records `treated_periods`; its units are compared wave by wave (pass
+`first_treat=`), the window starts `n_pre` periods before the first real wave,
+and `lock.fit` raises `ValueError` for another number of waves, a wave outside
+the window, an adoption period the data does not have, or uneven periods.
 
 **`DesignLock`:** plain JSON data. Fields include `label`, `estimator_name`,
 `params`, `estimator_kwargs`, the declared design, `time_periods`,
 `data_sha256`, `comparison_results` (every estimator compared),
 `rerun_results` (the chosen one's rerun; empty with one estimator),
 `size_controlled`, `mde`,
-`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.1"; 1.0 files still load),
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.4"; 1.0 to 1.3 files still load),
 `sha256`, and with declared treated units `treated_units`, `n_pre`,
-`period_sha256`, `size_checks` (left out otherwise). Methods:
+`period_sha256`, `size_checks`, `recent_gap` (left out otherwise), and with several adoption
+periods for them `treated_periods`. `lock(..., estimand="...")` adds `estimand`: one
+sentence on the effect to estimate, printed as stated and never checked. Methods:
 `to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
 `to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
 
@@ -3690,7 +3733,34 @@ ledger.to_dataframe()          # one row per entry: class_name, source, status, 
 ledger.entry_for(cs)           # the entry whose fit returned cs
 text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
+print(ledger.report(cs))       # Markdown section for the write-up: every fit, cs marked
 ```
+
+`report(presented=NOT_SUPPLIED, derivation=None, *, label=None, script=None, since=None, lock=None)`
+returns a string: the settings in which the fits differ, data, estimates and
+intervals, robustness checks, failed calls, and what the list can miss. End the
+report with it. A fit without one overall estimate (an event study only, a
+`LinearRegression`) shows its number of coefficients: report those from
+`to_dataframe()["coefficients"]`. Records made by diff-diff 4.3.0 or earlier can
+hold a `LinearRegression` SE that is only rounding residue, and `verify()` does not
+show it: take the SE from `get_se()` of the fit, run again if needed, or leave it out.
+- `presented`: the fits behind the headline, as results, entries, row numbers
+  (position in `entries`, from 0) or a list of these. A result of `aggregate()`
+  stands for its fit if it was computed while fits were recorded. In another process, or for
+  a ledger loaded from JSON, use row numbers.
+- `derivation`: one sentence on how the headline was computed from them, printed
+  as the author's statement.
+- `label`, `script` (project only; `*` and `?` are wildcards) and `since` (ISO
+  text, UTC without an offset, or a `datetime` with a time zone) select fits. The
+  section says how many are left out.
+- `lock` (a `DesignLock`) adds a part "Locked design": the row where the lock was
+  made, the locked analysis (the fit `lock.fit()` made) with its status, fits with the
+  same settings made outside the lock, the number of other fits recorded before and
+  after the lock, and for each presented row the settings in which it differs. Data
+  and realized design are not compared there (`lock.reconcile` does that). The order
+  of the records does not prove when the design was fixed.
+- `ValueError` for an object the ledger did not record, a failed call, a design step
+  (`diagnose_design`, `lock`), a row the filters leave out, or a lock that was edited.
 
 Project ledger: when the user has turned it on, the processes in the project that
 import diff-diff record their fits; each that records prints one line on stderr
@@ -3706,9 +3776,11 @@ ledger.verify()                     # None, or the first problem (edited, missin
 FitLedger.project_off()             # stops recording, keeps the records
 ```
 
-From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show`
+From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show` / `report`
 (the project folder as an optional last argument). `show` prints the summary and
-one line per entry, and exits 1 when the records do not verify.
+one line per entry with its row number; `report` prints the section of `report()`
+(`--label`, `--script`, `--since`, `--presented ROW`, `--derivation TEXT`, `--lock FILE`). Both exit
+1 when the records do not verify.
 
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
 afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
@@ -3743,6 +3815,11 @@ error messages.
   `result` adds the `coefficients` of the returned table; a direct
   `CallawaySantAnna` / `SunAbraham` / `ImputationDiD` fit keeps its scalar
   headline.
+- `diagnose_design` and `DesignDiagnosisResults.lock` record one entry each
+  (`class_name` `DesignDiagnosis` / `DesignLock`, listed under "Design steps"). Their
+  `data` is not read by the recorder. `treated_units` is recorded as values when short,
+  as a digest when long or an array. The entry of `DesignLock.fit` has a key `lock`
+  with the lock's `sha256` and the status.
 - Robustness helpers record one entry per call: `HonestDiD.sensitivity_analysis`
   / `breakdown_value` / `power_by_M`, `sensitivity_plot`,
   `PreTrendsPower.power_at` / `sensitivity_to_honest_did`, `run_placebo_test`,

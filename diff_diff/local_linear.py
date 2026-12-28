@@ -413,7 +413,7 @@ def local_linear_fit(
 #    BandwidthResult dataclass.
 # 3. Enforces input validation consistent with local_linear_fit.
 # 4. Rejects unsupported combinations (e.g. weights=) with NotImplementedError
-#    (nprobust has no weight support).
+#    (nprobust 0.5.0, the ported version, has no weight argument).
 
 
 @dataclass
