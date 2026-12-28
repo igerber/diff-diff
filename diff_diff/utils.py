@@ -2385,7 +2385,9 @@ def check_parallel_trends(
     if is_ordered_categorical(column):
         steps = column.cat.categories.get_indexer(labels).astype(float)
     elif len(labels) == 0 or pd.api.types.is_numeric_dtype(labels):
-        steps = labels.to_numpy(dtype=float)
+        # Counted from the first period: large labels (Unix seconds) would lose digits below.
+        values = labels.tolist()
+        steps = np.array([float(value - values[0]) for value in values])
     else:
         raise TypeError(
             f"{caller}: time column '{time}' must be numeric or an ordered categorical, because "
@@ -2579,7 +2581,8 @@ def check_parallel_trends_robust(
         treated = np.zeros(n_units, dtype=bool)
         treated[sample.unit[sample.treated]] = True
         pattern = np.unique(seen[used], axis=0, return_inverse=True)[1].ravel()
-        by_pattern = [used[pattern == p] for p in range(pattern.max() + 1)]
+        ends = np.cumsum(np.bincount(pattern))[:-1]
+        by_pattern = np.split(used[np.argsort(pattern, kind="stable")], ends)
         strata = [s for s in by_pattern if treated[s].any() and not treated[s].all()]
         n_alone = len(used) - sum(len(s) for s in strata)
         if n_alone:
@@ -2682,6 +2685,12 @@ def check_parallel_trends_robust(
         parallel_trends_plausible=bool(plausible),
     )
     return result
+
+
+def _greater_than_zero(estimate: float, se: float, df: float) -> Tuple[float, float]:
+    """t-statistic and one-sided p-value against ``estimate <= 0``."""
+    t_stat, p_value, _ = safe_inference(estimate, se, df=df)
+    return t_stat, p_value / 2 if t_stat > 0 else 1 - p_value / 2
 
 
 def equivalence_test_trends(
@@ -2789,10 +2798,9 @@ def equivalence_test_trends(
         return result
 
     # H0: difference <= -margin, and H0: difference >= margin
-    t_lower = (fit.slope + margin) / fit.se
-    t_upper = (fit.slope - margin) / fit.se
-    p_lower = float(stats.t.sf(t_lower, fit.df))
-    p_upper = float(stats.t.cdf(t_upper, fit.df))
+    t_lower, p_lower = _greater_than_zero(fit.slope + margin, fit.se, fit.df)
+    t_upper, p_upper = _greater_than_zero(margin - fit.slope, fit.se, fit.df)
+    t_upper = -t_upper
     result.update(
         lower_t_stat=t_lower,
         upper_t_stat=t_upper,

@@ -34,6 +34,8 @@
 - **The trend checks rejected equal trends with `unit=`** when units left the panel unevenly or had
   their own trends (#1323), and rarely confirmed equal trends when both groups shared
   period shocks (#1206).
+- **`practitioner_next_steps()`** recommends a placebo refit with the survey design for a survey fit of
+  `DifferenceInDifferences`. It recommended `check_parallel_trends`, which cannot use the weights.
 
 ### Performance
 - **`check_parallel_trends_robust`** computes its shuffles together: 0.25 s instead of 7 s for 5,000

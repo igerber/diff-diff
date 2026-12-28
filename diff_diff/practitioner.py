@@ -355,6 +355,24 @@ def _covariates_step() -> Dict[str, Any]:
 # Per-type handlers — each returns (steps, warnings)
 # ---------------------------------------------------------------------------
 def _handle_did(results: Any):
+    if getattr(results, "survey_metadata", None) is not None:
+        trends_code = (
+            "# check_parallel_trends cannot use survey weights. Refit on the periods before\n"
+            "# treatment, as if treatment had begun at one of them; the effect should be near 0:\n"
+            "before = data[data['period'] < first_treated_period]\n"
+            "before = before.assign(post=(before['period'] >= placebo_period).astype(int))\n"
+            "placebo = estimator.fit(before, outcome='y', treatment='treated', post='post',\n"
+            "                        survey_design=design)  # the design of your fit\n"
+            "print(placebo.att, placebo.conf_int)"
+        )
+    else:
+        trends_code = (
+            "from diff_diff import check_parallel_trends\n"
+            "pt = check_parallel_trends(data, outcome='y', time='period',\n"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
+            "                           unit='unit_id')  # unit=: panel data only"
+        )
     steps = [
         _step(
             baker_step=3,
@@ -363,13 +381,7 @@ def _handle_did(results: Any):
                 "Parallel trends is the core identifying assumption. "
                 "Insignificant pre-trends do NOT prove it holds."
             ),
-            code=(
-                "from diff_diff import check_parallel_trends\n"
-                "pt = check_parallel_trends(data, outcome='y', time='period',\n"
-                "                           treatment_group='treated',\n"
-                "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
-                "                           unit='unit_id')  # unit=: panel data only"
-            ),
+            code=trends_code,
             step_name="parallel_trends",
         ),
         _placebo_step(),  # valid: basic 2x2 DiD with binary time

@@ -1,6 +1,7 @@
 """Tests for the practitioner guidance module."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from diff_diff import (
@@ -10,6 +11,7 @@ from diff_diff import (
     DifferenceInDifferences,
     HeterogeneousAdoptionDiDEventStudyResults,
     HeterogeneousAdoptionDiDResults,
+    SurveyDesign,
     generate_did_data,
     generate_staggered_data,
 )
@@ -226,6 +228,33 @@ class TestReturnSchema:
     def test_estimator_name(self, did_results):
         output = practitioner_next_steps(did_results, verbose=False)
         assert output["estimator"] == "DifferenceInDifferences"
+
+    def test_survey_fit_gets_a_weighted_trend_check(self, did_data):
+        """check_parallel_trends takes no weights, so survey fits get a placebo refit."""
+        data = did_data.assign(w=1.0 + did_data.index % 3)
+        estimator, design = DifferenceInDifferences(), SurveyDesign(weights="w")
+        args = dict(outcome="outcome", treatment="treated", post="post")
+        plain, survey = (
+            next(
+                s["code"]
+                for s in practitioner_next_steps(fit, verbose=False)["next_steps"]
+                if s["baker_step"] == 3
+            )
+            for fit in (
+                estimator.fit(data, **args),
+                estimator.fit(data, **args, survey_design=design),
+            )
+        )
+        assert "check_parallel_trends(" in plain and "survey_design" not in plain
+        assert "check_parallel_trends(" not in survey and "survey_design=design" in survey
+        rows = [(u, t, int(u < 10), 1.0 + u % 3) for u in range(20) for t in range(6)]
+        panel = pd.DataFrame(rows, columns=["unit", "period", "treated", "w"])
+        panel["y"] = np.random.default_rng(0).normal(size=len(panel))
+        names = dict(data=panel, first_treated_period=4, placebo_period=2)
+        names.update(estimator=estimator, design=design)
+        exec(survey, names)
+        assert np.isfinite(names["placebo"].se)
+        assert names["placebo"].survey_metadata is not None
 
     def test_estimation_always_completed(self, did_results):
         output = practitioner_next_steps(did_results, verbose=False)

@@ -324,6 +324,21 @@ class TestSample:
             stored = d.assign(**{column: d[column].astype(d[column].dtype.newbyteorder(">"))})
             assert _first_number(quiet(check, stored, **kw)) == pytest.approx(want, rel=1e-12)
 
+    @pytest.mark.parametrize("unit", ["unit", None])
+    def test_the_time_origin_does_not_matter(self, unit):
+        """Large labels such as Unix seconds, with a gap that is exactly linear and with noise."""
+        exact = pd.DataFrame([(t, g, g * t) for t in (0, 1, 3) for g in (0, 1)] * 3)
+        exact.columns = ["t", "treated", "y"]
+        exact["unit"] = np.arange(len(exact)) // 6 * 2 + exact["treated"]
+        for d in (exact, self.CLEAN):
+            kw = dict(COLS, pre_periods=sorted(d["t"].unique()), unit=unit)
+            want = quiet(check_parallel_trends, d, **kw)
+            later = d.assign(t=d["t"] + 1_700_000_000)
+            kw["pre_periods"] = sorted(later["t"].unique())
+            got = quiet(check_parallel_trends, later, **kw)
+            np.testing.assert_equal(list(got.values()), list(want.values()))
+            assert np.isnan(want["p_value"]) == (d is exact)
+
     def test_bad_arguments(self):
         for bad in (0, -5, 99.0, True, "100", None):
             with pytest.raises(ValueError, match="n_permutations"):
