@@ -2665,7 +2665,8 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 ```python
 from diff_diff import PowerAnalysis, compute_mde, compute_power, compute_sample_size, simulate_power
 
-# Class-based interface
+# Class-based interface. alternative='less' tests for a decrease: pass negative effects;
+# mde() then returns a positive .mde and .effect_size == -mde, and power_curve() defaults to negatives
 pa = PowerAnalysis(alpha=0.05, power=0.80, alternative='two-sided')
 mde_result = pa.mde(n_treated=50, n_control=50, sigma=1.0)
 sample_result = pa.sample_size(effect_size=0.5, sigma=1.0)
