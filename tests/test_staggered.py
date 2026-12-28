@@ -1733,6 +1733,87 @@ class TestRankGuardedAnalyticalSE:
         expected = derivative_se(lambda w: fit(w).group_time_effects[(3, 3)]["effect"], n_units)
         assert cell["se"] == pytest.approx(expected, rel=1e-5)
 
+    @staticmethod
+    def _selected_on_x(panel, n=120):
+        """Periods 1 to 3 (panel) or 1 and 2; treatment from 2 on, more likely for a high x."""
+        rng = np.random.default_rng(3)
+        x = rng.normal(size=n)
+        treated = rng.random(n) < 1 / (1 + np.exp(0.5 - 1.6 * x))
+        periods = 3 if panel else 2
+        unit, time = np.repeat(np.arange(n), periods), np.tile(np.arange(1, periods + 1), n)
+        y = rng.normal(size=n)[unit] + time * (x + 0.5 * x**2)[unit] + rng.normal(size=len(unit))
+        d = pd.DataFrame({"unit": unit, "time": time, "g": 2 * treated[unit], "y": y, "x": x[unit]})
+        if not panel:
+            d["unit"] = np.arange(len(d))
+        d["w"] = rng.lognormal(0, 0.8, d["unit"].nunique())[d["unit"]]
+        return d
+
+    @staticmethod
+    def _fit_selected(d, method, panel, trim, weighted=True):
+        from diff_diff.survey import SurveyDesign
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return CallawaySantAnna(estimation_method=method, panel=panel, pscore_trim=trim).fit(
+                d,
+                "y",
+                "unit",
+                "time",
+                "g",
+                covariates=["x"],
+                survey_design=SurveyDesign(weights="w") if weighted else None,
+            )
+
+    @pytest.mark.parametrize("trim", [0.05, 0.2])
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_clipped_propensities(self, method, panel, trim):
+        """The SE is that of an estimate whose weights stop moving where they are clipped
+        (#1265). In the panel, cell (2, 3) reads the propensity fit of (2, 2) from the cache."""
+        from tests.conftest import assert_clipping_binds, weight_derivatives
+
+        d = self._selected_on_x(panel)
+        cells = [(2, 2), (2, 3)] if panel else [(2, 2)]
+        first = d.drop_duplicates("unit")
+        ps = assert_clipping_binds(first["x"], first["g"] > 0, trim, first["w"].to_numpy())
+        if trim == 0.2:  # comparison units on both sides
+            comparison = ps[(first["g"] == 0).to_numpy()]
+            assert comparison.min() < trim and comparison.max() > 1 - trim
+
+        def effects(u):
+            fit = self._fit_selected(d.assign(w=d["w"] * u[d["unit"]]), method, panel, trim)
+            return [fit.group_time_effects[c]["effect"] for c in cells]
+
+        slopes = weight_derivatives(effects, len(first), step=1e-4)
+        fit = self._fit_selected(d, method, panel, trim)
+        got = [fit.group_time_effects[c]["se"] for c in cells]
+        np.testing.assert_allclose(got, np.sqrt(np.sum(slopes**2, axis=0)), rtol=1e-5)
+
+        # The unweighted fit has its own code path.
+        plain = self._fit_selected(d, method, panel, trim, weighted=False)
+        ones = self._fit_selected(d.assign(w=1.0), method, panel, trim)
+        for c in cells:
+            assert plain.group_time_effects[c]["se"] == pytest.approx(
+                ones.group_time_effects[c]["se"], rel=1e-9
+            )
+
+    def test_most_rows_clipped(self):
+        """The case of #1265: 20 of 4,000 units treated at x = 0, a propensity of 0.005
+        clipped to 0.01. The SE was 0.0317; a unit bootstrap (300 draws) gives 0.0573."""
+        x = np.repeat([0.0, 0.0, 1.0, 1.0], [20, 3980, 20, 20])
+        n = len(x)
+        d = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "time": np.tile([1, 2], n),
+                "g": np.repeat(np.repeat([2, 0, 2, 0], [20, 3980, 20, 20]), 2),
+                "x": np.repeat(x, 2),
+            }
+        )
+        d["y"] = d["time"] * d["x"]
+        fit = self._fit_selected(d, "ipw", True, 0.01, weighted=False)
+        assert fit.group_time_effects[(2, 2)]["se"] == pytest.approx(0.0564, abs=1e-4)
+
     def test_nearly_collinear_covariates_use_the_full_regression(self):
         """The panel of #1006: covariates that differ by 2**-17, which the fit keeps. The
         reduced regression without that direction gives an SE of 0.1768."""

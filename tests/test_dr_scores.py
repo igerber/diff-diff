@@ -583,3 +583,21 @@ def test_first_stage_score_without_weights_is_nan():
 
     X, w = _first_stage_design(1.0)
     assert np.all(np.isnan(first_stage_score(X, 0.0 * w, np.ones(3, bool), 1e-7)))
+
+
+def test_odds_move_only_where_clipping_changed_nothing():
+    from diff_diff._dr_scores import odds_move
+
+    fitted = np.array([0.0, 0.05, 0.1, 0.1 * (1 + 1e-13), 0.5, 0.9, 0.95, 1.0])
+    moves = odds_move(np.clip(fitted, 0.1, 0.9), fitted)
+    np.testing.assert_array_equal(moves, [0, 0, 1, 1, 1, 1, 0, 0])
+    # Near 1 the odds differ although the probabilities barely do.
+    near = np.array([1 - 3e-10])
+    np.testing.assert_array_equal(odds_move(np.clip(near, 1e-9, 1 - 1e-9), near), [0])
+
+
+def test_logit_working_weights_use_the_solver_floor():
+    from diff_diff._dr_scores import logit_working_weights
+
+    w = logit_working_weights(np.array([0.0, 0.2, 1.0]))
+    np.testing.assert_allclose(w, [1e-10, 0.16, 1e-10], rtol=1e-6)
