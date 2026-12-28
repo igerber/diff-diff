@@ -4007,7 +4007,7 @@ def solve_logit(
     # Check rank deficiency once before iterating (on possibly-shrunk matrix).
     # Zero-weight rows are outside the fit, so they must not decide which
     # columns are dropped or how columns are scaled.
-    in_fit = weights > 0 if weights is not None else slice(None)
+    in_fit = slice(None) if weights is None or np.all(weights > 0) else weights > 0
     rank_info = _detect_rank_deficiency(X_with_intercept[in_fit])
     rank, dropped_cols, _ = rank_info
     if len(dropped_cols) > 0:
@@ -4098,16 +4098,14 @@ def solve_logit(
     # scaled-basis tol would be ~sqrt(n)x tighter for every fit (the intercept
     # column alone has 2-norm sqrt(n)). The step in the linear predictor must be
     # small as well: a covariate in large units has a coefficient below tol.
-    X_fit = X_solve[in_fit]
-    irls_col_norms = np.sqrt(np.einsum("ij,ij->j", X_fit, X_fit))
+    X_in = X_solve[in_fit]
+    irls_col_norms = np.sqrt(np.einsum("ij,ij->j", X_in, X_in))
     irls_safe_norms = np.where(irls_col_norms > 0, irls_col_norms, 1.0)
     X_eq = X_solve / irls_safe_norms
     chol_fallback_iters = 0
 
     beta_solve = np.zeros(X_solve.shape[1])
     converged = False
-    # Rows with zero weight are outside the estimation domain.
-    X_in = X_solve if weights is None or np.all(weights > 0) else X_solve[weights > 0]
 
     for iteration in range(max_iter):
         eta = X_solve @ beta_solve
@@ -4152,8 +4150,7 @@ def solve_logit(
                 ):
                     beta_new = cho_solve(chol, Xw_eq.T @ zw) / irls_safe_norms
         if beta_new is None:
-            # Not irls_safe_norms: they include zero-weight rows, whose values
-            # must not matter here.
+            # Not irls_safe_norms: they leave out the working weights of this iteration.
             chol_fallback_iters += 1
             Xw = X_solve * sqrt_w[:, None]
             # Unit norm: with the largest value as the scale, a few extreme rows
