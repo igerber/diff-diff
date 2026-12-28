@@ -17,8 +17,9 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    few units determine the curve (the highest of skewed doses, an isolated dose), the standard
    errors of ATT(d), ACRT(d) and the overall ACRT are corrected for their leverage, assuming
    the same noise at all doses and, over several post-treatment periods, errors that correlate
-   over time in the same way for all units of a cohort. Under PSU clustering or replicate weights
-   they are not corrected and are too small at such doses. Under a
+   over time in the same way for all units of a cohort. Under a survey design
+   with strata, a finite-population correction, PSUs or replicate weights they are not corrected
+   and are too small at such doses. Under a
    survey design, when one PSU holds most but not all of a cohort's treated weight, the
    standard errors that are reported (the overall ATT and the event-study bins in particular)
    can be understated; the fit gives no warning specific to this, and leaving the concentrated

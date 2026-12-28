@@ -434,10 +434,10 @@ post-treatment cells with the correlation of their residuals. Where nothing esti
 The part with `s^2` assumes the same noise at all doses, so intervals at such doses are too narrow if the
 noise is larger there. The combination over cells assumes that the errors of all of a cohort's units
 correlate over time in the same way, so intervals are too narrow where the unit that determines the curve
-has more persistent errors than the others. With strata, differences between them count as noise in `s^2`;
-a target whose linearized design variance is zero without the correction is reported without it. A unit that is a not-yet-treated control in
-earlier cells is treated as independent of its later role. Under PSU clustering and replicate weights there
-is no correction, and the standard errors at such doses are too small. The overall ATT and the event study
+has more persistent errors than the others. A unit that is a not-yet-treated control in
+earlier cells is treated as independent of its later role. Survey designs with strata, a
+finite-population correction, PSUs or replicate weights get no correction (designs with weights only do), and
+their standard errors at such doses are too small (#1290). The overall ATT and the event study
 do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.
 
 ### Cells whose treated-side variance is not identified (library rule)

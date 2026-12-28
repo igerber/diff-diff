@@ -175,6 +175,7 @@ def _control_design_info(
             "rep_full_weights": unit_resolved.weights,
             "rep_combined": bool(unit_resolved.combined_weights),
             "rep_active": active,
+            "weights_only": False,
         }
     strata = unit_resolved.strata
     psu = unit_resolved.psu
@@ -203,6 +204,8 @@ def _control_design_info(
         "known_zero": known_zero,
         "error_factor": _missing_error_factor(unit_resolved),
         "weight_type": unit_resolved.weight_type,
+        # The leverage correction is for such designs only (Note #18).
+        "weights_only": strata is None and psu is None and fpc is None,
     }
 
 
@@ -4260,9 +4263,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         A unit of leverage ``h_i`` leaves a residual that lacks a share ``h_i``
         of its error variance. Per target (columns as in
-        ``_missing_error_terms``) the load is ``sqrt(h_i) c_i sigma_i
-        loading_i``, with that method's loading, error SD and design factor;
-        zero for a unit fitted exactly, which has its own term there. The
+        ``_missing_error_terms``) the load is ``sqrt(h_i) sigma_i
+        loading_i``, with that method's loading and error SD; zero for a unit fitted exactly, which has its own term there. The
         overall ATT does not use the dose fit. Returned as two factors, ``unit``
         and ``target``, whose product has the load's sums of squares and cross
         products over units: ``unit`` is the triangular factor of the units x
@@ -4271,7 +4273,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         kept = ~np.isnan(cell["beta_hat"])
         targets = np.vstack([cell["dpsi_bar"], cell["Psi_eval"], cell["dPsi_eval"]])[:, kept]
         b = _coef_columns(cell["dose_op"], np.arange(len(h))).T
-        size = np.sqrt(np.where(h >= _EXACT_FIT_LEVERAGE, 0.0, h) * cell["factor2"]) * cell["sd"]
+        size = np.sqrt(np.where(h >= _EXACT_FIT_LEVERAGE, 0.0, h)) * cell["sd"]
         target = np.hstack([np.zeros((targets.shape[1], 1)), targets.T])
         unit = np.asarray(np.linalg.qr(b * size[:, np.newaxis], mode="r"))
         # One sign convention, so that seeded draws do not depend on the LAPACK build.
@@ -4777,16 +4779,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         cutoff_scale = _DoseRoundingScreen(cell_scale).scale
 
         # Residuals of the dose fit as the variance uses them: corrected for
-        # each unit's leverage (REGISTRY ContinuousDiD Note #18). Under PSU
-        # clustering and replicate weights they enter as they are: the variance
-        # there is between PSUs, and a correction per unit is not one of it.
+        # each unit's leverage (REGISTRY ContinuousDiD Note #18). Under a design
+        # with strata, PSUs, a finite-population correction or replicate weights
+        # they enter as they are: the variance there is that of contrasts between
+        # sampling units, which a correction per unit does not follow.
         # Only the dose aggregates use either part, and they average post cells;
         # elsewhere the pool serves the units fitted exactly (Note #14).
         score_resid, sigma, absorbed_error = residuals, float("nan"), None
-        is_post = t >= g - self.anticipation
+        corrected = t >= g - self.anticipation and (
+            _ctrl_design is None or _ctrl_design["weights_only"]
+        )
         _f2_t = _f2_all[np.flatnonzero(treated_mask)] if _f2_all is not None else np.ones(n_treated)
         if (_ctrl_design is None or _f2_all is not None) and (
-            is_post or np.any(_exact & (_f2_t > 0))
+            corrected or np.any(_exact & (_f2_t > 0))
         ):
             sigma, pool_units, pool_resid, pool_scale = self._pooled_error_sd(
                 {
@@ -4804,13 +4809,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 _wt,
             )
             pooled = bool(np.isfinite(sigma))
-            if is_post:
+            if corrected:
                 score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
             # No term where the pool is only rounding.
             has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
                 cutoff_scale or 0.0
             )
-            if is_post and pooled and has_error:
+            if corrected and pooled and has_error:
                 absorbed_error = {
                     **self._absorbed_error_load(
                         {
@@ -4819,11 +4824,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                             "Psi_eval": Psi_eval,
                             "dPsi_eval": dPsi_eval,
                             "dose_op": dose_op,
-                            "factor2": (
-                                _f2_all[np.flatnonzero(treated_mask)]
-                                if _f2_all is not None
-                                else 1.0
-                            ),
                             "sd": _unit_error_sd(sigma, _w_t, _wt),
                         },
                         _per_obs,
@@ -4972,11 +4972,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "single_treated_unit": n_eff == 1,
             "bread_root": bread_root,
             "ee_treated": ee_treated,
-            # The same scores without the leverage correction, under a survey
-            # design: _aggregate_influence corrects no zero design variance.
-            "ee_treated_raw": (
-                Psi * (_w_t * residuals)[:, np.newaxis] if _f2_all is not None else None
-            ),
             "ee_control": ee_control,
             "psi_bar": psi_bar,
             "dpsi_bar": dpsi_bar,
@@ -5167,7 +5162,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         cell_weights: Dict[Tuple, float],
         n_grid: int,
         unsupported: Optional[Dict[str, Any]] = None,
-        design: Optional["ResolvedSurveyDesign"] = None,
     ) -> Tuple[np.ndarray, Dict[str, Any], np.ndarray, np.ndarray]:
         """Per-unit influence functions of the overall and dose-curve targets.
 
@@ -5183,12 +5177,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         its errors across them). Below those rows ``M`` holds the rows of
         ``_absorbed_error_rows`` (Note #18), cohort by cohort; they belong to
         no single unit, so ``units`` indexes the first ``len(units)`` rows only.
-
-        ``design`` is the unit-level survey design. A target whose linearized
-        variance under it is zero without the leverage correction (at most
-        rounding) is returned without the correction, whatever the units'
-        residuals are (Note #18). ``withhold["rounding_se"]`` has the standard
-        errors of the targets at zero or the rounding level, NaN for the others.
         """
         withhold = _new_withhold(n_grid)
         if unsupported is not None:
@@ -5229,22 +5217,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for gt in contributing
         }
         psi = _cohort_share_influence(theta, members, precomp["n_units"], unit_sw)
-        # Under a design, ``psi`` is first built without the leverage correction,
-        # which is added below where it applies (one row per treated unit).
-        # Taking it out again instead would leave its rounding behind.
-        by_design = design is not None and design.psu is None and not design.uses_replicate_variance
-        treated = np.zeros(0, dtype=int)
-        if by_design:
-            treated = np.unique(
-                np.concatenate(
-                    [
-                        gt_bootstrap_info[gt]["treated_indices"]
-                        for gt in contributing
-                        if gt_bootstrap_info[gt]
-                    ]
-                )
-            )
-        correction = np.zeros((len(treated), n_cols))
         row_of = {int(u): k for k, u in enumerate(units)}
         signed = np.zeros((len(units), n_cols))
         total = np.zeros((len(units), n_cols))
@@ -5253,21 +5225,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if not info:
                 continue
             _accumulate_withhold(withhold, info)
-            scores = {"ee_treated": info["ee_treated_raw"]} if by_design else {}
-            w, cell = cell_weights[gt], self._cell_influence({**info, **scores})
+            w, cell = cell_weights[gt], self._cell_influence(info)
             idx = cell["cell_indices"]
             psi[idx, 0] += w * cell["if_att_glob"]
             psi[idx, 1] += w * cell["if_acrt_glob"]
             for start, name in ((2, "if_att_d"), (2 + n_grid, "if_acrt_d")):
                 psi[idx, start : start + n_grid] += w * cell[name]
-            if by_design:
-                at = np.searchsorted(treated, info["treated_indices"])
-                root = info["bread_root"]
-                shift = (info["ee_treated"] - info["ee_treated_raw"]) @ root
-                shift *= w / info.get("w_treated", info["n_treated"])
-                correction[at, 1] += shift @ (info["dpsi_bar"] @ root)
-                correction[at, 2 : 2 + n_grid] += shift @ (info["Psi_eval"] @ root).T
-                correction[at, 2 + n_grid :] += shift @ (info["dPsi_eval"] @ root).T
             me_units = info.get("missing_error_units")
             if me_units is not None and len(me_units):
                 rows = [row_of[int(u)] for u in me_units]
@@ -5287,28 +5250,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 withhold["att_d"] |= me_unid[2 : 2 + n_grid]
                 withhold["acrt_d"] |= me_unid[2 + n_grid :]
         m_term = np.where(signed < 0, -1.0, 1.0) * total
-        fixed = np.zeros(n_cols, dtype=bool)
-        withhold["rounding_se"] = np.full(n_cols, np.nan)
-        if design is not None and by_design:
-            cw = np.array([cell_weights[gt] for gt in contributing])
-            cells = [post_gt[gt] for gt in contributing]
-            slope = [
-                cw @ np.array([r["_slope_units"][k] for r in cells]) / cw.sum() for k in (1, 0)
-            ]
-            cutoff = ROUNDING_SE_RTOL * max(r["_outcome_scale"] for r in cells)
-            cutoff = cutoff * np.concatenate([[1.0, slope[0]], np.ones(n_grid), slope[1]])
-            for j in range(1, n_cols):
-                v = compute_survey_if_variance(_pad_to_design(psi[:, j], design), design)
-                # Variation at the rounding level of the scores themselves (the
-                # strata's means are rounded) is none.
-                if v <= ROUNDING_SE_RTOL**2 * float(np.sum(psi[:, j] ** 2)):
-                    psi[:, j], v = 0.0, 0.0
-                v += float(np.sum(m_term[:, j] ** 2))
-                fixed[j] = not v > cutoff[j] ** 2
-                if not fixed[j]:
-                    psi[treated, j] += correction[:, j]
-                if 0 <= v <= cutoff[j] ** 2:
-                    withhold["rounding_se"][j] = np.sqrt(v)
         # Then the rows of the error variance the fits absorb (Note #18). A
         # unit's cells are all of one cohort, so cohorts add up.
         for g in theta:
@@ -5317,7 +5258,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 [gt_bootstrap_info[gt] for gt in own], [cell_weights[gt] for gt in own]
             )
             if absorbed.size:
-                m_term = np.vstack([m_term, np.where(fixed, 0.0, absorbed)])
+                m_term = np.vstack([m_term, absorbed])
         return psi, withhold, m_term, units
 
     def _compute_analytical_se(
@@ -5345,7 +5286,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             cell_weights,
             n_grid,
             unsupported,
-            design=pre_unit_resolved,
         )
         # Plug-in variance per target (REGISTRY ContinuousDiD Notes #14, #18).
         m_var = np.sum(m_term**2, axis=0)
@@ -5564,7 +5504,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             cell_weights,
             n_grid,
             unsupported,
-            design=pre_unit_resolved,
         )
         # The plug-in terms: one N(0, 1) draw per exactly fitted unit (REGISTRY
         # ContinuousDiD Note #14), then per row of absorbed error variance
@@ -5702,20 +5641,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             result["es_se"] = es_se
             result["es_ci"] = es_ci
             result["es_p"] = es_p
-
-        # Where the design variance is at the rounding level, it and not the
-        # draws' SD, which can lie above the cutoff, is what fit() screens. Where
-        # it is zero, any spread of the draws is rounding: no inference.
-        at_rounding = withhold.get("rounding_se")
-        if at_rounding is not None:
-
-            def _screened(se: Any, level: np.ndarray) -> np.ndarray:
-                screened = np.where(np.isnan(se) | np.isnan(level), se, level)
-                return np.where(level == 0, np.nan, screened)
-
-            result["overall_acrt_se"] = float(_screened(result["overall_acrt_se"], at_rounding[1]))
-            result["att_d_se"] = _screened(att_d_se, at_rounding[2 : 2 + n_grid])
-            result["acrt_d_se"] = _screened(acrt_d_se, at_rounding[2 + n_grid :])
 
         # Withhold inference the cells' control side makes unidentified
         # (REGISTRY ContinuousDiD Deviation #11). The draws are untouched, so

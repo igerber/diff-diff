@@ -2370,16 +2370,67 @@ class TestLeverageCorrection:
         want = np.sqrt((A[0] ** 2 * (r**2 / (1 - h) + h * s2)).sum() + dy0.var() / 40)
         assert self._fit(data, [4.0]).dose_response_att.se[0] == pytest.approx(want, rel=1e-8)
 
-    def test_a_sampling_fraction_scales_both_parts(self):
+    @pytest.mark.parametrize("n_boot", [0, 999])
+    @pytest.mark.parametrize("case", ["fpc", "strata", "strata_fpc", "pairs"])
+    def test_strata_and_fpc_designs_are_not_corrected(self, case, n_boot):
+        """Their SE is the design variance of the raw scores, as before Note #18."""
         from diff_diff import SurveyDesign
 
         dose = np.linspace(1, 4, 40)
-        data, dy, dy0 = self._panel(dose, 40, 4, fpc=np.full(80, 160.0))
-        A, r, h, s2 = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
-        psi = np.r_[A[0] * hc2(r, h), -(dy0 - dy0.mean()) / 40]
-        want = 80 / 79 * ((psi - psi.mean()) ** 2).sum() + h * s2 @ A[0] ** 2
-        got = self._fit(data, [4.0], SurveyDesign(fpc="fpc")).dose_response_att.se[0]
-        assert got == pytest.approx(np.sqrt(want / 2), rel=1e-8)
+        stratum = {
+            "fpc": np.zeros(80, dtype=int),
+            "pairs": np.tile(np.arange(40), 2),  # one treated unit in each
+        }.get(case, np.arange(80) % 5)
+        data, dy, dy0 = self._panel(dose, 40, 4, s=stratum, N=2.0 * np.bincount(stratum)[stratum])
+        A, r, _, _ = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
+        psi = np.r_[A[0] * r, -(dy0 - dy0.mean()) / 40]
+        parts = [psi[stratum == k] for k in np.unique(stratum)]
+        want = sum(len(p) / (len(p) - 1) * ((p - p.mean()) ** 2).sum() for p in parts)
+        kwargs = {} if case == "fpc" else {"strata": "s"}
+        if "fpc" in case:
+            kwargs["fpc"], want = "N", want / 2
+        got = self._fit(data, [4.0], SurveyDesign(**kwargs), n_bootstrap=n_boot, seed=1)
+        rel = 0.1 if n_boot else 1e-8
+        assert got.dose_response_att.se[0] == pytest.approx(np.sqrt(want), rel=rel)
+
+    @pytest.mark.parametrize("n_boot", [0, 1999])
+    def test_a_weights_only_design_is_corrected(self, n_boot):
+        """Also where one dose level shows no spread: its error variance is the
+        pool's, as in a fit without a design."""
+        from diff_diff import SurveyDesign
+
+        dose = np.repeat([1.0, 2, 3], [10, 10, 20])
+        s = np.r_[np.zeros(20), np.tile([1.0, -1.0], 40)]
+        data, _, _ = self._panel(dose, 60, 0, w=np.ones(100))
+        data["outcome"] = np.r_[np.zeros(100), np.r_[dose, np.zeros(60)] + s]
+        design = SurveyDesign(weights="w")
+        kw = dict(treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        res = self._fit(data, None, design, **kw).dose_response_att.se
+        A, r, h, s2 = dose_fit(np.eye(3)[(dose - 1).astype(int)], s[:40])
+        for j in (0, 2):
+            psi = np.r_[A[j] * hc2(r, h), -s[40:] / 60]
+            want = 100 / 99 * ((psi - psi.mean()) ** 2).sum() + h * s2 @ A[j] ** 2
+            assert res[j] == pytest.approx(np.sqrt(want), rel=0.06 if n_boot else 1e-8)
+
+    @pytest.mark.parametrize("n_boot", [0, 1999])
+    @pytest.mark.parametrize("n_control", [2, 24])
+    def test_strata_that_cannot_move_the_estimate_add_nothing(self, n_control, n_boot):
+        """Every sample of the two treated strata gives a weighted mean change of
+        1, though their units differ: only the controls vary."""
+        from diff_diff import SurveyDesign
+
+        w = np.r_[1.0, 4, 1, 4, np.ones(n_control)]
+        noise = 0.01 * np.tile([-1.0, 1.0], n_control // 2)
+        change = np.r_[1 + 1 / w[:2], 1 - 1 / w[2:4], noise]
+        stratum = np.repeat([0, 1, 2], [2, 2, n_control])
+        size = np.repeat([4.0, 2.0 * n_control], [4, n_control])
+        data, _, _ = self._panel(np.ones(4), n_control, 0, s=stratum, N=size, w=w)
+        data["outcome"] = np.r_[np.zeros(len(w)), change]
+        design = SurveyDesign(weights="w", strata="s", fpc="N")
+        res = self._fit(data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        want = 0.01 * np.sqrt(0.5 / (n_control - 1))
+        got = [res.dose_response_att.se[0], res.dose_response_acrt.se[0], res.overall_acrt_se]
+        np.testing.assert_allclose(got, want, rtol=0.06 if n_boot else 1e-9)
 
     @pytest.mark.parametrize("n_treated", [40, 12])
     def test_psu_and_replicate_designs_are_not_corrected(self, n_treated):
@@ -2426,29 +2477,6 @@ class TestLeverageCorrection:
             assert np.isnan(res.dose_response_att.se[0])
 
     @pytest.mark.parametrize("n_boot", [0, 199])
-    def test_no_variance_where_strata_are_constant(self, n_boot):
-        """Outcome changes that differ between strata only: every sample of the
-        design gives the same estimate. Any variation within them is an error."""
-        from diff_diff import SurveyDesign
-
-        stratum = np.repeat(np.arange(4), 12)
-        data, _, _ = self._panel(np.ones(24), 24, 0, s=stratum, N=np.full(48, 24.0))
-        design = SurveyDesign(strata="s", fpc="N")
-        change = np.array([1.0, 3, 0, 2])[stratum]
-        ses = []
-        for noise in (0.0, 0.01):
-            data["outcome"] = np.r_[np.zeros(48), change + noise * np.tile([1.0, -1.0], 24)]
-            res = self._fit(
-                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
-            )
-            assert res.dose_response_att.effects[0] == pytest.approx(1.0)
-            ses.append(res.dose_response_att.se[0])
-            row = res.dose_response_att.to_dataframe().iloc[0]
-            inference = row[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)
-            assert np.isfinite(inference).all() if noise else np.isnan(inference).all()
-        assert (np.isnan(ses[0]) if n_boot else ses[0] == 0) and ses[1] > 0
-
-    @pytest.mark.parametrize("n_boot", [0, 199])
     @pytest.mark.parametrize("step", [2.0**-10, 2.0**-16, 2.0**-20])
     def test_variation_within_strata_counts_at_any_outcome_level(self, step, n_boot):
         """A common shift of the outcomes changes nothing, though the variation
@@ -2469,7 +2497,8 @@ class TestLeverageCorrection:
             fits.append(row[["se", "conf_int_lower", "conf_int_upper", "p_value"]].astype(float))
         assert np.isfinite(fits).all()
         np.testing.assert_allclose(fits[0], fits[1], rtol=1e-6)
-        assert fits[0]["se"] == pytest.approx(0.4874, rel=0.2 if n_boot else 1e-3)
+        want = np.sqrt(0.5 * 12 / 11 * 24 * (step**2 + 0.25)) / 24
+        assert fits[0]["se"] == pytest.approx(want, rel=0.2 if n_boot else 1e-6)
 
     @pytest.mark.parametrize("psu", [None, "p"])
     @pytest.mark.parametrize("n_boot", [0, 1999])
@@ -2502,13 +2531,8 @@ class TestLeverageCorrection:
         fixed, sampled = rows
         assert fixed["se"] == 0 or np.isnan(fixed["se"])
         assert np.isnan(fixed[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)).all()
-        # Half of the 12 units' stratum is sampled; h = 1 / n_t. PSU designs
-        # keep the raw residuals and have no pooled part.
+        # Half of the 12 units' stratum is sampled.
         var = 0.5 * 12 / 11 * 12 * 0.25**2 / n_t**2
-        if psu is None:
-            resid = full if pool == "controls" else change[:n_t] - 1
-            pooled = np.sum(resid**2) / (len(resid) - 1)
-            var = var / (1 - 1 / n_t) + 12 * 0.5 * pooled / n_t / n_t**2
         assert sampled["se"] == pytest.approx(np.sqrt(var), rel=0.06 if n_boot else 1e-9)
 
     @pytest.mark.parametrize("n_boot", [0, 199])
@@ -2570,77 +2594,6 @@ class TestLeverageCorrection:
                 assert np.all((values[:, 0] == 0) | np.isnan(values[:, 0]))
                 assert np.isnan(values[:, 1:]).all()
 
-    @pytest.mark.parametrize("n_boot", [0, 199])
-    def test_both_routes_withhold_at_the_rounding_level(self, n_boot):
-        """The design SE decides: at 1.55e8 the draws' SD is above the cutoff
-        (1e-12 of the outcome), the design SE below it."""
-        from diff_diff import SurveyDesign
-
-        stratum = np.repeat(np.arange(4), 12)
-        noise = np.tile([1.0, -1.0], 24) * np.repeat([2.0**-10, 0.0], 24)
-        change = np.array([-15.75, 16.25, 0.0, 0.0])[stratum] + noise
-        data, _, _ = self._panel(np.ones(24), 24, 0, s=stratum, N=np.full(48, 24.0))
-        design = SurveyDesign(strata="s", fpc="N")
-        rows = {}
-        for level in (0.0, 1e8, 1.55e8, 2.0**32):
-            base = np.full(48, level)
-            data["outcome"] = np.r_[base, base + change]
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                res = ContinuousDiD(treatment_type="discrete", n_bootstrap=n_boot, seed=7).fit(
-                    data, "outcome", "unit", "period", "first_treat", "dose", survey_design=design
-                )
-            rows[level] = np.array(
-                [
-                    curve.to_dataframe().iloc[0][
-                        ["se", "p_value", "conf_int_lower", "conf_int_upper"]
-                    ]
-                    for curve in (res.dose_response_att, res.dose_response_acrt)
-                ]
-                + [[res.overall_acrt_se, res.overall_acrt_p_value, *res.overall_acrt_conf_int]],
-                dtype=float,
-            )
-            warned = any("rounding level" in str(w.message) for w in caught)
-            assert warned == (level > 1e8)
-        assert (rows[0.0][:, 0] > 0.4).all()
-        np.testing.assert_allclose(rows[1e8], rows[0.0], rtol=1e-6)
-        assert np.isnan(rows[1.55e8]).all() and np.isnan(rows[2.0**32]).all()
-
-    @pytest.mark.parametrize("n_boot", [0, 199])
-    @pytest.mark.parametrize("gap", [2.0**-11, 0.5])
-    @pytest.mark.parametrize("m", [3, 15, 16, 21])
-    def test_rounding_is_not_variation_within_strata(self, m, gap, n_boot):
-        """Changes constant within strata: the design variance is zero. Nearly
-        equal doses blow up the rounding of the strata's means and the draws."""
-        from diff_diff import SurveyDesign
-
-        dose = np.repeat([0.5, 0.5 + gap, 0.5 + 2 * gap, 4.0], 2 * m)
-        stratum = np.repeat(np.arange(10), m)
-        sign = np.where(stratum % 2 == 0, -1.0, 1.0)
-        noise = 1e-3 * np.random.default_rng(m).normal(size=10 * m)
-        for step, weight in ((1.0, 1.0), (1.1 / 3, 1.7)):
-            w = np.where(sign < 0, 1.0, weight)
-            data, _, _ = self._panel(dose, 2 * m, 0, s=stratum, w=w)
-            design = SurveyDesign(strata="s", weights="w")
-            for real in (0.0, 1.0):
-                change = sign * step + np.r_[dose - 3.0, np.zeros(2 * m)] + real * noise
-                data["outcome"] = np.r_[np.zeros(10 * m), change]
-                res = self._fit(data, [1.0, 3.0], design, n_bootstrap=n_boot, seed=7)
-                rows = [
-                    curve.to_dataframe()[
-                        ["se", "t_stat", "p_value", "conf_int_lower", "conf_int_upper"]
-                    ].to_numpy(dtype=float)
-                    for curve in (res.dose_response_att, res.dose_response_acrt)
-                ]
-                overall = [res.overall_acrt_se, res.overall_acrt_t_stat, res.overall_acrt_p_value]
-                rows.append([overall + list(res.overall_acrt_conf_int)])
-                values = np.vstack(rows)
-                if real:
-                    assert (values[:, 0] > 0).all() and np.isfinite(values[:, 2:]).all()
-                else:
-                    assert np.isnan(values[:, 1:]).all()
-                    assert np.isnan(values[:, 0]).all() if n_boot else (values[:, 0] == 0).all()
-
     def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
         """Placebo cells need it for exactly fitted units only."""
         rng = np.random.default_rng(3)
@@ -2674,19 +2627,6 @@ class TestLeverageCorrection:
                 panel, "outcome", "unit", "period", "first_treat", "dose"
             )
             assert len(cells) == expected
-
-    def test_a_stratum_with_one_pooled_unit_is_not_constant(self):
-        """Matched pairs, one treated unit per stratum: nothing shows that their
-        errors do not vary, so the pooled part stays."""
-        from diff_diff import SurveyDesign
-
-        dose = np.linspace(1, 4, 40)
-        data, dy, dy0 = self._panel(dose, 40, 5, pair=np.tile(np.arange(40), 2))
-        A, r, h, s2 = dose_fit(self._cubic(dose, 4.0), dy - dy0.mean())
-        psi = np.c_[A[0] * hc2(r, h), -(dy0 - dy0.mean()) / 40]
-        want = 2 * ((psi - psi.mean(axis=1, keepdims=True)) ** 2).sum() + h * s2 @ A[0] ** 2
-        got = self._fit(data, [4.0], SurveyDesign(strata="pair")).dose_response_att.se[0]
-        assert got == pytest.approx(np.sqrt(want), rel=1e-8)
 
     def test_errors_across_periods(self):
         """The terms follow the residuals' correlation across a cohort's cells;
