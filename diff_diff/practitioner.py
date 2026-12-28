@@ -1693,7 +1693,7 @@ def _handle_had_event_study(results: Any):
                 "# Construct your survey design (adapt to your data):\n"
                 "sd = SurveyDesign(weights='weight_col')\n"
                 "# vcov_type='hc1' is REQUIRED on the mass-point design under\n"
-                "# survey_design= (the default classical sandwich raises\n"
+                "# survey_design= (at d_lower > 0 the default classical sandwich raises\n"
                 "# NotImplementedError on the survey path because the\n"
                 "# Binder-TSL composition consumes the HC1-scale IF).\n"
                 "# On the continuous designs the\n"

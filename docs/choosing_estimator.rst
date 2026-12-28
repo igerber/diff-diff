@@ -420,7 +420,9 @@ the dose support:
 - **Design 1' (QUG case, ``d_lower = 0``)** identifies the **Weighted Average
   Slope (WAS)** under the Quasi-Untreated-Group assumption (units with the
   smallest dose serve as the comparison anchor). The shipped result class
-  exposes ``target_parameter == "WAS"``.
+  exposes ``target_parameter == "WAS"``. If untreated units are present and the
+  other doses start well above 0, ``design="mass_point"`` compares with
+  the untreated units directly; its target is also the WAS.
 - **Design 1 (no QUG, ``d_lower > 0``)** identifies ``WAS_{d_lower}`` under
   Assumption 6, or sign identification only under Assumption 5; neither
   additional assumption is testable via pre-trends. Result class exposes

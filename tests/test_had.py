@@ -1194,19 +1194,13 @@ class TestExplicitDesignOverrides:
         with pytest.raises(NotImplementedError, match="mass-point"):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
-    def test_force_mass_point_on_d_lower_zero_sample_raises(self):
-        """Review P1 round 4: Design 1 paths require d_lower > 0.
-
-        Paper Section 3.2 reserves the d_lower=0 regime for Design 1'
-        (continuous_at_zero). Forcing `mass_point` on a sample with
-        d.min()==0 must raise, pointing the user to continuous_at_zero
-        or auto.
-        """
-        d, dy = _dgp_continuous_at_zero(500, seed=0)
-        panel = _make_panel(d, dy)
+    def test_mass_point_at_zero_without_untreated_units_raises(self):
+        """``d_lower=0`` needs units with a dose of exactly 0 (their use as the mass
+        point is tested in test_had_untreated_mass_point.py)."""
+        d, dy = _dgp_mass_point(500, seed=0)
         est = HeterogeneousAdoptionDiD(design="mass_point", d_lower=0.0)
-        with pytest.raises(ValueError, match=r"d_lower > 0|Design 1'"):
-            est.fit(panel, "outcome", "dose", "period", "unit")
+        with pytest.raises(ValueError, match="no unit has a dose of exactly 0"):
+            est.fit(_make_panel(d, dy), "outcome", "dose", "period", "unit")
 
     def test_force_continuous_near_d_lower_on_d_lower_zero_sample_raises(self):
         """Parallel: continuous_near_d_lower must also reject d_lower=0."""
@@ -1215,14 +1209,6 @@ class TestExplicitDesignOverrides:
         est = HeterogeneousAdoptionDiD(design="continuous_near_d_lower")
         # d_lower auto-resolves to float(d.min()) == 0.0 on this DGP.
         with pytest.raises(ValueError, match=r"d_lower > 0|Design 1'"):
-            est.fit(panel, "outcome", "dose", "period", "unit")
-
-    def test_force_mass_point_d_lower_none_on_zero_sample_raises(self):
-        """d_lower=None on a d.min()==0 sample resolves to 0; must still raise."""
-        d, dy = _dgp_continuous_at_zero(500, seed=0)
-        panel = _make_panel(d, dy)
-        est = HeterogeneousAdoptionDiD(design="mass_point", d_lower=None)
-        with pytest.raises(ValueError, match=r"d_lower > 0"):
             est.fit(panel, "outcome", "dose", "period", "unit")
 
     def test_continuous_at_zero_with_nonzero_d_lower_raises(self):
@@ -3031,10 +3017,10 @@ class TestEventStudyGuardsPreserved:
         rng = np.random.default_rng(0)
         G = 200
         d = rng.uniform(0.5, 1.0, G)
-        # Use mass-point design explicitly with d_lower=0 (invalid regime)
+        # Use mass-point design explicitly with d_lower=0 but no untreated unit
         panel = _make_multi_period_panel(d, n_periods=5, F=3, seed=1)
         est = HeterogeneousAdoptionDiD(design="mass_point", d_lower=0.0)
-        with pytest.raises(ValueError, match="d_lower > 0"):
+        with pytest.raises(ValueError, match="no unit has a dose of exactly 0"):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
                 est.fit(panel, "outcome", "dose", "period", "unit")

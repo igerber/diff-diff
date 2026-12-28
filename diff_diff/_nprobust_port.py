@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 from scipy import optimize
@@ -647,6 +647,51 @@ class MseDpiStages:
     stage_h: LprobustBwResult
 
 
+def _rule_of_thumb_bandwidth(x: np.ndarray, eval_point: float, kernel: str) -> float:
+    """The preliminary bandwidth ``c.bw``, before the ``bwcheck`` floor."""
+    C_c = {"epa": 2.34, "uni": 1.843, "tri": 2.576, "gau": 1.06}[kernel]
+    sd_x = float(np.std(x, ddof=1))
+    x_iq = float(np.percentile(x, 75) - np.percentile(x, 25))
+    c_bw = C_c * min(sd_x, x_iq / 1.349) * x.shape[0] ** (-1.0 / 5.0)
+    return min(c_bw, max(abs(eval_point - float(x.min())), abs(eval_point - float(x.max()))))
+
+
+# Smallest share of its norm that a column of a pilot design may keep once the lower powers
+# are taken out. Samples whose fit runs stay above 1e-11 unless their doses start far from the
+# boundary; those that fail are below 1e-13.
+_PILOT_RANK_TOL = 1e-12
+
+
+def pilot_support(
+    x: np.ndarray, eval_point: float = 0.0, kernel: str = "epa", bwcheck: int = 21
+) -> Tuple[bool, float, int]:
+    """Whether ``x`` alone can carry the pilot fits of a local-linear ``lpbwselect_mse_dpi``.
+
+    Looks at the two most demanding ones (``p=1``, ``q=2``): order 4 at the preliminary
+    bandwidth and order 6 over the whole range. The outcome plays no role. Returns whether
+    both designs have full rank, the preliminary bandwidth, and the number of distinct
+    values of ``x`` inside it.
+    """
+    distance = np.abs(x - eval_point)
+    window = _rule_of_thumb_bandwidth(x, eval_point, kernel)
+    window = max(window, float(np.sort(distance)[min(bwcheck, x.shape[0]) - 1]))
+
+    def full_rank(h: float, order: int) -> bool:
+        if not h > 0:
+            return False
+        w = kernel_W((x - eval_point) / h, kernel)
+        inside = w > 0
+        if np.unique(x[inside]).size <= order:
+            return False
+        design = np.vander((x[inside] - eval_point) / h, order + 1, increasing=True)
+        design = design * np.sqrt(w[inside])[:, None]
+        left = np.diag(np.linalg.qr(design / np.linalg.norm(design, axis=0), mode="r")) ** 2
+        return bool(np.min(left) > _PILOT_RANK_TOL)
+
+    supported = full_rank(window, 4) and full_rank(float(x.max() - x.min()), 6)
+    return supported, window, int(np.unique(x[distance < window]).size)
+
+
 def lpbwselect_mse_dpi(
     y: np.ndarray,
     x: np.ndarray,
@@ -745,14 +790,8 @@ def lpbwselect_mse_dpi(
     x_min = float(x.min())
     x_max = float(x.max())
     range_ = x_max - x_min
-    x_iq = float(np.percentile(x, 75) - np.percentile(x, 25))
-
-    C_c_table = {"epa": 2.34, "uni": 1.843, "tri": 2.576, "gau": 1.06}
-    C_c = C_c_table[kernel]
-    sd_x = float(np.std(x, ddof=1))
-    c_bw = C_c * min(sd_x, x_iq / 1.349) * N ** (-1.0 / 5.0)
     bw_max = max(abs(eval_point - x_min), abs(eval_point - x_max))
-    c_bw = min(c_bw, bw_max)
+    c_bw = _rule_of_thumb_bandwidth(x, eval_point, kernel)
 
     # Sort and precompute NN structure (npfunctions.R:518-529).
     dups: Optional[np.ndarray] = None

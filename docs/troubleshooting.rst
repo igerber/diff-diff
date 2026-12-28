@@ -564,6 +564,7 @@ escape clause). Otherwise the estimator routes to Design 1, with a
 further check for mass-point structure (modal fraction at ``D_{g,F}.min()``
 exceeding 2% routes to ``mass_point``; otherwise
 ``continuous_near_d_lower``); both Design 1 paths target ``WAS_{d_lower}``.
+An explicit ``design="mass_point"`` on a sample with untreated units targets WAS.
 
 **Solutions:**
 
@@ -607,6 +608,25 @@ exceeding 2% routes to ``mass_point``; otherwise
    # If you intend Design 1' but `D_{g,F}.min()` exceeds the threshold,
    # verify the dose-variable encoding (e.g. log-transformed doses where
    # 0 was mapped to a small positive value larger than 1% of the median).
+
+"Too few distinct doses near 0"
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Problem:** ``HeterogeneousAdoptionDiD.fit()`` raises
+``ValueError: HeterogeneousAdoptionDiD: too few distinct doses near 0 ...``, or warns
+that "the positive doses do not start near 0" or of "too few distinct doses near 0 to
+select a bandwidth reliably".
+
+**Cause:** the continuous designs fit a local-linear regression to units with doses
+close to the lowest one. That fails when untreated units (dose 0) sit next to doses that
+start well above 0, when most units are untreated, or when doses are rounded to a few
+values. When it runs across a gap, the baseline at 0 is extrapolated and can be far off
+if the response is curved.
+
+**Solutions:** if the units at dose 0 are untreated, use them as the comparison group with
+``HeterogeneousAdoptionDiD(design="mass_point")``; the target stays the WAS.
+:class:`~diff_diff.ContinuousDiD` also uses untreated units. If the doses were rounded,
+use the unrounded values.
 
 "Mass-point design selected"
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -686,8 +706,8 @@ silently report a ``V_HC1``-targeted variance under a ``classical`` label.
 
 .. code-block:: python
 
-   # The constructor default (`vcov_type='classical'`) triggers the guard
-   # on the mass-point survey path - so plain
+   # When the lowest dose is positive, the default (classical) triggers the
+   # guard on the mass-point survey path - so plain
    # `HeterogeneousAdoptionDiD()` is NOT a workaround. Use:
    est = HeterogeneousAdoptionDiD(vcov_type='hc1')
 
