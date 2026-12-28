@@ -293,6 +293,14 @@ def _check_constant_dose(
         )
 
 
+def _is_linear(d: np.ndarray, dy: np.ndarray) -> bool:
+    """Whether ``dy`` is constant or a straight line in ``d``, up to rounding."""
+    x = d - d.mean()
+    y = dy - dy.mean()
+    slope = float(x @ y) / float(x @ x) if np.any(x) else 0.0
+    return bool(np.max(np.abs(y - slope * x)) <= 1e-12 * np.max(np.abs(dy)))
+
+
 def _dose_shortage(d: np.ndarray, d_lower: float, kernel: str) -> Optional[str]:
     """Why these doses cannot carry the local-linear fit at ``d_lower``, or ``None``.
 
@@ -4454,11 +4462,17 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             # negative, and the bandwidth is then complex.
             used = np.ones(d_arr.shape[0], bool) if weights_arr is None else weights_arr > 0
             _validate_had_inputs(d_reg[used], dy_arr[used], boundary)  # refused inputs: as is
+            # LinAlgError is a ValueError.
+            undefined = isinstance(
+                exc, (ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError)
+            )
+            # Such an outcome (often a pre-period without changes) has no bandwidth at any doses.
+            if undefined and _is_linear(d_arr[used], dy_arr[used]):
+                return float("nan"), float("nan"), None, None
             shortage = _dose_shortage(d_arr[used], d_lower_val, self.kernel)
             if shortage is not None:
                 raise ValueError(shortage) from exc
-            # LinAlgError is a ValueError.
-            if isinstance(exc, (ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError)):
+            if undefined:
                 return float("nan"), float("nan"), None, None
             raise
 

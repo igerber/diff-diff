@@ -204,6 +204,17 @@ class TestFewerDosesThanCoefficients:
                 continue
         raise AssertionError("no such sample")
 
+    @pytest.mark.parametrize("level", [0.0, 5.0])
+    def test_a_pre_period_without_changes_does_not_stop_the_fit(self, level):
+        """Only that horizon is NaN; its outcome has no bandwidth at any doses."""
+        dose, change, _ = self._rounded(0.125)
+        panel = _panel(dose, change)
+        first = panel[panel.period == 1]
+        panel = pd.concat([first.assign(period=0, y=level), panel])
+        result, _ = _fit(panel, design="continuous_at_zero")
+        assert list(result.event_times) == [-2, 0]
+        assert np.isnan(result.att[0]) and np.isfinite(result.att[1])
+
     @pytest.mark.parametrize("event_study", [False, True])
     def test_warns_once_and_keeps_the_fit(self, event_study):
         dose, change, direct = self._rounded(0.125)
