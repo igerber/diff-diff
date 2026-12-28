@@ -274,13 +274,13 @@ Algorithm for sieve dimension selection:
 
 ### 5.4 Summary parameter estimation
 
-**ATT^{loc} (binarized DiD)**: Under PT:
+**ATT^{loc} (binarized DiD)**: Without covariates, under PT:
 ```
 ATT^{loc} = E[Delta Y | D > 0] - E[Delta Y | D = 0]
 ```
 Simple difference in means between any-treated and untreated, printed by `summary()` as
-`ATT_loc`. Without covariates it equals `ATT^{glob}` under SPT (Eq. 4.6); with
-`covariates=` the two can differ (REGISTRY ContinuousDiD Note #19).
+`ATT_loc`. It equals `ATT^{glob}` under SPT (Eq. 4.6). With `covariates=` the `reg` or `dr`
+adjustment replaces the simple difference, and the two can differ (REGISTRY ContinuousDiD Note #19).
 
 **ACRT^{glob} (plug-in)**:
 ```
