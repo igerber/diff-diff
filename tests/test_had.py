@@ -6031,6 +6031,36 @@ class TestZeroWeightUnitsAndPanelContract:
             np.testing.assert_allclose(result.att, expected.att)
             np.testing.assert_allclose(result.se, expected.se)
 
+    def test_weight_column_can_be_the_adoption_date(self):
+        df = self._panel()
+        outside = df.unit >= 180
+        df.loc[outside, "dose"] = 0.0
+        df.loc[outside, "first"] = 0
+        df["w"] = df["first"].astype(float)
+        metadata = []
+        for weights in ("first", "w"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
+                    *(df, "y", "dose", "period", "unit", "first"),
+                    survey_design=SurveyDesign(weights=weights),
+                )
+            m = result.survey_metadata
+            metadata.append((m.sum_weights, m.effective_n, m.weight_range))
+        assert metadata[0] == metadata[1]
+        assert metadata[0][0] == 180 * 3 and metadata[0][2] == (0, 3)
+
+    def test_filter_still_drops_an_incomplete_earlier_unit(self):
+        df = self._panel()
+        outside = df.unit == 200
+        df.loc[outside & (df.period == 2), "dose"] = 1.0
+        df.loc[outside, "first"] = 2
+        expected = self._fit(df, "first")
+        assert expected.filter_info["n_dropped"] == 1
+        result = self._fit(df[~(outside & (df.period == 1))], "first")
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+
     def test_untreated_share_counts_positive_weights_only(self):
         rng = np.random.default_rng(0)
         dose = np.r_[np.zeros(15), rng.uniform(0.01, 2, 185)]

@@ -1099,6 +1099,11 @@ def _mask_zero_weight_doses(
     if treated.empty:
         return data
     starts = treated.sort_values(time_col, kind="stable").drop_duplicates(unit_col)
+    if first_treat_col is not None:
+        # The last-cohort filter drops earlier cohorts by itself, before the other checks.
+        periods = data[time_col].drop_duplicates().sort_values().tolist()
+        earlier = periods[: periods.index(starts[time_col].iloc[-1])]
+        zero &= ~data[first_treat_col].isin(earlier)
     donor_rows = data.loc[(data[unit_col] == starts[unit_col].iloc[-1]).to_numpy()]
     donor_dose = dict(zip(donor_rows[time_col], donor_rows[dose_col]))
     out = data.copy()
@@ -4267,8 +4272,10 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             # supplied scale, not the resolver's mean=1 normalization).
             weight_col_name = getattr(survey, "weights", None)
             if isinstance(weight_col_name, str):
-                raw_row_w = np.asarray(data_filtered[weight_col_name], dtype=np.float64)
-                raw_weights_unit = _aggregate_unit_weights(data_filtered, raw_row_w, unit_col)
+                # From ``data``: the weight column can be one that is masked in ``panel``.
+                kept = data.loc[data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()]
+                raw_row_w = np.asarray(kept[weight_col_name], dtype=np.float64)
+                raw_weights_unit = _aggregate_unit_weights(kept, raw_row_w, unit_col)
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # ---- Aggregate to per-horizon first differences ----
