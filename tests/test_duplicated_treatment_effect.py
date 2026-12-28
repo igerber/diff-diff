@@ -442,3 +442,20 @@ def test_unbalanced_panels_do_not_lose_an_identified_effect(weighted):
             assert both.att == pytest.approx(one.att, abs=1e-7)
             tied, _ = _fit(d, ["x", "policy"], survey_design=survey, init=init, **effects)
             _assert_withheld(tied)
+
+
+@pytest.mark.parametrize("own", [1e-2, 1e-3, 1e-4])
+def test_a_covariate_that_the_fixed_effects_nearly_span_keeps_the_effect(own):
+    """Such as log GDP: the state and year dummies explain nearly all of it."""
+    for seed in range(15):
+        rng = np.random.default_rng(seed)
+        d = pd.DataFrame([(s, t) for s in range(40) for t in range(10)], columns=["state", "t"])
+        d["treated"], d["post"] = (d.state < 15) * 1, (d.t >= 5) * 1
+        level = rng.normal(12, 1, 40)[d.state] + 0.02 * d.t
+        d["log_gdp"] = level + own * rng.normal(size=len(d))
+        d["y"] = d.state / 9 + 2 * d.treated * d.post + rng.normal(size=len(d))
+        dummies, _ = _fit(d, ["log_gdp"], fixed_effects=["state", "t"])
+        absorbed, _ = _fit(d, ["log_gdp"], absorb=["state", "t"])
+        assert dummies.att == pytest.approx(absorbed.att, abs=1e-6)
+        d["policy"] = 1.0 * d.treated * d.post
+        _assert_withheld(_fit(d, ["log_gdp", "policy"], fixed_effects=["state", "t"])[0])

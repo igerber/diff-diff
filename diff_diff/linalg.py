@@ -339,7 +339,9 @@ def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
     Q, R = np.linalg.qr(Z[:, ~left_out])
     inverse = solve_triangular(R, np.eye(len(R)))
     projection = Q.T @ Z[:, left_out]
-    shares = inverse @ projection
+    # Solved directly: the inverse times the projection rounds far more than `errors` says
+    # when kept columns are nearly collinear, and rounding would then count as a share.
+    shares = solve_triangular(R, projection)
     residual = np.linalg.norm(Z[:, left_out] - Q @ projection, axis=0)
     noise = np.maximum(residual / np.sqrt(max(len(Z) - len(shares), 1)), np.finfo(float).eps)
     errors = np.linalg.norm(inverse, axis=1)[:, None] * noise
