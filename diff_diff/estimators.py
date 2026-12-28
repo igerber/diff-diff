@@ -2252,6 +2252,22 @@ class DifferenceInDifferences(BaseEstimator):
             conley_lag_cutoff=self.conley_lag_cutoff,
         )
 
+        # A period whose interaction is tied to a column that was left out is not
+        # identified, although its own coefficient can be finite (see the static fit).
+        unidentified = [
+            p
+            for p, lost in zip(
+                non_ref_periods,
+                _unidentified_effects(
+                    X,
+                    coefficients,
+                    [interaction_indices[p] for p in non_ref_periods],
+                    survey_weights,
+                ),
+            )
+            if lost
+        ]
+
         # Compute survey vcov if applicable
         _n_valid_rep_mp = None
         if _use_survey_vcov and _uses_replicate_mp and absorb:
@@ -2325,7 +2341,8 @@ class DifferenceInDifferences(BaseEstimator):
             # No absorb + replicate: X is fixed, use compute_replicate_vcov directly
             from diff_diff.survey import compute_replicate_vcov
 
-            _effect_cols = list(interaction_indices.values())
+            # A period that is withheld below does not decide which replicates count.
+            _effect_cols = [c for p, c in interaction_indices.items() if p not in unidentified]
             nan_mask = np.isnan(coefficients)
             if np.any(nan_mask):
                 kept_cols = np.where(~nan_mask)[0]
@@ -2589,21 +2606,6 @@ class DifferenceInDifferences(BaseEstimator):
         es_df_used: Dict[Any, float] = {}
 
         assert vcov is not None
-        # A period whose interaction is tied to a column that was left out is not
-        # identified, although its own coefficient can be finite (see the static fit).
-        unidentified = [
-            p
-            for p, lost in zip(
-                non_ref_periods,
-                _unidentified_effects(
-                    X,
-                    coefficients,
-                    [interaction_indices[p] for p in non_ref_periods],
-                    survey_weights,
-                ),
-            )
-            if lost
-        ]
         if unidentified:
             if self.rank_deficient_action == "warn":
                 dropped = _format_dropped_columns(np.flatnonzero(np.isnan(coefficients)), var_names)
