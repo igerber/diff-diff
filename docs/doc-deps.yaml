@@ -1284,6 +1284,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "Plan the sensitivity analysis (section 5); drift-locked at tests/test_t34_design_diagnosis_drift.py"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "power_by_M for declared treated units on real data; drift-locked at tests/test_t38_declared_units_drift.py"
       - path: README.md
         section: "Diagnostics & Sensitivity (one-line entry)"
         type: user_guide
@@ -1413,6 +1416,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "Planned pre-trend power section"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "power_by_pre_periods for declared treated units on real data"
       - path: docs/tutorials/04_parallel_trends.ipynb
         type: tutorial
       - path: docs/tutorials/07_pretrends_power.ipynb
@@ -1662,6 +1668,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "diagnose_design, lock, DesignLock.fit, reconcile and the report keyword on one worked panel; drift-locked at tests/test_t34_design_diagnosis_drift.py"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "diagnose_design(treated_units=...), recent_gap, lock and DesignLock.fit on real claims; drift-locked at tests/test_t38_declared_units_drift.py"
       - path: docs/api/pretrends.rst
         type: api_reference
         note: "Design-stage input: PreTrendsPower on a placebo event study recorded by diagnose_design(event_study=True)"

@@ -60,6 +60,7 @@ candidate unit this way). ``cohort_periods`` is still a period of the panel, not
 the future launch date: pass the period that begins the last stretch of the
 panel as long as the campaign. This mode is experimental: its arguments, its
 checks and what it reports may change in a later release.
+:doc:`/tutorials/38_declared_units` works through a campaign on real weekly data.
 
 One call runs two checks, and an estimator passes the size check only if it
 passes both. ``summary()`` prints each rejection rate, each check's bound (the
