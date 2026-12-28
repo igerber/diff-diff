@@ -64,12 +64,14 @@ from diff_diff.efficient_did_covariates import (
 )
 from diff_diff.efficient_did_results import EfficientDiDResults, HausmanPretestResult
 from diff_diff.efficient_did_weights import (
+    OutcomeChanges,
     _omega_star_nocov_gram,
     compute_efficient_weights,
     compute_eif_nocov,
     compute_generated_outcomes_nocov,
     compute_omega_star_nocov,
     enumerate_valid_triples,
+    omega_zero_floor,
 )
 from diff_diff.utils import (
     ClusterArg,
@@ -996,6 +998,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 "n_control": n_control_count,
             }
 
+        changes = OutcomeChanges(
+            outcome_wide, {**cohort_masks, np.inf: never_treated_mask}, unit_level_weights
+        )
         missing_baselines: List[Tuple[Any, Any]] = []
         for g in treatment_groups:
             # Under PT-Post, use per-group baseline Y_{g-1-anticipation}
@@ -1234,7 +1239,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     )
 
                     # Per-unit weights: (n_units, H)
-                    per_unit_w = compute_per_unit_weights(omega_cond, omega_ridge=self.omega_ridge)
+                    per_unit_w = compute_per_unit_weights(
+                        omega_cond,
+                        omega_ridge=self.omega_ridge,
+                        zero_floor=(
+                            omega_zero_floor(
+                                changes, g, t, pairs, period_to_col, effective_p1_col, s_hat_cache
+                            )
+                            if len(pairs) > 1  # a single moment has weight 1
+                            else 0.0
+                        ),
+                    )
 
                     # ATT = (survey-)weighted mean of per-unit DR scores
                     if per_unit_w.shape[1] > 0:
@@ -1278,7 +1293,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     )
 
                     weights, _, cond_num = compute_efficient_weights(
-                        omega, omega_ridge=self.omega_ridge
+                        omega,
+                        omega_ridge=self.omega_ridge,
+                        zero_floor=(
+                            omega_zero_floor(changes, g, t, pairs, period_to_col, effective_p1_col)
+                            if len(pairs) > 1
+                            else 0.0
+                        ),
                     )
                     stored_weights[(g, t)] = weights
                     if omega.size > 0:

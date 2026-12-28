@@ -843,6 +843,36 @@ def _spanned_columns(columns: np.ndarray, others: np.ndarray) -> np.ndarray:
     return np.sort(pivot[left <= 1e-12])
 
 
+def _leave_out_spanned_covariates(
+    X_design: np.ndarray,
+    raw_sizes: np.ndarray,
+    col_names: List[str],
+    n_cells: int,
+    fixed_effects: np.ndarray,
+    rank_deficient_action: str,
+) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+    """Leave out the covariate columns that the fixed effects and the others already span.
+
+    ``solve_ols`` refuses more columns than rows before it reduces the rank, so a small
+    panel needs this first. No treatment cell takes part in it, so it cannot hide a tie
+    with one.
+    """
+    spare = n_cells + _spanned_columns(X_design[:, n_cells:], fixed_effects)
+    varying = ~np.isin(np.arange(X_design.shape[1]), spare)
+    if len(spare) and rank_deficient_action == "warn":
+        gone = [name for name, keep in zip(col_names, varying) if not keep]
+        warnings.warn(
+            f"Rank-deficient design matrix: leaving out {len(gone)} covariate "
+            "columns that the fixed effects and the other covariate columns "
+            f"already span ({', '.join(gone)}). "
+            "This does not change the effects.",
+            UserWarning,
+            stacklevel=4,
+        )
+    kept_names = [name for name, keep in zip(col_names, varying) if keep]
+    return X_design[:, varying], raw_sizes[varying], kept_names
+
+
 class _RemovedColumns(NamedTuple):
     """The ties behind the columns that rank reduction removed from a design.
 
@@ -3223,32 +3253,36 @@ class WooldridgeDiD(BaseEstimator):
                 and self.rank_deficient_action != "error"
                 and sum(part.shape[1] for part in design_parts) > n_obs
             ):
-                # solve_ols refuses more columns than rows before it reduces the rank.
-                # In a small panel, leave out the covariate columns that the unit and
-                # time effects and the other covariate columns already span. No
-                # treatment cell takes part in that, so it cannot hide a tie with one.
-                n_cells = len(gt_keys)
-                spare = n_cells + _spanned_columns(
-                    X_design[:, n_cells:],
+                X_design, raw_sizes, col_names = _leave_out_spanned_covariates(
+                    X_design,
+                    raw_sizes,
+                    col_names,
+                    len(gt_keys),
                     np.hstack([intercept_col, unit_dummies, time_dummies]),
+                    self.rank_deficient_action,
                 )
-                varying = ~np.isin(np.arange(X_design.shape[1]), spare)
-                X_design, raw_sizes = X_design[:, varying], raw_sizes[varying]
                 design_parts[1] = X_design
-                if len(spare) and self.rank_deficient_action == "warn":
-                    gone = [name for name, keep in zip(col_names, varying) if not keep]
-                    warnings.warn(
-                        f"Rank-deficient design matrix: leaving out {len(gone)} covariate "
-                        "columns that the fixed effects and the other covariate columns "
-                        f"already span ({', '.join(gone)}). "
-                        "This does not change the effects.",
-                        UserWarning,
-                        stacklevel=3,
-                    )
             X = np.hstack(design_parts)
             y = sample[outcome].values.astype(float)
             coef_offset = 1
         else:
+            if (
+                raw_sizes is not None
+                and self.rank_deficient_action != "error"
+                and X_design.shape[1] > len(sample)
+            ):
+                fixed_effects = [np.ones((len(sample), 1))] + [
+                    pd.get_dummies(sample[c], drop_first=True).to_numpy(dtype=float)
+                    for c in (unit, time)
+                ]
+                X_design, raw_sizes, col_names = _leave_out_spanned_covariates(
+                    X_design,
+                    raw_sizes,
+                    col_names,
+                    len(gt_keys),
+                    np.hstack(fixed_effects),
+                    self.rank_deficient_action,
+                )
             # Within-transform path (hc1 default; preserves prior bit-equal
             # behavior). 4. Within-transform: absorb unit + time FE
             # Internal names only, so that no column of the user can collide with them

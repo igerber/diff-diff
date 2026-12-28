@@ -5352,6 +5352,44 @@ class TestCovariateLeavesCellUnidentified:
         with pytest.raises(ValueError, match="Fewer observations"):
             self._fit(d, "y", names, kind, vcov_type="classical", rank_deficient_action="error")
 
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("cluster", ["unit", None])
+    def test_a_small_panel_with_every_dummy_in_the_default_fit(self, cluster, weighted):
+        # More columns than the 54 rows until the redundant dummies are left out (#1231)
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame([(u, t) for u in range(18) for t in (1, 2, 3)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] >= 9, 2, 0)
+        d["industry"] = d["unit"] % 9 // 2 % 4
+        d["region"] = (d["unit"] % 9 + 1) // 2
+        d["w"] = 1.0 + d["unit"] % 3
+        cell = 1.0 * ((d["g"] > 0) & (d["t"] >= 2))
+        d["y"] = np.sin(d["unit"]) + 0.3 * d["t"] + cell * (1 + 0.2 * d["industry"])
+        d["y"] += 0.1 * d["t"] * d["region"] + 0.1 * rng.normal(size=len(d))
+
+        def fit(drop_first, **kwargs):
+            dummies = pd.get_dummies(
+                d, columns=["industry", "region"], dtype=float, drop_first=drop_first
+            )
+            names = [c for c in dummies if c.startswith(("industry_", "region_"))]
+            design = SurveyDesign(weights="w", psu="unit") if weighted else None
+            return WooldridgeDiD(cluster=cluster, **kwargs).fit(
+                dummies, "y", "unit", "t", "g", exovar=names, survey_design=design
+            )
+
+        with pytest.warns(UserWarning, match=r"leaving out \d+ covariate columns"):
+            every = fit(False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            one_less = fit(True)
+        np.testing.assert_allclose([every.att, every.se], [one_less.att, one_less.se], rtol=1e-8)
+        assert np.isfinite(every.se) and every.se > 0
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit(False, rank_deficient_action="silent")
+        assert not [w for w in caught if "leaving out" in str(w.message)]
+        with pytest.raises(ValueError, match="Fewer observations"):
+            fit(False, rank_deficient_action="error")
+
     @pytest.mark.parametrize("vcov_type", ["classical", "hc2", "hc2_bm"])
     def test_a_small_panel_with_redundant_time_varying_covariates(self, vcov_type):
         # 42 columns on 40 rows: every column varies within units, but the rank is lower
