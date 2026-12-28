@@ -19,4 +19,8 @@
   lowest one** (#1271): untreated units next to doses that start well above 0, or coarsely
   rounded doses, ended in a Cholesky or `float()` error, and fewer than 21 units in one that
   advised a bandwidth setting the estimator does not have. The `ValueError` now gives the
-  counts and the alternatives, for two-period and event-study fits.
+  counts and the alternatives, for two-period and event-study fits. Some of these samples
+  returned NaN without a message.
+- **`HeterogeneousAdoptionDiD` refuses a two-period panel in which treatment ends**: with
+  positive doses in the first period and none in the second, it took the later period as the
+  baseline and reported the effect with the wrong sign.

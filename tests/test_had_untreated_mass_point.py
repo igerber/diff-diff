@@ -127,6 +127,13 @@ class TestTooFewDoses:
         assert FEW not in str(error.value)
 
     @pytest.mark.parametrize("event_study", [False, True])
+    def test_a_pilot_that_divides_by_zero_names_the_doses(self, event_study):
+        """Rounding error lets the pilot run; the bandwidth formula then divides by 0."""
+        dose, change = _sample(50, 2, 0.0, seed=10)
+        with pytest.raises(ValueError, match=FEW):
+            _fit(_panel(np.round(dose / 0.125) * 0.125, change, event_study))
+
+    @pytest.mark.parametrize("event_study", [False, True])
     @pytest.mark.parametrize("untreated", [1, 5])
     def test_fewer_than_21_units(self, untreated, event_study):
         dose, change = _sample(19, untreated, 0.0)
@@ -385,6 +392,48 @@ class TestUntreatedMassPoint:
         noisy = panel.assign(y=panel.y + np.random.default_rng(0).normal(0, 1e-6, len(panel)))
         result, messages = _fit(noisy, design="mass_point", **options)
         assert np.all(np.isfinite(result.se)) and not any("rounding level" in m for m in messages)
+
+    def test_rounding_level_is_judged_by_the_periods_of_each_horizon(self):
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.zeros(30), rng.uniform(0.5, 1, 70)]
+        panel = _panel(dose, 2 * dose + rng.normal(0, 0.1, 100), True)
+        shifted = panel.assign(y=panel.y + 1e12 * (panel.period == 4))
+        expected, _ = _fit(panel, design="mass_point", cluster="unit", seed=1)
+        result, messages = _fit(shifted, design="mass_point", cluster="unit", seed=1)
+        assert list(result.event_times) == [-2, 0, 1]
+        np.testing.assert_array_equal(result.se[:2], expected.se[:2])
+        assert np.isnan(result.se[2]) and np.isnan(result.cband_low[2])
+        assert np.all(np.isfinite(result.cband_low[:2]))
+        assert sum("event time 1" in m for m in messages) == 1
+
+    @pytest.mark.parametrize("event_study", [False, True])
+    def test_no_treated_unit_with_positive_weight(self, event_study):
+        panel = _panel(*_sample(100, 30, 0.5), event_study)
+        panel["w"] = (panel.dose.groupby(panel.unit).transform("max") == 0).astype(float)
+        with pytest.raises(ValueError, match="no unit with positive weight is treated"):
+            _fit(panel, design="mass_point", survey_design=SurveyDesign(weights="w"))
+
+    @pytest.mark.parametrize("labels", ["integer", "date", "ordered"])
+    @pytest.mark.parametrize("lowest", [0.0, 0.5])
+    def test_a_panel_in_which_treatment_ends_is_refused(self, lowest, labels):
+        dose, change = _sample(100, 30, 0.5)
+        panel = _panel(np.maximum(dose, lowest), change)
+        periods = {
+            "integer": [1, 2],
+            "date": list(pd.to_datetime(["2020-01-01", "2021-01-01"])),
+            "ordered": ["z", "a"],
+        }[labels]
+
+        def relabel(first, second):
+            period = panel.period.map({1: first, 2: second})
+            if labels == "ordered":
+                period = period.astype(pd.CategoricalDtype(periods, ordered=True))
+            return panel.assign(period=period)
+
+        result, _ = _fit(relabel(*periods), design="mass_point")
+        assert np.isfinite(result.se)
+        with pytest.raises(ValueError, match="treatment ends"):
+            _fit(relabel(*periods[::-1]), design="mass_point")
 
     def test_event_study_linear_trends(self):
         dose, change = _sample(600, 60, 0.5)

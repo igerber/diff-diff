@@ -64,8 +64,9 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    units, and neither Assumption 5 nor 6. This use of the mass-point design is
    an extension of the paper, and ``design="auto"`` never selects it.
    ``vcov_type`` defaults to ``"hc1"`` here, and to ``"classical"`` when the
-   lowest dose is positive. The classical SE assumes one effect per dose unit
-   for all units; with varying effects its 95% interval covered 67% to 83% in
+   lowest dose is positive. The classical SE assumes homoskedastic
+   structural residuals, which fails for example when the effect per dose unit
+   varies; its 95% interval then covered 67% to 83% in
    simulation with 80% untreated. The ``"hc1"`` interval covered 85% to 91% with
    5 untreated units and 93% to 95% with 15 or more. If one side is a single
    unit or cluster, the estimate is kept and the inference is NaN.

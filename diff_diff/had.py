@@ -230,6 +230,11 @@ def _check_zero_d_lower(design: str, d_lower: float, d: np.ndarray) -> float:
             f"design='auto' (auto-detect) for samples with support "
             f"infimum at zero."
         )
+    if design == "mass_point" and float(d.max()) == 0.0:
+        raise ValueError(
+            "design='mass_point' with d_lower=0 compares treated with untreated units, but no "
+            "unit with positive weight is treated (all their doses are 0)."
+        )
     if design == "mass_point" and float(d.min()) != 0.0:
         raise ValueError(
             f"design='mass_point' with d_lower=0 uses the untreated units as the "
@@ -253,15 +258,20 @@ def _screen_mass_point_se(
     screen: RoundingScreen,
     label: Tuple[str, Any],
     se: float,
+    outcome: Optional[float],
     d: np.ndarray,
     weights: Optional[np.ndarray],
 ) -> float:
-    """``se``, or NaN if it is rounding residue of the outcome divided by the mean dose."""
-    if not np.isfinite(se):
+    """``se``, or NaN if it is rounding residue of ``outcome`` divided by the mean dose.
+
+    ``outcome`` is the largest magnitude of the outcomes in this estimate; ``screen`` has
+    scale 1.
+    """
+    if not np.isfinite(se) or outcome is None:
         return se
     treated = d > 0
     dose = np.average(d[treated], weights=None if weights is None else weights[treated])
-    return float(screen.se([se], [label], units=1.0 / float(dose))[0])
+    return float(screen.se([se], [label], units=outcome / float(dose))[0])
 
 
 def _check_constant_dose(
@@ -1346,6 +1356,16 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
 # =============================================================================
 
 
+def _is_later(time: pd.Series, a: Any, b: Any) -> bool:
+    """Whether period ``a`` comes after ``b``; False for labels without an order (strings)."""
+    if isinstance(time.dtype, pd.CategoricalDtype):
+        categories = time.cat.categories
+        return bool(time.cat.ordered and categories.get_loc(a) > categories.get_loc(b))
+    if pd.api.types.is_numeric_dtype(time) or pd.api.types.is_datetime64_any_dtype(time):
+        return bool(a > b)
+    return False
+
+
 def _validate_had_panel(
     data: pd.DataFrame,
     outcome_col: str,
@@ -1465,6 +1485,12 @@ def _validate_had_panel(
         )
     t_pre = all_zero_periods[0]
     t_post = [p for p in periods_list if p != t_pre][0]
+    if _is_later(data[time_col], t_pre, t_post):
+        raise ValueError(
+            f"HAD requires that nobody is treated in the first period, but the doses are "
+            f"positive in period {t_post} and all 0 in the later period {t_pre}. A panel "
+            f"in which treatment ends does not identify the WAS."
+        )
 
     # Post-period nonnegative-dose check on the ORIGINAL (unshifted) dose
     # scale. Front-door rejection per paper Assumption (dose definition
@@ -4184,11 +4210,14 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             ):
                 se = float("nan")
             if d_lower_val == 0.0:
-                screen = RoundingScreen(
-                    outcome_scale([_positive_weight_rows(data, survey)[outcome_col]])
-                )
+                screen = RoundingScreen(1.0)
                 se = _screen_mass_point_se(
-                    screen, ("overall", None), se, d_arr_full, weights_unit_full
+                    screen,
+                    ("overall", None),
+                    se,
+                    outcome_scale([_positive_weight_rows(data, survey)[outcome_col]]),
+                    d_arr_full,
+                    weights_unit_full,
                 )
                 screen.warn("HeterogeneousAdoptionDiD", ("overall",))
             bc_fit = None
@@ -4414,17 +4443,24 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 # up-front in ``fit()`` (Binder-TSL would override se_robust).
                 cluster=cluster_arr,
             )
-        except (ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError):
-            return float("nan"), float("nan"), None, None
-        except (ValueError, TypeError) as exc:
+        except (
+            ZeroDivisionError,
+            FloatingPointError,
+            np.linalg.LinAlgError,
+            ValueError,
+            TypeError,
+        ) as exc:
             # TypeError: rounding in a near-singular pilot fit can make its variance
             # negative, and the bandwidth is then complex.
             used = np.ones(d_arr.shape[0], bool) if weights_arr is None else weights_arr > 0
             _validate_had_inputs(d_reg[used], dy_arr[used], boundary)  # refused inputs: as is
             shortage = _dose_shortage(d_arr[used], d_lower_val, self.kernel)
-            if shortage is None:
-                raise
-            raise ValueError(shortage) from exc
+            if shortage is not None:
+                raise ValueError(shortage) from exc
+            # LinAlgError is a ValueError.
+            if isinstance(exc, (ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError)):
+                return float("nan"), float("nan"), None, None
+            raise
 
         # Guard against degenerate denominators: if all units are at
         # d_lower (continuous_near_d_lower) or if D_bar rounds to zero
@@ -4971,9 +5007,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # Track the Binder-TSL den for continuous paths so we can
         # reconstruct the per-unit IF (psi / den) for the sup-t bootstrap
         # where both numerator IF and denominator divide are needed.
-        screen = RoundingScreen(
-            outcome_scale([_positive_weight_rows(data_filtered, survey)[outcome_col]])
-        )
+        screen = RoundingScreen(1.0)
+        period_scale: Dict[Any, float] = {}
+        if resolved_design == "mass_point" and d_lower_val == 0.0:
+            rows = _positive_weight_rows(data_filtered, survey)
+            period_scale = (
+                rows[outcome_col].astype(float).abs().groupby(rows[time_col], observed=True).max()
+            ).to_dict()
         for i, e in enumerate(event_times_sorted):
             dy_e = dy_dict_loop[e]
             if resolved_design in ("continuous_at_zero", "continuous_near_d_lower"):
@@ -5054,8 +5094,16 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             if lone_side:
                 se_e = float("nan")
             if resolved_design == "mass_point" and d_lower_val == 0.0:
+                # The outcomes of this horizon, the reference period and the trend.
+                used = [(t_pre_list + t_post_list)[len(t_pre_list) + e], t_pre_list[-1]]
+                used += t_pre_list[-2:-1] if trends_lin else []
                 se_e = _screen_mass_point_se(
-                    screen, ("event", e), se_e, d_arr_full, weights_unit_full
+                    screen,
+                    ("event", e),
+                    se_e,
+                    max(period_scale[p] for p in used),
+                    d_arr_full,
+                    weights_unit_full,
                 )
             t_stat_e, p_value_e, conf_int_e = safe_inference(
                 att_e, se_e, alpha=float(self.alpha), df=df_infer
