@@ -12,4 +12,5 @@
     weights in the thousands and a standard error far too large, without a warning when
     covariates were used.
   - With `covariates=`, a unit far from the comparison units in covariate space can get
-    slightly different weights than before.
+    slightly different weights than before; with `omega_ridge=0` its kernel weights could make up
+    a covariance.

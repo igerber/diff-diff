@@ -937,7 +937,8 @@ def _kernel_weights_matrix(
     Returns shape ``(n_all, n_group)`` where entry ``[i, j]`` is the
     normalized kernel weight ``K_h(X_group[j], X_all[i])``.
 
-    Each row sums to 1 (Nadaraya-Watson normalization).
+    Each row sums to 1 (Nadaraya-Watson normalization), or is 0 if the group has no
+    weight there (a sum below 1e-15).
 
     Parameters
     ----------
@@ -955,8 +956,10 @@ def _kernel_weights_matrix(
         raw = raw * group_weights[np.newaxis, :]
     # Normalize each row
     row_sums = raw.sum(axis=1, keepdims=True)
-    row_sums[row_sums < 1e-15] = 1.0  # avoid division by zero
-    return raw / row_sums
+    # A group without kernel weight near a unit gives zeros. Its tiny weights as they are
+    # would not sum to 1, and the covariance of a constant would not be 0.
+    supported = row_sums >= 1e-15
+    return np.divide(raw, row_sums, out=np.zeros_like(raw), where=supported)
 
 
 def _kernel_weighted_cov(

@@ -2234,6 +2234,23 @@ class TestOutcomeUnits:
         assert res.att / scale == pytest.approx(base.att, rel=1e-9)
         assert res.se / scale == pytest.approx(base.se, rel=1e-9)
 
+    @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
+    @pytest.mark.parametrize("scale", [1e-4, 1.0, 1e8])
+    def test_a_unit_far_from_every_other_has_no_covariance(self, omega_ridge, scale):
+        """Outcome changes are constant within the cohorts, so every covariance is 0 and the
+        weights are uniform, also at the two treated units far out."""
+        rows = []
+        for unit in range(24):
+            treated = unit >= 12
+            x = {22: 8.9, 23: -8.9}.get(unit, 0.1 * (-1) ** unit)
+            y = (0, 2, 6) if treated else (0, 1, 4)
+            rows += [(unit, t + 1, 3 * treated, x, scale * y[t]) for t in range(3)]
+        df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
+        est = {"omega_ridge": omega_ridge, "kernel_bandwidth": 1.0, "sieve_k_max": 1}
+        res = self._fit(df, est, {"covariates": ["x"]})[0]
+        assert res.att / scale == pytest.approx(1.5, abs=1e-9)
+        assert res.se / scale < 1e-9
+
     @pytest.mark.parametrize("covariates", [None, ["x"]])
     @pytest.mark.parametrize("scale", [2.0**-20, 7 * 2.0**-20, 1.0, 7.0, 100.0])
     def test_moments_that_cancel_get_uniform_weights(self, covariates, scale):
