@@ -1229,6 +1229,10 @@ class TestCallawaySantAnnaCovariates:
         """CS `reg` must not crash on an underdetermined control cell
         (n_control < n_covariates + 1) under ``rank_deficient_action`` warn/silent.
 
+        The treated units share the covariates of the two controls, so that the cell
+        is estimated (see tests/test_covariate_support.py for treated units that no
+        control covers).
+
         Regression for the OR scale-equilibration change: the covariate OR fit now
         routes through ``solve_ols``, which raises on ``n < k`` *before* it can rank-
         drop. The optimized reg path detects the rank-deficient columns, drops them,
@@ -1237,10 +1241,11 @@ class TestCallawaySantAnnaCovariates:
         full-design solve (CI codex P1 on the scale-equilibration PR).
         """
         rng = np.random.default_rng(3)
+        profiles = rng.normal(size=(2, 3))
         rows = []
         for i in range(10):
             g = 2 if i < 8 else 0  # 8 treated (g=2), only 2 never-treated controls
-            x1, x2, x3 = rng.normal(size=3)
+            x1, x2, x3 = profiles[i % 2]
             for t in range(1, 4):
                 post = 1 if (g != 0 and t >= g) else 0
                 rows.append(
@@ -1271,17 +1276,13 @@ class TestCallawaySantAnnaCovariates:
             "underdetermined control cell should yield a finite ATT under "
             f"rank_deficient_action={action!r}, got {post_effects}"
         )
-        # R-style column-drop contract, NOT minimum-norm: dropping the unidentified
-        # column(s) and fitting the reduced design reproduces the prior reduced-lstsq
-        # result to working precision. A minimum-norm solve on the full n<k design
-        # would give a different (non-unique) extrapolation to the treated covariates.
-        rank_reduced = [-1.3958318723, -1.2987532126]  # prior reduced-lstsq / R lm() drop
-        minimum_norm = [-1.9213829489, -1.8180077026]  # a full n<k min-norm solve (rejected)
-        np.testing.assert_allclose(post_effects, rank_reduced, atol=1e-6)
-        assert not np.allclose(post_effects, minimum_norm, atol=1e-3), (
-            "underdetermined reg fit must use the rank-reduced column-drop solve, "
-            "not the minimum-norm full-design solve"
-        )
+        # Two controls and two profiles: each treated unit is compared with the control
+        # that has its covariates.
+        wide = data.pivot(index="unit", columns="time", values="outcome")
+        for t, effect in zip((2, 3), post_effects):
+            change = (wide[t] - wide[1]).to_numpy()
+            expected = np.mean(change[:8] - change[8 + np.arange(8) % 2])
+            assert effect == pytest.approx(expected, abs=1e-10)
 
 
 def _cs_nonestimable_data(panel: bool, n: int = 25, seed: int = 0) -> pd.DataFrame:
@@ -1696,9 +1697,9 @@ class TestRankGuardedAnalyticalSE:
     @pytest.mark.parametrize("method", ["reg", "dr"])
     @pytest.mark.parametrize("panel", [True, False])
     @pytest.mark.parametrize("case", ["constant", "pair"])
-    def test_covariate_degenerate_only_among_controls(self, case, panel, method):
-        """The SE is that of the reported estimate, whose fit dropped the column among
-        the comparison units. Checked against derivatives of the ATT."""
+    def test_degenerate_covariate(self, case, panel, method):
+        """The SE is that of the reported estimate, whose fit dropped the column.
+        Checked against derivatives of the ATT."""
         from diff_diff.survey import SurveyDesign
         from tests.conftest import derivative_se
 
@@ -1706,7 +1707,7 @@ class TestRankGuardedAnalyticalSE:
         rng = np.random.default_rng(3)
         first = np.repeat([0, 3], [35, 25])
         z, e = rng.normal(size=(2, n)) + 0.4 * (first == 3)
-        other = 1000.1 + z * (first == 3) if case == "constant" else 2 * z + e * (first == 3)
+        other = np.full(n, 1000.1) if case == "constant" else 2 * z
         unit, time = np.repeat(np.arange(n), 2), np.tile([2, 3], n)
         y = rng.normal(size=2 * n) + (time == 3) * (z + 0.5 * e + (first == 3))[unit]
         data = pd.DataFrame(
@@ -1884,20 +1885,13 @@ class TestRankGuardedAnalyticalSE:
         np.testing.assert_allclose(with_const.se, drop_one.se, rtol=1e-9)
 
     @pytest.mark.parametrize("method", ["reg", "dr"])
-    def test_control_cell_aliasing_close_to_drop_one(self, method):
-        # A covariate collinear ONLY within the control
-        # cell (x2 == 2*x1 for never-treated, varying in treated) is dropped from
-        # the central control OR regression (column-drop, matching the point
-        # estimate / R), so the SE is FINITE (not the old 1e13 garbage) and ≈
-        # dropping the covariate. The small residual (< a few %) is the
-        # covariate's genuine effect in the treated-side / propensity terms,
-        # where it is full-rank.
-        base = generate_staggered_data_with_covariates(seed=789)
-        rng = np.random.default_rng(0)
-        d = base.copy()
-        nt = d["first_treat"] == 0
-        d["x2_deg"] = np.where(nt, 2.0 * d["x1"], rng.normal(size=len(d)))
-        d["x2_deg"] = d.groupby("unit")["x2_deg"].transform("first")
+    def test_aliased_covariate_equals_drop_one(self, method):
+        # x2 == 2*x1 for every unit is dropped from each fit (column-drop, matching
+        # the point estimate / R), so the SE is that of the fit without it, not the
+        # old 1e13 garbage. Collinear only among the controls: no estimate, see
+        # tests/test_covariate_support.py.
+        d = generate_staggered_data_with_covariates(seed=789)
+        d["x2_deg"] = 2.0 * d["x1"]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             drop_one = CallawaySantAnna(estimation_method=method).fit(
@@ -1912,7 +1906,9 @@ class TestRankGuardedAnalyticalSE:
                 covariates=["x1", "x2_deg"],
             )
         assert np.isfinite(with_deg.se) and with_deg.se > 0
-        np.testing.assert_allclose(with_deg.se, drop_one.se, rtol=5e-2)
+        np.testing.assert_allclose(
+            [with_deg.att, with_deg.se], [drop_one.att, drop_one.se], rtol=1e-8
+        )
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_survey_weighted_constant_covariate_finite_se(self, method):
@@ -2165,13 +2161,15 @@ class TestRegIpwIFBehavior:
         control residual to zero (leverage 1), so the controls' sampling
         variance cannot be estimated: the point estimate is kept and the
         cell's inference is NaN with a warning (REGISTRY, panel cells whose
-        variance is not identified), never a treated-side-only SE."""
+        variance is not identified), never a treated-side-only SE. The treated
+        units share the covariates of the controls, which therefore cover them."""
         rng = np.random.default_rng(11)
         n_units, k = 60, 5
+        profiles = rng.normal(size=(3, k))
         rows = []
         for u in range(n_units):
             ft = 0 if u < 3 else 2  # only 3 never-treated controls
-            x = rng.normal(size=k)
+            x = profiles[u % 3]
             base = rng.normal()
             for t in (1, 2):
                 y = base + 0.4 * t + (1.0 if (ft == 2 and t >= 2) else 0.0) + rng.normal(0, 0.3)
@@ -2197,10 +2195,8 @@ class TestRegIpwIFBehavior:
             )
         from tests.conftest import assert_nan_inference
 
-        # The point estimate is not asserted: three controls cannot identify the
-        # treated counterfactual over six columns (TODO.md, rank-deficient
-        # comparison regressions).
         cell = res.group_time_effects[(2, 2)]
+        assert np.isfinite(cell["effect"])
         assert_nan_inference({key: cell[key] for key in ("se", "t_stat", "p_value", "conf_int")})
         assert any("so its sampling variance cannot be estimated" in str(w.message) for w in caught)
 

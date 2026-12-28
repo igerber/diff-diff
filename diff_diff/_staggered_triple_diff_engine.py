@@ -31,6 +31,11 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 import numpy as np
 import pandas as pd
 
+from diff_diff._covariate_support import (
+    ComparisonSupport,
+    covariate_names,
+    uncovered_message,
+)
 from diff_diff._dr_scores import (
     _LOGIT_SOLVE_COND,
     _OUTCOME_SOLVE_COND,
@@ -109,6 +114,7 @@ class _StaggeredTripleDiffEngineMixin:
     is_fitted_: bool
     _first_stage_tracker: Any
     _ps_first_stage_tracker: Any
+    _uncovered_cells: Any
 
     # Warning-attribution offset, mirrored from _fit_staggered_core's
     # _frame_offset for the duration of a fit. A PLAIN class attribute, not a
@@ -344,6 +350,10 @@ class _StaggeredTripleDiffEngineMixin:
             # Each surfaces as ONE aggregate warning below.
             self._first_stage_tracker: List[float] = []
             self._ps_first_stage_tracker: List[float] = []
+            # Comparisons whose units do not cover the covariates of the
+            # treated units, with the covariates' names. One warning per fit.
+            # In order; a dict because the same entry can come up more than once.
+            self._uncovered_cells: Dict[Tuple[str, Tuple[str, ...]], None] = {}
 
             # A positive cohort with NO eligible treated units (every unit
             # partition==0) cannot identify ATT(g,t): the DDD contrast needs the
@@ -566,10 +576,23 @@ class _StaggeredTripleDiffEngineMixin:
                     )
 
             if not group_time_effects:
-                raise ValueError(
+                message = (
                     "No valid group-time effects could be computed. "
                     f"Check that the data has sufficient variation in treatment "
                     f"timing and {partition_label}."
+                )
+                if self._uncovered_cells:
+                    message += " " + self._uncovered_message()
+                raise ValueError(message)
+            if self._uncovered_cells:
+                warnings.warn(
+                    self._uncovered_message(
+                        "These comparisons are left out: a cell (g, t) uses its other "
+                        "comparison cohorts, and is missing from the results if it has none. "
+                        "The overall ATT and all other averages use the remaining cells only."
+                    ),
+                    UserWarning,
+                    stacklevel=2 + _frame_offset,
                 )
 
             # For aggregation: use eligible-treated-only cohort assignments so
@@ -1022,6 +1045,11 @@ class _StaggeredTripleDiffEngineMixin:
     # Three-DiD DDD for one (g, g_c, t) triple
     # ------------------------------------------------------------------
 
+    def _uncovered_message(self, consequence: str = "") -> str:
+        return uncovered_message(
+            type(self).__name__, list(self._uncovered_cells), consequence, "ATT(g,t) comparison(s)"
+        )
+
     def _compute_ddd_gt_gc(
         self,
         precomputed: PrecomputedData,
@@ -1103,6 +1131,31 @@ class _StaggeredTripleDiffEngineMixin:
         valid = np.isfinite(delta_y_all)
         for m in [treated_mask, sub_a_mask, sub_b_mask, sub_c_mask]:
             if not np.all(valid[m]):
+                return None
+
+        if covariate_matrix is not None:
+            X_treated = covariate_matrix[treated_mask]
+            w_treated = None if survey_weights is None else survey_weights[treated_mask]
+            other = "never-enabled units" if g_c == 0 else f"cohort {g_c}"
+            uncovered = False
+            for against, masks in (
+                ("its own ineligible units", (sub_a_mask,)),
+                (other, (sub_b_mask, sub_c_mask)),
+            ):
+                positions = set()
+                for m in masks:
+                    w_m = None if survey_weights is None else survey_weights[m]
+                    support = ComparisonSupport(covariate_matrix[m], w_m)
+                    positions.update(support.uncovered(X_treated, w_treated))
+                names = covariate_names(sorted(positions), covariates)
+                if names is not None:
+                    uncovered = True
+                    entry = (f"({g}, {t}) against {against}", names)
+                    # The own units are the same for every comparison cohort.
+                    self._uncovered_cells[entry] = None
+            if uncovered:
+                if self.rank_deficient_action == "error":
+                    raise ValueError(self._uncovered_message())
                 return None
 
         # Three pairwise DiDs, each on a 2-cell subset

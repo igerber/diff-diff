@@ -3386,27 +3386,20 @@ class TestReviewRound4Guards:
         cl = np.arange(n) % 8
         return y, treat, cl, rng
 
-    def test_collinear_control_identified_in_ri_and_wcb(self):
-        # Pre-fix, lstsq split the effect across the duplicate columns
-        # (minimum-norm: true ATT 2.0 reported as ~0.88). The shared
-        # rank-aware solver pivots, keeps the treatment column, drops the
-        # duplicate control, and reports the IDENTIFIED ATT (here exactly
-        # the difference in means) with a rank warning. The raise branch
-        # remains as a backstop should the treatment column itself be
-        # pivoted out.
+    def test_control_equal_to_treatment_refused_in_ri_and_wcb(self):
+        # The effect cannot be told apart from the control's. The solver keeps
+        # one of the two columns depending on their scale, so the difference in
+        # means used to be reported for some scales and refused for others.
         from diff_diff.lwdid_randomization import randomization_inference
         from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
 
         y, treat, cl, rng = self._arrays()
-        dup = treat.reshape(-1, 1).copy()
-        truth = y[treat == 1].mean() - y[treat == 0].mean()
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            ri = randomization_inference(y, treat, controls=dup, n_reps=49, seed=3)
-            wb = wild_cluster_bootstrap(y, treat, cl, controls=dup, n_bootstrap=49, seed=3)
-        np.testing.assert_allclose(ri.att_observed, truth, rtol=1e-12)
-        np.testing.assert_allclose(wb.att, truth, rtol=1e-12)
-        assert any("rank" in str(x.message).lower() for x in caught)
+        for scale in (0.5, 1.0, 2.0):
+            dup = scale * treat.reshape(-1, 1)
+            with pytest.raises(ValueError, match="do not cover the covariates"):
+                randomization_inference(y, treat, controls=dup, n_reps=49, seed=3)
+            with pytest.raises(ValueError, match="not identified"):
+                wild_cluster_bootstrap(y, treat, cl, controls=dup, n_bootstrap=49, seed=3)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             # valid controls: studentization stays coherent

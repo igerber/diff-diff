@@ -1789,7 +1789,7 @@ Returned by `CallawaySantAnna.fit()`.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell |
+| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell; `"uncovered_covariates"` means that the comparison units do not cover the covariates of the treated units (e.g. a region without comparison units): merge categories or drop the covariate |
 | `att` | `float` | Overall ATT |
 | `se` | `float` | SE of overall ATT |
 | `t_stat` | `float` | T-statistic |
@@ -2317,7 +2317,7 @@ dropped no unit by its own complete-case rules (DMLDiD records this; results
 pickled by <= 3.12.0 carry no record and are refused). Gaps the estimator
 itself could not fill are handled rather than raised, each with a
 `UserWarning`, keyed on the cells' `skip_reason` (`missing_period`,
-`zero_treated_control`, `zero_weight_mass`): a cohort with no estimable post
+`zero_treated_control`, `zero_weight_mass`, `uncovered_covariates`): a cohort with no estimable post
 cell under the anticipation window is dropped from the table and the cohort
 shares for every `type` (`did`'s first-period drop), and a cohort that keeps
 one estimable post cell has its absent cells carved out, so `"overall"` /
