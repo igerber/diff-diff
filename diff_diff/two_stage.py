@@ -32,7 +32,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._treated_support import SUPPORT_ATTR, EventSupport
+from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR, EventSupport
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
 from diff_diff.conley import (
@@ -2229,6 +2229,13 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             event_study_vcov=_es_vcov_final,
             event_study_vcov_index=_es_vcov_index_final,
             event_study_df=_es_df_final,
+        )
+        setattr(
+            self.results_,
+            ESTIMATED_COHORTS_ATTR,
+            np.unique(
+                df.loc[omega_1_mask, first_treat].to_numpy()[treated_df[te_w].to_numpy() > 0]
+            ).tolist(),
         )
 
         # Attach the post-fit aggregation kit (M-022/M-119). Unconditional —

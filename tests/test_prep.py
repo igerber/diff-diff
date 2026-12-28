@@ -3542,6 +3542,22 @@ class TestAggregateSurvey:
     def design(self):
         return SurveyDesign(weights="wt", strata="stratum", psu="cluster")
 
+    def test_cell_n_eff_very_large_frequency_weights(self):
+        """cell_n_eff is finite when the squared sum of a cell's weights overflows."""
+        n = 28000
+        data = pd.DataFrame(
+            {
+                "state": np.repeat(["CA", "TX"], n),
+                "wt": np.full(2 * n, 5e149),
+                "y": np.tile([0.0, 1.0], n),
+            }
+        )
+        design = SurveyDesign(weights="wt", weight_type="fweight")
+        panel, _ = aggregate_survey(data, by="state", outcomes="y", survey_design=design)
+
+        assert panel["cell_n_eff"].tolist() == pytest.approx([n, n])
+        assert panel["cell_sum_w"].tolist() == pytest.approx([n * 5e149] * 2)
+
     def test_basic_aggregation(self, micro_data, design):
         """Design-weighted means should differ from simple means."""
         panel, _ = aggregate_survey(
@@ -4068,8 +4084,10 @@ class TestAggregateSurvey:
 
         rng = np.random.RandomState(99)
         rows = []
-        for state in range(4):
-            treated = 1 if state < 2 else 0
+        # Three treated states: two of them still have a baseline after the drop. With one,
+        # the standard error would be withheld (#1133).
+        for state in range(6):
+            treated = 1 if state < 3 else 0
             for period in [0, 1]:
                 te = 3.0 if (treated and period == 1) else 0.0
                 n_cell = 30
@@ -4099,7 +4117,7 @@ class TestAggregateSurvey:
             )
 
         # Non-estimable cell should be dropped from panel
-        assert len(panel) == 7  # 8 cells - 1 dropped
+        assert len(panel) == 11  # 12 cells - 1 dropped
         assert not ((panel["state"] == 0) & (panel["period"] == 0)).any()
 
         # No NaN in outcome mean or weight columns

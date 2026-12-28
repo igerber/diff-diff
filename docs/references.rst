@@ -417,6 +417,14 @@ Design Diagnosis
 
   Undated working paper (2019 from citations in later work). Source of the placebo used when the treated units are declared (``diagnose_design(treated_units=...)``): a simulated launch date moved through the history of fixed units, with the false-positive rate and power counted over those dates. The size rule and the minimum detectable effect reported there are library choices; see ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
 
+- **Daw, J. R., & Hatfield, L. A. (2018).** "Matching and Regression to the Mean in Difference-in-Differences Analysis." *Health Services Research*, 53(6), 4138-4156. https://doi.org/10.1111/1475-6773.12993
+
+  Shows that selecting units on pre-period outcome levels can bias difference-in-differences through regression to the mean. Motivates ``recent_gap`` of ``diagnose_design(treated_units=...)``, which is a library description and not taken from the paper.
+
+- **Ghanem, D., Sant'Anna, P. H. C., & Wüthrich, K. (2022).** "Selection and parallel trends." arXiv:2203.09001. https://arxiv.org/abs/2203.09001
+
+  Conditions under which parallel trends holds for a given way of selecting into treatment, selection on the past outcome included.
+
 MMM Calibration Interop
 -----------------------
 

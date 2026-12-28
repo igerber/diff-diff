@@ -2998,6 +2998,9 @@ class WooldridgeDiD(BaseEstimator):
         """
         # Reset index so numpy positional indexing matches pandas groupby
         sample = sample.reset_index(drop=True)
+        # Units left out of the sample (already treated) keep their category, which would
+        # add an all-zero unit dummy and shift the trend coefficients.
+        sample = _input_boundary._drop_unused_unit_categories(sample, unit)
         # Cluster IDs: default to unit level for hc1/hc2_bm; drop the auto-
         # cluster when the user opts into one-way ``vcov_type in {"hc2",
         # "classical"}`` explicitly (one-way families don't compose with
