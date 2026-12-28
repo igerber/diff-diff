@@ -38,3 +38,17 @@ def test_balance_e_on_two_year_labels_matches_yearly(estimator, kwargs):
     assert sorted(biennial) == [2 * t for t in sorted(yearly)]
     for t, att in yearly.items():
         assert biennial[2 * t] == pytest.approx(att)
+
+
+@pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+@pytest.mark.parametrize("step", [1, 2])
+def test_balance_e_beyond_the_panel_leaves_no_cohort(estimator, step):
+    # One treated cohort, first treated in wave 4: nothing is observed 5 waves before.
+    data = _panel(step)
+    data = data[data["cohort"] != 2000 + step * 6]
+    result = estimator().fit(data, "y", "unit", "year", "cohort")
+    table = result.aggregate("event_study", balance_e=4 * step)
+    assert max(table.event_time) == 3 * step
+    with pytest.warns(UserWarning, match="No cohorts satisfy balance_e"):
+        table = result.aggregate("event_study", balance_e=5 * step)
+    assert max(table.event_time) < 0

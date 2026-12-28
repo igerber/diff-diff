@@ -298,20 +298,19 @@ class _ImputationAggregationMixin:
         balance_e: int,
         cohort_rel_times: Dict[Any, Set[int]],
     ) -> Set[Any]:
-        """Cohorts observed at every relative time in [-balance_e, last horizon].
+        """Cohorts observed at every occurring relative time in [-balance_e, last horizon].
 
         The last horizon is the largest of ``all_horizons`` that some cohort in
         ``cohort_rel_times`` has. When it is before ``-balance_e`` (a window of
         anticipation only), there is nothing to balance on and no cohort qualifies.
+        Nor does one when no cohort is observed as far back as ``-balance_e``.
         """
-        observed = set().union(*cohort_rel_times.values()).intersection(all_horizons)
+        occurring = set().union(*cohort_rel_times.values())
+        observed = occurring.intersection(all_horizons)
+        if not observed or min(occurring) > -balance_e:
+            return set()
         # Only event times that occur in the data: periods two apart have no odd ones.
-        last = max(observed, default=None)
-        required_range = (
-            {h for times in cohort_rel_times.values() for h in times if -balance_e <= h <= last}
-            if observed
-            else set()
-        )
+        required_range = {h for h in occurring if -balance_e <= h <= max(observed)}
         if not required_range:
             return set()
         return {g for g, times in cohort_rel_times.items() if required_range.issubset(times)}
