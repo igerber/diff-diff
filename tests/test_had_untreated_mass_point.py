@@ -128,8 +128,17 @@ class TestTooFewDoses:
 
     @pytest.mark.parametrize("event_study", [False, True])
     @pytest.mark.parametrize("shift", [0.0, 1e12])
-    def test_a_pilot_that_divides_by_zero_names_the_doses(self, shift, event_study):
-        """Rounding error lets the pilot run; the bandwidth formula then divides by 0."""
+    @pytest.mark.parametrize("error", [ZeroDivisionError, TypeError])
+    def test_a_pilot_that_fails_from_rounding_names_the_doses(
+        self, monkeypatch, error, shift, event_study
+    ):
+        """Rounding error can let the pilot run and then make the bandwidth formula divide by 0
+        or give a complex number. Which one happens differs between platforms, so it is forced."""
+
+        def fail(**kwargs):
+            raise error
+
+        monkeypatch.setattr("diff_diff.had.bias_corrected_local_linear", fail)
         dose, change = _sample(50, 2, 0.0, seed=10)
         with pytest.raises(ValueError, match=FEW):
             _fit(_panel(np.round(dose / 0.125) * 0.125, change + shift, event_study))
@@ -197,26 +206,30 @@ class TestGapWarning:
 
 
 class TestFewerDosesThanCoefficients:
-    """Rounded doses whose fit runs because rounding error let the factorisation pass."""
+    """Rounded doses with too few distinct values for a pilot fit.
+
+    Rounding error decides whether such a fit runs, which differs between platforms. So the
+    fit is replaced by the one on the doses before rounding, which runs everywhere.
+    """
 
     @staticmethod
-    def _rounded(step=0.1, n=50):
-        """The first seed whose fit runs although a pilot has too few distinct doses."""
-        for seed in range(200):
-            dose, change = _sample(n, 0, 0.0, seed)
-            dose = np.round(dose / step) * step
-            if dose.min() > 0:
-                continue
-            try:
-                return dose, change, bias_corrected_local_linear(dose, change)
-            except ValueError:
-                continue
-        raise AssertionError("no such sample")
+    def _rounded(monkeypatch):
+        """Rounded doses, the outcome changes, and the fit on the unrounded doses."""
+        dose, change = _sample(50, 2, 0.0)
+        direct = bias_corrected_local_linear(dose, change)
+
+        def fit(d, y, **kwargs):
+            if np.ptp(y) == 0:
+                raise ZeroDivisionError  # an outcome without variation has no bandwidth
+            return direct
+
+        monkeypatch.setattr("diff_diff.had.bias_corrected_local_linear", fit)
+        return np.round(dose / 0.125) * 0.125, change, direct
 
     @pytest.mark.parametrize("level", [0.0, 5.0])
-    def test_a_pre_period_without_changes_does_not_stop_the_fit(self, level):
+    def test_a_pre_period_without_changes_does_not_stop_the_fit(self, monkeypatch, level):
         """Only that horizon is NaN; its outcome has no bandwidth at any doses."""
-        dose, change, _ = self._rounded(0.125)
+        dose, change, _ = self._rounded(monkeypatch)
         panel = _panel(dose, change)
         first = panel[panel.period == 1]
         panel = pd.concat([first.assign(period=0, y=level), panel])
@@ -225,8 +238,8 @@ class TestFewerDosesThanCoefficients:
         assert np.isnan(result.att[0]) and np.isfinite(result.att[1])
 
     @pytest.mark.parametrize("event_study", [False, True])
-    def test_warns_once_and_keeps_the_fit(self, event_study):
-        dose, change, direct = self._rounded(0.125)
+    def test_warns_once_and_keeps_the_fit(self, monkeypatch, event_study):
+        dose, change, direct = self._rounded(monkeypatch)
         panel = _panel(dose, change)
         if event_study:  # adoption in period 2, the same outcome in period 3
             panel = pd.concat([panel, panel[panel.period == 2].assign(period=3)])
