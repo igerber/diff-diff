@@ -4130,6 +4130,55 @@ class TestReviewRound11Guards:
         assert np.abs(score_raw).max() < 1e-6  # MLE estimating equation
         assert np.abs(score_clipped).max() > 1e-2  # the pre-fix construction
 
+    @pytest.mark.parametrize("pscore_trim", [0.01, 0.25])
+    def test_ipw_se_matches_refits_with_perturbed_weights(self, pscore_trim):
+        # The influence of a unit is n times the derivative of the ATT in its
+        # weight, taken here by refitting the logit and the Hajek means.
+        rng = np.random.default_rng(0)
+        n = 200
+        x = rng.normal(size=n)
+        d = (rng.random(n) < 1 / (1 + np.exp(-1.5 * x))).astype(float)
+        dy = x + 0.5 * d + rng.normal(size=n)
+        X = np.column_stack([np.ones(n), x])
+
+        def fit(weights):
+            gamma = np.zeros(2)
+            for _ in range(25):
+                p = 1 / (1 + np.exp(-X @ gamma))
+                hessian = (X.T * (weights * p * (1 - p))) @ X
+                gamma = gamma + np.linalg.solve(hessian, X.T @ (weights * (d - p)))
+            raw = 1 / (1 + np.exp(-X @ gamma))
+            p = np.clip(raw, pscore_trim, 1 - pscore_trim)
+            odds = weights * (1 - d) * p / (1 - p)
+            return np.average(dy, weights=weights * d) - np.average(dy, weights=odds), raw
+
+        att, raw = fit(np.ones(n))
+        clipped = (raw < pscore_trim) | (raw > 1 - pscore_trim)
+        assert clipped[d == 0].any() == (pscore_trim == 0.25)
+
+        step = 1e-5
+        influence = np.empty(n)
+        for i in range(n):
+            bump = step * (np.arange(n) == i)
+            influence[i] = n * (fit(1 + bump)[0] - fit(1 - bump)[0]) / (2 * step)
+
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "time": np.tile([0, 1], n),
+                "treat": np.column_stack([np.zeros(n), d]).ravel().astype(int),
+                "x": np.repeat(x, 2),
+                "y": np.column_stack([np.zeros(n), dy]).ravel(),
+            }
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = LWDiD(rolling="demean", estimation_method="ipw", pscore_trim=pscore_trim).fit(
+                df, covariates=["x"], **self.KW
+            )
+        np.testing.assert_allclose(res.att, att, rtol=1e-8)
+        np.testing.assert_allclose(res.se, influence.std(ddof=1) / np.sqrt(n), rtol=1e-6)
+
 
 class TestReviewRound12Guards:
     """Local-review round 12: execution-verified guards.

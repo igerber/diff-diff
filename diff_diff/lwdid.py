@@ -3549,7 +3549,9 @@ class LWDiD(BaseEstimator):
 
         psi_ht = np.zeros(n_obs)
         psi_ht[treat_mask] = (y[treat_mask] - att_treated) / p_bar
-        psi_ht[ctrl_mask] = -w_ctrl * (y[ctrl_mask] - att_control) / p_bar
+        # Divide by the sum of the clipped odds, as the estimate does: it can
+        # differ from n_treated, above all with clipping.
+        psi_ht[ctrl_mask] = -w_ctrl * (y[ctrl_mask] - att_control) / w_ctrl_sum * n_obs
 
         # --- Propensity score estimation uncertainty correction ---
         # Design matrix with intercept (solve_logit adds intercept internally,
@@ -3579,9 +3581,7 @@ class LWDiD(BaseEstimator):
         # translation invariance of the resulting SE.
         dw_dgamma_ctrl = (w_ctrl * unclipped[ctrl_mask])[:, np.newaxis] * X_ps[ctrl_mask]
         Y_ctrl_centered = y[ctrl_mask] - att_control
-        dATT_dgamma = -(dw_dgamma_ctrl * Y_ctrl_centered[:, np.newaxis]).sum(axis=0) / (
-            n_obs * p_bar
-        )
+        dATT_dgamma = -(dw_dgamma_ctrl * Y_ctrl_centered[:, np.newaxis]).sum(axis=0) / w_ctrl_sum
 
         # PS adjustment: psi_adj_i = (S_i @ H^{-1}) @ dATT_dgamma
         ps_adjustment = (S_gamma @ H_gamma_inv.T) @ dATT_dgamma
