@@ -1181,7 +1181,9 @@ class SyntheticDiD(DifferenceInDifferences):
                     fpc_treated=_fpc_treated,
                     lonely_psu=_lonely_psu_mode,
                     stratum_labels=(
-                        None if resolved_survey_unit is None else resolved_survey_unit.stratum_labels
+                        None
+                        if resolved_survey_unit is None
+                        else resolved_survey_unit.stratum_labels
                     ),
                 )
             else:
