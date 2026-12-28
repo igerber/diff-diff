@@ -1068,6 +1068,45 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
 # =============================================================================
 
 
+def _mask_zero_weight_doses(
+    data: pd.DataFrame,
+    dose_col: str,
+    time_col: str,
+    unit_col: str,
+    first_treat_col: Optional[str],
+    survey: Any,
+) -> pd.DataFrame:
+    """Give zero-weight units the dose path of a positive-weight unit.
+
+    A unit with weight 0 is outside the estimation domain, so its adoption
+    date and dose must not decide the panel contract. The returned copy is
+    for panel validation and aggregation only. Resolve the survey design on
+    the original data. Missing values stay missing.
+    """
+    weight_col = getattr(survey, "weights", None)
+    required = [dose_col, time_col, unit_col]
+    if first_treat_col is not None:
+        required.append(first_treat_col)
+    if not isinstance(weight_col, str) or not {weight_col, *required} <= set(data.columns):
+        return data
+    zero = data[weight_col].eq(0).groupby(data[unit_col], observed=True).transform("all")
+    zero = zero.fillna(False).astype(bool)
+    if not zero.any() or zero.all():
+        return data
+    # A treated donor, so that the masked units do not look untreated.
+    donor = data.loc[data.loc[~zero, dose_col].idxmax(), unit_col]
+    donor_rows = data.loc[data[unit_col] == donor]
+    donor_dose = dict(zip(donor_rows[time_col], donor_rows[dose_col]))
+    out = data.copy()
+    mapped = data[time_col].astype(object).map(donor_dose)
+    out[dose_col] = data[dose_col].mask(zero & data[dose_col].notna() & mapped.notna(), mapped)
+    if first_treat_col is not None:
+        out[first_treat_col] = data[first_treat_col].mask(
+            zero & data[first_treat_col].notna(), donor_rows[first_treat_col].iloc[0]
+        )
+    return out
+
+
 def _validate_had_panel(
     data: pd.DataFrame,
     outcome_col: str,
@@ -3342,8 +3381,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         cluster_arg = None if self.cluster is False else self.cluster  # False = no-op
 
         # ---- Validate panel contract ----
+        panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         t_pre, t_post = _validate_had_panel(
-            data, outcome_col, dose_col, time_col, unit_col, first_treat_col
+            panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
         # ---- Aggregate to unit-level first differences (no cluster yet) ----
@@ -3353,7 +3393,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # continuous (Phase 2a) bias_corrected_local_linear path consume the
         # extracted cluster IDs.
         d_arr, dy_arr, _, _ = _aggregate_first_difference(
-            data,
+            panel,
             outcome_col,
             dose_col,
             time_col,
@@ -4198,8 +4238,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 )
 
         # ---- Validate multi-period panel and apply staggered filter ----
+        panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         F, t_pre_list, t_post_list, data_filtered, filter_info = _validate_had_panel_event_study(
-            data, outcome_col, dose_col, time_col, unit_col, first_treat_col
+            panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
         # ---- Resolve the survey design. Units dropped by the staggered

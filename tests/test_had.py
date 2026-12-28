@@ -5934,3 +5934,69 @@ class TestStaggeredFilterDomainEstimation:
         df.loc[df["unit"] == 0, "stratum"] = np.nan
         with pytest.raises(ValueError, match="missing values"):
             self._fit(df)
+
+
+class TestZeroWeightUnitsAndPanelContract:
+    """A unit with weight 0 must not decide dates or doses (issue #1325)."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.full(60, 0.5), rng.uniform(1, 2, 141)]
+        rows = [
+            (u, t, d if t >= 3 else 0.0, 2 * d * (t >= 3) + rng.normal(0, 0.1))
+            for u, d in enumerate(dose)
+            for t in (1, 2, 3, 4)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "period", "dose", "y"])
+        df["w"] = (df.unit < 200).astype(float)  # unit 200 is outside the domain
+        df["first"] = 3
+        return df
+
+    @staticmethod
+    def _fit(df, first_treat_col=None):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
+                df,
+                "y",
+                "dose",
+                "period",
+                "unit",
+                first_treat_col,
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+    @pytest.mark.parametrize(
+        "period, value, first, first_treat_col",
+        [
+            (3, 0.0, 4, None),  # later adoption date
+            (3, 0.0, 4, "first"),
+            (4, 0.0, 3, None),  # dose drops after adoption
+            (1, 1.0, 1, None),  # treated in the first period
+        ],
+    )
+    def test_event_study_ignores_zero_weight_dose_path(self, period, value, first, first_treat_col):
+        df = self._panel()
+        expected = self._fit(df)
+        outside = df.unit == 200
+        df.loc[outside & (df.period == period), "dose"] = value
+        df.loc[outside, "first"] = first
+        result = self._fit(df, first_treat_col)
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+
+    def test_two_period_ignores_zero_weight_dose_path(self):
+        df = self._panel()
+        df = df[df.period.isin([2, 3])].copy()
+        expected = self._fit(df)
+        df.loc[(df.unit == 200) & (df.period == 2), "dose"] = 1.0
+        result = self._fit(df)
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+
+    def test_positive_weight_unit_still_rejected(self):
+        df = self._panel()
+        df.loc[(df.unit == 0) & (df.period == 4), "dose"] = 0.0
+        with pytest.raises(ValueError, match="constant dose"):
+            self._fit(df)
