@@ -61,6 +61,7 @@ Class structure (Verified Components):
   sieves when the nuisances are nonlinear.
 """
 
+import itertools
 import warnings
 
 import numpy as np
@@ -2232,6 +2233,22 @@ class TestOutcomeUnits:
         res, _, _ = self._fit(_units_panel(scale, far=True), {"omega_ridge": omega_ridge}, fit)
         assert res.att / scale == pytest.approx(base.att, rel=1e-9)
         assert res.se / scale == pytest.approx(base.se, rel=1e-9)
+
+    @pytest.mark.parametrize("covariates", [None, ["x"]])
+    @pytest.mark.parametrize("scale", [2.0**-20, 7 * 2.0**-20, 1.0, 7.0, 100.0])
+    def test_moments_that_cancel_get_uniform_weights(self, covariates, scale):
+        """The three moments of the cell sum to a constant for every unit, so the ones vector
+        is in the null space of a rank-two Omega*. Rounding used to give weights in the
+        thousands and an SE of several hundred outcome units."""
+        rows = []
+        for unit, (g, x, a, b) in enumerate(itertools.product([0, 4], [-1, 1], [1, -1], [1, -1])):
+            y = [0.0, b / 512, 3 * a + b / 1024, a + b / 1024 + (g == 4)]
+            rows += [(unit, t + 1, g, x, scale * y[t]) for t in range(4)]
+        df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
+        est = {"omega_ridge": 0.0, "kernel_bandwidth": 0.01 if covariates else None}
+        cell = self._fit(df, est, {"covariates": covariates})[0].group_time_effects[(4, 4)]
+        assert cell["effect"] / scale == pytest.approx(1.0, abs=1e-9)
+        assert cell["se"] / scale < 1e-9
 
     @pytest.mark.parametrize("scale", [1e-7, 1.0, 1e7])
     @pytest.mark.parametrize("level", [6.0, 1e6])

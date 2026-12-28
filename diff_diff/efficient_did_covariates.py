@@ -27,7 +27,12 @@ import numpy as np
 from scipy.spatial.distance import cdist
 
 from diff_diff._backend import HAS_RUST_BACKEND, _rust_batched_ridge_chol_solve
-from diff_diff.efficient_did_weights import OutcomeChanges, omega_zero_floor, weights_undefined
+from diff_diff.efficient_did_weights import (
+    OutcomeChanges,
+    omega_zero_floor,
+    pinv_times_ones,
+    weights_undefined,
+)
 from diff_diff.linalg import solve_ols
 
 # Default ridge for the Omega* inversion (see ``compute_per_unit_weights`` /
@@ -1837,14 +1842,13 @@ def compute_per_unit_weights(
 
         cond = float(np.linalg.cond(omega_i))
         if cond > cond_threshold:
-            omega_inv = np.linalg.pinv(omega_i)
+            numerator = pinv_times_ones(omega_i)
         else:
             try:
-                omega_inv = np.linalg.inv(omega_i)
+                numerator = ones @ np.linalg.inv(omega_i)
             except np.linalg.LinAlgError:
-                omega_inv = np.linalg.pinv(omega_i)
+                numerator = pinv_times_ones(omega_i)
 
-        numerator = ones @ omega_inv
         denominator = numerator @ ones
 
         if weights_undefined(denominator, size[i]):

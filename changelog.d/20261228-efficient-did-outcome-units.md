@@ -8,5 +8,8 @@
   Hausman pretest changed with the units for the same reason.
   - An outcome without noise still gets uniform weights, with the same warning, and can still
     report a standard error at rounding level.
+  - With `omega_ridge=0`, moments that cancel exactly get uniform weights. Rounding could give
+    weights in the thousands and a standard error far too large, without a warning when
+    covariates were used.
   - With `covariates=`, a unit far from the comparison units in covariate space can get
     slightly different weights than before.
