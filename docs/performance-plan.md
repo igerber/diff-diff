@@ -132,8 +132,9 @@ the gap is machinery, not architecture:
   order-level random incidence 8-9; contiguous 20% lifetimes 238-279 - the
   last crosses the `max_iter=100` cap, so the fit warns and returns
   slightly-off residuals where fixest/reghdfe/pyfixest (cap 10,000) converge.
-  (Since then the cap is 10,000, and a fit that exhausts it is handed to conjugate
-  gradients, #1185: 1-2 s per column on a chain of 5,000 periods, 12-21 s at 20,000.)
+  (Since then the cap is 10,000. Conjugate gradients then try to finish the fit, unless its
+  values or weights are too uneven (REGISTRY.md, "(long chains)", #1185): 1-2 s per
+  column on a chain of 5,000 periods, 12-21 s at 20,000.)
 - **Measured fix candidate.** A factorize-once + `np.bincount` rewrite of the
   MAP loop (pure numpy, identical convergence semantics) measured **3.4x** on
   the 5M-row two-way case and reaches full convergence on the stress case in

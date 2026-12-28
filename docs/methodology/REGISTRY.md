@@ -9320,7 +9320,9 @@ unequal selection probabilities).
   accept a wrong projection without a warning when a combination of the effects is redundant
   up to rounding: the normal equations it solves and checks do not see that direction. Known
   case: a block of 220 rows whose three effects halve a value 54 times, which left residuals
-  of 2 where the effects fit every row (ATT 0.828 instead of 0.841). Blocks of 5 to 20 levels
+  of 2 where the effects fit every row (ATT 0.828 instead of 0.841). The error grows with the
+  values in the block and has no bound (-0.51 with a slope 100 times as steep; the iteration
+  gave the same numbers with a warning about the rest of the data). Blocks of 5 to 20 levels
   came out right, and those of 25 to 52 levels kept the warning. The iteration has the same
   defect: when nothing else in the data is slow it stops at the same wrong result without a
   warning. Accepted, because it takes constructed data, and with ordinary third effects (day
