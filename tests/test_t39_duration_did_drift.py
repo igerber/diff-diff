@@ -62,11 +62,12 @@ NUMBER = re.compile(r"[-+]?\d+(?:,\d{3})*(?:\.\d+)?")
 
 
 def assert_same_output(new, committed):
-    """Same words, and the same numbers up to one unit in the last printed digit."""
+    """Same words, same whole numbers, and decimals up to one unit in the last digit."""
     assert NUMBER.sub("#", new).split() == NUMBER.sub("#", committed).split()
     for a, b in zip(NUMBER.findall(new), NUMBER.findall(committed)):
         digits = len(b.partition(".")[2])
-        assert abs(float(a.replace(",", "")) - float(b.replace(",", ""))) <= 1.01 * 10**-digits
+        allowed = 1.01 * 10**-digits if digits else 0
+        assert abs(float(a.replace(",", "")) - float(b.replace(",", ""))) <= allowed
 
 
 @pytest.fixture(scope="module")
@@ -155,29 +156,34 @@ def test_true_shares_in_prose(executed, prose):
     assert np.allclose(ns["basic_rate"][1:] / ns["premium_rate"][1:], 1.5)
 
 
-def test_trend_check_without_cancellations_in_a_month(executed):
-    """Months 2 and 3 are then the same, so three contrasts are left to test."""
-    ns, _ = executed
-    data = ns["perk"].copy()
-    wide = data.pivot(index="customer", columns="month", values="cancelled")
+def flat_month(perk):
+    """Nobody cancels in month 3, so months 2 and 3 are the same."""
+    wide = perk.pivot(index="customer", columns="month", values="cancelled")
     wide[3] = wide[2]
-    data["cancelled"] = wide.to_numpy().ravel()
-    without_month_3 = data[data["month"] != 3]
-    expected = ns["trend_check"](without_month_3)
-    assert 0 < expected < 1
-    assert ns["trend_check"](data) == pytest.approx(expected, rel=1e-6)
+    return perk.assign(cancelled=wide.to_numpy().ravel())
 
 
-def test_trend_check_refuses_a_flat_history(executed):
-    """No cancellations in months 2 to 5: an error, so that no table counts it as "no warning"."""
-    ns, _ = executed
-    data = ns["perk"].copy()
-    wide = data.pivot(index="customer", columns="month", values="cancelled")
+def flat_history(perk):
+    """Nobody cancels in months 2 to 5."""
+    wide = perk.pivot(index="customer", columns="month", values="cancelled")
     for month in range(2, 6):
         wide[month] = wide[1]
-    data["cancelled"] = wide.to_numpy().ravel()
-    with pytest.raises(ValueError, match="no sampling variance"):
-        ns["trend_check"](data)
+    return perk.assign(cancelled=wide.to_numpy().ravel())
+
+
+def everybody_leaves_at_once(perk):
+    """A gap that jumps by 100 points, almost all of it without any variation."""
+    data = perk[perk["customer"] % 10_000 < 100].copy()
+    leaves = np.where(data["treated"] == 0, 99, np.where(data["customer"] == 0, 4, 3))
+    return data.assign(cancelled=(data["month"] >= leaves).astype(int))
+
+
+@pytest.mark.parametrize("change", [flat_month, flat_history, everybody_leaves_at_once])
+def test_trend_check_refuses_what_it_cannot_test(executed, change):
+    """An error, never a p-value that a table would count as "no warning"."""
+    ns, _ = executed
+    with pytest.raises(ValueError, match="No joint test possible"):
+        ns["trend_check"](change(ns["perk"]))
 
 
 def test_gap_grows_when_few_people_leave(executed):
@@ -251,6 +257,11 @@ def test_where_it_goes_wrong_in_prose(executed, prose):
     assert f"({points(good_start.att)} instead of {points(ns['ph_perk'].att)} points)" in prose
     assert late.conf_int[1] < 0 and late.pretest.reject
     assert f"from {points(signup.att)} to {points(late.att)} points" in prose
+    # the fitted ratio averages the rates added up since the start, not the monthly ones
+    shares = ns["perk_from_signup"].groupby(["treated", "month"])["cancelled"].mean()
+    added_up = -np.log(1 - shares.unstack("treated")).loc[[4, 5]]
+    assert late.coefficient == pytest.approx((added_up[1] / added_up[0]).mean(), rel=1e-9)
+    assert f"the fitted ratio is {late.coefficient:.2f} instead of 1.5" in prose
     # the window does not change what the pretest looks at
     assert list(late.pretest.periods) == list(signup.pretest.periods) == [1, 2, 3, 4]
 
