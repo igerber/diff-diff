@@ -5229,8 +5229,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for gt in contributing
         }
         psi = _cohort_share_influence(theta, members, precomp["n_units"], unit_sw)
-        # What taking the leverage correction out again adds to ``psi``: one
-        # row per treated unit, the only ones it touches.
+        # Under a design, ``psi`` is first built without the leverage correction,
+        # which is added below where it applies (one row per treated unit).
+        # Taking it out again instead would leave its rounding behind.
         by_design = design is not None and design.psu is None and not design.uses_replicate_variance
         treated = np.zeros(0, dtype=int)
         if by_design:
@@ -5243,7 +5244,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     ]
                 )
             )
-        uncorrected = np.zeros((len(treated), n_cols))
+        correction = np.zeros((len(treated), n_cols))
         row_of = {int(u): k for k, u in enumerate(units)}
         signed = np.zeros((len(units), n_cols))
         total = np.zeros((len(units), n_cols))
@@ -5252,7 +5253,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if not info:
                 continue
             _accumulate_withhold(withhold, info)
-            w, cell = cell_weights[gt], self._cell_influence(info)
+            scores = {"ee_treated": info["ee_treated_raw"]} if by_design else {}
+            w, cell = cell_weights[gt], self._cell_influence({**info, **scores})
             idx = cell["cell_indices"]
             psi[idx, 0] += w * cell["if_att_glob"]
             psi[idx, 1] += w * cell["if_acrt_glob"]
@@ -5261,11 +5263,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if by_design:
                 at = np.searchsorted(treated, info["treated_indices"])
                 root = info["bread_root"]
-                shift = (info["ee_treated_raw"] - info["ee_treated"]) @ root
+                shift = (info["ee_treated"] - info["ee_treated_raw"]) @ root
                 shift *= w / info.get("w_treated", info["n_treated"])
-                uncorrected[at, 1] += shift @ (info["dpsi_bar"] @ root)
-                uncorrected[at, 2 : 2 + n_grid] += shift @ (info["Psi_eval"] @ root).T
-                uncorrected[at, 2 + n_grid :] += shift @ (info["dPsi_eval"] @ root).T
+                correction[at, 1] += shift @ (info["dpsi_bar"] @ root)
+                correction[at, 2 : 2 + n_grid] += shift @ (info["Psi_eval"] @ root).T
+                correction[at, 2 + n_grid :] += shift @ (info["dPsi_eval"] @ root).T
             me_units = info.get("missing_error_units")
             if me_units is not None and len(me_units):
                 rows = [row_of[int(u)] for u in me_units]
@@ -5296,13 +5298,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             cutoff = ROUNDING_SE_RTOL * max(r["_outcome_scale"] for r in cells)
             cutoff = cutoff * np.concatenate([[1.0, slope[0]], np.ones(n_grid), slope[1]])
             for j in range(1, n_cols):
-                raw = psi[:, j].copy()
-                raw[treated] += uncorrected[:, j]
-                v = compute_survey_if_variance(_pad_to_design(raw, design), design)
+                v = compute_survey_if_variance(_pad_to_design(psi[:, j], design), design)
                 v += float(np.sum(m_term[:, j] ** 2))
                 fixed[j] = not v > cutoff[j] ** 2
-                if fixed[j]:
-                    psi[:, j] = raw
+                if not fixed[j]:
+                    psi[treated, j] += correction[:, j]
                 if 0 <= v <= cutoff[j] ** 2:
                     withhold["rounding_se"][j] = np.sqrt(v)
         # Then the rows of the error variance the fits absorb (Note #18). A
