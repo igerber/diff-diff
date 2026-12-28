@@ -51,3 +51,17 @@ def test_unobserved_units_leave_the_count_but_not_the_weight(estimator):
     assert cells[(4, 3)]["n_treated"] == observed
     assert cells[(6, 5)]["n_treated"] == 100
     assert {c["agg_weight"] for c in cells.values()} == {100}
+
+
+def test_staircase_plot_counts_the_whole_cohort():
+    # A third of cohort 4 has no outcome at its reference period, so all its cells count 66.
+    pytest.importorskip("matplotlib")
+    from diff_diff.visualization._staggered import _extract_staircase_data
+
+    data = _panel()
+    data.loc[(data["cohort"] == 4) & (data["time"] == 3) & (data["unit"] % 9 == 0), "y"] = np.nan
+    model = CallawaySantAnna(base_period="universal")
+    with pytest.warns(UserWarning):
+        result = model.fit(data, "y", unit="unit", time="time", first_treat="cohort")
+    with pytest.warns(UserWarning, match="n_treated varies"):
+        assert _extract_staircase_data(result, None, None, None, None) == [(4, 100), (6, 100)]
