@@ -15,6 +15,7 @@ from diff_diff.two_stage import (
     TwoStageDiD,
     TwoStageDiDResults,
 )
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
 # Shared test data generation
@@ -1576,8 +1577,9 @@ class TestSilentWarningAudit:
         with pytest.warns(UserWarning, match="non-finite imputed outcomes"):
             res.aggregate(level)
 
-    def test_iterative_fe_warns_on_nonconvergence(self):
-        """Silent-failure audit axis B: _iterative_fe must warn when max_iter exhausts."""
+    def test_iterative_fe_warns_on_nonconvergence(self, monkeypatch):
+        """Silent-failure audit axis B: _iterative_fe must warn when nothing converges."""
+        refuse_fe_system(monkeypatch)
         rng = np.random.default_rng(42)
         n_units, n_periods = 8, 5
         units = np.repeat(np.arange(n_units), n_periods)

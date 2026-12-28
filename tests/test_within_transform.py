@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 
 from diff_diff.utils import within_transform
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 
 def _panel(nu=30, nt=5, k=2, seed=0):
@@ -153,7 +154,8 @@ class TestWithinTransformConvergence:
             means = pd.Series(v).groupby(df[g].values).transform("mean").values
             assert np.max(np.abs(means)) < 1e-8
 
-    def test_unweighted_nonconvergence_warns(self):
+    def test_unweighted_nonconvergence_warns(self, monkeypatch):
+        refuse_fe_system(monkeypatch)
         # A starved iteration budget on an unbalanced panel must emit the shared
         # "did not converge" UserWarning (the unweighted path could not warn before
         # the MAP refactor; silent return of the iterate is a silent failure).
@@ -211,9 +213,10 @@ class TestRescaledPass:
         assert np.max(np.abs(one - exact)) > 1e-3 * np.max(np.abs(exact))
         np.testing.assert_allclose(two["small_demeaned"], exact, rtol=0, atol=1e-20)
 
-    def test_a_starved_budget_warns_once_for_the_rescaled_pass(self):
+    def test_a_starved_budget_warns_once_for_the_rescaled_pass(self, monkeypatch):
         from tests.helpers.ragged_panel import ragged
 
+        refuse_fe_system(monkeypatch)
         d = ragged(60, separate=(59,))
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
@@ -222,9 +225,10 @@ class TestRescaledPass:
         assert len(texts) == 1, texts
         assert "rescaled pass" in texts[0] and "did not converge" in texts[0]
 
-    def test_a_large_column_does_not_warn_for_the_first_pass(self):
+    def test_a_large_column_does_not_warn_for_the_first_pass(self, monkeypatch):
         from tests.helpers.ragged_panel import ragged
 
+        refuse_fe_system(monkeypatch)
         d = ragged(60, separate=(59,))
         d["large"] = 1e12 * d["x"]
         # With one pass an absolute tolerance is out of reach for this column

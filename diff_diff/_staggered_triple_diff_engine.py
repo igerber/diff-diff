@@ -602,11 +602,6 @@ class _StaggeredTripleDiffEngineMixin:
                     precomputed_agg,
                     time_periods,
                 )
-                for (g, _), cell in group_time_effects.items():
-                    if cell.get("is_reference"):  # units, as in the other cells, not survey mass
-                        cell["n_treated"] = int(
-                            np.sum((unit_cohorts == g) & (eligibility_per_unit == 1))
-                        )
 
             # Withhold inference at the rounding level of the outcome (one screen
             # per inference regime, as in CallawaySantAnna.fit).
