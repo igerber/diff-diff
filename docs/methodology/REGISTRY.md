@@ -9314,6 +9314,15 @@ unequal selection probabilities).
   No check of the outcomes alone recognizes every such panel. Accepted, because it takes
   effects some 12 to 14 orders of magnitude below the largest outcome (10 for that SE). A
   change of units does not help; subtracting a level that all outcomes share does.
+- **Note:** (nearly redundant effects) With three or more absorbed effects, this solver can
+  accept a wrong projection without a warning when a combination of the effects is redundant
+  up to rounding: the normal equations it solves and checks do not see that direction. Known
+  case: a block of 220 rows whose three effects halve a value 54 times, which left residuals
+  of 2 where the effects fit every row (ATT 0.828 instead of 0.841). Blocks of 5 to 20 levels
+  came out right, and those of 25 to 52 levels kept the warning. The iteration has the same
+  defect: when nothing else in the data is slow it stops at the same wrong result without a
+  warning. Accepted, because it takes constructed data, and with ordinary third effects (day
+  and store next to customer) the solver is right where the iteration is far off.
 - **Note:** The MAP inner loop factorizes each absorbed dimension once
   (`pd.factorize`) and forms group means via `np.bincount` accumulation. Plain
   summation is not Kahan-compensated the way pandas `groupby().mean()` is, so
