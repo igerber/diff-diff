@@ -1839,30 +1839,61 @@ class TestLPDiDSurvey:
         post = result.event_study.query("horizon == 0")
         assert post["n_clusters"].tolist() == [df["unit"].nunique()]
 
-    @pytest.mark.parametrize("fpc", [False, True])
-    def test_unsupported_entries_keep_their_psus(self, fpc):
+    @staticmethod
+    def _census_of_16():
         # Four units each: cohorts 3 and 5, controls of weight one (observed through
-        # period 4) and of weight zero. Period 5 has no control of positive weight.
+        # period 4) and of weight zero. Period 5 has no control of positive weight, and
+        # with never-treated controls the units of cohort 5 are in the sample only there.
         rows = []
         for unit in range(16):
-            cohort = (3, 5, np.inf, np.inf)[unit // 4]
-            for time in range(2, 6 if unit // 4 != 2 else 5):
-                change = (3 if unit // 4 == 0 else 0) + 2 * (unit % 2)
-                rows.append((unit, time, int(time >= cohort), change * (time >= 3), unit // 4 != 3))
-        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "weight"])
-        df["weight"] = df["weight"].astype(float)
-        df["fpc"] = 16.0
-        design = SurveyDesign(weights="weight", fpc="fpc" if fpc else None, psu="unit")
-        model = LPDiD(pre_window=2, post_window=0, rank_deficient_action="error")
+            group = unit // 4
+            cohort = (3, 5, np.inf, np.inf)[group]
+            for time in range(2, 5 if group == 2 else 6):
+                change = (3 if group == 0 else 0) + 2 * (unit % 2)
+                rows.append((unit, time, int(time >= cohort), change * (time >= 3), group))
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "group"])
+        df["weight"] = df["group"].ne(3).astype(float)
+        df["stratum"] = df["weight"]
+        df["region"] = np.where(df["unit"] == 4, "only in period 5", "elsewhere")
+        df["population"] = 16.0
+        return df
+
+    @staticmethod
+    def _census_fit(design, **kwargs):
+        model = LPDiD(
+            pre_window=2,
+            post_window=0,
+            control_group="never_treated",
+            rank_deficient_action="error",
+        )
         with pytest.warns(UserWarning, match=r"positive weight at event time\(s\) \[5\]"):
-            result = model.fit(df, survey_design=design, only_event=True, **_FIT_KW)
+            result = model.fit(
+                TestLPDiDSurvey._census_of_16(),
+                survey_design=SurveyDesign(weights="weight", psu="unit", **design),
+                only_event=True,
+                **kwargs,
+                **_FIT_KW,
+            )
         row = result.event_study.query("horizon == 0").iloc[0]
         assert row["coefficient"] == pytest.approx(3)
         assert row["n_clusters"] == 16
-        if fpc:  # all 16 of 16 units were sampled: no sampling error
-            assert row["se"] == pytest.approx(0, abs=1e-12)
-        else:
-            assert row["se"] > 0
+        return row
+
+    def test_unsupported_entries_keep_their_psus(self):
+        # All 16 of 16 units were sampled: no sampling error, whatever the period.
+        row = self._census_fit({"fpc": "population"})
+        assert row["se"] == pytest.approx(0, abs=1e-12)
+
+    def test_strata_do_not_follow_the_weights_of_left_out_entries(self):
+        shared = self._census_fit({"strata": "weight"})
+        separate = self._census_fit({"strata": "stratum"})
+        assert shared["se"] == pytest.approx(separate["se"])
+        assert shared["se"] > 0
+
+    def test_absorbed_level_of_left_out_entries_gets_no_dummy(self):
+        plain = self._census_fit({})
+        absorbed = self._census_fit({}, absorb=["region"])
+        assert absorbed["se"] == pytest.approx(plain["se"])
 
     # --- reduction / clustering ---
     def test_weights_only_clusters_at_unit(self):

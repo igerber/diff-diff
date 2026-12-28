@@ -1,4 +1,5 @@
 import warnings
+from dataclasses import replace
 from typing import Dict, Iterable, List, Optional, Union
 
 import numpy as np
@@ -138,6 +139,7 @@ class LPDiD(BaseEstimator):
             "_long_diff",
             "_pooled_diff",
             "_rw_event_weight",
+            "_domain_weight",
             "_rw_pooled_weight",
             *(f"_y_lag_{lag}" for lag in range(1, ylags + 1)),
             *(f"_dy_lag_{lag}" for lag in range(1, dylags + 1)),
@@ -911,6 +913,19 @@ class LPDiD(BaseEstimator):
         }
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn)
 
+    @staticmethod
+    def _level_dummies(sample, column, prefix, weight):
+        """Dummies of ``column`` without the first level.
+
+        With a ``weight`` column, levels without positive weight get none: they would be
+        zero columns in the weighted regression.
+        """
+        dummies = pd.get_dummies(sample[column], prefix=prefix, dtype=float)
+        if weight is not None:
+            in_domain = sample[weight].astype(float).gt(0).to_numpy()
+            dummies = dummies.loc[:, dummies[in_domain].any()]
+        return dummies.iloc[:, 1:]
+
     def _estimate_sample(
         self,
         sample: pd.DataFrame,
@@ -982,11 +997,13 @@ class LPDiD(BaseEstimator):
                     stacklevel=2,
                 )
                 sample = sample.loc[~unsupported].copy()
-                if weight is not None and bool(outside.any()):
-                    # Outside the estimation domain, but their PSUs were sampled.
-                    sample[weight] = (
-                        sample[weight].astype(float).mask(outside[~unsupported].to_numpy(), 0.0)
-                    )
+                if survey_design is not None and bool(outside.any()):
+                    # Outside the estimation domain, but their PSUs were sampled. In a
+                    # column of its own: the design may use the weight column elsewhere.
+                    masked = sample[weight].astype(float)
+                    weight = wn["_domain_weight"]
+                    sample[weight] = masked.mask(outside[~unsupported].to_numpy(), 0.0)
+                    survey_design = replace(survey_design, weights=weight)
                 n_obs = int(len(sample))
                 if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
                     return {**empty_result, "n_obs": n_obs}
@@ -1019,18 +1036,13 @@ class LPDiD(BaseEstimator):
             column_names.append(col)
 
         if include_time_fe:
-            time_dummies = pd.get_dummies(sample[wn["_event_time"]], prefix="time", dtype=float)
-            if weight is not None:
-                # A period without positive weight would be a zero column.
-                in_domain = sample[weight].astype(float).gt(0).to_numpy()
-                time_dummies = time_dummies.loc[:, time_dummies[in_domain].any()]
-            time_dummies = time_dummies.iloc[:, 1:]
+            time_dummies = self._level_dummies(sample, wn["_event_time"], "time", weight)
             if not time_dummies.empty:
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())
 
         for col in absorb_columns:
-            dummies = pd.get_dummies(sample[col], prefix=col, drop_first=True, dtype=float)
+            dummies = self._level_dummies(sample, col, col, weight)
             if not dummies.empty:
                 design_columns.append(dummies.to_numpy(dtype=float))
                 column_names.extend(dummies.columns.tolist())
