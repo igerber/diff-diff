@@ -1389,6 +1389,7 @@ class SunAbraham(BaseEstimator):
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
             _validate_unit_constant_survey,
+            _warn_lonely_implicit_psu,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -1668,6 +1669,9 @@ class SunAbraham(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+        if self.n_bootstrap == 0:
+            # cluster=False: the rows are the PSUs. The bootstrap draws units instead.
+            _warn_lonely_implicit_psu(resolved_survey)
 
         # Fit saturated regression
         (
@@ -3486,7 +3490,7 @@ class SunAbraham(BaseEstimator):
         The rescaled weights feed into the existing WLS regression path.
         """
         from diff_diff.bootstrap_utils import generate_rao_wu_weights
-        from diff_diff.survey import ResolvedSurveyDesign
+        from diff_diff.survey import ResolvedSurveyDesign, _warn_lonely_implicit_psu
 
         # Column name for rescaled weights in the bootstrap DataFrame
         _rw_col = _unused_name("__rw_boot_weight", df)
@@ -3548,6 +3552,8 @@ class SunAbraham(BaseEstimator):
             lonely_psu=resolved_survey.lonely_psu,
             stratum_labels=resolved_survey.stratum_labels,
         )
+        # user -> fit -> _run_bootstrap -> this method
+        _warn_lonely_implicit_psu(unit_resolved, stacklevel=6)
 
         # Build unit -> row indices mapping for expanding unit-level weights
         # Row POSITIONS (see the pairs path): `boot_weights[idx]` is positional.

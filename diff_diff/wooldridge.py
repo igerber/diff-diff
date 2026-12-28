@@ -1123,6 +1123,7 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
         _inject_cluster_as_psu,
         _resolve_effective_cluster,
         _resolve_survey_for_fit,
+        _warn_lonely_implicit_psu,
         compute_survey_metadata,
     )
 
@@ -1151,6 +1152,8 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
                     else np.ones(len(sample), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved, raw_w)
+        # user -> fit -> _fit_<method> -> this function
+        _warn_lonely_implicit_psu(resolved, stacklevel=6)
     df_inf = resolved.df_survey if resolved is not None else None
     return resolved, survey_weights, survey_weight_type, survey_metadata, df_inf
 

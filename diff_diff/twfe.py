@@ -467,7 +467,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 )
 
         # Resolve survey design if provided
-        from diff_diff.survey import _resolve_effective_cluster, _resolve_survey_for_fit
+        from diff_diff.survey import (
+            _resolve_effective_cluster,
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, self.inference)
@@ -737,6 +741,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+        _warn_lonely_implicit_psu(resolved_survey)
 
         # Pass rank_deficient_action to LinearRegression
         # If "error", let LinearRegression raise immediately

@@ -1446,11 +1446,12 @@ def _warn_lonely_psu(
     psu: np.ndarray,
     lonely_psu: str,
     stratum_labels: Optional[Tuple[Any, ...]] = None,
+    stacklevel: int = 4,
 ) -> None:
     """Warn about strata, or an unstratified design, with fewer than 2 PSUs.
 
-    The stack level points past the caller of ``SurveyDesign.resolve()`` or
-    ``_inject_cluster_as_psu()``.
+    The default stack level points past the caller of ``SurveyDesign.resolve()``,
+    ``_inject_cluster_as_psu()`` or ``_warn_lonely_implicit_psu()``.
     """
     if strata is not None:
         # "certainty" and "adjust" are handled in compute_survey_vcov
@@ -1464,7 +1465,7 @@ def _warn_lonely_psu(
                     "It will be excluded from variance estimation "
                     "(lonely_psu='remove').",
                     UserWarning,
-                    stacklevel=4,
+                    stacklevel=stacklevel,
                 )
         return
 
@@ -1486,7 +1487,22 @@ def _warn_lonely_psu(
                 "Cannot adjust with a single cluster and no strata; "
                 "variance will be NaN."
             )
-        warnings.warn(msg, UserWarning, stacklevel=4)
+        warnings.warn(msg, UserWarning, stacklevel=stacklevel)
+
+
+def _warn_lonely_implicit_psu(
+    design: Optional["ResolvedSurveyDesign"], stacklevel: int = 4
+) -> None:
+    """Warn about strata with a single row when ``design`` has no PSU.
+
+    The variance code then takes each row as its own PSU. ``design`` is the one
+    it uses: one row per unit where the units are the PSUs. This is not known
+    in ``SurveyDesign.resolve()``, which sees neither the unit nor ``cluster=``.
+    """
+    # An explicit or injected PSU has been checked already
+    if design is not None and design.strata is not None and design.psu is None:
+        rows = np.arange(len(design.strata))
+        _warn_lonely_psu(design.strata, rows, design.lonely_psu, design.stratum_labels, stacklevel)
 
 
 def _inject_cluster_as_psu(resolved, cluster_ids):
