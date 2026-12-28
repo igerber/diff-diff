@@ -225,7 +225,7 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   (REGISTRY § ContinuousDiD Note #6).
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
-  SE of `ATT(d_j)` is the per-level 2×2 DiD SE on unweighted fits without covariates and with a
+  SE of `ATT(d_j)` is the per-level 2×2 DiD SE with a leverage correction (§6) on unweighted fits without covariates and with a
   single post-treatment cell (except where the cell's control-side variance is not identified, §6,
   and at a level held by a single unit, which adds the plug-in variance of its error, §6);
   under `dr` a cell has one augmentation, estimated over all its treated units, so its SEs are not
@@ -422,6 +422,23 @@ ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too 
 with no singleton stratum) gets no term. Under `lonely_psu="adjust"` with singleton strata the
 grand-mean centering gives such a unit a small positive factor, and its term is added with it. Under PSU clustering or replicate weights no term is added, and those standard errors
 are usually understated. The fit warns in every case. See REGISTRY § ContinuousDiD Note #14.
+
+### Doses where a few units determine the curve (library rule)
+
+Below leverage 1 the dose regression still follows a unit of high leverage, so its residual is smaller than
+its error. This happens at the highest of skewed doses, at an isolated dose, and at a dose level with few
+units. The standard errors of ATT(d), ACRT(d) and ACRT^{glob} take a treated unit's error variance as `r^2 /
+(1 - h) + h s^2`, with `h` its leverage and `s^2` the error variance pooled as in the previous section. The
+first part enters the influence function (HC2); the second is a separate term, combined over a cohort's
+post-treatment cells with the correlation of their residuals. Where nothing estimates `s^2`, HC3 is used.
+The part with `s^2` assumes the same noise at all doses, so intervals at such doses are too narrow if the
+noise is larger there. The combination over cells assumes that the errors of all of a cohort's units
+correlate over time in the same way, so intervals are too narrow where the unit that determines the curve
+has more persistent errors than the others. A unit that is a not-yet-treated control in
+earlier cells is treated as independent of its later role. Survey designs with strata, a
+finite-population correction, PSUs or replicate weights get no correction (designs with weights only do), and
+their standard errors at such doses are too small (#1290). The overall ATT and the event study
+do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.
 
 ### Cells whose treated-side variance is not identified (library rule)
 

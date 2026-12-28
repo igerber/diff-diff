@@ -1598,7 +1598,7 @@
      "event_study_vcov_index": null,
      "overall": {"att": 4.641957051061234, "ci_hi": 4.968373845741258, "ci_lo": 4.12615333841693, "p_value": 0.03225806451612903, "se": 0.2577793430672138, "t_stat": 18.00748266260762},
      "overall_acrt": 1.5251919678360473,
-     "overall_acrt_se": 0.2241513968136027,
+     "overall_acrt_se": 0.24625581023398802,
      "ref_labels": [],
      "reference_event_times": null
     },
@@ -1610,7 +1610,7 @@
      "event_study_vcov_index": null,
      "overall": {"att": 4.641957051061234, "ci_hi": 4.968373845741258, "ci_lo": 4.12615333841693, "p_value": 0.03225806451612903, "se": 0.2577793430672138, "t_stat": 18.00748266260762},
      "overall_acrt": 1.5251919678360473,
-     "overall_acrt_se": 0.2241513968136027,
+     "overall_acrt_se": 0.24625581023398802,
      "ref_labels": null,
      "reference_event_times": null
     }
@@ -2231,7 +2231,7 @@
      "event_study_vcov_index": null,
      "overall": {"att": 4.641957051061234, "ci_hi": 5.029491211565171, "ci_lo": 4.256984139034399, "p_value": 0.03225806451612903, "se": 0.2422398684391328, "t_stat": 19.162646846580543},
      "overall_acrt": 1.5251919678360484,
-     "overall_acrt_se": 0.22170684054808074,
+     "overall_acrt_se": 0.25065870097225407,
      "ref_labels": [],
      "reference_event_times": null
     },
@@ -2243,7 +2243,7 @@
      "event_study_vcov_index": null,
      "overall": {"att": 4.641957051061234, "ci_hi": 5.029491211565171, "ci_lo": 4.256984139034399, "p_value": 0.03225806451612903, "se": 0.2422398684391328, "t_stat": 19.162646846580543},
      "overall_acrt": 1.5251919678360484,
-     "overall_acrt_se": 0.22170684054808074,
+     "overall_acrt_se": 0.25065870097225407,
      "ref_labels": null,
      "reference_event_times": null
     }
@@ -2664,6 +2664,19 @@
     "rebaselined_at_head": "804adb8f696d1c067662357ee8cceb4869d2e41e",
     "scipy": "1.18.1",
     "script": "tests/_recapture_v4_edid_oracles.py"
+   },
+   "bootstrap.continuous_leverage": {
+    "boot_arms": ["ContinuousDiD.default_eventstudy", "ContinuousDiD.default_plain"],
+    "boot_backends_written": ["numpy", "rust"],
+    "diff_diff_version": "4.3.0",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "pre_fix_check": "--check on the source at 58565286: OK for every registered arm (the event-study and overall ATT leaves still match after the change)",
+    "reason": "ContinuousDiD corrects the treated residuals of its dose regression for leverage (REGISTRY ContinuousDiD Note #18), which moves the overall ACRT's standard error; the overall ATT and the event study do not use that regression and are unchanged.",
+    "rebaselined_at_head": "df4e3040b8dab0219b913e07700fc759f1b32776",
+    "scipy": "1.18.1",
+    "script": "tests/_recapture_v4_survey_boot_oracles.py"
    },
    "bootstrap.continuous_share_variance": {
     "boot_arms": ["ContinuousDiD.default_eventstudy", "ContinuousDiD.default_plain"],
