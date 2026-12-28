@@ -523,6 +523,7 @@ class _TwoStageAggregationMixin:
                 first_treat,
                 wc,
                 domain_weights,
+                omega_1_mask.values,
             )
             balanced_cohorts = self._balanced_cohorts(
                 cohort_rel_times,
@@ -1519,8 +1520,8 @@ class _TwoStageAggregationMixin:
         rows = treated & np.isfinite(rel_times)
         if survey_weights is not None:
             rows = rows & (survey_weights > 0)
-        observed = set(rel_times[rows].astype(int)).intersection(horizons)
         occurring: Set[int] = set().union(*cohort_rel_times.values())
+        observed = set(rel_times[rows].astype(int)).intersection(horizons, occurring)
         if not observed or min(occurring, default=0) > -balance_e:
             return set()
         # Only event times that occur in the data: periods two apart have no odd ones.
@@ -1557,10 +1558,13 @@ class _TwoStageAggregationMixin:
         first_treat: str,
         working_cols: Optional[Mapping[str, str]] = None,
         survey_weights: Optional[np.ndarray] = None,
+        treated: Optional[np.ndarray] = None,
     ) -> Dict[Any, Set[int]]:
         """Build mapping of cohort -> set of observed relative times.
 
         Rows of survey weight zero are outside the estimation domain and do not count.
+        With ``treated`` (the rows of the treatment window), a cohort that has no
+        other row is left out: without an untreated period it has no identified effect.
         """
         wc = working_cols or _TS_WORKING_COLS
         treated_mask = ~df[wc["never_treated"]].values.astype(bool)
@@ -1574,7 +1578,10 @@ class _TwoStageAggregationMixin:
             h = rt_vals[i]
             if np.isfinite(h):
                 result.setdefault(ft_vals[i], set()).add(int(h))
-        return result
+        if treated is None:
+            return result
+        with_untreated = set(ft_vals[~treated[treated_mask] & np.isfinite(rt_vals)])
+        return {g: times for g, times in result.items() if g in with_untreated}
 
     def _replay_replicate_inference(
         self,
