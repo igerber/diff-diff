@@ -158,6 +158,7 @@ class BusinessReport:
         Raw panel + column names forwarded to the auto-constructed
         ``DiagnosticReport`` so data-dependent checks (2x2 PT on simple
         DiD, Bacon-from-scratch, EfficientDiD Hausman pretest) can run.
+        With panel data pass ``unit``, so that the 2x2 PT check clusters by it.
     survey_design : SurveyDesign, optional
         The ``SurveyDesign`` object used to fit a survey-weighted
         estimator. Forwarded to the auto-constructed ``DiagnosticReport``
@@ -194,6 +195,13 @@ class BusinessReport:
         ``diagnostics=`` object; if that object carries one and this
         keyword is passed too, the two must describe the same
         reconciliation (``ValueError`` otherwise).
+    pre_periods : list, optional
+        The periods before treatment, forwarded to the auto-constructed
+        ``DiagnosticReport`` for the 2x2 PT check of a ``DiDResults``. That
+        result does not store when treatment began, so without ``pre_periods``
+        or ``first_treat`` the check is inconclusive. ``pre_periods`` wins if
+        both are given. Like the column names, it has no effect when
+        ``diagnostics=`` is given.
     """
 
     def __init__(
@@ -219,6 +227,7 @@ class BusinessReport:
         survey_design: Optional[Any] = None,
         precomputed: Optional[Dict[str, Any]] = None,
         design_reconciliation: Optional[Any] = None,
+        pre_periods: Optional[List[Any]] = None,
     ):
         # The unified event-study container (row M-092) is rejected
         # explicitly: BusinessReport's headline schema is SCALAR
@@ -391,6 +400,7 @@ class BusinessReport:
         self._dr_unit = unit
         self._dr_time = time
         self._dr_first_treat = first_treat
+        self._dr_pre_periods = pre_periods
         # Round-40 P1 CI review on PR #318: survey-backed fits need
         # the ``SurveyDesign`` threaded through to the auto-constructed
         # DR so Bacon decomposition is fit-faithful and the 2x2 PT
@@ -546,6 +556,7 @@ class BusinessReport:
             unit=self._dr_unit,
             time=self._dr_time,
             first_treat=self._dr_first_treat,
+            pre_periods=self._dr_pre_periods,
             survey_design=self._dr_survey_design,
             design_reconciliation=self._design_reconciliation_arg,
         )
@@ -2129,16 +2140,22 @@ def _build_caveats(
         # ``schema["warnings"]``; mirror the methodology-critical ones
         # into BR's caveat list so summary/full-report prose can surface
         # them without readers having to inspect the DR schema.
+        from diff_diff.diagnostic_report import _LATE_PRE_PERIODS
+
         for msg in dr_schema.get("warnings", []) or []:
             if not isinstance(msg, str) or not msg:
                 continue
             # Skip alpha-override and design-effect messages already
             # covered by dedicated caveats above.
             lower = msg.lower()
-            if "sensitivity:" in lower or "pretrends_power:" in lower:
+            if (
+                "sensitivity:" in lower
+                or "pretrends_power:" in lower
+                or lower.startswith("parallel_trends:")
+            ):
                 caveats.append(
                     {
-                        "severity": "info",
+                        "severity": "warning" if _LATE_PRE_PERIODS in msg else "info",
                         "topic": "diagnostic_warning",
                         "message": msg,
                     }
@@ -2718,7 +2735,13 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 sentences.append(_hausman_inconclusive_sentence(pt))
             else:
                 n_dropped = pt.get("n_dropped_undefined")
-                if isinstance(n_dropped, int) and n_dropped > 0:
+                if method == "slope_difference" and pt.get("reason"):
+                    sentences.append(
+                        f"The pre-trends test is inconclusive on this fit: {pt['reason']} "
+                        "Treat parallel trends as "
+                        "unassessed rather than supported."
+                    )
+                elif isinstance(n_dropped, int) and n_dropped > 0:
                     rows_word = "row" if n_dropped == 1 else "rows"
                     sentences.append(
                         f"The pre-trends test is inconclusive on this fit: "
@@ -2729,10 +2752,11 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                         "than supported."
                     )
                 else:
+                    test = "test" if method == "slope_difference" else "joint test"
                     sentences.append(
                         "The pre-trends test is inconclusive on this fit: "
-                        "pre-period inference was undefined, so the joint "
-                        "test cannot be formed. Treat parallel trends as "
+                        f"pre-period inference was undefined, so the {test} "
+                        "cannot be formed. Treat parallel trends as "
                         "unassessed rather than supported."
                     )
 
@@ -3013,6 +3037,8 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
             lines.append(f"- Verdict: `{verdict}` ({stat_label} unavailable{ref})")
         else:
             lines.append(f"- Verdict: `{verdict}`")
+        if method == "slope_difference" and pt.get("reason"):
+            lines.append(f"- Reason: {pt['reason']}")
         if method == "hausman":
             from diff_diff.diagnostic_report import (
                 _format_cohort_labels,

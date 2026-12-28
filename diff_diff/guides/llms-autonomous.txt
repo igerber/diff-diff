@@ -1144,13 +1144,21 @@ section is the API-reference index.
 
 ### Parallel-trends and pre-trends
 
-- `check_parallel_trends(df, ...)` - exported from `diff_diff`.
-  Regression-based visual-plus-numeric test on pre-treatment periods.
-  Returns a structured result with p-value and per-period coefficients.
-- `check_parallel_trends_robust(df, ...)` - Roth (2022) power-adjusted
-  version; adds a "believable-magnitude" check against a power curve.
-- `equivalence_test_trends(df, ...)` - Bilinski-Hatfield-style
-  equivalence test (alternative framing of the PT test).
+- `check_parallel_trends(df, ..., unit=...)` - tests whether the two groups
+  have the same LINEAR pre-treatment trend (single adoption date). Returns a
+  dict with the slope difference, SE, df and p-value; no per-period
+  coefficients. Pass `unit=` for panel data (unit and period effects,
+  clustered by unit). Without it the test assumes independent errors of the
+  group gap across periods and warns.
+- `check_parallel_trends_robust(df, ..., unit=...)` - compares the
+  distributions of the units' period-to-period changes (Wasserstein, KS),
+  with p-values from shuffling group labels over whole units. Also rejects
+  when only the spread differs. No p-values without `unit=`.
+- `equivalence_test_trends(df, ..., unit=..., equivalence_margin=...)` -
+  TOST: evidence that the slope difference per period step is below the
+  margin. Without `unit=` there is no verdict until a margin is given.
+- In all three, a NaN p-value (`parallel_trends_plausible` / `equivalent` is
+  None) means "not assessed", never "passed"; a warning gives the reason.
 - `PreTrendsPower().fit(diagnose_design(..., event_study=True))` - the same
   analysis for a design that has not been run (planned pre-trend power);
   `power_by_pre_periods` tabulates it by number of pre-periods tested;
@@ -1240,6 +1248,12 @@ and `DIAGNOSTIC_REPORT_SCHEMA_VERSION`, `"4.0"` and `"3.0"` respectively at time
 and expected to evolve. Treat `.to_dict()` output as the agent-legible
 contract; the prose renderers (`summary()`, `full_report()`) are derived
 from it.
+
+For a two-group fit (`DiDResults`) pass `data`, `outcome`, `treatment`, `time`,
+`unit` (panel data) and `pre_periods=[...]` or `first_treat=` to either report.
+The result does not store when treatment began: without `pre_periods` or
+`first_treat` the parallel-trends verdict is `"inconclusive"` with a `reason`,
+which means "not assessed".
 
 ### BusinessReport `to_dict()` schema (v4.0)
 

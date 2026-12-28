@@ -4,6 +4,7 @@ Utility functions for difference-in-differences estimation.
 
 import hashlib
 import inspect
+import math
 import numbers
 import os
 import sys
@@ -43,8 +44,13 @@ from diff_diff._backend import (
     _rust_sc_weight_fw_with_convergence,
     _rust_sdid_unit_weights,
 )
-from diff_diff._working_names import _require_columns, _unused_name
-from diff_diff.linalg import _coefficient_units, _validate_cluster_k_adjustment_type
+from diff_diff._working_names import _require_columns
+from diff_diff.linalg import (
+    _coefficient_units,
+    _compute_cr2_bm_vcov_and_dof,
+    _detect_rank_deficiency,
+    _validate_cluster_k_adjustment_type,
+)
 from diff_diff.linalg import compute_robust_vcov as _compute_robust_vcov_linalg
 from diff_diff.linalg import solve_ols as _solve_ols_linalg
 from diff_diff.results_base import _coverage_pct
@@ -1927,101 +1933,531 @@ def _wild_bootstrap(
     )
 
 
+_PASS_UNIT = " With panel data, pass unit=."
+_PASS_UNIT_OR_PERIODS = " Pass unit= or more pre-periods."
+_NO_UNIT_ASSUMPTION = (
+    "without unit= the test assumes that the errors of the gap between the groups are "
+    "independent across periods and equally variable. If the errors of a unit persist over "
+    "time, it rejects equal trends far too often (about 1 in 3 samples in a simulation with "
+    "autocorrelation 0.7)." + _PASS_UNIT
+)
+
+
+_NO_VARIATION = (
+    "the standard error is zero or at the rounding level of the outcome (the outcome has no "
+    "variation around the trends of the groups)"
+)
+
+
+class _TrendSample(NamedTuple):
+    """The rows a trend check uses: one per unit and period, or per row without units.
+
+    With units the rows are sorted by unit and period.
+    """
+
+    y: np.ndarray
+    treated: np.ndarray  # bool
+    period: np.ndarray  # position among the shared periods
+    unit: Optional[np.ndarray]  # integer codes
+    labels: List[Any]  # the shared periods in order
+    is_panel: bool  # whether at least half of the units of either group are seen repeatedly
+
+    def units_per_group(self) -> Tuple[int, int]:
+        """Number of treated and of comparison units."""
+        assert self.unit is not None
+        treated = self.treated[np.unique(self.unit, return_index=True)[1]]
+        return int(treated.sum()), int((~treated).sum())
+
+
+class _TrendFit(NamedTuple):
+    """A slope with its inference; ``problem`` says why the SE and df are NaN."""
+
+    slope: float
+    se: float
+    df: float
+    problem: Optional[str] = None
+
+
+class _GroupChangesWithinUnit(ValueError):
+    """The rows of a unit belong to both groups, so the units cannot be followed."""
+
+
+def _trend_sample(
+    data: pd.DataFrame,
+    outcome: str,
+    time: str,
+    treatment_group: str,
+    unit: Optional[str],
+    pre_periods: Optional[List[Any]],
+    caller: str,
+) -> _TrendSample:
+    """Select the rows of a trend check and warn about every row, period or unit left out."""
+    _require_columns(
+        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    )
+    from diff_diff._input_boundary import _outcome_to_float64, readable_keys
+
+    names = [c for c in dict.fromkeys([time, unit, treatment_group, outcome]) if c is not None]
+    data = readable_keys(data, names, owner=caller, unit=unit)[names]
+    data = without_unordered_categories(data, time)
+    if pre_periods is None:
+        all_periods = sorted_periods(data[time])
+        pre_periods = all_periods[: len(all_periods) // 2]
+    pre = data[data[time].isin(pre_periods) & data[time].notna()]
+    labels = sorted_periods(pre[time])
+    rows = pd.DataFrame(
+        {
+            "y": _outcome_to_float64(pre[outcome], owner=caller, name=outcome),
+            "group": pre[treatment_group].astype(object).to_numpy(),
+            "period": pd.Index(labels).get_indexer(pre[time]),
+            "unit": 0 if unit is None else pd.factorize(pre[unit], sort=True)[0],
+        }
+    )
+
+    def note(message: str) -> None:
+        warnings.warn(f"{caller}: {message}", UserWarning, stacklevel=stacklevel_outside_package())
+
+    def without_missing(rows: pd.DataFrame, missing: pd.Series, column: str) -> pd.DataFrame:
+        if missing.any():
+            note(f"left out {int(missing.sum())} row(s) with a missing value in '{column}'.")
+        return rows[~missing]
+
+    rows = without_missing(rows, rows["y"].isna(), outcome)
+    rows = without_missing(rows, rows["group"].isna(), treatment_group)
+    other = rows.loc[~rows["group"].isin([0, 1]), "group"].unique()
+    if len(other):
+        raise ValueError(
+            f"treatment_group column '{treatment_group}' must hold 0 and 1 (or booleans), "
+            f"found {', '.join(repr(value) for value in other[:3])}. Select the two groups first."
+        )
+    rows["group"] = rows["group"].astype(int)
+
+    if unit is not None:
+        rows = without_missing(rows, rows["unit"] < 0, unit)
+        cells = rows.groupby("unit")["group"]
+        if (cells.max() > cells.min()).any():
+            raise _GroupChangesWithinUnit(
+                f"treatment_group column '{treatment_group}' changes within a unit of '{unit}'. "
+                "It must say whether the unit belongs to the treated group, in every period."
+            )
+        n_rows = len(rows)
+        rows = rows.groupby(["unit", "period"], as_index=False).mean()
+        if len(rows) < n_rows:
+            note(
+                f"averaged the outcomes of units with several rows in a period ({n_rows} rows, "
+                f"{len(rows)} units and periods)."
+            )
+
+    y, treated = rows["y"].to_numpy(), rows["group"].to_numpy() == 1
+    period, units = rows["period"].to_numpy(), rows["unit"].to_numpy()
+    n_periods, one_group, n_dropped = len(np.unique(period)), set(), 0
+    is_panel = None
+    while True:
+        by_group = [np.bincount(period[g], minlength=len(labels)) > 0 for g in (treated, ~treated)]
+        one_group.update(np.flatnonzero(by_group[0] != by_group[1]))
+        keep = (by_group[0] & by_group[1])[period]
+        if unit is not None and len(units):
+            before = len(np.unique(units))
+            times_seen = np.bincount(units, weights=keep)
+            if is_panel is None:  # before any unit is left out
+                by_group = [times_seen[np.unique(units[g])] for g in (treated, ~treated)]
+                is_panel = any(0 < (n > 0).sum() <= 2 * (n >= 2).sum() for n in by_group)
+            keep &= times_seen[units] >= 2
+            n_dropped += before - len(np.unique(units[keep]))
+        if keep.all():
+            break
+        y, treated, period, units = y[keep], treated[keep], period[keep], units[keep]
+    if one_group:
+        named = [str(labels[i]) for i in sorted(one_group)]
+        shown = ", ".join(named[:5]) + (", ..." if len(named) > 5 else "")
+        note(
+            f"{len(named)} of {n_periods} periods have outcomes for only one group and are left "
+            f"out: {shown}."
+        )
+    if n_dropped:
+        note(
+            f"{n_dropped} unit(s) observed in fewer than two of the periods that both groups "
+            "share are left out."
+        )
+    shared, period = np.unique(period, return_inverse=True)
+    codes = None if unit is None else np.unique(units, return_inverse=True)[1]
+    return _TrendSample(y, treated, period, codes, [labels[i] for i in shared], bool(is_panel))
+
+
+def _usable_trend_unit(
+    data: pd.DataFrame,
+    outcome: str,
+    time: str,
+    treatment_group: str,
+    unit: Optional[str],
+    pre_periods: Optional[List[Any]],
+) -> Tuple[Optional[str], str]:
+    """``unit`` if the data are a panel, otherwise None and what speaks against a panel.
+
+    They are when the group is constant within units and, in either group, at least half of the
+    units are observed in two or more of the periods that both groups have. Whether the panel
+    is large enough for a test is left to the check. Repeated cross-sections fail one of the
+    two conditions, also when a few IDs occur twice by accident.
+    """
+    if unit is None:
+        return None, ""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, "")
+    except _GroupChangesWithinUnit:
+        return None, "the group changes within units"
+    if sample.is_panel:
+        return unit, ""
+    return None, "in both groups most units are observed in fewer than two of the shared periods"
+
+
+def _no_trend(problem: str) -> _TrendFit:
+    return _TrendFit(np.nan, np.nan, np.nan, problem)
+
+
+def _screened_se(se: float, y: np.ndarray, t: np.ndarray) -> float:
+    """The SE of a slope on ``t``, or NaN if it is zero or at the rounding level of ``y``."""
+    if not se > 0:
+        return np.nan
+    span = float(t.max() - t.min())
+    screen = RoundingScreen(outcome_scale([y]))
+    return float(screen.se([se], [("coefficient", None)], units=1.0 / span)[0])
+
+
+def _checked_fit(slope: float, se: float, df: float, y: np.ndarray, t: np.ndarray) -> _TrendFit:
+    """The fit, with NaN inference and the reason if its standard error cannot be used."""
+    problem = None
+    if not np.isfinite(slope):
+        problem = "the outcome has infinite values"
+    elif not (np.isfinite(se) and np.isfinite(df)):
+        problem = "the degrees of freedom of the standard error are not defined for this design"
+    elif np.isnan(_screened_se(se, y, t)):
+        problem = _NO_VARIATION
+    return (
+        _TrendFit(slope, se, df) if problem is None else _TrendFit(slope, np.nan, np.nan, problem)
+    )
+
+
+def _clustered_slope(
+    x: np.ndarray, y: np.ndarray, unit: np.ndarray, with_df: bool = True
+) -> Tuple[float, float, float]:
+    """First coefficient of OLS on unit-demeaned columns, its CR2 SE by unit and its df."""
+    bread = x.T @ x
+    coefficients = np.linalg.solve(bread, x.T @ y)
+    contrast = np.eye(x.shape[1])[:, : int(with_df)]
+    if unit.min() == unit.max():
+        return float(coefficients[0]), np.nan, np.nan
+    with warnings.catch_warnings():
+        # Undefined degrees of freedom are reported by the caller.
+        warnings.simplefilter("ignore")
+        vcov, df = _compute_cr2_bm_vcov_and_dof(
+            x, unit, bread, contrast, residuals=y - x @ coefficients
+        )
+    assert vcov is not None
+    return (
+        float(coefficients[0]),
+        float(np.sqrt(max(vcov[0, 0], 0.0))),
+        float(df[0]) if with_df else np.nan,
+    )
+
+
+def _within_unit(x: np.ndarray, unit: np.ndarray) -> np.ndarray:
+    """The columns of ``x`` minus their unit means."""
+    counts = np.bincount(unit)
+    columns = x.reshape(len(x), -1).astype(float)
+    means = np.column_stack([np.bincount(unit, weights=c) for c in columns.T]) / counts[:, None]
+    return (columns - means[unit]).reshape(x.shape)
+
+
+def _trend_gap_by_unit(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
+    """``y ~ unit effects + period effects + b * treated * t``, clustered by unit (CR2).
+
+    ``steps`` is the time of each shared period.
+    """
+    assert sample.unit is not None
+    n_periods, unit = len(sample.labels), sample.unit
+    if n_periods < 2:
+        return _no_trend(
+            "no two periods are left in which units of both groups are observed repeatedly. If "
+            "each unit is observed only once (repeated cross-sections), leave out unit="
+        )
+    # Time in units of its average step keeps the columns of similar size.
+    step = float(steps[-1] - steps[0]) / (n_periods - 1)
+    t = (steps[sample.period] - steps.mean()) / step
+    dummies = (sample.period[:, None] == np.arange(1, n_periods)).astype(float)
+    x = _within_unit(np.column_stack([sample.treated * t, dummies]), unit)
+
+    def identified(x: np.ndarray) -> bool:
+        return _detect_rank_deficiency(x)[0] > _detect_rank_deficiency(x[:, 1:])[0]
+
+    if not identified(x):
+        return _no_trend(
+            "the units of the two groups do not overlap in time in a way that links their periods, "
+            "so the difference in trends is not identified"
+        )
+    x = np.delete(x, _detect_rank_deficiency(x[:, 1:])[1] + 1, axis=1)
+    slope, se, df = _clustered_slope(x, _within_unit(sample.y, unit), unit)
+    n_units, problem = unit.max() + 1, None
+    if min(sample.units_per_group()) < 2:
+        problem = "a group has fewer than two units"
+    elif n_units <= 50 and not all(identified(x[unit != u]) for u in range(n_units)):
+        problem = "the difference in trends rests on a single unit"
+    if problem is not None and np.isfinite(slope):
+        fit = _TrendFit(slope, np.nan, np.nan, problem)
+    else:
+        fit = _checked_fit(slope, se, df, sample.y, t)
+    return fit._replace(slope=fit.slope / step, se=fit.se / step)
+
+
+def _line(steps: np.ndarray, values: np.ndarray, y: np.ndarray) -> _TrendFit:
+    """Straight line through one value per period, with T - 2 df."""
+    n = len(steps)
+    if n < 2:
+        return _no_trend("fewer than two periods have outcomes for both groups")
+    t = steps - steps.mean()
+    slope = float(t @ (values - values.mean()) / (t @ t))
+    if n < 3 and np.isfinite(slope):
+        problem = "two shared periods leave no degrees of freedom." + _PASS_UNIT_OR_PERIODS
+        return _TrendFit(slope, np.nan, np.nan, problem)
+    residuals = values - values.mean() - slope * t
+    se = float(np.sqrt(residuals @ residuals / max(n - 2, 1) / (t @ t)))
+    return _checked_fit(slope, se, n - 2, y, t)
+
+
+def _period_means(sample: _TrendSample) -> Tuple[np.ndarray, np.ndarray]:
+    """Mean outcome of the treated and of the comparison group in each shared period."""
+    n = len(sample.labels)
+    treated, control = (
+        np.bincount(sample.period[g], weights=sample.y[g], minlength=n)
+        / np.bincount(sample.period[g], minlength=n)
+        for g in (sample.treated, ~sample.treated)
+    )
+    return treated, control
+
+
+def _trend_gap_by_period(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
+    """Regression of the gap between the group means on time, one observation per period."""
+    treated, control = _period_means(sample)
+    return _line(steps, treated - control, sample.y)
+
+
+def _own_trends(sample: _TrendSample, steps: np.ndarray) -> List[Tuple[float, float]]:
+    """Slope and SE of the treated and of the comparison group, each fitted on its own."""
+    if sample.unit is None:
+        fits = [_line(steps, means, sample.y) for means in _period_means(sample)]
+        return [(fit.slope, fit.se) for fit in fits]
+    if len(steps) < 2:
+        return [(np.nan, np.nan)] * 2
+    out = []
+    for group in (sample.treated, ~sample.treated):
+        t, y, unit = steps[sample.period[group]], sample.y[group], sample.unit[group]
+        unit = np.unique(unit, return_inverse=True)[1]
+        x = _within_unit(t[:, None], unit)
+        slope, se, _ = _clustered_slope(x, _within_unit(y, unit), unit, with_df=False)
+        out.append((slope, _screened_se(se, y, t)))
+    return out
+
+
+def _fit_trend_gap(sample: _TrendSample, steps: np.ndarray, caller: str) -> _TrendFit:
+    """The difference in trends, with one warning on what limits its inference."""
+    fit = (_trend_gap_by_period if sample.unit is None else _trend_gap_by_unit)(sample, steps)
+    message = None
+    if fit.problem is not None:
+        what = "the difference in trends" if np.isnan(fit.slope) else "inference"
+        message = f"{what} is NaN: {fit.problem.rstrip('.')}."
+    elif sample.unit is None:
+        message = _NO_UNIT_ASSUMPTION
+    if message is not None:
+        warnings.warn(f"{caller}: {message}", UserWarning, stacklevel=stacklevel_outside_package())
+    return fit
+
+
+class _Changes(NamedTuple):
+    """Changes between consecutive shared periods."""
+
+    value: np.ndarray
+    treated: np.ndarray  # bool
+    pair: np.ndarray  # position of the first of the two periods
+    unit: np.ndarray
+    level: np.ndarray  # largest absolute outcome the change is computed from
+
+
+def _consecutive_changes(sample: _TrendSample) -> _Changes:
+    """Changes of the units, or of the group means without units.
+
+    A change across a period the unit misses is left out: it would compare a longer span
+    than the changes of the other units.
+    """
+    if sample.unit is None:
+        n = max(len(sample.labels) - 1, 0)
+        value = np.concatenate([np.diff(means) for means in _period_means(sample)])
+        treated = np.repeat([True, False], n)
+        level = np.full(2 * n, outcome_scale([sample.y]) or 0.0)
+        return _Changes(value, treated, np.tile(np.arange(n), 2), np.arange(2 * n), level)
+    first = np.flatnonzero((np.diff(sample.unit) == 0) & (np.diff(sample.period) == 1))
+    value = sample.y[first + 1] - sample.y[first]
+    level = np.maximum(np.abs(sample.y[first]), np.abs(sample.y[first + 1]))
+    return _Changes(value, sample.treated[first], sample.period[first], sample.unit[first], level)
+
+
+def _less_cell_means(value: np.ndarray, cell: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """``value`` minus the weighted mean of its cell."""
+    totals = np.bincount(cell, weights=weight * value)[cell]
+    return value - totals / np.bincount(cell, weights=weight)[cell]
+
+
+def _weighted_variance(value: np.ndarray, weight: np.ndarray) -> float:
+    """Variance with weights; equal weights give the usual one with ``ddof=1``."""
+    share = weight / weight.sum()
+    return float(share @ (value - share @ value) ** 2 / (1 - share @ share))
+
+
 def check_parallel_trends(
     data: pd.DataFrame,
     outcome: str,
     time: str,
     treatment_group: str,
     pre_periods: Optional[List[Any]] = None,
+    unit: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Perform a simple check for parallel trends assumption.
+    Test whether the two groups have the same linear trend before treatment.
 
-    This computes the trend (slope) in the outcome variable for both
-    treatment and control groups during pre-treatment periods.
+    With panel data, pass ``unit``. The difference in trends then comes from a regression
+    with unit and period effects, and its standard error is clustered by unit (CR2 with
+    Bell-McCaffrey degrees of freedom). Shocks that hit both groups in a period, and level
+    differences between units, do not affect the test.
+
+    Without ``unit``, the gap between the two group means is regressed on time, with one
+    observation per period. This assumes that the errors of the gap are independent across
+    periods and equally variable; a warning says so. When the errors of a unit persist over
+    time, this test rejects equal trends far too often.
+
+    The test sees linear differences only. A large p-value does not show that the trends are
+    equal: see :func:`equivalence_test_trends`.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Panel data.
+        Panel data, or repeated cross-sections (without ``unit``).
     outcome : str
         Name of outcome variable column.
     time : str
-        Name of time period column.
+        Name of time period column: numbers, or an ordered categorical, whose declared steps
+        are then the time scale.
     treatment_group : str
-        Name of treatment group indicator column.
+        Name of treatment group indicator column (0/1 or boolean). With ``unit`` it must be
+        constant within a unit.
     pre_periods : list, optional
-        List of pre-treatment time periods. If None, infers from data.
+        List of pre-treatment time periods. If None, uses the first half of the periods.
+    unit : str, optional
+        Name of the unit identifier column. Pass it for panel data only. Several rows of a
+        unit in one period are averaged.
 
     Returns
     -------
     dict
-        Dictionary with trend statistics and test results.
+        Dictionary containing:
+
+        - trend_difference: Difference between the trends (treated minus comparison) per unit
+          of time
+        - trend_difference_se, t_statistic, p_value, degrees_of_freedom: Its inference
+        - treated_trend, control_trend: Slope of each group, fitted on its own. Their
+          difference is ``trend_difference`` on balanced panels and without ``unit``; it can
+          differ from it on unbalanced panels
+        - treated_trend_se, control_trend_se: Their standard errors (NaN at rounding level)
+        - parallel_trends_plausible: Whether the p-value is above 0.05, None if it is NaN
+
+    Notes
+    -----
+    Rows with a missing outcome, group or unit, periods that only one group has, and units
+    seen in fewer than two of the shared periods are left out, with a warning.
+
+    The inference is NaN, with a warning that gives the reason, when a group has fewer than
+    two units, when the result rests on a single unit, when the outcome has no variation
+    around the trends, and without ``unit`` when the groups share fewer than three periods.
     """
-    data = without_unordered_categories(data, time)
-    if pre_periods is None:
-        # Assume treatment happens at median time period
-        all_periods = sorted_periods(data[time])
-        mid_point = len(all_periods) // 2
-        pre_periods = all_periods[:mid_point]
-
-    pre_data = data[data[time].isin(pre_periods) & data[time].notna()]
-
-    # Compute trends for each group
-    treated_data = pre_data[pre_data[treatment_group] == 1]
-    control_data = pre_data[pre_data[treatment_group] == 0]
-
-    # Simple linear regression for trends
-    def compute_trend(group_data: pd.DataFrame) -> Tuple[float, float]:
-        if len(group_data) < 2:
-            return np.nan, np.nan
-        times = group_data[time]
-        time_values = (times.cat.codes if is_ordered_categorical(times) else times).values
-        outcome_values = group_data[outcome].values
-
-        # Normalize time to start at 0
-        time_norm = time_values - time_values.min()
-
-        # Compute slope using least squares
-        n = len(time_norm)
-
-        mean_t = np.mean(time_norm)
-        mean_y = np.mean(outcome_values)
-
-        # Check for zero variance in time (all same time period)
-        time_var = np.sum((time_norm - mean_t) ** 2)
-        if time_var == 0:
-            return np.nan, np.nan
-
-        slope = np.sum((time_norm - mean_t) * (outcome_values - mean_y)) / time_var
-
-        # Compute standard error of slope
-        y_hat = mean_y + slope * (time_norm - mean_t)
-        residuals = outcome_values - y_hat
-        mse = np.sum(residuals**2) / (n - 2)
-        se_slope = np.sqrt(mse / time_var)
-
-        return slope, se_slope
-
-    treated_slope, treated_se = compute_trend(treated_data)
-    control_slope, control_se = compute_trend(control_data)
-
-    # Test for difference in trends
-    slope_diff = treated_slope - control_slope
-    se_diff = np.sqrt(treated_se**2 + control_se**2)
-    t_stat, p_value, _ = safe_inference(slope_diff, se_diff)
-
+    caller = "check_parallel_trends"
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller)
+    column = data[time]
+    labels = pd.Index(sample.labels)
+    if is_ordered_categorical(column):
+        steps = column.cat.categories.get_indexer(labels).astype(float)
+    elif len(labels) == 0 or pd.api.types.is_numeric_dtype(labels):
+        steps = labels.to_numpy(dtype=float)
+    else:
+        raise TypeError(
+            f"{caller}: time column '{time}' must be numeric or an ordered categorical, because "
+            "a slope needs a time scale. Number the periods first."
+        )
+    fit = _fit_trend_gap(sample, steps, caller)
+    (treated_slope, treated_se), (control_slope, control_se) = _own_trends(sample, steps)
+    t_stat, p_value, _ = safe_inference(fit.slope, fit.se, df=fit.df)
     return {
         "treated_trend": treated_slope,
         "treated_trend_se": treated_se,
         "control_trend": control_slope,
         "control_trend_se": control_se,
-        "trend_difference": slope_diff,
-        "trend_difference_se": se_diff,
+        "trend_difference": fit.slope,
+        "trend_difference_se": fit.se,
         "t_statistic": t_stat,
         "p_value": p_value,
-        "parallel_trends_plausible": p_value > 0.05 if not np.isnan(p_value) else None,
+        "degrees_of_freedom": fit.df,
+        "parallel_trends_plausible": bool(p_value > 0.05) if not np.isnan(p_value) else None,
     }
+
+
+def _label_distances(
+    values: np.ndarray, labels: np.ndarray, share: np.ndarray, tie: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Wasserstein and Kolmogorov-Smirnov distance for each row of group labels.
+
+    ``values`` is sorted and ``labels`` has one column per value. ``share`` is the treated
+    share in the stratum of each value, the same for every row. A treated value weighs
+    ``1 - share`` and a comparison value ``share``, so both groups have the same total weight
+    in every stratum. Values closer than ``tie`` count as equal.
+    """
+    # The two weights of a value add up to 1, so the difference between the cumulative
+    # weights of the groups is the running sum of label - share.
+    gap = np.cumsum(labels, axis=1) - np.cumsum(share)
+    np.abs(gap, out=gap)
+    gap /= share @ (1 - share)
+    spacing = np.diff(values)
+    last_of_tie = np.append(spacing > tie, True)
+    return gap[:, :-1] @ spacing, gap[:, last_of_tie].max(axis=1)
+
+
+def _shuffle_p_values(
+    changes: _Changes,
+    value: np.ndarray,
+    share: np.ndarray,
+    strata: List[np.ndarray],
+    n_permutations: int,
+    rng: np.random.Generator,
+    tie: float,
+) -> Tuple[float, float]:
+    """P-values of both distances from shuffling the group label over the units of a stratum.
+
+    ``value`` holds the adjusted changes, ``share`` the treated share in the stratum of each
+    change, and ``strata`` the unit codes of each stratum.
+    """
+    order = np.argsort(value, kind="stable")
+    value, unit, share = value[order], changes.unit[order], share[order]
+    treated = np.zeros(unit.max() + 1, dtype=bool)
+    treated[changes.unit[changes.treated]] = True
+    observed = _label_distances(value, treated[unit][None, :], share, tie)
+    slack = (tie + 1e-10 * np.std(value), 1e-10)
+    counts = np.zeros(2)
+    chunk = max(1, 4_000_000 // len(value))
+    for start in range(0, n_permutations, chunk):
+        labels = np.tile(treated, (min(chunk, n_permutations - start), 1))
+        for members in strata:
+            labels[:, members] = rng.permuted(labels[:, members], axis=1)
+        for i, distances in enumerate(_label_distances(value, labels[:, unit], share, tie)):
+            counts[i] += np.sum(distances >= observed[i] - slack[i])
+    wasserstein_p, ks_p = (1 + counts) / (n_permutations + 1)
+    return float(wasserstein_p), float(ks_p)
 
 
 def check_parallel_trends_robust(
@@ -2036,11 +2472,14 @@ def check_parallel_trends_robust(
     wasserstein_threshold: float = 0.2,
 ) -> Dict[str, Any]:
     """
-    Perform robust parallel trends testing using distributional comparisons.
+    Compare the distributions of the groups' outcome changes before treatment.
 
-    Uses the Wasserstein (Earth Mover's) distance to compare the full
-    distribution of outcome changes between treated and control groups,
-    with permutation-based inference.
+    With ``unit``, takes the changes of each unit between consecutive periods that both
+    groups share, subtracts the mean change of each pair of periods, and compares the two
+    groups by the Wasserstein (earth mover's) and the Kolmogorov-Smirnov distance. The
+    p-values come from shuffling the group labels over whole units, so several changes of one
+    unit are not treated as independent. Units are compared with units observed in the same
+    periods, so an uneven exit of units does not count as a difference.
 
     Parameters
     ----------
@@ -2051,15 +2490,15 @@ def check_parallel_trends_robust(
     time : str
         Name of time period column.
     treatment_group : str
-        Name of treatment group indicator column (0/1).
+        Name of treatment group indicator column (0/1 or boolean). With ``unit`` it must be
+        constant within a unit.
     unit : str, optional
-        With a unit identifier, compare within-unit changes between consecutive
-        shared periods, using only intervals represented in both groups.
-        Otherwise compare changes in group means.
+        Name of the unit identifier column. Without it there are no p-values: the function
+        then only describes the changes in the group means.
     pre_periods : list, optional
         List of pre-treatment time periods. If None, uses first half of periods.
     n_permutations : int, default=1000
-        Number of permutations for computing p-value.
+        Number of shuffles for the p-values, at least 19.
     seed : int, optional
         Random seed for reproducibility.
     wasserstein_threshold : float, default=0.2
@@ -2070,250 +2509,179 @@ def check_parallel_trends_robust(
     -------
     dict
         Dictionary containing:
-        - wasserstein_distance: Wasserstein distance between group distributions
-        - wasserstein_p_value: Permutation-based p-value
-        - ks_statistic: Kolmogorov-Smirnov test statistic
-        - ks_p_value: KS test p-value
-        - mean_difference: Difference in mean changes
-        - variance_ratio: Ratio of variances in changes
-        - treated_changes: Array of outcome changes for treated
-        - control_changes: Array of outcome changes for control
-        - parallel_trends_plausible: Boolean assessment
+
+        - wasserstein_distance: Wasserstein distance between the adjusted changes
+        - wasserstein_normalized: The same, divided by the standard deviation of the changes
+        - wasserstein_p_value: Permutation p-value
+        - ks_statistic: Kolmogorov-Smirnov distance
+        - ks_p_value: Permutation p-value
+        - mean_difference: Difference in the mean adjusted change
+        - variance_ratio: Ratio of the variances of the adjusted changes (NaN if those of the
+          comparison group do not vary)
+        - n_treated, n_control: Number of changes used
+        - treated_changes, control_changes: The changes used, before the adjustment
+        - parallel_trends_plausible: Boolean assessment, None without a p-value
+
+        Without ``unit``, the changes are those of the group means and are not adjusted.
 
     Examples
     --------
     >>> results = check_parallel_trends_robust(
     ...     data, outcome='sales', time='year',
-    ...     treatment_group='treated', unit='firm_id'
+    ...     treatment_group='treated', unit='firm_id',
+    ...     pre_periods=[2018, 2019, 2020]
     ... )
     >>> print(f"Wasserstein distance: {results['wasserstein_distance']:.4f}")
     >>> print(f"P-value: {results['wasserstein_p_value']:.4f}")
 
     Notes
     -----
-    The Wasserstein distance (Earth Mover's Distance) measures the minimum
-    "cost" of transforming one distribution into another. Unlike simple
-    mean comparisons, it captures differences in the entire distribution
-    shape, making it more robust to non-normal data and heterogeneous effects.
+    The null hypothesis is that the group labels are exchangeable among units observed in the
+    same periods. The test therefore also rejects when only the spread of the changes differs
+    between the groups. A large p-value does not show that trends are parallel.
 
-    A small Wasserstein distance and high p-value suggest the distributions
-    of pre-treatment changes are similar, supporting the parallel trends
-    assumption.
+    Labels are shuffled only among units observed in the same shared periods. Units whose set
+    of periods occurs in only one group are left out, with a warning that gives their number.
+    Among the units observed in the same periods, the changes of the treated and of the
+    comparison units get the same total weight (``n_t * n_c / (n_t + n_c)`` per change of a
+    unit, for ``n_t`` treated and ``n_c`` comparison units). The distances, the mean difference
+    and the variance ratio use these weights. If all units are observed in the same periods,
+    every change weighs the same within its group.
+
+    The p-values are NaN and ``parallel_trends_plausible`` is None, with a warning, without
+    ``unit``, with fewer than two units per group, with fewer than 19 shuffles (the 5% level
+    cannot be reached), with fewer than 40 distinct ways to assign the labels (a minimum chosen
+    here: a test at the 5% level is not reliable with fewer), and when the changes do not vary.
     """
-    # Use local RNG to avoid affecting global random state
-    rng = np.random.default_rng(seed)
+    caller = "check_parallel_trends_robust"
+    if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)):
+        raise ValueError(f"n_permutations must be an integer of at least 1, got {n_permutations!r}")
+    if n_permutations < 1:
+        raise ValueError(f"n_permutations must be an integer of at least 1, got {n_permutations!r}")
 
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
-    )
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller)
+    changes = _consecutive_changes(sample)
+    value, strata = changes.value, []
+    # Treated share among the comparable units, per change; one stratum unless unit is given.
+    share = np.full(len(value), changes.treated.sum() / max(len(value), 1))
 
-    data = without_unordered_categories(data, time)
+    def note(message: str) -> None:
+        warnings.warn(f"{caller}: {message}", UserWarning, stacklevel=stacklevel_outside_package())
 
-    # Identify pre-treatment periods
-    if pre_periods is None:
-        all_periods = sorted_periods(data[time])
-        mid_point = len(all_periods) // 2
-        pre_periods = all_periods[:mid_point]
+    if sample.unit is not None and len(value):
+        # Units are comparable when they are observed in the same shared periods.
+        n_units = sample.unit.max() + 1
+        seen = np.zeros((n_units, len(sample.labels)), dtype=bool)
+        seen[sample.unit, sample.period] = True
+        used = np.unique(changes.unit)
+        if len(used) < n_units:
+            note(f"{n_units - len(used)} unit(s) without two consecutive periods are left out.")
+        treated = np.zeros(n_units, dtype=bool)
+        treated[sample.unit[sample.treated]] = True
+        pattern = np.unique(seen[used], axis=0, return_inverse=True)[1].ravel()
+        by_pattern = [used[pattern == p] for p in range(pattern.max() + 1)]
+        strata = [s for s in by_pattern if treated[s].any() and not treated[s].all()]
+        n_alone = len(used) - sum(len(s) for s in strata)
+        if n_alone:
+            note(
+                f"{n_alone} of {len(used)} units are left out because the other group has no "
+                "unit observed in the same periods."
+            )
+            kept = np.isin(changes.unit, np.concatenate([*strata, []]))
+            changes = _Changes(*(part[kept] for part in changes))
+        by_unit = np.zeros(n_units)
+        for s in strata:
+            by_unit[s] = treated[s].mean()
+        share = by_unit[changes.unit]
+        # The weight a change has on average over the shuffles, so the means do not depend on
+        # the labels.
+        value = _less_cell_means(changes.value, changes.pair, share * (1 - share))
 
-    pre_data = data[data[time].isin(pre_periods) & data[time].notna()].copy()
-
-    # Compute outcome changes
-    treated_changes, control_changes = _compute_outcome_changes(
-        pre_data,
-        outcome,
-        time,
-        treatment_group,
-        unit,
-        caller_label="check_parallel_trends_robust",
-    )
-
-    if len(treated_changes) < 2 or len(control_changes) < 2:
-        return {
-            "wasserstein_distance": np.nan,
-            "wasserstein_p_value": np.nan,
-            "ks_statistic": np.nan,
-            "ks_p_value": np.nan,
-            "mean_difference": np.nan,
-            "variance_ratio": np.nan,
-            "treated_changes": treated_changes,
-            "control_changes": control_changes,
-            "parallel_trends_plausible": None,
-            "error": "Insufficient data for comparison",
-        }
-
-    # Compute Wasserstein distance
-    wasserstein_dist = stats.wasserstein_distance(treated_changes, control_changes)
-
-    # Permutation test for Wasserstein distance
-    all_changes = np.concatenate([treated_changes, control_changes])
-    n_treated = len(treated_changes)
-    n_total = len(all_changes)
-
-    permuted_distances = np.zeros(n_permutations)
-    for i in range(n_permutations):
-        perm_idx = rng.permutation(n_total)
-        perm_treated = all_changes[perm_idx[:n_treated]]
-        perm_control = all_changes[perm_idx[n_treated:]]
-        permuted_distances[i] = stats.wasserstein_distance(perm_treated, perm_control)
-
-    # P-value: proportion of permuted distances >= observed
-    wasserstein_p = np.mean(permuted_distances >= wasserstein_dist)
-
-    # Kolmogorov-Smirnov test
-    ks_stat, ks_p = stats.ks_2samp(treated_changes, control_changes)
-
-    # Additional summary statistics
-    mean_diff = np.mean(treated_changes) - np.mean(control_changes)
-    var_treated = np.var(treated_changes, ddof=1)
-    var_control = np.var(control_changes, ddof=1)
-    var_ratio = var_treated / var_control if var_control > 0 else np.nan
-
-    # Normalized Wasserstein (relative to pooled std)
-    pooled_std = np.std(all_changes, ddof=1)
-    wasserstein_normalized = wasserstein_dist / pooled_std if pooled_std > 0 else np.nan
-
-    # Assessment: parallel trends plausible if p-value > 0.05
-    # and normalized Wasserstein is small (below threshold)
-    plausible = bool(
-        wasserstein_p > 0.05
-        and (
-            wasserstein_normalized < wasserstein_threshold
-            if not np.isnan(wasserstein_normalized)
-            else True
-        )
-    )
-
-    return {
-        "wasserstein_distance": wasserstein_dist,
-        "wasserstein_normalized": wasserstein_normalized,
-        "wasserstein_p_value": wasserstein_p,
-        "ks_statistic": ks_stat,
-        "ks_p_value": ks_p,
-        "mean_difference": mean_diff,
-        "variance_ratio": var_ratio,
-        "n_treated": len(treated_changes),
-        "n_control": len(control_changes),
-        "treated_changes": treated_changes,
-        "control_changes": control_changes,
-        "parallel_trends_plausible": plausible,
+    in_treated, in_control = value[changes.treated], value[~changes.treated]
+    result = {
+        "wasserstein_distance": np.nan,
+        "wasserstein_normalized": np.nan,
+        "wasserstein_p_value": np.nan,
+        "ks_statistic": np.nan,
+        "ks_p_value": np.nan,
+        "mean_difference": np.nan,
+        "variance_ratio": np.nan,
+        "n_treated": len(in_treated),
+        "n_control": len(in_control),
+        "treated_changes": changes.value[changes.treated],
+        "control_changes": changes.value[~changes.treated],
+        "parallel_trends_plausible": None,
     }
+    finite = bool(np.isfinite(value).all())
+    tie = ROUNDING_SE_RTOL * (outcome_scale([changes.level]) or 0.0)
+    enough = min(len(in_treated), len(in_control)) >= 2
+    if enough and finite:
+        order = np.argsort(value, kind="stable")
+        distances = _label_distances(
+            value[order], changes.treated[order][None, :], share[order], tie
+        )
+        spread = np.sqrt(_weighted_variance(value, share * (1 - share)))
+        w_treated, w_control = (1 - share)[changes.treated], share[~changes.treated]
+        var_control = _weighted_variance(in_control, w_control)
+        control_varies = np.sqrt(var_control) > tie
+        result.update(
+            wasserstein_distance=float(distances[0][0]),
+            wasserstein_normalized=float(distances[0][0] / spread) if spread > tie else np.nan,
+            ks_statistic=float(distances[1][0]),
+            mean_difference=float(
+                np.average(in_treated, weights=w_treated)
+                - np.average(in_control, weights=w_control)
+            ),
+            variance_ratio=(
+                _weighted_variance(in_treated, w_treated) / var_control
+                if control_varies
+                else np.nan
+            ),
+        )
+    if not enough:
+        result["error"] = "Insufficient data for comparison"
 
+    ways = 1
+    for s in strata:
+        ways *= math.comb(len(s), int(treated[s].sum()))
+        if ways >= 40:
+            break
+    problem = None
+    if unit is None:
+        problem = (
+            "without unit= the changes of the group means are not independent, so only the "
+            "distances are reported. With panel data, pass unit="
+        )
+    elif min(sum(treated[s].sum() for s in strata), sum((~treated[s]).sum() for s in strata)) < 2:
+        problem = (
+            "fewer than two units per group have a change between consecutive shared periods and "
+            "a counterpart observed in the same periods"
+        )
+    elif n_permutations < 19:
+        problem = "the 5% level cannot be reached with fewer than 19 permutations"
+    elif ways < 40:
+        problem = (
+            f"there are only {ways} ways to assign the group labels to the units, too few for a "
+            "reliable test at the 5% level (this check requires 40)"
+        )
+    elif not finite:
+        problem = "the outcome has infinite values"
+    elif not result["wasserstein_normalized"] >= 0:
+        problem = "the changes do not vary beyond the rounding level of the outcome"
+    if problem is not None:
+        note(f"the p-values are NaN: {problem}.")
+        return result
 
-def _compute_outcome_changes(
-    data: pd.DataFrame,
-    outcome: str,
-    time: str,
-    treatment_group: str,
-    unit: Optional[str] = None,
-    caller_label: str = "parallel-trend diagnostic",
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Compute period-to-period outcome changes for treated and control groups.
-
-    Parameters
-    ----------
-    data : pd.DataFrame
-        Panel data.
-    outcome : str
-        Outcome variable column.
-    time : str
-        Time period column.
-    treatment_group : str
-        Treatment group indicator column.
-    unit : str, optional
-        Unit identifier column.
-
-    Returns
-    -------
-    tuple
-        (treated_changes, control_changes) as numpy arrays.
-    """
-    # Checked before the working change column is added: an absent column must not
-    # resolve to it.
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    wasserstein_p, ks_p = _shuffle_p_values(
+        changes, value, share, strata, int(n_permutations), np.random.default_rng(seed), tie
     )
-    if unit is not None:
-        # Use the same calendar for both groups before taking within-unit differences.
-        observed = data.dropna(subset=[unit, time, outcome])
-        groups = observed.groupby(time, observed=True)[treatment_group].nunique()
-        shared = groups.index[groups == 2]
-        if len(shared) < len(groups):
-            warnings.warn(
-                f"{caller_label}: {len(groups) - len(shared)} of {len(groups)} periods have "
-                "outcomes for only one group and are left out.",
-                UserWarning,
-                stacklevel=3,
-            )
-        data_sorted = data[data[time].isin(shared)].sort_values([unit, time])
-        change_col = _unused_name("_outcome_change", data_sorted)
-        # A unit missing a shared period must not bridge the gap.
-        positions = pd.Series(shared.get_indexer(data_sorted[time]), index=data_sorted.index)
-        consecutive = positions.groupby(data_sorted[unit]).diff() == 1
-        data_sorted[change_col] = data_sorted.groupby(unit)[outcome].diff().where(consecutive)
-
-        # Remove NaN from first period of each unit. The first period per unit
-        # has no prior observation to diff against, so n_units drops are
-        # expected. Anything beyond that is a silent side-effect of gaps or
-        # NaN outcomes — surface the excess via warning (axis-E drop counter).
-        n_units_observed = int(data_sorted[unit].nunique())
-        n_dropped = int(data_sorted[change_col].isna().sum())
-        n_unexpected_drops = max(0, n_dropped - n_units_observed)
-        if n_unexpected_drops > 0:
-            warnings.warn(
-                f"{caller_label}: dropped {n_dropped} row(s) with NaN "
-                f"first-differences; {n_units_observed} are the expected "
-                f"first-period-per-unit drops, and {n_unexpected_drops} are "
-                f"additional NaN first-differences (e.g. NaN outcomes or "
-                f"unit-period gaps upstream). Parallel-trend statistics are "
-                f"computed on the remaining rows.",
-                UserWarning,
-                stacklevel=3,
-            )
-        changes_data = data_sorted.dropna(subset=[change_col])
-        # Both groups can have observations at each endpoint but no matched unit in one.
-        support = changes_data.groupby(time, observed=True)[treatment_group].transform("nunique")
-        if (support < 2).any():
-            warnings.warn(
-                f"{caller_label}: omitted intervals with within-unit changes in only one group.",
-                UserWarning,
-                stacklevel=3,
-            )
-            changes_data = changes_data[support == 2]
-
-        treated_changes = changes_data[changes_data[treatment_group] == 1][change_col].values
-
-        control_changes = changes_data[changes_data[treatment_group] == 0][change_col].values
-    else:
-        # Aggregate changes: compute mean change per period per group
-        treated_data = data[data[treatment_group] == 1]
-        control_data = data[data[treatment_group] == 0]
-
-        # Compute period means
-        treated_means = treated_data.groupby(time, observed=True)[outcome].mean()
-        control_means = control_data.groupby(time, observed=True)[outcome].mean()
-
-        # Only the periods both groups have: otherwise a two-period change of one group
-        # is compared with a one-period change of the other.
-        treated_means, control_means = treated_means.dropna(), control_means.dropna()
-        shared = treated_means.index.intersection(control_means.index)
-        n_periods = len(treated_means.index.union(control_means.index))
-        if len(shared) < n_periods:
-            warnings.warn(
-                f"{caller_label}: {n_periods - len(shared)} of {n_periods} periods have "
-                "outcomes for only one group and are left out; changes are taken between "
-                "the periods that both groups have.",
-                UserWarning,
-                stacklevel=3,
-            )
-            treated_means = treated_means[treated_means.index.isin(shared)]
-            control_means = control_means[control_means.index.isin(shared)]
-
-        # Compute changes between consecutive periods
-        treated_changes = np.diff(treated_means.values)
-        control_changes = np.diff(control_means.values)
-
-    return treated_changes.astype(float), control_changes.astype(float)
+    plausible = wasserstein_p > 0.05 and result["wasserstein_normalized"] < wasserstein_threshold
+    result.update(
+        wasserstein_p_value=wasserstein_p,
+        ks_p_value=ks_p,
+        parallel_trends_plausible=bool(plausible),
+    )
+    return result
 
 
 def equivalence_test_trends(
@@ -2328,165 +2696,112 @@ def equivalence_test_trends(
     """
     Perform equivalence testing (TOST) for parallel trends.
 
-    Tests whether the difference in trends is practically equivalent to zero
-    using Two One-Sided Tests (TOST) procedure.
+    Tests whether the difference between the groups' linear trends is smaller than a margin,
+    with two one-sided tests. The difference and its standard error are those of
+    :func:`check_parallel_trends`, measured per period step: the time of a period is its
+    position among the periods that both groups share.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Panel data.
+        Panel data, or repeated cross-sections (without ``unit``).
     outcome : str
         Name of outcome variable column.
     time : str
         Name of time period column.
     treatment_group : str
-        Name of treatment group indicator column.
+        Name of treatment group indicator column (0/1 or boolean). With ``unit`` it must be
+        constant within a unit.
     unit : str, optional
-        With a unit identifier, compare within-unit changes between consecutive
-        shared periods, using only intervals represented in both groups.
-        Otherwise compare changes in group means.
+        Name of the unit identifier column. Pass it for panel data only. Without it, the test
+        assumes that the errors of the gap between the group means are independent across
+        periods and equally variable; a warning says so.
     pre_periods : list, optional
-        List of pre-treatment time periods.
+        List of pre-treatment time periods. If None, uses first half of periods.
     equivalence_margin : float, optional
-        The margin for equivalence (delta). If None, uses 0.5 * pooled SD
-        of outcome changes as a default.
+        The largest difference in trends per period step that counts as negligible. Choose it
+        from the application, before looking at the result. If None and ``unit`` is given,
+        uses 0.5 standard deviations of the units' one-step changes within group and pair of
+        periods. Without ``unit`` there is no default, and no verdict until you give one.
 
     Returns
     -------
     dict
         Dictionary containing:
-        - mean_difference: Difference in mean changes
+
+        - mean_difference: Difference in trends (treated minus comparison) per period step
+        - se_difference, degrees_of_freedom: Its standard error and degrees of freedom
         - equivalence_margin: The margin used
+        - lower_t_stat, upper_t_stat: The two one-sided test statistics
         - lower_p_value: P-value for lower bound test
         - upper_p_value: P-value for upper bound test
         - tost_p_value: Maximum of the two p-values
-        - equivalent: Boolean indicating equivalence at alpha=0.05
+        - equivalent: Boolean indicating equivalence at alpha=0.05, None without a p-value
+        - error: Why there is no test, only present when the data are insufficient
+
+    Notes
+    -----
+    See :func:`check_parallel_trends` for the rows that are left out and the cases in which
+    the inference is NaN.
     """
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
-    )
-
-    data = without_unordered_categories(data, time)
-
-    # Get pre-treatment periods
-    if pre_periods is None:
-        all_periods = sorted_periods(data[time])
-        mid_point = len(all_periods) // 2
-        pre_periods = all_periods[:mid_point]
-
-    pre_data = data[data[time].isin(pre_periods) & data[time].notna()].copy()
-
-    # Compute outcome changes
-    treated_changes, control_changes = _compute_outcome_changes(
-        pre_data,
-        outcome,
-        time,
-        treatment_group,
-        unit,
-        caller_label="equivalence_test_trends",
-    )
-
-    # Need at least 2 observations per group to compute variance
-    # and at least 3 total for meaningful df calculation
-    if len(treated_changes) < 2 or len(control_changes) < 2:
-        return {
-            "mean_difference": np.nan,
-            "se_difference": np.nan,
-            "equivalence_margin": np.nan,
-            "lower_t_stat": np.nan,
-            "upper_t_stat": np.nan,
-            "lower_p_value": np.nan,
-            "upper_p_value": np.nan,
-            "tost_p_value": np.nan,
-            "degrees_of_freedom": np.nan,
-            "equivalent": None,
-            "error": "Insufficient data (need at least 2 observations per group)",
-        }
-
-    # Compute statistics
-    var_t = np.var(treated_changes, ddof=1)
-    var_c = np.var(control_changes, ddof=1)
-    n_t = len(treated_changes)
-    n_c = len(control_changes)
-
-    mean_diff = np.mean(treated_changes) - np.mean(control_changes)
-
-    # Handle zero variance case
-    if var_t == 0 and var_c == 0:
-        return {
-            "mean_difference": mean_diff,
-            "se_difference": 0.0,
-            "equivalence_margin": np.nan,
-            "lower_t_stat": np.nan,
-            "upper_t_stat": np.nan,
-            "lower_p_value": np.nan,
-            "upper_p_value": np.nan,
-            "tost_p_value": np.nan,
-            "degrees_of_freedom": np.nan,
-            "equivalent": None,
-            "error": "Zero variance in both groups - cannot perform t-test",
-        }
-
-    se_diff = np.sqrt(var_t / n_t + var_c / n_c)
-
-    # Handle zero SE case (cannot divide by zero in t-stat calculation)
-    if se_diff == 0:
-        return {
-            "mean_difference": mean_diff,
-            "se_difference": 0.0,
-            "equivalence_margin": np.nan,
-            "lower_t_stat": np.nan,
-            "upper_t_stat": np.nan,
-            "lower_p_value": np.nan,
-            "upper_p_value": np.nan,
-            "tost_p_value": np.nan,
-            "degrees_of_freedom": np.nan,
-            "equivalent": None,
-            "error": "Zero standard error - cannot perform t-test",
-        }
-
-    # Set equivalence margin if not provided
-    if equivalence_margin is None:
-        pooled_changes = np.concatenate([treated_changes, control_changes])
-        equivalence_margin = 0.5 * np.std(pooled_changes, ddof=1)
-
-    # Degrees of freedom (Welch-Satterthwaite approximation)
-    # Guard against division by zero when one group has zero variance
-    numerator = (var_t / n_t + var_c / n_c) ** 2
-    denom_t = (var_t / n_t) ** 2 / (n_t - 1) if var_t > 0 else 0
-    denom_c = (var_c / n_c) ** 2 / (n_c - 1) if var_c > 0 else 0
-    denominator = denom_t + denom_c
-
-    if denominator == 0:
-        # Fall back to minimum of n_t-1 and n_c-1 when one variance is zero
-        df = min(n_t - 1, n_c - 1)
-    else:
-        df = numerator / denominator
-
-    # TOST: Two one-sided tests
-    # Test 1: H0: diff <= -margin vs H1: diff > -margin
-    t_lower = (mean_diff - (-equivalence_margin)) / se_diff
-    p_lower = stats.t.sf(t_lower, df)
-
-    # Test 2: H0: diff >= margin vs H1: diff < margin
-    t_upper = (mean_diff - equivalence_margin) / se_diff
-    p_upper = stats.t.cdf(t_upper, df)
-
-    # TOST p-value is the maximum of the two
-    tost_p = max(p_lower, p_upper)
-
-    return {
-        "mean_difference": mean_diff,
-        "se_difference": se_diff,
-        "equivalence_margin": equivalence_margin,
-        "lower_t_stat": t_lower,
-        "upper_t_stat": t_upper,
-        "lower_p_value": p_lower,
-        "upper_p_value": p_upper,
-        "tost_p_value": tost_p,
-        "degrees_of_freedom": df,
-        "equivalent": bool(tost_p < 0.05),
+    caller = "equivalence_test_trends"
+    margin = equivalence_margin
+    if margin is not None and not (
+        isinstance(margin, numbers.Real) and np.isfinite(margin) and margin > 0
+    ):
+        raise ValueError(f"equivalence_margin must be a finite positive number, got {margin!r}")
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller)
+    fit = _fit_trend_gap(sample, np.arange(len(sample.labels), dtype=float), caller)
+    changes = _consecutive_changes(sample)
+    if margin is None and unit is not None:
+        cell = 2 * changes.pair + changes.treated
+        df = len(cell) - len(np.unique(cell))
+        deviations = _less_cell_means(changes.value, cell, np.ones(len(cell)))
+        spread = np.sqrt(deviations @ deviations / df) if df > 0 else np.nan
+        if spread > ROUNDING_SE_RTOL * (outcome_scale([changes.level]) or 0.0):
+            margin = 0.5 * float(spread)
+    result = {
+        "mean_difference": fit.slope,
+        "se_difference": fit.se,
+        "equivalence_margin": np.nan if margin is None else margin,
+        "lower_t_stat": np.nan,
+        "upper_t_stat": np.nan,
+        "lower_p_value": np.nan,
+        "upper_p_value": np.nan,
+        "tost_p_value": np.nan,
+        "degrees_of_freedom": fit.df,
+        "equivalent": None,
     }
+    if fit.problem is not None:
+        if min(changes.treated.sum(), (~changes.treated).sum()) < 2:
+            result["error"] = "Insufficient data (need at least 2 observations per group)"
+        elif fit.problem == _NO_VARIATION:
+            result["error"] = "Zero variance in both groups - cannot perform t-test"
+        return result
+    if margin is None:
+        warnings.warn(
+            f"{caller}: there is no verdict without a margin, and the data give no default here. "
+            "Pass equivalence_margin= (the largest difference in trends per period that counts "
+            "as negligible).",
+            UserWarning,
+            stacklevel=stacklevel_outside_package(),
+        )
+        return result
+
+    # H0: difference <= -margin, and H0: difference >= margin
+    t_lower = (fit.slope + margin) / fit.se
+    t_upper = (fit.slope - margin) / fit.se
+    p_lower = float(stats.t.sf(t_lower, fit.df))
+    p_upper = float(stats.t.cdf(t_upper, fit.df))
+    result.update(
+        lower_t_stat=t_lower,
+        upper_t_stat=t_upper,
+        lower_p_value=p_lower,
+        upper_p_value=p_upper,
+        tost_p_value=max(p_lower, p_upper),
+        equivalent=max(p_lower, p_upper) < 0.05,
+    )
+    return result
 
 
 # compute_synthetic_weights and _compute_synthetic_weights_numpy removed in the

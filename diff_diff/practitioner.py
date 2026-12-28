@@ -266,7 +266,9 @@ def _parallel_trends_step(staggered: bool = False) -> Dict[str, Any]:
         code=(
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(data, outcome='y', time='period',\n"
-            "                           treatment_group='treated')"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
+            "                           unit='unit_id')  # unit=: panel data only"
         ),
         step_name="parallel_trends",
     )
@@ -364,7 +366,9 @@ def _handle_did(results: Any):
             code=(
                 "from diff_diff import check_parallel_trends\n"
                 "pt = check_parallel_trends(data, outcome='y', time='period',\n"
-                "                           treatment_group='treated')"
+                "                           treatment_group='treated',\n"
+                "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
+                "                           unit='unit_id')  # unit=: panel data only"
             ),
             step_name="parallel_trends",
         ),
@@ -1925,7 +1929,8 @@ def _handle_cic(results: Any):
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(source_panel, outcome='y',\n"
             "                           time='period',\n"
-            "                           treatment_group='treated')"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2])  # your periods before treatment"
         )
     else:
         s3_why = (
@@ -1954,7 +1959,8 @@ def _handle_cic(results: Any):
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(source_panel, outcome='y',\n"
             "                           time='period',\n"
-            "                           treatment_group='treated')\n"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2])  # your periods before treatment\n"
             "# a mean-trend break here is NOT by itself evidence against CiC"
         )
 

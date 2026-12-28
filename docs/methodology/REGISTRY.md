@@ -44,6 +44,7 @@ This document provides the academic foundations and key implementation requireme
    - [RDDensityTest](#rddensitytest)
 5. [Diagnostics and Sensitivity](#diagnostics-and-sensitivity)
    - [PlaceboTests](#placebotests)
+   - [Pre-treatment trend checks](#pre-treatment-trend-checks)
    - [BaconDecomposition](#bacondecomposition)
    - [TWFE Weight Diagnostics](#twfe-weight-diagnostics)
    - [HonestDiD](#honestdid)
@@ -770,11 +771,8 @@ retired at 4.0 with it, row M-007 done).
   whose weights do not depend on the order). They count observed periods,
   so a category without rows is skipped as a missing year in a numeric column is. Where the
   periods are read from an ordered categorical, a row without a period is refused; the trend checks
-  leave it out when `pre_periods` is given, and `profile_panel` drops and counts it. The slopes of
-  `check_parallel_trends` measure time in declared steps, as they do in units of a numeric column.
-  `check_parallel_trends_robust` and `equivalence_test_trends` take changes between consecutive
-  periods with outcomes in both groups. With `unit=`, a unit must be observed at both ends of
-  the interval. An interval contributes only if both groups have such a unit.
+  leave it out when `pre_periods` is given, and `profile_panel` drops and counts it. The time
+  scale of the trend checks is in "Pre-treatment trend checks".
 
 *Inference:*
 - **Note:** Standard errors at the rounding level of the outcome are withheld, in static
@@ -7535,6 +7533,27 @@ where `ATT*_b` are the `B` valid permutation estimates and the `+1` includes the
 - [x] Fake-group never-treated `treatment` filter + degenerate `ValueError` + misuse `UserWarning`; backward-compatible without `treatment`: `TestPlaceboFakeGroup`
 - [x] Permutation NaN-decoupling + fail-closed `RuntimeError`: `TestPlaceboInferenceContracts`
 - [x] Functional coverage (dispatch routing, zero-SE / `<2`-LOO NaN-inference): `tests/test_diagnostics.py`
+
+---
+
+## Pre-treatment trend checks
+
+**Module:** `diff_diff/utils.py`: `check_parallel_trends`, `check_parallel_trends_robust`, `equivalence_test_trends`.
+
+**Scope:** Diagnostics for two groups with one adoption date, computed on the pre-treatment periods. They are not estimators, have no survey-weighted variant and are not valid for staggered adoption. The slope check and the equivalence test see linear differences in trends only.
+
+- **Note (sample, all three checks):** in this order: pre-period rows are kept; rows with a missing outcome, group or unit are dropped; any group value other than 0/1 or a boolean raises `ValueError`; with `unit=`, a group that changes within a unit raises `ValueError`, and several rows of a unit in a period are averaged; periods that only one group has are dropped, and with `unit=` also units left with fewer than two periods, until neither rule applies. Each step warns when it changes the data. What is left are the shared periods; all counts and positions refer to them.
+- **Note (slope check and equivalence test with `unit=`):** the trend difference is `b` in `y ~ unit effects + period effects + b * treated * t`, with CR2 standard errors clustered by unit and Bell-McCaffrey degrees of freedom. Shocks shared by the groups and unit levels drop out. On a balanced panel `b` and its SE equal those of a Welch test on the units' own OLS slopes; the degrees of freedom differ, since the Bell-McCaffrey ones depend on the design only. CR1 with G - 1 degrees of freedom was not used: with 2 treated units of 60 and 10 periods it rejected 33% of true nulls. `treated_trend` and `control_trend` come from a separate fit per group without period effects, so on unbalanced panels their difference need not equal `b`.
+- **Note (slope check and equivalence test without `unit=`):** OLS of the gap between the two group means on time, one observation per shared period, classical variance, `t(T - 2)`. This assumes that the errors of the gap are independent across periods and equally variable, and a `UserWarning` says so. With AR(1) errors of 0.7 within units (50 + 50 units, 10 periods) it rejected 31% of true nulls in 300 samples, against 5% with `unit=`. When the first and last of 10 periods have 1.5, 2 or 3 times the standard deviation of the others, it rejected about 8%, 10% and 14% of true nulls.
+- **Note (withheld inference of the regressions):** the difference is reported, and its SE, degrees of freedom, statistics and p-values are NaN, with one warning that gives the reason: fewer than two units in a group; a difference that is not identified without some single unit (checked by rank up to 50 units); undefined Bell-McCaffrey degrees of freedom; an SE of zero or at the rounding level (`RoundingScreen`, "Numerical conventions (all estimators)"); without `unit=`, fewer than three shared periods. The difference itself is NaN when it is not identified: fewer than two shared periods, or groups that do not overlap in time in a way that links their periods.
+- **Note (time scale):** `check_parallel_trends` measures time in units of the time column (declared steps for an ordered categorical). `equivalence_test_trends` uses the position among the shared periods, so a margin means "per period step" and date columns work.
+- **Note (equivalence margin):** TOST at 5% on `b`. With `unit=` the default margin is 0.5 standard deviations of the units' changes between consecutive shared periods, taken within group and pair of periods, `sqrt(sum of squared deviations / (changes - cells))`, so that neither a shared shock nor a real trend gap widens it. Without `unit=` there is no default and no verdict until the caller gives a margin: a margin taken from the gap shrinks with its own SE, and under equal trends one confirmed equivalence in 0% of samples with 5 periods and 97% with 10, whatever the number of units.
+- **Note (`check_parallel_trends_robust`):** uses each unit's changes between consecutive shared periods; a change across a period the unit misses is left out, since it spans more than one step. The groups are compared among units observed in the same shared periods (a stratum): with `n_t` treated and `n_c` comparison units in it, the changes of each group get the total weight `n_t * n_c / (n_t + n_c)` per pair of periods, normalised to 1 per group over all strata. A treated change thus weighs `n_c / (n_t + n_c)` and a comparison change `n_t / (n_t + n_c)`, and every pair of periods weighs the same in both groups. Without these weights, groups with equal changes in every stratum but different shares of early leavers would differ. A mean change per pair of periods is subtracted first, with weight `n_t * n_c / (n_t + n_c)^2` per change (the average weight over the shuffles, which does not depend on the labels). The distances, `mean_difference` and `variance_ratio` use the weights; the ratio is NaN when the comparison changes do not vary beyond rounding. With one stratum they are the unweighted statistics. The Wasserstein and Kolmogorov-Smirnov distances of the adjusted changes are compared with those after shuffling the group labels over whole units, `p = (1 + count) / (n_permutations + 1)`, with ties counted up to rounding. Labels are shuffled only among units observed in the same shared periods; units without a counterpart in the other group are left out of the distances and the shuffle, with a warning. Shuffling all units instead, with unweighted distances, rejected 9% (KS) and 15% (Wasserstein) of true nulls when half of the treated and 10% of the other units left half way and the noise grew over time.
+- **Note (null hypothesis of the shuffle):** the group labels are exchangeable among units with the same periods. The test therefore also rejects when only the spread of the changes differs.
+- **Note (withheld p-values of the shuffle):** both p-values are NaN and `parallel_trends_plausible` is None, with a warning: without `unit=` (the changes of two group means are not independent; the distances then describe those raw changes); with fewer than two units per group that have a usable change; with fewer than 19 shuffles, where the 5% level cannot be reached; with fewer than 40 distinct assignments of the labels (3 + 3 units have 20), a minimum we chose because a 5% test with so few possible p-values is not reliable; and when the adjusted changes do not vary beyond the rounding level.
+- **Note (which test the reports use):** `DiagnosticReport` calls the slope check with `unit=` when the data are a panel (the group is constant within units, and at least half of the units of either group are observed in two or more of the pre-periods both groups have), also when the panel is then too small for a test. Otherwise it uses the regression of the gap. The periods come from `pre_periods`, or from the `first_treat` column (periods before the earliest first treatment of any unit, so that no group is treated in them; no verdict if a row of the treated group has no first treatment). Without either there is no verdict: the fit does not store when treatment began, and the first half of all periods, the default of the three functions, can contain the treatment effect.
+
+**Simulation:** `benchmarks/python/simulate_trend_checks.py` (error rates, power, uneven exits, noisier end periods, CR1 with two treated units, and the panels of #1323).
 
 ---
 

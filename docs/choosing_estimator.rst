@@ -851,7 +851,8 @@ Common Pitfalls
    The parallel trends assumption is untestable in the post-period but can
    be assessed using pre-treatment data.
 
-   *Solution*: Use :func:`~diff_diff.check_parallel_trends` and
+   *Solution*: Use :func:`~diff_diff.check_parallel_trends` (with ``unit`` for
+   panel data) and
    :class:`~diff_diff.HonestDiD` for sensitivity analysis.
 
 4. **Inappropriate clustering**

@@ -878,7 +878,7 @@ def generate_panel_data(
     >>> from diff_diff.utils import check_parallel_trends
     >>> result = check_parallel_trends(data_parallel, outcome='outcome',
     ...                                time='period', treatment_group='treated',
-    ...                                pre_periods=[0, 1, 2, 3])
+    ...                                pre_periods=[0, 1, 2, 3], unit='unit')
     >>> result['parallel_trends_plausible']
     True
 
@@ -887,7 +887,7 @@ def generate_panel_data(
     >>> data_violation = generate_panel_data(parallel_trends=False, seed=42)
     >>> result = check_parallel_trends(data_violation, outcome='outcome',
     ...                                time='period', treatment_group='treated',
-    ...                                pre_periods=[0, 1, 2, 3])
+    ...                                pre_periods=[0, 1, 2, 3], unit='unit')
     >>> result['parallel_trends_plausible']
     False
     """

@@ -12,7 +12,8 @@ Parallel Trends Testing
 check_parallel_trends
 ~~~~~~~~~~~~~~~~~~~~~
 
-Test for parallel trends using pre-treatment data.
+Test whether the two groups have the same linear trend before treatment. Pass ``unit`` for
+panel data; for repeated cross-sections leave it out.
 
 .. autofunction:: diff_diff.check_parallel_trends
 
@@ -28,28 +29,33 @@ Example
        outcome='y',
        time='period',
        treatment_group='treated',
-       pre_periods=[0, 1, 2, 3]
+       pre_periods=[0, 1, 2, 3],
+       unit='unit'  # panel data only
    )
 
    print(f"t-statistic: {result['t_statistic']:.3f}")
    print(f"p-value: {result['p_value']:.3f}")
 
-   if result['p_value'] > 0.05:
-       print("Cannot reject parallel trends")
+   if result['parallel_trends_plausible'] is None:
+       print("No test possible, see the warning")
+   elif result['parallel_trends_plausible']:
+       print("Cannot reject equal trends")
    else:
        print("Evidence against parallel trends")
 
 check_parallel_trends_robust
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Robust parallel trends test using Wasserstein distance with permutation-based inference.
+Compare the distributions of the groups' outcome changes (Wasserstein and Kolmogorov-Smirnov
+distance), with p-values from shuffling the group labels over whole units. The p-values need
+``unit``.
 
 .. autofunction:: diff_diff.check_parallel_trends_robust
 
 equivalence_test_trends
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-Equivalence test for parallel trends (TOST procedure).
+Test whether the difference in trends is smaller than a margin (TOST procedure).
 
 .. autofunction:: diff_diff.equivalence_test_trends
 
@@ -60,17 +66,19 @@ Example
 
    from diff_diff import equivalence_test_trends
 
-   # Test if pre-trends are equivalent to zero within bounds
+   # Test if the difference in trends is smaller than a margin
    result = equivalence_test_trends(
        data,
        outcome='y',
        time='period',
        treatment_group='treated',
-       equivalence_margin=0.5  # Effect size bound
+       pre_periods=[0, 1, 2, 3],
+       unit='unit',  # panel data only
+       equivalence_margin=0.5  # largest negligible difference in trends per period
    )
 
    if result['equivalent']:
-       print("Pre-trends are practically equivalent to zero")
+       print("The difference in trends is smaller than the margin")
 
 Wild Cluster Bootstrap
 ----------------------
