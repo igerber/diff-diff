@@ -414,6 +414,7 @@ class SurveyDesign:
             n_psu=n_psu,
             lonely_psu=self.lonely_psu,
             nest=self.nest,
+            stratum_labels=stratum_labels,
         )
 
     def subpopulation(
@@ -592,6 +593,12 @@ class ResolvedSurveyDesign:
     # `_inject_cluster_as_psu` honors `nest` when substituting cluster=<col>
     # for an absent PSU column).
     nest: bool = False
+    # The user's label of each code in `strata`, for messages: position = code.
+    stratum_labels: Optional[Tuple[Any, ...]] = None
+
+    def stratum_label(self, code: Any) -> Any:
+        """The user's label of a stratum code (the code itself without labels)."""
+        return _stratum_label(self.stratum_labels, code)
 
     @property
     def uses_replicate_variance(self) -> bool:
@@ -686,6 +693,7 @@ class ResolvedSurveyDesign:
             replicate_rscales=self.replicate_rscales,
             mse=self.mse,
             nest=self.nest,
+            stratum_labels=self.stratum_labels,
         )
 
     def subset_to_units_by_row_idx(
@@ -1295,6 +1303,7 @@ def collapse_survey_to_unit_level(resolved_survey, df, unit_col, all_units):
         replicate_rscales=resolved_survey.replicate_rscales,
         mse=resolved_survey.mse,
         nest=resolved_survey.nest,
+        stratum_labels=resolved_survey.stratum_labels,
     )
 
 
@@ -1539,8 +1548,8 @@ def _inject_cluster_as_psu(resolved, cluster_ids):
 
     # The variance of a replicate-weight fit does not use the PSUs
     if not resolved.uses_replicate_variance:
-        _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes)
-        _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu)
+        _check_fpc_covers_psus(resolved.fpc, resolved.strata, codes, resolved.stratum_labels)
+        _warn_lonely_psu(resolved.strata, codes, resolved.lonely_psu, resolved.stratum_labels)
     return replace(resolved, psu=codes, n_psu=n_clusters)
 
 
