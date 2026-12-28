@@ -1440,6 +1440,21 @@ class PowerAnalysis:
                 stacklevel=3,
             )
 
+    def _warn_if_wrong_direction(self, effect_size: float) -> None:
+        """Warn if a one-sided test cannot detect an effect of this sign."""
+        if (self.alternative == "less" and effect_size > 0) or (
+            self.alternative == "greater" and effect_size < 0
+        ):
+            expected = "negative" if self.alternative == "less" else "positive"
+            warnings.warn(
+                f"effect_size={effect_size} is against the direction of the test "
+                f"(alternative='{self.alternative}'), so no sample size gives the target "
+                f"power for it. The required sample size is for a {expected} effect of "
+                f"the same size.",
+                UserWarning,
+                stacklevel=3,
+            )
+
     @staticmethod
     def _validate_design_params(n_pre: int, n_post: int, rho: float) -> None:
         """Validate analytical-power inputs for the Burlig (2020) Eq. 2 variance.
@@ -1833,6 +1848,10 @@ class PowerAnalysis:
         ----------
         effect_size : float
             Treatment effect to detect.
+            For a one-sided test, give it the sign of the test: negative for
+            ``alternative="less"``, positive for ``"greater"``. The other sign
+            gives a warning, and the result is for an effect of the same size
+            in the direction of the test.
         sigma : float
             Standard deviation of the outcome around its group-by-period mean,
             stable differences between units included. Do not combine an SD
@@ -1863,6 +1882,7 @@ class PowerAnalysis:
         >>> print(f"Required N: {results.required_n}")
         """
         self._validate_deff(deff)
+        self._warn_if_wrong_direction(effect_size)
         T = n_pre + n_post
         design = "panel" if T > 2 else "basic_did"
 

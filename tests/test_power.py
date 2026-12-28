@@ -280,6 +280,33 @@ class TestPowerAnalysis:
 
         assert result_less.power > result_two_neg.power
 
+    @pytest.mark.parametrize(
+        "alternative, effect_size, expected",
+        [("less", 5.0, "negative"), ("greater", -5.0, "positive")],
+    )
+    def test_sample_size_warns_against_test_direction(self, alternative, effect_size, expected):
+        """A one-sided test has no required N for an effect of the other sign (#1335)."""
+        pa = PowerAnalysis(alternative=alternative)
+        message = rf"alternative='{alternative}'.*for a {expected} effect"
+
+        with pytest.warns(UserWarning, match=message):
+            result = pa.sample_size(effect_size=effect_size, sigma=10.0)
+        with pytest.warns(UserWarning, match=message):
+            pa.sample_size_curve(effect_size=effect_size, sigma=10.0)
+
+        # The reported N is the one for the same size in the direction of the test.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            aligned = pa.sample_size(effect_size=-effect_size, sigma=10.0)
+        assert result.required_n == aligned.required_n
+
+    @pytest.mark.parametrize("effect_size", [5.0, -5.0])
+    def test_two_sided_sample_size_does_not_warn(self, effect_size):
+        """Both signs are in the direction of a two-sided test."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            PowerAnalysis().sample_size(effect_size=effect_size, sigma=10.0)
+
     def test_negative_effect_size(self):
         """Test power calculation with negative effect sizes."""
         pa = PowerAnalysis()
