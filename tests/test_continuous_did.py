@@ -2443,7 +2443,10 @@ class TestLeverageCorrection:
             )
             assert res.dose_response_att.effects[0] == pytest.approx(1.0)
             ses.append(res.dose_response_att.se[0])
-        assert np.isnan(ses[0]) and ses[1] > 0
+            row = res.dose_response_att.to_dataframe().iloc[0]
+            inference = row[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)
+            assert np.isfinite(inference).all() if noise else np.isnan(inference).all()
+        assert (np.isnan(ses[0]) if n_boot else ses[0] == 0) and ses[1] > 0
 
     @pytest.mark.parametrize("n_boot", [0, 199])
     @pytest.mark.parametrize("step", [2.0**-10, 2.0**-16, 2.0**-20])
@@ -2604,25 +2607,39 @@ class TestLeverageCorrection:
         assert np.isnan(rows[1.55e8]).all() and np.isnan(rows[2.0**32]).all()
 
     @pytest.mark.parametrize("n_boot", [0, 199])
-    def test_spread_of_the_draws_at_zero_design_variance_is_rounding(self, n_boot):
-        """Changes constant within strata: the design variance is exactly zero.
-        Nearly equal doses blow the draws' rounding up to an SD of 2.6e-10."""
+    @pytest.mark.parametrize("gap", [2.0**-11, 0.5])
+    @pytest.mark.parametrize("m", [3, 15, 16, 21])
+    def test_rounding_is_not_variation_within_strata(self, m, gap, n_boot):
+        """Changes constant within strata: the design variance is zero. Nearly
+        equal doses blow up the rounding of the strata's means and the draws."""
         from diff_diff import SurveyDesign
 
-        dose = np.repeat([0.5, 0.5 + 2.0**-11, 0.5 + 2.0**-10, 4.0], 32)
-        stratum = np.repeat(np.arange(10), 16)
-        change = np.where(stratum % 2 == 0, -1.0, 1.0) + np.r_[dose - 3.0, np.zeros(32)]
-        data, _, _ = self._panel(dose, 32, 0, s=stratum, N=np.full(160, 32.0))
-        data["outcome"] = np.r_[np.zeros(160), change]
-        design = SurveyDesign(strata="s", fpc="N")
-        res = self._fit(data, [3.0], design, n_bootstrap=n_boot, seed=7)
-        for curve in (res.dose_response_att, res.dose_response_acrt):
-            row = curve.to_dataframe().iloc[0]
-            assert row["se"] == 0 if n_boot == 0 else np.isnan(row["se"])
-            assert np.isnan(
-                row[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)
-            ).all()
-        assert np.isnan([res.overall_acrt_p_value, *res.overall_acrt_conf_int]).all()
+        dose = np.repeat([0.5, 0.5 + gap, 0.5 + 2 * gap, 4.0], 2 * m)
+        stratum = np.repeat(np.arange(10), m)
+        sign = np.where(stratum % 2 == 0, -1.0, 1.0)
+        noise = 1e-3 * np.random.default_rng(m).normal(size=10 * m)
+        for step, weight in ((1.0, 1.0), (1.1 / 3, 1.7)):
+            w = np.where(sign < 0, 1.0, weight)
+            data, _, _ = self._panel(dose, 2 * m, 0, s=stratum, w=w)
+            design = SurveyDesign(strata="s", weights="w")
+            for real in (0.0, 1.0):
+                change = sign * step + np.r_[dose - 3.0, np.zeros(2 * m)] + real * noise
+                data["outcome"] = np.r_[np.zeros(10 * m), change]
+                res = self._fit(data, [1.0, 3.0], design, n_bootstrap=n_boot, seed=7)
+                rows = [
+                    curve.to_dataframe()[
+                        ["se", "t_stat", "p_value", "conf_int_lower", "conf_int_upper"]
+                    ].to_numpy(dtype=float)
+                    for curve in (res.dose_response_att, res.dose_response_acrt)
+                ]
+                overall = [res.overall_acrt_se, res.overall_acrt_t_stat, res.overall_acrt_p_value]
+                rows.append([overall + list(res.overall_acrt_conf_int)])
+                values = np.vstack(rows)
+                if real:
+                    assert (values[:, 0] > 0).all() and np.isfinite(values[:, 2:]).all()
+                else:
+                    assert np.isnan(values[:, 1:]).all()
+                    assert np.isnan(values[:, 0]).all() if n_boot else (values[:, 0] == 0).all()
 
     def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
         """Placebo cells need it for exactly fitted units only."""

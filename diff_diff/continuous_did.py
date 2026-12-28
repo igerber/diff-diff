@@ -5299,6 +5299,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             cutoff = cutoff * np.concatenate([[1.0, slope[0]], np.ones(n_grid), slope[1]])
             for j in range(1, n_cols):
                 v = compute_survey_if_variance(_pad_to_design(psi[:, j], design), design)
+                # Variation at the rounding level of the scores themselves (the
+                # strata's means are rounded) is none.
+                if v <= ROUNDING_SE_RTOL**2 * float(np.sum(psi[:, j] ** 2)):
+                    psi[:, j], v = 0.0, 0.0
                 v += float(np.sum(m_term[:, j] ** 2))
                 fixed[j] = not v > cutoff[j] ** 2
                 if not fixed[j]:
