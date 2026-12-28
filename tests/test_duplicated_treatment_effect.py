@@ -27,6 +27,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import DifferenceInDifferences, SurveyDesign, TwoWayFixedEffects
+from diff_diff.linalg import _unidentified_effects
 from tests.conftest import assert_nan_inference
 
 NOT_IDENTIFIED = "Treatment effect cannot be identified due to collinearity"
@@ -459,3 +460,18 @@ def test_a_covariate_that_the_fixed_effects_nearly_span_keeps_the_effect(own):
         assert dummies.att == pytest.approx(absorbed.att, abs=1e-6)
         d["policy"] = 1.0 * d.treated * d.post
         _assert_withheld(_fit(d, ["log_gdp", "policy"], fixed_effects=["state", "t"])[0])
+
+
+def test_rows_without_weight_do_not_change_the_check():
+    """Neither the number of such rows nor what they hold plays a role."""
+    rng = np.random.default_rng(0)
+    x = np.column_stack([np.ones(40), np.arange(40) % 2, rng.normal(size=40)])
+    x = np.column_stack([x, 1e-10 * x[:, 1] + x[:, 2]])
+    coefficients = np.array([1.0, 1.0, 1.0, np.nan])
+    alone = _unidentified_effects(x, coefficients, [0, 1, 2], np.ones(40))
+    padded = np.vstack([x, rng.normal(size=(4000, 4))])
+    weights = np.r_[np.ones(40), np.zeros(4000)]
+    np.testing.assert_array_equal(
+        _unidentified_effects(padded, coefficients, [0, 1, 2], weights), alone
+    )
+    assert alone.tolist() == [False, True, True]

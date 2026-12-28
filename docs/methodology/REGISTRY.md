@@ -322,9 +322,9 @@ where τ is the ATT.
 - **Note (deviation from R):** a treatment effect that a covariate or fixed effect duplicates is not
   reported. When the solver leaves out a column, that column is a combination of the kept ones. If the
   interaction has a share in it (a "policy active" column equal to treated x post, half of it, or its
-  difference from another regressor), only the sum of the two effects is identified, and which of the
-  columns is left out is an accident of the pivoting. `lm()` and `feols()` drop one column and report
-  the sum on the other. `DifferenceInDifferences` returns NaN for the effect and its inference and
+  difference from another regressor), only a combination of the two effects is identified (their sum
+  when the columns are equal), and which of the columns is left out is an accident of the pivoting.
+  `lm()` and `feols()` drop one column and report the combination on the other. `DifferenceInDifferences` returns NaN for the effect and its inference and
   `TwoWayFixedEffects` raises `ValueError`, as each does when the interaction itself is the column left
   out; in event-study mode the affected periods are NaN. `"warn"` adds a warning that names the columns
   left out, `"error"` raises, `"silent"` returns the NaN without a warning (static `TwoWayFixedEffects`

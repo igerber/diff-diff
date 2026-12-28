@@ -369,7 +369,11 @@ def _unidentified_effects(
     if not left_out.any() or left_out.all():
         return left_out[cols]
     # The solver sees weighted rows: one without weight separates nothing
-    rows = X if weights is None else X * np.sqrt(weights)[:, np.newaxis]
+    if weights is None:
+        rows = X
+    else:
+        counted = weights > 0
+        rows = X[counted] * np.sqrt(weights[counted])[:, np.newaxis]
     return _confounded_columns(rows, coefficients)[cols]
 
 
