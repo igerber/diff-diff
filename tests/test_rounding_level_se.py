@@ -345,10 +345,8 @@ class TestNothingElseChanges:
             surface = results.aggregate("event_study")
         messages = [str(w.message) for w in record]
         assert not any(TEXT in m for m in messages)
-        # The reference rows' zero draws keep their own warning. Staggered
-        # TripleDifference stores no reference cells.
-        zero_draws = any("had non-finite or zero bootstrap SE" in m for m in messages)
-        assert zero_draws == (estimator is dd.CallawaySantAnna)
+        # The reference rows' zero draws keep their own warning.
+        assert any("had non-finite or zero bootstrap SE" in m for m in messages)
         assert np.isfinite(results.p_value)
         assert np.isfinite(surface.p_value).sum() >= len(surface.p_value) - 1
 

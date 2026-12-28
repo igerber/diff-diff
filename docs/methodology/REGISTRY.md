@@ -5114,6 +5114,34 @@ shared verbatim.
   `>= 0` check is superseded (its message text changed, and `None`/str now
   raise `ValueError` instead of a raw `TypeError`). Policy suite:
   `tests/test_anticipation_policy.py` (roster-guarded).
+- **Note (base period on panels with gaps):** the staggered engine picks base
+  periods from the observed periods with the rule and the code of
+  `CallawaySantAnna` (`staggered.select_base_period`; see "Positional
+  (sorted-index) selection" there). The base of a cohort is the last observed
+  period before `g - anticipation`. Under `base_period="varying"` a pre-treatment
+  cell uses the last observed period before `t`. Without gaps these are
+  `g - 1 - anticipation` and `t - 1`. If the panel ends before
+  `g - 1 - anticipation`, the base is its last period: under the universal base such
+  a cohort now has pre-treatment cells (it had none), but no post-treatment ones. The engine used to look for those labels
+  themselves, so a panel with a skipped year lost the cohort treated right after
+  the gap, and a two-yearly panel could not be fitted (#1215). Event times stay
+  label differences (`t - g`), so two-yearly data has 0, 2, 4, ...
+  A cohort with no observed period before `g - anticipation` has no base and is
+  left out of the ATT, with a `UserWarning` that names it. Under the varying base
+  the first observed period has no earlier period and gets no cell, without a
+  warning, as in `CallawaySantAnna`.
+- **Note:** Inside the anticipation window (`g - anticipation <= t < g`) the varying
+  base differs from `CallawaySantAnna`: this engine measures these cells from the
+  cohort's base, as it does the post-treatment cells they are averaged with in the
+  ATT; `CallawaySantAnna` measures them from the period before `t`.
+- **Note:** Under `base_period="universal"` the base of each estimated cohort is a zero
+  reference cell (`att = 0`, `se = NaN`, `is_reference`) at event time `base - g` in
+  `group_time_effects` and in the event study, by the rule and the code of
+  `CallawaySantAnna` ("Universal-mode zero reference cells"), weighted by the
+  cohort's eligible-treated mass like its other cells. On a panel with gaps the
+  bases can lie at different event times. Then one cohort's zero is averaged with
+  another cohort's estimate at the same event time, and `reference_event_times`
+  has more than one entry.
 - **Note (degenerate enabling cohorts are reported, not hidden):** a positive
   `first_treat` cohort whose units are ALL `partition == 0` cannot identify
   `ATT(g,t)` — the DDD contrast needs the eligible-treated cell — so it
@@ -5124,8 +5152,8 @@ shared verbatim.
   metadata advertised. Now a `UserWarning` names the cohort, its unit count and
   the consequence, and `groups` is derived from the cohorts that actually
   produced a `(g, t)` cell — so it is honest for every drop-out reason (no
-  eligible treated units, no valid comparison cohort, all base periods outside
-  the panel), not just this one. **The estimate is deliberately unchanged:** it
+  eligible treated units, no valid comparison cohort, no observed period before
+  `g - anticipation`), not just this one. **The estimate is deliberately unchanged:** it
   remains valid for the cohorts that do identify, and this engine already
   warns-and-skips rather than raising for unidentified CELLS, so raising for a
   cohort would have been the odd one out. Pre-existing behavior of the
