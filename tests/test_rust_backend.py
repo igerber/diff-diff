@@ -21,6 +21,7 @@ import pytest
 from diff_diff import HAS_RUST_BACKEND
 from diff_diff._backend import _rust_demean_map as _demean_map_symbol
 from tests.conftest import paired_clusters
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 
 @pytest.mark.skipif(not HAS_RUST_BACKEND, reason="Rust backend not available")
@@ -3128,9 +3129,10 @@ class TestDemeanMapKernel:
         assert calls["numpy"] == 1
         assert np.abs(out["y_dm"].values.mean()) < 1e-12
 
-    def test_nonconvergence_warning_parity_under_rust(self):
+    def test_nonconvergence_warning_parity_under_rust(self, monkeypatch):
         """Same 'did not converge' warning, same variable names, via the
         rust dispatch path."""
+        refuse_fe_system(monkeypatch)
         from diff_diff.utils import demean_by_groups
 
         rng = np.random.default_rng(9)
@@ -3308,6 +3310,7 @@ class TestDemeanMapKernel:
 
         monkeypatch.delenv("DIFF_DIFF_DEMEAN_CHUNK_COLS", raising=False)
         monkeypatch.setattr(utils_mod, "_DEMEAN_MAP_CHUNK_COLS", 2)
+        refuse_fe_system(monkeypatch)
         rng = np.random.default_rng(15)
         df = pd.DataFrame(
             {
