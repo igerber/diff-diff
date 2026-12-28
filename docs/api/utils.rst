@@ -13,7 +13,8 @@ check_parallel_trends
 ~~~~~~~~~~~~~~~~~~~~~
 
 Test whether the two groups have the same linear trend before treatment. Pass ``unit`` for
-panel data; for repeated cross-sections leave it out.
+panel data; for repeated cross-sections leave it out. Pass ``cluster`` as well if your main fit
+is clustered above the unit, for example counties by state.
 
 .. autofunction:: diff_diff.check_parallel_trends
 

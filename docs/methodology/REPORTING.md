@@ -413,6 +413,11 @@ what is reconciled.
   either group are observed in two or more of the pre-periods that both groups
   have. This decides which test fits the data, not whether it can run: a
   panel with one treated unit stays with `unit=` and is `inconclusive`.
+  If the fit is clustered by another column than `unit` (`cluster_name` of the
+  results, wild cluster bootstrap included), that column is passed as
+  `cluster=`. If `data` lack it, or it changes within a unit, the section is
+  `inconclusive` with a `reason`; the check does not fall back to clustering
+  by unit, which rejects equal trends too often when a cluster shares shocks.
   Otherwise (no `unit`, or repeated cross-sections, also when a few IDs occur
   twice) the helper tests the gap between the group means. If `unit` was
   passed, the section's warning says why the data do not look like a panel.

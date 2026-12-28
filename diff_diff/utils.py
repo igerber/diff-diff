@@ -1961,12 +1961,14 @@ class _TrendSample(NamedTuple):
     unit: Optional[np.ndarray]  # integer codes
     labels: List[Any]  # the shared periods in order
     is_panel: bool  # whether at least half of the units of either group are seen repeatedly
+    cluster: Optional[np.ndarray]  # integer codes; the units without a coarser level
+    level: str = "unit"  # what the clusters are, for the reasons
 
-    def units_per_group(self) -> Tuple[int, int]:
-        """Number of treated and of comparison units."""
-        assert self.unit is not None
-        treated = self.treated[np.unique(self.unit, return_index=True)[1]]
-        return int(treated.sum()), int((~treated).sum())
+    def clusters_per_group(self) -> Tuple[int, int]:
+        """Number of clusters with treated and with comparison units (one can have both)."""
+        assert self.cluster is not None
+        treated, control = (len(np.unique(self.cluster[g])) for g in (self.treated, ~self.treated))
+        return treated, control
 
 
 class _TrendFit(NamedTuple):
@@ -1982,6 +1984,10 @@ class _GroupChangesWithinUnit(ValueError):
     """The rows of a unit belong to both groups, so the units cannot be followed."""
 
 
+class _ClusterChangesWithinUnit(ValueError):
+    """The rows of a unit belong to several clusters."""
+
+
 def _trend_sample(
     data: pd.DataFrame,
     outcome: str,
@@ -1990,14 +1996,16 @@ def _trend_sample(
     unit: Optional[str],
     pre_periods: Optional[List[Any]],
     caller: str,
+    cluster: Optional[str] = None,
 ) -> _TrendSample:
     """Select the rows of a trend check and warn about every row, period or unit left out."""
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
-    )
+    columns = {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    _require_columns(data, {**columns, "cluster": cluster})
     from diff_diff._input_boundary import _outcome_to_float64, readable_keys
 
-    names = [c for c in dict.fromkeys([time, unit, treatment_group, outcome]) if c is not None]
+    if cluster == unit:
+        cluster = None
+    names = [c for c in dict.fromkeys([*columns.values(), cluster]) if c is not None]
     data = readable_keys(data, names, owner=caller, unit=unit)[names]
     data = without_unordered_categories(data, time)
     if pre_periods is None:
@@ -2011,6 +2019,7 @@ def _trend_sample(
             "group": pre[treatment_group].astype(object).to_numpy(),
             "period": pd.Index(labels).get_indexer(pre[time]),
             "unit": 0 if unit is None else pd.factorize(pre[unit], sort=True)[0],
+            "cluster": 0 if cluster is None else pd.factorize(pre[cluster], sort=True)[0],
         }
     )
 
@@ -2040,8 +2049,12 @@ def _trend_sample(
                 f"treatment_group column '{treatment_group}' changes within a unit of '{unit}'. "
                 "It must say whether the unit belongs to the treated group, in every period."
             )
+        if cluster is not None:
+            rows = without_missing(rows, rows["cluster"] < 0, cluster)
         n_rows = len(rows)
-        rows = rows.groupby(["unit", "period"], as_index=False).mean()
+        cells = rows.groupby(["unit", "period"])
+        first, last = (cells["cluster"].agg(end).to_numpy() for end in ("min", "max"))
+        rows = cells.mean().reset_index()
         if len(rows) < n_rows:
             note(
                 f"averaged the outcomes of units with several rows in a period ({n_rows} rows, "
@@ -2051,7 +2064,7 @@ def _trend_sample(
     y, treated = rows["y"].to_numpy(), rows["group"].to_numpy() == 1
     period, units = rows["period"].to_numpy(), rows["unit"].to_numpy()
     n_periods, one_group, n_dropped = len(np.unique(period)), set(), 0
-    is_panel = None
+    is_panel, used = None, np.arange(len(rows))
     while True:
         by_group = [np.bincount(period[g], minlength=len(labels)) > 0 for g in (treated, ~treated)]
         one_group.update(np.flatnonzero(by_group[0] != by_group[1]))
@@ -2067,6 +2080,7 @@ def _trend_sample(
         if keep.all():
             break
         y, treated, period, units = y[keep], treated[keep], period[keep], units[keep]
+        used = used[keep]
     if one_group:
         named = [str(labels[i]) for i in sorted(one_group)]
         shown = ", ".join(named[:5]) + (", ..." if len(named) > 5 else "")
@@ -2081,7 +2095,22 @@ def _trend_sample(
         )
     shared, period = np.unique(period, return_inverse=True)
     codes = None if unit is None else np.unique(units, return_inverse=True)[1]
-    return _TrendSample(y, treated, period, codes, [labels[i] for i in shared], bool(is_panel))
+    sample = _TrendSample(
+        y, treated, period, codes, [labels[i] for i in shared], bool(is_panel), codes
+    )
+    if cluster is None:
+        return sample
+    # Rows are sorted by unit, so a unit's clusters are those of its neighbouring rows.
+    first, last = first[used], last[used]
+    same_unit = np.diff(units) == 0
+    if (first != last).any() or (np.diff(first)[same_unit] != 0).any():
+        raise _ClusterChangesWithinUnit(
+            f"cluster column '{cluster}' changes within a unit of '{unit}'. Clusters must contain "
+            "whole units."
+        )
+    return sample._replace(
+        cluster=np.unique(first, return_inverse=True)[1], level=f"'{cluster}' cluster"
+    )
 
 
 def _usable_trend_unit(
@@ -2140,19 +2169,22 @@ def _checked_fit(slope: float, se: float, df: float, y: np.ndarray, t: np.ndarra
 
 
 def _clustered_slope(
-    x: np.ndarray, y: np.ndarray, unit: np.ndarray, with_df: bool = True
+    x: np.ndarray, y: np.ndarray, cluster: np.ndarray, with_df: bool = True
 ) -> Tuple[float, float, float]:
-    """First coefficient of OLS on unit-demeaned columns, its CR2 SE by unit and its df."""
+    """First coefficient of OLS on unit-demeaned columns, its CR2 SE by cluster and its df.
+
+    The clusters contain whole units, so the unit effects need no columns of their own.
+    """
     bread = x.T @ x
     coefficients = np.linalg.solve(bread, x.T @ y)
     contrast = np.eye(x.shape[1])[:, : int(with_df)]
-    if unit.min() == unit.max():
+    if cluster.min() == cluster.max():
         return float(coefficients[0]), np.nan, np.nan
     with warnings.catch_warnings():
         # Undefined degrees of freedom are reported by the caller.
         warnings.simplefilter("ignore")
         vcov, df = _compute_cr2_bm_vcov_and_dof(
-            x, unit, bread, contrast, residuals=y - x @ coefficients
+            x, cluster, bread, contrast, residuals=y - x @ coefficients
         )
     assert vcov is not None
     return (
@@ -2171,12 +2203,12 @@ def _within_unit(x: np.ndarray, unit: np.ndarray) -> np.ndarray:
 
 
 def _trend_gap_by_unit(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
-    """``y ~ unit effects + period effects + b * treated * t``, clustered by unit (CR2).
+    """``y ~ unit effects + period effects + b * treated * t``, clustered (CR2).
 
     ``steps`` is the time of each shared period.
     """
-    assert sample.unit is not None
-    n_periods, unit = len(sample.labels), sample.unit
+    assert sample.unit is not None and sample.cluster is not None
+    n_periods, unit, cluster = len(sample.labels), sample.unit, sample.cluster
     if n_periods < 2:
         return _no_trend(
             "no two periods are left in which units of both groups are observed repeatedly. If "
@@ -2197,12 +2229,12 @@ def _trend_gap_by_unit(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
             "so the difference in trends is not identified"
         )
     x = np.delete(x, _detect_rank_deficiency(x[:, 1:])[1] + 1, axis=1)
-    slope, se, df = _clustered_slope(x, _within_unit(sample.y, unit), unit)
-    n_units, problem = unit.max() + 1, None
-    if min(sample.units_per_group()) < 2:
-        problem = "a group has fewer than two units"
-    elif n_units <= 50 and not all(identified(x[unit != u]) for u in range(n_units)):
-        problem = "the difference in trends rests on a single unit"
+    slope, se, df = _clustered_slope(x, _within_unit(sample.y, unit), cluster)
+    n_clusters, problem = cluster.max() + 1, None
+    if min(sample.clusters_per_group()) < 2:
+        problem = f"a group has fewer than two {sample.level}s"
+    elif n_clusters <= 50 and not all(identified(x[cluster != c]) for c in range(n_clusters)):
+        problem = f"the difference in trends rests on a single {sample.level}"
     if problem is not None and np.isfinite(slope):
         fit = _TrendFit(slope, np.nan, np.nan, problem)
     else:
@@ -2244,17 +2276,20 @@ def _trend_gap_by_period(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
 
 def _own_trends(sample: _TrendSample, steps: np.ndarray) -> List[Tuple[float, float]]:
     """Slope and SE of the treated and of the comparison group, each fitted on its own."""
-    if sample.unit is None:
+    if sample.unit is None or sample.cluster is None:
         fits = [_line(steps, means, sample.y) for means in _period_means(sample)]
         return [(fit.slope, fit.se) for fit in fits]
     if len(steps) < 2:
         return [(np.nan, np.nan)] * 2
     out = []
     for group in (sample.treated, ~sample.treated):
-        t, y, unit = steps[sample.period[group]], sample.y[group], sample.unit[group]
-        unit = np.unique(unit, return_inverse=True)[1]
+        t, y = steps[sample.period[group]], sample.y[group]
+        unit, cluster = (
+            np.unique(codes[group], return_inverse=True)[1]
+            for codes in (sample.unit, sample.cluster)
+        )
         x = _within_unit(t[:, None], unit)
-        slope, se, _ = _clustered_slope(x, _within_unit(y, unit), unit, with_df=False)
+        slope, se, _ = _clustered_slope(x, _within_unit(y, unit), cluster, with_df=False)
         out.append((slope, _screened_se(se, y, t)))
     return out
 
@@ -2320,6 +2355,7 @@ def check_parallel_trends(
     treatment_group: str,
     pre_periods: Optional[List[Any]] = None,
     unit: Optional[str] = None,
+    cluster: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Test whether the two groups have the same linear trend before treatment.
@@ -2327,7 +2363,9 @@ def check_parallel_trends(
     With panel data, pass ``unit``. The difference in trends then comes from a regression
     with unit and period effects, and its standard error is clustered by unit (CR2 with
     Bell-McCaffrey degrees of freedom). Shocks that hit both groups in a period, and level
-    differences between units, do not affect the test.
+    differences between units, do not affect the test. If shocks or trends are common to larger
+    clusters of units, such as the counties of a state, pass ``cluster`` too: clustered by unit,
+    the test then rejects equal trends too often.
 
     Without ``unit``, the gap between the two group means is regressed on time, with one
     observation per period. This assumes that the errors of the gap are independent across
@@ -2354,6 +2392,9 @@ def check_parallel_trends(
     unit : str, optional
         Name of the unit identifier column. Pass it for panel data only. Several rows of a
         unit in one period are averaged.
+    cluster : str, optional
+        Name of the column to cluster the standard errors by, instead of by unit. Use the
+        clusters of your main fit. It needs ``unit``, and every unit must belong to one cluster.
 
     Returns
     -------
@@ -2371,15 +2412,21 @@ def check_parallel_trends(
 
     Notes
     -----
-    Rows with a missing outcome, group or unit, periods that only one group has, and units
-    seen in fewer than two of the shared periods are left out, with a warning.
+    Rows with a missing outcome, group, unit or cluster, periods that only one group has, and
+    units seen in fewer than two of the shared periods are left out, with a warning.
 
     The inference is NaN, with a warning that gives the reason, when a group has fewer than
-    two units, when the result rests on a single unit, when the outcome has no variation
-    around the trends, and without ``unit`` when the groups share fewer than three periods.
+    two units (with ``cluster``: units in fewer than two clusters), when the result rests on a
+    single unit or cluster, when the outcome has no variation around the trends, and without
+    ``unit`` when the groups share fewer than three periods.
     """
     caller = "check_parallel_trends"
-    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller)
+    if cluster is not None and unit is None:
+        raise ValueError(
+            f"{caller}: cluster= needs unit=. Without unit= the test uses one gap between the "
+            "group means per period, which leaves no clusters to follow."
+        )
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller, cluster)
     column = data[time]
     labels = pd.Index(sample.labels)
     if is_ordered_categorical(column):

@@ -27,6 +27,7 @@ from diff_diff import (
 from diff_diff.utils import safe_inference
 
 HAS_UNIT = "unit" in inspect.signature(check_parallel_trends).parameters
+HAS_CLUSTER = "cluster" in inspect.signature(check_parallel_trends).parameters
 SHUFFLES = 199
 
 
@@ -100,6 +101,35 @@ def run_checks(task):
     row["mean diff."] = robust["mean_difference"]
     row["no p"] = float(np.isnan(out["KS, unit="]))
     return row
+
+
+def state_panel(seed, states, trend, gap=0.0):
+    """States of 10 counties, 6 periods, half of the states treated.
+
+    Counties share state-period shocks (SD 0.3) and a state trend (SD ``trend``).
+    """
+    rng = np.random.default_rng(seed)
+    state, unit, t = (i.ravel() for i in np.indices((states, 10, 6)))
+    treated = (state < states // 2).astype(int)
+    y = rng.normal(size=len(t)) + 0.3 * rng.normal(size=(states, 6))[state, t]
+    y += (trend * rng.normal(size=states)[state] + gap * treated) * t
+    return pd.DataFrame(
+        {"unit": 10 * state + unit, "state": state, "t": t, "treated": treated, "y": y}
+    )
+
+
+def rejects_by_cluster(task):
+    seed, kw = task
+    d = state_panel(seed, **kw)
+    p = []
+    for cluster in (None, "state"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = check_parallel_trends(
+                d, "y", "t", "treated", list(range(6)), unit="unit", cluster=cluster
+            )
+        p.append(res["p_value"])
+    return np.array(p) <= 0.05
 
 
 def slope_without_units(task):
@@ -186,6 +216,19 @@ def main():
             tasks = [(seed, {"ends": ends}) for seed in range(runs)]
             rate = np.mean(pool.map(slope_without_units, tasks, chunksize=50))
             print(f"slope without unit=, SD of the end periods x {ends}: {rate:.1%}")
+        if HAS_CLUSTER:
+            runs = args.runs or 1000
+            print(f"\nCounties in states, slope check rejects at 5% ({runs} runs per row)")
+            for name, kw in (
+                ("shared shocks", dict(trend=0.0)),
+                ("shocks and state trends", dict(trend=0.2)),
+                ("shocks and state trends, gap 0.3", dict(trend=0.2, gap=0.3)),
+            ):
+                for states in (6, 10, 20, 40):
+                    tasks = [(seed, dict(kw, states=states)) for seed in range(runs)]
+                    unit, state = np.mean(pool.map(rejects_by_cluster, tasks, chunksize=20), axis=0)
+                    print(f"{name}, {states} states: by county {unit:.1%}, by state {state:.1%}")
+        runs = args.runs or 4000
         rate = np.mean(pool.map(cr1_rejects, range(runs), chunksize=50))
         print(f"CR1 with G - 1 df, 2 treated of 60 units: {rate:.1%}", flush=True)
 

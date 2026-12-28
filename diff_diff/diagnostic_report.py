@@ -431,7 +431,9 @@ class DiagnosticReport:
         have. A panel that is too small for this test, for example with one treated
         unit, gives an inconclusive result with the reason. Repeated cross-sections,
         and calls without ``unit``, test the gap between the group means; a warning in
-        the section then names the assumption this needs.
+        the section then names the assumption this needs. If the fit is clustered by
+        another column than ``unit``, the check clusters by that column too; it is
+        inconclusive if ``data`` lack the column or it changes within a unit.
         ``first_treat`` is the column with each unit's first treated period (0, infinite
         or missing for never-treated units). If ``pre_periods`` is not given, the 2x2
         check uses the periods before the earliest first treatment of any unit. It gives
@@ -1789,6 +1791,7 @@ class DiagnosticReport:
         from diff_diff.utils import (
             _PASS_UNIT,
             _PASS_UNIT_OR_PERIODS,
+            _ClusterChangesWithinUnit,
             _require_columns,
             _usable_trend_unit,
             check_parallel_trends,
@@ -1876,7 +1879,18 @@ class DiagnosticReport:
                         "treatment, and the test needs two (three if it cannot follow units)."
                         + no_panel
                     )
-                raw = check_parallel_trends(self._data, unit=unit, **call)
+                cluster = getattr(self._results, "cluster_name", None) if unit is not None else None
+                if cluster is not None and cluster not in self._data.columns:
+                    return not_tested(
+                        f"the fit is clustered by '{cluster}', and the data have no such column, so "
+                        "the test cannot use the same clusters."
+                    )
+                raw = check_parallel_trends(self._data, unit=unit, cluster=cluster, **call)
+        except _ClusterChangesWithinUnit:
+            return not_tested(
+                f"the fit is clustered by '{cluster}', which changes within a unit of '{unit}'. The "
+                "test needs clusters that contain whole units."
+            )
         except Exception as exc:  # noqa: BLE001
             return {
                 "status": "error",

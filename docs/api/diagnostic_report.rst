@@ -37,7 +37,9 @@ kwargs, those specific checks are skipped with an explicit reason
 while the rest of the battery still runs.
 
 With ``unit``, the 2x2 parallel-trends check compares the trends of the two
-groups with unit and period effects and clusters by unit. Without it, or when the
+groups with unit and period effects and clusters by unit, or by the cluster column of
+the fit if it has another one (``cluster="state"``). The data must then hold that column,
+constant within units; otherwise the check is ``inconclusive``. Without ``unit``, or when the
 rows are repeated cross-sections, it tests the gap between the group means over
 time; the report then carries a warning with the assumption this needs.
 

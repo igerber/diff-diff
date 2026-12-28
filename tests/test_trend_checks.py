@@ -45,8 +45,8 @@ def quiet(check, *args, **kw):
         return check(*args, **kw)
 
 
-def full_dummy_fit(d, time):
-    """b, SE and df of ``y ~ unit + period dummies + treated * time`` with CR2 by unit."""
+def full_dummy_fit(d, time, cluster="unit"):
+    """b, SE and df of ``y ~ unit + period dummies + treated * time`` with CR2 by cluster."""
     x = np.column_stack(
         [
             d["treated"] * time,
@@ -55,7 +55,7 @@ def full_dummy_fit(d, time):
         ]
     )
     b = np.linalg.lstsq(x, d["y"], rcond=None)[0]
-    vcov, df = _compute_cr2_bm(x, d["y"].to_numpy() - x @ b, d["unit"].to_numpy(), x.T @ x)
+    vcov, df = _compute_cr2_bm(x, d["y"].to_numpy() - x @ b, d[cluster].to_numpy(), x.T @ x)
     return b[0], np.sqrt(vcov[0, 0]), df[0]
 
 
@@ -621,6 +621,123 @@ class TestWithheld:
         self.assert_no_p_values(res)
 
 
+def in_states(d, size=2):
+    """Neighbouring units form a state; state codes are not in the order of the units."""
+    return d.assign(state=(d["unit"] // size).map(lambda s: f"s{s * 7 % 23}"))
+
+
+class TestCluster:
+    """``cluster=``: unit effects by unit, CR2 and degrees of freedom by a coarser level."""
+
+    COLS = dict(UNIT, cluster="state")
+
+    @staticmethod
+    def values(res):
+        return [res[k] for k in ("trend_difference", "trend_difference_se", "degrees_of_freedom")]
+
+    @pytest.mark.parametrize("missing", [0.0, 0.2])
+    @pytest.mark.parametrize("size", [2, 3])  # 3: a state has units of both groups
+    def test_equals_the_full_dummy_fit(self, missing, size):
+        d = in_states(panel(30, missing=missing), size)
+        assert (d.groupby("state")["treated"].nunique().max() == 2) == (size == 3)
+        res = quiet(check_parallel_trends, d, pre_periods=pre(d), **self.COLS)
+        by_state = full_dummy_fit(d, d["t"], "state")
+        np.testing.assert_allclose(self.values(res), by_state, rtol=1e-7)
+        assert abs(by_state[2] / full_dummy_fit(d, d["t"])[2] - 1) > 0.1
+        p = 2 * stats.t.sf(abs(by_state[0] / by_state[1]), by_state[2])
+        assert res["p_value"] == pytest.approx(p)
+
+        for name, group in (("treated", 1), ("control", 0)):
+            g = d[d["treated"] == group]
+            x = np.column_stack([g["t"], pd.get_dummies(g["unit"]).to_numpy(float)])
+            y, state = g["y"].to_numpy(), g["state"].to_numpy()
+            b = np.linalg.lstsq(x, y, rcond=None)[0]
+            vcov, _ = _compute_cr2_bm(x, y - x @ b, state, x.T @ x)
+            assert res[f"{name}_trend"] == pytest.approx(b[0], rel=1e-7)
+            assert res[f"{name}_trend_se"] == pytest.approx(np.sqrt(vcov[0, 0]), rel=1e-7)
+
+    @pytest.mark.parametrize("missing", [0.0, 0.2])
+    def test_the_unit_as_cluster_changes_nothing(self, missing):
+        d = panel(31, missing=missing)
+        d["same"] = d["unit"]
+        expected = quiet(check_parallel_trends, d, pre_periods=pre(d), **UNIT)
+        for cluster in ("unit", "same"):
+            got = quiet(check_parallel_trends, d, pre_periods=pre(d), cluster=cluster, **UNIT)
+            assert got == expected
+
+    def test_row_order(self):
+        d = in_states(panel(32, missing=0.1))
+        shuffled = d.sample(frac=1, random_state=0)
+        results = [check_parallel_trends(x, pre_periods=pre(d), **self.COLS) for x in (d, shuffled)]
+        np.testing.assert_allclose(*map(self.values, results), rtol=1e-9)
+
+    @pytest.mark.parametrize(
+        "states",
+        [
+            lambda unit: np.where(unit < 8, 0, unit // 3),  # one treated state
+            lambda unit: np.where(unit < 8, unit // 2, 9),  # one comparison state
+            lambda unit: np.where(unit < 10, 0, unit // 3),  # the treated one has both groups
+        ],
+    )
+    def test_fewer_than_two_clusters_in_a_group(self, states):
+        d = panel(33)
+        d["state"] = states(d["unit"].to_numpy())
+        with pytest.warns(UserWarning, match="a group has fewer than two 'state' clusters"):
+            res = check_parallel_trends(d, pre_periods=pre(d), **self.COLS)
+        assert np.isfinite(res["trend_difference"])
+        assert np.isnan([res[k] for k in SLOPE_INFERENCE]).all()
+        assert res["parallel_trends_plausible"] is None
+
+    def test_two_states_with_both_groups_are_enough(self):
+        d = panel(34)
+        d["state"] = d["unit"] % 2
+        res = check_parallel_trends(d, pre_periods=pre(d), **self.COLS)
+        assert res["degrees_of_freedom"] == pytest.approx(1)
+        assert np.isfinite(res["p_value"])
+
+    def test_a_single_cluster_links_the_periods(self):
+        """Without state 0 no treated unit is seen when a comparison unit is."""
+        d = panel(35, treated=6, control=6)
+        d["state"] = d["unit"].map([0, 0, 1, 1, 2, 2, 0, 0, 3, 3, 4, 4].__getitem__)
+        early, late = d["state"].isin([1, 2]), d["state"].isin([3, 4])
+        d = d[~(early & (d["t"] >= 3)) & ~(late & (d["t"] < 3))]
+        with pytest.warns(UserWarning, match="rests on a single 'state' cluster"):
+            res = check_parallel_trends(d, pre_periods=pre(d), **self.COLS)
+        assert np.isfinite(res["trend_difference"]) and np.isnan(res["p_value"])
+        assert np.isfinite(quiet(check_parallel_trends, d, pre_periods=pre(d), **UNIT)["p_value"])
+
+    def test_missing_cluster(self):
+        d = in_states(panel(36))
+        gone = d["unit"].isin([0, 1]) | (d.index == 100)
+        with pytest.warns(
+            UserWarning, match=r"left out 13 row\(s\) with a missing value in 'state'"
+        ):
+            res = check_parallel_trends(
+                d.assign(state=d["state"].mask(gone)), pre_periods=pre(d), **self.COLS
+            )
+        assert res == check_parallel_trends(d[~gone], pre_periods=pre(d), **self.COLS)
+
+    def test_errors(self):
+        d = in_states(panel(37))
+        with pytest.raises(ValueError, match="cluster= needs unit="):
+            check_parallel_trends(d, cluster="state", **COLS)
+        with pytest.raises(ValueError, match="cluster column 'region' not found"):
+            check_parallel_trends(d, cluster="region", **UNIT)
+
+    @pytest.mark.parametrize("within_period", [False, True])
+    def test_a_cluster_must_contain_whole_units(self, within_period):
+        d = in_states(panel(38))
+        if within_period:  # two rows of a unit in a period, in different states
+            d = pd.concat([d, d.iloc[[3]].assign(state="other")], ignore_index=True)
+        else:
+            d.loc[3, "state"] = "other"
+        with pytest.raises(ValueError, match="'state' changes within a unit of 'unit'"):
+            quiet(check_parallel_trends, d, pre_periods=pre(d), **self.COLS)
+        # Only the rows used count.
+        res = check_parallel_trends(d, pre_periods=[0, 1, 2], **self.COLS)
+        assert np.isfinite(res["p_value"])
+
+
 class TestReports:
     """The reports use the units when the data have them, and never turn "no test" into a pass."""
 
@@ -645,6 +762,58 @@ class TestReports:
         section = self.section(d, "unit")
         self.compare(section, check_parallel_trends(d, pre_periods=range(6), **UNIT))
         assert "warnings" not in section
+
+    @staticmethod
+    def clustered(d, data=None, cls=DiagnosticReport, cluster="state", unit="unit", **options):
+        d = d.assign(post=(d["t"] >= 6).astype(int))
+        did = DifferenceInDifferences(cluster=cluster, **options)
+        fit = did.fit(d, outcome="y", treatment="treated", post="post")
+        cols = dict(outcome="y", time="t", treatment="treated", unit=unit)
+        return cls(fit, data=d if data is None else data, **cols, pre_periods=range(6))
+
+    @pytest.mark.parametrize("name", ["state", ""])
+    @pytest.mark.parametrize(
+        "options", [{}, dict(inference="wild_bootstrap", n_bootstrap=99, seed=1)]
+    )
+    def test_the_clusters_of_the_fit(self, name, options):
+        d = in_states(panel(26, periods=12)).rename(columns={"state": name})
+        expected = check_parallel_trends(d, pre_periods=range(6), cluster=name, **UNIT)
+        by_unit = check_parallel_trends(d, pre_periods=range(6), **UNIT)
+        assert abs(expected["p_value"] - by_unit["p_value"]) > 1e-3
+        report = quiet(self.clustered, d, cluster=name, **options)
+        self.compare(quiet(report.run_all).schema["parallel_trends"], expected)
+        report = quiet(self.clustered, d, cluster=name, cls=BusinessReport, **options)
+        joint_p = quiet(report.to_dict)["pre_trends"]["joint_p_value"]
+        assert joint_p == pytest.approx(expected["p_value"], rel=1e-9)
+
+    def test_a_fit_clustered_by_unit(self):
+        d = panel(26, periods=12)
+        section = self.clustered(d, cluster="unit").run_all().schema["parallel_trends"]
+        self.compare(section, check_parallel_trends(d, pre_periods=range(6), **UNIT))
+
+    def test_no_clusters_without_units(self):
+        d = in_states(panel(26, periods=12))
+        section = self.clustered(d, unit=None).run_all().schema["parallel_trends"]
+        self.compare(section, quiet(check_parallel_trends, d, pre_periods=range(6), **COLS))
+
+    @pytest.mark.parametrize("case", ["no column", "changes", "one treated cluster"])
+    def test_no_verdict_with_unusable_clusters(self, case):
+        d = in_states(panel(26, periods=12))
+        data, reason = d, "a group has fewer than two 'state' clusters"
+        if case == "one treated cluster":
+            d = d.assign(state=d["state"].where(d["unit"] >= 8, "one"))
+            data = d
+        if case == "no column":
+            data, reason = d.drop(columns="state"), "clustered by 'state', and the data have no"
+        if case == "changes":
+            data = d.assign(state=d["state"].where(d["t"] != 2, "other"))
+            reason = "'state', which changes within a unit of 'unit'"
+        section = self.clustered(d, data).run_all().schema["parallel_trends"]
+        assert (section["status"], section["verdict"]) == ("ran", "inconclusive")
+        assert reason in section["reason"]
+        report = self.clustered(d, data, BusinessReport)
+        assert report.to_dict()["pre_trends"]["verdict"] == "inconclusive"
+        assert reason in report.full_report()
 
     def test_one_treated_unit_is_a_panel(self):
         d = panel(26, treated=1, control=20, periods=12)
@@ -1039,6 +1208,26 @@ class TestErrorRates:
 
     def test_a_gap_as_large_as_the_margin_is_not_equivalent(self):
         assert self.rates(lambda s: self.persistent(s, gap=0.15))["tost"] <= 0.09
+
+    @pytest.mark.parametrize("states", [6, 20])
+    @pytest.mark.parametrize("both_groups", [False, True])
+    def test_state_trends(self, states, both_groups):
+        """The trends of a state's units differ from the group's in the same way."""
+        state, unit, t = (i.ravel() for i in np.indices((states, 10, 6)))
+        treated = (unit < 5 if both_groups else state < states // 2).astype(int)
+        cols = {"unit": 10 * state + unit, "state": state, "t": t, "treated": treated}
+        p = []
+        for seed in range(self.RUNS):
+            rng = np.random.default_rng(seed)
+            own = 0.2 * rng.normal(size=(states, 2))[state, treated]
+            d = pd.DataFrame(dict(cols, y=own * t + rng.normal(size=len(t))))
+            kw = dict(pre_periods=range(6), **UNIT)
+            p.append(
+                [check_parallel_trends(d, cluster=c, **kw)["p_value"] for c in ("state", "unit")]
+            )
+        by_state, by_unit = (np.array(p) <= 0.05).mean(0)
+        assert 0.02 <= by_state <= 0.09
+        assert by_unit > (0.15 if both_groups else 0.3)
 
     def test_power(self):
         """On the version before #1206 the slope check found this gap in 2% of the panels."""

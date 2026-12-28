@@ -1201,7 +1201,9 @@ def _function_recipes():
         ),
         "check_parallel_trends": FunctionRecipe(
             two,
-            dict(outcome="outcome", time="time", treatment_group="grp", unit="unit"),
+            dict(
+                outcome="outcome", time="time", treatment_group="grp", unit="unit", cluster="state"
+            ),
             lambda d, R: dd.check_parallel_trends(
                 d,
                 outcome=R["outcome"],
@@ -1209,6 +1211,7 @@ def _function_recipes():
                 treatment_group=R["treatment_group"],
                 pre_periods=[1, 2, 3],
                 unit=R["unit"],
+                cluster=R["cluster"],
             ),
         ),
         "check_parallel_trends_robust": FunctionRecipe(

@@ -3,10 +3,11 @@
   standard errors, p-values and verdicts** (#1206, #1323). Shocks that hit both groups and level
   differences between units no longer count as noise, so real trend differences are found more
   often and equal trends can be confirmed.
-  - `check_parallel_trends` has a new last parameter `unit` (panel data only). With it, the trend
+  - `check_parallel_trends` has a new parameter `unit` (panel data only). With it, the trend
     difference comes from a regression with unit and period effects, clustered by unit (CR2).
     Without it, the gap between the group means is regressed on time, and a warning names the
-    assumption this needs. The result has a new key `degrees_of_freedom`.
+    assumption this needs. The result has a new key `degrees_of_freedom`. A second new
+    parameter, `cluster`, clusters by a coarser level than the unit, such as the state of a county.
   - `equivalence_test_trends`: `mean_difference` is now the difference between the linear trends per
     period step. Without `unit=` there is no default margin, and `equivalent` is None until you
     pass `equivalence_margin`. The default margin with `unit=` is taken within group and pair of
@@ -23,7 +24,7 @@
     `n_permutations` that is not an integer of at least 1.
 - **`DiagnosticReport` and `BusinessReport`** follow the units in the parallel-trends check of
   two-group designs when `unit` is passed and the data are a panel, and show the warnings of the
-  check.
+  check. If the fit is clustered by another column (`cluster="state"`), the check clusters by it too.
 - **`DiagnosticReport` and `BusinessReport` give no parallel-trends verdict for a two-group fit
   until you pass `pre_periods=` or `first_treat=`.** They used the first half of all periods, so a
   treatment that began earlier was reported as a violation of parallel trends. The fit does not

@@ -1144,11 +1144,12 @@ section is the API-reference index.
 
 ### Parallel-trends and pre-trends
 
-- `check_parallel_trends(df, ..., unit=...)` - tests whether the two groups
+- `check_parallel_trends(df, ..., unit=..., cluster=...)` - tests whether the two groups
   have the same LINEAR pre-treatment trend (single adoption date). Returns a
   dict with the slope difference, SE, df and p-value; no per-period
   coefficients. Pass `unit=` for panel data (unit and period effects,
-  clustered by unit). Without it the test assumes independent errors of the
+  clustered by unit, or by `cluster=` if the main fit clusters above the unit,
+  e.g. counties by state). Without `unit=` the test assumes independent errors of the
   group gap across periods and warns.
 - `check_parallel_trends_robust(df, ..., unit=...)` - compares the
   distributions of the units' period-to-period changes (Wasserstein, KS),

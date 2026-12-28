@@ -162,8 +162,9 @@ equiv = equivalence_test_trends(
 ```
 Pass `unit=` for panel data only. Without it (repeated cross-sections) the tests
 assume that the errors of the gap between the group means are independent across
-periods, and warn. A NaN p-value means the trends were not assessed, not that they
-are parallel.
+periods, and warn. If your main fit clusters above the unit (counties by state),
+also pass `cluster='state'` to `check_parallel_trends`. A NaN p-value means the
+trends were not assessed, not that they are parallel.
 
 **For staggered designs** (multiple cohorts adopting at different times):
 The generic `check_parallel_trends()` assumes a single binary treatment with

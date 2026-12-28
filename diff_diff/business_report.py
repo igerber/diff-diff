@@ -158,7 +158,8 @@ class BusinessReport:
         Raw panel + column names forwarded to the auto-constructed
         ``DiagnosticReport`` so data-dependent checks (2x2 PT on simple
         DiD, Bacon-from-scratch, EfficientDiD Hausman pretest) can run.
-        With panel data pass ``unit``, so that the 2x2 PT check clusters by it.
+        With panel data pass ``unit``, so that the 2x2 PT check clusters by it
+        (or by the cluster column of the fit).
     survey_design : SurveyDesign, optional
         The ``SurveyDesign`` object used to fit a survey-weighted
         estimator. Forwarded to the auto-constructed ``DiagnosticReport``
