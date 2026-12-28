@@ -114,6 +114,8 @@ jobs:
           DIFF_DIFF_CLAIMS_DATA: ${{ github.event_name == 'schedule' && 'require' || 'try' }}
         run: |
           pytest tests/test_t*_drift.py -v --tb=short
+          # Tutorial 39's repeated simulation against its committed table (about 2 minutes).
+          pytest tests/test_t39_duration_did_drift.py -m slow -v --tb=short
 
       - name: Upload failed notebook outputs
         if: failure()

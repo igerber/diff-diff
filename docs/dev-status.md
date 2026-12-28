@@ -239,8 +239,8 @@ which about 4.5 were three test runs one after another.
 | PR labeled `ready-for-ci` | Linux x64, Linux ARM and Windows 3.11 + 3.15, macOS 3.15 | 1 extra job, Linux x64 3.15 | 2 halves | 4 |
 | PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 17 | in every job | 2 halves | 4 |
 | PR that changes tooling only | none (see `tooling-tests.yml` below) | none | none | none |
-| Nightly | all 17 | in every job | 2 halves, balance check | 4 |
-| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 17 | in every job | 2 halves, balance check (reports only) | 4 |
+| Nightly | all 17 | in every job | 2 halves, balance report | 4 |
+| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 17 | in every job | 2 halves, balance report | 4 |
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
 
 A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
@@ -289,10 +289,16 @@ A run started by hand shows its lane in its title, such as `Rust Backend Tests (
   Any other PR can get it by hand: `gh workflow run rust-test.yml --ref <branch>`.
 - The fallback runs in two halves side by side. `tests/conftest.py` assigns each test to
   a half by a hash of its name (`DIFF_DIFF_TEST_SHARD=k/n`), so new tests spread over
-  both. The nightly's "Fallback balance" job fails when one half takes more than 65% of
-  the time (runner speed alone moves the share by several points between runs), and lists
-  the heaviest tests; a run by hand only reports the share. The fix is a new
-  `_SHARD_SALT` in `tests/conftest.py`, or shortening the heavy tests it lists.
+  both. The "Fallback balance" job runs in the nightly and in full runs started by hand, not
+  on PRs. It warns when one half takes more than 65% of the time, and lists the heaviest tests. An uneven share does not fail it (missing or
+  unreadable timings do, on the nightly): the halves run on different machines, and in 56
+  runs on 2026-12-27 and 28 the same half took from 24 to 60 minutes (the other 28 to 73).
+  At equal speed the split was about 45/55, yet 10 of the 56 runs were over the limit. When
+  the same half is over it in most runs, compare halves that ran at similar speed; if the
+  split itself is uneven, the fix is a new `_SHARD_SALT` in `tests/conftest.py`, or
+  shortening the heavy tests.
+  Limiting OpenBLAS to one thread per test process does not help: on one runner on
+  2026-12-28 the heaviest tests took 972 and 982 s without the limit, 910 and 982 s with it.
   Marking a test slow takes it out of the fallback, which is the only job with the
   checkout's reference data (`benchmarks/data`), so do that only when another job still
   runs it.

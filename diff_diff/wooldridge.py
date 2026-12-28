@@ -18,7 +18,18 @@ import warnings
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 import pandas as pd
@@ -29,6 +40,7 @@ from scipy.optimize import linprog, nnls
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import LoneSide, LoneSides, enough_rows, sampling_levels
 from diff_diff.linalg import (
     _absorbed_fe_vcov_scale,
     _PoissonNotConverged,
@@ -54,6 +66,9 @@ from diff_diff.utils import (
     within_transform,
 )
 from diff_diff.wooldridge_results import WooldridgeDiDResults
+
+if TYPE_CHECKING:
+    from diff_diff.survey import ResolvedSurveyDesign
 
 _VALID_METHODS = ("ols", "logit", "poisson")
 _VALID_CONTROL_GROUPS = ("never_treated", "not_yet_treated")
@@ -2851,7 +2866,7 @@ class WooldridgeDiD(BaseEstimator):
             )
 
         if self.method == "ols":
-            results = self._fit_ols(
+            results, survey_used = self._fit_ols(
                 sample,
                 outcome,
                 unit,
@@ -2867,7 +2882,7 @@ class WooldridgeDiD(BaseEstimator):
             )
         elif self.method == "logit":
             n_cov_interact = X_cov.shape[1] if X_cov is not None else 0
-            results = self._fit_logit(
+            results, survey_used = self._fit_logit(
                 sample,
                 outcome,
                 unit,
@@ -2884,7 +2899,7 @@ class WooldridgeDiD(BaseEstimator):
             )
         else:  # poisson
             n_cov_interact = X_cov.shape[1] if X_cov is not None else 0
-            results = self._fit_poisson(
+            results, survey_used = self._fit_poisson(
                 sample,
                 outcome,
                 unit,
@@ -2924,9 +2939,101 @@ class WooldridgeDiD(BaseEstimator):
             in_fit = in_fit[sample[survey_design.weights] > 0]
         results._outcome_scale = outcome_scale([in_fit])
         results._withhold_rounding_inference()
+        results._withhold_lone_sides(
+            self._lone_sides(sample, unit, time, cohort, results._gt_keys, survey_used)
+        )
         self._results = results
         self.is_fitted_ = True
         return results
+
+    def _lone_sides(
+        self,
+        sample: pd.DataFrame,
+        unit: str,
+        time: str,
+        cohort: str,
+        cells: Sequence[Tuple[Any, Any]],
+        design: Optional["ResolvedSurveyDesign"],
+    ) -> Dict[Tuple[str, Any], LoneSide]:
+        """The estimates of this fit, and of any later ``aggregate()``, that rest on one
+        cluster or unit on a side, keyed by (kind, key) as in ``RoundingScreen``.
+
+        A cell needs a cluster or unit if the data do not identify its effect without it. An
+        average rests on one of the treated side if all its cells need that one, and on one of
+        the comparison side, or with rows of both sides, if any of its cells does.
+        """
+        cohorts, periods = sample[cohort].to_numpy(), sample[time].to_numpy()
+        units = sample[unit].to_numpy()
+        weights = np.ones(len(sample)) if design is None else design.weights
+        named = isinstance(self.cluster, str)
+        levels = sampling_levels(
+            unit=(unit, units),
+            cluster=(str(self.cluster), sample[self.cluster].to_numpy()) if named else None,
+            psu=None if design is None else design.psu,
+            survey=design is not None,
+            conley=self.vcov_type == "conley",
+        )
+        coarser = [labels for name, labels in levels.items() if name != "unit"]
+        rows = enough_rows(units, [cohorts, periods, weights > 0, *coarser], design)
+        lone = LoneSides(
+            cohorts > 0,
+            levels,
+            weights=weights,
+            # logit and poisson have cohort effects, which absorb no single unit
+            unit_effects=units if self.method == "ols" else cohorts,
+            design=design,
+            rows=rows,
+        )
+        cohorts, periods = cohorts[rows], periods[rows]
+        cohort_names, of_cohort = np.unique(cohorts, return_inverse=True)
+        period_names, of_period = np.unique(periods, return_inverse=True)
+        row_of, column_of = (
+            {name: i for i, name in enumerate(names)} for names in (cohort_names, period_names)
+        )
+        of_both = of_cohort * len(period_names) + of_period
+
+        estimates: Dict[Tuple[str, Any], List[Tuple[Any, Any]]] = {("overall", None): []}
+        for g, t in cells:
+            estimates[("cell", (g, t))] = [(g, t)]
+            estimates.setdefault(("event", t - g), []).append((g, t))
+            if t >= g:
+                estimates[("overall", None)].append((g, t))
+                estimates.setdefault(("group", g), []).append((g, t))
+                estimates.setdefault(("period", t), []).append((g, t))
+
+        # A mean for every period and, on top, one for every cell
+        n_periods = len(period_names)
+        cell_mean = {cell: n_periods + i for i, cell in enumerate(cells)}
+        means = np.tile(np.arange(n_periods), (len(cohort_names), 1))
+        for (g, t), mean in cell_mean.items():
+            means[row_of[g], column_of[t]] = mean
+        links = lone.links(means.ravel().take(of_both), cohorts, n_periods + len(cells))
+        needed = {
+            side: {
+                (g, t): links.needed(side, cell_mean[g, t], column_of[t], g)
+                for g, t in dict.fromkeys(cells)
+            }
+            for side in ("treated", "comparison", "treated and comparison")
+        }
+
+        def side_of(members: List[Tuple[Any, Any]]) -> Optional[LoneSide]:
+            members = [
+                (g, t) for g, t in members if links.identified(cell_mean[g, t], column_of[t])
+            ]
+            if not members:
+                return None
+            in_all = set.intersection(*(needed["treated"][cell] for cell in members))
+            if in_all:
+                return LoneSide("treated", min(in_all)[0])
+            for side in ("comparison", "treated and comparison"):
+                of_cells = [needed[side][cell] for cell in members]
+                found = next((labels for labels in of_cells if labels), None)
+                if found is not None:
+                    return LoneSide(side, min(found)[0], "" if all(of_cells) else "period")
+            return None
+
+        sides = {label: side_of(members) for label, members in estimates.items()}
+        return {label: side for label, side in sides.items() if side is not None}
 
     def _count_control_units(self, sample: pd.DataFrame, unit: str, cohort: str, time: str) -> int:
         """Count control units consistent with control_group setting."""
@@ -2953,7 +3060,7 @@ class WooldridgeDiD(BaseEstimator):
         groups: List[Any],
         survey_design=None,
         raw_sizes: Optional[np.ndarray] = None,
-    ) -> WooldridgeDiDResults:
+    ) -> Tuple[WooldridgeDiDResults, Optional["ResolvedSurveyDesign"]]:
         """OLS path: within-transform FE, solve_ols, cluster SE.
 
         Branches on ``self.vcov_type``: ``hc1`` (default) and ``conley``
@@ -3775,7 +3882,7 @@ class WooldridgeDiD(BaseEstimator):
                 results.conf_int = ci_b
                 results._bootstrap_used = True
 
-        return results
+        return results, resolved
 
     def _fit_logit(
         self,
@@ -3792,7 +3899,7 @@ class WooldridgeDiD(BaseEstimator):
         n_cov_interact: int = 0,
         survey_design=None,
         raw_sizes: Optional[np.ndarray] = None,
-    ) -> WooldridgeDiDResults:
+    ) -> Tuple[WooldridgeDiDResults, Optional["ResolvedSurveyDesign"]]:
         """Logit path: cohort + time additive FEs + solve_logit + ASF ATT.
 
         Matches Stata jwdid method(logit): logit y [treatment_interactions]
@@ -4103,7 +4210,7 @@ class WooldridgeDiD(BaseEstimator):
         _require_complete_cell_set(gt_keys, gt_effects)
         _require_estimable_overall_att(overall, gt_effects, self.anticipation, self.control_group)
 
-        return WooldridgeDiDResults(
+        results = WooldridgeDiDResults(
             group_time_effects=gt_effects,
             att=overall["att"],
             se=overall["se"],
@@ -4147,6 +4254,7 @@ class WooldridgeDiD(BaseEstimator):
             _df_analytic_fallback=df_inf,
             df_convention=self.df_convention,
         )
+        return results, resolved
 
     def _fit_poisson(
         self,
@@ -4163,7 +4271,7 @@ class WooldridgeDiD(BaseEstimator):
         n_cov_interact: int = 0,
         survey_design=None,
         raw_sizes: Optional[np.ndarray] = None,
-    ) -> WooldridgeDiDResults:
+    ) -> Tuple[WooldridgeDiDResults, Optional["ResolvedSurveyDesign"]]:
         """Poisson path: cohort + time additive FEs + solve_poisson + ASF ATT.
 
         Matches Stata jwdid method(poisson): poisson y [treatment_interactions]
@@ -4428,7 +4536,7 @@ class WooldridgeDiD(BaseEstimator):
         _require_complete_cell_set(gt_keys, gt_effects)
         _require_estimable_overall_att(overall, gt_effects, self.anticipation, self.control_group)
 
-        return WooldridgeDiDResults(
+        results = WooldridgeDiDResults(
             group_time_effects=gt_effects,
             att=overall["att"],
             se=overall["se"],
@@ -4470,3 +4578,4 @@ class WooldridgeDiD(BaseEstimator):
             _df_analytic_fallback=df_inf,
             df_convention=self.df_convention,
         )
+        return results, resolved

@@ -514,6 +514,16 @@ def cohorts_without_estimates(group_time_effects: Dict) -> set:
     return groups - estimated
 
 
+def _observed_at(precomputed: Dict[str, Any], rows: np.ndarray, period: Any) -> int:
+    """Units (rows on repeated cross-sections) of ``rows`` with an outcome at ``period``."""
+    if precomputed.get("is_panel", True):
+        key = "period_to_col" if "period_to_col" in precomputed else "time_to_col"
+        y = precomputed["outcome_matrix"][rows, precomputed[key][period]]
+    else:
+        y = precomputed["obs_outcome"][rows & (precomputed["obs_time"] == period)]
+    return int(np.count_nonzero(np.isfinite(np.asarray(y, dtype=float))))
+
+
 def add_reference_cells(
     groups: List,
     anticipation: int,
@@ -533,12 +543,12 @@ def add_reference_cells(
     # `pg` numerator: the survey-weighted sum (else the unit / observation
     # count) over the WHOLE cohort, read straight from the cohort column.
     # NOT a single cell's valid-treated count (which under-weights the
-    # reference on unbalanced panels). RCS cells carry `agg_weight`
-    # (fixed mass); panel cells read `n_treated`; survey aggregation
-    # overrides both with the cohort survey mass.
+    # reference on unbalanced panels). Reference and RCS cells carry it as
+    # `agg_weight`; other panel cells read `n_treated`; survey aggregation
+    # overrides both with the cohort survey mass. The displayed `n_treated`
+    # counts what is observed at the base, as in the other cells.
     unit_cohorts = precomputed.get("unit_cohorts")
     survey_w = precomputed.get("survey_weights")
-    is_panel = precomputed.get("is_panel", True)
     unestimated = cohorts_without_estimates(group_time_effects)
     left_out: List[Any] = []
     ref_event_times = set()
@@ -563,13 +573,12 @@ def add_reference_cells(
             "t_stat": np.nan,
             "p_value": np.nan,
             "conf_int": (np.nan, np.nan),
-            "n_treated": int(round(mass)),
+            "n_treated": _observed_at(precomputed, cmask, base),
             "n_control": 0,
             "skip_reason": None,
             "is_reference": True,
+            "agg_weight": mass,
         }
-        if not is_panel:
-            ref["agg_weight"] = mass
         if survey_w is not None:
             ref["survey_weight_sum"] = mass
         group_time_effects[(g, base)] = ref
