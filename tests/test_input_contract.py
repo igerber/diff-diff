@@ -5079,8 +5079,8 @@ SEEDED = {
     ("DMLDiD-rcs+cov", tuple(ROW_ORDERS)): _FOLDS,
     ("DMLDiD-rcs-cluster", tuple(ROW_ORDERS)): _FOLDS,
     ("DurationDiD-bootstrap", PERMUTED): INFERENCE,
-    ("LWDiD-bootstrap", PERMUTED): INFERENCE,
-    ("LWDiD-cluster-bootstrap", PERMUTED): INFERENCE,
+    ("LWDiD-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
+    ("LWDiD-cluster-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
     ("SunAbraham-bootstrap", tuple(ROW_ORDERS)): INFERENCE,
     ("SyntheticDiD-bootstrap", PERMUTED): INFERENCE,
     ("TROP-default", PERMUTED): INFERENCE,
@@ -5325,6 +5325,20 @@ def test_ic07_unit_labels(path, kind):
     _, _, data, kw, _ = INVARIANCE_PATHS[path]
     relabelled, original = _relabel(data, _unit_column(data, kw), kind)
     _check_unchanged(path, kind, relabelled, 1e-8, original)
+
+
+def test_ic07_lwdid_cluster_bootstrap_with_python_integers():
+    """One cluster can hold a negative id and ids above 2**63, which numpy reads as float64."""
+    _, ctor, data, kw, _ = INVARIANCE_PATHS["LWDiD-cluster-bootstrap"]
+    ids = np.sort(data["unit"].unique())
+    # In the same order as before, which the seeded draws follow.
+    labels = {u: k - len(ids) if k < len(ids) // 2 else 2**63 + k for k, u in enumerate(ids)}
+    # Each cluster gets units from both halves.
+    data = data.assign(psu=data["unit"].map({u: k % 5 for k, u in enumerate(ids)}))
+    large = data.assign(unit=data["unit"].map(labels).astype(object))
+    want, got = (_fit("LWDiD", ctor, d, kw) for d in (data, large))
+    assert np.isfinite(want.se)
+    np.testing.assert_allclose([got.att, got.se], [want.att, want.se], rtol=1e-10)
 
 
 @pytest.mark.parametrize("own_pool", [False, True], ids=["all-donors", "donor_pool"])

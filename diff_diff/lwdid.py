@@ -4292,7 +4292,10 @@ class LWDiD(BaseEstimator):
             cluster_lists: Dict[Any, List[Any]] = {}
             for u in all_unit_ids:
                 cluster_lists.setdefault(cluster_by_unit[u], []).append(u)
-            cluster_draw = {cl: np.asarray(us) for cl, us in cluster_lists.items()}
+            # The type of all units: that of one cluster's labels alone can merge large ids.
+            cluster_draw = {
+                cl: np.array(us, dtype=all_unit_ids.dtype) for cl, us in cluster_lists.items()
+            }
             if len(cluster_draw) < 2:
                 # Fewer than 2 effective clusters survive the
                 # transformation: clustered bootstrap inference is not
