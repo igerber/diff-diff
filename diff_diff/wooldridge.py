@@ -159,7 +159,7 @@ def _reject_zero_weight_groups(
         return
     w_series = pd.Series(weights, index=frame.index)
     for grp_col, grp_label in [(unit, "unit"), (time, "time period")]:
-        grp_sums = w_series.groupby(frame[grp_col]).sum()
+        grp_sums = w_series.groupby(frame[grp_col], observed=True).sum()
         zero_grps = grp_sums[grp_sums == 0].index.tolist()
         if zero_grps:
             raise ValueError(
