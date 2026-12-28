@@ -87,6 +87,10 @@ did.fit(
 ) -> DiDResults
 ```
 
+`unit=` lets the fit detect a single treated or comparison unit. A survey fit counts the PSUs
+instead when the design names them, and replicate weights are not checked. With every variance
+option, a column name absent from `data` raises `ValueError`.
+
 The `time=` alias for `post=` (`time=` is now the calendar column of a Conley fit) and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
 
 **Usage:**
@@ -3372,7 +3376,7 @@ modes:
 
 `DifferenceInDifferences(vcov_type="conley").fit(..., unit="<col>")` is
 supported. `unit` is a fit-time kwarg (NOT on `__init__`;
-unused unless Conley is set; not part of `get_params()` / `set_params()`)
+required with Conley, optional otherwise; not part of `get_params()` / `set_params()`)
 mirroring `TwoWayFixedEffects.fit(unit=...)`. On a panel that spans more than
 two dates, static fits of both classes also need `time="<calendar col>"`: the
 0/1 `post` column does not say which rows belong to the same period.
