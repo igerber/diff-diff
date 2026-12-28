@@ -3867,6 +3867,7 @@ def solve_logit(
     diagnostics_out: Optional[dict] = None,
     epv_remedy: Optional[str] = None,
     emit_fit_warnings: bool = True,
+    outcome_model: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -3903,7 +3904,8 @@ def solve_logit(
         Events Per Variable threshold. When the ratio of minority-class
         observations to predictor variables (excluding intercept) falls
         below this value, a warning is
-        emitted (or ValueError raised if ``rank_deficient_action="error"``).
+        emitted (or ValueError raised if ``rank_deficient_action="error"``,
+        unless ``outcome_model``).
         Based on Peduzzi et al. (1996).
     context_label : str, default ""
         Optional label for warning messages (e.g., "cohort g=4") to help
@@ -3920,6 +3922,10 @@ def solve_logit(
         Whether to emit the warnings about convergence and separation. With
         False they are only in ``diagnostics_out``, for a caller that decides
         later whether they apply.
+    outcome_model : bool, default False
+        Whether ``y`` is the outcome rather than the treatment. Messages then
+        speak of the outcome model, and few events per variable only warn,
+        whatever ``rank_deficient_action`` says.
 
     Returns
     -------
@@ -3931,6 +3937,8 @@ def solve_logit(
     n, p = X.shape
     X_with_intercept = np.column_stack([np.ones(n), X])
     k = p + 1  # number of parameters including intercept
+    model = "outcome" if outcome_model else "propensity score"
+    estimates = "Estimates" if outcome_model else "Propensity score estimates"
 
     # Validate weights
     if weights is not None:
@@ -3987,7 +3995,7 @@ def solve_logit(
             elif rank_deficient_action == "warn":
                 warnings.warn(
                     f"Effective (positive-weight) sample is rank-deficient: "
-                    f"dropping {n_dropped_eff} column(s). Propensity estimates "
+                    f"dropping {n_dropped_eff} column(s). {estimates} "
                     f"may be unreliable on this subpopulation.",
                     UserWarning,
                     stacklevel=2,
@@ -4015,12 +4023,12 @@ def solve_logit(
         if rank_deficient_action == "error":
             raise ValueError(
                 f"Rank-deficient design matrix in logistic regression: "
-                f"dropping {col_desc}. Propensity score estimates may be unreliable."
+                f"dropping {col_desc}. {estimates} may be unreliable."
             )
         elif rank_deficient_action == "warn":
             warnings.warn(
                 f"Rank-deficient design matrix in logistic regression: "
-                f"dropping {col_desc}. Propensity score estimates may be unreliable.",
+                f"dropping {col_desc}. {estimates} may be unreliable.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -4060,19 +4068,20 @@ def solve_logit(
     if epv < epv_threshold:
         ctx = f" for {context_label}" if context_label else ""
         msg = (
-            f"Low Events Per Variable (EPV = {epv:.1f}) in propensity score "
+            f"Low Events Per Variable (EPV = {epv:.1f}) in {model} "
             f"model{ctx}. {n_events} minority-class observations for "
             f"{n_predictors} predictor variable(s). "
             f"Peduzzi et al. (1996) recommend EPV >= {epv_threshold:.0f}. "
             f"Estimates may be unreliable (overfitting, biased coefficients, "
             f"inflated standard errors). "
-            + (
-                epv_remedy
-                if epv_remedy is not None
-                else "Consider estimation_method='reg' to avoid propensity scores."
-            )
         )
-        if rank_deficient_action == "error":
+        if epv_remedy is not None:
+            msg += epv_remedy
+        elif outcome_model:
+            msg += "Consider fewer covariates, or coarser cohorts or periods."
+        else:
+            msg += "Consider estimation_method='reg' to avoid propensity scores."
+        if rank_deficient_action == "error" and not outcome_model:
             raise ValueError(msg)
         warnings.warn(msg, UserWarning, stacklevel=2)
 
@@ -4191,7 +4200,7 @@ def solve_logit(
     if not converged:
         fit_warnings.append(
             f"Logistic regression did not converge in {max_iter} iterations. "
-            f"Propensity score estimates may be unreliable."
+            f"{estimates} may be unreliable."
         )
 
     if check_separation:
@@ -4203,7 +4212,7 @@ def solve_logit(
             coef_size[0] = abs(np.mean(X_in, axis=0) @ beta_solve)
         if np.max(coef_size) > _LOGIT_SEPARATION_COEF_THRESHOLD:
             fit_warnings.append(
-                "Large coefficients detected in propensity score model "
+                f"Large coefficients detected in {model} model "
                 "(a slope per unit or per standard deviation, or the intercept at the "
                 f"covariate means, is above {_LOGIT_SEPARATION_COEF_THRESHOLD} in size), "
                 "suggesting potential separation."
@@ -4218,7 +4227,7 @@ def solve_logit(
         )
         if n_extreme > 0:
             fit_warnings.append(
-                f"Near-separation detected in propensity score model: "
+                f"Near-separation detected in {model} model: "
                 f"{n_extreme} of {len(probs_in)} observations have predicted probabilities "
                 f"within {_LOGIT_SEPARATION_PROB_THRESHOLD} of 0 or 1. ATT estimates may be sensitive to "
                 f"model specification."
