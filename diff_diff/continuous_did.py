@@ -200,7 +200,6 @@ def _control_design_info(
                 known_zero[mask_h] = True
     return {
         "psu": psu,
-        "strata": strata,
         "known_zero": known_zero,
         "error_factor": _missing_error_factor(unit_resolved),
         "weight_type": unit_resolved.weight_type,
@@ -473,25 +472,6 @@ def _leverage_corrected(resid: np.ndarray, h: np.ndarray, pooled: bool, scale: f
     exact = (h >= _EXACT_FIT_LEVERAGE) | (np.abs(resid) <= ROUNDING_SE_RTOL * scale)
     share = 1.0 - np.where(exact, 0.0, h)
     return resid / (np.sqrt(share) if pooled else share)
-
-
-def _varies_within_strata(resid: np.ndarray, strata: np.ndarray, factor2: np.ndarray) -> bool:
-    """Whether residuals show an error that a stratified design gives a variance.
-
-    The variance is within strata, and ``factor2`` (``_missing_error_factor``)
-    is 0 where a stratum has none (fully sampled, or a single unit removed or
-    taken as certain). Under ``adjust`` with singleton strata it is positive
-    everywhere, since the grand mean they are centred at uses every unit, so all
-    strata count. A stratum with one residual cannot show that it does not vary, so it counts as variation. The comparison is exact: any tolerance
-    would take some real variation for rounding. REGISTRY ContinuousDiD Note #18.
-    """
-    counted = factor2 > 0
-    resid = resid[counted]
-    _, cell, count = np.unique(strata[counted], return_inverse=True, return_counts=True)
-    low, high = np.full(len(count), np.inf), np.full(len(count), -np.inf)
-    np.minimum.at(low, cell, resid)
-    np.maximum.at(high, cell, resid)
-    return bool(np.any((count < 2) | (high > low)))
 
 
 def _absorbed_error_rows(infos: List[Dict[str, Any]], weights: List[float]) -> np.ndarray:
@@ -4826,23 +4806,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             pooled = bool(np.isfinite(sigma))
             if is_post:
                 score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
-            # No term where the pool is only rounding, nor where neither it nor
-            # the treated units show an error the design gives a variance.
+            # No term where the pool is only rounding.
             has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
                 cutoff_scale or 0.0
             )
-            strata = _ctrl_design.get("strata") if _ctrl_design is not None else None
-            if has_error and strata is not None and _f2_all is not None:
-                own = (_w_t > 0) & ~_exact
-                if moved_units is not None:
-                    own &= ~moved_units
-                has_error = any(
-                    _varies_within_strata(r, strata[u], _f2_all[u])
-                    for r, u in (
-                        (pool_resid, pool_units),
-                        (residuals[own], np.flatnonzero(treated_mask)[own]),
-                    )
-                )
             if is_post and pooled and has_error:
                 absorbed_error = {
                     **self._absorbed_error_load(
@@ -5005,6 +4972,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "single_treated_unit": n_eff == 1,
             "bread_root": bread_root,
             "ee_treated": ee_treated,
+            # The same scores without the leverage correction, under a survey
+            # design: _aggregate_influence corrects no zero design variance.
+            "ee_treated_raw": (
+                Psi * (_w_t * residuals)[:, np.newaxis] if _ctrl_design is not None else None
+            ),
             "ee_control": ee_control,
             "psi_bar": psi_bar,
             "dpsi_bar": dpsi_bar,
@@ -5195,6 +5167,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         cell_weights: Dict[Tuple, float],
         n_grid: int,
         unsupported: Optional[Dict[str, Any]] = None,
+        design: Optional["ResolvedSurveyDesign"] = None,
     ) -> Tuple[np.ndarray, Dict[str, Any], np.ndarray, np.ndarray]:
         """Per-unit influence functions of the overall and dose-curve targets.
 
@@ -5210,6 +5183,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         its errors across them). Below those rows ``M`` holds the rows of
         ``_absorbed_error_rows`` (Note #18), cohort by cohort; they belong to
         no single unit, so ``units`` indexes the first ``len(units)`` rows only.
+
+        ``design`` is the unit-level survey design. A target whose variance
+        under it is zero without the leverage correction (at most rounding)
+        is returned without the correction: the estimate is the same in every
+        sample, whatever the units' residuals are (Note #18).
         """
         withhold = _new_withhold(n_grid)
         if unsupported is not None:
@@ -5250,6 +5228,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for gt in contributing
         }
         psi = _cohort_share_influence(theta, members, precomp["n_units"], unit_sw)
+        # What taking the leverage correction out again adds to ``psi``.
+        by_design = design is not None and design.psu is None and not design.uses_replicate_variance
+        uncorrected = np.zeros_like(psi if by_design else psi[:0])
         row_of = {int(u): k for k, u in enumerate(units)}
         signed = np.zeros((len(units), n_cols))
         total = np.zeros((len(units), n_cols))
@@ -5264,6 +5245,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             psi[idx, 1] += w * cell["if_acrt_glob"]
             for start, name in ((2, "if_att_d"), (2 + n_grid, "if_acrt_d")):
                 psi[idx, start : start + n_grid] += w * cell[name]
+            if by_design:
+                plain = self._cell_influence({**info, "ee_treated": info["ee_treated_raw"]})
+                uncorrected[idx, 1] += w * (plain["if_acrt_glob"] - cell["if_acrt_glob"])
+                for start, name in ((2, "if_att_d"), (2 + n_grid, "if_acrt_d")):
+                    uncorrected[idx, start : start + n_grid] += w * (plain[name] - cell[name])
             me_units = info.get("missing_error_units")
             if me_units is not None and len(me_units):
                 rows = [row_of[int(u)] for u in me_units]
@@ -5283,6 +5269,21 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 withhold["att_d"] |= me_unid[2 : 2 + n_grid]
                 withhold["acrt_d"] |= me_unid[2 + n_grid :]
         m_term = np.where(signed < 0, -1.0, 1.0) * total
+        fixed = np.zeros(n_cols, dtype=bool)
+        if design is not None and by_design:
+            raw = psi + uncorrected
+            cw = np.array([cell_weights[gt] for gt in contributing])
+            cells = [post_gt[gt] for gt in contributing]
+            slope = [
+                cw @ np.array([r["_slope_units"][k] for r in cells]) / cw.sum() for k in (1, 0)
+            ]
+            cutoff = ROUNDING_SE_RTOL * max(r["_outcome_scale"] for r in cells)
+            cutoff = cutoff * np.concatenate([[1.0, slope[0]], np.ones(n_grid), slope[1]])
+            for j in range(1, n_cols):
+                v = compute_survey_if_variance(_pad_to_design(raw[:, j], design), design)
+                v += float(np.sum(m_term[:, j] ** 2))
+                fixed[j] = not v > cutoff[j] ** 2
+            psi[:, fixed] = raw[:, fixed]
         # Then the rows of the error variance the fits absorb (Note #18). A
         # unit's cells are all of one cohort, so cohorts add up.
         for g in theta:
@@ -5291,7 +5292,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 [gt_bootstrap_info[gt] for gt in own], [cell_weights[gt] for gt in own]
             )
             if absorbed.size:
-                m_term = np.vstack([m_term, absorbed])
+                m_term = np.vstack([m_term, np.where(fixed, 0.0, absorbed)])
         return psi, withhold, m_term, units
 
     def _compute_analytical_se(
@@ -5313,7 +5314,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         """Analytical SEs of the aggregate influence functions."""
         n_grid = len(dvals)
         psi, withhold, m_term, _ = self._aggregate_influence(
-            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid, unsupported
+            precomp,
+            gt_bootstrap_info,
+            post_gt,
+            cell_weights,
+            n_grid,
+            unsupported,
+            design=pre_unit_resolved,
         )
         # Plug-in variance per target (REGISTRY ContinuousDiD Notes #14, #18).
         m_var = np.sum(m_term**2, axis=0)
@@ -5526,7 +5533,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # study is a separate product, so the overall and dose draws are
         # bit-identical with and without it.
         psi, withhold, m_term, me_units = self._aggregate_influence(
-            precomp, gt_bootstrap_info, post_gt, cell_weights, n_grid, unsupported
+            precomp,
+            gt_bootstrap_info,
+            post_gt,
+            cell_weights,
+            n_grid,
+            unsupported,
+            design=pre_unit_resolved,
         )
         # The plug-in terms: one N(0, 1) draw per exactly fitted unit (REGISTRY
         # ContinuousDiD Note #14), then per row of absorbed error variance

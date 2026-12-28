@@ -2508,23 +2508,64 @@ class TestLeverageCorrection:
             var = var / (1 - 1 / n_t) + 12 * 0.5 * pooled / n_t / n_t**2
         assert sampled["se"] == pytest.approx(np.sqrt(var), rel=0.06 if n_boot else 1e-9)
 
-    @pytest.mark.parametrize("n_boot", [0, 1999])
-    def test_adjusted_single_units_make_every_stratum_count(self, n_boot):
-        """The grand mean that single units are centred at uses all units, so
-        variation in a fully sampled stratum keeps the pooled part."""
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("case", ["adjusted_single_unit", "decimals", "weights", "one_stratum"])
+    def test_a_zero_design_variance_is_not_corrected(self, case, n_boot):
+        """Every sample of these designs gives the same estimate, though units'
+        residuals are not zero. Real variation in one unit brings the SE back."""
         from diff_diff import SurveyDesign
 
-        stratum = np.repeat([0, 1, 2, 3], [12, 12, 24, 1])
-        data, _, _ = self._panel(
-            np.ones(24), 25, 0, s=stratum, N=np.array([24.0, 12, 24, 2])[stratum]
-        )
-        change = np.r_[np.ones(12), np.tile([0.0, 2.0], 6), np.zeros(25)]
-        data["outcome"] = np.r_[np.zeros(49), change]
-        design = SurveyDesign(strata="s", fpc="N", lonely_psu="adjust")
-        res = self._fit(data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
-        factor = 12 * (0.5 + 1 / 49**2) + 12 / 49**2
-        expected = np.sqrt(12 / 23 * factor / 24) / 24
-        assert res.dose_response_att.se[0] == pytest.approx(expected, rel=0.06 if n_boot else 1e-3)
+        kwargs = {"strata": "s", "fpc": "N"}
+        if case == "adjusted_single_unit":
+            stratum = np.repeat([0, 1, 2, 3], [12, 12, 24, 1])
+            size = np.array([24.0, 12, 24, 2])[stratum]
+            change = np.r_[np.ones(12), np.tile([0.0, 2.0], 6), np.zeros(25)]
+            dose, w, base = np.ones(24), np.ones(49), np.zeros(49)
+            kwargs["lonely_psu"] = "adjust"
+        elif case == "decimals":  # equal changes differ in their last digits
+            stratum, size = np.repeat(np.arange(4), 12), np.full(48, 24.0)
+            change = np.array([1.1, 3.3, 0.1, 2.7])[stratum]
+            dose, w = np.ones(24), np.ones(48)
+            base = np.random.default_rng(0).normal(size=48)
+        elif case == "weights":  # weighted residuals +2, +2 and -2, -2
+            stratum, size = np.repeat([0, 1, 2], [2, 2, 24]), np.repeat([4.0, 24.0], [4, 24])
+            w = np.r_[1.0, 4, 1, 4, np.full(24, 0.75)]
+            change = np.r_[1 + 1 / w[:2], 1 - 1 / w[2:4], np.tile([-1.0, 1.0], 12)]
+            dose, base = np.ones(4), np.zeros(28)
+        else:  # no strata: ACRT(2) compares two constant dose levels
+            stratum, size = np.zeros(60), np.full(60, 120.0)
+            dose, w, base = np.repeat([1.0, 2, 3], 10), np.ones(60), np.zeros(60)
+            change = np.r_[np.repeat([1.0, 3.0], 10), np.tile([-1.0, 1.0], 20)]
+            kwargs["strata"] = None
+        n, n_t = len(change), len(dose)
+        data, _, _ = self._panel(dose, n - n_t, 0, s=stratum, N=size, w=w)
+        weight_type = "aweight" if case == "weights" else "pweight"
+        design = SurveyDesign(weights="w", weight_type=weight_type, **kwargs)
+        for shock in (0.0, 0.5):
+            moved = change + shock * (np.arange(n) == 0)
+            data["outcome"] = np.r_[base, base + moved]
+            res = self._fit(
+                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
+            )
+            if case == "one_stratum":
+                row = res.dose_response_acrt.to_dataframe().iloc[1]
+                rows = [row[["se", "p_value", "conf_int_lower", "conf_int_upper"]]]
+            else:
+                rows = [
+                    curve.to_dataframe().iloc[0][
+                        ["se", "p_value", "conf_int_lower", "conf_int_upper"]
+                    ]
+                    for curve in (res.dose_response_att, res.dose_response_acrt)
+                ]
+                rows.append(
+                    [res.overall_acrt_se, res.overall_acrt_p_value, *res.overall_acrt_conf_int]
+                )
+            values = np.array(rows, dtype=float)
+            if shock:
+                assert np.isfinite(values).all() and (values[:, 0] > 0).all()
+            else:
+                assert np.all((values[:, 0] == 0) | np.isnan(values[:, 0]))
+                assert np.isnan(values[:, 1:]).all()
 
     def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
         """Placebo cells need it for exactly fitted units only."""
