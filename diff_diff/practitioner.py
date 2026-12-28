@@ -366,12 +366,15 @@ def _handle_did(results: Any):
             "print(placebo.att, placebo.conf_int)"
         )
     else:
+        # As in the reports: the check allows for the same dependence as the fit.
+        name = getattr(results, "cluster_name", None)
+        cluster = "" if name is None else f", cluster={name!r}"
         trends_code = (
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(data, outcome='y', time='period',\n"
             "                           treatment_group='treated',\n"
             "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
-            "                           unit='unit_id')  # unit=: panel data only"
+            f"                           unit='unit_id'{cluster})  # unit=: panel data only"
         )
     steps = [
         _step(

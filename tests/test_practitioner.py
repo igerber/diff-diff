@@ -256,6 +256,16 @@ class TestReturnSchema:
         assert np.isfinite(names["placebo"].se)
         assert names["placebo"].survey_metadata is not None
 
+    def test_trend_check_of_a_clustered_fit(self, did_data, did_results):
+        data = did_data.assign(state=did_data["unit"] // 5)
+        args = dict(outcome="outcome", treatment="treated", post="post")
+        fit = DifferenceInDifferences(cluster="state").fit(data, **args)
+        for result, clustered in ((fit, True), (did_results, False)):
+            steps = practitioner_next_steps(result, verbose=False)["next_steps"]
+            code = next(s["code"] for s in steps if s["baker_step"] == 3)
+            assert ("unit='unit_id', cluster='state')" in code) == clustered
+            compile(code, "snippet", "exec")
+
     def test_estimation_always_completed(self, did_results):
         output = practitioner_next_steps(did_results, verbose=False)
         assert "estimation" in output["completed"]
