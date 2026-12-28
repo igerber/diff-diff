@@ -562,10 +562,15 @@ def pinv_times_ones(omega: np.ndarray) -> np.ndarray:
 
     When the ones vector lies in the null space (every row of Omega* sums to zero), the
     product is a sum of large entries of the pseudoinverse that cancel, and rounding would
-    leave weights in the thousands.
+    leave weights in the thousands. The row sums show it when they cancel exactly, the
+    eigenvectors also when they almost do: the ones vector has no part in the kept ones.
     """
     ones = np.ones(len(omega))
     if np.max(np.abs(omega @ ones)) <= 1e-12 * np.max(np.abs(omega)):
+        return np.zeros(len(omega))
+    values, vectors = np.linalg.eigh(omega)
+    kept = np.abs(values) > 1e-15 * np.max(np.abs(values))
+    if np.sum((ones @ vectors[:, kept]) ** 2) <= 1e-8 * len(omega):
         return np.zeros(len(omega))
     return ones @ np.linalg.pinv(omega)
 
