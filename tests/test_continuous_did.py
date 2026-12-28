@@ -2469,7 +2469,7 @@ class TestLeverageCorrection:
         assert fits[0]["se"] == pytest.approx(0.4874, rel=0.2 if n_boot else 1e-3)
 
     @pytest.mark.parametrize("psu", [None, "p"])
-    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("n_boot", [0, 1999])
     @pytest.mark.parametrize("pool", ["controls", "treated"])
     def test_variation_in_fully_sampled_strata_is_not_an_error(self, pool, n_boot, psu):
         """The sampled treated stratum is constant and the rest is observed in
@@ -2499,9 +2499,32 @@ class TestLeverageCorrection:
         fixed, sampled = rows
         assert fixed["se"] == 0 or np.isnan(fixed["se"])
         assert np.isnan(fixed[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)).all()
-        # Raw residuals: sqrt((1 - f) n / (n - 1) sum(r^2)) / n_t.
-        raw = np.sqrt(0.5 * 12 / 11 * 12 * 0.25**2) / n_t
-        assert sampled["se"] > (1.02 if n_boot == 0 and psu is None else 0.8) * raw
+        # Half of the 12 units' stratum is sampled; h = 1 / n_t. PSU designs
+        # keep the raw residuals and have no pooled part.
+        var = 0.5 * 12 / 11 * 12 * 0.25**2 / n_t**2
+        if psu is None:
+            resid = full if pool == "controls" else change[:n_t] - 1
+            pooled = np.sum(resid**2) / (len(resid) - 1)
+            var = var / (1 - 1 / n_t) + 12 * 0.5 * pooled / n_t / n_t**2
+        assert sampled["se"] == pytest.approx(np.sqrt(var), rel=0.06 if n_boot else 1e-9)
+
+    @pytest.mark.parametrize("n_boot", [0, 1999])
+    def test_adjusted_single_units_make_every_stratum_count(self, n_boot):
+        """The grand mean that single units are centred at uses all units, so
+        variation in a fully sampled stratum keeps the pooled part."""
+        from diff_diff import SurveyDesign
+
+        stratum = np.repeat([0, 1, 2, 3], [12, 12, 24, 1])
+        data, _, _ = self._panel(
+            np.ones(24), 25, 0, s=stratum, N=np.array([24.0, 12, 24, 2])[stratum]
+        )
+        change = np.r_[np.ones(12), np.tile([0.0, 2.0], 6), np.zeros(25)]
+        data["outcome"] = np.r_[np.zeros(49), change]
+        design = SurveyDesign(strata="s", fpc="N", lonely_psu="adjust")
+        res = self._fit(data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1)
+        factor = 12 * (0.5 + 1 / 49**2) + 12 / 49**2
+        expected = np.sqrt(12 / 23 * factor / 24) / 24
+        assert res.dose_response_att.se[0] == pytest.approx(expected, rel=0.06 if n_boot else 1e-3)
 
     def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
         """Placebo cells need it for exactly fitted units only."""

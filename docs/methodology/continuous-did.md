@@ -435,7 +435,7 @@ The part with `s^2` assumes the same noise at all doses, so intervals at such do
 noise is larger there. The combination over cells assumes that the errors of all of a cohort's units
 correlate over time in the same way, so intervals are too narrow where the unit that determines the curve
 has more persistent errors than the others. With strata, differences between them count as noise in `s^2`;
-the second part is left out where nothing varies within the strata that have a variance. A unit that is a not-yet-treated control in
+the second part is left out where nothing varies within the strata that have a variance (under `lonely_psu="adjust"` with singleton strata, every stratum counts). A unit that is a not-yet-treated control in
 earlier cells is treated as independent of its later role. Under PSU clustering and replicate weights there
 is no correction, and the standard errors at such doses are too small. The overall ATT and the event study
 do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.

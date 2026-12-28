@@ -480,8 +480,9 @@ def _varies_within_strata(resid: np.ndarray, strata: np.ndarray, factor2: np.nda
 
     The variance is within strata, and ``factor2`` (``_missing_error_factor``)
     is 0 where a stratum has none (fully sampled, or a single unit removed or
-    taken as certain). A stratum with one residual cannot show that it does not
-    vary, so it counts as variation. The comparison is exact: any tolerance
+    taken as certain). Under ``adjust`` with singleton strata it is positive
+    everywhere, since the grand mean they are centred at uses every unit, so all
+    strata count. A stratum with one residual cannot show that it does not vary, so it counts as variation. The comparison is exact: any tolerance
     would take some real variation for rounding. REGISTRY ContinuousDiD Note #18.
     """
     counted = factor2 > 0
@@ -4831,7 +4832,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 cutoff_scale or 0.0
             )
             strata = _ctrl_design.get("strata") if _ctrl_design is not None else None
-            if has_error and strata is not None:
+            if has_error and strata is not None and _f2_all is not None:
                 own = (_w_t > 0) & ~_exact
                 if moved_units is not None:
                     own &= ~moved_units
