@@ -52,3 +52,19 @@ def test_balance_e_beyond_the_panel_leaves_no_cohort(estimator, step):
     with pytest.warns(UserWarning, match=f"balance_e={5 * step}"):
         table = result.aggregate("event_study", balance_e=5 * step)
     assert list(table.is_reference) == [True]
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+def test_cohort_without_a_wave_that_others_have_drops_out(estimator):
+    # The later cohort (first treated in 2012) is not observed in 2010, event time -2.
+    data = _panel(2)
+    data = data[~((data["cohort"] == 2012) & (data["year"] == 2010))]
+    result = estimator(horizon_max=2).fit(data, "y", "unit", "year", "cohort")
+
+    def post_units(**kwargs):
+        table = result.aggregate("event_study", **kwargs)
+        return {t: n for t, n in zip(table.event_time, table.n) if t >= 0}
+
+    assert post_units() == {0: 200, 2: 200}
+    assert post_units(balance_e=4) == {0: 100, 2: 100}
