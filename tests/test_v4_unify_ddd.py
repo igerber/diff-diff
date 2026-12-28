@@ -138,18 +138,20 @@ BOOT_ES_OVERALL_ORACLE = dict(
     p_value=0.02,
     ci=(3.00823738849901, 3.8702221169961026),
 )
-# survey_design=SurveyDesign(weights="w"), aggregate="all"
+# survey_design=SurveyDesign(weights="w"), aggregate="all". Recaptured after #1248 (scale of
+# the weights); TestSEMatchesDerivatives in test_methodology_staggered_triple_diff.py checks
+# such values.
 SURVEY_ES_OVERALL_ORACLE = dict(
-    att=3.28298050259862,
-    se=0.25007641854869433,
-    t_stat=13.127909147336757,
-    p_value=4.581613702172688e-23,
-    ci=(2.7865160417217636, 3.779444963475476),
+    att=3.2841987120277434,
+    se=0.24516466954211835,
+    t_stat=13.395889049435528,
+    p_value=1.3083840207498774e-23,
+    ci=(2.797485305795159, 3.770912118260328),
     df=95.0,
 )
 SURVEY_GROUP_ORACLE = {
-    3.0: (2.9067119210278998, 0.28522911091462966),
-    4.0: (3.6833713597964355, 0.3124802376382699),
+    3.0: (2.909320693746431, 0.27391786027359444),
+    4.0: (3.6833713597964355, 0.3178600806192036),
 }
 
 

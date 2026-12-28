@@ -32,6 +32,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
 from diff_diff.imputation_aggregation import (  # noqa: F401 (compat re-exports)
@@ -1135,6 +1136,13 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             leave_one_out=self.leave_one_out,
             df_convention=self.df_convention,
             event_study_df=_es_df_final,
+        )
+        setattr(
+            self.results_,
+            ESTIMATED_COHORTS_ATTR,
+            np.unique(
+                df.loc[omega_1_mask, first_treat].to_numpy()[treated_df[te_w].to_numpy() > 0]
+            ).tolist(),
         )
 
         # Attach the post-fit aggregation kit (M-021/M-118). Unconditional —

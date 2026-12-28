@@ -1385,7 +1385,7 @@ class TestJackknifeSE:
                 treatment="treated",
                 unit="unit",
                 time="period",
-                post_periods=list(range(5, 7)),
+                post_periods=list(range(5, 8)),
             )
         assert np.isnan(results.se)
         assert np.isnan(results.t_stat)
@@ -1514,7 +1514,7 @@ class TestJackknifeSE:
                 treatment="treated",
                 unit="unit",
                 time="period",
-                post_periods=list(range(5, 7)),
+                post_periods=list(range(5, 8)),
                 survey_design=SurveyDesign(weights="weight"),
             )
         assert np.isnan(results.se)
@@ -1543,7 +1543,7 @@ class TestJackknifeSE:
                 treatment="treated",
                 unit="unit",
                 time="period",
-                post_periods=list(range(5, 7)),
+                post_periods=list(range(5, 8)),
                 survey_design=SurveyDesign(weights="weight"),
             )
         assert np.isnan(results.se)
@@ -4063,7 +4063,7 @@ class TestDiagnosticScaleParity:
             treatment="treated",
             unit="unit",
             time="period",
-            post_periods=[5, 6, 7],
+            post_periods=sorted(data["period"].unique())[-3:],
         )
 
     def test_in_time_placebo_scale_equivariance(self):
@@ -4238,7 +4238,7 @@ class TestHeterogeneousAndRampingScale:
             treatment="treated",
             unit="unit",
             time="period",
-            post_periods=[5, 6, 7],
+            post_periods=sorted(data["period"].unique())[-3:],
         )
 
     def test_cross_unit_heterogeneous_scale(self):

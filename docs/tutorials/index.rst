@@ -1,5 +1,5 @@
 .. meta::
-   :description: Hands-on diff-diff tutorials — 37 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
+   :description: Hands-on diff-diff tutorials — 39 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
    :keywords: DiD tutorial, difference-in-differences examples, causal inference notebooks
 
 Tutorials
@@ -268,6 +268,13 @@ Modern estimators for designs the basic toolkit cannot handle.
       Recover effects from a panel in which no unit spans the full window,
       and see what happens when a link in the chain is missing.
 
+   .. grid-item-card:: TWFE Weights
+      :link: 37_twfe_weights
+      :link-type: doc
+
+      List the weight a two-way fixed effects regression puts on every
+      group-time effect, and see when negative weights do damage.
+
 .. toctree::
    :maxdepth: 1
    :caption: Advanced Methods
@@ -287,6 +294,7 @@ Modern estimators for designs the basic toolkit cannot handle.
    Double ML DiD (Chang 2020) <32_dml_did>
    Bad Controls (Caetano et al.) <33_bad_controls>
    Chained DiD: Incomplete Panels <35_chained_did>
+   TWFE Weights <37_twfe_weights>
 
 Study Design
 ------------
@@ -337,12 +345,19 @@ Assess identifying assumptions and size your study before committing to it.
       Check candidate estimators on your own untreated history, lock the
       chosen one, and report how the analysis compares with the lock.
 
+   .. grid-item-card:: Planning a Campaign in Markets You Already Picked
+      :link: 38_declared_units
+      :link-type: doc
+
+      Real unemployment claims: what naming the weak markets can cost, how to
+      check a list you already have, and what it can detect.
+
    .. grid-item-card:: Project Ledger
       :link: 36_project_ledger
       :link-type: doc
 
-      Record every fit of every script and agent in a project, read them
-      back as one ledger, and see what an edited record shows.
+      Record every fit of every script and agent in a project, list them
+      all in the write-up, and see what an edited record shows.
 
 .. toctree::
    :maxdepth: 1
@@ -355,4 +370,5 @@ Assess identifying assumptions and size your study before committing to it.
    Pre-Trends Power <07_pretrends_power>
    Staggered vs Collapsed Power <24_staggered_vs_collapsed_power>
    Design Diagnosis and Lock <34_design_diagnosis>
+   Markets Already Picked <38_declared_units>
    Project Ledger <36_project_ledger>

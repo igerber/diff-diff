@@ -37,7 +37,9 @@ placebo draws, at the rate the formula assumes; it is available for
 (``treated_units=``) planned power is instead counted over the placebo dates:
 each date's pre-trend test, as its fit reports it, accepts a violation on an
 interval of its size, power is the share of dates that reject (weaker
-direction) and the MDV is exact; ``critical_value`` is then NaN. It is not
+direction) and the MDV is exact; ``critical_value`` is then NaN. This holds for
+one adoption period and for a rollout in waves; in a rollout the earliest
+pre-periods can rest on some of the waves only. It is not
 reported when the estimator failed a size check of the diagnosis.
 See :doc:`design` for the details.
 

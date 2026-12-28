@@ -120,6 +120,7 @@ _NEXT_RELEASE = {
     (4, 1): "4.2",
     (4, 2): "4.3",
     (4, 3): "4.4",
+    (4, 4): "4.5",
 }
 
 # Section-8 vocabulary predicate (Duty A). Every param/field rename token in
@@ -1325,6 +1326,13 @@ CONSUMER_ALLOWLIST = {
     ("estimator", "diff_diff/fit_ledger.py"): (
         'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
     ),
+    ("estimator", "diff_diff/design.py"): (
+        "the fit ledger's record of the locked fit holds the estimator INSTANCE, "
+        "not a read of CiC's results field"
+    ),
+    ("estimator", "diff_diff/_ledger_report.py"): (
+        'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
+    ),
     ("estimator", "diff_diff/utils.py"): (
         "validate_covariate_names' estimator= LABEL parameter (default "
         '"estimator"), unrelated to the renamed field'
@@ -1534,6 +1542,7 @@ CONSUMER_ALLOWLIST = {
     # EfficientDiD's treated cohorts, for the cohorts that the Hausman pretest leaves out
     ("groups", "diff_diff/diagnostic_report.py"): _CS_GROUPS_READER,
     ("groups", "docs/methodology/REPORTING.md"): _CS_GROUPS_READER,
+    ("groups", "diff_diff/design.py"): _CS_GROUPS_READER,
     **{
         ("groups", f): _CS_GROUPS_READER
         for f in (

@@ -1116,11 +1116,13 @@ def lprobust(
         ``atol=1e-14, rtol=1e-14``). Observations with ``weights[i] == 0``
         drop out of the active kernel window via the ``w > 0`` selector.
 
-        **Parity gap**: no public weighted-CCF reference exists
-        (nprobust has no weight argument). The uniform-weights bit-parity
+        **Parity gap**: nprobust 0.5.0, the ported version, has no weight
+        argument, and the ``weights`` argument of nprobust 1.0.0 has not
+        been compared with this one. The uniform-weights bit-parity
         test is the only bit-parity anchor; validation under informative
-        weights relies on MC oracle consistency + ``np::npreg`` partial
-        parity on the raw local linear (no CCT bias correction).
+        weights relies on MC oracle consistency + parity with a weighted
+        least-squares fit in R (``lm``) of the raw local linear (no CCT
+        bias correction).
 
     Returns
     -------
