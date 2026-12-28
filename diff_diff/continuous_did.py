@@ -14,7 +14,7 @@ import hashlib
 import math
 import warnings
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -57,7 +57,7 @@ from diff_diff.continuous_did_results import (
     ContinuousDiDResults,
     DoseResponseCurve,
 )
-from diff_diff.linalg import solve_logit, solve_ols
+from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
 from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
     _resolve_survey_for_fit,
@@ -293,7 +293,9 @@ def _shares_one_sampling_unit(design: Dict[str, Any], idx: np.ndarray) -> bool:
     return True
 
 
-def _dose_fit_operator(Psi_k: np.ndarray, w: Optional[np.ndarray]) -> Dict[str, np.ndarray]:
+def _dose_fit_operator(
+    Psi_k: np.ndarray, w: Optional[np.ndarray], normalize: bool = True
+) -> Dict[str, np.ndarray]:
     """The linear map the dose solve applies, on the directions it keeps.
 
     ``solve_ols`` fits ``W^{1/2} Psi`` on its kept columns by gelsd on
@@ -309,12 +311,15 @@ def _dose_fit_operator(Psi_k: np.ndarray, w: Optional[np.ndarray]) -> Dict[str, 
       unit's outcome change; ``_coef_columns`` forms the columns of the units
       that need them.
 
+    ``normalize=False`` keeps the columns' own scale, for a design whose
+    columns share one (``_cached_covariate_design``).
+
     REGISTRY ContinuousDiD Note #14.
     """
     n = Psi_k.shape[0]
     sw = np.sqrt(w) if w is not None else np.ones(n)
     Xw = Psi_k * sw[:, np.newaxis]
-    col_norm = np.linalg.norm(Xw, axis=0)
+    col_norm = np.linalg.norm(Xw, axis=0) if normalize else np.ones(Xw.shape[1])
     col_norm[col_norm == 0] = 1.0
     if Xw.shape[1] == 0:
         return {
@@ -346,6 +351,161 @@ def _coef_columns(op: Dict[str, Any], idx: np.ndarray) -> np.ndarray:
     return (
         (op["vs"] @ op["basis"][idx].T) * op["sw"][np.newaxis, idx] / op["col_norm"][:, np.newaxis]
     )
+
+
+def _collinear_covariates(
+    r_k: np.ndarray,
+    kept: np.ndarray,
+    names: Sequence[str],
+    dropped: Callable[[], List[str]],
+) -> Tuple[bool, List[str]]:
+    """Whether a regression on ``[1, X]`` lost a direction the data tell apart.
+
+    ``r_k`` is the triangular factor of the unit-norm columns ``kept`` by the
+    rank check. The solver cuts a direction at or below ``_SOLVER_COND``; a
+    column the rank check dropped counts when ``dropped()`` names it, that is
+    unless it is a duplicate up to rounding (``_dropped_column_differs``).
+    Returns the covariates involved too. REGISTRY ContinuousDiD Notes #17, #19.
+    """
+    _, sv, vt = np.linalg.svd(r_k)
+    lost = sv <= _SOLVER_COND * sv[0]
+    if lost.any():
+        load = np.max(np.abs(vt[lost]), axis=0)
+        return True, [
+            names[int(j) - 1]
+            for j, v in zip(np.flatnonzero(kept), load)
+            if j > 0 and v > 1e-3 and j <= len(names)
+        ]
+    differs = [] if kept.all() else dropped()
+    return bool(differs), differs
+
+
+def _treated_covariate_basis(
+    X: np.ndarray, names: Sequence[str]
+) -> Tuple[np.ndarray, Optional[List[str]]]:
+    """Orthogonal basis of the treated covariates about their treated mean.
+
+    Each column has mean square 1, so that its products with an orthonormal
+    dose basis are on the scale of that basis.
+    The second value names the covariates when some are nearly collinear among
+    the treated units, else None. Constant and duplicated covariates add
+    nothing to the basis. REGISTRY ContinuousDiD Note #19.
+    """
+    n, p = X.shape
+    W = X - X[0]  # a constant covariate becomes exact zeros
+    D = np.column_stack([np.ones(n), W - W.mean(axis=0)])
+    kept = np.ones(p + 1, dtype=bool)
+    kept[_detect_rank_deficiency(D)[1]] = False
+    Dk = D[:, kept]
+    norm = np.linalg.norm(Dk, axis=0)
+    norm[norm == 0] = 1.0
+    q, r = np.linalg.qr(Dk / norm)
+    collinear, involved = _collinear_covariates(
+        r, kept, names, lambda: _dropped_column_differs(np.zeros((0, p)), X, kept, names)
+    )
+    return q[:, 1:] * np.sqrt(n), involved if collinear else None
+
+
+def _block_fit_operator(Z: np.ndarray, groups: np.ndarray, q: int) -> Dict[str, np.ndarray]:
+    """``_dose_fit_operator`` for ``Z = [Q, Q (x) C]`` at discrete doses.
+
+    ``Q`` holds the scaled indicators of the ``q`` dose levels (``groups``: each
+    unit's level), so every level has its own regression. Factorised level by
+    level, no unit enters another level's coefficients, not even by rounding.
+    The directions kept are those above the cutoff of the whole design.
+    """
+    n, n_z = Z.shape
+    r = n_z // q - 1
+    parts = []
+    for j in range(q):
+        units = np.flatnonzero(groups == j)
+        cols = np.r_[j, q + j * r : q + (j + 1) * r]
+        parts.append((units, cols, *np.linalg.svd(Z[np.ix_(units, cols)], full_matrices=False)))
+    cutoff = _SOLVER_COND * max(sv[0] for _, _, _, sv, _ in parts)
+    keeps = [sv > cutoff for _, _, _, sv, _ in parts]
+    rank = sum(int(k.sum()) for k in keeps)
+    basis, vs, at = np.zeros((n, rank)), np.zeros((n_z, rank)), 0
+    for (units, cols, u, sv, vt), keep in zip(parts, keeps):
+        to = np.arange(at, at + int(keep.sum()))
+        basis[np.ix_(units, to)] = u[:, keep]
+        vs[np.ix_(cols, to)] = vt[keep].T / sv[keep]
+        at += len(to)
+    return {
+        "basis": basis,
+        "lev": np.sum(basis**2, axis=1),
+        "vs": vs,
+        "sw": np.ones(n),
+        "col_norm": np.ones(n_z),
+    }
+
+
+def _covariate_dose_fit(
+    design: Tuple[np.ndarray, Dict[str, Any]],
+    delta_y: np.ndarray,
+    C: np.ndarray,
+    q: int,
+    groups: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """Regression of the treated outcome changes on dose, covariates and products.
+
+    The design is ``Z = [Q, Q (x) C]``: ``Q`` the orthonormal basis of the dose
+    solve, ``C`` that of the centred covariates. It spans the same model as the
+    dose basis with a separate covariate slope per term, without its scaling
+    problems at close doses or rescaled covariates. The outcome is centred at
+    its treated mean, so a large common level does not round the slopes. In
+    the result ``b`` holds the coefficients on ``Q`` (the curve at the average
+    treated covariates), ``slopes`` those on the products (terms x covariates)
+    and ``size`` the magnitude of the fitted terms before they cancel.
+    ``design`` is ``Z`` with its factorisation, ``q`` the number of columns of
+    ``Q``. With discrete doses (``groups``) each level is measured from
+    ``refs``, the outcome change of its first unit, so that the outcomes at one
+    dose do not round the others. REGISTRY ContinuousDiD Note #19.
+    """
+    Z, op = design
+    y = delta_y - delta_y[0]
+    y = y - y.mean()
+    refs, y_fit = None, y
+    if groups is not None:
+        refs = delta_y[np.unique(groups, return_index=True)[1]]
+        y_fit = delta_y - refs[groups]
+    coef = (op["vs"] @ (op["basis"].T @ y_fit)) / op["col_norm"]
+    return {
+        "op": op,
+        "design": Z,
+        "C": C,
+        "y": y,
+        "refs": refs,
+        "b": coef[:q],
+        "slopes": coef[q:].reshape(q, C.shape[1]),
+        "residuals": y_fit - Z @ coef,
+        "size": np.abs(Z) @ np.abs(coef),
+    }
+
+
+def _covariate_outside_design(curve: Dict[str, Any], rows: np.ndarray) -> np.ndarray:
+    """Targets (rows on ``Q``) the treated units do not identify for all covariates.
+
+    ``ATT(d)`` averages the effect over every treated unit, so a target needs
+    its value at the average covariates and its slope in each covariate
+    direction: each must lie, on its own, in the row space of ``Z`` as solved.
+    """
+    op, r = curve["op"], curve["C"].shape[1]
+    n_z = curve["design"].shape[1]
+    out = np.zeros(len(rows), dtype=bool)
+    if op["basis"].shape[1] == n_z:  # full rank: everything is identified
+        return out
+    q = rows.shape[1]
+    space = op["vs"] / np.linalg.norm(op["vs"], axis=0)  # orthonormal
+    size = np.linalg.norm(rows, axis=1)
+    for j in range(r + 1):
+        block = np.zeros((len(rows), n_z))
+        if j == 0:
+            block[:, :q] = rows
+        else:
+            block[:, q + j - 1 :: r] = rows
+        lost = np.linalg.norm(block - (block @ space) @ space.T, axis=1)
+        out |= lost > _ROW_SPACE_TOL * np.where(size > 0, size, np.inf)
+    return out
 
 
 def _bread_root(op: Dict[str, Any], kept: np.ndarray, mass: float) -> np.ndarray:
@@ -877,27 +1037,6 @@ def _float(x: Fraction) -> float:
         return float("nan")
 
 
-def _centered_treated(
-    Xt_raw: np.ndarray, xbar_c: np.ndarray, gamma: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Treated counterfactuals and covariate rows about their treated mean (Note #17).
-
-    For a shift common to every treated unit: ``(X_i - Xbar_t)' gamma`` and
-    ``X_i - Xbar_t`` are free of it, whatever its size. Exact arithmetic on
-    the floats as given (``gamma`` and the control mean included), rounded
-    once.
-    """
-    cols, exps = _exact_centered_design(Xt_raw, xbar_c)
-    n_t = len(cols[0])
-
-    def centered(v: List[int], e: int) -> np.ndarray:
-        total = sum(v)
-        return np.array([_to_float(n_t * x - total, n_t, e) for x in v])
-
-    V, E = _exact_dots(cols, exps, gamma)
-    return centered(V, E), np.column_stack([centered(c, e) for c, e in zip(cols, exps)])
-
-
 def _exact_mean_contrast(
     delta_y: np.ndarray, Xt_raw: np.ndarray, xbar_c: np.ndarray, gamma: np.ndarray
 ) -> Tuple[float, float]:
@@ -907,122 +1046,6 @@ def _exact_mean_contrast(
     mu_bar = Fraction(sum(V), n_t) * Fraction(2) ** E
     y_bar = sum((Fraction(float(y)) for y in delta_y), Fraction(0)) / n_t
     return _float(y_bar - mu_bar), _float(mu_bar)
-
-
-def _exact_level_fit(
-    delta_y: np.ndarray,
-    X_raw: np.ndarray,
-    xbar_c: np.ndarray,
-    gamma: np.ndarray,
-    unit_level: np.ndarray,
-    levels: np.ndarray,
-    deriv_base: float,
-    eval_level: np.ndarray,
-) -> Dict[str, Any]:
-    """Saturated dose fit of a Note #17 cell from exact level means.
-
-    ``beta_l = mean_l(Delta Y) - Xbar_l' gamma`` moves with the arbitrary
-    shift, but every target Note #17 keeps is a combination of the ``beta_l``
-    (and of ``Xbar_l``) whose shift loading is zero. Each target, each
-    treated residual ``(Delta Y_i - mean_l Delta Y) - (X_i - Xbar_l)' gamma``
-    and each covariate row of the influence function is formed in exact
-    arithmetic on the floats as given (``gamma`` and the control mean
-    included) and rounded once, so no target depends on which counterfactual
-    the solver picked, and none is swamped by the rounding of a large one.
-    Combinations for withheld targets are formed the same way and discarded.
-    """
-    zero = Fraction(0)
-    n_t, p = len(delta_y), len(gamma)
-    J = len(levels)
-    cols, exps = _exact_centered_design(X_raw, xbar_c)
-    V, E = _exact_dots(cols, exps, gamma)
-    (D,), (Ed,) = _exact_int_columns(np.asarray(delta_y, dtype=float).reshape(-1, 1))
-    # Residual-type quantities D_i 2**Ed - V_i 2**E at one exponent.
-    e0 = min(E, Ed)
-    W = [(D[i] << (Ed - e0)) - (V[i] << (E - e0)) for i in range(n_t)]  # (dy - mu) * 2**-e0
-    members = [np.flatnonzero(unit_level == lv) for lv in range(J)]
-    counts = [len(m) for m in members]
-    sumW = [sum(W[i] for i in m) for m in members]
-    resid = np.zeros(n_t)
-    for lv, m in enumerate(members):
-        for i in m:
-            resid[i] = _to_float(counts[lv] * W[i] - sumW[lv], counts[lv], e0)
-    totW = sum(sumW)
-    score = np.array([_to_float(n_t * W[i] - totW, n_t, e0) for i in range(n_t)])
-    two_e0 = Fraction(2) ** e0
-    beta = [Fraction(sumW[lv], counts[lv]) * two_e0 for lv in range(J)]
-    two = [Fraction(2) ** e for e in exps]
-    xbar_l = [
-        [Fraction(sum(cols[k][i] for i in m), len(m)) * two[k] for k in range(p)] for m in members
-    ]
-    lev = [Fraction(float(x)) for x in levels]
-    gaps = [lev[0] - Fraction(float(deriv_base))] + [lev[lv] - lev[lv - 1] for lv in range(1, J)]
-
-    def level_combo(weights: List[Fraction]) -> Tuple[Fraction, List[Fraction]]:
-        est = sum((w * b for w, b in zip(weights, beta)), zero)
-        row = [sum((w * xbar_l[lv][k] for lv, w in enumerate(weights)), zero) for k in range(p)]
-        return est, row
-
-    # Per level: ATT(d_l) = beta_l and ACRT(d_l) = (beta_l - beta_{l-1}) / gap_l
-    # (beta_{-1} = 0, the fixed baseline), with their covariate rows.
-    slope = [(beta[lv] - (beta[lv - 1] if lv else zero)) / gaps[lv] for lv in range(J)]
-    slope_row = [
-        [(xbar_l[lv][k] - (xbar_l[lv - 1][k] if lv else zero)) / gaps[lv] for k in range(p)]
-        for lv in range(J)
-    ]
-    dbar = [
-        (
-            Fraction(counts[lv]) / gaps[lv]
-            - (Fraction(counts[lv + 1]) / gaps[lv + 1] if lv + 1 < J else 0)
-        )
-        / n_t
-        for lv in range(J)
-    ]
-    acrt_glob, acrt_glob_row = level_combo(dbar)
-    att_glob, att_glob_row = level_combo([Fraction(c, n_t) for c in counts])
-    ev = [int(lv) for lv in eval_level]
-    n_grid = len(ev)
-    # Treated influence-function loadings: the exact weight on each unit's
-    # residual, zero for a unit the target does not use. The caller multiplies
-    # them by the leverage-corrected residuals (Note #18).
-    rows_of = members  # treated indices per level
-    att_if = np.zeros((n_t, n_grid))
-    acrt_if = np.zeros((n_t, n_grid))
-    for k, lv in enumerate(ev):
-        at = rows_of[lv]
-        att_if[at, k] = float(Fraction(1, counts[lv]))
-        acrt_if[at, k] = float(1 / (gaps[lv] * counts[lv]))
-        if lv:
-            below = rows_of[lv - 1]
-            acrt_if[below, k] = float(-1 / (gaps[lv] * counts[lv - 1]))
-    glob_if = np.zeros(n_t)
-    dose_mix = np.zeros(n_t)
-    for lv in range(J):
-        if dbar[lv] != 0:
-            glob_if[rows_of[lv]] = float(dbar[lv] / counts[lv])
-        # The overall ACRT's dose-mix term ACRT(D_i) - ACRT_glob, exact.
-        dose_mix[rows_of[lv]] = _float(slope[lv] - acrt_glob)
-
-    def floats(row: List[Fraction]) -> np.ndarray:
-        return np.array([_float(v) for v in row])
-
-    return {
-        "residuals": resid,
-        "att_d": np.array([_float(beta[lv]) for lv in ev]),
-        "acrt_d": np.array([_float(slope[lv]) for lv in ev]),
-        "att_glob": _float(att_glob),
-        "acrt_glob": _float(acrt_glob),
-        # The overall ATT's per-unit score (Delta Y_i - mu_i) - att_glob.
-        "att_glob_score": score,
-        "dose_mix": dose_mix,
-        "treated_load": {"att_d": att_if, "acrt_d": acrt_if, "acrt_glob": glob_if},
-        "rows": {
-            "att_d": np.array([floats(xbar_l[lv]) for lv in ev]).reshape(n_grid, p),
-            "acrt_d": np.array([floats(slope_row[lv]) for lv in ev]).reshape(n_grid, p),
-            "att_glob": floats(att_glob_row),
-            "acrt_glob": floats(acrt_glob_row),
-        },
-    }
 
 
 def _covariate_unidentified_message(
@@ -1100,11 +1123,99 @@ def _covariate_unidentified_message(
     if any(cc["whole_cell"] for cc in cells.values()):
         text += (
             " Under estimation_method='dr' the propensity model has no overlap "
-            "there, so every target of such a cell is withheld."
+            "there, so the overall ATT of such a cell and all that uses it are withheld."
         )
     return text + (
         " The controls give no comparison for those covariate values; controls "
         "that share them would (REGISTRY ContinuousDiD Note #17)."
+    )
+
+
+def _covariate_curve_message(
+    cohorts: Dict[Any, Optional[List[str]]],
+    gaps: Dict[str, Any],
+    dvals: np.ndarray,
+    discrete: bool,
+    cells_only: bool = False,
+) -> str:
+    """Warning text for cohorts whose covariates leave the dose curve unidentified.
+
+    ``cohorts`` maps each to its nearly collinear treated covariates, or None
+    when it has too few treated units for them. ``cells_only``: one cohort,
+    none of whose cells enters the overall results.
+    """
+    who = []
+    for g, names in sorted(cohorts.items()):
+        why = (
+            "too few treated units, or too few distinct covariate values, at some doses"
+            if names is None
+            else f"covariates {', '.join(names) or '(a combination)'} are nearly collinear "
+            "among its treated units"
+        )
+        who.append(f"cohort {_native(g)} ({why})")
+    parts = []
+    for name, mask in (("ATT(d)", gaps["att_d"]), ("ACRT(d)", gaps["acrt_d"])):
+        if mask.any():
+            sel = [_fmt_dose(d) for d in dvals[mask]]
+            at = ", ".join(sel) if len(sel) <= 5 else f"{len(sel)} doses in [{sel[0]}, {sel[-1]}]"
+            parts.append(f"{name} at {at}")
+    if gaps["acrt_glob"]:
+        parts.append("the overall ACRT")
+    if cells_only:
+        effect = (
+            f"In one or more of its cells in group_time_effects, {', '.join(parts)} are NaN; "
+            "the overall results do not use them."
+        )
+    else:
+        effect = f"{', '.join(parts)} are NaN, with NaN inference. " if parts else ""
+        if gaps["acrt_glob_inf"] and not gaps["acrt_glob"]:
+            effect += (
+                "The overall ACRT is identified, but its standard error uses the slope at each "
+                "treated dose, which is not: its inference is NaN. "
+            )
+        effect += "The overall ATT does not use the curve."
+    fewer = "" if discrete else "use degree=1 or fewer knots, "
+    return (
+        "ContinuousDiD: with covariates, ATT(d) averages the effect at dose d over the "
+        "covariates of all treated units, which needs a slope in every covariate at that "
+        f"dose. The treated units do not identify it for {', '.join(who)}. {effect} Merge "
+        f"rare categories, drop a covariate, {fewer}or leave a small cohort out (REGISTRY "
+        "ContinuousDiD Note #19)."
+    )
+
+
+def _doses_beyond_covariates(X_t: np.ndarray, level: np.ndarray, n_levels: int) -> np.ndarray:
+    """Discrete doses whose units do not surround the average treated covariates.
+
+    ``level`` is each treated unit's dose level. Entry ``[j, k]`` is True when
+    the treated mean of covariate ``k`` lies outside the values found at level
+    ``j``, so that ``ATT(d_j)`` extrapolates the linear model (REGISTRY
+    ContinuousDiD Note #19).
+    """
+    W = X_t - X_t[0]  # a constant covariate is exactly 0
+    mean = W.mean(axis=0)
+    beyond = np.zeros((n_levels, W.shape[1]), dtype=bool)
+    for j in range(n_levels):
+        at = W[level == j]
+        if len(at):
+            beyond[j] = (mean < at.min(axis=0)) | (mean > at.max(axis=0))
+    return beyond
+
+
+def _covariate_overlap_message(cohorts: Dict[Any, Dict[float, List[str]]]) -> str:
+    """Warning text for doses found by ``_doses_beyond_covariates``, by cohort."""
+    who = []
+    for g, doses in sorted(cohorts.items()):
+        items = [f"{_fmt_dose(d)} ({', '.join(names)})" for d, names in sorted(doses.items())]
+        more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+        who.append(f"cohort {_native(g)} at dose {', '.join(items[:5])}{more}")
+    return (
+        "ContinuousDiD: with covariates, ATT(d) averages the effect at dose d over the "
+        "covariates of all treated units. At some doses the average treated covariate lies "
+        f"outside the values found among that dose's units: {'; '.join(who)}. ATT(d) there, "
+        "and the ACRT(d) and overall ACRT that use it, extend the linear covariate model "
+        "beyond the data. This alone does not withhold an estimate; compare the covariates "
+        "across doses before relying on one (REGISTRY ContinuousDiD Note #19)."
     )
 
 
@@ -1566,11 +1677,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     estimation_method : str, default="dr"
         Covariate-adjustment method (only used when ``covariates`` is set):
         ``"reg"`` (outcome regression) or ``"dr"`` (doubly-robust, the default).
-        ``"ipw"`` is **not supported on the dose / event-study aggregation** — pure
-        IPW's covariate adjustment is a single scalar level shift, so it cannot
-        adjust the dose-response *shape* (ACRT(d) would be identical to the
-        unconditional fit); it raises ``NotImplementedError``. ``reg`` and ``dr``
-        share the dose-response shape, and ACRT(d) except at the lowest
+        ``"ipw"`` raises ``NotImplementedError``: it has no outcome regression
+        to separate the covariates from the dose. ``reg`` and ``dr`` share
+        the shape of the dose curve, and ACRT(d) except at the lowest
         discrete dose (measured from the fixed zero-dose baseline, so ``dr``
         also moves the overall ACRT there); ``dr`` differs in the ``att`` /
         ATT(d) level and in its doubly-robust standard errors.
@@ -1766,9 +1875,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             Column names of covariates for **conditional** parallel trends
             (``E[ΔY(0) | D=d, X] = E[ΔY(0) | D=0, X]``). When ``None``
             (default) the estimator uses unconditional parallel trends.
-            Covariates enter through a covariate-adjusted per-cell control
-            counterfactual (see ``estimation_method``) and are read from the
-            base period of each ``(g, t)`` comparison. Not currently
+            The overall ATT and the event study use a covariate-adjusted
+            per-cell control counterfactual (see ``estimation_method``). The
+            dose curve averages the effect at each dose over the covariates of
+            all treated units, from a regression among them with a separate
+            covariate slope per dose level or spline term; it assumes strong
+            parallel trends given ``X`` (REGISTRY ContinuousDiD Note #19).
+            Covariates are read from the base period of each ``(g, t)``
+            comparison. Not currently
             composable with ``survey_design=`` (raises
             ``NotImplementedError``) or ``control_group="lowest_dose"``.
 
@@ -1799,8 +1913,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             standard error,
             t-statistic, p-value and confidence interval are NaN for every
             estimate the cell's control side enters (the overall ATT, ATT(d)
-            and the event-study bins; ACRT with covariates, a rank-deficient
-            spline design, or at the lowest level of a discrete dose). Controls
+            and the event-study bins; ACRT(d) at the lowest level of a discrete
+            dose and the overall ACRT there; every ACRT target of a
+            rank-deficient spline design without covariates). Controls
             in a certainty or full-census stratum are exempt. See REGISTRY
             ContinuousDiD Deviation #11.
         UserWarning
@@ -1866,11 +1981,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             With ``covariates=``, when treated units' covariates lie outside
             the span of the controls' covariates (a covariate collinear among
             the controls only, or a category no control has): their
-            counterfactual depends on how the covariates are written. Under
-            ``reg`` the targets it moves are NaN with NaN inference, and those
-            whose influence function only it moves keep the estimate with NaN
-            inference; under ``dr`` the cell has no overlap and is withheld
-            whole. Fires under ``rank_deficient_action="warn"`` and
+            counterfactual depends on how the covariates are written. The
+            overall ATT and every target that uses it (ATT(d); with discrete
+            doses the lowest ACRT(d) and the overall ACRT) are NaN with NaN
+            inference, or keep the estimate with NaN inference when, under
+            ``reg``, the shifts sum to zero. The other slopes use no control
+            and are kept. Fires under ``rank_deficient_action="warn"`` and
             ``"silent"``; under ``"error"`` the rank-deficient control design
             raises first. See REGISTRY ContinuousDiD Note #17.
         UserWarning
@@ -1878,11 +1994,25 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             the controls that the outcome regression drops a direction
             (singular-value ratio at or below about ``1e-7``) in which they
             differ by more than rounding (a relative ``1e-12``; rounding a
-            copy to float32 can exceed that): every target of the cell is NaN
-            with NaN inference, under ``reg`` and ``dr``. Under
+            copy to float32 can exceed that): the overall ATT and the targets
+            that use it are NaN with NaN inference, under ``reg`` and ``dr``. Under
             ``rank_deficient_action="error"`` a column dropped by the rank
             check raises first; a direction dropped inside the solve is
             withheld under any action. See REGISTRY ContinuousDiD Note #17.
+        UserWarning
+            With ``covariates=``, when a contributing cohort's treated units do
+            not identify the effect at a dose for all covariates: too few
+            units, a category missing at that dose, or treated covariates that
+            are nearly collinear. Those ATT(d), ACRT(d) and overall ACRT are
+            NaN with NaN inference; the overall ATT does not use them. Raises
+            ``ValueError`` under ``rank_deficient_action="error"``. See
+            REGISTRY ContinuousDiD Note #19.
+        UserWarning
+            With ``covariates=`` and discrete doses, when the average treated
+            covariate lies outside the values found among a dose's units:
+            ATT(d) there extends the linear covariate model beyond the data.
+            The estimates are kept. Spline fits are not checked. See REGISTRY
+            ContinuousDiD Note #19.
         UserWarning
             Under ``dr``, when fitted propensities come within ``1e-10`` of 0 or 1
             (the solver's numerical floor): the standard errors
@@ -1968,11 +2098,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if self.estimation_method == "ipw":
                 raise NotImplementedError(
                     "estimation_method='ipw' is not supported with covariates on the "
-                    "dose-response / event-study aggregation. Pure IPW's covariate "
-                    "adjustment is a single scalar (a propensity-reweighted control "
-                    "mean), which shifts only the ATT(d) level and leaves ACRT(d) "
-                    "identical to the unconditional fit — it cannot adjust the "
-                    "dose-response shape. Use estimation_method='reg' or 'dr'."
+                    "dose-response / event-study aggregation. Pure IPW reweights the "
+                    "controls only: it has no outcome regression to separate the "
+                    "covariates from the dose among treated units, so it cannot adjust "
+                    "the dose-response shape. Use estimation_method='reg' or 'dr'."
                 )
             # Fail closed on missing/non-finite covariates: a per-cell fallback to
             # unconditional estimation would silently mix conditional-PT and
@@ -2626,6 +2755,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             survey_metadata = compute_survey_metadata(_unit_resolved_meta, raw_w_unit)
 
         truncated_cohorts: Dict[Any, int] = {}
+        curve_gap_cohorts: Dict[Any, Optional[List[str]]] = {}
         if len(post_gt) == 0:
             warnings.warn(
                 "No post-treatment (g,t) cells available for aggregation. "
@@ -2772,6 +2902,43 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     agg_acrt_d = np.where(dose_unsupported["acrt_d"], np.nan, agg_acrt_d)
                     if dose_unsupported["acrt_glob"]:
                         overall_acrt = np.nan
+
+            # Discrete doses where the curve extrapolates in a covariate (Note #19).
+            beyond: Dict[Any, Dict[float, List[str]]] = {}
+            for gt, w in cell_weights.items():
+                if w > 0:
+                    for d, names in (post_gt[gt].get("_covariate_beyond") or {}).items():
+                        seen = beyond.setdefault(gt[0], {}).setdefault(d, [])
+                        seen.extend(name for name in names if name not in seen)
+            if beyond:
+                warnings.warn(_covariate_overlap_message(beyond), UserWarning, stacklevel=2)
+
+            # Covariate-adjusted targets the treated units do not identify
+            # (Note #19).
+            gaps = [
+                (gt[0], post_gt[gt]["_covariate_curve"])
+                for gt, w in cell_weights.items()
+                if w > 0 and post_gt[gt].get("_covariate_curve") is not None
+            ]
+            if gaps:
+                merged: Dict[str, Any] = {
+                    key: np.any([u[key] for _, u in gaps], axis=0)
+                    for key in ("att_d", "acrt_d", "acrt_glob", "acrt_glob_inf")
+                }
+                curve_gap_cohorts = {g: u["collinear"] for g, u in gaps}
+                text = _covariate_curve_message(
+                    curve_gap_cohorts, merged, dvals, self.treatment_type == "discrete"
+                )
+                if self.rank_deficient_action == "error":
+                    raise ValueError(text)
+                warnings.warn(text, UserWarning, stacklevel=2)
+                if dose_unsupported is not None:
+                    merged = {key: mask | dose_unsupported[key] for key, mask in merged.items()}
+                dose_unsupported = merged
+                agg_att_d = np.where(merged["att_d"], np.nan, agg_att_d)
+                agg_acrt_d = np.where(merged["acrt_d"], np.nan, agg_acrt_d)
+                if merged["acrt_glob"]:
+                    overall_acrt = np.nan
 
             # Covariate-adjusted targets the controls do not identify (Note
             # #17): an estimate any contributing cell leaves to the solver's
@@ -2936,20 +3103,29 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             units_d = np.array([post_gt[gt]["_slope_units"][0] for gt in post_gt])
             units_glob = np.array([post_gt[gt]["_slope_units"][1] for gt in post_gt])
             w_cells = w_cells / w_cells.sum()
+            # With covariates each curve target has a rounding scale of its own
+            # (overall ACRT, ATT(d), ACRT(d)), here relative to the overall one.
+            rel = np.ones(1 + 2 * n_grid)
+            if cov_cols and y_scale:
+                rel = np.nanmax([r["_curve_scales"] for r in post_gt.values()], axis=0) / y_scale
             if np.isfinite(overall_acrt_p) and np.isnan(
-                screen.se([overall_acrt_se], [("overall_acrt", None)], float(w_cells @ units_glob))
+                screen.se(
+                    [overall_acrt_se],
+                    [("overall_acrt", None)],
+                    float(w_cells @ units_glob) * rel[0],
+                )
             ):
                 overall_acrt_se = overall_acrt_t = overall_acrt_p = np.nan
                 overall_acrt_ci = (np.nan, np.nan)
             for kind, se_d, lo_d, hi_d, p_d, units in (
-                ("att_d", att_d_se, att_d_ci_lower, att_d_ci_upper, att_d_p, np.ones(n_grid)),
+                ("att_d", att_d_se, att_d_ci_lower, att_d_ci_upper, att_d_p, rel[1 : 1 + n_grid]),
                 (
                     "acrt_d",
                     acrt_d_se,
                     acrt_d_ci_lower,
                     acrt_d_ci_upper,
                     acrt_d_p,
-                    w_cells @ units_d,
+                    (w_cells @ units_d) * rel[1 + n_grid :],
                 ),
             ):
                 live = np.flatnonzero(~np.isnan(lo_d))
@@ -3023,7 +3199,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "post-treatment cell is affected, the event-study bins "
                     "containing them, and ACRT where the control side enters it "
                     "when a post-treatment cell is affected (every ACRT target "
-                    "with covariates or when the spline design is rank-deficient; "
+                    "without covariates when the spline design is rank-deficient; "
                     "for a discrete treatment, the lowest dose level and the "
                     "overall ACRT).",
                     UserWarning,
@@ -3159,7 +3335,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 fits = (
                     f"the dose-response regression fits a treated unit exactly ({where}) - "
                     "the only unit at its discrete dose level, or the only one that "
-                    "identifies part of the spline - so its residual is zero"
+                    "identifies part of the spline or, with covariates, a covariate's "
+                    "slope at its dose - so its residual is zero"
                 )
                 if no_term:
                     parts.append(
@@ -3244,7 +3421,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 parts.append(
                     "for an exactly fitted unit, neither the cell's other treated units nor "
                     f"its controls leave the {int(_MIN_ERROR_DF)} residual degrees of freedom "
-                    "needed to estimate its error variance, so inference is NaN for the "
+                    "needed to estimate its error variance (with covariates, also residuals above "
+                    "the rounding of the outcome), so inference is NaN for the "
                     f"targets it enters, by cohort: {where_w}"
                 )
             if parts:
@@ -3292,6 +3470,38 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 stacklevel=2,
             )
 
+        gap_cells: Dict[Any, List[Dict[str, Any]]] = {}
+        for gt, r in gt_results.items():
+            if r.get("_covariate_curve") is not None and gt[0] not in curve_gap_cohorts:
+                gap_cells.setdefault(gt[0], []).append(r["_covariate_curve"])
+        for g_c, cell_gaps in sorted(gap_cells.items()):
+            in_any = {
+                k: np.any([cell[k] for cell in cell_gaps], axis=0)
+                for k in ("att_d", "acrt_d", "acrt_glob", "acrt_glob_inf")
+            }
+            if not (in_any["att_d"].any() or in_any["acrt_d"].any() or in_any["acrt_glob"]):
+                continue
+            warnings.warn(
+                _covariate_curve_message(
+                    {
+                        g_c: next(
+                            (
+                                cell["collinear"]
+                                for cell in cell_gaps
+                                if cell["collinear"] is not None
+                            ),
+                            None,
+                        )
+                    },
+                    in_any,
+                    dvals,
+                    self.treatment_type == "discrete",
+                    cells_only=True,
+                ),
+                UserWarning,
+                stacklevel=2,
+            )
+
         # Strip bootstrap internals from gt_results
         clean_gt = {}
         for gt, r in gt_results.items():
@@ -3304,6 +3514,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 clean_gt[gt]["acrt_d"] = np.where(u["acrt_d"], np.nan, r["acrt_d"])
                 if u["acrt_glob"]:
                     clean_gt[gt]["acrt_glob"] = np.nan
+            gap = r.get("_covariate_curve")
+            if gap is not None:
+                # Note #19: the treated units do not identify these.
+                ce = clean_gt[gt]
+                ce["att_d"] = np.where(gap["att_d"], np.nan, ce["att_d"])
+                ce["acrt_d"] = np.where(gap["acrt_d"], np.nan, ce["acrt_d"])
+                if gap["acrt_glob"]:
+                    ce["acrt_glob"] = np.nan
+                ce["beta_hat"] = np.full_like(np.asarray(ce["beta_hat"], dtype=float), np.nan)
             cov_cell = r.get("_covariate_cell")
             if cov_cell is not None:
                 # Note #17: the controls leave these to the solver's choice.
@@ -3589,62 +3808,31 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # cell is withheld, reg and dr (Note #17).
         truncated = False
         if self._covariate_guard and not is_reference and n_c:
-            # R has the design's singular values and right singular vectors.
-            _, sv_c, vt_c = np.linalg.svd(r_k)
-            cut = sv_c <= _SOLVER_COND * sv_c[0]
-            truncated = bool(cut.any())
-            if truncated:
-                load = np.max(np.abs(vt_c[cut]), axis=0)
-                unid_covariates = [
-                    covariate_names[int(j) - 1]
-                    for j, v in zip(np.flatnonzero(kept_cols), load)
-                    if j > 0 and v > 1e-3 and j <= len(covariate_names)
-                ]
-            if not truncated and not kept_cols.all():
-                # The rank check dropped a column. Unless it is a duplicate up
-                # to rounding, the same applies.
+
+            def _dropped() -> List[str]:
                 drop_key = ("dropped", key, kept_cols.tobytes())
                 if span_cache is not None and drop_key in span_cache:
-                    differs = span_cache[drop_key]
-                else:
-                    differs = _dropped_column_differs(
-                        X_treated_raw, X_control_raw, kept_cols, covariate_names
-                    )
-                    if span_cache is not None:
-                        span_cache[drop_key] = differs
-                if differs:
-                    truncated, unid_covariates = True, differs
+                    return span_cache[drop_key]
+                differs = _dropped_column_differs(
+                    X_treated_raw, X_control_raw, kept_cols, covariate_names
+                )
+                if span_cache is not None:
+                    span_cache[drop_key] = differs
+                return differs
+
+            truncated, involved = _collinear_covariates(r_k, kept_cols, covariate_names, _dropped)
+            if truncated:
+                unid_covariates = involved
         gamma = np.where(np.isnan(gamma), 0.0, gamma)
         mu_treated = Xt @ gamma
-        Xt_if = Xt
         x_bar_treated = Xt.mean(axis=0)
-        y_anchor = 0.0
         exact_att: Optional[float] = None
-        if (
-            self.estimation_method == "reg"
-            and self.treatment_type != "discrete"
-            and shift_loads is not None
-            and outside.any()
-        ):
-            # Spline path (Note #17): keep the arbitrary shift, of any size,
-            # from rounding what is kept. (The saturated path forms its kept
-            # targets from exact level means instead, _exact_level_fit.)
-            if bool(np.all(shift_loads == shift_loads[0])):
-                # Common to every treated unit: only the slopes are kept, and
-                # they are blind to a constant. Center mu, its covariate rows
-                # and Delta Y at their treated means, so that neither the
-                # shift nor a large common trend rounds the slopes.
-                mu_treated, Xt_if = _centered_treated(X_treated_raw, xbar_c, gamma)
-                x_bar_treated = np.zeros_like(x_bar_treated)
-                y_anchor = float(np.mean(delta_y_treated))
-            else:
-                # Any other shift withholds the curve and all inference; only
-                # the overall ATT's estimate can be kept. Form it exactly, and
-                # carry the mean counterfactual through the withheld curve.
-                exact_att, mu_bar = _exact_mean_contrast(
-                    delta_y_treated, X_treated_raw, xbar_c, gamma
-                )
-                mu_treated = np.full(n_t, mu_bar)
+        if self.estimation_method == "reg" and outside.any():
+            # Note #17: only the overall ATT can be kept, where the arbitrary
+            # shifts cancel over the treated units. Form it exactly, so that a
+            # large shift does not round it, and carry the mean counterfactual.
+            exact_att, mu_bar = _exact_mean_contrast(delta_y_treated, X_treated_raw, xbar_c, gamma)
+            mu_treated = np.full(n_t, mu_bar)
         or_resid_c = delta_y_control - Xc @ gamma  # per-control OR residual
 
         # OR-nuisance influence function: IF_gamma[k] = M_c^{-1} X_c[k] resid_c[k],
@@ -3733,12 +3921,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         return {
             "mu_0_vec": mu_treated + eta_cont,  # per-treated counterfactual
-            "exact_att": exact_att,  # overall ATT, spline path, shift not common (Note #17)
-            "y_anchor": y_anchor,  # taken out of Delta Y first (Note #17 common shift)
-            "Xt": Xt_if,  # (n_t, p) treated covariates incl. intercept (shift-free rows under Note #17)
+            "exact_att": exact_att,  # overall ATT where the control span is short (Note #17)
+            "Xt": Xt,  # (n_t, p) treated covariates incl. intercept
             "IF_gamma": IF_gamma,  # (n_c, p)
             "x_bar_treated": x_bar_treated,  # (p,)
-            "eta_cont": eta_cont,
             "dr_inf": dr_inf,  # (n_total,) DRDID att.inf.func, treated-then-control
             "n_total": n_total,
             "max_control_leverage": max_control_leverage,
@@ -3752,204 +3938,183 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "unid_covariates": unid_covariates,
             "whole_cell": whole_cell,
             "truncated": truncated,
-            # For the exact saturated fit of a Note #17 cell.
-            "gamma": gamma,
-            "xbar_c": xbar_c,
-            "X_treated_raw": X_treated_raw,
+            # The magnitudes of the two fitted counterfactuals' terms.
+            "treated_fit_size": np.abs(Xt) @ np.abs(gamma),
+            "control_fit_size": np.abs(Xc) @ np.abs(gamma),
         }
 
+    @staticmethod
+    def _cached_treated_basis(
+        precomp: Dict[str, Any], X_t: np.ndarray
+    ) -> Tuple[np.ndarray, Optional[List[str]]]:
+        """``_treated_covariate_basis``, once per set of treated covariate values."""
+        cache = precomp["covariate_span_cache"]
+        key = ("treated", X_t.shape, hashlib.sha256(X_t.tobytes()).digest())
+        if key not in cache:
+            cache[key] = _treated_covariate_basis(X_t, precomp["covariate_names"])
+        return cache[key]
+
+    @staticmethod
+    def _cached_covariate_design(
+        precomp: Dict[str, Any],
+        Q: np.ndarray,
+        C: np.ndarray,
+        groups: Optional[np.ndarray] = None,
+    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        """``[Q, Q (x) C]`` and its factorisation, once per cohort and covariate values.
+
+        The columns are solved on their own, common scale. Scaled to unit norm,
+        a product that is only rounding (a covariate constant at a dose, at the
+        treated mean) would count as a direction like any other. ``groups``:
+        the units' dose levels when the doses are discrete.
+        """
+        cache = precomp["covariate_span_cache"]
+        digest = hashlib.sha256(Q.tobytes())
+        digest.update(C.tobytes())
+        key = ("design", Q.shape, C.shape, digest.digest())
+        if key not in cache:
+            products = Q[:, :, np.newaxis] * C[:, np.newaxis, :]
+            Z = np.hstack([Q, products.reshape(len(Q), -1)])
+            cache[key] = (
+                Z,
+                (
+                    _dose_fit_operator(Z, None, normalize=False)
+                    if groups is None
+                    else _block_fit_operator(Z, groups, Q.shape[1])
+                ),
+            )
+        return cache[key]
+
+    @staticmethod
     def _covariate_identification(
-        self, cov_adj: Dict[str, Any], cell: Dict[str, Any]
-    ) -> Tuple[Dict[str, np.ndarray], np.ndarray]:
+        cov_adj: Dict[str, Any], const: np.ndarray
+    ) -> Dict[str, np.ndarray]:
         """Targets of a covariate-adjusted cell the controls do not identify.
 
         The control regression leaves the treated counterfactual free to move
         by ``L a`` for any ``a`` (``L`` the exact integer loadings of
-        ``_exact_outside_span``). Every rule below is decided from exact facts
-        - ``L``, the dose levels and their counts - never from a float map
-        (REGISTRY ContinuousDiD Note #17). Columns as in
-        ``_missing_error_terms``: overall ATT, overall ACRT, ATT(d), ACRT(d).
-        ``est`` marks estimates that move; ``inf`` adds the targets whose
-        influence function moves. Under ``dr`` every target is marked (no
-        overlap). Also returns the treated units whose dose-fit residual
-        moves.
+        ``_exact_outside_span``). The overall ATT's estimate moves with the
+        shifts' treated sum, and its per-unit score unless the shift is common
+        to every treated unit. Under ``dr`` (no overlap), or where the
+        regression itself dropped a direction, both are withheld. The dose
+        curve uses the controls only through the overall ATT, so a target
+        follows it when ``const``, its loading on a constant, is not zero, and
+        is kept otherwise (REGISTRY ContinuousDiD Note #17). Columns as in
+        ``_missing_error_terms``; ``est`` marks estimates and ``inf`` adds the
+        targets whose influence function moves.
         """
-        n_grid = cell["n_grid"]
-        n_cols = 2 + 2 * n_grid
-        if cov_adj["whole_cell"]:
-            full = np.ones(n_cols, dtype=bool)
-            every = np.ones(len(cov_adj["outside_units"]), dtype=bool)
-            return {"est": full, "inf": full.copy()}, every
-        rows = [tuple(int(x) for x in r) for r in cov_adj["shift_loads"]]
-        n_t, q = len(rows), len(rows[0])
-        est = np.zeros(n_cols, dtype=bool)
-        inf = np.zeros(n_cols, dtype=bool)
-        moved = np.zeros(n_t, dtype=bool)
-        # Overall ATT: its estimate moves with the shifts' treated sum; its
-        # per-unit score unless the shift is common to every treated unit.
-        common = len(set(rows)) == 1
-        est[0] = any(sum(r[c] for r in rows) != 0 for c in range(q))
-        inf[0] = not common
-        levels = cell["levels"]
-        if levels is None:
-            # B-spline basis (a partition of unity): a common shift moves
-            # every level ATT(d) and no slope - the constant is in the span of
-            # the treated design even when the solver drops a basis column, and
-            # a slope the doses identify (Deviation #16 withholds the others)
-            # is blind to it; any other shift moves the whole curve.
-            if common:
-                est[2 : 2 + n_grid] = True
-            else:
-                est[1:] = True
-                moved[:] = True
-            return {"est": est, "inf": inf | est}, moved
-        # Saturated path: beta_l moves by the mean shift m_l of level l; the
-        # residuals of a level move unless its units share one shift.
-        unit_level = cell["unit_level"]
-        zero = tuple(Fraction(0) for _ in range(q))
-        means, uniform, counts = [], [], []
-        for lv in range(len(levels)):
-            idx = np.flatnonzero(unit_level == lv)
-            members = [rows[i] for i in idx]
-            counts.append(len(members))
-            means.append(
-                tuple(Fraction(sum(r[c] for r in members), len(members)) for c in range(q))
+        est = inf = True
+        if not cov_adj["whole_cell"]:
+            rows = [tuple(int(x) for x in r) for r in cov_adj["shift_loads"]]
+            est = any(sum(column) != 0 for column in zip(*rows))
+            inf = len(set(rows)) > 1
+        return {"est": (const != 0) & est, "inf": (const != 0) & (est or inf)}
+
+    @staticmethod
+    def _covariate_curve_gaps(
+        curve: Dict[str, Any],
+        to_q: np.ndarray,
+        Psi_eval: np.ndarray,
+        dPsi_eval: np.ndarray,
+        dPsi_treated: np.ndarray,
+        collinear: Optional[List[str]],
+        discrete: bool,
+    ) -> Optional[Dict[str, Any]]:
+        """Targets of a covariate cell its treated units do not identify, or None.
+
+        ``ATT(d)`` averages over the covariates of all treated units
+        (``_covariate_outside_design``). At discrete doses the levels are
+        checked and a slope needs both levels it compares: a relative tolerance
+        on their difference could hide the part that is not identified.
+        ``collinear``: the treated covariates themselves are nearly collinear,
+        which withholds the whole curve. REGISTRY ContinuousDiD Note #19.
+        """
+        n_grid = len(Psi_eval)
+        if collinear is not None:
+            att_d = acrt_d = np.ones(n_grid, dtype=bool)
+            acrt_glob = acrt_glob_inf = True
+        elif discrete:
+            level = _covariate_outside_design(curve, to_q)
+            slope = level | np.r_[False, level[:-1]]
+            at = np.argmax(Psi_eval, axis=1)
+            att_d, acrt_d = level[at], slope[at]
+            acrt_glob = acrt_glob_inf = bool(slope.any())
+        else:
+            mean = dPsi_treated.mean(axis=0)
+            # The dose-mix term of the overall ACRT uses each unit's slope.
+            mix = np.unique(dPsi_treated, axis=0) - mean
+            flags = _covariate_outside_design(
+                curve, np.vstack([Psi_eval, dPsi_eval, mean[np.newaxis, :], mix]) @ to_q
             )
-            uniform.append(len(set(members)) == 1)
-            # A unit's residual moves by its own loading minus its level's
-            # mean loading: only units off that mean leave the plug-in's
-            # peer pool (Note #14).
-            for i in idx:
-                if tuple(Fraction(x) for x in rows[i]) != means[-1]:
-                    moved[i] = True
-        prev = [zero] + means[:-1]
-        exact_levels = [Fraction(float(x)) for x in levels]
-        gaps = [exact_levels[0] - Fraction(float(cell["deriv_base"]))] + [
-            exact_levels[lv] - exact_levels[lv - 1] for lv in range(1, len(levels))
-        ]
-        for k, lv in enumerate(cell["eval_level"]):
-            est[2 + k] = means[lv] != zero
-            inf[2 + k] = not uniform[lv]
-            est[2 + n_grid + k] = means[lv] != prev[lv]
-            inf[2 + n_grid + k] = not uniform[lv] or (lv > 0 and not uniform[lv - 1])
-        # Overall ACRT = dpsi_bar' beta, dpsi_bar_l = (n_l / gap_l -
-        # n_{l+1} / gap_{l+1}) / n_t, from exact counts and dose gaps; its
-        # dose-mix term moves unless every level's slope shift is equal.
-        J = len(levels)
-        dbar = [
-            (
-                Fraction(counts[lv]) / gaps[lv]
-                - (Fraction(counts[lv + 1]) / gaps[lv + 1] if lv + 1 < J else 0)
-            )
-            / n_t
-            for lv in range(J)
-        ]
-        est[1] = any(sum(dbar[lv] * means[lv][c] for lv in range(J)) != 0 for c in range(q))
-        slope_shift = {
-            tuple((m - pv) / gaps[lv] for m, pv in zip(means[lv], prev[lv])) for lv in range(J)
+            att_d, acrt_d = flags[:n_grid], flags[n_grid : 2 * n_grid]
+            acrt_glob = bool(flags[2 * n_grid])
+            acrt_glob_inf = acrt_glob or bool(flags[2 * n_grid + 1 :].any())
+        if not (att_d.any() or acrt_d.any() or acrt_glob_inf):
+            return None
+        return {
+            "att_d": att_d,
+            "acrt_d": acrt_d,
+            "acrt_glob": acrt_glob,
+            "acrt_glob_inf": acrt_glob_inf,
+            "collinear": collinear,
         }
-        inf[1] = len(slope_shift) > 1 or any(not uniform[lv] and dbar[lv] != 0 for lv in range(J))
-        return {"est": est, "inf": inf | est}, moved
 
     def _covariate_cell_influence(
         self,
         cov_adj: Dict[str, Any],
         delta_tilde_y: np.ndarray,
         att_glob: float,
+        curve: Dict[str, Any],
+        targets: Dict[str, np.ndarray],
         score_resid: np.ndarray,
-        Psi: np.ndarray,
-        bread_root: np.ndarray,
-        Psi_eval: np.ndarray,
-        dPsi_eval: np.ndarray,
-        dpsi_bar: np.ndarray,
+        unit_slopes: np.ndarray,
         treated_indices: np.ndarray,
         control_indices: np.ndarray,
-        n_t: int,
-        n_c: int,
     ) -> Dict[str, Any]:
         """Per-cell-unit influence functions for the covariate-adjusted estimands.
 
         Returns arrays aligned to ``cell_indices = [treated_indices,
         control_indices]`` in the 1/n convention (the aggregator scatters them
-        with the cell weight and the SE is ``sqrt(sum(IF^2))``). At p=1 (intercept
-        only) this reduces exactly to the unconditional control-IF path.
+        with the cell weight and the SE is ``sqrt(sum(IF^2))``).
+
+        A dose target is ``A b + c ATT``: ``b`` from the treated regression
+        (``_covariate_dose_fit``) and ``c`` its loading on a constant. A treated
+        unit adds its regression score, the target's covariate slopes times
+        its covariates (the average over the treated is estimated), and ``c``
+        times its part of the overall ATT, less its outcome change's part of
+        the treated mean that the regression is centred at. A control enters
+        only through ``c ATT``. REGISTRY ContinuousDiD Note #19.
         """
-        Xt = cov_adj["Xt"]  # (n_t, p)
-        IF_gamma = cov_adj["IF_gamma"]  # (n_c, p)
-        x_bar_treated = cov_adj["x_bar_treated"]  # (p,)
-
-        att_glob_if_t = (delta_tilde_y - att_glob) / n_t  # (n_t,)
-        rows = cov_adj.get("exact_rows")
-        if rows is not None:
-            # Saturated Note #17 cell (_exact_level_fit): the treated scores
-            # with their exact loadings, and each target's covariate row
-            # formed exactly (Psi_X_bar' R R' being the level means here).
-            load = cov_adj["exact_treated_load"]
-            att_d_if_t = load["att_d"] * score_resid[:, np.newaxis]
-            acrt_d_if_t = load["acrt_d"] * score_resid[:, np.newaxis]
-            acrt_glob_if_t = load["acrt_glob"] * score_resid
-            att_d_if_c = -(IF_gamma @ rows["att_d"].T) / n_c
-            acrt_d_if_c = -(IF_gamma @ rows["acrt_d"].T) / n_c
-            acrt_glob_if_c = -(IF_gamma @ rows["acrt_glob"]) / n_c
-            att_glob_if_c = -(IF_gamma @ rows["att_glob"]) / n_c
-        else:
-            # Treated: beta perturbation from the B-spline residual score.
-            # `bread_root` R has R R' = the bread; both sides are taken to its
-            # coordinates first (_bread_root).
-            att_rows, acrt_rows = Psi_eval @ bread_root, dPsi_eval @ bread_root
-            acrt_glob_row = dpsi_bar @ bread_root
-            score_t = (Psi @ bread_root) * score_resid[:, np.newaxis] / n_t  # (n_t, rank)
-            att_d_if_t = score_t @ att_rows.T  # (n_t, n_grid)
-            acrt_d_if_t = score_t @ acrt_rows.T
-            acrt_glob_if_t = score_t @ acrt_glob_row  # (n_t,)
-            # Control: enters through the outcome-regression nuisance
-            # gamma_hat. E_T[Psi X'] (K x p) replaces the scalar psi_bar;
-            # E_T[X'] the scalar 1.
-            Psi_X_bar = (Psi.T @ Xt) / n_t  # (K, p)
-            score_c = -(IF_gamma @ (Psi_X_bar.T @ bread_root)) / n_c  # (n_c, rank)
-            att_d_if_c = score_c @ att_rows.T
-            acrt_d_if_c = score_c @ acrt_rows.T
-            acrt_glob_if_c = score_c @ acrt_glob_row
-            att_glob_if_c = -(IF_gamma @ x_bar_treated) / n_c  # (n_c,)
-
-        if_att_glob = np.concatenate([att_glob_if_t, att_glob_if_c])
-        if_acrt_glob = np.concatenate([acrt_glob_if_t, acrt_glob_if_c])
-        if_att_d = np.vstack([att_d_if_t, att_d_if_c])  # (n_total, n_grid)
-        if_acrt_d = np.vstack([acrt_d_if_t, acrt_d_if_c])
-
+        n_t, n_c = len(treated_indices), len(control_indices)
+        if_att_glob = np.concatenate(
+            [
+                (delta_tilde_y - att_glob) / n_t,
+                -(cov_adj["IF_gamma"] @ cov_adj["x_bar_treated"]) / n_c,
+            ]
+        )
         if self.estimation_method == "dr":
-            # The DR augmentation eta_cont shifts att_glob / ATT(d) by a constant;
-            # ground att_glob's IF in the validated DRDID doubly-robust IF and
-            # shift ATT(d) uniformly by the augmentation IF (= reg att_glob IF -
-            # dr att_glob IF). eta_cont perturbs beta by a constant direction
-            # `bread @ psi_bar` (= e_intercept for the B-spline basis, ones(J)
-            # for the saturated basis), so its effect on the curve is
-            # Psi_eval/dPsi_eval applied to that direction. For ATT that is the
-            # uniform shift below. For ACRT it is dPsi_eval @ (bread @ psi_bar):
-            # zero for the B-spline path (intercept derivative is 0) and for the
-            # discrete j>=2 rows (backward differences sum to 0), but NONZERO at
-            # the lowest discrete dose, whose backward-to-zero row references the
-            # fixed baseline ATT(0)=0. There, ACRT(d_1) = ATT(d_1)/d_1 genuinely
-            # depends on the DR level, so its IF must carry the augmentation
-            # variance. Applied only on the discrete path to keep the validated
-            # B-spline covariate IF byte-identical.
-            n_total = cov_adj["n_total"]
-            dr_att_glob_if = cov_adj["dr_inf"] / n_total  # (n_total,)
-            if_eta = if_att_glob - dr_att_glob_if  # augmentation IF, per unit
-            if_att_d = if_att_d - if_eta[:, np.newaxis]
-            if_att_glob = dr_att_glob_if
-            if self.treatment_type == "discrete":
-                const_dir = bread_root @ (Psi.mean(axis=0) @ bread_root)  # (K,), = ones(J) here
-                acrt_shift = dPsi_eval @ const_dir  # (n_grid,), = L @ 1
-                if_acrt_d = if_acrt_d - if_eta[:, np.newaxis] * acrt_shift[np.newaxis, :]
-                if_acrt_glob = if_acrt_glob - if_eta * float(dpsi_bar @ const_dir)
-
+            if_att_glob = cov_adj["dr_inf"] / cov_adj["n_total"]
+        op, C = curve["op"], curve["C"]
+        rows, const = targets["rows"], targets["const"]
+        n_q = rows.shape[1]
+        out = np.zeros((n_t + n_c, len(rows)))
+        load = op["basis"] @ (op["vs"][:n_q].T @ (rows / op["col_norm"][:n_q]).T)
+        out[:n_t] = load * score_resid[:, np.newaxis] + C @ (rows @ curve["slopes"]).T / n_t
+        # Only where c is not zero: the overall ATT may be arbitrary (Note #17).
+        moved = np.flatnonzero(const)
+        level = if_att_glob.copy()
+        level[:n_t] -= curve["y"] / n_t
+        out[:, moved] += level[:, np.newaxis] * const[moved]
+        # The overall ACRT averages the units' slopes, so it also varies with
+        # which doses were drawn.
+        out[:n_t, 0] += (unit_slopes - unit_slopes.mean()) / n_t
+        n_grid = (len(rows) - 1) // 2
         return {
             "cell_indices": np.concatenate([treated_indices, control_indices]),
             "if_att_glob": if_att_glob,
-            "if_acrt_glob": if_acrt_glob,
-            "if_att_d": if_att_d,
-            "if_acrt_d": if_acrt_d,
+            "if_acrt_glob": out[:, 0],
+            "if_att_d": out[:, 1 : 1 + n_grid],
+            "if_acrt_d": out[:, 1 + n_grid :],
         }
 
     def _control_variance_rule(
@@ -3961,6 +4126,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         is_reference_cell: bool,
         rank_dropped: bool,
         dPsi_eval: np.ndarray,
+        const: Optional[np.ndarray] = None,
     ) -> Tuple[bool, Dict[str, Any]]:
         """Flag a cell whose control-side variance is not identified.
 
@@ -3983,8 +4149,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         so the ACRT targets are unexposed when the design kept full rank; on
         the saturated path ``bread @ psi_bar = ones(J)`` so only the ACRT rows
         whose derivative row does not sum to zero (the lowest dose level) and
-        the overall ACRT are exposed. Covariate cells expose every target
-        (conservative). See REGISTRY ContinuousDiD Deviation #11.
+        the overall ACRT are exposed. In a covariate cell the controls enter
+        a dose target only through ``const``, its loading on a constant (Note
+        #19). See REGISTRY ContinuousDiD Deviation #11.
         """
         n_grid = dPsi_eval.shape[0]
         none_exposed: Dict[str, Any] = {
@@ -4008,8 +4175,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     flag = False
         if not flag:
             return False, none_exposed
-        all_exposed = cov_adj is not None or rank_dropped
-        if all_exposed:
+        if const is not None:
+            acrt_d_exp = const[2 + n_grid :] != 0
+            acrt_glob_exp = bool(const[1])
+        elif rank_dropped:
             acrt_d_exp = np.ones(n_grid, dtype=bool)
             acrt_glob_exp = True
         elif self.treatment_type == "discrete":
@@ -4214,8 +4383,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         """Pooled error SD of a cell's outcome changes, or NaN.
 
         Rule 1: the cell's positive-weight treated units that the dose fit does
-        not reproduce exactly and whose residual no Note #17 shift moves; rule
-        2: its controls' regression. Each needs ``_MIN_ERROR_DF`` effective
+        not reproduce exactly; rule
+        2: its controls' regression, unless that dropped a direction (Note #17). Each needs ``_MIN_ERROR_DF`` effective
         residual degrees of freedom (``_error_pool``). Used by the plug-in for
         exactly fitted units (Note #14) and the leverage correction (Note #18).
         Also returns the pool's units, their residuals, and the factors that
@@ -4227,8 +4396,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         precision = weight_type in ("aweight", "fweight")
         exact, _ = _exact_fit_mask(op["lev"], w, weight_type)
         peers = (w > 0) & ~exact
-        if cell["moved_units"] is not None:
-            peers &= ~cell["moved_units"]
         if peers.any():
             norm, den, df = _error_pool(op["basis"], cell["residuals"], w, w, peers, weight_type)
             if _enough_df(df):
@@ -4250,7 +4417,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             norm_c = float(np.linalg.norm(sw_c))
             basis_c = (sw_c / (norm_c if norm_c > 0 else 1.0))[:, np.newaxis]
             fit_c = w_c
-        if pos_c.any():
+        if pos_c.any() and not (cov_adj is not None and cov_adj["truncated"]):
             norm_c, den_c, df_c = _error_pool(basis_c, resid_c, fit_c, w_c, pos_c, weight_type)
             if _enough_df(df_c):
                 scale = np.sqrt(w_c[pos_c]) if precision else 1.0
@@ -4270,7 +4437,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         products over units: ``unit`` is the triangular factor of the units x
         coefficients matrix. REGISTRY ContinuousDiD Note #18.
         """
-        kept = ~np.isnan(cell["beta_hat"])
+        kept = cell["kept"]
         targets = np.vstack([cell["dpsi_bar"], cell["Psi_eval"], cell["dPsi_eval"]])[:, kept]
         b = _coef_columns(cell["dose_op"], np.arange(len(h))).T
         size = np.sqrt(np.where(h >= _EXACT_FIT_LEVERAGE, 0.0, h)) * cell["sd"]
@@ -4325,12 +4492,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             factor2 = design.get("error_factor")
             if factor2 is None:  # PSU clustering or replicate weights
                 return empty
-        beta_hat = cell["beta_hat"]
         treated_indices = cell["treated_indices"]
         n_t = len(treated_indices)
         w = cell["w_treated"] if cell["w_treated"] is not None else np.ones(n_t)
         weight_type = design.get("weight_type") if design is not None else None
-        kept = ~np.isnan(beta_hat)
+        kept = cell["kept"]
         op = cell["dose_op"]
         exact, lone = _exact_fit_mask(op["lev"], w, weight_type)
         c2 = factor2[treated_indices] if factor2 is not None else np.ones(n_t)
@@ -4507,7 +4673,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         if cov_adj is not None:
             mu_0 = float(np.mean(delta_y_control))  # retained for metadata only
-            delta_tilde_y = (delta_y_treated - cov_adj["y_anchor"]) - cov_adj["mu_0_vec"]
+            delta_tilde_y = delta_y_treated - cov_adj["mu_0_vec"]
         elif w_control is not None:
             mu_0 = float(np.average(delta_y_control, weights=w_control))
             delta_tilde_y = delta_y_treated - mu_0
@@ -4624,9 +4790,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 rank_deficient_action=self.rank_deficient_action,
             )
         else:
+            # With covariates only the kept columns are used from here on, and
+            # their choice does not depend on the outcome.
             beta_hat, _, _ = solve_ols(
                 Psi,
-                delta_tilde_y,
+                delta_tilde_y if cov_adj is None else delta_y_treated,
                 return_vcov=False,
                 rank_deficient_action=self.rank_deficient_action,
             )
@@ -4675,43 +4843,114 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         else:
             acrt_glob = float(np.mean(dPsi_treated @ beta_pred))
 
-        exact_dose_mix = None
-        if (
-            cov_adj is not None
-            and self.treatment_type == "discrete"
-            and self.estimation_method == "reg"
-            and cov_adj["outside_units"].any()
-            and not cov_adj["whole_cell"]
-        ):
-            # Note #17 cell on the saturated path: every kept target, the
-            # residuals and the overall ATT's score from exact level means,
-            # whatever counterfactual the solver picked.
-            exact = _exact_level_fit(
-                delta_y_treated,
-                cov_adj["X_treated_raw"],
-                cov_adj["xbar_c"],
-                cov_adj["gamma"],
-                np.argmax(Psi, axis=1),
-                levels,
-                _deriv_base,
-                np.argmax(Psi_eval, axis=1),
-            )
-            residuals = exact["residuals"]
-            att_d, acrt_d = exact["att_d"], exact["acrt_d"]
-            att_glob, acrt_glob = exact["att_glob"], exact["acrt_glob"]
-            delta_tilde_y = att_glob + exact["att_glob_score"]
-            cov_adj = {
-                **cov_adj,
-                "exact_rows": exact["rows"],
-                "exact_treated_load": exact["treated_load"],
+        # With covariates (Note #19): the curve from the treated regression with
+        # a covariate slope per dose term. ``fit_op`` is the solve the
+        # residuals, the leverages and the variance come from, ``fit_rows`` the
+        # targets on its coefficients.
+        fit_op, fit_kept = dose_op, kept_basis
+        fit_rows = {
+            "Psi_eval": Psi_eval,
+            "dPsi_eval": dPsi_eval,
+            "dpsi_bar": np.average(dPsi_treated, axis=0, weights=w_treated),
+        }
+        curve = targets = covariate_curve = covariate_beyond = const = None
+        unit_slopes = np.zeros(0)
+        if cov_adj is not None and covariate_by_period is not None:
+            X_t = covariate_by_period[base_t][treated_mask]
+            C, collinear = self._cached_treated_basis(precomp, X_t)
+            groups = None
+            Q = dose_op["basis"]
+            to_q = _bread_root(dose_op, kept_basis, 1.0)  # Q's coefficients to the basis'
+            if self.treatment_type == "discrete":
+                groups = np.argmax(Psi, axis=1)
+                to_q = np.diag(1.0 / np.sqrt(Psi.sum(axis=0)))
+                Q = Psi @ to_q
+            design = self._cached_covariate_design(precomp, Q, C, groups)
+            curve = _covariate_dose_fit(design, delta_y_treated, C, Q.shape[1], groups)
+            fit_op, residuals = curve["op"], curve["residuals"]
+            # Each target's loading on a constant, in the order overall ATT,
+            # overall ACRT, ATT(d), ACRT(d): only the first discrete slope,
+            # measured from zero, is not blind to one.
+            unit_const = np.zeros(n_treated)
+            const = np.r_[1.0, 0.0, np.ones(len(dvals)), np.zeros(len(dvals))]
+            if self.treatment_type == "discrete":
+                assert levels is not None
+                first = 1.0 / (levels[0] - _deriv_base)
+                unit_const = np.where(np.argmax(Psi, axis=1) == 0, first, 0.0)
+                const[1] = unit_const.mean()
+                const[2 + len(dvals) :][np.argmax(Psi_eval, axis=1) == 0] = first
+            rows_q = np.vstack([fit_rows["dpsi_bar"], Psi_eval, dPsi_eval]) @ to_q
+            targets = {"rows": rows_q, "const": const[1:]}
+
+            def _plus_level(value: np.ndarray, load: np.ndarray) -> np.ndarray:
+                # Added per target, so that a large level rounds no slope.
+                value[load != 0] += load[load != 0] * att_glob
+                return value
+
+            if curve["refs"] is None:
+                theta = _plus_level(rows_q @ curve["b"], const[1:])
+                acrt_glob = float(theta[0])
+                att_d, acrt_d = theta[1 : 1 + len(dvals)], theta[1 + len(dvals) :]
+                unit_slopes = _plus_level(dPsi_treated @ to_q @ curve["b"], unit_const)
+                beta_pred = _plus_level(to_q @ curve["b"], to_q @ Q.sum(axis=0))
+            else:
+                refs = curve["refs"]
+                # The mean counterfactual, not through the treated outcomes.
+                mean_0 = float(np.mean(cov_adj["mu_0_vec"]))
+
+                def _at_levels(rows: np.ndarray, at: np.ndarray, load: np.ndarray) -> np.ndarray:
+                    # Rows of the targets at levels ``at``: the levels enter as
+                    # differences from ``at``, so only the doses a target
+                    # compares can round it.
+                    apart = np.sum(rows * (refs - refs[at][:, np.newaxis]), axis=1)
+                    value = apart + rows @ to_q @ curve["b"]
+                    value[load != 0] += load[load != 0] * (refs[at[load != 0]] - mean_0)
+                    return value
+
+                at_eval = np.argmax(Psi_eval, axis=1)
+                att_d = _at_levels(Psi_eval, at_eval, const[2 : 2 + len(dvals)])
+                acrt_d = _at_levels(dPsi_eval, at_eval, const[2 + len(dvals) :])
+                unit_slopes = _at_levels(dPsi_treated, np.argmax(Psi, axis=1), unit_const)
+                acrt_glob = float(np.mean(unit_slopes))
+                beta_pred = refs - mean_0 + to_q @ curve["b"]
+            beta_hat = np.where(kept_basis, beta_pred, np.nan)
+            if t != base_t:
+                covariate_curve = self._covariate_curve_gaps(
+                    curve,
+                    to_q,
+                    Psi_eval,
+                    dPsi_eval,
+                    dPsi_treated,
+                    collinear,
+                    self.treatment_type == "discrete",
+                )
+                if self.treatment_type == "discrete" and collinear is None:
+                    assert levels is not None
+                    beyond = _doses_beyond_covariates(X_t, np.argmax(Psi, axis=1), len(levels))
+                    if beyond.any():
+                        # A level that is withheld needs no second warning.
+                        beyond[_covariate_outside_design(curve, to_q)] = False
+                    covariate_beyond = {
+                        float(levels[j]): [
+                            precomp["covariate_names"][k] for k in np.flatnonzero(beyond[j])
+                        ]
+                        for j in np.flatnonzero(beyond.any(axis=1))
+                    }
+            pad = np.zeros((len(rows_q), curve["slopes"].size))
+            rows_z = np.hstack([rows_q, pad])
+            fit_kept = np.ones(rows_z.shape[1], dtype=bool)
+            fit_rows = {
+                "Psi_eval": rows_z[1 : 1 + len(dvals)],
+                "dPsi_eval": rows_z[1 + len(dvals) :],
+                "dpsi_bar": rows_z[0],
             }
-            exact_dose_mix = exact["dose_mix"]
 
         # A treated unit at leverage 1 (the only unit at a discrete dose level, or
         # the only one that identifies part of the spline) has a zero residual, so
         # its own variance is missing from ee_treated; fit() warns. Measured on
         # the directions the dose solve keeps (_dose_fit_operator), which also
-        # gives the plug-in loadings.
+        # gives the plug-in loadings. With covariates, also a unit that alone
+        # identifies a covariate slope at its dose.
         # Bread of the influence function, on the same directions, normalized
         # by the treated mass its score denominators use.
         bread_root = _bread_root(
@@ -4720,10 +4959,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         _ctrl_design = precomp.get("control_design")
         _wt = _ctrl_design.get("weight_type") if _ctrl_design is not None else None
         _w_t = w_treated if w_treated is not None else np.ones(n_treated)
-        _exact, _ = _exact_fit_mask(dose_op["lev"], _w_t, _wt)
+        _exact, _ = _exact_fit_mask(fit_op["lev"], _w_t, _wt)
         # The warning names the doses fitted exactly (a lone cohort unit is
         # reported separately).
-        _per_obs = _observation_leverage(dose_op["lev"], _w_t, _wt)
+        _per_obs = _observation_leverage(fit_op["lev"], _w_t, _wt)
         _dose_exact = _exact & (_per_obs >= _EXACT_FIT_LEVERAGE)
         exact_fit_doses = sorted({float(d) for d in treated_doses[_dose_exact]})
         # Of those, the doses whose unit has a zero design factor (a census or
@@ -4743,22 +4982,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         )
 
         covariate_unidentified = None
-        moved_units = None
-        if cov_adj is not None and (cov_adj["whole_cell"] or cov_adj["outside_units"].any()):
-            covariate_unidentified, moved_units = self._covariate_identification(
-                cov_adj,
-                {
-                    "n_grid": Psi_eval.shape[0],
-                    "beta_hat": beta_hat,
-                    # Discrete path: each treated unit's and evaluation
-                    # point's dose level (one-hot rows), the levels and the
-                    # ACRT baseline.
-                    "levels": levels if self.treatment_type == "discrete" else None,
-                    "deriv_base": _deriv_base if self.treatment_type == "discrete" else None,
-                    "unit_level": np.argmax(Psi, axis=1),
-                    "eval_level": np.argmax(Psi_eval, axis=1),
-                },
-            )
+        if (
+            cov_adj is not None
+            and const is not None
+            and (cov_adj["whole_cell"] or cov_adj["outside_units"].any())
+        ):
+            covariate_unidentified = self._covariate_identification(cov_adj, const)
 
         # The magnitude the cell's arithmetic works at, to tell rounding from
         # noise: its positive-weight units' outcomes at the two periods and the
@@ -4771,12 +5000,28 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 (np.flatnonzero(control_mask), w_control),
             )
         ]
-        if cov_adj is not None and "exact_rows" not in cov_adj:
-            # (Exact level means carry no residue of the counterfactuals.)
-            scale_parts.append(np.abs(cov_adj["Xt"]) @ np.abs(cov_adj["gamma"]))
+        if cov_adj is not None:
+            scale_parts.append(cov_adj["treated_fit_size"])
         cell_scale = outcome_scale(scale_parts)
         # (None inside rounding_screen_off(), whose callers want the computed value.)
         cutoff_scale = _DoseRoundingScreen(cell_scale).scale
+        curve_scales = None
+        pool_scales = {True: cutoff_scale, False: cutoff_scale}  # treated pool, control pool
+        if curve is not None and targets is not None and cov_adj is not None:
+            # A target that uses no control (const 0) is not rounded by the
+            # counterfactuals, however large: it has a scale of its own.
+            own = outcome_scale([scale_parts[0], curve["size"]])
+            level = outcome_scale([cell_scale, curve["size"]])
+            curve_scales = np.where(
+                targets["const"] != 0,
+                np.nan if level is None else level,
+                np.nan if own is None else own,
+            )
+            of_controls = outcome_scale([scale_parts[1], cov_adj["control_fit_size"]])
+            pool_scales = {
+                True: _DoseRoundingScreen(own).scale,
+                False: _DoseRoundingScreen(of_controls).scale,
+            }
 
         # Residuals of the dose fit as the variance uses them: corrected for
         # each unit's leverage (REGISTRY ContinuousDiD Note #18). Under a design
@@ -4795,10 +5040,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         ):
             sigma, pool_units, pool_resid, pool_scale = self._pooled_error_sd(
                 {
-                    "moved_units": moved_units,
                     "treated_indices": np.flatnonzero(treated_mask),
                     "control_indices": np.flatnonzero(control_mask),
-                    "dose_op": dose_op,
+                    "dose_op": fit_op,
                     "residuals": residuals,
                     "w_treated": w_treated,
                     "w_control": w_control,
@@ -4808,22 +5052,27 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 },
                 _wt,
             )
+            # No term where the pool is only rounding.
+            from_treated = bool(len(pool_units) and treated_mask[pool_units[0]])
+            has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
+                pool_scales[from_treated] or 0.0
+            )
+            if curve is not None and np.isfinite(sigma) and not has_error:
+                # Controls at an extreme outcome level say nothing about the
+                # treated units' errors: as without a pool (Note #18).
+                sigma = 0.0 if from_treated else float("nan")
             pooled = bool(np.isfinite(sigma))
             if corrected:
-                score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
-            # No term where the pool is only rounding.
-            has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
-                cutoff_scale or 0.0
-            )
+                score_resid = _leverage_corrected(
+                    residuals, _per_obs, pooled, pool_scales[True] or 0.0
+                )
             if corrected and pooled and has_error:
                 absorbed_error = {
                     **self._absorbed_error_load(
                         {
-                            "beta_hat": beta_hat,
-                            "dpsi_bar": np.average(dPsi_treated, axis=0, weights=w_treated),
-                            "Psi_eval": Psi_eval,
-                            "dPsi_eval": dPsi_eval,
-                            "dose_op": dose_op,
+                            **fit_rows,
+                            "kept": fit_kept,
+                            "dose_op": fit_op,
                             "sd": _unit_error_sd(sigma, _w_t, _wt),
                         },
                         _per_obs,
@@ -4866,26 +5115,21 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             dpsi_bar = np.mean(dPsi_treated, axis=0)
 
         # Covariate influence-function arrays (per cell unit, treated-then-control,
-        # in the 1/n "sum-of-squares SE" convention). Reg uses the p-vector OR
-        # generalization of the unconditional control IF (which is its p=1 case);
-        # dr reuses the reg curve shape and grounds att_glob + the augmentation IF
-        # in the validated DRDID doubly-robust per-unit IF. See REGISTRY.
+        # in the 1/n "sum-of-squares SE" convention): the overall ATT's from the
+        # outcome regression, or the DRDID doubly-robust per-unit IF, and the
+        # curve's from the treated regression. See REGISTRY.
         cov_if = None
-        if cov_adj is not None:
+        if cov_adj is not None and curve is not None and targets is not None:
             cov_if = self._covariate_cell_influence(
                 cov_adj,
                 delta_tilde_y,
                 att_glob,
+                curve,
+                targets,
                 score_resid,
-                Psi,
-                bread_root,
-                Psi_eval,
-                dPsi_eval,
-                dpsi_bar,
+                unit_slopes,
                 treated_indices,
                 control_indices,
-                n_treated,
-                n_control,
             )
 
         control_variance_unidentified, exposure = self._control_variance_rule(
@@ -4896,6 +5140,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             t == base_t,
             bread_root.shape[1] < Psi.shape[1],
             dPsi_eval,
+            const,
         )
 
         treated_variance_unidentified, treated_exposure, flagged_levels = (
@@ -4917,29 +5162,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             {
                 "sigma": sigma,
                 "is_reference_cell": t == base_t,
-                "dose_op": dose_op,
-                "Psi": Psi,
-                "beta_hat": beta_hat,
-                "residuals": residuals,
+                "dose_op": fit_op,
+                "kept": fit_kept,
                 "treated_indices": treated_indices,
-                "control_indices": control_indices,
                 "w_treated": w_treated,
-                "w_control": w_control,
-                "Psi_eval": Psi_eval,
-                "dPsi_eval": dPsi_eval,
-                "dPsi_treated": dPsi_treated,
-                "dpsi_bar": dpsi_bar,
-                "delta_y_control": delta_y_control,
-                "mu_0": mu_0,
-                "cov_adj": cov_adj,
+                **fit_rows,
             },
         )
 
         bootstrap_info = {
             "covariate_unidentified": covariate_unidentified,
-            # Saturated Note #17 cell: the overall ACRT's dose-mix term from
-            # exact level means (_exact_level_fit); None otherwise.
-            "exact_dose_mix": exact_dose_mix,
             "covariate_es_unidentified": bool(
                 covariate_unidentified is not None and covariate_unidentified["inf"][0]
             ),
@@ -5082,7 +5314,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
+            "_covariate_curve": covariate_curve,
+            "_covariate_beyond": covariate_beyond,
             "_outcome_scale": cell_scale,
+            # The same for the overall ACRT, ATT(d) and ACRT(d) with covariates.
+            "_curve_scales": curve_scales,
             # The size of a unit of ACRT(d) and of the overall ACRT in outcome
             # units, for the same screen.
             "_slope_units": (
@@ -5117,33 +5353,28 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         so it also varies with which doses were drawn: a treated unit adds
         ``w_i (dPsi(D_i)' beta - ACRT_glob) / sum(w)``.
         """
-        cov_if = info["cov_if"]
+        if info["cov_if"] is not None:
+            return info["cov_if"]
         idx, if_att_glob = _att_glob_influence(info)
         n_t, n_c = info["n_treated"], info["n_control"]
-        dose_mix = info.get("exact_dose_mix")
-        if dose_mix is None:
-            dose_mix = info["dPsi_treated"] @ info["beta_pred"] - info["acrt_glob"]
+        dose_mix = info["dPsi_treated"] @ info["beta_pred"] - info["acrt_glob"]
         if "w_treated" in info:
             n_t, n_c = info["w_treated"], info["w_control"]
             dose_mix = info["w_treated_arr"] * dose_mix
 
-        if cov_if is not None:
-            if_acrt_glob = cov_if["if_acrt_glob"].copy()
-            if_att_d, if_acrt_d = cov_if["if_att_d"], cov_if["if_acrt_d"]
-        else:
-            # beta moves with the treated scores directly and with the controls
-            # through mu_0, which shifts every treated outcome. The ee_* scores
-            # already carry the survey weights.
-            root = info["bread_root"]
-            score = np.vstack(
-                [
-                    info["ee_treated"] @ root / n_t,
-                    -np.outer(info["ee_control"], info["psi_bar"] @ root) / n_c,
-                ]
-            )
-            if_acrt_glob = score @ (info["dpsi_bar"] @ root)
-            if_att_d = score @ (info["Psi_eval"] @ root).T
-            if_acrt_d = score @ (info["dPsi_eval"] @ root).T
+        # beta moves with the treated scores directly and with the controls
+        # through mu_0, which shifts every treated outcome. The ee_* scores
+        # already carry the survey weights.
+        root = info["bread_root"]
+        score = np.vstack(
+            [
+                info["ee_treated"] @ root / n_t,
+                -np.outer(info["ee_control"], info["psi_bar"] @ root) / n_c,
+            ]
+        )
+        if_acrt_glob = score @ (info["dpsi_bar"] @ root)
+        if_att_d = score @ (info["Psi_eval"] @ root).T
+        if_acrt_d = score @ (info["dPsi_eval"] @ root).T
         # Treated units come first in ``idx``.
         if_acrt_glob[: len(dose_mix)] += dose_mix / n_t
         return {
@@ -5605,7 +5836,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             original_att,
             boot_att_glob,
             alpha=self.alpha,
-            context="overall ATT_glob",
+            context="overall ATT_loc",
         )
         result["overall_att_se"] = se
         result["overall_att_ci"] = ci

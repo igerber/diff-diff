@@ -134,7 +134,10 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
     dose_response_acrt : DoseResponseCurve
         ACRT(d) dose-response curve.
     att : float
-        Binarized overall ATT (ATT^{loc} under PT, equals ATT^{glob} under SPT).
+        Binarized overall ATT, ATT^{loc}: the average effect of the doses units
+        received, identified under PT. Without covariates it equals ATT^{glob},
+        the average of the dose curve, under SPT; with covariates the two can
+        differ. ``summary()`` prints it as ``ATT_loc``.
     overall_acrt : float
         Plug-in overall ACRT^{glob}.
     group_time_effects : dict
@@ -237,7 +240,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
         sig_acrt = _get_significance_stars(self.overall_acrt_p_value)
         return (
             f"ContinuousDiDResults("
-            f"ATT_glob={self.att:.4f}{sig_att}, "
+            f"ATT_loc={self.att:.4f}{sig_att}, "
             f"ACRT_glob={self.overall_acrt:.4f}{sig_acrt}, "
             f"n_groups={len(self.groups)}, "
             f"n_periods={len(self.time_periods)})"
@@ -316,7 +319,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
         )
         for label, est, se, t, p in [
             (
-                "ATT_glob",
+                "ATT_loc",
                 self.att,
                 self.se,
                 self.t_stat,
@@ -338,7 +341,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
             [
                 "-" * w,
                 "",
-                f"{conf_level}% CI for ATT_glob: "
+                f"{conf_level}% CI for ATT_loc: "
                 f"[{self.conf_int[0]:.4f}, {self.conf_int[1]:.4f}]",
                 f"{conf_level}% CI for ACRT_glob: "
                 f"[{self.overall_acrt_conf_int[0]:.4f}, {self.overall_acrt_conf_int[1]:.4f}]",
@@ -551,7 +554,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
         if level == "simple":
             # 2-row VIEW of the stored overall estimands: ContinuousDiD's
             # headline parameters are the binarized overall ATT (ATT^{loc}
-            # under PT; equals ATT^{glob} under SPT) AND ACRT^{glob}, so the
+            # under PT; without covariates equal to ATT^{glob} under SPT) AND ACRT^{glob}, so the
             # target column discriminates two "overall" rows (the
             # container spec's dual-estimand case). Relays are strictly
             # bit-exact - on bootstrap fits the stored quintet includes a

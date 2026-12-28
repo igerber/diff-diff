@@ -5,8 +5,10 @@ With ``covariates=`` each cell's treated counterfactual is ``X_i' gamma_hat``
 from the controls' outcome regression. When a covariate is collinear among
 the controls only, that regression drops a column the treated units still
 reach, and their counterfactual depends on how the covariates are written.
-The library withholds what that choice moves (REGISTRY, ContinuousDiD,
-Note #17). This script shows each arm with and without the guard.
+The library withholds what that choice moves: the overall ATT and the dose
+targets that use it (REGISTRY, ContinuousDiD, Note #17). The other slopes come
+from the treated units alone. This script shows each arm with and without the
+guard.
 
 - ``issue``: the process of issue #1004. ``default_rng(0)``; 40 treated units
   with ``x ~ N(0, 1)``, 40 controls at ``x = 1``; draws in the order ``x``,
@@ -14,11 +16,11 @@ Note #17). This script shows each arm with and without the guard.
   ``y = x t + 2 d 1{treated, t = 2} + e``; ``degree=1``. The overall ATT is
   fitted with ``x``, ``x + 2`` and ``3 x``; its target is ``2 mean(d)``.
 - ``category``: discrete doses 1, 2, 3 (15, 12, 8 treated units), 40
-  controls; ``z = 1`` for every dose-2 treated unit and 0 elsewhere (no
+  controls; ``z = 1`` for every third treated unit and 0 elsewhere (no
   control has ``z = 1``), ``x ~ N(0, 1)`` for every unit; outcome
   ``a_i + 0.5 t + 1{t >= 2} 2 d + 0.5 t (z + x) + e``, ``default_rng(0)``.
-  ATT(2), ACRT(2), ACRT(3) and both overall targets depend on the dropped
-  ``z`` coefficient; ATT(1), ATT(3) and ACRT(1) do not.
+  Both overall targets, every ATT(d) and ACRT(1) depend on the dropped ``z``
+  coefficient; ACRT(2) and ACRT(3) do not.
 - ``duplicate``: the category arm plus ``x2 = 2 x``, an identified duplicate:
   nothing changes.
 
@@ -58,7 +60,7 @@ def category_panel():
     rows = []
     for i, d in enumerate(doses):
         g = 2 if d > 0 else 0
-        z = 1.0 if d == 2.0 else 0.0
+        z = 1.0 if g and i % 3 == 0 else 0.0
         x = rng.normal()
         a = rng.normal()
         for t in (1, 2):
