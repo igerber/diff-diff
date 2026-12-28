@@ -98,6 +98,14 @@ def entry_digest(entry: Dict[str, Any]) -> str:
     return sha256(canonical({key: value for key, value in entry.items() if key != "digest"}))
 
 
+def unchanged(line: Dict[str, Any]) -> bool:
+    """Whether a line of a record file still has the digest it was written with."""
+    try:
+        return bool(entry_digest(line) == line.get("digest"))
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 # Lines written while held back (in the fork hook, and while the import starts
 # recording), written before the next line or as the next fit starts. Writing
 # there could wait on the stream: in the hook, forever if another thread of the

@@ -1170,9 +1170,8 @@ def _compute_conley_vcov(
     # singular X'WX would otherwise flow a garbage inverse (~1e13) straight into
     # the spatial-HAC variance. `_rank_guarded_inv` truncates redundant
     # directions on the equilibrated Gram -> a finite SE on the identified
-    # subspace (NaN only at rank 0), matching the covariate IF rank-guard and the
-    # other structural bread inversions (ContinuousDiD / TwoStageDiD /
-    # SpilloverDiD). Lazy import: `linalg` imports this module, so a top-level
+    # subspace (NaN only at rank 0), matching the bread inversions of TwoStageDiD
+    # and SpilloverDiD. Lazy import: `linalg` imports this module, so a top-level
     # `from diff_diff.linalg import ...` would be circular; resolving at call time
     # is safe (linalg is already loaded by the time this runs).
     from diff_diff.linalg import _rank_guarded_inv

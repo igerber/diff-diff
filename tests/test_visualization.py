@@ -11,6 +11,7 @@ from legacy_surface import es_dict_from_container, legacy_standin
 
 from diff_diff import (
     CallawaySantAnna,
+    LWDiDResults,
     TwoWayFixedEffects,
     plot_event_study,
 )
@@ -1124,6 +1125,8 @@ class TestPlotEventStudyStoredIntervals:
         rows = dict(getattr(results, "placebo_event_study", None) or {})
         if hasattr(results, "placebo_event_study"):
             rows[0] = {"is_reference": True}
+        if isinstance(results, LWDiDResults):
+            rows.update({p: {"is_reference": True} for p in results.reference_periods})
         rows.update(results.event_study_effects)
         out = {}
         for x, period in enumerate(sorted(rows)):
@@ -1515,6 +1518,15 @@ class TestExplicitReference:
         assert bool(intervals) == (reference != 1)
         assert [m for m in messages if "itself an estimate" in m] == messages
         assert len(messages) == (reference == 1)
+
+    @pytest.mark.parametrize("rolling, references", [("demean", [-1]), ("detrend", [-2, -1])])
+    def test_lwdid_results_object_and_table_agree(self, rolling, references):
+        results = _staggered_fit("LWDiD", rolling=rolling)
+        table = results.aggregate("event_study")
+        points, intervals, messages = _drawn(results)
+        assert (points, intervals, messages) == _drawn(table)
+        marked = [table.event_time[int(x)] for x, y, hollow in points if hollow and y == 0]
+        assert marked == references
 
     @pytest.mark.parametrize("name", ["SunAbraham", "StackedDiD", "LWDiD"])
     def test_the_reference_of_the_fit_keeps_the_stored_intervals(self, name):

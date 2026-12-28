@@ -45,7 +45,14 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    :class:`~diff_diff.SurveyDesign`); ``df = n_PSU - n_strata``. The
    reweighted / regression-adjustment path, replicate-weight designs, and
    non-pweight (fweight/aweight) types are not supported with a survey
-   design.
+   design. A treated entry of positive weight needs a clean control of positive
+   weight in the same event period. The fit warns and leaves out entries
+   without one. If no treated entry of positive weight remains, the effect and
+   its inference are ``NaN``. Entries left out for this reason, and entries of
+   weight zero such as a cohort outside the subpopulation, still count in the
+   design. An event period or horizon without any clean control row is handled
+   as in a fit without weights. So is a pooled window in which some horizon has
+   no treated or no clean control row: it raises ``ValueError``.
    Covariates and absorbed fixed
    effects are supported; under ``reweight=False`` they enter by direct
    inclusion, which preserves the non-negative weighting result only under
@@ -68,6 +75,12 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
 - You want an estimator that is numerically equivalent to Callaway-Sant'Anna
   (reweighted) or to a Cengiz et al. (2019)-style stacked regression
   (variance-weighted), but much faster
+
+**One unit on a side.** A horizon or pooled window whose treated entries, or whose clean controls
+at the event periods with treated entries, are a single unit or cluster keeps its estimate and has
+NaN inference, with one ``UserWarning`` per fit: the data do not show how that side varies. With
+``reweight=True`` one event period with a single clean control is enough. A survey PSU that the
+design fixes, such as one in a fully enumerated stratum, is exempt.
 
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local
 Projections Approach to Difference-in-Differences. *Journal of Applied
