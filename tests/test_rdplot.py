@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from numpy.testing import assert_allclose
+from scipy import stats
 
 from diff_diff import RDPlot, RDPlotResult
 
@@ -74,6 +75,30 @@ def _num_array(values):
     return np.array([np.nan if v is None or v == "NA" else float(v) for v in values], dtype=float)
 
 
+def _expected_bins(cfg, df, ci_level):
+    """R's bins, with the units of R's overflow bin in the last bin.
+
+    Where the last edge rounds below the maximum, R puts the units at the maximum
+    into an extra bin with NA edges (REGISTRY, "last bin edge"). Returns the bins
+    and whether R had such a bin.
+    """
+    bins = pd.DataFrame({k: _num_array(v) for k, v in cfg["vars_bins"].items()})
+    if bins["mean_bin"].notna().all():
+        return bins, False
+    x_max = df["x"].max()
+    start = x_max - (x_max - cfg["args"]["c"]) / cfg["J"][1]
+    last = df[df["x"] >= start]
+    n, mean, se = len(last), last["y"].mean(), last["y"].std() / np.sqrt(len(last))
+    if n == 1:
+        se = 0.0
+    half = stats.t.ppf((1 + ci_level / 100) / 2, max(n - 1, 1)) * se
+    row = dict(mean_bin=(start + x_max) / 2, mean_x=last["x"].mean(), mean_y=mean)
+    row.update(min_bin=start, max_bin=x_max, se_y=se, N=n, ci_l=mean - half, ci_r=mean + half)
+    kept = bins[bins["mean_bin"] < start]
+    assert bins["N"].sum() == kept["N"].sum() + n
+    return pd.concat([kept, pd.DataFrame([row])], ignore_index=True), True
+
+
 def _build(cfg):
     a = cfg["args"]
     return RDPlot(
@@ -106,7 +131,7 @@ class TestRDPlotGoldenParity:
     """End-to-end parity against R rdplot() on every stored config."""
 
     def test_all_configs(self, golden):
-        n_checked = 0
+        n_checked = n_overflow = 0
         for dgp_name, entry in golden.items():
             if dgp_name == "metadata":
                 continue
@@ -122,7 +147,9 @@ class TestRDPlotGoldenParity:
                 assert r.N_h == tuple(cfg["N_h"]), f"{label}: N_h"
                 assert r.binselect == cfg["binselect_type"], f"{label}: binselect_type"
                 assert r.kernel_type == cfg["kernel_type"], f"{label}: kernel_type"
-                assert len(r.vars_bins) == len(cfg["vars_bins"]["mean_y"]), f"{label}: rows"
+                want_bins, overflow = _expected_bins(cfg, _frame(golden, dgp_name), r.ci_level)
+                n_overflow += overflow
+                assert len(r.vars_bins) == len(want_bins), f"{label}: rows"
                 if dgp_name == "dgp_ladder":
                     # Float surfaces of the post-ladder k=3 fit on |x|~1e39
                     # data are dominated by catastrophic cancellation and
@@ -154,13 +181,11 @@ class TestRDPlotGoldenParity:
                 )
                 for key, col in VARS_BINS_COLS.items():
                     got = np.asarray(r.vars_bins[col], dtype=float)
-                    want = _num_array(cfg["vars_bins"][key])
                     assert_allclose(
                         got,
-                        want,
+                        want_bins[key],
                         rtol=RTOL,
                         atol=1e-12,
-                        equal_nan=True,
                         err_msg=f"{label}: vars_bins.{col}",
                     )
                 idx = np.asarray(cfg["vars_poly_idx"], dtype=int) - 1  # R 1-based
@@ -193,6 +218,7 @@ class TestRDPlotGoldenParity:
                 n_checked += 1
         # 24 configurations; fail loudly if the golden shrinks.
         assert n_checked == 24
+        assert n_overflow == 4
 
     def test_covariate_names_nchar_sorted(self, golden):
         # R sorts covariate columns by name length (order(nchar)); the
@@ -388,6 +414,17 @@ class TestRQuirkLocks:
         assert bins["rdplot_max_bin"].notna().all()
         assert np.isclose(bins["rdplot_max_bin"].iloc[-1], xmax)
         assert bins["rdplot_N"].sum() == x.size
+
+    @pytest.mark.parametrize("binselect", ["es", "qs"])
+    def test_a_single_maximum_stays_in_the_last_bin(self, binselect):
+        # Without ties the last quantile itself rounds below the maximum.
+        x = np.linspace(-1, 1, 200)
+        df = pd.DataFrame({"x": x, "y": np.sin(x)})
+        bins = RDPlot(nbins=(10, 49), binselect=binselect).fit(df, "y", "x").vars_bins
+        assert bins["rdplot_mean_bin"].notna().all()
+        assert bins["rdplot_max_bin"].iloc[-1] == 1.0
+        assert bins["rdplot_N"].iloc[-1] == 3
+        assert bins["rdplot_N"].sum() == 200
 
     def test_finite_singular_selector_gram_does_not_downgrade(self):
         # Companion to the overflow-ladder golden: a finite rank-deficient
