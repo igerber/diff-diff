@@ -3960,7 +3960,8 @@ the finite-dimensional `p_0` is handled by the variance correction below.
 - **Note:** Trimming policy — fitted propensities are CLIPPED to
   `[pscore_trim, 1 − pscore_trim]` (default 0.01) after the extremeness
   warning (`_check_propensity_diagnostics` BEFORE `np.clip`); clip, never
-  drop. The paper gives no trimming rule (strict overlap is assumed), so this
+  drop. Under a survey design the warning and `n_clipped_ps` count only rows
+  of positive weight. The paper gives no trimming rule (strict overlap is assumed), so this
   is an implementation choice; the upper clip also satisfies
   `chang_panel_score`'s strict `ps < 1` input contract.
 - **Note:** Reproducibility contract — with `seed=None`, POINT ESTIMATES vary

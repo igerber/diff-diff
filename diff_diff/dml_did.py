@@ -1298,9 +1298,12 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             )
 
         ps_raw = ps_res.oof_predictions
-        _check_propensity_diagnostics(ps_raw, self.pscore_trim)
+        _check_propensity_diagnostics(ps_raw, self.pscore_trim, weights=w_cell)
         ps = np.clip(ps_raw, self.pscore_trim, 1.0 - self.pscore_trim)
-        n_clipped = int(np.sum((ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)))
+        clipped = (ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)
+        if w_cell is not None:
+            clipped &= w_cell > 0  # rows of weight zero do not enter the estimate
+        n_clipped = int(np.sum(clipped))
         m_hat = or_res.oof_predictions
 
         diagnostics["propensity"] = {
@@ -2396,9 +2399,12 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             )
 
         ps_raw = ps_res.oof_predictions
-        _check_propensity_diagnostics(ps_raw, self.pscore_trim)
+        _check_propensity_diagnostics(ps_raw, self.pscore_trim, weights=w_cell)
         ps = np.clip(ps_raw, self.pscore_trim, 1.0 - self.pscore_trim)
-        n_clipped = int(np.sum((ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)))
+        clipped = (ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)
+        if w_cell is not None:
+            clipped &= w_cell > 0  # rows of weight zero do not enter the estimate
+        n_clipped = int(np.sum(clipped))
         m2_hat = or_res.oof_predictions
 
         diagnostics["propensity"] = {
