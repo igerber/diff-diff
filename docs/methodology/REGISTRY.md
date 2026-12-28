@@ -9325,8 +9325,11 @@ unequal selection probabilities).
   gave the same numbers with a warning about the rest of the data). Blocks of 5 to 20 levels
   came out right, and those of 25 to 52 levels kept the warning. The iteration has the same
   defect: when nothing else in the data is slow it stops at the same wrong result without a
-  warning. Accepted, because it takes constructed data, and with ordinary third effects (day
-  and store next to customer) the solver is right where the iteration is far off.
+  warning, and so does `numpy.linalg.lstsq` on the dummies. One random row added to the block
+  gave the right result or a warning in 30 of 30 tries, and none of 20,137 sparse random
+  designs with three effects was silently wrong. Accepted, because it takes constructed data,
+  and with ordinary third effects (day and store next to customer) the solver is right where
+  the iteration is far off.
 - **Note:** The MAP inner loop factorizes each absorbed dimension once
   (`pd.factorize`) and forms group means via `np.bincount` accumulation. Plain
   summation is not Kahan-compensated the way pandas `groupby().mean()` is, so
