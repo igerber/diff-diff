@@ -475,21 +475,18 @@ def _leverage_corrected(resid: np.ndarray, h: np.ndarray, pooled: bool, scale: f
     return resid / (np.sqrt(share) if pooled else share)
 
 
-def _has_error_variation(resid: np.ndarray, strata: Optional[np.ndarray], scale: float) -> bool:
-    """Whether a pool's residuals show an error the design gives a variance.
+def _varies_within_strata(resid: np.ndarray, strata: np.ndarray, factor2: np.ndarray) -> bool:
+    """Whether residuals show an error that a stratified design gives a variance.
 
-    Not when all are rounding against ``scale``, the cell's outcome magnitude,
-    nor when the design is stratified and they are equal within every stratum:
-    its variance is within strata. A stratum with one pooled unit cannot show
-    it, so it counts as variation. The second check is exact: any tolerance
-    would take some real variation for rounding, and in doubt the term stays.
-    REGISTRY ContinuousDiD Note #18.
+    The variance is within strata, and ``factor2`` (``_missing_error_factor``)
+    is 0 where a stratum has none (fully sampled, or a single unit removed or
+    taken as certain). A stratum with one residual cannot show that it does not
+    vary, so it counts as variation. The comparison is exact: any tolerance
+    would take some real variation for rounding. REGISTRY ContinuousDiD Note #18.
     """
-    if np.max(np.abs(resid), initial=0.0) <= ROUNDING_SE_RTOL * scale:
-        return False
-    if strata is None:
-        return True
-    _, cell, count = np.unique(strata, return_inverse=True, return_counts=True)
+    counted = factor2 > 0
+    resid = resid[counted]
+    _, cell, count = np.unique(strata[counted], return_inverse=True, return_counts=True)
     low, high = np.full(len(count), np.inf), np.full(len(count), -np.inf)
     np.minimum.at(low, cell, resid)
     np.maximum.at(high, cell, resid)
@@ -4802,8 +4799,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # each unit's leverage (REGISTRY ContinuousDiD Note #18). Under PSU
         # clustering and replicate weights they enter as they are: the variance
         # there is between PSUs, and a correction per unit is not one of it.
+        # Only the dose aggregates use either part, and they average post cells;
+        # elsewhere the pool serves the units fitted exactly (Note #14).
         score_resid, sigma, absorbed_error = residuals, float("nan"), None
-        if _ctrl_design is None or _f2_all is not None:
+        is_post = t >= g - self.anticipation
+        _f2_t = _f2_all[np.flatnonzero(treated_mask)] if _f2_all is not None else np.ones(n_treated)
+        if (_ctrl_design is None or _f2_all is not None) and (
+            is_post or np.any(_exact & (_f2_t > 0))
+        ):
             sigma, pool_units, pool_resid, pool_scale = self._pooled_error_sd(
                 {
                     "moved_units": moved_units,
@@ -4820,18 +4823,26 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 _wt,
             )
             pooled = bool(np.isfinite(sigma))
-            score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
+            if is_post:
+                score_resid = _leverage_corrected(residuals, _per_obs, pooled, cutoff_scale or 0.0)
+            # No term where the pool is only rounding, nor where neither it nor
+            # the treated units show an error the design gives a variance.
+            has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
+                cutoff_scale or 0.0
+            )
             strata = _ctrl_design.get("strata") if _ctrl_design is not None else None
-            # (Only the dose aggregates use the term, which average post cells.)
-            if (
-                t >= g - self.anticipation
-                and pooled
-                and _has_error_variation(
-                    pool_resid,
-                    strata[pool_units] if strata is not None else None,
-                    cutoff_scale or 0.0,
+            if has_error and strata is not None:
+                own = (_w_t > 0) & ~_exact
+                if moved_units is not None:
+                    own &= ~moved_units
+                has_error = any(
+                    _varies_within_strata(r, strata[u], _f2_all[u])
+                    for r, u in (
+                        (pool_resid, pool_units),
+                        (residuals[own], np.flatnonzero(treated_mask)[own]),
+                    )
                 )
-            ):
+            if is_post and pooled and has_error:
                 absorbed_error = {
                     **self._absorbed_error_load(
                         {

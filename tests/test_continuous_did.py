@@ -2468,6 +2468,75 @@ class TestLeverageCorrection:
         np.testing.assert_allclose(fits[0], fits[1], rtol=1e-6)
         assert fits[0]["se"] == pytest.approx(0.4874, rel=0.2 if n_boot else 1e-3)
 
+    @pytest.mark.parametrize("psu", [None, "p"])
+    @pytest.mark.parametrize("n_boot", [0, 199])
+    @pytest.mark.parametrize("pool", ["controls", "treated"])
+    def test_variation_in_fully_sampled_strata_is_not_an_error(self, pool, n_boot, psu):
+        """The sampled treated stratum is constant and the rest is observed in
+        full: every sample gives ATT(1) = 1. Variation in the sampled stratum
+        is an error, also where the pool is in the full strata only."""
+        from diff_diff import SurveyDesign
+
+        own = np.repeat([1.0, 0.0], [12, 24 if pool == "controls" else 36])
+        full = {
+            "controls": np.tile([-1.0, 1.0], 12),
+            "treated": np.r_[np.tile([0.0, 2.0], 6), np.zeros(24)],
+        }[pool]
+        n, n_t = len(own), 12 if pool == "controls" else 24
+        stratum = np.repeat([0, 1, 2], [12, n_t - 12, n - n_t])
+        size = np.where(stratum == 0, 24.0, np.bincount(stratum)[stratum])
+        data, _, _ = self._panel(np.ones(n_t), n - n_t, 0, s=stratum, N=size, p=np.arange(n))
+        rows = []
+        for noise in (0.0, 0.25):
+            change = np.r_[1 + noise * np.tile([1.0, -1.0], 6), full]
+            data["outcome"] = np.r_[np.zeros(n), change]
+            design = SurveyDesign(strata="s", fpc="N", psu=psu)
+            res = self._fit(
+                data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
+            )
+            rows.append(res.dose_response_att.to_dataframe().iloc[0])
+            assert rows[-1]["effect"] == pytest.approx(1.0)
+        fixed, sampled = rows
+        assert fixed["se"] == 0 or np.isnan(fixed["se"])
+        assert np.isnan(fixed[["p_value", "conf_int_lower", "conf_int_upper"]].astype(float)).all()
+        # Raw residuals: sqrt((1 - f) n / (n - 1) sum(r^2)) / n_t.
+        raw = np.sqrt(0.5 * 12 / 11 * 12 * 0.25**2) / n_t
+        assert sampled["se"] > (1.02 if n_boot == 0 and psu is None else 0.8) * raw
+
+    def test_the_pool_is_computed_only_where_it_is_used(self, monkeypatch):
+        """Placebo cells need it for exactly fitted units only."""
+        rng = np.random.default_rng(3)
+        n, treated = 90, np.arange(90) < 40
+        dose = np.where(treated, np.tile([1.0, 2.0], 45), 0.0)
+        cells = []
+        original = ContinuousDiD._pooled_error_sd
+
+        def spy(self, cell, weight_type):
+            cells.append(1)
+            return original(self, cell, weight_type)
+
+        monkeypatch.setattr(ContinuousDiD, "_pooled_error_sd", spy)
+        for lone_dose, expected in ((False, 2), (True, 5)):
+            if lone_dose:
+                dose[0] = 3.0
+            panel = pd.concat(
+                pd.DataFrame(
+                    {
+                        "unit": np.arange(n),
+                        "period": t,
+                        "outcome": rng.normal(size=n) + dose * (t >= 5),
+                        "first_treat": np.where(treated, 5, 0),
+                        "dose": dose,
+                    }
+                )
+                for t in range(1, 7)
+            )
+            cells.clear()
+            ContinuousDiD(treatment_type="discrete").fit(
+                panel, "outcome", "unit", "period", "first_treat", "dose"
+            )
+            assert len(cells) == expected
+
     def test_a_stratum_with_one_pooled_unit_is_not_constant(self):
         """Matched pairs, one treated unit per stratum: nothing shows that their
         errors do not vary, so the pooled part stays."""
