@@ -27,13 +27,47 @@ __all__ = [
 # near-duplicate levels or double-match one.
 SATURATED_TOL = 1e-9
 
+# Knots closer than this share of the dose range count as one location.
+_SAME_KNOT_TOL = 1e-9
+
+
+def _max_knot_repeats(degree):
+    """Knots one dose can carry with the spline still differentiable there.
+
+    A linear spline has a corner at every knot; it keeps one knot per dose.
+    """
+    return max(degree - 1, 1)
+
+
+def _usable_interior_knots(interior, d_L, d_U, degree):
+    """Interior knots that leave a well-defined curve and slope.
+
+    Quantiles of doses that many units share can coincide with the lowest or
+    highest dose, or with each other. A knot on the boundary is left out: the
+    basis would be 0 there. Repeats of one dose beyond ``_max_knot_repeats``
+    are left out: the curve would have a corner or a jump at that dose.
+    """
+    tol = _SAME_KNOT_TOL * (d_U - d_L)
+    kept: list = []
+    times = 0
+    for knot in interior:
+        if not (d_L + tol < knot < d_U - tol):
+            continue
+        times = times + 1 if kept and knot - kept[-1] <= tol else 1
+        if times <= _max_knot_repeats(degree):
+            kept.append(float(knot))
+    return np.array(kept)
+
 
 def build_bspline_basis(dose, degree=3, num_knots=0):
     """
     Construct B-spline knot vector from positive dose values.
 
     Interior knots are placed at quantiles of the dose distribution,
-    matching R's ``choose_knots_quantile`` convention.
+    matching R's ``choose_knots_quantile`` convention. When many units share
+    a dose, a quantile on the lowest or highest dose is left out, and so are
+    repeats of one interior dose that would leave the curve without a slope
+    there (more than ``degree - 1``), with a ``UserWarning``.
 
     Parameters
     ----------
@@ -42,7 +76,7 @@ def build_bspline_basis(dose, degree=3, num_knots=0):
     degree : int, default=3
         Degree of the B-spline (3 = cubic).
     num_knots : int, default=0
-        Number of interior knots.
+        Number of interior knots requested.
 
     Returns
     -------
@@ -58,7 +92,18 @@ def build_bspline_basis(dose, degree=3, num_knots=0):
     if num_knots > 0:
         # Interior knots at evenly-spaced quantiles of dose distribution
         probs = np.linspace(0, 1, num_knots + 2)[1:-1]
-        interior_knots = np.quantile(dose, probs)
+        interior_knots = _usable_interior_knots(np.quantile(dose, probs), d_L, d_U, degree)
+        if len(interior_knots) < num_knots:
+            warnings.warn(
+                f"ContinuousDiD: only {len(interior_knots)} of {num_knots} interior knot(s) "
+                "are used. Knots are placed at quantiles of the treated doses, and so many "
+                "units share a dose that the others fall on the lowest or highest dose, or "
+                f"repeat one dose more than {_max_knot_repeats(degree)} time(s). The dose-response "
+                "spline is fitted with the knots that are left (REGISTRY ContinuousDiD, "
+                "Edge Cases, interior knots).",
+                UserWarning,
+                stacklevel=3,
+            )
     else:
         interior_knots = np.array([])
 

@@ -1,7 +1,8 @@
 # Generate cross-language weighted-OLS parity fixture for HAD Phase 4.5.
 #
-# Purpose: no public weighted-CCF reference exists for bias-corrected
-# local-linear (nprobust::lprobust has no weight argument; np::npreg uses
+# Purpose: nprobust 0.5.0, the ported version, has no weighted reference for
+# bias-corrected local-linear (lprobust has no weight argument there; the one
+# in nprobust 1.0.0 has not been compared; np::npreg uses
 # its own internal local-linear algorithm that does not reduce to a
 # straightforward weighted OLS at the intercept). To validate the weighted
 # kernel-composition machinery in diff_diff._nprobust_port cross-language,

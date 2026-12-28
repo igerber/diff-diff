@@ -783,6 +783,8 @@ and covariate-adjusted specifications.)
 13. **Variance for treated units the dose regression fits exactly (2026-12-23):** a treated unit at leverage 1 in a cell's dose regression (the only one of its cohort at a discrete level, or the only one that identifies part of the spline) has a zero residual, so both SE routes left its error out of `ATT(d)`, `ACRT(d)` and overall ACRT (and, for a cohort's only treated unit, of the overall ATT and the event study); the fit only warned. The SEs now add a sign-free plug-in term per such unit: its exact loading on the directions the solve keeps times an error SD pooled from the cell's other treated units, else its controls (each only with at least 20 residual df; weight-type aware), times its survey design factor, bounded across post cells; NaN inference for every dose target of the cell where neither pool qualifies; no term under PSU or replicate designs (issue #980 stays open for those and for the not-yet-treated control overlap). REGISTRY Note #14; `benchmarks/python/cdid_exact_fit_variance_repro.py`.
 14. **Covariate-adjusted targets the controls do not identify (2026-12-23):** when treated units' covariates leave the span of the controls' covariates (a covariate collinear among the controls only), their counterfactual depended on how the covariates were written (issue #1004: overall ATT 1.57 against 2.47, unchanged under `x`, `x + 2`, `3x`, with only the generic rank warning). Detection is exact (integer arithmetic on the covariates as given); the withheld targets follow structural rules decided from the exact shift loadings, dose levels and counts, never from float maps. Under `reg` the targets the shifts move are NaN with NaN inference and those whose influence function only they move keep the estimate with NaN inference; under `dr` the cell has no overlap and is withheld whole without fitting the propensity model. Full-rank fits are unchanged (golden values). A cell whose outcome regression drops a nearly collinear direction is withheld whole too, under `reg` and `dr`: one the solve truncates (2026-12-25), or a column the rank check drops, unless it duplicates the others to a relative `1e-12` (2026-12-26). Open: the CallawaySantAnna twin. REGISTRY Note #17; `benchmarks/python/cdid_covariate_identification_repro.py`.
 15. **Dose-curve variance on the directions the dose solve kept (2026-12-26):** the variance inverted the treated B-spline Gram with a coarser cutoff than the point fit's, so a cohort whose doses cover a narrow part of the pooled range lost a direction in the variance only (issue #1044: `ACRT(5.1)` mean SE 1.37 against a sampling SD of 3.43, 95% coverage 0.65). The variance now uses the solver's own factorisation: mean SE 3.38, coverage 0.95. A cohort whose dose range is so narrow (about 1% of the pooled one) that the solver fits a lower-order curve has `ATT(d)`, `ACRT(d)` and overall ACRT withheld (`ATT` at its top dose was 0.62, SE 0.08, for a true 1.00). Pinned against the same cubic in a well-conditioned polynomial basis in `tests/test_continuous_did.py::TestNearSingularSplineVariance`.
+16. **Interior knots at a shared dose (2026-12-26):** with `num_knots >= 1` and many treated units at one dose, a knot quantile could fall on the boundary of the dose range (wrong curve at the highest dose, zero slopes at the lowest) or repeat an interior dose until the curve had a corner or jump there (no slope at that dose, or zero slopes everywhere). Those knots are now left out with a warning (issue #1209), and units with zero survey weight no longer place knots or the default grid (issue #1229); R's `contdid` stops with an error at the boundary. Over 700 random dose distributions, every fit that keeps all its knots is bit-identical to before, and no other fit misses the noiseless linear curve. REGISTRY `## ContinuousDiD` Edge Cases, "interior knots at a shared dose"; `tests/test_continuous_did.py::TestInteriorKnotsAtASharedDose`.
+17. **Base period on panels with gaps (2026-12-27):** the base period was the label `g - 1 - anticipation`, so a cohort lost every post-treatment cell when that period was not in the panel (a skipped survey year), and two-yearly panels had no estimate at all. It is now the last observed period before `g - anticipation`, as in `CallawaySantAnna` and R `did` (issue #1210), and a cohort with no such period is named in a warning (`TestBasePeriodOnPanelsWithGaps`).
 
 **Deviations from the paper / from R / library extensions:**
 1. **Deviation from R — boundary knots use `range(dose)` not `range(dvals)`** — knots are built once from all treated doses (global, not per-cell) to ensure a common basis across (g,t) cells for aggregation. The evaluation grid is clamped to training-dose boundary knots (`range(dose)`). R's `contdid` v0.1.0 has an inconsistency where `splines2::bSpline(dvals)` uses `range(dvals)` instead of `range(dose)`, which can produce extrapolation artifacts at dose-grid extremes. Extrapolation past one cohort's own doses, which the pooled knots do not prevent, is Deviation #16. **Scope caveat:** R cross-language coverage therefore runs at **relative** tolerance bands across two surfaces, NOT bit-exact (`atol=1e-8`) like HAD — `contdid` and ContinuousDiD cannot bit-match on aggregated dose-response or ACRT curves because they use different knot placement; the agreement band reflects the boundary-knot divergence rather than algorithmic drift. (a) **Scalar parity with raw R `cont_did` / `pte_default`** at 1% relative on overall ATT for all 6 benchmarks and on overall ACRT for benchmarks 4-5 (benchmark 6 is event-study, scalar `overall_att` only). (b) **Harmonized boundary-knot-normalized curve parity** with R-side ATT(d) / ACRT(d) reconstructed under `Boundary.knots = range(treated_doses)` (matching the library) on benchmarks 1-3 via the benchmark harness (`_run_r_contdid` does the R-side rebuild at `tests/test_methodology_continuous_did.py:333-367`; `_compare_with_r` orchestrates at `:395-459`) — max ATT(d) at 1% and max ACRT(d) at 2%. The slightly wider 2% ACRT(d)-curve tolerance on benchmarks 1-3 reflects the tighter coupling between basis derivative numerics and the boundary-knot choice; benchmarks 4-5 use overall scalars (`overall_acrt`) where the boundary effect averages down to 1%. Library extension toward methodological soundness (avoids extrapolation).
@@ -977,7 +979,7 @@ and covariate-adjusted specifications.)
 - [x] ATT matches R `triplediff::ddd()` for all 3 methods (DR, RA, IPW) — <0.001% relative difference
 - [x] SE matches R `triplediff::ddd()` for all 3 methods — <0.001% relative difference
 - [x] With-covariates ATT matches R — <0.001% relative difference
-- [x] With-covariates SE matches R — <0.001% relative difference
+- [x] With-covariates SE matches R — <0.001% relative difference (DR: `triplediff` 0.3.0; older versions have a sign error in this SE, see Deviations)
 - [x] Verified across all 4 DGP types from `gen_dgp_2periods()` (different model misspecification scenarios)
 - [x] Influence function-based SE: `SE = std(w3*IF_3 + w2*IF_2 - w1*IF_1, ddof=1) / sqrt(n)`
 - [x] Three-DiD decomposition: `DDD = DiD_3 + DiD_2 - DiD_1` matching R's approach
@@ -1010,17 +1012,21 @@ and covariate-adjusted specifications.)
 1. **Repeated cross-section mode only**: Implementation uses `panel=FALSE`. Panel mode with
    differenced outcomes is not yet implemented; users with balanced panel data and
    time-invariant covariates should compute first differences manually before fitting.
+2. **DR SE with covariates**: equals `triplediff` >= 0.3.0. Older versions, and `DRDID` before 1.4.0, have the
+   wrong sign on the term of the comparison group's pre-period outcome regression (#1268). Compared
+   with 0.3.0 on 2026-12-27: the four `gen_dgp_2periods()` designs and two repeated cross-sections, all
+   methods, relative difference below 1e-8.
 
 **R Comparison Results (panel=FALSE, n=500 per DGP):**
 | DGP | Method | Covariates | ATT Diff | SE Diff |
 |-----|--------|-----------|----------|---------|
 | 1 | DR | No | <0.001% | <0.001% |
-| 1 | DR | Yes | <0.001% | <0.001% |
+| 1 | DR | Yes | <0.001% | <0.001% (0.3.0) |
 | 1 | REG | No | <0.001% | <0.001% |
 | 1 | REG | Yes | <0.001% | <0.001% |
 | 1 | IPW | No | <0.001% | <0.001% |
 | 1 | IPW | Yes | <0.001% | <0.001% |
-| 2-4 | All | Both | <0.001% | <0.001% |
+| 2-4 | All | Both | <0.001% | <0.001% (DR with covariates: 0.3.0) |
 
 ---
 
@@ -1530,7 +1536,7 @@ Goldens at `benchmarks/data/r_conleyreg_conley_golden.json`; generator at `bench
 | Suite | R reference | Scenarios | Agreement |
 |-------|-------------|-----------|-----------|
 | svyglm DiD / TWFE / CS / BRR | `survey::svyglm` / `svydesign` / `svrepdesign`; `did::att_gt` | 10 synthetic (`test_survey_r_crossvalidation.py`) | ATT 1e-4, SE 1% |
-| Estimator validation S1-S4 | `survey::svyglm` (ImputationDiD / StackedDiD / SunAbraham / TripleDifference) | 4 (`test_survey_estimator_validation.py`) | coef 1e-8, SE ≤1.5% (S2 0.77%, S4 0.36% — documented) |
+| Estimator validation S1-S4 | `survey::svyglm` (ImputationDiD / StackedDiD / SunAbraham / TripleDifference) | 4 (`test_survey_estimator_validation.py`) | coef 1e-8, SE ≤1.5% (S2 0.77% — documented), S4 1e-8 |
 | Real data API / NHANES / RECS | `survey` on apistrat / NHANES / RECS-2020 | 13 (A1-A7, B1-B4, C1-C2; `test_survey_real_data.py`) | machine precision, atol 1e-8 |
 
 **Corrections Made:**
@@ -1544,7 +1550,7 @@ Goldens at `benchmarks/data/r_conleyreg_conley_golden.json`; generator at `bench
 - **Deviation from R:** survey df use the simple `n_PSU − n_strata` (Korn-Graubard) convention rather than a Satterthwaite-type approximation (REGISTRY "Survey Degrees of Freedom").
 - **Note:** under a survey design the bootstrap path is PSU-level Hall-Mammen wild clustering (vs R's default analytical TSL); strata-vs-no-strata bit-equality is **not** achievable under the Rust weight backend — the per-stratum numpy loop and the batched `generate_survey_multiplier_weights_batch` call diverge in RNG path, so distributional parity holds at large B but exact agreement at `atol=1e-10` does not (under the NumPy backend a single constant stratum and `strata=None` make the same draw call and the same centering, so their draws agree) (cross-ref REGISTRY HAD Stute survey-bootstrap "Distributional parity, NOT bit-exact").
 - **Note:** the replicate variance factor (`_replicate_variance_factor`) divides by the design replicate count `R`, not the surviving `n_valid`, when some replicate solves drop (the factor is a fixed design constant; a dropped replicate contributes 0 to the sum). `n_valid < 2` returns NaN.
-- **Note:** the documented R-parity SE gaps on the stacked / triple-difference paths are design artifacts — S2 StackedDiD 0.77% (R omits FPC on stacked data), S4 TripleDifference 0.36% (conservative FPC re-resolution), API subpopulation df differs (Python `subpopulation()` preserves all strata vs R `subset()` dropping empty strata — conservative per Lumley 2004) (`docs/benchmarks.rst`).
+- **Note:** the documented R-parity SE gap on the stacked path is a design artifact — S2 StackedDiD 0.77% (R omits FPC on stacked data); the earlier S4 TripleDifference gap of 0.36% was a defect (#1248) and is gone. API subpopulation df differs (Python `subpopulation()` preserves all strata vs R `subset()` dropping empty strata — conservative per Lumley 2004) (`docs/benchmarks.rst`).
 
 **Outstanding Concerns — cross-estimator survey coverage boundary** (intentional, fail-closed `NotImplementedError` deferrals, not bugs; line refs current as of this review — re-grep before relying on them):
 - **Conley + survey_design** (open methodological question — no canonical weighted spatial-HAC under probability sampling): `conley.py:298`, `linalg.py:1367` / `linalg.py:3501`, `spillover.py:3246`.

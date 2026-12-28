@@ -37,6 +37,7 @@ from diff_diff.continuous_did_aggregation import (
     _cohort_share_influence,
     _ContinuousDiDAggregationMixin,
     _domain_unit_design,
+    _DoseRoundingScreen,
     _event_study_influence,
     _missing_error_units,
     _pad_to_design,
@@ -57,6 +58,7 @@ from diff_diff.continuous_did_results import (
     DoseResponseCurve,
 )
 from diff_diff.linalg import solve_logit, solve_ols
+from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
     _resolve_survey_for_fit,
     _validate_unit_constant_survey,
@@ -64,6 +66,7 @@ from diff_diff.survey import (
     compute_survey_if_variance,
 )
 from diff_diff.utils import (
+    outcome_scale,
     safe_inference,
     validate_anticipation,
     validate_n_bootstrap,
@@ -1048,6 +1051,17 @@ def _modelled_dose_mask(dose: np.ndarray, lowest_dose: Optional[float]) -> np.nd
         return np.isfinite(dose) & (dose - lowest_dose > SATURATED_TOL)
 
 
+def _cohort_treated_mask(precomp: Dict[str, Any], g: Any) -> np.ndarray:
+    """The treated units of cohort ``g``'s cells: first treated at ``g``, dose > 0.
+
+    Under lowest_dose (Remark 3.1) the lowest-dose group d_L is the comparison, so
+    the treated units are those with doses strictly above d_L.
+    """
+    dose, lowest_dose = precomp["dose_vector"], precomp.get("lowest_dose")
+    treated = dose > 0 if lowest_dose is None else dose - lowest_dose > SATURATED_TOL
+    return (precomp["unit_cohorts"] == g) & treated
+
+
 def _cohort_dose_ranges(
     precomp: Dict[str, Any], cohorts: List[Any], lowest_dose: Optional[float]
 ) -> Dict[Any, Tuple[float, float]]:
@@ -1200,11 +1214,10 @@ def _spline_truncated_message(cohorts: Dict[Any, int], cells_only: bool = False)
     return (
         f"ContinuousDiD: the dose-response spline of {who} cannot be fitted "
         "numerically: the solver dropped part of it, and the curve that is left can "
-        "be far from the spline. Either the doses are too close together relative to "
-        "the pooled dose range, or so many units share the highest dose "
-        f"that an interior knot falls on it. {withheld} A lower degree or fewer knots "
-        "can restore them; so can fitting a cohort with a narrow dose range on its "
-        "own (REGISTRY ContinuousDiD Deviation #16)."
+        "be far from the spline. The doses are too close together relative to the "
+        f"pooled dose range. {withheld} A lower degree or fewer knots can restore "
+        "them; so can fitting the cohort on its own (REGISTRY ContinuousDiD "
+        "Deviation #16)."
     )
 
 
@@ -1320,6 +1333,7 @@ def _build_continuous_aggregation_kit(
     survey_df: Optional[int],
     survey_metadata: Optional[Any],
     design_unit_rows: Optional[np.ndarray] = None,
+    cell_scales: Optional[Dict[Tuple, Optional[float]]] = None,
 ) -> AggregationKit:
     """Build the post-fit aggregation kit for ContinuousDiD (row M-025).
 
@@ -1385,6 +1399,8 @@ def _build_continuous_aggregation_kit(
         # unit_first_panel_row, matching the design they stored.
         "design_unit_rows": None if is_bootstrap else design_unit_rows,
         "has_post_cells": has_post_cells,
+        # Largest |outcome| per cell, for the rounding-level SE screen.
+        "outcome_scales": None if is_bootstrap else cell_scales,
         "survey_df": survey_df,
         "n_bootstrap": estimator.n_bootstrap,
         "base_period": estimator.base_period,
@@ -1417,7 +1433,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
     degree : int, default=3
         B-spline degree (3 = cubic).
     num_knots : int, default=0
-        Number of interior knots for the B-spline basis.
+        Number of interior knots for the B-spline basis, placed at quantiles
+        of the treated doses (of units with positive survey weight). When many
+        units share a dose, a knot that falls on the lowest or highest dose, or
+        repeats one dose more than ``degree - 1`` times (once for a linear
+        spline), is left out with a warning; the results report the number used.
     dvals : array-like, optional
         Custom dose evaluation grid. If None, uses the quantile-based default
         (10th to 99th percentile of the treated doses), restricted on the
@@ -1442,7 +1462,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Number of periods of treatment anticipation. Must be a
         non-negative integer; ``bool`` is rejected.
     base_period : str, default="varying"
-        ``"varying"`` or ``"universal"``.
+        Under both options post-treatment cells are measured from the last
+        observed period before ``g - anticipation``. ``"universal"`` uses that
+        period for pre-treatment cells too; ``"varying"`` uses the last
+        observed period before ``t``.
     alpha : float, default=0.05
         Significance level for confidence intervals.
     n_bootstrap : int, default=0
@@ -1669,6 +1692,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Warns
         -----
         UserWarning
+            When a cohort has no observed period before ``g - anticipation``
+            and so no base period: none of its effects can be estimated, and
+            the results average the other cohorts. Its doses still help place
+            the spline knots and the default dose grid. The fit raises when no
+            cohort has a valid cell.
+        UserWarning
+            When, on a discrete dose, a cohort treated after the panel ends has
+            no unit with positive survey weight at some dose level: its
+            pre-treatment effects are left out of the event study.
+        UserWarning
             When the control-side variance of a ``(g, t)`` cell that a returned
             estimate uses is not identified: the cell has a single
             positive-weight control, a control the covariate outcome
@@ -1768,6 +1801,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             (the solver's numerical floor): the standard errors
             linearize that model and may be wrong. See REGISTRY ContinuousDiD
             Note #5.
+        RuntimeWarning
+            When a standard error is positive but at most ``1e-12`` of the
+            outcome's largest magnitude (for ACRT, in outcome units per dose):
+            it cannot be told from rounding, as on an outcome without noise.
+            The estimate is kept; its inference is NaN. See REGISTRY,
+            "Numerical conventions (all estimators)".
         """
         # Fit-time re-check: __init__ and set_params validate eagerly, so
         # this only catches DIRECT attribute mutation (est.anticipation = ...)
@@ -2195,6 +2234,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     )
         else:
             modelled_doses = all_treated_doses
+        usw_all = precomp.get("unit_survey_weights")
+        if self.treatment_type != "discrete" and usw_all is not None:
+            # Knots and default grid: units outside a subpopulation (weight 0)
+            # do not enter the fit, so their doses must not place them. An
+            # infinite dose with positive weight stays in: the knots refuse it.
+            weighted = precomp["dose_vector"][(precomp["dose_vector"] > 0) & (usw_all > 0)]
+            if lowest_dose is not None:
+                weighted = weighted[weighted - lowest_dose > SATURATED_TOL]
+            if weighted.size:
+                modelled_doses = weighted
         levels: Optional[np.ndarray] = None
         if self.treatment_type == "discrete":
             levels = saturated_dose_levels(modelled_doses)
@@ -2268,12 +2317,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 lowest_dose,
             )
 
-        # Build B-spline knots from the modelled treated doses (excludes the d_L
-        # reference group under lowest_dose; unused on the discrete branch, but
-        # harmless to construct).
-        knots, degree = build_bspline_basis(
-            modelled_doses, degree=self.degree, num_knots=self.num_knots
-        )
+        # Build B-spline knots from the modelled treated doses (excludes zero
+        # survey weights and the d_L
+        # reference group under lowest_dose; unused on the discrete branch).
+        num_knots = 0 if self.treatment_type == "discrete" else self.num_knots
+        knots, degree = build_bspline_basis(modelled_doses, degree=self.degree, num_knots=num_knots)
+        num_knots = len(knots) - 2 * (degree + 1)
 
         # Unit-level survey design, built ONCE and threaded into the cell
         # control-variance rule and the analytical/bootstrap helpers (they
@@ -2311,7 +2360,59 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         gt_results = {}
         gt_bootstrap_info = {}
 
+        # A cohort with no observed period before g - anticipation has no base
+        # period, so none of its cells can be computed.
+        no_base = [g for g in treatment_groups if self._base_period(g, g, time_periods) is None]
+        no_base_text = ""
+        if no_base:
+            before = "treatment" + (
+                f" and its anticipation window (anticipation={self.anticipation})"
+                if self.anticipation
+                else ""
+            )
+            no_base_text = (
+                f"cohort(s) {', '.join(str(g) for g in no_base)} have no observed period "
+                f"before {before}: the panel starts at {time_periods[0]}. Without a base "
+                "period none of their effects can be estimated"
+            )
+            if len(no_base) < len(treatment_groups):
+                warnings.warn(
+                    f"ContinuousDiD: {no_base_text}, so the results average the effects of the "
+                    "remaining cohorts only. Their units still count in the reported numbers of "
+                    "units, and their doses still help place the spline knots and the default "
+                    "dose grid; drop these units before the fit to avoid that.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+        # A cohort treated after the panel ends has only pre-treatment cells,
+        # which no dose effect reads. If survey weights empty one of its dose
+        # levels, the cohort is left out; the cells of the others stay strict.
+        skipped = set(no_base)
+        usw_cells = precomp.get("unit_survey_weights")
+        if self.treatment_type == "discrete" and usw_cells is not None:
+            assert levels is not None
+            for g in treatment_groups:
+                if g in skipped or any(t >= g - self.anticipation for t in time_periods):
+                    continue
+                in_g = precomp["dose_vector"][_cohort_treated_mask(precomp, g) & (usw_cells > 0)]
+                # The columns of the cell regression, so the two always agree.
+                filled = saturated_design_matrix(in_g, levels).sum(axis=0) > 0
+                empty = [float(d) for d, has_units in zip(levels, filled) if not has_units]
+                if empty and len(in_g):
+                    skipped.add(g)
+                    warnings.warn(
+                        f"ContinuousDiD: cohort {g} is treated after the panel ends and has no "
+                        f"unit with positive survey weight at dose level(s) {empty}, so its "
+                        "pre-treatment effects are not estimated and it is left out of the "
+                        "event study. The overall ATT and the dose effects are not affected.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+
         for g in treatment_groups:
+            if g in skipped:
+                continue
             for t in time_periods:
                 result = self._compute_dose_response_gt(
                     precomp,
@@ -2334,10 +2435,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         }
 
         if len(gt_results) == 0:
-            raise ValueError("No valid (g,t) cells computed.")
+            raise ValueError(
+                "No valid (g,t) cells computed." + (f" Note: {no_base_text}." if no_base else "")
+            )
 
         # 4. Aggregate
         post_gt = {(g, t): r for (g, t), r in gt_results.items() if t >= g - self.anticipation}
+        # For the rounding-level SE screen: each estimate counts its own cells only.
+        cell_scales = {gt: r["_outcome_scale"] for gt, r in gt_results.items()}
+        y_scale = outcome_scale([cell_scales[gt] for gt in post_gt if cell_scales[gt] is not None])
 
         # Dose-response aggregation
         n_grid = len(dvals)
@@ -2554,7 +2660,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                             new_glob_inf,
                             dvals,
                             degree,
-                            int(self.num_knots),
+                            num_knots,
                         ),
                         UserWarning,
                         stacklevel=2,
@@ -2730,6 +2836,49 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 # continuous_did_aggregation._compute_event_study_inference
                 # and runs ONLY on the post-fit aggregate('event_study')
                 # kit recompute - analytic fits materialize no ES surface.)
+
+            # Inference at the rounding level of the outcome is withheld, on both
+            # routes (REGISTRY, "Numerical conventions (all estimators)"). A
+            # slope is in outcome units per dose: its cutoff is multiplied by
+            # the size of its derivative weights on the basis coefficients.
+            screen = _DoseRoundingScreen(y_scale)
+            overall_att_se, overall_att_t, overall_att_p, overall_att_ci = screen.scalar(
+                "overall", overall_att_se, overall_att_t, overall_att_p, overall_att_ci
+            )
+            w_cells = np.array([cell_weights.get(gt, 0.0) for gt in post_gt])
+            units_d = np.array([post_gt[gt]["_slope_units"][0] for gt in post_gt])
+            units_glob = np.array([post_gt[gt]["_slope_units"][1] for gt in post_gt])
+            w_cells = w_cells / w_cells.sum()
+            if np.isfinite(overall_acrt_p) and np.isnan(
+                screen.se([overall_acrt_se], [("overall_acrt", None)], float(w_cells @ units_glob))
+            ):
+                overall_acrt_se = overall_acrt_t = overall_acrt_p = np.nan
+                overall_acrt_ci = (np.nan, np.nan)
+            for kind, se_d, lo_d, hi_d, p_d, units in (
+                ("att_d", att_d_se, att_d_ci_lower, att_d_ci_upper, att_d_p, np.ones(n_grid)),
+                (
+                    "acrt_d",
+                    acrt_d_se,
+                    acrt_d_ci_lower,
+                    acrt_d_ci_upper,
+                    acrt_d_p,
+                    w_cells @ units_d,
+                ),
+            ):
+                live = np.flatnonzero(~np.isnan(lo_d))
+                # A curve is one entry of the warning, not one per grid dose.
+                hit = live[np.isnan(_DoseRoundingScreen(y_scale).se(se_d[live], [], units[live]))]
+                for arr in (se_d, lo_d, hi_d) + ((p_d,) if p_d is not None else ()):
+                    arr[hit] = np.nan
+                if len(hit):
+                    doses = ", ".join(f"{d:g}" for d in dvals[hit])
+                    where = f"dose(s) {doses}" if len(hit) <= 5 else f"{len(hit)} grid doses"
+                    screen.withheld.append((kind, where))
+            if self.n_bootstrap > 0 and event_study_effects is not None:
+                screen.event_rows(event_study_effects, cell_scales)
+            screen.warn(
+                type(self).__name__, ("overall", "overall_acrt", "att_d", "acrt_d", "event")
+            )
 
         # Storage rule: the legacy field holds a surface IFF the fit carries
         # bootstrap inference. When no post-treatment cells exist the
@@ -3123,7 +3272,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             pscore_fallback=self.pscore_fallback,
             treatment_type=self.treatment_type,
             degree=self.degree,
-            num_knots=self.num_knots,
+            num_knots=self.num_knots if self.treatment_type == "discrete" else num_knots,
             base_period=self.base_period,
             anticipation=self.anticipation,
             n_bootstrap=self.n_bootstrap,
@@ -3151,6 +3300,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             survey_df=_survey_df,
             survey_metadata=survey_metadata,
             design_unit_rows=_design_rows,
+            cell_scales=cell_scales,
         )
         return results
 
@@ -3804,13 +3954,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         """
         if self.treatment_type == "discrete" or grid.size == 0:
             return grid
-        # A post cell needs the base period g - 1 - anticipation (either
-        # base_period), so a cohort without it never contributes.
+        # A cohort without a base period never contributes.
         expected = [
             g
             for g in treatment_groups
             if any(t >= g - self.anticipation for t in time_periods)
-            and (g - 1 - self.anticipation) in time_periods
+            and self._base_period(g, g, time_periods) is not None
         ]
         ranges = _cohort_dose_ranges(precomp, expected, lowest_dose)
         if not ranges:
@@ -4094,6 +4243,24 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         c = np.sqrt(c2[in_e])
         return treated_indices[in_e], load * (c * sd)[:, np.newaxis], unidentified
 
+    def _base_period(self, g: Any, t: Any, time_periods: List[Any]) -> Optional[Any]:
+        """Observed base period of cell ``(g, t)``, or None if there is none.
+
+        CallawaySantAnna's positional rule (:func:`select_base_period`): the last
+        observed period before ``g - anticipation``, and under the varying base
+        the last observed period before ``t`` for pre-treatment cells. Unlike
+        there, cells inside the anticipation window count as post-treatment
+        under the varying base, as they do in the overall ATT here.
+        """
+        in_window = t >= g - self.anticipation
+        return select_base_period(
+            "universal" if in_window else self.base_period,
+            self.anticipation,
+            g,
+            t,
+            time_periods,
+        )
+
     def _compute_dose_response_gt(
         self,
         precomp: Dict[str, Any],
@@ -4122,34 +4289,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         time_periods = precomp["time_periods"]
         lowest_dose = precomp.get("lowest_dose")  # d_L reference (Remark 3.1) or None
 
-        # Base period selection
-        is_post = t >= g - self.anticipation
-        if self.base_period == "varying":
-            if is_post:
-                base_t = g - 1 - self.anticipation
-            else:
-                # Pre-treatment: use t-1
-                t_idx = time_periods.index(t)
-                if t_idx == 0:
-                    return None  # No prior period
-                base_t = time_periods[t_idx - 1]
-        else:
-            # Universal base period
-            base_t = g - 1 - self.anticipation
-
-        if base_t not in period_to_col or t not in period_to_col:
+        base_t = self._base_period(g, t, time_periods)
+        if base_t is None:
             return None
 
         col_t = period_to_col[t]
         col_base = period_to_col[base_t]
 
-        # Treated units: first_treat == g and dose > 0. Under lowest_dose
-        # (Remark 3.1) the lowest-dose group d_L is the comparison, so treated =
-        # doses strictly above d_L and the d_L group is the control.
-        if lowest_dose is not None:
-            treated_mask = (unit_cohorts == g) & (dose_vector - lowest_dose > SATURATED_TOL)
-        else:
-            treated_mask = (unit_cohorts == g) & (dose_vector > 0)
+        treated_mask = _cohort_treated_mask(precomp, g)
         n_treated = int(np.sum(treated_mask))
         if n_treated == 0:
             return None
@@ -4725,6 +4872,18 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 "n_doses": int(np.unique(treated_doses[pos]).size),
             }
 
+        # The magnitude the cell's arithmetic works at, for the rounding-level SE
+        # screen: its positive-weight units' outcomes at the two periods and the
+        # terms of the fitted counterfactuals, before they cancel. One value for the cell, since one regression
+        # on all its units produces every dose estimate.
+        scale_parts = [
+            outcome_matrix[np.ix_(idx if w is None else idx[w > 0], [col_base, col_t])]
+            for idx, w in ((treated_indices, w_treated), (control_indices, w_control))
+        ]
+        if cov_adj is not None and "exact_rows" not in cov_adj:
+            # (Exact level means carry no residue of the counterfactuals.)
+            scale_parts.append(np.abs(cov_adj["Xt"]) @ np.abs(cov_adj["gamma"]))
+
         return {
             "att_d": att_d,
             "acrt_d": acrt_d,
@@ -4735,6 +4894,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "n_control": n_control,
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
+            "_outcome_scale": outcome_scale(scale_parts),
+            # The size of a unit of ACRT(d) and of the overall ACRT in outcome
+            # units, for the same screen.
+            "_slope_units": (
+                np.abs(dPsi_eval).sum(axis=1),
+                float(np.average(np.abs(dPsi_treated).sum(axis=1), weights=w_treated)),
+            ),
             "_covariate_cell": (
                 None
                 if covariate_unidentified is None or cov_adj is None

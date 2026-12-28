@@ -3491,7 +3491,7 @@ class TestReviewRound4Guards:
             res = LWDiD(rolling="demean", control_group="never_treated").fit(
                 df, first_treat="g", **self.KW
             )
-        assert res.reference_periods == ()  # anchor r=-1 unobserved -> not emitted
+        assert res.reference_periods == (-2,)  # r=-1 unobserved -> last observed period
 
 
 class TestReviewRound5Guards:
