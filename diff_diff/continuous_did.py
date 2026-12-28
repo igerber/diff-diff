@@ -4975,7 +4975,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # The same scores without the leverage correction, under a survey
             # design: _aggregate_influence corrects no zero design variance.
             "ee_treated_raw": (
-                Psi * (_w_t * residuals)[:, np.newaxis] if _ctrl_design is not None else None
+                Psi * (_w_t * residuals)[:, np.newaxis] if _f2_all is not None else None
             ),
             "ee_control": ee_control,
             "psi_bar": psi_bar,
@@ -5184,10 +5184,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         ``_absorbed_error_rows`` (Note #18), cohort by cohort; they belong to
         no single unit, so ``units`` indexes the first ``len(units)`` rows only.
 
-        ``design`` is the unit-level survey design. A target whose variance
-        under it is zero without the leverage correction (at most rounding)
-        is returned without the correction: the estimate is the same in every
-        sample, whatever the units' residuals are (Note #18).
+        ``design`` is the unit-level survey design. A target whose linearized
+        variance under it is zero without the leverage correction (at most
+        rounding) is returned without the correction, whatever the units'
+        residuals are (Note #18).
         """
         withhold = _new_withhold(n_grid)
         if unsupported is not None:
@@ -5228,9 +5228,21 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for gt in contributing
         }
         psi = _cohort_share_influence(theta, members, precomp["n_units"], unit_sw)
-        # What taking the leverage correction out again adds to ``psi``.
+        # What taking the leverage correction out again adds to ``psi``: one
+        # row per treated unit, the only ones it touches.
         by_design = design is not None and design.psu is None and not design.uses_replicate_variance
-        uncorrected = np.zeros_like(psi if by_design else psi[:0])
+        treated = np.zeros(0, dtype=int)
+        if by_design:
+            treated = np.unique(
+                np.concatenate(
+                    [
+                        gt_bootstrap_info[gt]["treated_indices"]
+                        for gt in contributing
+                        if gt_bootstrap_info[gt]
+                    ]
+                )
+            )
+        uncorrected = np.zeros((len(treated), n_cols))
         row_of = {int(u): k for k, u in enumerate(units)}
         signed = np.zeros((len(units), n_cols))
         total = np.zeros((len(units), n_cols))
@@ -5246,10 +5258,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             for start, name in ((2, "if_att_d"), (2 + n_grid, "if_acrt_d")):
                 psi[idx, start : start + n_grid] += w * cell[name]
             if by_design:
-                plain = self._cell_influence({**info, "ee_treated": info["ee_treated_raw"]})
-                uncorrected[idx, 1] += w * (plain["if_acrt_glob"] - cell["if_acrt_glob"])
-                for start, name in ((2, "if_att_d"), (2 + n_grid, "if_acrt_d")):
-                    uncorrected[idx, start : start + n_grid] += w * (plain[name] - cell[name])
+                at = np.searchsorted(treated, info["treated_indices"])
+                root = info["bread_root"]
+                shift = (info["ee_treated_raw"] - info["ee_treated"]) @ root
+                shift *= w / info.get("w_treated", info["n_treated"])
+                uncorrected[at, 1] += shift @ (info["dpsi_bar"] @ root)
+                uncorrected[at, 2 : 2 + n_grid] += shift @ (info["Psi_eval"] @ root).T
+                uncorrected[at, 2 + n_grid :] += shift @ (info["dPsi_eval"] @ root).T
             me_units = info.get("missing_error_units")
             if me_units is not None and len(me_units):
                 rows = [row_of[int(u)] for u in me_units]
@@ -5271,7 +5286,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         m_term = np.where(signed < 0, -1.0, 1.0) * total
         fixed = np.zeros(n_cols, dtype=bool)
         if design is not None and by_design:
-            raw = psi + uncorrected
             cw = np.array([cell_weights[gt] for gt in contributing])
             cells = [post_gt[gt] for gt in contributing]
             slope = [
@@ -5280,10 +5294,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             cutoff = ROUNDING_SE_RTOL * max(r["_outcome_scale"] for r in cells)
             cutoff = cutoff * np.concatenate([[1.0, slope[0]], np.ones(n_grid), slope[1]])
             for j in range(1, n_cols):
-                v = compute_survey_if_variance(_pad_to_design(raw[:, j], design), design)
+                raw = psi[:, j].copy()
+                raw[treated] += uncorrected[:, j]
+                v = compute_survey_if_variance(_pad_to_design(raw, design), design)
                 v += float(np.sum(m_term[:, j] ** 2))
                 fixed[j] = not v > cutoff[j] ** 2
-            psi[:, fixed] = raw[:, fixed]
+                if fixed[j]:
+                    psi[:, j] = raw
         # Then the rows of the error variance the fits absorb (Note #18). A
         # unit's cells are all of one cohort, so cohorts add up.
         for g in theta:

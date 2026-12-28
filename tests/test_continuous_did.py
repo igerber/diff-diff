@@ -2511,8 +2511,8 @@ class TestLeverageCorrection:
     @pytest.mark.parametrize("n_boot", [0, 199])
     @pytest.mark.parametrize("case", ["adjusted_single_unit", "decimals", "weights", "one_stratum"])
     def test_a_zero_design_variance_is_not_corrected(self, case, n_boot):
-        """Every sample of these designs gives the same estimate, though units'
-        residuals are not zero. Real variation in one unit brings the SE back."""
+        """The linearized variance of these designs is zero, though units'
+        residuals are not. Real variation in one unit brings the SE back."""
         from diff_diff import SurveyDesign
 
         kwargs = {"strata": "s", "fpc": "N"}
