@@ -1849,3 +1849,18 @@ def test_lwdid_without_noise_still_says_why():
     df = make_panel(1, 9)
     with pytest.warns(UserWarning, match="treated side of the overall ATT rests on a single unit"):
         assert np.isnan(lwdid(df.assign(y=1.0 * df.unit + df.t + df.on), common=True).se)
+
+
+def test_lwdid_classical_multiplier_bootstrap_covers_the_event_periods_only():
+    df = make_panel(1, 12)
+    fits = [lwdid(df, vcov_type="classical", **kw) for kw in ({}, dict(n_bootstrap=99, seed=1))]
+    plain, drawn = fits
+    assert drawn.se == plain.se and drawn.p_value == plain.p_value
+    for key, cell in plain.cohort_time_effects.items():
+        assert drawn.cohort_time_effects[key]["se"] == pytest.approx(cell["se"], nan_ok=True)
+    changed = [
+        drawn.event_study_effects[e]["se"] != effect["se"]
+        for e, effect in plain.event_study_effects.items()
+        if np.isfinite(effect["se"])
+    ]
+    assert changed and all(changed)
