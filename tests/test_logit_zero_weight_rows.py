@@ -21,7 +21,10 @@ def test_zero_weight_row_does_not_change_the_fit(far):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         beta_far, probs_far = solve_logit(
-            np.vstack([X, [far, far]]), np.r_[y, 0.0], weights=np.r_[np.ones(400), 0.0], diagnostics_out=diagnostics
+            np.vstack([X, [far, far]]),
+            np.r_[y, 0.0],
+            weights=np.r_[np.ones(400), 0.0],
+            diagnostics_out=diagnostics,
         )
 
     np.testing.assert_allclose(beta_far, beta, rtol=1e-8)
