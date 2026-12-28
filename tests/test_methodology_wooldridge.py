@@ -1876,6 +1876,30 @@ class TestW2025Section8HeterogeneousTrends:
             f"Stale cohort_share cache was reused — CI R2 P1 fix regressed."
         )
 
+    @pytest.mark.parametrize("n_early", [2, 30])
+    def test_cohort_trends_with_categorical_units_and_already_treated_units(self, n_early) -> None:
+        """Leaving out already-treated units gives the same fit for categorical and integer ids."""
+        rng = np.random.default_rng(_BASE_SEED_SECTION8 + 11)
+        panel = _make_heterogeneous_trends_panel(
+            rng, n_per_cohort=30, delta_by_cohort={0: 0.0, 4: 0.7}, sigma=0.05
+        )
+        n_kept = panel["unit"].nunique()
+        early = panel[panel["unit"].isin(panel["unit"].unique()[:n_early])]
+        early = early.assign(unit=early["unit"] + n_kept, cohort=panel["time"].min())
+        panel = pd.concat([panel, early], ignore_index=True)
+
+        def fit(df: pd.DataFrame) -> WooldridgeDiDResults:
+            with pytest.warns(UserWarning, match="EXCLUDED from the estimation sample"):
+                return WooldridgeDiD(cohort_trends=True, rank_deficient_action="error").fit(
+                    df, outcome="y", unit="unit", time="time", first_treat="cohort"
+                )
+
+        ints = fit(panel)
+        cats = fit(panel.assign(unit=panel["unit"].astype("category")))
+        assert ints.cohort_trend_coefs[4] == pytest.approx(0.7, abs=0.05)
+        assert cats.cohort_trend_coefs == pytest.approx(ints.cohort_trend_coefs, rel=1e-8)
+        assert (cats.att, cats.se) == pytest.approx((ints.att, ints.se), rel=1e-8)
+
     def test_cohort_trends_true_plus_bootstrap_preserves_bootstrap_se(self) -> None:
         """R5 P1 fix: ``cohort_trends=True`` + ``n_bootstrap > 0`` runs cleanly.
 

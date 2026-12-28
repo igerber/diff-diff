@@ -60,6 +60,13 @@ import numpy as np
 _OUTCOME_SOLVE_COND = 1e-7
 # ``linalg.solve_logit`` keeps its working probabilities this far from 0 and 1.
 _LOGIT_PROB_FLOOR = 1e-10
+# Beyond the columns it drops, ``linalg.solve_logit`` truncates only at machine
+# precision.
+_LOGIT_SOLVE_COND = float(np.finfo(np.float64).eps)
+# Smallest eigenvalue ratio of a unit-diagonal Gram matrix that is inverted
+# directly. The error of that inverse is about 1e-16 over the ratio, and every
+# direction is then above the cutoffs of both solves.
+_GRAM_RCOND = 1e-8
 
 __all__ = [
     "drdid_panel_inf_func",
@@ -88,10 +95,17 @@ def _normal_equation_score(
     which squares the condition number and overflows for covariates of tiny
     magnitude. Dropped columns get zeros. ``sqrt_w`` must be positive.
     """
+    return _truncated_score(X, kept, n, rcond, sqrt_w)[0]
+
+
+def _truncated_score(
+    X: np.ndarray, kept: np.ndarray, n: int, rcond: float, sqrt_w: Optional[np.ndarray]
+) -> Tuple[np.ndarray, bool]:
+    """:func:`_normal_equation_score`, and whether ``rcond`` dropped a direction."""
     out = np.zeros(X.shape)
     Xk = X[:, kept]
     if Xk.size == 0:
-        return out
+        return out, False
     if sqrt_w is not None:
         Xk = Xk * sqrt_w[:, np.newaxis]
     norm = np.linalg.norm(Xk, axis=0)
@@ -101,7 +115,89 @@ def _normal_equation_score(
     keep = sv > rcond * sv[0]
     score = n * ((u[:, keep] / sv[keep]) @ vt[keep]) / norm
     out[:, kept] = score if sqrt_w is None else score / sqrt_w[:, np.newaxis]
+    return out, not bool(np.all(keep))
+
+
+def first_stage_score(
+    X: np.ndarray,
+    weights: np.ndarray,
+    kept: np.ndarray,
+    rcond: float,
+    tracker: Optional[list] = None,
+) -> np.ndarray:
+    """``x_i' (X' W X)^+`` per row, on the directions a nuisance fit used.
+
+    An influence function carries the estimation error of a regression or logit
+    fit as ``weight_i * residual_i * x_i' (X' W X)^+ m``, with ``m`` the derivative
+    of the estimate with respect to the coefficients. The inverse must cover the
+    directions of the fit, no more and no fewer: the Gram matrix squares the
+    condition number of ``X``, so a rank rule of its own drops a covariate the fit
+    kept (one with a level far larger than its spread, or a near-copy of another).
+
+    Parameters
+    ----------
+    X : np.ndarray
+        Design including the intercept, shape (n, k).
+    weights : np.ndarray
+        Nonnegative weights ``W``, shape (n,): zero for rows outside the fit.
+    kept : np.ndarray
+        Boolean mask (k,) of the columns the fit kept (finite coefficients).
+    rcond : float
+        Singular-value cutoff of the fit: ``_OUTCOME_SOLVE_COND`` or
+        ``_LOGIT_SOLVE_COND``.
+    tracker : list, optional
+        Gets one entry, the condition number of ``X' W X``, when the fit dropped
+        a column or a direction.
+
+    Returns
+    -------
+    np.ndarray
+        Shape (n, k). Zero for rows of weight zero and for dropped columns; NaN
+        when the weights sum to zero.
+    """
+    out = np.zeros(X.shape)
+    if not np.sum(weights) > 0 or not np.all(np.isfinite(X)):
+        out[:] = np.nan
+        return out
+    fit = weights > 0
+    Xf, w = (X, weights) if np.all(fit) else (X[fit], weights[fit])
+    with np.errstate(all="ignore"):
+        gram = Xf.T @ (w[:, np.newaxis] * Xf)
+        G = gram[np.ix_(kept, kept)]
+        scale = np.sqrt(np.diag(G))
+        G = G / scale / scale[:, np.newaxis]
+    eig = np.linalg.eigvalsh(G) if G.size and np.all(np.isfinite(G)) else np.zeros(1)
+    if eig[0] > _GRAM_RCOND * eig[-1]:
+        score, truncated = np.zeros(Xf.shape), False
+        inverse = np.linalg.solve(G, np.eye(len(G))) / scale / scale[:, np.newaxis]
+        score[:, kept] = Xf[:, kept] @ inverse
+    else:
+        score, truncated = _truncated_score(Xf, kept, 1, rcond, np.sqrt(w))
+    if tracker is not None and (truncated or not np.all(kept)):
+        with np.errstate(all="ignore"):
+            tracker.append(float(np.linalg.cond(gram)))
+    out[fit] = score
     return out
+
+
+def logit_working_weights(ps_fit: np.ndarray) -> np.ndarray:
+    """``p (1 - p)`` of a logit fit, at its fitted (not clipped) probabilities.
+
+    They are bounded away from 0 and 1 as in ``linalg.solve_logit``'s own weights.
+    """
+    p = np.clip(ps_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
+    return p * (1 - p)
+
+
+def odds_move(ps: np.ndarray, ps_fit: np.ndarray) -> np.ndarray:
+    """1.0 where the odds of ``ps`` move with the logit coefficients, else 0.0.
+
+    ``ps`` is ``ps_fit`` after clipping. The derivative of the odds is odds times the
+    design row, and 0 where clipping changed the probability. One that sits on a bound
+    up to rounding was not changed: it moves with the fit. The test is
+    ``|odds(ps) / odds(ps_fit) - 1| <= 1e-9``: near 1, the probabilities barely differ.
+    """
+    return np.where(np.abs(ps - ps_fit) <= 1e-9 * ps_fit * (1 - ps), 1.0, 0.0)
 
 
 def drdid_panel_inf_func(
@@ -215,22 +311,15 @@ def drdid_panel_inf_func(
     asy_wols[control] = (dY - out_delta)[control, np.newaxis] * _normal_equation_score(
         X[control], masks[0], n, _OUTCOME_SOLVE_COND
     )
-    # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the
-    # fitted p, bounded away from 0 and 1 as in solve_logit's own weights.
-    # Beyond the columns it drops, solve_logit truncates only at machine
-    # precision.
-    p_w = np.clip(p_fit, _LOGIT_PROB_FLOOR, 1 - _LOGIT_PROB_FLOOR)
+    # Propensity: (D_i - p_i) X_i' (X' W X / n)^+, W = p (1 - p), at the fitted p.
     asy_ps = (D - p_fit)[:, np.newaxis] * _normal_equation_score(
-        X, masks[1], n, np.finfo(np.float64).eps, np.sqrt(p_w * (1 - p_w))
+        X, masks[1], n, _LOGIT_SOLVE_COND, np.sqrt(logit_working_weights(p_fit))
     )
     inf_treat_1 = dr_treat - w_treat * eta_treat
     M1 = (w_treat[:, np.newaxis] * X).mean(axis=0)
     inf_treat = (inf_treat_1 - asy_wols @ M1) / w_treat.mean()
     inf_cont_1 = dr_cont - w_cont * eta_cont
-    # d(odds) = odds X' d(coef), and 0 where clipping changed the probability. One
-    # that sits on a bound up to rounding was not changed: it moves with the fit.
-    # The test is |odds(ps) / odds(p_fit) - 1| <= 1e-9: near 1, p barely differs.
-    moves = np.where(np.abs(ps - p_fit) <= 1e-9 * p_fit * (1 - ps), w_cont, 0.0)
+    moves = w_cont * odds_move(ps, p_fit)
     M2 = (moves[:, np.newaxis] * (dY - out_delta - eta_cont)[:, np.newaxis] * X).mean(axis=0)
     M3 = (w_cont[:, np.newaxis] * X).mean(axis=0)
     inf_control = (inf_cont_1 + asy_ps @ M2 - asy_wols @ M3) / w_cont_mean

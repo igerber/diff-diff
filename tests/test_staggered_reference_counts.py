@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from diff_diff import CallawaySantAnna, SurveyDesign
+from diff_diff import CallawaySantAnna, DMLDiD, SurveyDesign
 
 
 def _panel(n=300):
@@ -29,3 +29,25 @@ def test_reference_rows_count_the_units_at_the_reference_period(panel):
 
     counts = {c["n_treated"] for c in result.group_time_effects.values() if c.get("is_reference")}
     assert counts == {100}
+
+
+@pytest.mark.parametrize("estimator", [CallawaySantAnna, DMLDiD])
+def test_unobserved_units_leave_the_count_but_not_the_weight(estimator):
+    # A third of cohort 4 has no outcome at its reference period 3.
+    data = _panel()
+    data.loc[(data["cohort"] == 4) & (data["time"] == 3) & (data["unit"] % 9 == 0), "y"] = np.nan
+    if estimator is DMLDiD:
+        data["x"] = np.random.default_rng(2).normal(size=300)[data["unit"]]
+        kwargs = {"covariates": ["x"]}
+        model = DMLDiD(base_period="universal", n_folds=2, seed=1)
+    else:
+        kwargs, model = {}, CallawaySantAnna(base_period="universal")
+    with pytest.warns(UserWarning):
+        result = model.fit(data, "y", unit="unit", time="time", first_treat="cohort", **kwargs)
+
+    cells = {k: c for k, c in result.group_time_effects.items() if c.get("is_reference")}
+    observed = data[(data["cohort"] == 4) & (data["time"] == 3)]["y"].notna().sum()
+    assert observed < 100
+    assert cells[(4, 3)]["n_treated"] == observed
+    assert cells[(6, 5)]["n_treated"] == 100
+    assert {c["agg_weight"] for c in cells.values()} == {100}
