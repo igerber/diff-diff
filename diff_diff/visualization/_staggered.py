@@ -380,6 +380,8 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
             )
 
         groups = sorted(results.groups)
+        kit = getattr(results, "_aggregation_kit", None)
+        cohort_of = None if kit is None else kit.bookkeeping.get("unit_cohorts")
         cohort_counts = []
         for g in groups:
             # Collect n_treated across all (g, t) cells for this cohort.
@@ -389,13 +391,8 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
             for (gg, _tt), eff in results.group_time_effects.items():
                 if gg == g:
                     n = eff.get("n_treated", eff.get("n_obs", None))
-                    if (
-                        eff.get("is_reference")
-                        and getattr(results, "panel", True)
-                        and "survey_weight_sum" not in eff
-                    ):
-                        # Unweighted panel: the row's weight is the cohort's unit count.
-                        n = eff.get("agg_weight", n)
+                    if eff.get("is_reference") and cohort_of is not None:
+                        n = np.count_nonzero(np.asarray(cohort_of) == g)  # the whole cohort
                     if n is not None:
                         cell_counts.append(int(n))
             if not cell_counts:

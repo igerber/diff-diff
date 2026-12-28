@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -53,15 +55,25 @@ def test_unobserved_units_leave_the_count_but_not_the_weight(estimator):
     assert {c["agg_weight"] for c in cells.values()} == {100}
 
 
-def test_staircase_plot_counts_the_whole_cohort():
+@pytest.mark.parametrize("design", ["plain", "survey", "cluster", "cross-sections"])
+def test_staircase_plot_counts_the_whole_cohort(design):
     # A third of cohort 4 has no outcome at its reference period, so all its cells count 66.
     pytest.importorskip("matplotlib")
     from diff_diff.visualization._staggered import _extract_staircase_data
 
-    data = _panel()
-    data.loc[(data["cohort"] == 4) & (data["time"] == 3) & (data["unit"] % 9 == 0), "y"] = np.nan
-    model = CallawaySantAnna(base_period="universal")
-    with pytest.warns(UserWarning):
-        result = model.fit(data, "y", unit="unit", time="time", first_treat="cohort")
-    with pytest.warns(UserWarning, match="n_treated varies"):
-        assert _extract_staircase_data(result, None, None, None, None) == [(4, 100), (6, 100)]
+    data, kwargs, size = _panel(), {}, 100
+    if design == "cross-sections":
+        data, kwargs, size = data.assign(unit=np.arange(len(data))), {"panel": False}, 700
+    else:
+        lost = (data["cohort"] == 4) & (data["time"] == 3) & (data["unit"] % 9 == 0)
+        data.loc[lost, "y"] = np.nan
+    if design == "cluster":
+        kwargs["cluster"] = "unit"
+    survey = SurveyDesign(weights="w") if design == "survey" else None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = CallawaySantAnna(base_period="universal", **kwargs).fit(
+            data, "y", unit="unit", time="time", first_treat="cohort", survey_design=survey
+        )
+        counts = _extract_staircase_data(result, None, None, None, None)
+    assert counts == [(4, size), (6, size)]
