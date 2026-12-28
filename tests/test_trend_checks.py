@@ -348,6 +348,12 @@ class TestSample:
         got = check_parallel_trends_robust(d.assign(y=d["y"] + 2e12), **kw)
         assert got["ks_statistic"] == pytest.approx(want["ks_statistic"]) == 1
         assert got["ks_p_value"] == want["ks_p_value"] < 0.01
+        # Both groups have the same changes, many of them equal, in whatever order.
+        same = np.array([0, 1, *[2] * 15, 3, 4, 30])
+        for change in (np.tile(same, 2), np.append(same, same[::-1])):
+            y = 2e12 + change[d["unit"]] * d["t"]
+            got = check_parallel_trends_robust(d.assign(y=y), **kw)
+            assert got["ks_statistic"] == pytest.approx(0, abs=1e-12) and got["ks_p_value"] == 1
 
     def test_bad_arguments(self):
         for bad in (0, -5, 99.0, True, "100", None):

@@ -2466,7 +2466,7 @@ def _label_distances(
     share in the stratum of each value, the same for every row. A treated value weighs
     ``1 - share`` and a comparison value ``share``, so both groups have the same total weight
     in every stratum. Neighbouring values closer than ``tie`` count as equal, unless they
-    form a chain that spans more than ``tie``.
+    form a chain that spans more than ``tie``; there only equal values do.
     """
     # The two weights of a value add up to 1, so the difference between the cumulative
     # weights of the groups is the running sum of label - share.
@@ -2477,7 +2477,8 @@ def _label_distances(
     last_of_tie = np.append(spacing > tie, True)
     end = np.flatnonzero(last_of_tie)
     start = np.append(0, end[:-1] + 1)
-    last_of_tie |= np.repeat(values[end] - values[start] > tie, end - start + 1)
+    in_long_chain = np.repeat(values[end] - values[start] > tie, end - start + 1)
+    last_of_tie |= in_long_chain & np.append(spacing > 0, True)
     return gap[:, :-1] @ spacing, gap[:, last_of_tie].max(axis=1)
 
 
