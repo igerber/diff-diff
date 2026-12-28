@@ -14,7 +14,13 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._dr_scores import _LOGIT_SOLVE_COND, _OUTCOME_SOLVE_COND, first_stage_score
+from diff_diff._dr_scores import (
+    _LOGIT_SOLVE_COND,
+    _OUTCOME_SOLVE_COND,
+    first_stage_score,
+    logit_working_weights,
+    odds_move,
+)
 from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
@@ -506,6 +512,75 @@ def cohorts_without_estimates(group_time_effects: Dict) -> set:
         if not cell.get("is_reference") and np.isfinite(cell["effect"])
     }
     return groups - estimated
+
+
+def add_reference_cells(
+    groups: List,
+    anticipation: int,
+    group_time_effects: Dict,
+    influence_func_info: Dict,
+    precomputed: Dict[str, Any],
+    observed_sorted: List,
+) -> Tuple[Optional[Tuple[Any, ...]], List]:
+    """Add each cohort's universal base period as a zero reference cell, in place.
+
+    Shared by ``CallawaySantAnna`` and the staggered ``TripleDifference`` engine
+    (REGISTRY, CallawaySantAnna, universal-mode zero reference cells). Returns the
+    distinct base event times (None if no cell was added) and the cohorts left out
+    because none of their cells has an estimate.
+    """
+    # Each cohort's reference weight is the FIXED cohort mass = R's aggte
+    # `pg` numerator: the survey-weighted sum (else the unit / observation
+    # count) over the WHOLE cohort, read straight from the cohort column.
+    # NOT a single cell's valid-treated count (which under-weights the
+    # reference on unbalanced panels). RCS cells carry `agg_weight`
+    # (fixed mass); panel cells read `n_treated`; survey aggregation
+    # overrides both with the cohort survey mass.
+    unit_cohorts = precomputed.get("unit_cohorts")
+    survey_w = precomputed.get("survey_weights")
+    is_panel = precomputed.get("is_panel", True)
+    unestimated = cohorts_without_estimates(group_time_effects)
+    left_out: List[Any] = []
+    ref_event_times = set()
+    for g in groups:
+        base = select_base_period("universal", anticipation, g, g, observed_sorted)
+        if base is None or (g, base) in group_time_effects or unit_cohorts is None:
+            continue
+        cmask = np.asarray(unit_cohorts) == g
+        mass = (
+            float(np.sum(np.asarray(survey_w)[cmask]))
+            if survey_w is not None
+            else float(np.count_nonzero(cmask))
+        )
+        if mass <= 0:
+            continue  # cohort has no units (or is outside the domain)
+        if g in unestimated:
+            left_out.append(g)
+            continue
+        ref: Dict[str, Any] = {
+            "effect": 0.0,
+            "se": np.nan,
+            "t_stat": np.nan,
+            "p_value": np.nan,
+            "conf_int": (np.nan, np.nan),
+            "n_treated": int(round(mass)),
+            "n_control": 0,
+            "skip_reason": None,
+            "is_reference": True,
+        }
+        if not is_panel:
+            ref["agg_weight"] = mass
+        if survey_w is not None:
+            ref["survey_weight_sum"] = mass
+        group_time_effects[(g, base)] = ref
+        influence_func_info[(g, base)] = {
+            "treated_idx": np.array([], dtype=int),
+            "control_idx": np.array([], dtype=int),
+            "treated_inf": np.array([]),
+            "control_inf": np.array([]),
+        }
+        ref_event_times.add(base - g)
+    return (tuple(sorted(ref_event_times)) if ref_event_times else None), left_out
 
 
 def warn_reference_left_out(owner: str, cohorts: List) -> None:
@@ -3409,62 +3484,15 @@ class CallawaySantAnna(
         # rows. Varying base has no constant per-cohort reference -> None.
         reference_event_times: Optional[Tuple[Any, ...]] = None
         if self.base_period == "universal":
-            _obs_sorted = precomputed["observed_sorted"]
-            # Each cohort's reference weight is the FIXED cohort mass = R's aggte
-            # `pg` numerator: the survey-weighted sum (else the unit / observation
-            # count) over the WHOLE cohort, read straight from the cohort column.
-            # NOT a single cell's valid-treated count (which under-weights the
-            # reference on unbalanced panels). RCS cells carry `agg_weight`
-            # (fixed mass); panel cells read `n_treated`; survey aggregation
-            # overrides both with the cohort survey mass.
-            _unit_cohorts = precomputed.get("unit_cohorts")
-            _survey_w = precomputed.get("survey_weights")
-            _is_panel = precomputed.get("is_panel", True)
-            _unestimated = cohorts_without_estimates(group_time_effects)
-            _left_out: List[Any] = []
-            _ref_event_times = set()
-            for _g in treatment_groups:
-                _base = self._select_base_period(_g, _g, _obs_sorted)
-                if _base is None or (_g, _base) in group_time_effects or _unit_cohorts is None:
-                    continue
-                if _g in _empty_base_cohorts:
-                    continue  # jackknife refit: no data at the base, cohort left out
-                _cmask = np.asarray(_unit_cohorts) == _g
-                _mass = (
-                    float(np.sum(np.asarray(_survey_w)[_cmask]))
-                    if _survey_w is not None
-                    else float(np.count_nonzero(_cmask))
-                )
-                if _mass <= 0:
-                    continue  # cohort has no units (or is outside the domain)
-                if _g in _unestimated:
-                    _left_out.append(_g)
-                    continue
-                _ref: Dict[str, Any] = {
-                    "effect": 0.0,
-                    "se": np.nan,
-                    "t_stat": np.nan,
-                    "p_value": np.nan,
-                    "conf_int": (np.nan, np.nan),
-                    "n_treated": int(round(_mass)),
-                    "n_control": 0,
-                    "skip_reason": None,
-                    "is_reference": True,
-                }
-                if not _is_panel:
-                    _ref["agg_weight"] = _mass
-                if _survey_w is not None:
-                    _ref["survey_weight_sum"] = _mass
-                group_time_effects[(_g, _base)] = _ref
-                influence_func_info[(_g, _base)] = {
-                    "treated_idx": np.array([], dtype=int),
-                    "control_idx": np.array([], dtype=int),
-                    "treated_inf": np.array([]),
-                    "control_inf": np.array([]),
-                }
-                _ref_event_times.add(_base - _g)
-            if _ref_event_times:
-                reference_event_times = tuple(sorted(_ref_event_times))
+            # A cohort without data at its base (jackknife refit) is left out.
+            reference_event_times, _left_out = add_reference_cells(
+                [g for g in treatment_groups if g not in _empty_base_cohorts],
+                self.anticipation,
+                group_time_effects,
+                influence_func_info,
+                precomputed,
+                precomputed["observed_sorted"],
+            )
             # A refit's changed cells are reported by the deleted-cells warning.
             if _left_out and not self._jackknife_refit:
                 warn_reference_left_out(type(self).__name__, _left_out)
@@ -4021,13 +4049,11 @@ class CallawaySantAnna(
                 if epv_diagnostics_out is not None and diag:
                     epv_diagnostics_out.update(diag)
 
-            # Propensity scores for treated and control
-            pscore_treated = pscore[:n_t]
-            pscore_control = pscore[n_t:]
-
-            # Clip propensity scores to avoid extreme weights
-            pscore_control = np.clip(pscore_control, self.pscore_trim, 1 - self.pscore_trim)
-            pscore_treated = np.clip(pscore_treated, self.pscore_trim, 1 - self.pscore_trim)
+            # Clip propensity scores to avoid extreme weights. The logit score
+            # and Hessian below keep the fitted ones, and a clipped weight does
+            # not move with the logit coefficients.
+            pscore_control = np.clip(pscore[n_t:], self.pscore_trim, 1 - self.pscore_trim)
+            moves_control = odds_move(pscore_control, pscore[n_t:])
 
             if sw_treated is not None:
                 # IPW weights compose with survey weights:
@@ -4051,15 +4077,14 @@ class CallawaySantAnna(
                     # Propensity score IF correction
                     # Accounts for estimation uncertainty in logistic regression coefficients
                     X_all_int = np.column_stack([np.ones(n_t + n_c), X_all])
-                    pscore_all = np.concatenate([pscore_treated, pscore_control])
 
                     # PS IF correction — compute in R's psi convention, convert to phi
-                    W_ps = pscore_all * (1 - pscore_all)
+                    W_ps = logit_working_weights(pscore)
                     if sw_all is not None:
                         W_ps = W_ps * sw_all
 
                     D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-                    score_ps = D_all - pscore_all
+                    score_ps = D_all - pscore
                     if sw_all is not None:
                         score_ps = score_ps * sw_all
 
@@ -4068,7 +4093,11 @@ class CallawaySantAnna(
                     # np.sum (not mean): subset sum with normalized weights matches
                     # R's full-sample colMeans/mean(w) after cancellation
                     M2 = np.sum(
-                        (weights_control_norm * (control_change - att_control_weighted))[:, None]
+                        (
+                            moves_control
+                            * weights_control_norm
+                            * (control_change - att_control_weighted)
+                        )[:, None]
                         * X_all_int[n_t:],
                         axis=0,
                     )
@@ -4118,23 +4147,22 @@ class CallawaySantAnna(
                     # at the MLE) while aggregated SEs sat ~2.4% from R.
                     n_all_panel = n_t + n_c
                     X_all_int = np.column_stack([np.ones(n_all_panel), X_all])
-                    pscore_all = np.concatenate([pscore_treated, pscore_control])
 
-                    W_ps = pscore_all * (1 - pscore_all)
+                    W_ps = logit_working_weights(pscore)
                     D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
 
                     # R: M2 = colMeans(w.cont * (y - att) * X) / mean(w.cont);
                     # the normalized-weight subset sum matches R's full-sample
                     # colMeans/mean(w) after cancellation.
                     M2 = np.sum(
-                        (weights_control_norm * (control_change - eta_c))[:, None]
+                        (moves_control * weights_control_norm * (control_change - eta_c))[:, None]
                         * X_all_int[n_t:],
                         axis=0,
                     )
 
                     # R: asy.lin.rep.ps %*% M2 (the n of R's Hessian cancels).
                     # Subtract: R adds it to inf.control, and att = treat - control.
-                    inf_func = inf_func - (D_all - pscore_all) * (
+                    inf_func = inf_func - (D_all - pscore) * (
                         first_stage_score(
                             X_all_int, W_ps, ps_kept, _LOGIT_SOLVE_COND, self._first_stage_tracker
                         )
@@ -4316,10 +4344,9 @@ class CallawaySantAnna(
                 if epv_diagnostics_out is not None and diag:
                     epv_diagnostics_out.update(diag)
 
-            pscore_control = pscore[n_t:]
-
-            # Clip propensity scores
-            pscore_control = np.clip(pscore_control, self.pscore_trim, 1 - self.pscore_trim)
+            # Clip propensity scores for the weights only (see _ipw_estimation)
+            pscore_control = np.clip(pscore[n_t:], self.pscore_trim, 1 - self.pscore_trim)
+            moves_control = odds_move(pscore_control, pscore[n_t:])
 
             if sw_treated is not None:
                 # IPW weights compose with survey weights
@@ -4347,24 +4374,22 @@ class CallawaySantAnna(
                         # --- PS IF correction (mirrors IPW L1929-1961) ---
                         # Accounts for propensity score estimation uncertainty
                         X_all_int = np.column_stack([np.ones(n_t + n_c), X_all])
-                        pscore_treated_clipped = np.clip(
-                            pscore[:n_t], self.pscore_trim, 1 - self.pscore_trim
-                        )
-                        pscore_all = np.concatenate([pscore_treated_clipped, pscore_control])
 
                         # PS IF correction — psi convention, convert to phi
-                        W_ps = pscore_all * (1 - pscore_all)
+                        W_ps = logit_working_weights(pscore)
                         if sw_all is not None:
                             W_ps = W_ps * sw_all
 
                         D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-                        score_ps = D_all - pscore_all
+                        score_ps = D_all - pscore
                         if sw_all is not None:
                             score_ps = score_ps * sw_all
 
                         dr_resid_control = m_control - control_change
                         M2_dr = np.sum(
-                            ((weights_control / sw_t_sum) * dr_resid_control)[:, None]
+                            (moves_control * (weights_control / sw_t_sum) * dr_resid_control)[
+                                :, None
+                            ]
                             * X_all_int[n_t:],
                             axis=0,
                         )
@@ -4431,19 +4456,16 @@ class CallawaySantAnna(
                         # --- PS IF correction — psi convention, convert to phi ---
                         n_all_panel = n_t + n_c
                         X_all_int = np.column_stack([np.ones(n_all_panel), X_all])
-                        pscore_treated_clipped = np.clip(
-                            pscore[:n_t], self.pscore_trim, 1 - self.pscore_trim
-                        )
-                        pscore_all = np.concatenate([pscore_treated_clipped, pscore_control])
 
-                        W_ps = pscore_all * (1 - pscore_all)
+                        W_ps = logit_working_weights(pscore)
 
                         D_all = np.concatenate([np.ones(n_t), np.zeros(n_c)])
-                        score_ps = D_all - pscore_all
+                        score_ps = D_all - pscore
 
                         dr_resid_control = m_control - control_change
                         M2_dr = np.sum(
-                            ((weights_control / n_t) * dr_resid_control)[:, None] * X_all_int[n_t:],
+                            (moves_control * (weights_control / n_t) * dr_resid_control)[:, None]
+                            * X_all_int[n_t:],
                             axis=0,
                         )
                         inf_func = inf_func + score_ps * (
@@ -5359,8 +5381,12 @@ class CallawaySantAnna(
         if epv_diagnostics_out is not None and diag:
             epv_diagnostics_out.update(diag)
 
-        # Clip propensity scores
-        pscore = np.clip(pscore, self.pscore_trim, 1 - self.pscore_trim)
+        # Clip propensity scores for the weights. The logit score and Hessian
+        # keep the fitted ones, and a clipped weight does not move with the
+        # logit coefficients.
+        pscore_fit = pscore
+        pscore = np.clip(pscore_fit, self.pscore_trim, 1 - self.pscore_trim)
+        moves = odds_move(pscore, pscore_fit)
 
         # Split propensity scores (treated ps not used -- only control IPW weights)
         ps_ct = pscore[n_gt + n_gs : n_gt + n_gs + n_ct]
@@ -5436,21 +5462,21 @@ class CallawaySantAnna(
             # --- PS IF correction — psi convention, convert to phi ---
             X_all_int = np.column_stack([np.ones(n_all), X_all])
 
-            W_ps = pscore * (1 - pscore)
+            W_ps = logit_working_weights(pscore_fit)
             if sw_all is not None:
                 W_ps = W_ps * sw_all
 
-            score_ps = D_all - pscore
+            score_ps = D_all - pscore_fit
             if sw_all is not None:
                 score_ps = score_ps * sw_all
 
-            # PS nuisance correction in psi convention
-            # R: M2 = colMeans(w_ipw * (y-mu) * X)
-            ipw_resid_ct = w_ct_norm * (y_ct - mu_ct_ipw)
-            ipw_resid_cs = w_cs_norm * (y_cs - mu_cs_ipw)
-
             ct_slice = slice(n_gt + n_gs, n_gt + n_gs + n_ct)
             cs_slice = slice(n_gt + n_gs + n_ct, None)
+
+            # PS nuisance correction in psi convention
+            # R: M2 = colMeans(w_ipw * (y-mu) * X)
+            ipw_resid_ct = moves[ct_slice] * w_ct_norm * (y_ct - mu_ct_ipw)
+            ipw_resid_cs = moves[cs_slice] * w_cs_norm * (y_cs - mu_cs_ipw)
 
             M2 = np.zeros(X_all_int.shape[1])
             M2 += np.sum(ipw_resid_ct[:, None] * X_all_int[ct_slice], axis=0)
@@ -5631,7 +5657,12 @@ class CallawaySantAnna(
         if epv_diagnostics_out is not None and diag:
             epv_diagnostics_out.update(diag)
 
-        pscore = np.clip(pscore, self.pscore_trim, 1 - self.pscore_trim)
+        # Clip propensity scores for the weights. The logit score and Hessian
+        # keep the fitted ones, and a clipped weight does not move with the
+        # logit coefficients.
+        pscore_fit = pscore
+        pscore = np.clip(pscore_fit, self.pscore_trim, 1 - self.pscore_trim)
+        moves = odds_move(pscore, pscore_fit)
 
         # Split control propensity scores per group.
         ps_ct = pscore[n_gt + n_gs : n_gt + n_gs + n_ct]
@@ -5780,11 +5811,11 @@ class CallawaySantAnna(
         # =====================================================================
         X_all_int = np.column_stack([np.ones(n_all), X_all])
         if not ps_fallback_used:
-            W_ps = pscore * (1 - pscore)
+            W_ps = logit_working_weights(pscore_fit)
             if sw_all is not None:
                 W_ps = W_ps * sw_all
 
-            score_ps = D_all - pscore
+            score_ps = D_all - pscore_fit
             if sw_all is not None:
                 score_ps = score_ps * sw_all
 
@@ -5798,12 +5829,18 @@ class CallawaySantAnna(
             M2 = np.zeros(X_all_int.shape[1])
             if sum_w_ipw_ct > 0:
                 M2 -= np.sum(
-                    ((w_ipw_ct * dr_resid_ct / sum_w_ipw_ct)[:, None] * X_all_int[ct_slice]),
+                    (
+                        (moves[ct_slice] * w_ipw_ct * dr_resid_ct / sum_w_ipw_ct)[:, None]
+                        * X_all_int[ct_slice]
+                    ),
                     axis=0,
                 )
             if sum_w_ipw_cs > 0:
                 M2 += np.sum(
-                    ((w_ipw_cs * dr_resid_cs / sum_w_ipw_cs)[:, None] * X_all_int[cs_slice]),
+                    (
+                        (moves[cs_slice] * w_ipw_cs * dr_resid_cs / sum_w_ipw_cs)[:, None]
+                        * X_all_int[cs_slice]
+                    ),
                     axis=0,
                 )
 

@@ -14,6 +14,7 @@ import pytest
 from diff_diff import (
     AggregationResult,
     EventStudyResults,
+    SurveyDesign,
     TripleDifference,
     TripleDifferenceResults,
     generate_staggered_ddd_data,
@@ -782,10 +783,9 @@ class TestStaggeredTripleDiffEdgeCases:
 
 
 class TestStaggeredTripleDiffRegressions:
-    def test_base_period_outside_panel_warns(self):
-        """Cohort with base period before observed panel should warn, not crash."""
-        # Cohort g=2 with anticipation=1 needs base_period = g-1-1 = 0,
-        # but periods start at 1. Should warn and skip that cell.
+    def test_cohort_without_base_period_warns(self):
+        """A cohort with no observed period before g - anticipation is left out, by name."""
+        # Cohort g=2 with anticipation=1 needs a period before 1; the panel starts at 1.
         data = generate_staggered_ddd_data(
             n_units=100,
             n_periods=4,
@@ -805,8 +805,10 @@ class TestStaggeredTripleDiffRegressions:
                 first_treat="first_treat",
                 partition="eligibility",
             )
-        base_period_warnings = [w for w in caught if "outside the observed panel" in str(w.message)]
-        assert len(base_period_warnings) > 0, "Expected warning about base period"
+        left_out = [str(w.message) for w in caught if "has no base period" in str(w.message)]
+        assert len(left_out) == 1
+        assert "cohort g=2" in left_out[0] and "left out of the ATT" in left_out[0]
+        assert res.groups == [4]
         assert np.isfinite(res.att)
 
     def test_empty_subgroup_warns(self):
@@ -1118,3 +1120,246 @@ class TestStaggeredGmmCellSEScaling:
         cell = res.group_time_effects[(3, 3)]
         assert cell["effect"] == pytest.approx(halves[1].mean() - halves[0].mean())
         assert cell["se"] == pytest.approx(np.sqrt(variance * 40 / 39), rel=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# Base period on panels with gaps (#1215)
+# ---------------------------------------------------------------------------
+
+
+def _wave_panel(n=300):
+    """8 waves 0-7; a third of the units each first treated in wave 4, in wave 6, never."""
+    rng = np.random.default_rng(1)
+    unit, wave = np.repeat(np.arange(n), 8), np.tile(np.arange(8), n)
+    first = np.array([4, 6, 0])[unit % 3]
+    dose = np.where(first > 0, 1 + (unit // 3 % 5) / 4, 0.0)
+    on = (first > 0) & (wave >= first)
+    y = rng.normal(size=n)[unit] + 0.1 * wave + 0.5 * rng.normal(size=8 * n) + on * dose
+    return pd.DataFrame(
+        {"unit": unit, "time": wave, "y": y, "cohort": first, "eligible": unit // 3 % 2}
+    )
+
+
+def _relabel(data, labels):
+    """The same rows with wave w called labels[w]; never-treated units keep cohort 0."""
+    cohort = [labels[c] if c > 0 else 0 for c in data["cohort"]]
+    return data.assign(time=data["time"].map(labels), cohort=cohort)
+
+
+def _fit_waves(data, **kwargs):
+    return TripleDifference(**kwargs).fit(
+        data, "y", partition="eligible", time="time", unit="unit", first_treat="cohort"
+    )
+
+
+def _cells(res, labels=None):
+    """(g, t) -> [effect, se], with the labels mapped back to wave numbers."""
+    back = {v: k for k, v in labels.items()} if labels else None
+    return {
+        (back[g], back[t]) if back else (g, t): [c["effect"], c["se"]]
+        for (g, t), c in res.group_time_effects.items()
+    }
+
+
+def _assert_same_fit(res, labels, expected):
+    np.testing.assert_allclose(
+        [res.att, res.se, *res.conf_int], [expected.att, expected.se, *expected.conf_int]
+    )
+    cells, wanted = _cells(res, labels), _cells(expected)
+    assert cells.keys() == wanted.keys()
+    for key in wanted:
+        np.testing.assert_allclose(cells[key], wanted[key], err_msg=str(key))
+
+
+TWO_YEARLY = {w: 2000 + 2 * w for w in range(8)}
+
+
+@pytest.mark.filterwarnings("ignore:.*not evenly spaced")
+class TestBasePeriodOnPanelsWithGaps:
+    """The base period is the last OBSERVED period before g - anticipation."""
+
+    @pytest.mark.parametrize("kwargs", [{}, {"n_bootstrap": 50, "seed": 1}])
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_two_yearly_labels_equal_wave_numbers(self, base_period, kwargs):
+        data = _wave_panel()
+        res = _fit_waves(_relabel(data, TWO_YEARLY), base_period=base_period, **kwargs)
+        assert res.groups == [2008, 2012]
+        _assert_same_fit(res, TWO_YEARLY, _fit_waves(data, base_period=base_period, **kwargs))
+
+    @pytest.mark.parametrize("kwargs", [{}, {"n_bootstrap": 50, "seed": 1}])
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_skipped_year_equals_consecutive_numbering(self, base_period, kwargs):
+        """Without wave 5, the cohort of wave 6 is measured from wave 4."""
+        data = _wave_panel()
+        data = data[data["time"] != 5]
+        numbers = {w: i + 1 for i, w in enumerate([0, 1, 2, 3, 4, 6, 7])}
+        res = _fit_waves(data, base_period=base_period, **kwargs)
+        renumbered = _fit_waves(_relabel(data, numbers), base_period=base_period, **kwargs)
+        assert res.groups == [4, 6]
+        np.testing.assert_allclose([res.att, res.se], [renumbered.att, renumbered.se])
+        back = {(numbers[g], numbers[t]): v for (g, t), v in _cells(res).items()}
+        assert back.keys() == _cells(renumbered).keys()
+        for key, value in _cells(renumbered).items():
+            np.testing.assert_allclose(back[key], value, err_msg=str(key))
+
+    def test_skipped_year_cell_is_the_long_difference_from_the_last_observed_period(self):
+        data = _wave_panel()
+        data = data[data["time"] != 5]
+        res = _fit_waves(data, control_group="never_treated", estimation_method="reg")
+        wide = data.pivot(index="unit", columns="time", values="y")
+        units = data.groupby("unit")[["cohort", "eligible"]].first()
+        change = (wide[7] - wide[4]).groupby([units["cohort"], units["eligible"]]).mean()
+        ddd = (change[6, 1] - change[6, 0]) - (change[0, 1] - change[0, 0])
+        assert res.group_time_effects[(6, 7)]["effect"] == pytest.approx(ddd)
+
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_anticipation_counts_in_label_units(self, base_period):
+        """Two label years of anticipation on two-yearly data are one wave."""
+        data = _wave_panel()
+        res = _fit_waves(_relabel(data, TWO_YEARLY), base_period=base_period, anticipation=2)
+        _assert_same_fit(res, TWO_YEARLY, _fit_waves(data, base_period=base_period, anticipation=1))
+
+    def test_anticipation_with_a_skipped_year(self):
+        """Cohort 6 with anticipation=1 needs a period before 5: wave 3, as wave 4 is missing."""
+        data = _wave_panel()
+        data = data[data["time"] != 4]
+        res = _fit_waves(
+            data, anticipation=1, control_group="never_treated", estimation_method="reg"
+        )
+        wide = data.pivot(index="unit", columns="time", values="y")
+        units = data.groupby("unit")[["cohort", "eligible"]].first()
+        for t in (5, 6, 7):  # 5 lies in the anticipation window
+            change = (wide[t] - wide[3]).groupby([units["cohort"], units["eligible"]]).mean()
+            ddd = (change[6, 1] - change[6, 0]) - (change[0, 1] - change[0, 0])
+            assert res.group_time_effects[(6, t)]["effect"] == pytest.approx(ddd)
+
+    @pytest.mark.parametrize("base_period", ["varying", "universal"])
+    def test_cohort_without_an_earlier_period_is_left_out_by_name(self, base_period):
+        data = _wave_panel()
+        early = data["unit"] % 9 == 0
+        with_early = _relabel(data.assign(cohort=data["cohort"].mask(early, 1)), TWO_YEARLY)
+        with_early = with_early[with_early["time"] >= 2002]  # now treated from the first period
+        with pytest.warns(UserWarning, match=r"g=2002\.0 .*left out of the ATT") as caught:
+            res = _fit_waves(with_early, base_period=base_period)
+        assert sum("has no base period" in str(w.message) for w in caught) == 1
+        assert res.groups == [2008, 2012]
+        assert {g for g, _ in res.group_time_effects} == {2008, 2012}
+        without = _fit_waves(with_early[with_early["cohort"] != 2002], base_period=base_period)
+        assert res.att == pytest.approx(without.att)
+
+    def test_no_cohort_with_an_earlier_period_raises(self):
+        data = _wave_panel()
+        data = data[(data["time"] >= 6) & (data["cohort"] != 4)]
+        with pytest.warns(UserWarning, match="has no base period"):
+            with pytest.raises(ValueError, match="No valid group-time effects"):
+                _fit_waves(data)
+
+
+@pytest.mark.filterwarnings("ignore:.*not evenly spaced")
+class TestUniversalReferenceCells:
+    """Universal base periods are zero reference cells, as in CallawaySantAnna."""
+
+    @staticmethod
+    def _event_study(res, **kwargs):
+        surface = res.aggregate("event_study", **kwargs)
+        return surface, surface.to_dataframe().set_index("event_time")
+
+    @pytest.mark.parametrize("kwargs", [{}, {"n_bootstrap": 50, "seed": 1}])
+    @pytest.mark.parametrize("anticipation", [0, 2])
+    def test_reference_row_on_two_yearly_labels(self, anticipation, kwargs):
+        data = _relabel(_wave_panel(), TWO_YEARLY)
+        res = _fit_waves(data, base_period="universal", anticipation=anticipation, **kwargs)
+        ref = -2 - anticipation
+        assert {gt for gt, c in res.group_time_effects.items() if c.get("is_reference")} == {
+            (2008, 2008 + ref),
+            (2012, 2012 + ref),
+        }
+        assert res.reference_event_times == (ref,)
+        surface, es = self._event_study(res)
+        assert surface.reference_event_times == (ref,)
+        assert es.index[es["is_reference"]].tolist() == [ref]
+        assert es.loc[ref, "att"] == 0.0
+        assert es.loc[ref, ["se", "t_stat", "p_value", "conf_int_lower"]].isna().all()
+        assert np.isfinite(es.loc[~es["is_reference"], ["att", "se"]].to_numpy(dtype=float)).all()
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    def test_base_shared_with_an_estimate_of_another_cohort(self, n_bootstrap):
+        """Without wave 5 the bases are at e=-1 (cohort 4) and e=-2 (cohort 6).
+
+        At e=-2 the zero of cohort 6 is averaged with the estimate of cohort 4, which
+        has the same number of eligible units."""
+        data = _wave_panel()
+        res = _fit_waves(
+            data[data["time"] != 5], base_period="universal", n_bootstrap=n_bootstrap, seed=1
+        )
+        assert res.reference_event_times == (-2, -1)
+        _, es = self._event_study(res)
+        assert es.index[es["is_reference"]].tolist() == [-1]
+        assert es.loc[-2, "att"] == pytest.approx(res.group_time_effects[(4, 2)]["effect"] / 2)
+        assert np.isfinite(es.loc[-2, "se"]) and es.loc[-2, "n"] == 1
+
+    def test_balance_e_keeps_the_bases_of_the_retained_cohorts(self):
+        data = _wave_panel()
+        res = _fit_waves(data[data["time"] != 5], base_period="universal")
+        surface, es = self._event_study(res, balance_e=3)  # only cohort 4 has e=3
+        assert surface.reference_event_times == (-1,)
+        assert es.loc[-2, "att"] == pytest.approx(res.group_time_effects[(4, 2)]["effect"])
+
+    def test_reference_cells_are_the_ones_of_callaway_santanna(self):
+        from diff_diff import CallawaySantAnna
+
+        data = _wave_panel()
+        data = data[data["time"] != 5]
+        res = _fit_waves(data, base_period="universal")
+        cs = CallawaySantAnna(base_period="universal").fit(
+            data[data["eligible"] == 1], "y", "unit", "time", "cohort"
+        )
+        cells, cs_cells = res.group_time_effects, cs.group_time_effects
+        assert cells.keys() == cs_cells.keys()
+        for key, cell in cs_cells.items():
+            assert cells[key].get("is_reference", False) == cell.get("is_reference", False)
+        assert res.reference_event_times == cs.reference_event_times
+
+    def test_references_do_not_enter_the_att(self):
+        """Post-treatment cells are the same under both bases, so the ATT is too."""
+        data = _wave_panel()
+        universal = _fit_waves(data, base_period="universal")
+        varying = _fit_waves(data)
+        assert universal.att == varying.att and universal.se == varying.se
+        assert varying.reference_event_times is None
+        assert not any(c.get("is_reference") for c in varying.group_time_effects.values())
+
+    def test_cohort_that_starts_after_the_panel_ends(self):
+        """Its base is the last observed period; it has no post cells, so the ATT stays."""
+        data = _wave_panel()
+        data = data[data["time"] < 6]  # cohort 6 is not treated yet
+        data = data.assign(cohort=data["cohort"].replace(6, 8))
+        kwargs = dict(base_period="universal", control_group="never_treated")
+        res = _fit_waves(data, **kwargs)
+        late = {t: cell for (g, t), cell in res.group_time_effects.items() if g == 8}
+        assert set(late) == set(range(6))
+        assert [t for t, cell in late.items() if cell.get("is_reference")] == [5]
+        without = _fit_waves(data[data["cohort"] != 8], **kwargs)
+        assert res.att == pytest.approx(without.att, abs=1e-12)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49])
+    def test_survey_weights_move_the_average_and_not_the_unit_count(self, n_bootstrap):
+        """Cohort 4 has a fifth of the survey mass; both cohorts have 50 eligible units."""
+        data = _wave_panel()
+        data = data[data["time"] != 5]
+        data = data.assign(w=np.where(data["cohort"] == 4, 0.5, 2.0))
+        design = SurveyDesign(weights="w")
+        res = TripleDifference(base_period="universal", n_bootstrap=n_bootstrap, seed=1).fit(
+            data,
+            "y",
+            partition="eligible",
+            time="time",
+            unit="unit",
+            first_treat="cohort",
+            survey_design=design,
+        )
+        cells = res.group_time_effects
+        assert cells[(4, 3)]["is_reference"] and cells[(6, 4)]["is_reference"]
+        assert {cell["n_treated"] for cell in cells.values()} == {50}
+        rows = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        assert rows.loc[-2, "att"] == pytest.approx(0.2 * cells[(4, 2)]["effect"], abs=1e-12)

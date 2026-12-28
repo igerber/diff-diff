@@ -45,6 +45,9 @@ UNREADABLE = (
     ValueError,
 )
 _ABSENT = object()
+# The two calls that leave a design step, by ``source``.
+DIAGNOSE = "diagnose_design"
+LOCK = "DesignDiagnosisResults.lock"
 
 
 class ArgumentError(ValueError):
@@ -66,11 +69,16 @@ def _digest(text: str) -> str:
     return _short(_ledger_files.sha256(_ledger_files.canonical(text)))
 
 
+def printable(text: str) -> str:
+    """``text`` without control characters, which can change what a terminal shows."""
+    return _SURROGATE.sub("?", _ledger_files._CONTROL.sub(" ", text))
+
+
 def code(text: str, limit: Optional[int] = None) -> str:
     """``text`` in a code span. Text that is cut, or holds a character a code
     span cannot, is followed by a short digest, so that two different texts
     never look the same."""
-    clean = _SURROGATE.sub("?", _ledger_files._CONTROL.sub(" ", text)).replace("`", "'")
+    clean = printable(text).replace("`", "'")
     if limit is not None and len(clean) > limit:
         clean = clean[:limit] + "..."
     if clean == text and text.strip() == text and text:
@@ -250,7 +258,7 @@ class _Entry:
 
     rows: List[int]
     name: str  # the class, and the function unless it was ``fit``
-    group: str  # "fit", "check" or "failed"
+    group: str  # "fit", "check", "design" or "failed"
     settings: Dict[str, Any]
     results: List[Dict[str, Any]]  # what a check was run on
     data: List[Tuple[str, str, int]]  # (argument, fingerprint, rows)
@@ -260,6 +268,37 @@ class _Entry:
     numbers: Dict[str, Optional[float]] = field(default_factory=dict)
     interval: Optional[Tuple[Optional[float], Optional[float]]] = None
     error: str = ""
+
+
+@dataclass
+class Relation:
+    """How a successful fit relates to the design lock. ``kind`` is "locked",
+    "another lock", "unknown lock", "function", "another estimator", "differs",
+    "not comparable" or "same settings"; ``text`` what goes with it (the status
+    of the checks, a digest, a name). A setting is a name and a remark."""
+
+    kind: str
+    text: str = ""
+    differs: Sequence[Tuple[str, str]] = ()
+    unknown: Sequence[Tuple[str, str]] = ()
+
+
+@dataclass
+class Locked:
+    """The design lock of a report, and what the records say about it."""
+
+    sha256: str
+    estimator: str
+    label: str
+    estimand: Optional[str]
+    every: Mapping[int, _Entry]  # all readable entries, whatever the filters
+    relations: Mapping[int, Relation]  # of each successful fit in ``every``
+    project: bool
+
+
+def is_design_step(entry: Any) -> bool:
+    """Whether ``entry`` records a call of ``diagnose_design`` or ``lock`` that succeeded."""
+    return entry.get("kind") == "diagnostic" and entry.get("source") in (DIAGNOSE, LOCK)
 
 
 def when(entry: Mapping[str, Any]) -> datetime:
@@ -334,7 +373,20 @@ def read(entry: Any, row: int) -> _Entry:
     for held in (params, arguments):
         if held is not None and not isinstance(held, dict):
             raise ValueError("not settings")
-    group = "failed" if status == "error" else "check" if kind == "diagnostic" else "fit"
+    if status == "error":
+        group = "failed"
+    elif is_design_step(entry):
+        group = "design"
+    else:
+        group = "check" if kind == "diagnostic" else "fit"
+    if entry.get("lock") is not None:
+        made_by = entry["lock"]
+        if not isinstance(made_by["sha256"], str) or made_by["status"] not in (
+            "match",
+            "deviates",
+            None,
+        ):
+            raise ValueError("not a design lock")
     data: List[Tuple[str, str, int]] = []
     results: List[Dict[str, Any]] = []
     given: Dict[str, Any] = {}
@@ -348,7 +400,7 @@ def read(entry: Any, row: int) -> _Entry:
         for item in _results_in(value):
             _reference(item)  # raises for one that is not as recorded
             via_text((item.get("derived_from") or {}).get("via"))
-        if group == "check" and _results_in(value):
+        if group in ("check", "design") and _results_in(value):
             results.extend(_results_in(value))
             continue
         if isinstance(value, list):
@@ -399,7 +451,7 @@ def _try_out(item: _Entry, entry: Dict[str, Any]) -> None:
     sources = _Sources([entry], {0})
     (alone,) = _merge([replace(item, rows=[0], results=list(item.results))], [entry], sources)
     table, data = _Settings([alone], sources), _Data()
-    if alone.group == "check":
+    if alone.group in ("check", "design"):
         _checks([alone], table, data, sources, set())
     else:
         _fits([alone], table, data, set())
@@ -503,6 +555,7 @@ def _merge(found: Sequence[_Entry], entries: Sequence[Any], sources: _Sources) -
                 entry["params"],
                 arguments and {name: sources.key(value) for name, value in arguments.items()},
                 entry.get("data"),
+                entry.get("lock"),
                 item.result,
             ]
         )
@@ -716,21 +769,26 @@ def _test_types(item: _Entry) -> Set[str]:
 
 
 def _checks(
-    items: Sequence[_Entry], settings: _Settings, data: _Data, sources: _Sources, marked: Set[int]
+    items: Sequence[_Entry],
+    settings: _Settings,
+    data: _Data,
+    sources: _Sources,
+    marked: Set[int],
+    heading: str = "Check",
 ) -> List[str]:
     body, grids = [], []
     kinds: Set[str] = set()
     for item in items:
         kinds |= _test_types(item)
-        run_on = list(dict.fromkeys(sources.text(record) for record in item.results))
-        if item.data:
-            run_on.append("data " + data.text(item))
         result = item.result or {}
         texts = []
         if any(value is not None for value in result.get("fields", {}).values()):
             texts.append(_fields(result["fields"]))
         if "grid" in result:
             n, columns = result["grid"]["n"], result["grid"]["columns"]
+            # One order for a ledger in memory and one read from JSON, which sorts names.
+            first = [name for name in ("label", "estimator") if name in columns]
+            columns = {name: columns[name] for name in dict.fromkeys(first + sorted(columns))}
             if n <= _MAX_GRID:
                 texts.append(f"{n} rows, below")
                 grids.extend(["", f"Row {item.rows[0]}, {code(item.name, _MAX_TEXT)}:", ""])
@@ -751,12 +809,12 @@ def _checks(
             [
                 _rows_cell(item, marked),
                 code(item.name, _MAX_TEXT),
-                "; ".join(run_on) or "-",
+                _run_on(item, data, sources) or "-",
                 settings.row(item),
                 "; ".join(texts) or "not recorded",
             ]
         )
-    lines = _table(["Row", "Check", "Run on", "Settings that differ", "Recorded numbers"], body)
+    lines = _table(["Row", heading, "Run on", "Settings that differ", "Recorded numbers"], body)
     if "permutation" in kinds:
         lines += [
             "",
@@ -774,6 +832,211 @@ def _checks(
     return lines + grids
 
 
+def _names(settings: Sequence[Tuple[str, str]]) -> str:
+    return ", ".join(
+        code(name, _MAX_TEXT) + (f" ({remark})" if remark else "") for name, remark in settings
+    )
+
+
+def _calls(n: int) -> str:
+    return f"{n} {'call' if n == 1 else 'calls'} of `{DIAGNOSE}`"
+
+
+def _locked_design(
+    lock: Locked,
+    entries: Sequence[Any],
+    sources: _Sources,
+    data: _Data,
+    marked: Sequence[int],
+    filtered: bool,
+    sound: bool,
+) -> List[str]:
+    """How the recorded fits relate to the design lock. Each entry counts, also
+    where equal ones share a row of a table."""
+
+    def place(row: int) -> str:
+        return f"{row}" if row in sources.listed else f"{row} (left out by the filter)"
+
+    def places(rows: Sequence[int]) -> str:
+        return ("row " if len(rows) == 1 else "rows ") + ", ".join(map(place, rows))
+
+    def of_kind(kind: str) -> List[int]:
+        return [row for row, relation in sorted(lock.relations.items()) if relation.kind == kind]
+
+    def sources_of(group: str, source: str) -> List[int]:
+        return [
+            row
+            for row, item in sorted(lock.every.items())
+            if item.group == group and entries[row]["source"] == source
+        ]
+
+    made: List[int] = []
+    others: Set[str] = {
+        relation.text for relation in lock.relations.values() if relation.kind == "another lock"
+    }
+    for row in sources_of("design", LOCK):
+        digest = ((lock.every[row].result or {}).get("fields") or {}).get("lock_sha256")
+        if digest == lock.sha256:
+            made.append(row)
+        elif isinstance(digest, str):
+            others.add(digest)
+    for row in sources_of("failed", "DesignLock.fit"):
+        digest = (entries[row].get("lock") or {}).get("sha256")
+        if digest is not None and digest != lock.sha256:
+            others.add(digest)
+    first = made[0] if made else None
+
+    def split(rows: Sequence[int]) -> Tuple[int, int]:
+        assert first is not None
+        before = sum(row < first for row in rows)
+        return before, len(rows) - before
+
+    text = f"Lock `{_short(lock.sha256)}`: " if _HEX.fullmatch(lock.sha256) else "Lock: "
+    text += f"{code(lock.estimator, _MAX_TEXT)}, label {code(lock.label, _MAX_TEXT)}. "
+    if lock.estimand is None:
+        text += "It states no estimand."
+    else:
+        text += f"Estimand stated in the lock (not checked): {code(lock.estimand)}."
+    out = ["", "### Locked design", "", text, ""]
+
+    diagnosed, failed = sources_of("design", DIAGNOSE), sources_of("failed", DIAGNOSE)
+    if first is None:
+        line = (
+            "The records do not show when the lock was made: they hold no entry for it. So nothing here is said to come before or after it. "
+            f"{_calls(len(diagnosed))} {'is' if len(diagnosed) == 1 else 'are'} recorded."
+        )
+    else:
+        line = f"Lock made: row {place(first)}"
+        line += f", the first of {places(made)}. " if len(made) > 1 else ". "
+        before, after = split(diagnosed)
+        line += f"{_calls(before)} {'is' if before == 1 else 'are'} recorded before it"
+        line += f", {after} after it." if after else "."
+    if failed:
+        line += f" Failed: {places(failed)}."
+    out.append(f"- {line}")
+    if others:
+        out.append(f"- Other design locks in the records: {len(others)}.")
+
+    locked, unknown = of_kind("locked"), of_kind("unknown lock")
+    if not locked:
+        line = (
+            "No recorded fit names this lock."
+            if unknown
+            else "The locked analysis is not in the records."
+        )
+    else:
+        states = [lock.relations[row].text or "not recorded" for row in locked]
+        if len(locked) == 1:
+            line = (
+                f"Locked analysis: row {place(locked[0])}, run by `DesignLock.fit`; its checks "
+                f"against the lock: {states[0]}."
+            )
+        else:
+            texts = "; ".join(f"row {place(row)}, {state}" for row, state in zip(locked, states))
+            line = f"Locked analysis, run by `DesignLock.fit`, with its checks against the lock: {texts}."
+    out.append(f"- {line}")
+    if unknown:
+        out.append(
+            f"- Run by a lock that the record does not name: {places(unknown)}. This can be the "
+            "locked analysis, so it is not in the counts of other fits."
+        )
+    errors = [
+        row
+        for row in sources_of("failed", "DesignLock.fit")
+        if (entries[row].get("lock") or {}).get("sha256") == lock.sha256
+    ]
+    if errors:
+        out.append(f"- `DesignLock.fit` failed: {places(errors)}.")
+
+    same = of_kind("same settings")
+    if same:
+        if first is None:
+            line = places(same)
+        else:
+            line = "; ".join(
+                f"{places(rows)}, {side} the lock"
+                for side, rows in (
+                    ("before", [row for row in same if row < first]),
+                    ("after", [row for row in same if row > first]),
+                )
+                if rows
+            )
+        out.append(
+            f"- Same settings, fitted outside the lock: {line}. Their data and realized design "
+            "are not compared here; `DesignLock.reconcile` does that."
+        )
+    rest = [
+        row
+        for row in sorted(lock.relations)
+        if lock.relations[row].kind not in ("locked", "unknown lock")
+    ]
+    line = "Fits recorded, the locked analysis aside: "
+    if first is None:
+        line += f"{len(rest)}."
+    else:
+        before, after = split(rest)
+        line += f"{before} before the lock, {after} after it."
+    line += " Each recorded call counts, also where equal ones share a row below."
+    if filtered:
+        line += " The counts in this part cover all readable entries, whatever the filters."
+    if not sound:
+        line += (
+            " **The records are damaged or incomplete, so the counts in this part are not "
+            "reliable.**"
+        )
+    out.append(f"- {line}")
+
+    for row in marked:
+        item = lock.every[row]
+        name = f"Presented row {row}"
+        if item.group != "fit":
+            out.append(
+                f"- {name} is a check, run on {_run_on(item, data, sources) or 'no result'}."
+            )
+            continue
+        relation = lock.relations[row]
+        if relation.kind == "locked":
+            line = f"{name} is the locked analysis."
+        elif relation.kind == "unknown lock":
+            line = f"{name} was run by a lock that the record does not name."
+        elif relation.kind == "same settings":
+            line = f"{name} has the locked settings but was fitted outside the lock."
+        else:
+            line = f"{name} is not the locked analysis."
+            if relation.kind == "another lock":
+                line += f" It was run by another lock ({_short(relation.text)})."
+                if entries[row]["class_name"] != lock.estimator:
+                    line += f" It is a {code(entries[row]['class_name'], _MAX_TEXT)} fit."
+                elif not (relation.differs or relation.unknown):
+                    line += " Its settings are the same."
+            elif relation.kind == "function":
+                line += f" It was made through {code(relation.text, _MAX_TEXT)}; its settings are not compared."
+            elif relation.kind == "another estimator":
+                line += f" It is a {code(relation.text, _MAX_TEXT)} fit."
+            if relation.differs:
+                line += f" It differs in {_names(relation.differs)}."
+            if relation.unknown:
+                line += f" What cannot be compared: {_names(relation.unknown)}."
+        out.append(f"- {line}")
+    if first is not None:
+        line = (
+            "An entry is recorded when its call ends, and before and after mean the order of the "
+            "entries. That order does not prove when the design was fixed."
+        )
+        if lock.project:
+            line += " Between processes it comes from the local clock of each."
+        out += ["", line]
+    return out
+
+
+def _run_on(item: _Entry, data: _Data, sources: _Sources) -> str:
+    """What a check was run on: earlier entries, data, or both."""
+    texts = list(dict.fromkeys(sources.text(record) for record in item.results))
+    if item.data:
+        texts.append("data " + data.text(item))
+    return "; ".join(texts)
+
+
 def section(
     entries: Sequence[Any],
     listed: Set[int],
@@ -785,6 +1048,7 @@ def section(
     filters: Sequence[str],
     notes: Sequence[str],
     sound: bool,
+    locked: Optional[Locked] = None,
 ) -> str:
     """The section as Markdown.
 
@@ -792,11 +1056,13 @@ def section(
     gave for them, ``marked`` the presented rows with a remark on each, and
     ``filters`` and ``notes`` are finished text. ``sound`` is whether every
     check of the records passed: only then can the list be called complete.
+    ``locked`` adds the part on the design lock.
     """
     sources = _Sources(entries, listed | set(unreadable))
     merged = _merge([readable[row] for row in sorted(listed)], entries, sources)
-    fits, checks, failed = (
-        [item for item in merged if item.group == group] for group in ("fit", "check", "failed")
+    fits, checks, design, failed = (
+        [item for item in merged if item.group == group]
+        for group in ("fit", "check", "design", "failed")
     )
     left_out = len(entries) - len(listed) - len(unreadable)
     out = ["## Recorded fits", ""]
@@ -830,12 +1096,17 @@ def section(
         out += ["", "No entry is marked as the source of the headline."]
 
     data = _Data()
+    top = len(out)
     if fits:
         table = _Settings(fits, sources)
         out += ["", "### Specifications", "", *_fits(fits, table, data, rows), *table.rest()]
     if checks:
         table = _Settings(checks, sources)
         out += ["", "### Checks", "", *_checks(checks, table, data, sources, rows), *table.rest()]
+    if design:
+        table = _Settings(design, sources)
+        out += ["", "### Design steps", ""]
+        out += [*_checks(design, table, data, sources, rows, "Step"), *table.rest()]
     if failed:
         table = _Settings(failed, sources)
         out += ["", "### Failed calls", ""]
@@ -853,6 +1124,11 @@ def section(
             ],
         )
         out += table.rest()
+    if locked is not None:
+        # Written last, so that the tables give the datasets their letters.
+        order = [row for row, _remark in marked]
+        filtered = bool(filters)
+        out[top:top] = _locked_design(locked, entries, sources, data, order, filtered, sound)
     out += data.legend()
     if unreadable or lines_unread:
         out += ["", "### Entries that cannot be read", ""]

@@ -1663,11 +1663,46 @@ class TestLock:
             lock.label = "twfe"
         assert lock.label == "did" and lock.estimator_name == "DifferenceInDifferences"
         assert lock.params == _json_value(DifferenceInDifferences().get_params(), "params")
-        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.3"
+        assert lock.schema_version == DESIGN_LOCK_SCHEMA_VERSION == "1.4"
         text = lock.summary()
         assert "did (DifferenceInDifferences)" in text and lock.sha256 in text
         assert "rerun of the chosen estimator (new placebo draws, same panel)" in text
         assert repr(lock).startswith("DesignLock(label='did'")
+
+    def test_estimand(self):
+        panel, result = diagnosed()
+        plain = result.lock("did", data=panel, progress=False)
+        assert plain.estimand is None and "estimand" not in plain.to_dict()
+        assert "Estimand" not in plain.summary()
+        text = "The average effect on y of the\nreform, in the units it reached, over its years."
+        lock = result.lock("did", data=panel, progress=False, estimand=f" {text} ")
+        assert lock.estimand == text.replace("\n", " ")
+        assert DesignLock.from_json(lock.to_json()) == lock
+        assert lock.sha256 != plain.sha256
+        shown = " ".join(lock.summary().split())
+        assert f"Estimand (stated, not checked): {lock.estimand}" in shown
+        long = result.lock("did", data=panel, progress=False, estimand="word " * 60)
+        assert max(map(len, long.summary().splitlines())) == max(
+            map(len, plain.summary().splitlines())
+        )
+        checks = lock.reconcile(
+            DifferenceInDifferences(), outcome="y", unit="unit", time="period"
+        ).checks
+        assert not any("estimand" in check["item"] for check in checks)
+        # A file from someone else cannot steer the terminal.
+        odd = DesignLock.from_json(
+            result.lock(
+                "did", data=panel, progress=False, estimand="a \x1b[2Jreal \u202eeffect"
+            ).to_json()
+        )
+        shown = odd.summary()
+        assert "real" in shown and "effect" in shown
+        assert "\x1b" not in shown and "\u202e" not in shown
+        for wrong in ("", " \n", 3, ["y"]):
+            with pytest.raises(ValueError, match="estimand must be"):
+                result.lock("did", data=panel, progress=False, estimand=wrong)
+            with pytest.raises(ValueError, match="estimand must be"):
+                DesignLock.from_dict({**lock.to_dict(), "estimand": wrong})
         assert "rerun=True" in repr(lock)
 
 
@@ -3725,7 +3760,7 @@ class TestTreatedUnitsLock:
         lock = declared_cs_lock
         label = "CallawaySantAnna"
         assert lock.rerun_results == []
-        assert lock.schema_version == "1.3"
+        assert lock.schema_version == "1.4"
         assert lock.treated_units == [_encode_cell(unit) for unit in DECLARED]
         assert lock.n_pre == 4
         assert lock.period_sha256 == result._period_sha256
@@ -3754,9 +3789,10 @@ class TestTreatedUnitsLock:
             expected["placebo_dates"]["passed"] and expected["random_units"]["passed"]
         )
         payload = json.loads(lock.to_json())
-        # One adoption period: every field but the periods of a rollout's units.
+        # One adoption period and no estimand: every field but these two.
         assert set(payload) == {f.name for f in dataclasses.fields(DesignLock)} - {
-            "treated_periods"
+            "treated_periods",
+            "estimand",
         }
         assert DesignLock.from_json(lock.to_json()) == lock
 
