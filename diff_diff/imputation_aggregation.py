@@ -310,7 +310,8 @@ class _ImputationAggregationMixin:
         if not observed or min(occurring) > -balance_e:
             return set()
         # Only event times that occur in the data: periods two apart have no odd ones.
-        required_range = {h for h in occurring if -balance_e <= h <= max(observed)}
+        last = max(observed)
+        required_range = {h for h in occurring if -balance_e <= h <= last}
         if not required_range:
             return set()
         return {g for g, times in cohort_rel_times.items() if required_range.issubset(times)}

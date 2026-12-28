@@ -49,6 +49,6 @@ def test_balance_e_beyond_the_panel_leaves_no_cohort(estimator, step):
     result = estimator().fit(data, "y", "unit", "year", "cohort")
     table = result.aggregate("event_study", balance_e=4 * step)
     assert max(table.event_time) == 3 * step
-    with pytest.warns(UserWarning, match="No cohorts satisfy balance_e"):
+    with pytest.warns(UserWarning, match=f"balance_e={5 * step}"):
         table = result.aggregate("event_study", balance_e=5 * step)
-    assert max(table.event_time) < 0
+    assert list(table.is_reference) == [True]

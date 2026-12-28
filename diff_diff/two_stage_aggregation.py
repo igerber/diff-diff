@@ -1524,7 +1524,8 @@ class _TwoStageAggregationMixin:
         if not observed or min(occurring, default=0) > -balance_e:
             return set()
         # Only event times that occur in the data: periods two apart have no odd ones.
-        required = {h for h in occurring if -balance_e <= h <= max(observed)}
+        last = max(observed)
+        required = {h for h in occurring if -balance_e <= h <= last}
         if not required:
             return set()
         return {g for g, seen in cohort_rel_times.items() if required.issubset(seen)}
