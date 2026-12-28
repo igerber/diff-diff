@@ -118,10 +118,8 @@ def _find_interval(x: np.ndarray, vec: np.ndarray) -> np.ndarray:
     ids). ``searchsorted(side='right')`` counts elements ``<= x``, which is
     findInterval's answer everywhere except ``x == vec[last]``, where
     rightmost.closed folds the point into the last interval. Values beyond
-    ``vec[last]`` keep id ``len(vec)`` exactly like R - reachable when the
-    quantile prob grid's last point lands one ulp short of 1 (the ``j/J``
-    float products decide whether R's ``pmin`` clamp engages; the identical
-    IEEE arithmetic here reproduces whichever way it falls)."""
+    ``vec[last]`` keep id ``len(vec)`` exactly like R; ``fit`` sets the last
+    edge to the end of the side, so its data has none."""
     idx = np.searchsorted(vec, x, side="right")
     idx[x == vec[-1]] = len(vec) - 1
     return idx
@@ -1058,8 +1056,8 @@ class RDPlot(BaseEstimator):
                 sd = float(np.std(ys_sd[m], ddof=1)) if N_bin > 1 else 0.0
                 se = sd / math.sqrt(N_bin)
                 quant = -float(stats.t.ppf((1 - ci_level / 100) / 2, max(N_bin - 1, 1)))
-                # 1-based slots; out-of-range (grid undershoot overflow bin)
-                # gives NA in R and NaN here. int() mirrors R's truncating
+                # 1-based slots; out-of-range gives NA in R and NaN here.
+                # int() mirrors R's truncating
                 # numeric indexing.
                 true_slot = int(b + offset)
                 edge_slot = int(edge_slots[i])
