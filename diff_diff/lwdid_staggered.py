@@ -500,7 +500,9 @@ def fit_staggered(
                 if lone is not None:
                     cell_lone_controls[key] = lone
                 lone = lone_arm(treatment, clusters)
-                if lone is not None and has_se and not classical:
+                # hc2 and hc3, and a cell that is one cluster, have their own warning
+                told = not has_se and (cell_single_cluster or estimator.vcov_type != "hc1")
+                if lone is not None and not told and not classical:
                     lone_sides[("cell", key)] = lone
                     se = np.nan
             t_stat, p_value, conf_int = safe_inference(att, se, alpha=estimator.alpha, df=df_cell)

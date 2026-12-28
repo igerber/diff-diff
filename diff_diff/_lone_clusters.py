@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 class LoneSide:
     """One side of a comparison that rests on a single cluster, unit or row."""
 
-    side: str  #: "treated" or "comparison"
+    side: str  #: "treated", "comparison", or "treated and comparison" for a cluster with both
     level: str  #: what there is only one of, e.g. "unit" or "'state' cluster"
     part: str = ""  #: the kind of part ("period") in which that is so, if not overall
     net_of_effects: bool = False  #: only the fixed effects of the fit make it so
@@ -329,12 +329,20 @@ class Links:
         self.part: Dict[Tuple[str, int, Any], np.ndarray] = {}
 
     def needed(self, side: str, cell: int, period: int, cohort: Any) -> Set[Tuple[str, int]]:
-        """Level and label of all without whose rows on this side the effect is lost."""
+        """Level and label of all without whose rows on this side the effect is lost.
+
+        ``side`` "treated and comparison": the labels with rows on both, of which neither
+        side alone is needed, but one of the two is.
+        """
         found: Set[Tuple[str, int]] = set()
         if self._linked[cell] != self._linked[period]:
             return found  # not identified in the first place
         for i, (level, label, linked) in enumerate(self.whole):
-            if (side, i, cohort) in self.part:
+            if side == "treated and comparison":
+                parts = [self.part.get((one, i, cohort)) for one in ("treated", "comparison")]
+                if any(p is None or p[cell] != p[period] for p in parts):
+                    continue
+            elif (side, i, cohort) in self.part:
                 linked = self.part[side, i, cohort]
             elif (cohort in self.cohorts[i]) != (side == "treated"):
                 continue  # no row on this side

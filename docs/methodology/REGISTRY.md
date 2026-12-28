@@ -182,9 +182,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     time and the overall effect (`WooldridgeDiD`: calendar periods too) on its own. The treated side of an average is
     pooled over its cohorts, its comparison side is judged cell by cell. In `WooldridgeDiD` a
     cell is withheld when the data do not identify its effect without the rows of some one
-    cluster or unit, in its own cohort (the treated side) or in the others (the comparison side).
+    cluster or unit, in its own cohort (the treated side), in the others (the comparison side), or in both together.
     An average is withheld when all its cells need the same treated one, or any of its cells needs a
-    comparison one. Rows that a survey design fixes stay in for this question. In the saturated design (unit effects, or cohort effects for `logit`
+    comparison one or one with rows on both sides. Rows that a survey design fixes stay in for this question. In the saturated design (unit effects, or cohort effects for `logit`
     and `poisson`; a mean per period and per cell) that is the case when no chain of units leads
     from the cell to the other rows of its period. Its only comparison unit in that period, or the only one before treatment,
     are the plain cases, and a single unit of either side that links two later periods is another: with 6 treated and 12 never treated units of which one is seen before

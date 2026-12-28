@@ -1266,6 +1266,49 @@ def test_etwfe_one_comparison_unit_links_two_later_periods():
     assert not told and withheld_keys(result.group_time_effects) == set()
 
 
+@pytest.mark.parametrize("fit", [dict(cluster="c"), dict(survey_design=True)])
+def test_etwfe_cluster_with_the_links_of_both_sides(fit):
+    """Period 1 and 2 are linked by one treated and one comparison unit of the same cluster."""
+    seen = [(3, (1, 3))] * 8 + [(0, (2, 3))] * 8 + [(3, (2, 3)), (0, (1, 3))]
+    rows = [(unit, t, g) for unit, (g, periods) in enumerate(seen) for t in periods]
+    df = pd.DataFrame(rows, columns=["unit", "t", "g"]).assign(w=1.0)
+    df["y"] = np.random.default_rng(0).normal(size=len(df))
+    df["c"] = df.unit.clip(upper=16)
+
+    def run(data, **kw):
+        if "cluster" in fit:
+            return etwfe(data, cluster="c", **kw)
+        return etwfe(data, dict(survey_design=SurveyDesign(weights="w", psu="c")), **kw)
+
+    result, told = fit_with_warnings(run, df)
+    assert len(told) == 1 and "treated and comparison side" in str(told[0].message)
+    assert np.isnan(result.se) and np.isfinite(result.att)
+    assert withheld_keys(result.group_time_effects) == {(3, 3)}
+    for kind in ("group", "event_study"):
+        result.aggregate(kind)
+    assert withheld_keys(result.group_effects) == {3}
+    assert withheld_keys(result.event_study_effects) == {0}
+    if "cluster" in fit:
+        with pytest.warns(UserWarning, match="treated and comparison side"):
+            assert np.isnan(run(df, n_bootstrap=20, seed=1).se)
+    # the same two units in clusters of their own
+    result, told = fit_with_warnings(run, df.assign(c=df.unit))
+    assert not told and np.isfinite(result.se)
+
+
+def test_lwdid_names_a_one_unit_cell_whose_outcome_has_no_noise():
+    df = make_panel(4, 12)
+    df["y"] = np.where(df.t < df.t[df.post == 1].min(), df.unit, df.y)
+    first = df.t.min()
+    df = df[(df.d == 0) | (df.unit == 0) | (df.t != first)]
+    result, told = fit_with_warnings(lwdid, df)
+    cells = result.cohort_time_effects
+    lone = {k for k, v in cells.items() if np.isfinite(v["att"]) and v["n_treated"] == 1}
+    assert lone
+    for key in lone:
+        assert np.isnan(cells[key]["se"]) and str(key[1]) in str(told[0].message)
+
+
 @pytest.mark.parametrize("sampled_link", [False, True])
 def test_etwfe_link_of_a_unit_with_fixed_and_sampled_rows(sampled_link):
     """Only the rows that the design samples can be missing in another sample."""
@@ -1322,7 +1365,12 @@ def test_links_against_the_rank_of_the_design(kind):
             g, at = (3 if cell >= 2 * t else 2), cell % t
             whole = identified(group, mean, cell, at, 3 * t)
             assert links.identified(cell, at) == whole
-            for side, spared in (("treated", cohort != g), ("comparison", cohort == g)):
+            alone: set = set()
+            for side, spared in (
+                ("treated", cohort != g),
+                ("comparison", cohort == g),
+                ("treated and comparison", np.zeros(len(cohort), dtype=bool)),
+            ):
                 needed = [
                     x
                     for x in np.unique(label)
@@ -1330,7 +1378,10 @@ def test_links_against_the_rank_of_the_design(kind):
                     if whole and not identified(group[left], mean[left], cell, at, 3 * t)
                 ]
                 codes = pd.unique(label)  # the check numbers the labels as they come
-                assert {codes[c] for _, c in links.needed(side, cell, at, g)} == set(needed)
+                assert {codes[c] for _, c in links.needed(side, cell, at, g)} == set(needed) - (
+                    alone if side == "treated and comparison" else set()
+                )
+                alone |= set(needed)
                 found, checked = found + bool(needed), checked + 1
     assert found > 20 and checked - found > 20
 

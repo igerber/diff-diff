@@ -2960,7 +2960,7 @@ class WooldridgeDiD(BaseEstimator):
 
         A cell needs a cluster or unit if the data do not identify its effect without it. An
         average rests on one of the treated side if all its cells need that one, and on one of
-        the comparison side if any of its cells does.
+        the comparison side, or with rows of both sides, if any of its cells does.
         """
         cohorts, periods = sample[cohort].to_numpy(), sample[time].to_numpy()
         units = sample[unit].to_numpy()
@@ -3013,7 +3013,7 @@ class WooldridgeDiD(BaseEstimator):
                 (g, t): links.needed(side, cell_mean[g, t], column_of[t], g)
                 for g, t in dict.fromkeys(cells)
             }
-            for side in ("treated", "comparison")
+            for side in ("treated", "comparison", "treated and comparison")
         }
 
         def side_of(members: List[Tuple[Any, Any]]) -> Optional[LoneSide]:
@@ -3025,11 +3025,12 @@ class WooldridgeDiD(BaseEstimator):
             in_all = set.intersection(*(needed["treated"][cell] for cell in members))
             if in_all:
                 return LoneSide("treated", min(in_all)[0])
-            of_cells = [needed["comparison"][cell] for cell in members]
-            found = next((labels for labels in of_cells if labels), None)
-            if found is None:
-                return None
-            return LoneSide("comparison", min(found)[0], "" if all(of_cells) else "period")
+            for side in ("comparison", "treated and comparison"):
+                of_cells = [needed[side][cell] for cell in members]
+                found = next((labels for labels in of_cells if labels), None)
+                if found is not None:
+                    return LoneSide(side, min(found)[0], "" if all(of_cells) else "period")
+            return None
 
         sides = {label: side_of(members) for label, members in estimates.items()}
         return {label: side for label, side in sides.items() if side is not None}
