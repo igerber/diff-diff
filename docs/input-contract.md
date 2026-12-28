@@ -92,6 +92,13 @@ categoricals, and a missing cohort as a never-treated marker); IC-12, IC-13 and 
 not apply to it. Its label columns of a numeric dtype follow IC-11, IC-14 and IC-19; it checks
 `object` columns itself.
 
+The event study of `HeterogeneousAdoptionDiD` (more than two periods) also accepts dates and
+ordered categoricals as periods and counts positions among them (REGISTRY.md); numeric periods
+follow IC-10, IC-11, IC-14 and IC-19. `joint_pretrends_test`, `joint_homogeneity_test` and
+`did_had_pretest_workflow` only order the periods. With `trends_lin=True` the fit and these three
+do arithmetic on elapsed time, so IC-10 to IC-14 and IC-19 all apply: dates and ordered
+categoricals are refused. A two-period fit does no arithmetic on its two labels.
+
 `DurationDiD` reads its time column as the clock of a spell and checks it itself
 (REGISTRY.md): an equally spaced numeric grid of any step, fractional steps and integers
 above `2**53` included. IC-11 to IC-14 and IC-19 do not apply to it.

@@ -406,6 +406,15 @@ def _single_column(data: pd.DataFrame, name: Any) -> Optional[pd.Series]:
     return column
 
 
+def n_periods(data: Any, time: Hashable) -> int:
+    """Distinct periods in ``data``, for a fit whose label arithmetic depends on it.
+
+    ``0`` when there is no such column; the estimator's own checks report it.
+    """
+    column = _single_column(data, time) if isinstance(data, pd.DataFrame) else None
+    return 0 if column is None else int(_native_order(column).nunique())
+
+
 def _sample_mask(out_of_sample: Any, n_rows: int, *, owner: str) -> np.ndarray:
     mask = np.asarray(out_of_sample, dtype=bool)
     if mask.shape != (n_rows,):
@@ -580,7 +589,7 @@ def _not_numeric_label(
             f"4 * data['{name}'].dt.year + data['{name}'].dt.quarter for quarterly data, and "
             "recode the time column and the treatment dates the same way."
         )
-    elif clause == "IC-12":
+    elif clause == "IC-12" or (isinstance(dtype, pd.CategoricalDtype) and dtype.ordered):
         hint = f"{_RENUMBER}."
     else:
         hint = f"Convert it first, for example pd.to_numeric(data['{name}'])."

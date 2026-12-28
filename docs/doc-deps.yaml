@@ -664,6 +664,9 @@ sources:
   diff_diff/had.py:
     drift_risk: medium
     docs:
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "HeterogeneousAdoptionDiD paragraph: numeric periods are elapsed time (IC-14), dates and ordered categoricals count positions"
       - path: docs/methodology/REGISTRY.md
         section: "HeterogeneousAdoptionDiD"
         type: methodology
@@ -705,6 +708,9 @@ sources:
   diff_diff/had_pretests.py:
     drift_risk: medium
     docs:
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "HeterogeneousAdoptionDiD paragraph: numeric periods are elapsed time (IC-14), dates and ordered categoricals count positions"
       - path: docs/methodology/REGISTRY.md
         section: "HeterogeneousAdoptionDiD"
         type: methodology

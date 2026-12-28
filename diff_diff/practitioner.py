@@ -1720,7 +1720,7 @@ def _handle_had_event_study(results: Any):
                 "Pre-period placebo horizons (event_times <= -2) should be "
                 "near zero - large pre-period coefficients flag a "
                 "parallel-trends or anticipation problem. The anchor "
-                "horizon e = -1 is excluded by construction."
+                "(the last pre-period) is excluded by construction."
             ),
             code=(
                 "import numpy as np\n"
