@@ -671,7 +671,40 @@ class TestFolds:
         # The PSU stays in the design.
         assert res.survey_metadata.n_psu == ref.survey_metadata.n_psu + 1
 
-    def test_cell_with_fewer_positive_weight_psus_than_folds_skips(self, panel_df):
+    @pytest.mark.parametrize("panel", [True, False])
+    @pytest.mark.parametrize("n_folds", [2, 3])
+    def test_psu_with_weight_only_in_another_cohort(self, panel, n_folds, panel_df, rcs_df):
+        # PSU 2 has weight in cohort 4 only. It must not take a fold away
+        # from PSUs 0 and 1 in the cohort 3 vs never-treated comparison.
+        df = panel_df if panel else rcs_df
+        df = df.assign(psu_b=df["unit"] * 4 // df["unit"].nunique())
+        inside = (df["psu_b"] < 2) | ((df["psu_b"] == 2) & (df["g"] == 4))
+        design = SurveyDesign(weights="w", psu="psu_b")
+        sub_design, sub = design.subpopulation(df, inside.to_numpy())
+        res = _fit(sub, panel=panel, survey=sub_design, n_folds=n_folds)
+        ref = _fit(df[inside].reset_index(drop=True), panel=panel, survey=design, n_folds=n_folds)
+        assert res.survey_metadata.n_psu == 4
+        assert res.effective_n_folds is None
+        assert res.group_time_effects.keys() == ref.group_time_effects.keys()
+        for key, entry in res.group_time_effects.items():
+            np.testing.assert_allclose(
+                entry["effect"], ref.group_time_effects[key]["effect"], atol=1e-10
+            )
+            diag = res.cross_fit_diagnostics[key]
+            assert diag["n_folds"] == (2 if key[0] == 3 else n_folds)
+            if key[0] == 3:
+                assert np.isfinite(entry["effect"])
+                assert len(diag["propensity"]["n_fit_per_fold"]) == 2
+
+    def test_one_positive_weight_psu_in_the_cell_cannot_be_split(self):
+        from diff_diff.dml_did import _assign_psu_folds
+
+        with pytest.raises(ValueError, match="at least 2 PSUs"):
+            _assign_psu_folds(
+                np.array([0, 0, 1, 1]), np.array([1.0, 1.0, 0.0, 0.0]), 2, np.random.default_rng(0)
+            )
+
+    def test_cell_with_fewer_positive_weight_psus_than_folds_reduces(self, panel_df):
         # 10 PSUs, PSU 9 with zero weight. PSUs 3 to 8 hold cohort 4 only, so the
         # cohort 3 cells have PSUs 0, 1 and 2 for 4 folds; PSU 9 does not make 4.
         df = panel_df.assign(psu_b=panel_df["unit"] % 10)
@@ -679,11 +712,13 @@ class TestFolds:
         inside = df["psu_b"] < 9
         design, sub = SurveyDesign(weights="w", psu="psu_b").subpopulation(df, inside.to_numpy())
         ref_design = SurveyDesign(weights="w", psu="psu_b")
-        res = _fit(sub, survey=design, n_folds=4)
+        with pytest.warns(UserWarning, match="used fewer than 4 folds"):
+            res = _fit(sub, survey=design, n_folds=4, ignore_warnings=False)
         ref = _fit(df[inside].reset_index(drop=True), survey=ref_design, n_folds=4)
         for r in (res, ref):
-            reasons = {(g, v.get("skip_reason")) for (g, _), v in r.group_time_effects.items()}
-            assert reasons == {(3, "cross_fit_degenerate"), (4, None)}
+            assert all(np.isfinite(v["effect"]) for v in r.group_time_effects.values())
+            for (g, _), diag in r.cross_fit_diagnostics.items():
+                assert diag["n_folds"] == (3 if g == 3 else 4)
 
     def test_zero_weight_psu_is_named_in_the_reduction_warning(self, panel_df):
         df, design, _ = self._last_psu_out(panel_df, "missing", 4)

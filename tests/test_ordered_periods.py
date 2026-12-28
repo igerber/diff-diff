@@ -369,6 +369,33 @@ def test_trend_checks_without_units_compare_equal_spans(check, ordered):
         check(df, pre_periods=periods)
 
 
+@pytest.mark.parametrize("check", TREND_CHECKS, ids=["robust", "equivalence"])
+def test_unit_trends_compare_the_same_intervals(check):
+    df = pd.DataFrame(
+        [(u, t) for u in range(4) for t in range(8) if u < 2 or t % 2 == 0],
+        columns=["unit", "t"],
+    )
+    df["treated"] = (df["unit"] >= 2).astype(int)
+    df["y"] = df["t"] ** 2 + df["unit"]
+    df["when"] = pd.Categorical([MONTHS[t] for t in df["t"]], categories=DECLARED, ordered=True)
+    with pytest.warns(UserWarning, match="4 of 8 periods"):
+        result = check(df, unit="unit", pre_periods=MONTHS)
+    assert result["mean_difference"] == pytest.approx(0)
+
+
+def test_unit_trends_skip_gaps_and_changes_without_a_comparison():
+    # At t=1 the treated units switch, so neither interval touching it has a treated pair.
+    df = pd.DataFrame(
+        [(0, 0, t) for t in range(4)] + [(1, 1, 0), (2, 1, 1), (1, 1, 2), (1, 1, 3)],
+        columns=["unit", "treated", "t"],
+    )
+    df["y"] = df["t"] ** 2
+    with pytest.warns(UserWarning):
+        treated, control = utils._compute_outcome_changes(df, "y", "t", "treated", unit="unit")
+    np.testing.assert_array_equal(treated, [5])
+    np.testing.assert_array_equal(control, [5])
+
+
 UNDATED = {
     **{k: CALLS[k] for k in ("SDID", "TROP local", "TROP global", "SyntheticControl")},
     "placebo timing": lambda df, time, label: dd.placebo_timing_test(

@@ -1015,16 +1015,13 @@ def test_places_that_leave_one_treated_unit_withhold_the_se(effects, switches_on
     if switches_on:
         data["tr"] *= data["post"]
     fit = DifferenceInDifferences(cluster="unit", rank_deficient_action="silent").fit
-    if switches_on and effects == "absorb":  # the effect equals the group column: no ATT
-        assert np.isnan(fit(data, "y", "tr", "post", unit="unit", absorb=["place"]).att)
+    if switches_on:  # the effect equals the group column: no ATT
+        assert np.isnan(fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]}).att)
         return
     with pytest.warns(UserWarning, match="treated side .* single .* once the fixed effects"):
         result = fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]})
-    if not switches_on:  # without the group column the levels of the places differ
-        assert result.att == pytest.approx(4.0)
+    assert result.att == pytest.approx(4.0)
     assert_nan_inference(result.__dict__)
-    if switches_on:
-        return
     # A second treated unit that stays: the data show how the treated side varies.
     data.loc[data["unit"] == 1, "place"] = "A"
     assert np.isfinite(fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]}).se)
