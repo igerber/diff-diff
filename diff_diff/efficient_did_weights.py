@@ -10,7 +10,7 @@ All functions are pure (no state), operating on pre-pivoted numpy arrays.
 """
 
 import warnings
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -470,10 +470,116 @@ def _omega_star_nocov_gram(
     return omega
 
 
+class OutcomeChanges:
+    """Size of the outcome changes of a group between two periods, computed once each."""
+
+    def __init__(
+        self,
+        outcome_wide: np.ndarray,
+        group_masks: Dict[float, np.ndarray],
+        unit_weights: Optional[np.ndarray] = None,
+    ):
+        self._outcome = outcome_wide
+        self._masks = group_masks
+        self._weights = unit_weights
+        self._sizes: Dict[Tuple[float, int, int], Tuple[float, float]] = {}
+
+    def size(self, group: float, col: int, base_col: int) -> Tuple[float, float]:
+        """Mean ``Y**2`` (the larger of the two periods) and variance of the change, both
+        with the survey weights; a group without weight has size 0."""
+        key = (group, col, base_col)
+        if key not in self._sizes:
+            size = (0.0, 0.0)
+            mask = self._masks.get(group)
+            w = None if self._weights is None or mask is None else self._weights[mask]
+            if mask is not None and (np.any(mask) if w is None else np.sum(w) > 0):
+                w = None if w is None else w / np.sum(w)  # before the products: no overflow
+                y, base = self._outcome[mask, col], self._outcome[mask, base_col]
+                change = y - base
+                level = max(np.average(y**2, weights=w), np.average(base**2, weights=w))
+                centred = change - np.average(change, weights=w)
+                size = (float(level), float(np.average(centred**2, weights=w)))
+            self._sizes[key] = size
+        return self._sizes[key]
+
+
+def omega_zero_floor(
+    changes: OutcomeChanges,
+    target_g: float,
+    target_t: float,
+    valid_pairs: List[Tuple[float, float]],
+    period_to_col: Dict[float, int],
+    period_1_col: int,
+    s_hat: Optional[Dict[float, np.ndarray]] = None,
+    never_treated_val: float = np.inf,
+) -> Union[float, np.ndarray]:
+    """Entry size up to which the Omega* of one (g, t) cell counts as zero.
+
+    A difference of two outcomes carries a rounding error of a few ``eps * |Y|``, so on
+    data without noise the covariances are of the order of ``eps**2`` times the mean of
+    ``Y**2``. The floor is ``(100 * eps)**2`` times that mean (the largest over the
+    groups and periods), which moves with the outcome's units.
+
+    With ``s_hat`` (the inverse propensities that scale Omega*(X)) the floor is per
+    unit. A unit far from a whole group in covariate space gets almost no kernel
+    weight on it, and next to a single unit of the group the local covariance is a
+    difference of two nearly equal numbers. Either way the matrix is empty although
+    the group's outcome changes vary, so the floor is also ``1e-12 * s_hat(X)`` times
+    the largest variance of a group's outcome changes.
+
+    Only the changes in the cell's moments count: ``Y_t - Y_1`` of the target cohort,
+    ``Y_t - Y_pre`` of the never treated and ``Y_pre - Y_1`` of the comparison cohorts.
+    """
+    t_col = period_to_col[target_t]
+    used = {(target_g, t_col, period_1_col)}
+    for gp, t_pre in valid_pairs:
+        pre_col = period_to_col[t_pre]
+        used.add((never_treated_val, t_col, pre_col))
+        if pre_col != period_1_col:
+            used.add((gp, pre_col, period_1_col))
+    sizes = {key: changes.size(*key) for key in used}
+    largest = max(size for size, _ in sizes.values())
+    floor: Union[float, np.ndarray] = (100.0 * np.finfo(float).eps) ** 2 * largest
+    if s_hat is not None:
+        for (group, _, _), (_, variance) in sizes.items():
+            if group in s_hat:
+                floor = np.maximum(floor, 1e-12 * s_hat[group] * variance)
+    return floor
+
+
+def weights_undefined(denominator, omega_size):
+    """True where ``1' Omega*^{-1} 1`` is not finite, or zero up to rounding (elementwise).
+
+    ``omega_size`` is the largest absolute entry of Omega*. The product has no
+    units and is at least 1 for a positive definite matrix.
+    """
+    defined = np.isfinite(denominator) & (np.abs(denominator) * omega_size >= 1e-15)
+    return np.logical_not(defined)
+
+
+def pinv_times_ones(omega: np.ndarray) -> np.ndarray:
+    """``1' Omega*^+`` for a singular Omega*, exactly zero if that is zero up to rounding.
+
+    When the ones vector lies in the null space (every row of Omega* sums to zero), the
+    product is a sum of large entries of the pseudoinverse that cancel, and rounding would
+    leave weights in the thousands. The row sums show it when they cancel exactly, the
+    eigenvectors also when they almost do: the ones vector has no part in the kept ones.
+    """
+    ones = np.ones(len(omega))
+    if np.max(np.abs(omega @ ones)) <= 1e-12 * np.max(np.abs(omega)):
+        return np.zeros(len(omega))
+    values, vectors = np.linalg.eigh(omega)
+    kept = np.abs(values) > 1e-15 * np.max(np.abs(values))
+    if np.sum((ones @ vectors[:, kept]) ** 2) <= 1e-8 * len(omega):
+        return np.zeros(len(omega))
+    return ones @ np.linalg.pinv(omega)
+
+
 def compute_efficient_weights(
     omega_star: np.ndarray,
     cond_threshold: float = 1e12,
     omega_ridge: float = 0.0,
+    zero_floor: float = 0.0,
 ) -> Tuple[np.ndarray, bool, float]:
     """Compute efficient weights from Omega* inverse (Eq 3.13 / 4.3).
 
@@ -499,6 +605,9 @@ def compute_efficient_weights(
         warning; ridge path only reports it via the returned cond.
     omega_ridge : float
         Relative ridge scale; 0 = legacy inv/pinv path.
+    zero_floor : float
+        A matrix with no entry above this is treated as zero (uniform weights
+        and a warning); see :func:`omega_zero_floor`. Default: exactly zero only.
 
     Returns
     -------
@@ -519,7 +628,8 @@ def compute_efficient_weights(
     used_pinv = False
 
     # Check for zero matrix
-    if np.allclose(omega_star, 0.0):
+    omega_size = float(np.max(np.abs(omega_star)))
+    if omega_size <= zero_floor:
         warnings.warn(
             "Omega* matrix is all zeros; using uniform weights.",
             UserWarning,
@@ -538,9 +648,9 @@ def compute_efficient_weights(
             # Unreachable for PSD Omega* with lam > 0; minimum-norm backstop.
             numerator = np.linalg.pinv(om_ridged) @ ones
         denominator = float(numerator @ ones)
-        if abs(denominator) < 1e-15:
+        if weights_undefined(denominator, omega_size):
             warnings.warn(
-                "Denominator of efficient weights is near zero; using uniform weights.",
+                "Denominator of efficient weights is near zero or not finite; using uniform weights.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -553,21 +663,20 @@ def compute_efficient_weights(
             UserWarning,
             stacklevel=2,
         )
-        omega_inv = np.linalg.pinv(omega_star)
+        numerator = pinv_times_ones(omega_star)  # shape (H,)
         used_pinv = True
     else:
         try:
-            omega_inv = np.linalg.inv(omega_star)
+            numerator = ones @ np.linalg.inv(omega_star)
         except np.linalg.LinAlgError:
-            omega_inv = np.linalg.pinv(omega_star)
+            numerator = pinv_times_ones(omega_star)
             used_pinv = True
 
-    numerator = ones @ omega_inv  # shape (H,)
     denominator = numerator @ ones  # scalar
 
-    if abs(denominator) < 1e-15:
+    if weights_undefined(denominator, omega_size):
         warnings.warn(
-            "Denominator of efficient weights is near zero; using uniform weights.",
+            "Denominator of efficient weights is near zero or not finite; using uniform weights.",
             UserWarning,
             stacklevel=2,
         )

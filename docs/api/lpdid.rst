@@ -59,7 +59,11 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    homogeneous covariate effects (online Appendix B.2.2) — the
    regression-adjustment path (``reweight=True``) is preferred for
    covariate-adjusted designs (it does not auto-switch; the default remains
-   ``reweight=False``, which emits the warning). The ``time`` column must be
+   ``reweight=False``, which emits the warning). With ``reweight=True``, a
+   horizon or pooled window whose clean controls do not cover the covariates of
+   the treated entries (for example a region without clean controls) is ``NaN``
+   with a warning, because its number would depend on how the covariates are
+   written. The ``time`` column must be
    numeric with integer-spaced periods (long differences use ``t-1`` / ``t+h``
    arithmetic on the labels); map irregular or datetime periods to consecutive
    integers first. The *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full

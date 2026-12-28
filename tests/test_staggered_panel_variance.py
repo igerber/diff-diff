@@ -185,6 +185,9 @@ class TestPanelVarianceUnidentified:
         est_kw = dict(estimation_method="reg")
         if route == "vectorized_nocov_boot":
             est_kw.update(n_bootstrap=99, seed=0)
+        if route in ("vectorized_cov_reg", "ipw_cov"):
+            # One control covers the treated units only if they share its value.
+            data["x"] = 0.5
         if route == "vectorized_cov_reg":
             kw = dict(covariates=["x"])
         if route == "ipw_cov":
@@ -194,36 +197,28 @@ class TestPanelVarianceUnidentified:
             est_kw = dict(estimation_method="ipw")
             kw = dict(survey_design=SurveyDesign(weights="w"))
         res, es, grp, caught = _fit(CallawaySantAnna(**est_kw), data, **kw)
-        # One control cannot identify [1, x] under reg: the point estimate is
-        # not asserted on that route (TODO.md, rank-deficient comparison
-        # regressions).
-        _assert_nan_cell(res, 2, 2, finite_effect=route != "vectorized_cov_reg")
+        _assert_nan_cell(res, 2, 2)
         _assert_nan_overall(res)
         _assert_nan_row(grp, "label", 2)
         _assert_nan_row(es, "event_time", 0)
-        if route.startswith("vectorized_nocov"):
+        if route.startswith("vectorized"):
             d = data.pivot(index="unit", columns="period", values="y")
             change = d[2] - d[1]
             g = data.groupby("unit").first_treat.first()
             ref = change[g == 2].mean() - change[g == 0].mean()
-        elif route == "vectorized_cov_reg":
-            # One control cannot identify [1, x]: the counterfactual depends on
-            # which column the rank rule drops, so the ATT is not pinned
-            # (TODO.md, rank-deficient comparison regressions).
-            ref = None
         else:
             ref = PINS[f"single_control_{route}"]
-        if ref is not None:
-            assert res.group_time_effects[(2, 2)]["effect"] == pytest.approx(ref, rel=1e-10)
+        assert res.group_time_effects[(2, 2)]["effect"] == pytest.approx(ref, rel=1e-10)
         assert len(_msgs(caught, NAN_MARKER)) == 1
         assert not _msgs(caught, UNDER_MARKER)
 
     @pytest.mark.parametrize("variant", ["dr", "survey_reg", "cluster_reg", "reg_error"])
     def test_single_control_general_route_raises(self, variant):
         # Fewer controls than outcome-regression parameters: the general route
-        # aborts the fit (tracked in #1333); the vectorized reg route fits
-        # the reduced design instead.
+        # aborts the fit; the vectorized reg route fits the reduced design instead.
+        # The treated units share the control's covariate value, so it covers them.
         data = single_control()
+        data["x"] = 0.5
         data["w"] = 1.0
         kw = dict(covariates=["x"])
         if variant == "dr":
@@ -543,14 +538,19 @@ class TestPanelVarianceUnidentified:
             _assert_nan_cell(res, 2, 2)
             assert len(_msgs(caught, NAN_MARKER)) == 1
 
-    def test_ipw_unconditional_fallback_not_flagged(self):
-        # Four positive-weight units and three dummies that tell them apart:
-        # the logit fails and pscore_fallback="unconditional" drops the
-        # covariates, so the comparison design's leverage is irrelevant and the
-        # cell matches the fit without covariates (ATT 3, SE 1).
+    def test_ipw_unconditional_fallback_not_flagged(self, monkeypatch):
+        # When the logit fails, pscore_fallback="unconditional" drops the
+        # covariates, so the comparison design's leverage (1 here: two units that
+        # a dummy tells apart) is irrelevant and the cell matches the fit
+        # without covariates (ATT 3, SE 1).
+
+        def fail(*args, **kwargs):
+            raise np.linalg.LinAlgError("no solution")
+
+        monkeypatch.setattr("diff_diff.staggered.solve_logit", fail)
         spec = [
-            (2, 1.0, (1, 0, 0), 3.0),
-            (2, 1.0, (0, 1, 0), 5.0),
+            (2, 1.0, (0, 0, 1), 3.0),
+            (2, 1.0, (0, 0, 0), 5.0),
             (0, 1.0, (0, 0, 1), 0.0),
             (0, 1.0, (0, 0, 0), 2.0),
             (0, 0.0, (1, 1, 1), 9.0),

@@ -2258,6 +2258,16 @@ def test_ic09_not_covered_paths_unchanged(name, label, ctor, data, kw):
         assert "IC-09" not in str(error)
 
 
+def test_ic25_fixed_effect_covariates():
+    df = pd.DataFrame({"firm": [1, 2], "year": [2010, 2011], "trend": [2010, 2011]})
+    keys = ("firm", "year")
+    with pytest.raises(ValueError, match="Est: Remove .* from covariates.*fixed effects") as exc:
+        check_inputs(df, owner="Est", key_columns=keys, fe_covariates=["year", "firm", "trend"])
+    assert "firm" in str(exc.value)
+    assert "year" in str(exc.value)
+    assert "trend" not in str(exc.value)
+
+
 class TestIC09Boundary:
     def _panel(self, **extra):
         return pd.DataFrame({"u": [1, 1, 2, 2], "t": [1, 2, 1, 2], "y": [0.0, 1.0, 2.0, 3.0]})
@@ -5299,17 +5309,11 @@ def test_covariate_large_level(path, kind):
     _check_covariate(path, kind, 1e-6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ResultMoved,
-    reason="TODO.md, CallawaySantAnna: an ATT that depends on how the covariates are written",
-)
 @pytest.mark.parametrize("shift", [0.0, 2.0])
 def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support(shift):
     """Every comparison unit has one covariate value, so the effect is not identified.
 
-    The fit should refuse and say so, or give NaN in every field. Today it gives a number
-    that ``shift`` changes.
+    A number would change with ``shift``, so the fit refuses and says why.
     """
     rng = np.random.default_rng(0)
     unit, time = np.repeat(np.arange(80), 2), np.tile([1, 2], 80)
@@ -5318,23 +5322,8 @@ def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support
     y = x * time + 2.0 * (treated & (time == 2)) + rng.normal(size=160)
     data = pd.DataFrame(dict(unit=unit, time=time, outcome=y, x=x + shift, first_treat=2 * treated))
     kw = dict(RECIPES["CallawaySantAnna"][0][3], covariates=["x"])
-    try:
-        result = _fit("CallawaySantAnna", dict(estimation_method="reg"), data, kw)
-    except ValueError as exc:
-        if re.search("identif|support", str(exc)):
-            return
-        raise
-    if np.isfinite(result.att):
-        raise ResultMoved(f"an effect that is not identified: {result.att}")
-    assert np.isnan(result.att) and np.isnan(result.se)
-    assert_nan_inference(
-        dict(
-            se=result.se,
-            t_stat=result.t_stat,
-            p_value=result.p_value,
-            conf_int=result.conf_int,
-        )
-    )
+    with pytest.raises(ValueError, match="do not cover the covariates"):
+        _fit("CallawaySantAnna", dict(estimation_method="reg"), data, kw)
 
 
 def test_wooldridge_undemeaned_covariates_depend_on_the_level():
