@@ -298,7 +298,7 @@ def _is_linear(d: np.ndarray, dy: np.ndarray) -> bool:
     x = d - d.mean()
     y = dy - dy.mean()
     slope = float(x @ y) / float(x @ x) if np.any(x) else 0.0
-    return bool(np.max(np.abs(y - slope * x)) <= 1e-12 * np.max(np.abs(dy)))
+    return bool(np.max(np.abs(y - slope * x)) <= 1e-14 * np.max(np.abs(dy)))
 
 
 def _dose_shortage(d: np.ndarray, d_lower: float, kernel: str) -> Optional[str]:
@@ -1369,9 +1369,12 @@ def _is_later(time: pd.Series, a: Any, b: Any) -> bool:
     if isinstance(time.dtype, pd.CategoricalDtype):
         categories = time.cat.categories
         return bool(time.cat.ordered and categories.get_loc(a) > categories.get_loc(b))
-    if pd.api.types.is_numeric_dtype(time) or pd.api.types.is_datetime64_any_dtype(time):
+    if isinstance(a, str) or isinstance(b, str):
+        return False
+    try:
         return bool(a > b)
-    return False
+    except TypeError:
+        return False
 
 
 def _validate_had_panel(

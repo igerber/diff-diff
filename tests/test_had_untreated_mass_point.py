@@ -127,11 +127,12 @@ class TestTooFewDoses:
         assert FEW not in str(error.value)
 
     @pytest.mark.parametrize("event_study", [False, True])
-    def test_a_pilot_that_divides_by_zero_names_the_doses(self, event_study):
+    @pytest.mark.parametrize("shift", [0.0, 1e12])
+    def test_a_pilot_that_divides_by_zero_names_the_doses(self, shift, event_study):
         """Rounding error lets the pilot run; the bandwidth formula then divides by 0."""
         dose, change = _sample(50, 2, 0.0, seed=10)
         with pytest.raises(ValueError, match=FEW):
-            _fit(_panel(np.round(dose / 0.125) * 0.125, change, event_study))
+            _fit(_panel(np.round(dose / 0.125) * 0.125, change + shift, event_study))
 
     @pytest.mark.parametrize("event_study", [False, True])
     @pytest.mark.parametrize("untreated", [1, 5])
@@ -424,19 +425,23 @@ class TestUntreatedMassPoint:
         with pytest.raises(ValueError, match="no unit with positive weight is treated"):
             _fit(panel, design="mass_point", survey_design=SurveyDesign(weights="w"))
 
-    @pytest.mark.parametrize("labels", ["integer", "date", "ordered"])
+    @pytest.mark.parametrize("labels", ["integer", "object", "date", "elapsed", "ordered"])
     @pytest.mark.parametrize("lowest", [0.0, 0.5])
     def test_a_panel_in_which_treatment_ends_is_refused(self, lowest, labels):
         dose, change = _sample(100, 30, 0.5)
         panel = _panel(np.maximum(dose, lowest), change)
         periods = {
             "integer": [1, 2],
+            "object": [1, 2],
+            "elapsed": list(pd.to_timedelta([1, 2], unit="D")),
             "date": list(pd.to_datetime(["2020-01-01", "2021-01-01"])),
             "ordered": ["z", "a"],
         }[labels]
 
         def relabel(first, second):
             period = panel.period.map({1: first, 2: second})
+            if labels == "object":
+                period = period.astype(object)
             if labels == "ordered":
                 period = period.astype(pd.CategoricalDtype(periods, ordered=True))
             return panel.assign(period=period)
