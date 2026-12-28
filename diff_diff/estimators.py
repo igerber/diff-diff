@@ -178,7 +178,7 @@ class DifferenceInDifferences(BaseEstimator):
           ``conley_coords=(lat_col, lon_col)``, ``conley_cutoff_km=<float>``,
           and ``conley_lag_cutoff=<int>`` on the constructor; pass
           ``unit=<col>`` as a fit-time kwarg to :meth:`fit` (NOT on
-          ``__init__``; unused unless Conley is set; not part of
+          ``__init__``; required with Conley; not part of
           ``get_params()`` / ``set_params()``), and on a panel with more than
           two periods ``time=<calendar col>``. The block-decomposed panel
           sandwich (matches R ``conleyreg`` with ``lag_cutoff > 0``) sums
@@ -224,7 +224,7 @@ class DifferenceInDifferences(BaseEstimator):
         and ``conley_lag_cutoff=<int>`` on the constructor; the ``unit``
         identifier (and, on a panel with more than two periods, the calendar
         column ``time``) is passed as a fit-time arg to ``fit(...)`` (NOT on
-        ``__init__``) - ``unit`` is unused unless ``vcov_type="conley"`` and is
+        ``__init__``) - ``unit`` is required only with ``vcov_type="conley"`` and is
         therefore not part of ``get_params()`` / ``set_params()`` (which
         return constructor-arg dicts). The block-decomposed panel sandwich
         (matching R ``conleyreg`` with ``lag_cutoff > 0``) sums within-period
@@ -528,7 +528,7 @@ class DifferenceInDifferences(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             key_columns=keys,
-            # The unit column identifies units only for the panel Conley sandwich.
+            # Only the panel Conley sandwich requires the unit column.
             unit=unit if self.vcov_type == "conley" else None,
         )
 

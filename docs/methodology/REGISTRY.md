@@ -8982,7 +8982,7 @@ Newey-West-style Bartlett temporal HAC on panel data.
 **Panel API restrictions (Phase 2 + Wave A):**
 - `DifferenceInDifferences(vcov_type="conley")` is supported (Wave A #118):
   pass `unit=<col>` as a fit-time argument to `fit(...)` (NOT on `__init__`;
-  unused unless Conley is set), and `time=<calendar col>` on panels with more than
+  required with Conley, optional otherwise), and `time=<calendar col>` on panels with more than
   two periods. DiD uses the same panel block-decomposed sandwich as TWFE.
 - **Note (calendar of static fits):** `DifferenceInDifferences` and static
   `TwoWayFixedEffects` are fitted with a 0/1 `post` column, which is the calendar
@@ -9251,7 +9251,7 @@ by `K(d_ii / h) < 1` and silently misstate Conley SEs. Built-in
 metrics (`"haversine"`, `"euclidean"`) satisfy this by construction.
 
 **Edge cases / restrictions:**
-- `DifferenceInDifferences(vcov_type="conley")` is supported (Wave A #118): pass `unit=<col>` to `fit(...)` (NOT on `__init__`; unused unless Conley is set; not part of `get_params()` / `set_params()`).
+- `DifferenceInDifferences(vcov_type="conley")` is supported (Wave A #118): pass `unit=<col>` to `fit(...)` (NOT on `__init__`; required with Conley, optional otherwise; not part of `get_params()` / `set_params()`).
 - `TwoWayFixedEffects` (both modes) / `DifferenceInDifferences` `+ vcov_type="conley"` without `conley_lag_cutoff` → `ValueError`.
 - `DifferenceInDifferences` / static `TwoWayFixedEffects` `(vcov_type="conley")` without `time=` when a unit has several rows with one `post` value → `ValueError`; `time=` on a static fit without Conley → `ValueError`.
 - `DifferenceInDifferences` / the TWFE event-study `spec="pooled"` lane (which otherwise runs without a unit id) `(vcov_type="conley")` without `unit=` at fit-time → `ValueError`.

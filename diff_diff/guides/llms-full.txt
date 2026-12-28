@@ -3368,7 +3368,7 @@ modes:
 
 `DifferenceInDifferences(vcov_type="conley").fit(..., unit="<col>")` is
 supported. `unit` is a fit-time kwarg (NOT on `__init__`;
-unused unless Conley is set; not part of `get_params()` / `set_params()`)
+required with Conley, optional otherwise; not part of `get_params()` / `set_params()`)
 mirroring `TwoWayFixedEffects.fit(unit=...)`. On a panel that spans more than
 two dates, static fits of both classes also need `time="<calendar col>"`: the
 0/1 `post` column does not say which rows belong to the same period.
