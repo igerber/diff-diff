@@ -1123,7 +1123,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             and direction of the first switch) identify the coefficient;
             it is NaN, with a warning, where there are none, and its
             inference is NaN, with a warning, where one switcher alone
-            identifies it (no other group differs from its cohort).
+            identifies it (no other group differs from its cohort), or under
+            ``survey_design`` the switchers of one PSU (with replicate
+            weights, those with the same replicate factors).
             Switchers
             without an observed comparison group at the horizon (for a
             placebo lag, at the mirrored horizon) are left out, as in R.
@@ -4640,7 +4642,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             warnings.warn(
                 f"heterogeneity: no standard error for {_het_saturated[:5]}. "
                 f"One switching group (with a survey design, the groups of one "
-                f"PSU) alone identifies the coefficient: without it, the "
+                f"PSU, or with the same replicate factors) alone identifies the "
+                f"coefficient: without it, the "
                 f"covariate does not vary within switching cohorts, or hardly "
                 f"does. The data then do not show how uncertain the "
                 f"coefficient is. The coefficient is reported; its standard error "
@@ -5560,6 +5563,44 @@ def _one_psu_identifies(
     return False
 
 
+def _replicate_group_psus(
+    resolved: Any, rows: np.ndarray, group: np.ndarray, weights: np.ndarray, n_groups: int
+) -> np.ndarray:
+    """Per group, a code for the groups with the same replicate factors.
+
+    The replicate variance of group scores depends on their totals over these groups
+    only, as the Taylor variance depends on the totals of the PSUs. ``rows`` are the
+    observations with a positive weight and ``group`` their groups. The code is -1 for
+    groups without such rows and for those that no replicate moves: like a PSU drawn
+    with certainty, they add no sampling variance by design.
+    """
+    codes = np.full(n_groups, -1, dtype=np.int64)
+    replicates = np.asarray(resolved.replicate_weights, dtype=np.float64)
+    columns = _variance_replicate_columns(resolved)
+    assert columns is not None
+    columns = columns[np.asarray((replicates > 0).any(axis=0))[columns]]
+    if not len(columns) or not len(rows):
+        return codes
+    present, cell = np.unique(group[rows], return_inverse=True)
+    # Columns with scale zero are not in the variance and cannot tell PSUs apart
+    unit, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
+    of_group = np.bincount(cell, weights=weights[rows])
+
+    def factor(r: int) -> np.ndarray:
+        in_replicate = replicates[rows, r] * (1.0 if resolved.combined_weights else weights[rows])
+        return np.bincount(cell, weights=in_replicate) / of_group
+
+    center = np.ones(len(present))
+    if not resolved.mse:
+        center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
+    moved = np.zeros(len(present), dtype=bool)
+    for r in columns:
+        value = factor(r)
+        moved |= np.abs(value - center) > _SAME_FACTOR * np.maximum(value, center)
+    codes[present] = np.where(moved, unit, -1)
+    return codes
+
+
 def _psu_drawn_with_certainty(resolved: Any, psu_codes: np.ndarray) -> np.ndarray:
     """Per PSU code, whether it adds no sampling variance by design.
 
@@ -5742,8 +5783,8 @@ def _compute_heterogeneity_test(
         within cohorts.
     saturated : list[str], optional
         Receives a label for each horizon at which one switcher, or with a
-        survey design the switchers of one PSU, alone identifies the
-        coefficient.
+        survey design the switchers of one PSU (with replicate weights, those
+        with the same replicate factors), alone identifies the coefficient.
     label : str
         Prefix of these labels.
 
@@ -5808,10 +5849,14 @@ def _compute_heterogeneity_test(
         for i, gid in enumerate(gid_list):
             mask_g = (obs_gids_raw == gid) & valid
             W_g_all[i] = obs_w_raw[mask_g].sum()
-        # PSU of each cell, -1 when it has several or none. Replicate designs
-        # have no PSUs.
-        psu_codes = None if resolved.psu is None else pd.factorize(np.asarray(resolved.psu))[0]
-        if psu_codes is not None:
+        # PSU of each cell, -1 when it has several or none
+        cell_psu: Optional[np.ndarray] = None
+        if getattr(resolved, "uses_replicate_variance", False):
+            rows = np.flatnonzero(valid & (obs_w_raw > 0))
+            group_psu = _replicate_group_psus(resolved, rows, row_g, obs_w_raw, n_groups)
+            cell_psu = np.tile(group_psu[:, None], n_periods)
+        elif resolved.psu is not None:
+            psu_codes = pd.factorize(np.asarray(resolved.psu))[0]
             cell_psu = _single_code_per_cell(
                 psu_codes, row_g, row_t, valid & (obs_w_raw > 0), (n_groups, n_periods)
             )
@@ -5820,7 +5865,7 @@ def _compute_heterogeneity_test(
             cell_psu[(cell_psu >= 0) & certain[cell_psu]] = -1
     else:
         df_s = None
-        psu_codes = None
+        cell_psu = None
 
     # Iterate forward (1..L_max) and backward placebo (-1..-placebo)
     # horizons in a single loop. Backward horizons emit "placebo
@@ -5944,7 +5989,7 @@ def _compute_heterogeneity_test(
         x_only = np.sort(x_net[cohort_idx == varying[0]])
         others_spread = min(x_only[-1] - x_only[1], x_only[-2] - x_only[0])
         exact_fit = len(varying) == 1 and others_spread <= x_cutoff
-        if use_survey and not exact_fit and psu_codes is not None:
+        if not exact_fit and cell_psu is not None:
             # The same holds for the total of a PSU, the unit of the design-based
             # variance, when X_g varies within cohorts through its groups only.
             out_cols = first_switch_idx[eligible] - 1 + l_h
@@ -7058,7 +7103,11 @@ def _linked(factors: np.ndarray) -> np.ndarray:
 
 
 def _replicate_units(
-    resolved: Any, rows: np.ndarray, cell: np.ndarray, weights: np.ndarray
+    resolved: Any,
+    rows: np.ndarray,
+    cell: np.ndarray,
+    weights: np.ndarray,
+    compare: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, Any]:
     """Survey units of a replicate design, for the cells ``cell`` of its
     ``rows``. Returns the unit of each cell and, per unit and replicate, what
@@ -7068,8 +7117,8 @@ def _replicate_units(
 
     A cell enters a replicate with its weight-averaged factor. Two cells agree
     when their factors differ by at most ``_SAME_FACTOR`` of the larger one in
-    every replicate, as after rounding of the weights; cells that agree move
-    together, like one PSU. If A agrees with B and B with C, all three form a
+    every replicate (or in the columns ``compare``), as after rounding of the
+    weights; cells that agree move together, like one PSU. If A agrees with B and B with C, all three form a
     unit even if A and C do not agree, so the units do not depend on the order
     of the cells. A unit has the midpoint of its smallest and largest factor."""
     from diff_diff.survey import _replicate_term_factors
@@ -7078,6 +7127,7 @@ def _replicate_units(
     assert active is not None
     n_rep = resolved.n_replicates
     all_weights = np.asarray(resolved.replicate_weights, dtype=np.float64)
+    compared = np.arange(n_rep) if compare is None else compare
     w_cell = np.bincount(cell, weights=weights)
     n_cells = len(w_cell)
 
@@ -7095,7 +7145,7 @@ def _replicate_units(
     # First split at gaps between neighbours, one replicate at a time: cells that
     # agree are never separated here.
     unit = np.zeros(n_cells, dtype=np.int64)
-    for r in range(n_rep):
+    for r in compared:
         factor = cell_factor(r)
         order = np.lexsort((factor, unit))
         low, high = factor[order[:-1]], factor[order[1:]]
@@ -7111,12 +7161,12 @@ def _replicate_units(
     by_unit = np.argsort(unit, kind="stable")
     starts = np.flatnonzero(np.diff(unit[by_unit], prepend=-1))
     mixed = np.zeros(len(starts), dtype=bool)
-    for r in range(n_rep):
+    for r in compared:
         low, high = ranges(r)
         mixed |= high - low > _SAME_FACTOR * high
     if mixed.any():
         cells = np.flatnonzero(mixed[unit])
-        factors = np.column_stack([cell_factor(r)[cells] for r in range(n_rep)])
+        factors = np.column_stack([cell_factor(r)[cells] for r in compared])
         for u in np.flatnonzero(mixed):
             inside = np.flatnonzero(unit[cells] == u)
             unit[cells[inside]] = unit.max() + 1 + _linked(factors[inside])
