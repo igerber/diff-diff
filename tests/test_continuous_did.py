@@ -2474,7 +2474,10 @@ class TestLeverageCorrection:
                 data, None, design, treatment_type="discrete", n_bootstrap=n_boot, seed=1
             )
             assert res.dose_response_att.effects[0] == pytest.approx(2.0)
-            assert np.isnan(res.dose_response_att.se[0])
+            # Rounding decides between exactly 0 and a tiny value, reported as NaN.
+            row = res.dose_response_att.to_dataframe().iloc[0]
+            assert row["se"] == 0 or np.isnan(row["se"])
+            assert np.isnan([row["conf_int_lower"], row["conf_int_upper"], row["p_value"]]).all()
 
     @pytest.mark.parametrize("n_boot", [0, 199])
     @pytest.mark.parametrize("step", [2.0**-10, 2.0**-16, 2.0**-20])
