@@ -285,7 +285,7 @@ def plot_event_study(
     if results is not None:
         from diff_diff.lwdid_results import LWDiDResults as _LWDiDResults
 
-        if isinstance(results, _LWDiDResults) and results.event_study_effects is not None:
+        if isinstance(results, _LWDiDResults) and results.event_study_effects:
             # LWDiD stores reference periods separately from the estimates.
             # Use its table for plotting, but name the fit in any alpha warning.
             results = results.aggregate("event_study")

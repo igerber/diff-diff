@@ -4421,6 +4421,23 @@ class TestReviewRound16Guards:
         assert np.isnan(res_cl.att)
         assert res_cl.cluster_name == "cl"
 
+    def test_plot_of_a_fit_without_effects_raises(self):
+        # One pre-period: detrending is undefined, so there is only a reference period.
+        pytest.importorskip("matplotlib")
+        from diff_diff import plot_event_study
+
+        rows = [
+            dict(unit=u, time=t, treat=int(u < 4 and t >= 3), y=float(u % 3 + t))
+            for u in range(8)
+            for t in range(2, 7)
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = LWDiD(rolling="detrend").fit(pd.DataFrame(rows), **self.KW)
+        assert result.event_study_effects == {}
+        with pytest.raises(ValueError, match="No valid data to plot"):
+            plot_event_study(result, show=False)
+
 
 class TestReviewRound17Guards:
     """Local-review round 17: the RA gates used matrix_rank's looser
