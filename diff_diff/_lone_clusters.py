@@ -249,9 +249,9 @@ class LoneSides:
         compare without one cluster or unit.
 
         ``means`` holds a code by row: which period or cell effect the row has next to its
-        ``unit_effects``. ``own`` is the cohort by row: for an effect on a cohort only the
-        rows of the others are left out, as its treated side is a question of its own. Rows
-        that the survey design fixes always stay.
+        ``unit_effects``. ``own`` is the cohort by row: for an effect on a cohort its own rows
+        are the treated side and all others the comparison side, and each is left out on its
+        own. Rows that the survey design fixes always stay.
         """
         assert self._effects is not None
         at = np.flatnonzero(self._used)
@@ -268,12 +268,16 @@ class LoneSides:
             for one in labels:
                 if one > codes.max(initial=-1):
                     continue  # the rows that always stay
-                cohorts = np.unique(cohort[label == one])
-                # The same rows go for every cohort without a row of this label
-                for spared in [None, *cohorts]:
-                    left = open_rows & ~((label == one) & (cohort != spared))
-                    linked = _linked(group[left], set_of[mean[left]], n)[set_of]
-                    found.without.append((level, spared, set(cohorts), linked))
+                rows = label == one
+                whole = _linked(group[open_rows & ~rows], set_of[mean[open_rows & ~rows]], n)
+                found.whole.append((level, one, whole[set_of]))
+                members = np.unique(cohort[rows])
+                for g in members if len(members) > 1 else ():
+                    for side, gone in (("treated", cohort == g), ("comparison", cohort != g)):
+                        left = open_rows & ~(rows & gone)
+                        linked = _linked(group[left], set_of[mean[left]], n)[set_of]
+                        found.part[side, len(found.whole) - 1, g] = linked
+                found.cohorts.append(set(members))
         return found
 
     def check_effects(
@@ -319,18 +323,27 @@ class Links:
 
     def __init__(self, linked: np.ndarray) -> None:
         self._linked = linked  #: by mean: the number of the set that is linked with it
-        #: level, cohort whose rows stay (None: of no cohort in the next), its cohorts, sets
-        self.without: List[Tuple[str, Any, Set[Any], np.ndarray]] = []
+        self.whole: List[Tuple[str, int, np.ndarray]] = []  #: level, label, sets without it
+        self.cohorts: List[Set[Any]] = []  #: the cohorts of each of these labels
+        #: side, label, cohort: the sets without its rows on this side of the cohort's effects
+        self.part: Dict[Tuple[str, int, Any], np.ndarray] = {}
 
-    def single(self, cell: int, period: int, cohort: Any) -> Optional[str]:
-        """The level on which a single label of other cohorts is needed for this effect."""
+    def needed(self, side: str, cell: int, period: int, cohort: Any) -> Set[Tuple[str, int]]:
+        """Level and label of all without whose rows on this side the effect is lost."""
+        found: Set[Tuple[str, int]] = set()
         if self._linked[cell] != self._linked[period]:
-            return None  # not identified in the first place
-        for level, spared, cohorts, linked in self.without:
-            applies = spared == cohort if cohort in cohorts else spared is None
-            if applies and linked[cell] != linked[period]:
-                return level
-        return None
+            return found  # not identified in the first place
+        for i, (level, label, linked) in enumerate(self.whole):
+            if (side, i, cohort) in self.part:
+                linked = self.part[side, i, cohort]
+            elif (cohort in self.cohorts[i]) != (side == "treated"):
+                continue  # no row on this side
+            if linked[cell] != linked[period]:
+                found.add((level, label))
+        return found
+
+    def identified(self, cell: int, period: int) -> bool:
+        return bool(self._linked[cell] == self._linked[period])
 
 
 def _linked(group: np.ndarray, mean: np.ndarray, n_means: int) -> np.ndarray:

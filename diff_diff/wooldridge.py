@@ -2958,9 +2958,9 @@ class WooldridgeDiD(BaseEstimator):
         """The estimates of this fit, and of any later ``aggregate()``, that rest on one
         cluster or unit on a side, keyed by (kind, key) as in ``RoundingScreen``.
 
-        The treated side pools the cohorts of an estimate. The comparison side is judged in
-        every cell: whether the data identify its effect without any one cluster or unit of the
-        other cohorts.
+        A cell needs a cluster or unit if the data do not identify its effect without it. An
+        average rests on one of the treated side if all its cells need that one, and on one of
+        the comparison side if any of its cells does.
         """
         cohorts, periods = sample[cohort].to_numpy(), sample[time].to_numpy()
         units = sample[unit].to_numpy()
@@ -2984,19 +2984,12 @@ class WooldridgeDiD(BaseEstimator):
             design=design,
             rows=rows,
         )
-        cohorts, periods, used = cohorts[rows], periods[rows], weights[rows] > 0
-        own_cells = self.control_group == "never_treated" and self.method == "ols"
+        cohorts, periods = cohorts[rows], periods[rows]
         cohort_names, of_cohort = np.unique(cohorts, return_inverse=True)
         period_names, of_period = np.unique(periods, return_inverse=True)
         row_of, column_of = (
             {name: i for i, name in enumerate(names)} for names in (cohort_names, period_names)
         )
-        # By cohort and period: observed, but no cell of its own. For a fit with own_cells this
-        # is one reference period, for the others the periods before treatment.
-        left_out = np.zeros((len(cohort_names), len(period_names)), dtype=bool)
-        left_out[of_cohort[used], of_period[used]] = True
-        for g, t in cells:
-            left_out[row_of[g], column_of[t]] = False
         of_both = of_cohort * len(period_names) + of_period
 
         estimates: Dict[Tuple[str, Any], List[Tuple[Any, Any]]] = {("overall", None): []}
@@ -3008,24 +3001,6 @@ class WooldridgeDiD(BaseEstimator):
                 estimates.setdefault(("group", g), []).append((g, t))
                 estimates.setdefault(("period", t), []).append((g, t))
 
-        def treated_side(members: List[Tuple[Any, Any]]) -> Optional[LoneSide]:
-            in_target = np.zeros_like(left_out)
-            for g, t in members:
-                in_target[row_of[g], column_of[t]] = True
-            pooled = np.isin(cohort_names, [g for g, _ in members])
-            target = in_target.ravel().take(of_both)
-            base = (left_out & pooled[:, None]).ravel().take(of_both)
-            key = tuple(members)
-            lone.check_side(
-                key,
-                "treated",
-                pooled.take(of_cohort),
-                target,
-                ~target if own_cells else base,
-                reference=base if own_cells else None,
-            )
-            return lone.withheld.get(key)
-
         # A mean for every period and, on top, one for every cell
         n_periods = len(period_names)
         cell_mean = {cell: n_periods + i for i, cell in enumerate(cells)}
@@ -3033,21 +3008,30 @@ class WooldridgeDiD(BaseEstimator):
         for (g, t), mean in cell_mean.items():
             means[row_of[g], column_of[t]] = mean
         links = lone.links(means.ravel().take(of_both), cohorts, n_periods + len(cells))
-        single = {
-            (g, t): links.single(cell_mean[g, t], column_of[t], g) for g, t in dict.fromkeys(cells)
+        needed = {
+            side: {
+                (g, t): links.needed(side, cell_mean[g, t], column_of[t], g)
+                for g, t in dict.fromkeys(cells)
+            }
+            for side in ("treated", "comparison")
         }
 
-        def comparison_side(members: List[Tuple[Any, Any]]) -> Optional[LoneSide]:
-            of_cells = [single[cell] for cell in members]
-            level = next((name for name in of_cells if name is not None), None)
-            if level is None:
+        def side_of(members: List[Tuple[Any, Any]]) -> Optional[LoneSide]:
+            members = [
+                (g, t) for g, t in members if links.identified(cell_mean[g, t], column_of[t])
+            ]
+            if not members:
                 return None
-            return LoneSide("comparison", level, "" if None not in of_cells else "period")
+            in_all = set.intersection(*(needed["treated"][cell] for cell in members))
+            if in_all:
+                return LoneSide("treated", min(in_all)[0])
+            of_cells = [needed["comparison"][cell] for cell in members]
+            found = next((labels for labels in of_cells if labels), None)
+            if found is None:
+                return None
+            return LoneSide("comparison", min(found)[0], "" if all(of_cells) else "period")
 
-        sides = {
-            label: treated_side(members) or comparison_side(members)
-            for label, members in estimates.items()
-        }
+        sides = {label: side_of(members) for label, members in estimates.items()}
         return {label: side for label, side in sides.items() if side is not None}
 
     def _count_control_units(self, sample: pd.DataFrame, unit: str, cohort: str, time: str) -> int:

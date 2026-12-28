@@ -1320,12 +1320,18 @@ def test_links_against_the_rank_of_the_design(kind):
         links = LoneSides(cohort > 0, {"x": label}, unit_effects=group).links(mean, cohort, 3 * t)
         for cell in np.unique(mean[treated]):
             g, at = (3 if cell >= 2 * t else 2), cell % t
-            needed = identified(group, mean, cell, at, 3 * t) and not all(
-                identified(group[left], mean[left], cell, at, 3 * t)
-                for left in ((label != x) | (cohort == g) for x in np.unique(label))
-            )
-            assert (links.single(cell, at, g) is not None) == needed
-            found, checked = found + needed, checked + 1
+            whole = identified(group, mean, cell, at, 3 * t)
+            assert links.identified(cell, at) == whole
+            for side, spared in (("treated", cohort != g), ("comparison", cohort == g)):
+                needed = [
+                    x
+                    for x in np.unique(label)
+                    for left in [(label != x) | spared]
+                    if whole and not identified(group[left], mean[left], cell, at, 3 * t)
+                ]
+                codes = pd.unique(label)  # the check numbers the labels as they come
+                assert {codes[c] for _, c in links.needed(side, cell, at, g)} == set(needed)
+                found, checked = found + bool(needed), checked + 1
     assert found > 20 and checked - found > 20
 
 
@@ -1365,7 +1371,8 @@ def test_etwfe_units_without_a_baseline_row(method):
     with pytest.warns(UserWarning, match="treated side"):
         # one unit has all baseline rows of the cohort, with either kind of effect
         assert np.isnan(etwfe(df, method=method).se)
-    # one unit has all target rows of the last period, with a baseline or without
+    # two units in the last period, one without a baseline: it is linked to that by the others
+    # in the periods before, so the effect does not need either
     late = make_panel(5, 12).assign(y=lambda x: np.exp(x.y))
     late = late[
         ~((late.unit == 0) & (late.t < 4)) & ~((late.d == 1) & (late.unit > 1) & (late.t == 6))
@@ -1373,7 +1380,25 @@ def test_etwfe_units_without_a_baseline_row(method):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         cells = etwfe(late, method=method).group_time_effects
-    assert np.isnan(cells[(4, 6)]["se"]) == (method == "ols")
+    assert np.isfinite(cells[(4, 6)]["se"])
+    late = late[(late.unit != 1) | (late.t < 6)]
+    with pytest.warns(UserWarning, match="treated side"):
+        cells = etwfe(late, method=method).group_time_effects
+    assert np.isnan(cells[(4, 6)]["se"])
+
+
+@pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
+@pytest.mark.parametrize("others, withheld", [(0, True), (1, False)])
+def test_etwfe_one_treated_unit_links_the_later_periods(control_group, others, withheld):
+    """Ten treated units leave after period 2 and ten enter in 3; one is seen in both."""
+    seen = [(0, (1, 2, 3, 4))] * 20 + [(2, (1, 2))] * 10 + [(2, (3, 4))] * 10
+    seen += [(2, (2, 3))] + [(2, (1, 2, 3, 4))] * others
+    rows = [(unit, t, g) for unit, (g, periods) in enumerate(seen) for t in periods]
+    df = pd.DataFrame(rows, columns=["unit", "t", "g"])
+    df["y"] = np.random.default_rng(0).normal(size=len(df))
+    result, told = fit_with_warnings(lambda d: etwfe(d, control_group=control_group), df)
+    assert len(told) == withheld and np.isfinite(result.se)  # the overall effect has period 2
+    assert withheld_keys(result.group_time_effects) == ({(2, 3), (2, 4)} if withheld else set())
 
 
 def test_etwfe_each_cohort_has_its_own_reference_period():
