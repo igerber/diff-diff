@@ -1193,7 +1193,7 @@ class LWDiD(BaseEstimator):
             )
 
         # Panel balance check
-        obs_per_unit = df.groupby(unit)[time].nunique()
+        obs_per_unit = df.groupby(unit, observed=True)[time].nunique()
         n_periods = df[time].nunique()
         n_short = (obs_per_unit < n_periods).sum()
         if n_short > 0:

@@ -316,6 +316,12 @@ class TestValidateDidData:
         assert result["valid"] is True
         assert len(result["warnings"]) == 1
         assert f"{n_short} of 3 units have fewer than 3 periods" in result["warnings"][0]
+        # balance_panel() would leave nothing when no unit is complete.
+        assert ("balance_panel()" in result["warnings"][0]) == (n_short < 3)
+        # A category without rows is not a unit.
+        df["unit"] = pd.Categorical(df["unit"], categories=[1, 2, 3, 4])
+        again = validate_did_data(df, "y", "treated", "time", unit="unit", raise_on_error=False)
+        assert again["warnings"] == result["warnings"]
 
 
 class TestSummarizeDidData:
