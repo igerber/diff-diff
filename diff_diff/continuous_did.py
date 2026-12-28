@@ -1465,7 +1465,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Under both options post-treatment cells are measured from the last
         observed period before ``g - anticipation``. ``"universal"`` uses that
         period for pre-treatment cells too; ``"varying"`` uses the last
-        observed period before ``t``.
+        observed period before ``t``. In a bootstrapped event study, an event
+        time containing only reference cells has effect zero and NaN inference.
     alpha : float, default=0.05
         Significance level for confidence intervals.
     n_bootstrap : int, default=0
@@ -4892,6 +4893,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "beta_hat": beta_hat,
             "n_treated": n_treated,
             "n_control": n_control,
+            "_is_reference": t == base_t,
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
             "_outcome_scale": outcome_scale(scale_parts),
@@ -5310,7 +5312,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         boot_att_d = original_att_d + draws[:, 2 : 2 + n_grid]
         boot_acrt_d = original_acrt_d + draws[:, 2 + n_grid :]
 
-        es_keys = sorted(event_study_effects.keys()) if event_study_effects else []
+        # Reference-only rows keep their initial NaN inference. A reference
+        # sharing a bin with an estimated cell still enters its influence.
+        estimated_periods = {t - g for (g, t), r in gt_results.items() if not r["_is_reference"]}
+        es_keys = sorted(estimated_periods.intersection(event_study_effects or {}))
         boot_es: Dict[int, np.ndarray] = {}
         es_withheld: set = set()
         for e in es_keys:
