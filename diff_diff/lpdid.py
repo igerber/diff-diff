@@ -984,8 +984,8 @@ class LPDiD(BaseEstimator):
                 sample = sample.loc[~unsupported].copy()
                 if weight is not None and bool(outside.any()):
                     # Outside the estimation domain, but their PSUs were sampled.
-                    sample[weight] = sample[weight].astype(float).mask(
-                        outside[~unsupported].to_numpy(), 0.0
+                    sample[weight] = (
+                        sample[weight].astype(float).mask(outside[~unsupported].to_numpy(), 0.0)
                     )
                 n_obs = int(len(sample))
                 if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
