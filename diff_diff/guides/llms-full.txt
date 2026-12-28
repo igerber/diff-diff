@@ -982,7 +982,7 @@ HeterogeneousAdoptionDiD(
     d_lower: float | None = None,      # Support infimum; auto-detected when None
     kernel: str = "epanechnikov",      # Local-linear kernel
     alpha: float = 0.05,
-    vcov_type: str | None = None,      # Mass-point only: "classical" (default) or "hc1"
+    vcov_type: str | None = None,      # Mass-point only: "classical" (default at d_lower > 0) or "hc1" (default at d_lower = 0)
     cluster: str | None | False = None,  # Cluster column for cluster-robust SEs (all designs; event-study adds a cluster-robust sup-t band); False = accepted no-op. cluster= + survey_design= rejected
     n_bootstrap: int = 999,            # Multiplier-bootstrap iterations for sup-t bands (event-study, when weighted/survey OR clustered)
     seed: int | None = None,
@@ -1044,7 +1044,9 @@ print(es.aggregate('event_study').to_dataframe())   # unified EventStudyResults 
 
 **Staggered panels.** On multi-cohort multi-period panels (the event-study mode), `fit()` auto-filters to the last treatment cohort plus never-treated units (paper Appendix B.2) and emits a `UserWarning` naming kept/dropped counts. The estimand is then a **last-cohort-only WAS**, not a multi-cohort average. For full multi-cohort staggered support, see `ChaisemartinDHaultfoeuille`.
 
-**Mass-point + survey constraint.** When fitting `design="mass_point"` with `survey_design=SurveyDesign(...)`, `vcov_type="hc1"` is required: the survey path composes the standard error via Binder-TSL on the HC1-scale influence function, so the default classical sandwich path raises `NotImplementedError` — on both the static path and the event-study path (the event-study rejection fires regardless of `cband`, since the Binder-TSL analytical SE consumes the HC1-scaled IF either way). The one exception is `cluster=`: a clustered mass-point fit resolves to the CR1 sandwich regardless of `vcov_type` (and uses the clustered sup-t band), so there is no classical-vs-HC1 mismatch. Passing `vcov_type="hc1"` is a safe default on weighted survey + sup-t examples since `vcov_type` is unused on the continuous designs (CCT-2014 robust SE is the only formula there).
+**Mass-point + survey constraint.** When fitting `design="mass_point"` with `survey_design=SurveyDesign(...)`, `vcov_type="hc1"` is required: the survey path composes the standard error via Binder-TSL on the HC1-scale influence function, so the classical sandwich (the default at `d_lower > 0`) raises `NotImplementedError` — on both the static path and the event-study path (the event-study rejection fires regardless of `cband`, since the Binder-TSL analytical SE consumes the HC1-scaled IF either way). The one exception is `cluster=`: a clustered mass-point fit resolves to the CR1 sandwich regardless of `vcov_type` (and uses the clustered sup-t band), so there is no classical-vs-HC1 mismatch. Passing `vcov_type="hc1"` is a safe default on weighted survey + sup-t examples since `vcov_type` is unused on the continuous designs (CCT-2014 robust SE is the only formula there).
+
+**Untreated units and a gap above 0.** When units with dose 0 sit next to doses that start well above 0 (or doses are rounded to a few values), the continuous design can stop with a `ValueError` ("too few distinct doses near 0 ...", with the counts). A fit that runs gives a `UserWarning` if the gap above 0 is wider than the span of the lowest 21 distinct positive doses (the baseline depends on the fit across the gap), or if a local polynomial fit has fewer distinct doses than coefficients (result depends on rounding error). If the units at dose 0 are untreated, use `HeterogeneousAdoptionDiD(design="mass_point")`: the estimate is `(mean(dY) - mean(dY of untreated)) / mean(D)`, `target_parameter` is `"WAS"`, and Assumptions 5/6 are not needed. `"auto"` never selects it. `vcov_type` defaults to `"hc1"` here (`"classical"` is wrong when the effect per dose unit varies); with fewer than about 15 untreated units the interval is too narrow; with one untreated (or one treated) unit or cluster, or an SE at rounding level, the inference is NaN with a warning.
 
 ### RegressionDiscontinuity
 
@@ -2158,7 +2160,7 @@ Single-period results container for `HeterogeneousAdoptionDiD`. The table below 
 | `conf_int` | `tuple[float, float]` | Confidence interval |
 | `alpha` | `float` | CI level used at fit time |
 | `design` | `str` | Resolved design: `"continuous_at_zero"`, `"continuous_near_d_lower"`, or `"mass_point"` |
-| `target_parameter` | `str` | `"WAS"` (Design 1') or `"WAS_d_lower"` (Design 1 / mass-point) |
+| `target_parameter` | `str` | `"WAS"` (Design 1', and mass-point at `d_lower = 0`) or `"WAS_d_lower"` (Design 1 / mass-point) |
 | `d_lower` | `float` | Support infimum (`0.0` on Design 1', `min(d)` otherwise) |
 | `dose_mean` | `float` | `D_bar = (1/G) * sum(D_{g,2})` |
 | `n_obs` | `int` | Units contributing to estimation |
