@@ -4463,6 +4463,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         ) as exc:
             # TypeError: rounding in a near-singular pilot fit can make its variance
             # negative, and the bandwidth is then complex.
+            if self.kernel not in _KERNEL_NAME_TO_NPROBUST or not 0.0 < self.alpha < 1.0:
+                raise  # the setting is wrong, whatever the doses are
             used = np.ones(d_arr.shape[0], bool) if weights_arr is None else weights_arr > 0
             _validate_had_inputs(d_reg[used], dy_arr[used], boundary)  # refused inputs: as is
             # LinAlgError is a ValueError.

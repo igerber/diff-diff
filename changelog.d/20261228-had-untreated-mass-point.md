@@ -23,4 +23,5 @@
   returned NaN without a message.
 - **`HeterogeneousAdoptionDiD` refuses a two-period panel in which treatment ends**: with
   positive doses in the first period and none in the second, it took the later period as the
-  baseline and reported the effect with the wrong sign.
+  baseline and reported the effect with the wrong sign. Time labels without an order (strings)
+  are not checked.
