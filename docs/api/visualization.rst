@@ -48,6 +48,11 @@ For an estimator with post-fit aggregation, plot the event-study container:
 The plot draws the intervals that the fit stored, at the level of the fit. To
 change the level, fit the estimator with another ``alpha``.
 
+For an ``LWDiD`` fit, ``plot_event_study(results)`` shows the same reference
+periods as ``plot_event_study(results.aggregate('event_study'))``. Hollow
+markers at zero identify the reference periods, including both periods
+when ``rolling="detrend"`` and both are present in the data.
+
 plot_group_effects
 ------------------
 

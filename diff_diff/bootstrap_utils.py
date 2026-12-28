@@ -724,7 +724,8 @@ def _stratified_fpc_fractions(
         if N_h < n_h:
             raise ValueError(
                 f"FPC ({N_h}) is less than the number of PSUs "
-                f"({n_h}) in stratum {h}. FPC must be >= n_PSU."
+                f"({n_h}) in stratum {resolved_survey.stratum_label(h)}. "
+                "FPC must be >= n_PSU."
             )
         fractions[h] = float(n_h / N_h)
     return fractions

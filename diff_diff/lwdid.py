@@ -26,6 +26,7 @@ from scipy import linalg as scipy_linalg
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import LoneSide, lone_arm, warn_lone_sides
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
 from diff_diff.lwdid_results import LWDiDResults
@@ -468,6 +469,12 @@ class LWDiD(BaseEstimator):
         matching variance is not implemented)
     vcov_type : {'classical', 'hc1', 'hc2', 'hc3'}, default 'hc1'
         Variance-covariance estimator.
+        When all treated or all comparison units of an estimate are a single
+        unit (or cluster), only 'classical' gives inference, under normal errors
+        with equal variance in both arms; with the other options, and for the
+        unit bootstrap of a common-timing fit, the standard error is NaN. In
+        staggered fits 'classical' gives it for every cell, but for an average
+        over cells only if they all have the same units.
         'hc2': leverage-corrected (u_i^2 / (1-h_ii))
         'hc3': jackknife-style leverage correction (u_i^2 / (1-h_ii)^2)
         The full set applies to ``estimation_method='reg'`` only:
@@ -1356,6 +1363,7 @@ class LWDiD(BaseEstimator):
         # period is one small cross-sectional regression on the transformed
         # outcome, so the surface is populated at fit time, exactly like
         # the staggered path.
+        lone_events: Dict[Any, LoneSide] = {}
         (
             event_effects,
             reference_periods,
@@ -1366,7 +1374,7 @@ class LWDiD(BaseEstimator):
             cband_crit_value,
             cband_n_bootstrap,
         ) = self._common_timing_event_study(
-            df, unit, time, cluster, controls, post_periods, treated_set
+            df, unit, time, cluster, controls, post_periods, treated_set, lone_events
         )
 
         # Step 3: Take post-treatment cross-section of transformed outcomes
@@ -1439,7 +1447,9 @@ class LWDiD(BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
+        lone_names = {"overall": "the overall ATT", **{k: f"event time {k}" for k in lone_events}}
         if len(cs_df) == 0:
+            warn_lone_sides("LWDiD", lone_events, lone_names)
             nan = float("nan")
             warnings.warn(
                 f"All units have NaN transformed outcomes for rolling='{self.rolling}'. "
@@ -1596,6 +1606,15 @@ class LWDiD(BaseEstimator):
             n_obs = n_treated + n_control
         if collapsed_single_cluster:
             se = np.nan  # fail-closed (warned above); point retained
+        # The unit bootstrap redraws a lone unit as itself, so it is withheld even with the
+        # classical variance, which takes that arm's variance from the other one.
+        # Matching has no inference to withhold.
+        lone = None
+        if self.estimation_method != "psm" and (
+            self.vcov_type != "classical" or self.n_bootstrap > 0
+        ):
+            labels = None if cluster is None else (str(cluster), cs_df[cluster].to_numpy())
+            lone = lone_arm(treat, labels)
 
         # Step 5: Compute inference
         # n_params is the fitted design's parameter count, so the residual
@@ -1635,6 +1654,17 @@ class LWDiD(BaseEstimator):
 
         se = _guard_standard_error(att, se, scale=float(np.max(np.abs(y))) if len(y) else 0.0)
 
+        lone_sides: Dict[Any, LoneSide] = {}  # the ones to warn about
+        if lone is not None:
+            # The fit has warned already about a single cluster in all, and about leverage 1.
+            told = collapsed_single_cluster or (
+                self.vcov_type in ("hc2", "hc3") and self.n_bootstrap == 0
+            )
+            if not told:
+                lone_sides["overall"] = lone
+            se = np.nan
+            if vcov is not None and self.vcov_type != "classical":
+                vcov = np.full_like(vcov, np.nan)  # as hc2 and hc3 have it there
         t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha, df=df_dof)
 
         # Step 6: Bootstrap if requested
@@ -1651,7 +1681,7 @@ class LWDiD(BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
-        elif self.n_bootstrap > 0:
+        elif self.n_bootstrap > 0 and lone is None:
             att, se, t_stat, p_value, conf_int, df_dof = self._bootstrap(
                 df,
                 outcome,
@@ -1717,6 +1747,12 @@ class LWDiD(BaseEstimator):
             cband_n_bootstrap=cband_n_bootstrap,
         )
 
+        lone_sides.update(lone_events)
+        warn_lone_sides("LWDiD", lone_sides, lone_names)
+        if lone is not None:  # with or without a warning: simulate_power() needs it
+            result._headline_se_withheld = True
+            result._inference_withheld_reason = lone.reason
+
         # Fit-time replay spec for the post-fit advanced-inference methods
         # (round-5 review: they previously accepted arbitrary caller arrays
         # and a non-interacted design, caching p-values for a DIFFERENT
@@ -1754,6 +1790,7 @@ class LWDiD(BaseEstimator):
         controls: List[str],
         post_periods: List[Any],
         treated_set: set,
+        lone_events: Dict[Any, LoneSide],
     ) -> Tuple[
         Dict[int, Dict[str, Any]],
         Tuple[int, ...],
@@ -1775,10 +1812,13 @@ class LWDiD(BaseEstimator):
         follows the staggered storage contract (integer event-time keys,
         position-difference convention).
 
-        Reference anchors are the transformation's nominal anchors
-        (``-1`` for demean/demeanq, ``-2, -1`` for detrend/detrendq)
-        restricted to genuinely observed relative times: an unobserved
-        anchor is never synthesized.
+        Reference anchors are the last pre-treatment event times that occur
+        in the data: one for demean/demeanq, two for detrend/detrendq
+        (``-1``, or ``-2, -1``, on consecutive periods). An unobserved
+        event time is never synthesized.
+
+        ``lone_events`` receives the event times whose inference is withheld
+        because one arm is a single unit or cluster.
 
         Returns
         -------
@@ -1824,9 +1864,8 @@ class LWDiD(BaseEstimator):
                         f"datetime/Period values."
                     )
                 relative_of[t] = int(round(rel))
-        nominal_anchors = (-1,) if self.rolling in ("demean", "demeanq") else (-2, -1)
-        observed_relative = set(relative_of.values())
-        reference_periods = tuple(r for r in nominal_anchors if r in observed_relative)
+        n_anchors = 1 if self.rolling in ("demean", "demeanq") else 2
+        reference_periods = tuple(sorted(r for r in relative_of.values() if r < 0)[-n_anchors:])
 
         unit_rows = df.drop_duplicates(subset=[unit], keep="first").set_index(unit)
         all_units = unit_rows.index.to_list()
@@ -1903,6 +1942,14 @@ class LWDiD(BaseEstimator):
             if single_cluster_period:
                 se = np.nan  # fail-closed (warned above); point retained
                 influence = None
+            if np.isfinite(se) and self.vcov_type != "classical":
+                lone = lone_arm(
+                    treatment_vec, None if cluster_ids is None else (str(cluster), cluster_ids)
+                )
+                if lone is not None:
+                    lone_events[relative_time] = lone
+                    se = np.nan
+                    influence = None
             if cluster_ids is not None:
                 df_event = max(len(np.unique(cluster_ids)) - 1, 1)
             else:
