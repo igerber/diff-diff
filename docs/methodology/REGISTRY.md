@@ -772,6 +772,9 @@ retired at 4.0 with it, row M-007 done).
   periods are read from an ordered categorical, a row without a period is refused; the trend checks
   leave it out when `pre_periods` is given, and `profile_panel` drops and counts it. The slopes of
   `check_parallel_trends` measure time in declared steps, as they do in units of a numeric column.
+  `check_parallel_trends_robust` and `equivalence_test_trends` take changes between consecutive
+  periods with outcomes in both groups. With `unit=`, a unit must be observed at both ends of
+  the interval. An interval contributes only if both groups have such a unit.
 
 *Inference:*
 - **Note:** Standard errors at the rounding level of the outcome are withheld, in static
