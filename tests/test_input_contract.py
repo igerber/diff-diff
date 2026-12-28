@@ -4901,6 +4901,7 @@ def _invariance_paths():
     lw_boot, lw_kw = dict(lw_ctor, n_bootstrap=20, seed=0), RECIPES["LWDiD"][0][3]
     add("LWDiD", "bootstrap", lw_boot, lw_wide, lw_kw)
     add("LWDiD", "cluster-bootstrap", dict(lw_boot, cluster="psu"), lw_wide, lw_kw)
+    add("LWDiD", "unit-cluster-bootstrap", dict(lw_boot, cluster="unit"), lw_wide, lw_kw)
     coarse = dict(RECIPES["DMLDiD"][0][1], cluster="psu")
     add("DMLDiD", "coarse-cluster", coarse, wide, RECIPES["DMLDiD"][0][3])
 
@@ -5081,6 +5082,7 @@ SEEDED = {
     ("DurationDiD-bootstrap", PERMUTED): INFERENCE,
     ("LWDiD-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
     ("LWDiD-cluster-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
+    ("LWDiD-unit-cluster-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
     ("SunAbraham-bootstrap", tuple(ROW_ORDERS)): INFERENCE,
     ("SyntheticDiD-bootstrap", PERMUTED): INFERENCE,
     ("TROP-default", PERMUTED): INFERENCE,

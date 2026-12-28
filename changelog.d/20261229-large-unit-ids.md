@@ -7,3 +7,5 @@
   `SyntheticControl` read the donors in the same way and are fixed too, and the bootstrap of `LWDiD`
   with one treatment date no longer stops with an error on such ids. Results from such ids should
   be recomputed. Results with any other unit ids are unchanged. Fixes #1310.
+- **`LWDiD(cluster=...)` with the unit column as the cluster**: the bootstrap with one treatment
+  date no longer stops with a `KeyError`.

@@ -4286,9 +4286,10 @@ class LWDiD(BaseEstimator):
         cluster_draw: Optional[Dict[Any, np.ndarray]] = None
         if cluster is not None:
             # cluster is unit-constant (validated); map cluster -> units.
-            cluster_by_unit = df.drop_duplicates(subset=[unit], keep="first").set_index(unit)[
-                cluster
-            ]
+            # drop=False: the cluster can be the unit column itself.
+            cluster_by_unit = df.drop_duplicates(subset=[unit], keep="first").set_index(
+                unit, drop=False
+            )[cluster]
             cluster_lists: Dict[Any, List[Any]] = {}
             for u in all_unit_ids:
                 cluster_lists.setdefault(cluster_by_unit[u], []).append(u)
