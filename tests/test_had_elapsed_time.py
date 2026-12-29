@@ -354,3 +354,32 @@ def test_byte_order_of_the_periods(dtype):
     np.testing.assert_array_equal(fits[1].att, fits[0].att)
     np.testing.assert_array_equal(fits[1].se, fits[0].se)
     assert reports[1] == reports[0]
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("dtype", ["int64", "float64"])
+def test_run_end_encoded_periods(dtype, surface):
+    """Encoded Arrow periods give the results of the plain column (IC-10)."""
+    pa = pytest.importorskip("pyarrow")
+    pc = pytest.importorskip("pyarrow.compute")
+    if not hasattr(pc, "run_end_encode"):
+        pytest.skip("pyarrow < 12 has no run-end encoding")
+    panel = _panel([1, 2, 3, 5, 6], 5, trend=1.0)
+    array = pc.run_end_encode(pa.array(panel["period"].astype(dtype)))
+    encoded = panel.assign(period=pd.arrays.ArrowExtensionArray(pa.chunked_array([array])))
+    options = dict(n_bootstrap=99, seed=1, trends_lin=True)
+
+    def run(data):
+        if surface == "HeterogeneousAdoptionDiD":
+            fit = _fit(data, trends_lin=True)[0]
+            return [*fit.event_times, *fit.att, *fit.se]
+        if surface == "did_had_pretest_workflow":
+            report = _call(did_had_pretest_workflow, data, *ARGS, **options)[0]
+            tests = [report.pretrends_joint, report.homogeneity_joint]
+            return [t.p_value for t in tests if t is not None]
+        if surface == "joint_pretrends_test":
+            return [_call(joint_pretrends_test, data, *ARGS, [1], 3, **options)[0].p_value]
+        return [_call(joint_homogeneity_test, data, *ARGS, [5, 6], 3, **options)[0].p_value]
+
+    expected = run(panel)
+    assert expected and run(encoded) == expected

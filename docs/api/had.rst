@@ -85,7 +85,8 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    periods 1, 2, 3, ... first. The R package ``DIDHAD`` counts periods by position,
    so its ``trends_lin`` estimates differ when the spacing is uneven.
 
-   Dates and ordered categoricals are accepted, and their positions are counted.
+   Dates (``datetime64``, not pandas ``Period``) and ordered categoricals are accepted,
+   and their positions are counted.
    ``trends_lin=True`` refuses them, here and in the pretests, because the time between
    two periods is not known: number the periods first.
 

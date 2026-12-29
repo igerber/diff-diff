@@ -10,6 +10,8 @@
   `did_had_pretest_workflow`), as the fit does; they raised pandas' "Big-endian buffer" error.
 - **`HeterogeneousAdoptionDiD` event studies accept whole-number periods stored as `object`** (input
   contract IC-13); they were refused as a column without an order.
+- **`HeterogeneousAdoptionDiD` and `did_had_pretest_workflow` accept run-end-encoded Arrow periods**
+  (input contract IC-10); counting the periods raised `ArrowNotImplementedError`.
 
 ### Changed
 - **Event-time labels of `HeterogeneousAdoptionDiD` on periods more than one apart**: periods 2010,

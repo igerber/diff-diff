@@ -421,7 +421,11 @@ def n_periods(data: Any, time: Hashable) -> int:
     ``0`` when there is no such column; the estimator's own checks report it.
     """
     column = _single_column(data, time) if isinstance(data, pd.DataFrame) else None
-    return 0 if column is None else int(_native_order(column).nunique())
+    if column is None:
+        return 0
+    if _is_encoded_arrow(column.dtype):  # Arrow cannot count the values of an encoded column
+        column = pd.Series(column.to_numpy(dtype=object, na_value=None))
+    return int(_native_order(column).nunique())
 
 
 def _sample_mask(out_of_sample: Any, n_rows: int, *, owner: str) -> np.ndarray:
