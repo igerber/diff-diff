@@ -1241,3 +1241,53 @@ class TestNISDeterminismAndPowerAdequate:
         below = pt.fit(fitted, M=short, pre_periods=[4])
         assert below.power == pytest.approx(0.7991, abs=1e-9)
         assert below.power_adequate is False
+
+
+class TestUndefinedSurveyDf:
+    """An event study whose survey design supports no inference (issue #1086)."""
+
+    @staticmethod
+    def _panel(noise, distinct=False):
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(60):
+            g = (0, 4, 6)[u % 3]
+            fe = rng.normal()
+            for t in range(1, 9):
+                y = fe + 0.3 * t + 2.0 * (g > 0 and t >= g) + noise * rng.normal()
+                rows.append((u, t, g, y))
+        df = pd.DataFrame(rows, columns=["unit", "time", "g", "y"])
+        df["w"] = 1.0
+        for r in range(6):
+            df[f"r{r}"] = np.where(df["unit"] % 6 == r, 0.0, 1.2) if distinct else 1.1
+        return df
+
+    @staticmethod
+    def _fit(df, estimator="cs"):
+        from diff_diff import CallawaySantAnna, SunAbraham, SurveyDesign
+
+        design = SurveyDesign(
+            weights="w",
+            replicate_weights=[f"r{r}" for r in range(6)],
+            replicate_method="JK1",
+            mse=True,
+        )
+        est = SunAbraham() if estimator == "sa" else CallawaySantAnna(base_period="universal")
+        return est.fit(
+            df, outcome="y", unit="unit", time="time", first_treat="g", survey_design=design
+        )
+
+    @pytest.mark.parametrize("noise", [0.0, 1.0])
+    def test_container_is_refused(self, noise):
+        surface = self._fit(self._panel(noise)).aggregate("event_study")
+        assert np.isnan(surface.p_value[~surface.is_reference]).all()
+        with pytest.raises(ValueError, match="degrees of freedom .* undefined"):
+            PreTrendsPower().fit(surface)
+
+    def test_sun_abraham_results_are_refused(self):
+        with pytest.raises(ValueError, match="degrees of freedom .* undefined"):
+            PreTrendsPower().fit(self._fit(self._panel(1.0), "sa"))
+
+    def test_distinct_replicates_are_admitted(self):
+        surface = self._fit(self._panel(1.0, distinct=True)).aggregate("event_study")
+        assert PreTrendsPower().fit(surface).mdv > 1e-6

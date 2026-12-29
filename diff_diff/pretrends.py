@@ -37,7 +37,12 @@ from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
 from diff_diff.fit_ledger import _user_helper
-from diff_diff.results_base import Diagnostic, _calendar_order, _validate_vcov_subblock
+from diff_diff.results_base import (
+    Diagnostic,
+    _calendar_order,
+    _resolve_scalar_df_survey,
+    _validate_vcov_subblock,
+)
 
 # Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
 # (randomized Genz QMC integration). SciPy >= 1.16 accepts ``rng``, so the
@@ -549,6 +554,22 @@ def _extract_event_study_vcov_subblock(
         ) from e
 
     return np.asarray(es_vcov)[np.ix_(indices, indices)], "full_pre_period_vcov"
+
+
+def _refuse_undefined_survey_df(df_survey: Optional[float]) -> None:
+    """Refuse an event study whose survey design supports no inference (#1086).
+
+    ``0.0`` is the sentinel of a replicate design with undefined degrees of
+    freedom. The producer keeps the standard errors of such a fit, but they can
+    be rounding residue, so an MDV computed from them has no meaning.
+    """
+    if df_survey is not None and df_survey == 0:
+        raise ValueError(
+            "PreTrendsPower cannot use this event study: the degrees of freedom of its "
+            "survey design are undefined (replicate weights of rank one or less), so its "
+            "p-values are NaN and its standard errors support no power calculation. Use a "
+            "replicate design with more independent replicates."
+        )
 
 
 def _extract_container_vcov_subblock(
@@ -1875,6 +1896,7 @@ class PreTrendsPower(BaseEstimator):
                         "(compute_pretrends_power(results.aggregate("
                         "'event_study'), ...)) instead."
                     )
+                _refuse_undefined_survey_df(_resolve_scalar_df_survey(results))
 
                 # Common-reference guard, mirroring the container branch
                 # and HonestDiD: multiple distinct cohort base event
@@ -2034,6 +2056,7 @@ class PreTrendsPower(BaseEstimator):
             from diff_diff.sun_abraham import SunAbrahamResults
 
             if isinstance(results, SunAbrahamResults):
+                _refuse_undefined_survey_df(_resolve_scalar_df_survey(results))
                 # Common-reference guard (mirrors the container route). A
                 # SunAbraham fit records more than one base when some cohort
                 # was not observed at e = -1 - anticipation and is normalized
@@ -2399,6 +2422,10 @@ class PreTrendsPower(BaseEstimator):
                 "consumer grid (see the REGISTRY "
                 "HeterogeneousAdoptionDiD Note)."
             )
+        # StackedDiD containers are admitted with the warning below (REGISTRY,
+        # row M-024).
+        if surface.source != "StackedDiDResults":
+            _refuse_undefined_survey_df(surface.df_survey)
         _producer = surface.source.replace("Results", "")
         if surface.time_scale != "relative":
             raise TypeError(
