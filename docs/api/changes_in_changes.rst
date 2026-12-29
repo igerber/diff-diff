@@ -126,6 +126,12 @@ the ATT and to every quantile effect; a withheld quantile is left out of the
 maximum behind the critical value of ``uniform_bands()``. If the interquartile range
 of its draws is 0, the other quantiles are still scaled by their standard deviations.
 
+**Uniform bands.** ``uniform_bands()`` multiplies ``sup_t_crit`` by the scale that critical
+value was computed with: the interquartile range of a quantile's bootstrap draws over
+that of a standard normal or, when that range is 0 at any quantile, the standard
+errors. This is in general not the reported ``se``, so take the band from this method
+instead of building it from ``sup_t_crit * se``.
+
 Example Usage
 -------------
 

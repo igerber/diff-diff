@@ -1384,19 +1384,43 @@ class TestOneEffectDetails:
         noisy = np.delete(draws, 2, axis=1)
         draws[:, 2] = 1e-15 * draws[:, 2]
         screen = RoundingScreen(1.0)
-        se, ses, crit, _ = _bootstrap_inference(draws, effects, 200, "test", screen)
+        se, ses, crit, _, _ = _bootstrap_inference(draws, effects, 200, "test", screen)
         alone = _bootstrap_inference(noisy, effects[:2], 200, "test", RoundingScreen(1.0))
         assert screen.withheld == rows[1:] and np.isnan(ses[1])
         assert (se, crit) == (alone[0], alone[2])
         np.testing.assert_array_equal(ses[[0, 2]], alone[1])
-        # A withheld quantile with an IQR of 0 (common for rounded outcomes) keeps the SD scale:
-        # without it the first quantile's band would be 0.68 wide and hold none of its draws.
+        # A withheld quantile with an IQR of 0 keeps the SD scale for the others.
         draws = np.zeros((100, 3))
         draws[:, 1], draws[7, 2] = np.repeat([-1.0, 1.0], 50), 1e-14
-        _, ses, crit, _ = _bootstrap_inference(draws, np.zeros(2), 100, "test", RoundingScreen(1.0))
+        _, ses, crit, _, _ = _bootstrap_inference(
+            draws, np.zeros(2), 100, "test", RoundingScreen(1.0)
+        )
         assert np.isnan(ses[1]) and crit * ses[0] == pytest.approx(1.0)
         nothing = _bootstrap_inference(1e-15 * noisy, effects[:2], 200, "test", RoundingScreen(1.0))
         assert np.isnan(nothing[0]) and np.all(np.isnan(nothing[1])) and np.isnan(nothing[2])
+
+    def test_band_endpoints_use_the_scale_of_the_critical_value(self, monkeypatch):
+        """With the SD instead, the band is 0.68 wide here and holds none of the draws."""
+        signs = np.repeat([-1.0, 1.0], 50)
+        residue = 1e-14 * np.repeat([-1.0, 1.0, 4.0], [45, 45, 10])
+        draws = np.column_stack([signs, signs, residue])
+        monkeypatch.setattr(
+            "diff_diff.changes_in_changes._bootstrap_replicates", lambda *a, **k: draws
+        )
+        data = two_by_two("constant").sort_values(["post", "d"], ignore_index=True)
+        data["y"] = np.tile(np.random.default_rng(0).normal(size=40), 4)  # every effect is 0
+        est = dd.ChangesInChanges(method="qdid", n_bootstrap=100, quantiles=[0.4, 0.6])
+        result, found = caught(lambda: est.fit(data, "y", "d", "post"))
+        effects = result.quantile_effects
+        assert len(found) == 1 and np.all(effects["qte"] == 0)
+        np.testing.assert_array_equal(effects["se"], [np.std(signs, ddof=1), np.nan])
+        ends = ["band_low", "band_high"]
+        bands = result.uniform_bands()[ends].to_numpy()
+        np.testing.assert_allclose(bands, [[-1.0, 1.0], [np.nan, np.nan]], rtol=1e-12)
+        # A result from before the scale was kept has its former band.
+        result._band_scale = None
+        former = result.uniform_bands()["band_high"][0]
+        assert former == result.sup_t_crit * effects["se"][0]
 
 
 def mixed_cohorts():

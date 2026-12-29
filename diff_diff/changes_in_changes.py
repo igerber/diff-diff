@@ -803,10 +803,11 @@ def _bootstrap_inference(
     n_bootstrap: int,
     context: str,
     screen: RoundingScreen,
-) -> Tuple[float, np.ndarray, float, int]:
+) -> Tuple[float, np.ndarray, float, int, np.ndarray]:
     """SEs and the sup-t critical value from the replicate matrix (qte conventions).
 
-    Returns ``(att_se, qte_ses, sup_t_crit, n_valid)``. SEs are SDs over finite
+    Returns ``(att_se, qte_ses, sup_t_crit, n_valid, band_scale)``; the uniform band is
+    ``qte +/- sup_t_crit * band_scale``. SEs are SDs over finite
     replicate rows (R ``sd``, ddof=1); if fewer than half the rows are finite,
     all SEs and the critical value are NaN (bootstrap_utils gate). The sup-t
     critical value ports qte's computeSE: an IQR-based scale ``sigmahalf`` per
@@ -823,7 +824,7 @@ def _bootstrap_inference(
     warn_bootstrap_failure_rate(n_valid, n_bootstrap, context)
     if n_valid < max(2, _MIN_VALID_REPLICATE_SHARE * n_bootstrap):
         k = replicates.shape[1] - 1
-        return np.nan, np.full(k, np.nan), np.nan, n_valid
+        return np.nan, np.full(k, np.nan), np.nan, n_valid, np.full(k, np.nan)
 
     good = replicates[finite_rows]
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -836,7 +837,7 @@ def _bootstrap_inference(
 
         kept = ~np.isnan(qte_ses)
         if not kept.any():
-            return att_se, qte_ses, np.nan, n_valid
+            return att_se, qte_ses, np.nan, n_valid, np.full(qte_hat.size, np.nan)
         qte_cols = good[:, 1:]
         z_iqr = stats.norm.ppf(0.75) - stats.norm.ppf(0.25)
         q75 = np.array([_quantile_type1(np.sort(col), np.array([0.75]))[0] for col in qte_cols.T])
@@ -848,7 +849,7 @@ def _bootstrap_inference(
         sup_stats = np.max(sup_stats[:, kept], axis=1)
         sup_t_crit = float(_quantile_type1(np.sort(sup_stats), np.array([0.95]))[0])
 
-    return att_se, qte_ses, sup_t_crit, n_valid
+    return att_se, qte_ses, sup_t_crit, n_valid, sigmahalf
 
 
 # =============================================================================
@@ -1110,13 +1111,14 @@ def _fit_distributional(
         # sup_t_crit is computed over ALL grid columns BEFORE the interior-range
         # NaN overwrite below (qte has no interior guard; excluding guarded
         # columns from the sup statistic would silently change c).
-        att_se, qte_ses, sup_t_crit, n_valid = _bootstrap_inference(
+        att_se, qte_ses, sup_t_crit, n_valid, band_scale = _bootstrap_inference(
             replicates, qte, est.n_bootstrap, context, screen
         )
     else:
         att_se = np.nan
         qte_ses = np.full(quantiles.shape[0], np.nan)
         sup_t_crit = np.nan
+        band_scale = qte_ses
 
     # ---- inference assembly ---------------------------------------------------
     # Joint-NaN contract: an invalid SE (non-finite or <= 0, e.g. a degenerate
@@ -1181,6 +1183,7 @@ def _fit_distributional(
         q_lower=q_lower,
         q_upper=q_upper,
         sup_t_crit=sup_t_crit,
+        _band_scale=band_scale,
         n_obs=len(frame),
         cell_sizes={
             "control_pre": int(cells["y00"].size),
