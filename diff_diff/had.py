@@ -1417,32 +1417,6 @@ def _mask_zero_weight_doses(
     return out
 
 
-def _warn_periods_not_one_apart(
-    periods: List[Any], time_dtype: Any, time_col: str, trends_lin: bool, stacklevel: int
-) -> None:
-    """Warn that event times count periods where numeric labels are not one apart (#1324)."""
-    if not pd.api.types.is_numeric_dtype(time_dtype):
-        return
-    # Python numbers: a narrow dtype would round or overflow the differences.
-    periods = [np.asarray(p).item() for p in periods]
-    steps = {later - earlier for earlier, later in zip(periods, periods[1:])}
-    if steps <= {1}:
-        return
-    trend = (
-        " trends_lin=True treats every gap as equally long, so part of each unit's trend "
-        "stays in the estimates."
-        if trends_lin and len(steps) > 1
-        else ""
-    )
-    warnings.warn(
-        f"HeterogeneousAdoptionDiD: the periods in {time_col!r} are not one apart "
-        f"({', '.join(map(str, periods))}). Event times count periods, not the time between "
-        f"them: event time 1 is the next period in the data, however long the gap.{trend}",
-        UserWarning,
-        stacklevel=stacklevel + 1,
-    )
-
-
 def _is_later(time: pd.Series, a: Any, b: Any) -> bool:
     """Whether period ``a`` comes after ``b``; False for labels without an order (strings)."""
     if isinstance(time.dtype, pd.CategoricalDtype):
@@ -4722,9 +4696,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         F, t_pre_list, t_post_list, data_filtered, filter_info = _validate_had_panel_event_study(
             panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
-        )
-        _warn_periods_not_one_apart(
-            t_pre_list + t_post_list, data[time_col].dtype, time_col, trends_lin, stacklevel=3
         )
 
         # ---- Resolve the survey design. Units dropped by the staggered
