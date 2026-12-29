@@ -3147,10 +3147,19 @@ class LWDiD(BaseEstimator):
         That can be so for all of an arm, or only for some values of the covariates.
         """
         lone = lone_arm(treatment, cluster)
-        if lone is None and controls_matrix is not None:
-            separate = self._extrapolates(treatment, controls_matrix)
-            lone = lone_for_covariates(treatment, controls_matrix, separate, cluster)
-        return lone
+        return lone or self._lone_for_covariates(treatment, controls_matrix, cluster)
+
+    def _lone_for_covariates(
+        self,
+        treatment: np.ndarray,
+        controls_matrix: Optional[np.ndarray],
+        cluster: Optional[Tuple[str, np.ndarray]],
+    ) -> Optional[LoneSide]:
+        """The covariate part of :meth:`_lone_side`, whatever the arms say."""
+        if controls_matrix is None:
+            return None
+        separate = self._extrapolates(treatment, controls_matrix)
+        return lone_for_covariates(treatment, controls_matrix, separate, cluster)
 
     @staticmethod
     def _finalize_influence(

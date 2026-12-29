@@ -2872,3 +2872,39 @@ def test_wild_cluster_bootstrap_with_the_controls_of_a_region_in_one_cluster():
     df.loc[df.unit == 0, "state"] = 1
     fit = lwdid(df, regions(), common=True, cluster="state")
     assert np.isfinite(fit.wild_cluster_bootstrap(n_bootstrap=19, seed=1).p_value)
+
+
+@pytest.mark.parametrize("cohorts", [1, 2])
+def test_lwdid_staggered_averages_inherit_a_treated_unit_the_covariates_leave_alone(cohorts):
+    """Three treated units per cohort, dummies for two of them: the third has no residual."""
+    df = make_panel(3 * cohorts, 12)
+    df["g"] = np.where(df.d == 1, np.where(df.unit < 3, 3, 5), 0)
+    df["on"] = ((df.g > 0) & (df.t >= df.g)).astype(int)
+    order = df.unit.where(df.g > 0).rank(method="dense").sub(1)
+    df["x1"], df["x2"] = 1.0 * (order % 3 == 1), 1.0 * (order % 3 == 2)
+    with pytest.warns(UserWarning, match="treated side .* once the covariates are taken out"):
+        result = lwdid(df, dict(covariates=["x1", "x2"]), control_group="never_treated")
+    assert np.isfinite(result.att) and np.isnan(result.se)
+    assert np.isnan([row["se"] for row in result.cohort_effects.values()]).all()
+    assert np.isnan([row["se"] for row in result.event_study_effects.values()]).all()
+
+
+def test_lwdid_staggered_judges_the_covariates_of_a_cohort_in_one_cluster():
+    df = one_control_in_a_region(cohorts=(3, 5))
+    df = df[~((df.g == 3) & (df.region == 1))]
+    df["state"] = df.unit.where(df.g != 5, -1)
+    with pytest.warns(UserWarning, match="single"):
+        result = lwdid(df, regions(), control_group="never_treated", cluster="state")
+    assert np.isnan(result.se)
+    assert np.isnan([result.event_study_effects[e]["se"] for e in (0, 1)]).all()
+
+
+def test_wild_cluster_bootstrap_with_a_treated_unit_the_covariates_leave_alone():
+    df = make_panel(3, 12)
+    df["x1"], df["x2"] = 1.0 * (df.unit == 1), 1.0 * (df.unit == 2)
+    with pytest.warns(UserWarning, match="once the covariates are taken out"):
+        fit = lwdid(df, dict(covariates=["x1", "x2"]), common=True, cluster="unit")
+    with pytest.warns(UserWarning, match="wild_cluster_bootstrap: the treated side"):
+        wild = fit.wild_cluster_bootstrap(n_bootstrap=19, seed=1)
+    assert wild.att == pytest.approx(fit.att) and np.isnan([wild.se, wild.p_value]).all()
+    assert wild.n_bootstrap == 0

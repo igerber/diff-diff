@@ -325,11 +325,21 @@ def wild_cluster_bootstrap(
     lone = None
     if not exactly_fitted:
         lone = lone_arm(treatment, ("cluster_ids", cluster_ids))
-        if lone is None:
-            # ``controls`` can hold interactions with treatment. Then a treated unit alone in a
-            # category is not a reason: see REGISTRY, LWDiD, "one cluster or unit on a side".
-            lone = lone_for_covariates(treatment, controls, False, ("cluster_ids", cluster_ids))
-            lone = None if lone is not None and lone.side == "treated" else lone
+        if lone is None and controls is not None:
+            # The replay of a fit with interactions passes [X, D * (X - mean of treated X)]:
+            # separate slopes, where a treated unit alone in a category is not a reason.
+            k = controls.shape[1] // 2
+            X_only, rest = controls[:, :k], controls[:, k:]
+            centered = X_only - X_only[treatment == 1].mean(axis=0)
+            interacted = rest.shape == centered.shape and np.allclose(
+                rest, treatment[:, None] * centered
+            )
+            lone = lone_for_covariates(
+                treatment,
+                X_only if interacted else controls,
+                interacted,
+                ("cluster_ids", cluster_ids),
+            )
     if lone is not None:
         warn_lone_sides("wild_cluster_bootstrap", {"it": lone}, {"it": "the ATT"})
     if exactly_fitted:

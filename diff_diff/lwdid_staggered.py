@@ -511,8 +511,12 @@ def fit_staggered(
                 if lone is not None:
                     cell_lone_controls[key] = lone
                 lone = estimator._lone_side(treatment, controls_matrix, clusters)
-                if lone is not None and lone.covariates and lone.side != "treated":
-                    cell_lone_controls.setdefault(key, lone)
+                # The covariates are judged also when an arm has a finding of its own. A unit
+                # they leave alone has no residual, so its noise is missing in every average
+                # with this cell too, whichever side it is on.
+                by_covariates = estimator._lone_for_covariates(treatment, controls_matrix, clusters)
+                if by_covariates is not None:
+                    cell_lone_controls.setdefault(key, by_covariates)
                 # hc2 and hc3, and a cell that is one cluster, have their own warning
                 told = not has_se and (cell_single_cluster or estimator.vcov_type != "hc1")
                 if lone is not None and not told and not classical:
