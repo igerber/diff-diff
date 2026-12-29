@@ -1667,7 +1667,8 @@ from diff_diff import WooldridgeDiD
 
 # OLS (linear outcomes). On a binary/count outcome this emits a UserWarning that
 # logit/poisson is often the more appropriate specification -- link-scale (not
-# level) parallel trends, and less biased/more precise in Wooldridge (2023) sims;
+# level) parallel trends. Where that nonlinear mean holds in the Wooldridge (2023)
+# sims it is more precise in every design and much less biased in some of them;
 # a different identifying assumption, so a recommended comparison not a free switch.
 etwfe = WooldridgeDiD(method='ols')
 results = etwfe.fit(data, outcome='y', unit='id', time='t', first_treat='first_treat')

@@ -1195,10 +1195,10 @@ def _suggest_nonlinear_method(outcome_values) -> Optional[str]:
     OLS/Gaussian QMLE is a valid method for any response (Wooldridge 2023
     Table 1), but for binary / count outcomes a matching nonlinear model
     (logit / Poisson) is often the *more appropriate* specification: it imposes
-    parallel trends on the link/index scale rather than in levels (level-PT is
-    implausible for such limited outcomes), and where that nonlinear mean holds
-    Wooldridge's (2023) simulations show the linear model is both biased and
-    less precise. It rests on a *different identifying assumption* — which one
+    parallel trends on the link/index scale rather than in levels (level-PT can be
+    unrealistic for such limited outcomes). In Wooldridge's (2023) simulations
+    where that nonlinear mean holds, the linear model is less precise in every
+    design and strongly biased in some of them. It rests on a *different identifying assumption* — which one
     fits depends on which parallel-trends restriction holds — so this is a
     recommended comparison, not a free upgrade and not a canonical-link
     requirement.
@@ -1679,9 +1679,9 @@ class WooldridgeDiD(BaseEstimator):
         non-negative integer-count outcome, a ``UserWarning`` notes that a
         matching nonlinear model (logit / Poisson) is often the *more
         appropriate* specification — it imposes parallel trends on the link
-        scale rather than in levels, and Wooldridge's (2023) simulations show
-        the linear model both biased and less precise for such outcomes when
-        the nonlinear mean holds. It rests on a different identifying assumption
+        scale rather than in levels. In Wooldridge's (2023) simulations where
+        the nonlinear mean holds, the linear model is less precise in every
+        design and strongly biased in some of them. It rests on a different identifying assumption
         than linear OLS, so it is a recommended comparison, not an automatic
         switch; suppress via ``warnings.filterwarnings``.
     control_group : {"not_yet_treated", "never_treated"}
@@ -2200,9 +2200,9 @@ class WooldridgeDiD(BaseEstimator):
         # non-negative-count outcome. For such outcomes a matching nonlinear
         # model (logit / Poisson) is often the MORE APPROPRIATE specification —
         # it imposes parallel trends on the link/index scale, not in levels
-        # (Wooldridge 2023: level-PT is implausible for limited outcomes), and
-        # where the nonlinear mean holds its sims show the linear model both
-        # biased and less precise. A DIFFERENT identifying assumption than
+        # (Wooldridge 2023: level-PT can be unrealistic for limited outcomes), and
+        # where the nonlinear mean holds its sims show the linear model less
+        # precise in every design and strongly biased in some. A DIFFERENT identifying assumption than
         # linear OLS (which fits depends on which PT holds), so the hint is a
         # recommended comparison, not a free upgrade (see REGISTRY.md
         # §WooldridgeDiD "Nonlinear extensions"). Detection reads the FULL
@@ -2227,9 +2227,10 @@ class WooldridgeDiD(BaseEstimator):
                     f"(method={suggested!r}) is often the more appropriate "
                     f"specification — it imposes parallel trends on the "
                     f"link/index scale, not in levels (Wooldridge 2023: "
-                    f"level-PT is implausible for limited outcomes), and where "
-                    f"that nonlinear mean holds its simulations show the linear "
-                    f"model both biased and less precise. It is a different "
+                    f"level-PT can be unrealistic for limited outcomes). In that "
+                    f"paper's simulations where the nonlinear mean holds, the "
+                    f"linear model is less precise in every design and strongly "
+                    f"biased in some of them. It is a different "
                     f"identifying assumption than linear OLS (which fits depends "
                     f"on which parallel-trends restriction holds), so treat "
                     f"method={suggested!r} as a recommended comparison, not an "
