@@ -62,6 +62,7 @@ from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
     _resolve_survey_for_fit,
     _validate_unit_constant_survey,
+    _warn_lonely_implicit_psu,
     build_unit_first_row_index,
     compute_survey_if_variance,
 )
@@ -2581,6 +2582,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     _design_rows,
                     unit_weights=precomp.get("unit_survey_weights"),
                 )
+            _warn_lonely_implicit_psu(_unit_resolved_shared)
         precomp["control_design"] = _control_design_info(_unit_resolved_shared)
 
         # 3. Iterate over (g,t) cells

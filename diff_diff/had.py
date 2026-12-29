@@ -95,6 +95,7 @@ from diff_diff.local_linear import (
 from diff_diff.results_base import BaseResults, _coverage_pct, build_event_study_surface
 from diff_diff.survey import (
     SurveyMetadata,
+    _warn_lonely_implicit_psu,
     compute_survey_metadata,
 )
 from diff_diff.utils import (
@@ -3889,6 +3890,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             resolved_survey_unit = _aggregate_unit_resolved_survey(
                 data, resolved_survey_row, unit_col
             )
+            _warn_lonely_implicit_psu(resolved_survey_unit)
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # Zero-weight units (e.g. SurveyDesign.subpopulation() output, or
@@ -4709,6 +4711,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             resolved_survey_unit, in_domain = _resolve_unit_survey_domain(
                 data, data_filtered, survey, unit_col
             )
+            _warn_lonely_implicit_psu(resolved_survey_unit, stacklevel=5)
             # Capture RAW pre-normalization per-row weights for
             # compute_survey_metadata (matches PR #359 static-path
             # contract: sum_weights / weight_range surface the user-

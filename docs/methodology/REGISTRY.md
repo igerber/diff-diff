@@ -9486,6 +9486,15 @@ unequal selection probabilities).
   to "remove" with warning, matching common applied practice
 - **Edge case**: Singleton strata (one PSU per stratum) — handled via
   `lonely_psu` parameter ("remove", "certainty", or "adjust")
+- **Note:** Without a `psu` (and without a `cluster=` that takes its place), the PSUs
+  are the units in `CallawaySantAnna`, `EfficientDiD`, `ContinuousDiD`, `DMLDiD`,
+  `HeterogeneousAdoptionDiD`, staggered `TripleDifference`, the Conley variance of
+  `SpilloverDiD` and the bootstrap of `SunAbraham(cluster=False)`. They are the rows in
+  `DifferenceInDifferences`, `TwoWayFixedEffects`, `WooldridgeDiD`, 2x2x2
+  `TripleDifference`, `aggregate_survey`, `LPDiD` and `SunAbraham` with `cluster=False`,
+  and fits with `panel=False`. A stratum with a single unit or row is then a singleton
+  stratum, and gives the same warning as with that column as `psu`. `SyntheticDiD`,
+  `TROP` and a direct `LinearRegression` call warn only when the design names the `psu`.
 - **Note:** For unstratified designs with a single PSU, all `lonely_psu` modes
   produce NaN variance. The "adjust" mode cannot center against a global mean
   when there is only one stratum (the single PSU is the entire sample).

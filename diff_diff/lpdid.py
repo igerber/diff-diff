@@ -1263,6 +1263,7 @@ class LPDiD(BaseEstimator):
         from diff_diff.survey import (
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
+            _warn_lonely_implicit_psu,
             compute_survey_vcov,
         )
 
@@ -1287,6 +1288,8 @@ class LPDiD(BaseEstimator):
             _resolve_effective_cluster(
                 resolved, cluster_ids, cluster_name=None if unclustered else self.cluster
             )
+        # user -> fit -> _estimate_horizon/_window -> _estimate_sample -> this method
+        _warn_lonely_implicit_psu(resolved, stacklevel=7)
 
         weights = resolved.weights
         # solve_ols returns the original-scale residuals computed on the IDENTIFIED

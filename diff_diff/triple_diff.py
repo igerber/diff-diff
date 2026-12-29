@@ -585,6 +585,7 @@ class TripleDifference(
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
             compute_survey_metadata,
         )
 
@@ -652,6 +653,7 @@ class TripleDifference(
                         else np.ones(len(data), dtype=np.float64)
                     )
                     survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+            _warn_lonely_implicit_psu(resolved_survey)
 
         # Get covariates if specified
         X = None

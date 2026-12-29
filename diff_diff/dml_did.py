@@ -2723,6 +2723,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
             _validate_unit_constant_survey,
+            _warn_lonely_implicit_psu,
             compute_survey_metadata,
         )
 
@@ -2865,6 +2866,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # unit weights are normalized — see raw_obs_weights above).
         resolved_survey_unit = precomputed.get("resolved_survey_unit")
         if survey_metadata is not None and resolved_survey_unit is not None:
+            _warn_lonely_implicit_psu(resolved_survey_unit)
             assert raw_obs_weights is not None
             if self.panel:
                 raw_unit_weights = (
