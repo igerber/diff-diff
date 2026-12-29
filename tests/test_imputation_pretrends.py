@@ -702,12 +702,12 @@ class TestJointTestNeedsAFullRankCovariance:
         assert result.pretrend_test(5)["f_stat"] == pytest.approx(expected["f_stat"], rel=1e-6)
 
     def test_clusters_that_are_whole_cohorts(self):
-        """Every variance is rounding error here, so its eigenvalues say nothing."""
+        """One cluster per cohort: no lead has a variance, so there is no joint test."""
         data = _mixed((2008, 0), step=1, seed=1)
         data["whole"] = data.cohort
         result = ImputationDiD(cluster="whole").fit(data, *COLS)
         for n_leads in (1, 2, 3, None):
-            with pytest.warns(RuntimeWarning, match="rounding level of the outcome"):
+            with pytest.warns(UserWarning, match="rests on a single 'whole' cluster"):
                 test = result.pretrend_test(n_leads)
             assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
 
@@ -724,8 +724,9 @@ class TestJointTestNeedsAFullRankCovariance:
         design = {"survey_design": SurveyDesign(weights="wt", psu="arm")} if survey else {}
         est = ImputationDiD(cluster=None if survey else "arm", pretrends=True)
         result = est.fit(d, *COLS, **design)
-        with pytest.warns(RuntimeWarning, match="rounding level"):
+        with pytest.warns(UserWarning, match="rests on a single") as caught:
             test = result.pretrend_test()
+        assert not [w for w in caught if "rounding level" in str(w.message)]
         assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
         assert test["lead_coefficients"] == pytest.approx({-2 * step: -0.375})
         lead = _table(result).loc[-2 * step]
@@ -735,7 +736,7 @@ class TestJointTestNeedsAFullRankCovariance:
     @pytest.mark.parametrize("step", [1, 2])
     @pytest.mark.parametrize("psu", ["arm", "block"])
     def test_survey_design_without_degrees_of_freedom(self, step, psu):
-        """Rounding-level variance (one PSU per arm) or a real one: no joint test either way."""
+        """No variance (one PSU per arm) or a real one: no joint test either way."""
         d = pd.DataFrame([(u, w) for u in range(8) for w in range(3)], columns=["unit", "wave"])
         d["arm"], d["block"], d["wt"] = d.unit % 2, d.unit // 2, 1.0
         d["y"] = (d.unit + 4 * d.wave) % 7 + 0.5 * d.arm * (d.wave == 0)
@@ -743,13 +744,14 @@ class TestJointTestNeedsAFullRankCovariance:
         d = d[(d.unit != 0) | (d.wave != 1)]
         design = SurveyDesign(weights="wt", psu=psu, strata=psu, lonely_psu="adjust")
         result = ImputationDiD(pretrends=True).fit(d, *COLS, survey_design=design)
-        with pytest.warns(UserWarning, match="no degrees of freedom"):
+        with pytest.warns(UserWarning, match="no degrees of freedom") as caught:
             test = result.pretrend_test()
+        assert not [w for w in caught if "rests on" in str(w.message)]
         assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
         assert test["lead_coefficients"] == pytest.approx({-2 * step: -0.375})
         lead = _table(result).loc[-2 * step]
         assert lead.att == pytest.approx(-0.375)
-        assert lead.se > 0.01 if psu == "block" else 0 <= lead.se < 1e-11
+        assert lead.se > 0.01 if psu == "block" else np.isnan(lead.se)
         inference = lead[["t_stat", "p_value", "conf_int_lower", "conf_int_upper"]]
         assert np.isnan(inference.astype(float)).all()
 
@@ -776,11 +778,15 @@ class TestJointTestNeedsAFullRankCovariance:
         data["arm"] = data.unit % 2
         data["y"] = rng.normal(size=len(data))
         result = ImputationDiD(cluster="arm", pretrends=True).fit(data, *COLS)
-        with pytest.warns(RuntimeWarning, match=f"event time {-2 * step}"):
+        with pytest.warns(UserWarning) as caught:
             test = result.pretrend_test()
+        told = [str(w.message) for w in caught if "NaN" in str(w.message)]
+        assert len(told) == 1
+        assert f"treated side of event time {-2 * step} rests on a single 'arm' cluster" in told[0]
+        assert "The joint test is undefined" in told[0] and "n_leads" not in told[0]
         assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
         assert np.isfinite(test["lead_coefficients"][-2 * step])
-        with pytest.warns(RuntimeWarning, match="rounding level"):
+        with pytest.warns(UserWarning, match="rests on a single 'arm' cluster"):
             lead = _table(result).loc[-2 * step]
         assert np.isfinite(lead.att) and np.isnan(lead[["se", "p_value"]].astype(float)).all()
 
