@@ -1345,6 +1345,12 @@ class TestOneEffectDetails:
         assert screen.withheld == rows[1:] and np.isnan(ses[1])
         assert (se, crit) == (alone[0], alone[2])
         np.testing.assert_array_equal(ses[[0, 2]], alone[1])
+        # A withheld quantile with an IQR of 0 (common for rounded outcomes) keeps the SD scale:
+        # without it the first quantile's band would be 0.68 wide and hold none of its draws.
+        draws = np.zeros((100, 3))
+        draws[:, 1], draws[7, 2] = np.repeat([-1.0, 1.0], 50), 1e-14
+        _, ses, crit, _ = _bootstrap_inference(draws, np.zeros(2), 100, "test", RoundingScreen(1.0))
+        assert np.isnan(ses[1]) and crit * ses[0] == pytest.approx(1.0)
         nothing = _bootstrap_inference(1e-15 * noisy, effects[:2], 200, "test", RoundingScreen(1.0))
         assert np.isnan(nothing[0]) and np.all(np.isnan(nothing[1])) and np.isnan(nothing[2])
 
@@ -1523,6 +1529,55 @@ class TestHausmanPretest:
         assert len(found) == 1 and "The test uses the other event times" in str(found[0].message)
         assert list(result.gt_details["relative_period"]) == [3, 4]
         assert result.cohorts_compared == (4.0,)
+
+    @staticmethod
+    def with_influence(monkeypatch, differences, estimates):
+        """The pretest on given PT-Post minus PT-All contrasts and their influence functions."""
+        real = dd.EfficientDiD.fit
+
+        def fit(self, *args, **kwargs):
+            result = real(self, *args, **kwargs)
+            post = self.pt_assumption == "post"
+            for (g, t), row in result.group_time_effects.items():
+                at = t - g if g == 4 else None
+                scores = result.influence_functions[g, t] * 0.0
+                used = post and at is not None and 0 <= at < len(estimates)
+                row["effect"] = estimates[at] if used else 0.0
+                if used:
+                    scores[: len(differences)] = differences[:, at]
+                result.influence_functions[g, t] = scores
+            return result
+
+        monkeypatch.setattr(dd.EfficientDiD, "fit", fit)
+
+    def test_an_exact_coincidence_is_left_out_quietly(self, monkeypatch):
+        data = make_panel(noise=1.0, n=90)
+        data = data[data["g"] != 6]
+        scores = np.zeros((40, 4))
+        scores[:20, 1], scores[20:, 1] = 1.0, -1.0
+        self.with_influence(monkeypatch, scores, [0.0, 0.05, 0.0, 0.0])
+        result, found = self.run(data)
+        assert not found and np.isfinite(result.p_value) and result.df == 1
+        assert list(result.gt_details["relative_period"]) == [1]
+        assert result.cohorts_compared == (4.0,)
+
+    def test_what_is_left_can_be_untestable(self, monkeypatch):
+        """Dropping one horizon can push the variance of another below the rank rule."""
+        data = make_panel(noise=1.0, n=90)
+        data = data[data["g"] != 6]
+        cutoff = 1e-12 * data["y"].abs().max()
+        n = data["unit"].nunique()
+        scores = np.zeros((40, 4))
+        # In units of the cutoff: variances 2, (1.2e-5)^2 and (1e-5)^2, the last two collinear.
+        pair = np.array([1.0, -1.0]) * n * cutoff / np.sqrt(2)
+        scores[:2, 0] = np.sqrt(2) * pair
+        scores[2:4, 1], scores[2:4, 2] = 1.2e-5 * pair, 1e-5 * pair
+        self.with_influence(monkeypatch, scores, [0.0, 1.125 * cutoff, 0.9375 * cutoff, 0.0])
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            result = dd.EfficientDiD.hausman_pretest(data, **STAG)
+        assert np.isnan(result.p_value) and result.recommendation == "inconclusive"
+        assert any("cannot assess it" in str(w.message) for w in record)
 
     def test_noisy_data_is_unchanged(self):
         result, found = self.run(make_panel(noise=1.0))

@@ -1852,6 +1852,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     cohorts_compared=cohorts_compared,
                 )
 
+            def _warn_untestable() -> None:
+                warnings.warn(
+                    "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
+                    "direction with no estimated sampling variation, so the test cannot "
+                    "assess it. Returning an inconclusive result.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
             if not common_gts:
                 return record.returned(_nan_result())
 
@@ -2016,13 +2025,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # checked before the rank-zero return: with every direction discarded a
             # material contrast must still warn, while coinciding fits stay quiet
             if _hausman_untestable_contrast(delta, cov_delta, _scale_arg, _contrast_scale):
-                warnings.warn(
-                    "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
-                    "direction with no estimated sampling variation, so the test cannot "
-                    "assess it. Returning an inconclusive result.",
-                    UserWarning,
-                    stacklevel=2,
-                )
+                _warn_untestable()
                 return record.returned(_nan_result())
             # What is left of a difference that is zero but for rounding, with a standard
             # error at rounding level, is not evidence for or against either assumption.
@@ -2031,7 +2034,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             )
             cutoff = ROUNDING_SE_RTOL * (level or 0.0)
             sd = np.sqrt(np.diag(cov_delta))
-            residue = (sd > 0) & (sd <= cutoff) & (np.abs(delta) <= cutoff)
+            coincide = (sd <= cutoff) & (np.abs(delta) <= cutoff)
+            residue = coincide & (sd > 0)  # an exact 0 needs no warning
+            if coincide.any():
+                # The result speaks only to the cohorts and event times still tested.
+                tested = {e for e, c in zip(common_e, coincide) if not c}
+                cohorts_compared = tuple(
+                    float(g)
+                    for g in sorted(
+                        _post_cohorts({(g, t) for (g, t) in common_set if int(t - g) in tested})
+                    )
+                )
             if residue.any():
                 shown = ", ".join(str(e) for e, r in zip(common_e, residue) if r)
                 warnings.warn(
@@ -2041,24 +2054,22 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     f"time(s) {shown}. "
                     + (
                         "Nothing is left to test, so the result is inconclusive."
-                        if residue.all()
+                        if coincide.all()
                         else "The test uses the other event times."
                     ),
                     RuntimeWarning,
                     stacklevel=2,
                 )
-                # The result speaks only to the cohorts and event times still tested.
-                tested = {e for e, r in zip(common_e, residue) if not r}
-                cohorts_compared = tuple(
-                    float(g)
-                    for g in sorted(
-                        _post_cohorts({(g, t) for (g, t) in common_set if int(t - g) in tested})
-                    )
-                )
-                if residue.all():
+            if coincide.all():
+                return record.returned(_nan_result())
+            if coincide.any():
+                # Without them the rank rule can discard a direction it kept above.
+                delta_kept, cov_kept = delta[~coincide], cov_delta[np.ix_(~coincide, ~coincide)]
+                if _hausman_untestable_contrast(delta_kept, cov_kept, _scale_arg, _contrast_scale):
+                    _warn_untestable()
                     return record.returned(_nan_result())
             H, effective_rank, p_value, _, _ = _hausman_quadratic_form(
-                delta[~residue], cov_delta[np.ix_(~residue, ~residue)], scale=_scale_arg
+                delta[~coincide], cov_delta[np.ix_(~coincide, ~coincide)], scale=_scale_arg
             )
             if effective_rank == 0:
                 return record.returned(_nan_result())
@@ -2071,7 +2082,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     "es_post": [es_post[e][0] for e in common_e],
                     "delta": delta,
                 }
-            )[~residue].reset_index(drop=True)
+            )[~coincide].reset_index(drop=True)
 
             return record.returned(
                 HausmanPretestResult(

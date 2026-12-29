@@ -10,6 +10,9 @@
     in the critical value of `uniform_bands()`.
   - `EfficientDiD.hausman_pretest()` leaves out event times at which the two fits differ by
     rounding only. It could reject parallel trends on data without noise.
+  - `bootstrap_results.bootstrap_distribution` of `EfficientDiD`, `CallawaySantAnna`, `DMLDiD` and
+    staggered `TripleDifference`, and `TROPResults.bootstrap_distribution`, are None when the
+    overall standard error is withheld for this reason.
   - `DMLDiD.bad_control_summary()` judges the effects on the bad control by that column's own size.
   - `TROP(method="local")` on data without noise needs a smaller `tol` (for example `1e-10`):
     at the default its solver error is larger than the limit, and inference stays finite.

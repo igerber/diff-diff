@@ -1429,17 +1429,15 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         Controls without any influence, which the payload lists apart, count too.
         """
-        cells = {
-            gt: {
-                **info,
-                "control_idx": np.concatenate(
-                    [info["control_idx"], info.get("no_influence_idx", info["control_idx"][:0])]
-                ),
-            }
+        no_influence = {
+            gt: {"treated_idx": [], "control_idx": info["no_influence_idx"]}
             for gt, info in influence.items()
+            if "no_influence_idx" in info
         }
         return outcome_scale(
-            _contributing_outcomes(
+            values
+            for cells in (influence, no_influence)
+            for values in _contributing_outcomes(
                 {**precomputed, "survey_weights": precomputed.get("survey_weights")},
                 cells,
                 lambda g, t, periods: _select_base_period_impl(

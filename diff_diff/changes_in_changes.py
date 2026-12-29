@@ -815,7 +815,8 @@ def _bootstrap_inference(
     statistics - independent of ``alpha`` by construction (qte parity).
 
     ``screen`` withholds SEs at the rounding level of the outcome, labelled by
-    column. Such a quantile takes no part in the critical value or its scale.
+    column. Such a quantile takes no part in the critical value, but its IQR still
+    decides between the two scales, so withholding it does not change the others'.
     """
     finite_rows = np.all(np.isfinite(replicates), axis=1)
     n_valid = int(np.count_nonzero(finite_rows))
@@ -826,22 +827,25 @@ def _bootstrap_inference(
 
     good = replicates[finite_rows]
     with np.errstate(divide="ignore", invalid="ignore"):
-        ses = np.std(good, axis=0, ddof=1)
-        ses = screen.se(ses, [("overall", None)] + [("quantile", j) for j in range(qte_hat.size)])
+        computed = np.std(good, axis=0, ddof=1)
+        ses = screen.se(
+            computed, [("overall", None)] + [("quantile", j) for j in range(qte_hat.size)]
+        )
         att_se = float(ses[0])
         qte_ses = ses[1:]
 
         kept = ~np.isnan(qte_ses)
         if not kept.any():
             return att_se, qte_ses, np.nan, n_valid
-        qte_cols = good[:, 1:][:, kept]
+        qte_cols = good[:, 1:]
         z_iqr = stats.norm.ppf(0.75) - stats.norm.ppf(0.25)
         q75 = np.array([_quantile_type1(np.sort(col), np.array([0.75]))[0] for col in qte_cols.T])
         q25 = np.array([_quantile_type1(np.sort(col), np.array([0.25]))[0] for col in qte_cols.T])
         sigmahalf = (q75 - q25) / z_iqr
         if np.any(sigmahalf == 0):
-            sigmahalf = np.maximum(qte_ses[kept], 1e-9)
-        sup_stats = np.max(np.abs(qte_cols - qte_hat[None, kept]) / sigmahalf[None, :], axis=1)
+            sigmahalf = np.maximum(computed[1:], 1e-9)
+        sup_stats = np.abs(qte_cols - qte_hat[None, :]) / sigmahalf[None, :]
+        sup_stats = np.max(sup_stats[:, kept], axis=1)
         sup_t_crit = float(_quantile_type1(np.sort(sup_stats), np.array([0.95]))[0])
 
     return att_se, qte_ses, sup_t_crit, n_valid
