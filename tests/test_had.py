@@ -6011,42 +6011,18 @@ class TestZeroWeightUnitsAndPanelContract:
         assert result.survey_metadata.df_survey == expected.survey_metadata.df_survey
 
     @pytest.mark.parametrize("outsider_adopts_late", [False, True])
-    def test_uneven_periods_warn(self, outsider_adopts_late):
+    def test_uneven_periods(self, outsider_adopts_late):
+        """A weight-0 unit does not change the elapsed event times."""
         df = self._panel()
         if outsider_adopts_late:
             df.loc[(df.unit == 200) & (df.period == 3), "dose"] = 0.0
-        kw = dict(survey_design=SurveyDesign(weights="w"))
-        est = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1")
-        args = ("y", "dose", "period", "unit")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            est.fit(df, *args, **kw)
-        assert not any("not one apart" in str(w.message) for w in caught)
         df["period"] = df["period"].replace(4, 5)
-        with pytest.warns(UserWarning, match="Event times count periods") as record:
-            result = est.fit(df, *args, **kw)
-        assert result.event_times.tolist() == [-2, 0, 1]
-        (warning,) = [w for w in record if "not one apart" in str(w.message)]
-        assert warning.filename == __file__
-        assert "trends_lin" not in str(warning.message)
-
-    @pytest.mark.parametrize(
-        "labels, dtype",
-        [
-            ([1, 2, 3, 5], "int64"),
-            ([-100, -99, 32, 33], "int8"),
-            ([-(2**25), 1, 2**25, 2**26], "float32"),
-        ],
-    )
-    def test_uneven_periods_warn_about_the_trend(self, labels, dtype):
-        df = self._panel()
-        df["period"] = df["period"].map(dict(zip([1, 2, 3, 4], labels))).astype(dtype)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", RuntimeWarning)
-            with pytest.warns(UserWarning, match="part of each unit's trend stays"):
-                HeterogeneousAdoptionDiD(design="mass_point").fit(
-                    df, "y", "dose", "period", "unit", trends_lin=True
-                )
+        est = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1")
+        with pytest.warns(UserWarning, match="not evenly spaced"):
+            result = est.fit(
+                *(df, "y", "dose", "period", "unit"), survey_design=SurveyDesign(weights="w")
+            )
+        assert result.event_times.tolist() == [-2, 0, 2]
 
     def test_design_column_can_be_the_adoption_date(self):
         df = self._panel()

@@ -1015,7 +1015,7 @@ had.fit(
     *,
     cband: bool = True,                        # Simultaneous (sup-t) confidence bands on event-study fits that are survey-weighted OR clustered (keyword-only)
     survey_design: SurveyDesign | None = None, # Survey-design kwarg (weights, strata, PSU, FPC) — the sole weighting entry
-    trends_lin: bool = False,                  # Eq 17 linear-trend detrending. Requires a multi-period panel (the event-study mode); needs F>=3 (pre-period depth) for the regression; rejects survey_design= (raises NotImplementedError under trends_lin).
+    trends_lin: bool = False,                  # Eq 17 linear-trend detrending. Requires a multi-period panel (the event-study mode) with at least two pre-periods; the trend is per unit of elapsed time (differences of numeric period labels; dates and ordered categoricals raise TypeError, number the periods first); rejects survey_design= (raises NotImplementedError under trends_lin).
     covariates: Any | None = None,             # NOT IMPLEMENTED — non-None raises NotImplementedError (the Appendix B.1 / Theorem 6 covariate-adjusted extension is not implemented; pre-residualizing the outcome is not a substitute for it)
 ) -> HeterogeneousAdoptionDiDResults | HeterogeneousAdoptionDiDEventStudyResults
 ```
@@ -2194,11 +2194,11 @@ Single-period results container for `HeterogeneousAdoptionDiD`. The table below 
 
 ### HeterogeneousAdoptionDiDEventStudyResults
 
-Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event-study mode (multi-period panels). The anchor horizon `e = -1` is excluded by construction. The table below enumerates every public dataclass field.
+Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event-study mode (multi-period panels). The anchor (the last pre-period) is excluded by construction. The table below enumerates every public dataclass field.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `event_times` | `np.ndarray` | Integer event-time labels `e = t - F`, sorted ascending |
+| `event_times` | `np.ndarray` | Integer event-time labels `e = t - F`, sorted ascending: differences of numeric period labels (2010, 2012, 2014, 2016 with `F=2014` give -4, 0, 2), positions for dates and ordered categoricals. Unevenly spaced periods warn; fractional labels are refused |
 | `att` | `np.ndarray` | Per-horizon WAS point estimates |
 | `se` | `np.ndarray` | Per-horizon standard errors |
 | `t_stat` | `np.ndarray` | Per-horizon t-statistics |

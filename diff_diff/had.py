@@ -68,6 +68,7 @@ References
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Dict, List, Literal, Optional, Sequence, Tuple, Union, overload
@@ -155,8 +156,7 @@ def _infer_aggregate_mode(data: pd.DataFrame, time_col: str) -> str:
     """
     if time_col not in data.columns:
         raise ValueError(f"Missing column(s) in data: [{time_col!r}].")
-    n_periods = int(data[time_col].nunique(dropna=True))
-    return "overall" if n_periods <= 2 else "event_study"
+    return "overall" if _input_boundary.n_periods(data, time_col) <= 2 else "event_study"
 
 
 # Mass-point 2SLS supports: classical, hc1 (HC0 is an unscaled variant not
@@ -937,8 +937,8 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
     """Event-study results for :class:`HeterogeneousAdoptionDiD`.
 
     Per-horizon arrays align with ``event_times`` by index; all per-horizon
-    arrays have shape ``(n_horizons,)``. The anchor horizon ``e = -1``
-    (i.e., ``t = F - 1``) is NOT included because
+    arrays have shape ``(n_horizons,)``. The anchor (``F-1``, the last
+    pre-period: ``e = -1`` when periods are one apart) is NOT included because
     ``Y_{g, F-1} - Y_{g, F-1} = 0`` trivially and the WAS is not identified
     there.
 
@@ -957,9 +957,12 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
     Attributes
     ----------
     event_times : np.ndarray, shape (n_horizons,)
-        Integer event-time labels ``e = t - F``, sorted ascending.
-        Excludes ``e = -1`` (the anchor). Post-period horizons have
-        ``e >= 0``; pre-period placebos have ``e <= -2``.
+        Integer event-time labels ``e = t - F``, sorted ascending: the
+        difference of the period labels, so periods 2010, 2012, 2014 with
+        treatment from 2014 give ``-4, 0``. With dates or an ordered
+        categorical the difference is counted in periods. Excludes the anchor
+        (the last pre-period). Post-period horizons have ``e >= 0``;
+        pre-period placebos have ``e <= -2``.
     att : np.ndarray, shape (n_horizons,)
         Per-horizon WAS point estimate on the beta-scale (see
         :class:`HeterogeneousAdoptionDiDResults.att` for the per-design
@@ -1350,7 +1353,7 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
         ``_from_had`` adapter copies the stored per-horizon arrays -
         including the simultaneous cband fields - verbatim. Nothing is
         recomputed and no kit is retained, so results unpickled from
-        any release aggregate identically. The anchor horizon ``e = -1``
+        any release aggregate identically. The anchor (the last pre-period)
         is absent by design (its coefficient is identically zero and
         the WAS is not identified there), so the container legitimately
         has no reference row.
@@ -1412,32 +1415,6 @@ def _mask_zero_weight_doses(
             zero & data[first_treat_col].notna(), donor_rows[first_treat_col].iloc[0]
         )
     return out
-
-
-def _warn_periods_not_one_apart(
-    periods: List[Any], time_dtype: Any, time_col: str, trends_lin: bool, stacklevel: int
-) -> None:
-    """Warn that event times count periods where numeric labels are not one apart (#1324)."""
-    if not pd.api.types.is_numeric_dtype(time_dtype):
-        return
-    # Python numbers: a narrow dtype would round or overflow the differences.
-    periods = [np.asarray(p).item() for p in periods]
-    steps = {later - earlier for earlier, later in zip(periods, periods[1:])}
-    if steps <= {1}:
-        return
-    trend = (
-        " trends_lin=True treats every gap as equally long, so part of each unit's trend "
-        "stays in the estimates."
-        if trends_lin and len(steps) > 1
-        else ""
-    )
-    warnings.warn(
-        f"HeterogeneousAdoptionDiD: the periods in {time_col!r} are not one apart "
-        f"({', '.join(map(str, periods))}). Event times count periods, not the time between "
-        f"them: event time 1 is the next period in the data, however long the gap.{trend}",
-        UserWarning,
-        stacklevel=stacklevel + 1,
-    )
 
 
 def _is_later(time: pd.Series, a: Any, b: Any) -> bool:
@@ -2400,6 +2377,33 @@ def _resolve_unit_survey_domain(
     return resolved_unit, in_domain.to_numpy(dtype=bool)
 
 
+def _time_axis(periods: List[Any], time_dtype: Any) -> Dict[Any, int]:
+    """Place of each period on the time axis; differences are elapsed time.
+
+    Numeric periods are their own place (IC-14: labels are points on a time axis;
+    the entry check has refused fractional ones). Dates and ordered categories have
+    no numeric label, so they count positions in ``periods``, which must be sorted.
+    """
+    if pd.api.types.is_numeric_dtype(time_dtype):
+        return {p: int(p) for p in periods}
+    return {p: i for i, p in enumerate(periods)}
+
+
+def _remove_trend(dy: np.ndarray, change: np.ndarray, elapsed: int, pre_gap: int) -> np.ndarray:
+    """``dy - elapsed * change / pre_gap``: an outcome change without the unit's trend.
+
+    ``dy`` is the change since the last pre-period, ``elapsed`` the time between the two,
+    and ``change`` the outcome change over the ``pre_gap`` before the last pre-period.
+
+    One division, at the end: a rounded ratio such as 7 / 3 leaves a residue on outcomes
+    that are exactly linear in time. The reduced fraction keeps the numbers small, and on
+    evenly spaced periods the divisor is 1, so the result does not depend on the time unit.
+    """
+    common = math.gcd(elapsed, pre_gap)
+    p, q = elapsed // common, pre_gap // common
+    return (q * dy - p * change) / q
+
+
 def _aggregate_multi_period_first_differences(
     data: pd.DataFrame,
     outcome_col: str,
@@ -2416,9 +2420,8 @@ def _aggregate_multi_period_first_differences(
     For each period ``t`` other than the anchor ``t_anchor = F - 1`` (the
     last pre-period), computes the unit-level first difference
     ``ΔY_{g,t} = Y_{g,t} - Y_{g, t_anchor}`` and stores it under the event
-    time ``e = rank(t) - rank(F)`` where ``rank`` is the natural ordering
-    on the period column (so ``e = 0`` at ``t = F``, ``e = 1`` at the next
-    post-period, etc., and ``e <= -2`` for pre-period placebos).
+    time ``e = t - F`` (see :func:`_time_axis`; ``e <= -2`` for pre-period
+    placebos).
 
     The single dose regressor is ``D_{g, F}`` (the dose at the first
     treatment period), reused for every horizon. Paper Appendix B.2
@@ -2446,8 +2449,7 @@ def _aggregate_multi_period_first_differences(
     dy_dict : dict[int, np.ndarray]
         Maps event time ``e`` to first-difference outcome
         ``Y_{g, t} - Y_{g, F-1}`` per unit, for every ``t`` except the
-        anchor. Keys cover all horizons EXCEPT ``e = -1`` (the anchor
-        gives ``ΔY = 0`` trivially).
+        anchor (which gives ``ΔY = 0`` trivially).
     cluster_arr : np.ndarray or None, shape (G,)
         Cluster IDs per unit when ``cluster_col`` is supplied.
     unit_ids : np.ndarray, shape (G,)
@@ -2474,9 +2476,7 @@ def _aggregate_multi_period_first_differences(
             return (x is None, x)
 
     all_periods = sorted(t_pre_list + t_post_list, key=_sort_key)
-    # Event-time mapping: natural rank of each period relative to F.
-    F_idx = all_periods.index(F)
-    period_to_event_time: Dict[Any, int] = {p: (i - F_idx) for i, p in enumerate(all_periods)}
+    axis = _time_axis(all_periods, time_dtype)
     # Anchor = F-1 in natural rank (i.e., the last pre-period). By the
     # validator's contiguity guarantee, this IS t_pre_list[-1].
     if not t_pre_list:
@@ -2502,13 +2502,8 @@ def _aggregate_multi_period_first_differences(
     for p in all_periods:
         if p == t_anchor:
             continue  # anchor gives ΔY = 0 trivially; skipped by contract
-        e = period_to_event_time[p]
-        # e = -1 corresponds to t_anchor, which we've already skipped.
-        # All other periods get a horizon. The F-1 anchor / e=-1 coincidence
-        # is preserved: event time -1 means "one period before F", which is
-        # by definition the anchor.
         y_t = wide_y[p].to_numpy(dtype=np.float64)
-        dy_dict[int(e)] = y_t - anchor_y
+        dy_dict[axis[p] - axis[F]] = y_t - anchor_y
 
     cluster_arr: Optional[np.ndarray] = None
     if cluster_col is not None:
@@ -3627,17 +3622,19 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             When ``True``, applies paper Eq 17 linear-trend detrending
             to per-event-time outcome evolutions. Mirrors R
             ``DIDHAD::did_had(..., trends_lin=TRUE)``. Per-group slope
-            is estimated as ``Y[g, F-1] - Y[g, F-2]``; each event-time
-            ``e`` evolution is replaced by ``dy_dict[e] - (e+1) ×
-            slope`` (uniform formula that absorbs both effect-side
-            detrending and placebo-side anchor swap). Requires a
-            multi-period panel (event-study mode) AND ``F >= 3`` (panel
-            must include both ``F-1`` and ``F-2``); raises
-            ``NotImplementedError`` on a two-period panel and
-            ``ValueError`` on ``F < 3``. The "consumed" placebo at
-            event time ``e=-2`` is auto-dropped (R reduces max
-            placebo lag by 1 with the same effect). Mutually
-            exclusive with survey weighting (``survey_design``);
+            is the outcome change between the last two pre-periods
+            divided by the time between them; each evolution loses the
+            slope times the time elapsed since the last pre-period
+            (uniform formula that absorbs both effect-side detrending
+            and placebo-side anchor swap). Time is the difference of
+            numeric period labels, where R counts periods; dates and
+            ordered categoricals raise ``TypeError``, so number the
+            periods first. Requires a multi-period panel (event-study mode) with
+            at least two pre-periods; raises ``NotImplementedError`` on a
+            two-period panel and ``ValueError`` with one pre-period. The
+            "consumed" placebo at the second-last pre-period is
+            auto-dropped (R reduces max placebo lag by 1 with the same
+            effect). Mutually exclusive with survey weighting (``survey_design``);
             raises ``NotImplementedError`` if combined. Default
             ``False`` applies no detrending.
         covariates : array-like or None, default None, keyword-only
@@ -3679,6 +3676,11 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         time_col = time
         unit_col = unit
         first_treat_col = first_treat
+        # Dates and ordered categoricals count positions, but have no elapsed time for a
+        # trend (docs/input-contract.md). With a survey design trends_lin is refused below.
+        ordered_only = not (trends_lin and survey_design is None)
+        if _input_boundary.needs_ic13(data, time):
+            ordered_only = False
         # ---- mode selection ----
         # The panel shape is the only selector (two distinct periods ->
         # "overall"; more -> "event_study"); there is no mode keyword.
@@ -3688,6 +3690,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             unit_time=(unit, time),
+            # Only the event study does arithmetic on the periods.
+            labels=(time,) if _input_boundary.n_periods(data, time) > 2 else (),
+            label_exempt=("IC-12", "IC-13") if ordered_only else (),
         )
 
         mode = _infer_aggregate_mode(data, time_col)
@@ -3717,10 +3722,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
         # ---- trends_lin scope gates (PR #389 / Phase 4 R-parity).
         # `trends_lin=True` implements paper Eq 17 linear-trend detrending
-        # (per-group slope from Y[F-1]-Y[F-2], applied to per-event-time
-        # outcome evolutions). Requires F >= 3 (need both F-1 and F-2 in
-        # panel) and is currently event-study-only — the overall path is
-        # 2-period and cannot accommodate the F-2 row.
+        # (per-group slope from the last two pre-periods, applied to
+        # per-event-time outcome evolutions). It is currently event-study-only:
+        # the overall path has one pre-period, which gives no slope.
         if trends_lin:
             if mode != "event_study":
                 raise NotImplementedError(
@@ -4693,9 +4697,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         F, t_pre_list, t_post_list, data_filtered, filter_info = _validate_had_panel_event_study(
             panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
-        _warn_periods_not_one_apart(
-            t_pre_list + t_post_list, data[time_col].dtype, time_col, trends_lin, stacklevel=3
-        )
 
         # ---- Resolve the survey design. Units dropped by the staggered
         # filter stay in it at zero weight (domain estimation), so the
@@ -4744,54 +4745,32 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             )
 
         # ---- Apply trends_lin detrending (paper Eq 17, R `did_had(trends_lin=TRUE)`).
-        # Compute the per-group linear-trend slope from the F-2 → F-1
-        # outcome change and subtract a (e+1) × slope adjustment from
-        # every event-time evolution. This is the unified formula that
-        # absorbs both R's effect-side detrending (Effect_i -= i × slope,
-        # i = e+1 for our event-time convention) AND R's placebo-side
-        # anchor shift (placebos under trends_lin re-anchor to F-2 and
-        # add i × slope; algebraically equivalent to dy_dict[e] -
-        # (e+1) × slope on the F-1 anchor convention).
-        #
-        # The shallowest placebo (e=-2) is dropped under trends_lin
-        # because the F-2 → F-1 evolution is "consumed" by the slope
-        # estimator (R reduces max placebo lag by 1; same effect).
-        #
-        # Optimization: dy_dict[-2] = Y[F-2] - Y[F-1] = -slope, so we
-        # can read slope directly from the dy_dict entry without
-        # re-pivoting the wide outcome matrix.
+        # The per-group slope is the change between the last two pre-periods
+        # over the time between them; every evolution loses the slope times the
+        # time since the anchor. This one formula absorbs R's effect-side
+        # detrending and its placebo-side anchor shift. R counts periods where
+        # this uses elapsed time (REGISTRY, "elapsed time in event studies").
+        # The second-last pre-period is consumed by the slope and dropped
+        # (R reduces max placebo lag by 1; same effect).
+        axis = _time_axis(t_pre_list + t_post_list, data_filtered[time_col].dtype)
+        period_at = {axis[p] - axis[F]: p for p in axis}
         if trends_lin:
             if len(t_pre_list) < 2:
                 raise ValueError(
-                    "HAD.fit(trends_lin=True) requires F >= 3 (at least "
-                    "two pre-treatment periods F-2 and F-1) so the per-"
-                    "group linear-trend slope Y[F-1] - Y[F-2] is "
-                    f"identified. Got F={F!r} with pre-periods "
-                    f"{t_pre_list!r} (need at least 2 entries)."
+                    "HAD.fit(trends_lin=True) requires at least two "
+                    "pre-treatment periods, so that the per-group "
+                    "linear-trend slope is identified. Got first "
+                    f"treatment period {F!r} with pre-periods "
+                    f"{t_pre_list!r}."
                 )
-            if -2 not in dy_dict:
-                # Should be unreachable given the len(t_pre_list) >= 2
-                # check above (the validator guarantees pre-periods are
-                # contiguous, so F-2 → e=-2 must be in dy_dict). Defensive
-                # belt-and-suspenders.
-                raise ValueError(
-                    "HAD.fit(trends_lin=True): expected event time -2 "
-                    "(period F-2) to be present in the panel so the "
-                    "linear-trend slope can be estimated. Got dy_dict "
-                    f"keys {sorted(dy_dict.keys())!r}."
-                )
-            # slope[g] = Y[g, F-1] - Y[g, F-2] = -dy_dict[-2][g].
-            lin_trend_slope = -dy_dict[-2]
-            # Detrend every event-time evolution. Apply BEFORE dropping
-            # e=-2 so the math is unambiguous (the e=-2 entry itself
-            # detrends to zero by construction; we drop it anyway).
-            dy_dict = {e: dy_dict[e] - (e + 1) * lin_trend_slope for e in dy_dict.keys()}
-            # Drop the consumed placebo (F-2 row used by the slope
-            # estimator). R reduces max placebo lag by 1 with the same
-            # effect (R's placebo lags shift from {1, 2, ..., F-2} to
-            # {1, 2, ..., F-3}; in our event_time convention this maps
-            # to dropping e = -2).
-            del dy_dict[-2]
+            anchor_e = axis[t_pre_list[-1]] - axis[F]
+            consumed_e = axis[t_pre_list[-2]] - axis[F]
+            change = -dy_dict[consumed_e]
+            dy_dict = {
+                e: _remove_trend(dy, change, e - anchor_e, anchor_e - consumed_e)
+                for e, dy in dy_dict.items()
+                if e != consumed_e
+            }
 
         # ---- Align the retained units with the full design. Dropped units
         # have weight 0, so the filler dose and outcome values never enter
@@ -5203,7 +5182,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 se_e = float("nan")
             if resolved_design == "mass_point" and d_lower_val == 0.0:
                 # The outcomes of this horizon, the reference period and the trend.
-                used = [(t_pre_list + t_post_list)[len(t_pre_list) + e], t_pre_list[-1]]
+                used = [period_at[e], t_pre_list[-1]]
                 used += t_pre_list[-2:-1] if trends_lin else []
                 se_e = _screen_mass_point_se(
                     screen,

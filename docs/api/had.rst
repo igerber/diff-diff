@@ -41,7 +41,10 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    no untreated unit at the post period (e.g. universal-rollout policies,
    industry-wide tariff changes) but treatment intensity varies across
    units. For panels with a never-treated control group and continuous
-   treatment, use :class:`~diff_diff.ContinuousDiD` instead. For binary
+   treatment, the estimator depends on the question:
+   :class:`~diff_diff.ContinuousDiD` gives the effect at each dose, and
+   ``design="mass_point"`` gives the average slope (WAS) against the untreated
+   units, see the next note. For binary
    reversible treatments, use :class:`~diff_diff.ChaisemartinDHaultfoeuille`.
 
 .. note::
@@ -70,6 +73,25 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    simulation with 80% untreated. The ``"hc1"`` interval covered 85% to 91% with
    5 untreated units and 93% to 95% with 15 or more. If one side is a single
    unit or cluster, the estimate is kept and the inference is NaN.
+
+.. note::
+
+   **Event times are elapsed time.** In an event study, ``event_times`` are the
+   differences between the period labels and the first treatment period: periods
+   2010, 2012, 2014 and 2016 with treatment from 2014 give ``-4``, ``0`` and ``2`` (2012
+   is the baseline). ``trends_lin=True`` measures each unit's trend per unit of time
+   in the same way. Unevenly spaced periods give a warning (it looks at every period
+   in the data, also those of cohorts that are dropped), and fractional labels
+   are refused. If the labels are codes (such as 20241 for a quarter), number the
+   periods first so that a missing period stays a gap, for example
+   ``4 * year + quarter``, and recode ``first_treat`` the same way. The R package
+   ``DIDHAD`` counts periods by position, so its ``trends_lin`` estimates differ when the
+   spacing is uneven.
+
+   Dates (``datetime64``, not pandas ``Period``) and ordered categoricals are accepted,
+   and their positions are counted.
+   ``trends_lin=True`` refuses them, here and in the pretests, because the time between
+   two periods is not known: number the periods first.
 
 .. note::
 
