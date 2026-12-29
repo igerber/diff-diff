@@ -2795,6 +2795,96 @@ class TestDRFragilePhrasingIsGridAware:
         assert "0.3x" in prose
         assert "smallest M evaluated on the sensitivity grid" not in prose
 
+    def test_dr_nan_robust_cis_are_not_assessed(self):
+        """Issue #1393: NaN robust CIs mean the grid could not be assessed,
+        not that the interval includes zero at every M."""
+        sens = self._grid(
+            breakdown_m=0.0,
+            grid_rows=[
+                {"M": 0.5, "robust_to_zero": False},
+                {"M": 1.0, "robust_to_zero": False},
+            ],
+        )
+        for point in sens["grid"]:
+            point["ci_lower"] = float("nan")
+            point["ci_upper"] = float("nan")
+        prose = self._render(sens)
+        assert "could not be assessed" in prose
+        assert "includes zero" not in prose
+        assert "fragile" not in prose
+
+
+@pytest.fixture(scope="module")
+def undefined_fit():
+    from diff_diff import SurveyDesign
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(90):
+        g = [0, 4, 5][u % 3]
+        a = rng.normal()
+        for t in range(1, 8):
+            rows.append((u, t, g, a + 0.2 * t + (g > 0 and t >= g) + rng.normal() * 0.5, 1.0))
+    data = pd.DataFrame(rows, columns=["unit", "time", "g", "y", "w"])
+    design = SurveyDesign(weights="w", strata="unit", psu="unit", lonely_psu="adjust")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fit = CallawaySantAnna(base_period="universal").fit(
+            data, "y", "unit", "time", "g", survey_design=design
+        )
+    return fit, data
+
+
+class TestUndefinedHonestDiDBounds:
+    """Issue #1393: when HonestDiD returns NaN bounds at every grid point
+    (e.g. a survey design with no residual degrees of freedom), both reports
+    must say robustness could not be assessed, not that the interval
+    includes zero."""
+
+    def test_sensitivity_bounds_are_nan(self, undefined_fit):
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sens = DiagnosticReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            ).to_dict()["sensitivity"]
+        assert sens["status"] == "ran"
+        assert sens["grid"]
+        assert all(
+            np.isnan(point["ci_lower"]) and np.isnan(point["ci_upper"]) for point in sens["grid"]
+        )
+
+    def test_diagnostic_report_says_could_not_be_assessed(self, undefined_fit):
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            text = DiagnosticReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            ).summary()
+        assert "could not be assessed" in text
+        assert "includes zero" not in text
+        assert "fragile" not in text
+
+    def test_business_report_says_could_not_be_assessed(self, undefined_fit):
+        from diff_diff import BusinessReport
+
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            report = BusinessReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            )
+        summary = report.summary()
+        assert "could not be assessed" in summary
+        assert "includes zero" not in summary
+        assert "fragile" not in summary
+        caveats = report.to_dict()["caveats"]
+        assert not any(c.get("topic") == "sensitivity_fragility" for c in caveats)
+        full = report.full_report()
+        assert "undefined at every M evaluated on the sensitivity grid" in full
+        assert "Breakdown M:" not in full
+        assert "Conclusion: `fragile`" not in full
+
 
 # ---------------------------------------------------------------------------
 # Public result class

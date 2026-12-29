@@ -4948,6 +4948,26 @@ def _sensitivity_interval_owner(sens: Dict[str, Any]) -> str:
     return f" of {_sensitivity_subject(sens)}"
 
 
+def _grid_robust_cis_undefined(sens: Dict[str, Any]) -> bool:
+    """Whether every evaluated sensitivity grid point has an undefined robust CI.
+
+    HonestDiD reports NaN bounds at every M when no confidence interval can be
+    formed (for example, a survey design with no residual degrees of freedom).
+    ``breakdown_M`` is then 0 and ``robust_to_zero`` is False, but nothing was
+    assessed: the reports must not narrate the result as "includes zero" or
+    "fragile". ``business_report.py`` imports this helper so both reports
+    agree.
+    """
+    grid_points = [
+        point
+        for point in (sens.get("grid") or [])
+        if isinstance(point, dict) and isinstance(point.get("M"), (int, float))
+    ]
+    if not grid_points:
+        return False
+    return all(_zero_clause(point) == "is undefined" for point in grid_points)
+
+
 def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
     """The breakdown value of a smoothness or combined analysis, without a verdict tier.
 
@@ -5646,6 +5666,15 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                         f"Run HonestDiD.sensitivity_analysis() across a grid to find "
                         f"the breakdown value."
                     )
+        elif _grid_robust_cis_undefined(sens):
+            # NaN robust CIs mean no interval could be formed, not that the
+            # interval includes zero at every M. Say it could not be assessed.
+            sentences.append(
+                "HonestDiD sensitivity: the robust confidence interval is "
+                "undefined at every M evaluated on the sensitivity grid"
+                f"{_grid_end_clause(sens)}, so robustness to parallel-trends "
+                "violations could not be assessed."
+            )
         elif bkd is None:
             sentences.append(
                 f"{'The effect' if subject == 'the result' else 'T' + subject[1:]} "

@@ -4784,6 +4784,32 @@ class TestCanonicalValidationSurfaceFixes:
         assert "0.3x" in summary
         assert "smallest M evaluated on the sensitivity grid" not in summary
 
+    def test_nan_robust_cis_are_reported_as_not_assessed(self):
+        """Issue #1393: NaN robust CIs (no residual degrees of freedom)
+        mean the sensitivity grid could not be assessed — not that the
+        interval includes zero, and with no fragility caveat.
+        """
+        nan = float("nan")
+        rows = [
+            {"M": 0.5, "robust_to_zero": False, "ci_lower": nan, "ci_upper": nan},
+            {"M": 1.0, "robust_to_zero": False, "ci_lower": nan, "ci_upper": nan},
+        ]
+        stub = self._cs_like_stub_with_zero_breakdown()
+        report = BusinessReport(
+            stub,
+            diagnostics=self._fragile_dr_schema(breakdown_m=0.0, grid=rows),
+        )
+        summary = report.summary()
+        assert "could not be assessed" in summary
+        assert "includes zero" not in summary
+        assert "fragile" not in summary
+        caveats = report.to_dict()["caveats"]
+        assert not any(c.get("topic") == "sensitivity_fragility" for c in caveats)
+        full = report.full_report()
+        assert "undefined at every M evaluated on the sensitivity grid" in full
+        assert "Breakdown M:" not in full
+        assert "Conclusion: `fragile`" not in full
+
 
 class TestBaconCaveatEstimatorAware:
     """Round-45 P1 CI review on PR #318: Goodman-Bacon decomposes TWFE
