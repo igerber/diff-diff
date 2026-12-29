@@ -17,6 +17,7 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._imputation_rounding import imputation_screen, screen_events
 from diff_diff._lone_clusters import imputed_sides
 from diff_diff.aggregation import (
     AggregationMixin,
@@ -352,6 +353,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         agg = _ImputationKitAggregator.from_kit(kit)
         proj_cache: Dict[Any, Any] = {}
         lone = imputed_sides(bk, "tau_hat", _IMP_WORKING_COLS)
+        screen = imputation_screen(bk, "tau_hat", _IMP_WORKING_COLS)
         estimator = type(self).__name__.replace("Results", "")
         common: Dict[str, Any] = dict(
             df=bk["df"],
@@ -402,9 +404,11 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                     survey_df_seed=bk["survey_df_seed"],
                     working_cols=bk.get("working_cols"),
                 )
+            screen.rows(effects, "group")
+            screen.warn(estimator, ["group"])
             return self._group_effects_to_aggregation(effects, kit)
         # level == "event_study" (the mixin validated the vocabulary)
-        es = agg._aggregate_event_study(**common, balance_e=balance_e)
+        es = agg._aggregate_event_study(**common, balance_e=balance_e, screen=screen)
         if lone is not None:
             lone.withhold("event", es)
             lone.warn(estimator, ["event"])
@@ -428,6 +432,8 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                 survey_df_seed=bk["survey_df_seed"],
                 working_cols=bk.get("working_cols"),
             )
+        screen_events(screen, es, first=-kit.anticipation)
+        screen.warn(estimator, ["event"])
         # Carrier + shared builder: ImputationDiD is a _from_relative_dict
         # producer, so the recomputed dict rides the same route as the
         # fit-time surface (``is_reference``-keyed reference marking,

@@ -2184,6 +2184,7 @@ def _compute_stratified_conley_meat_from_psu_scores(
     kernel: str,
     fpc_per_psu: "Optional[np.ndarray]" = None,
     lonely_psu: str = "remove",
+    n_coefficients: Optional[int] = None,
 ) -> Tuple[np.ndarray, bool, int]:
     """Wave E.2 stratified-Conley meat on PSU-aggregated scores.
 
@@ -2320,6 +2321,7 @@ def _compute_stratified_conley_meat_from_psu_scores(
             metric,
             kernel,
             cluster_ids=None,
+            n_coefficients=n_coefficients,
         )
 
         adjustment = (1.0 - f_h) * (n_psu_h / (n_psu_h - 1))

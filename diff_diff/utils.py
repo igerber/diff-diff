@@ -673,6 +673,7 @@ class RoundingScreen:
         "coefficient": "coefficient",
         "quantile": "the effect at quantile",
         "bad_control": "ATT_X(g,t)",
+        "ring": "the spillover effect in ring",
     }
 
     def __init__(
@@ -714,7 +715,13 @@ class RoundingScreen:
         return withheld
 
     def scalar(
-        self, kind: str, se: float, t_stat: float, p_value: float, conf_int: Tuple[float, float]
+        self,
+        kind: str,
+        se: float,
+        t_stat: float,
+        p_value: float,
+        conf_int: Tuple[float, float],
+        key: Any = None,
     ) -> Tuple[float, float, float, Tuple[float, float]]:
         """:meth:`rows` for one estimate."""
         row: Dict[str, Any] = {
@@ -723,7 +730,7 @@ class RoundingScreen:
             "p_value": p_value,
             "conf_int": conf_int,
         }
-        self.rows({None: row}, kind)
+        self.rows({key: row}, kind)
         return row["se"], row["t_stat"], row["p_value"], row["conf_int"]
 
     def warn(self, estimator: str, kinds: Sequence[str]) -> None:
@@ -5654,10 +5661,13 @@ def _iterative_fe_solve(
         Number of factor levels (lengths of the factorize uniques).
     weights : ndarray of shape (n,), optional
         Survey weights; weighted group means ``sum(w*x)/sum(w)``.
-    max_iter, tol : convergence budget. When it is exhausted,
-        :class:`_FixedEffectSystem` computes the effects (period effects average zero), unless
-        nonzero outcomes differ by a factor of more than 1e9; warns
-        via ``warn_if_not_converged`` (labelled ``method_name``) if that gives up too.
+    max_iter, tol : convergence budget. The iteration ends when no effect moves by more than
+        ``tol``, or by less where the outcome is small: ``1e-13`` of its largest deviation
+        from a unit mean, but not less than what rounding of ``y`` allows. When the budget is
+        exhausted, :class:`_FixedEffectSystem` computes the effects (period effects average
+        zero), unless nonzero outcomes differ by a factor of more than 1e9. If that gives up
+        too, warns via ``warn_if_not_converged`` (labelled ``method_name``). Coming to within
+        ``tol`` is no reason to be silent: across a weak link, effects move slowly to the end.
     method_name : str
         Caller label for the non-convergence warning (keyword-only).
 
@@ -5694,6 +5704,16 @@ def _iterative_fe_solve(
     unit_safe = np.maximum(unit_denoms, 1e-300)
     time_safe = np.maximum(time_denoms, 1e-300)
 
+    # ``tol`` alone would be coarse for an outcome in small units. It can only become stricter:
+    # a bound relative to ``y`` itself would be looser at a high level.
+    wx = y_sub if w_sub is None else w_sub * y_sub
+    unit_means = np.bincount(unit_sub, weights=wx, minlength=n_units) / unit_safe
+    variation = float(np.max(np.abs(y_sub - unit_means[unit_sub]), initial=0.0))
+    strict_tol = tol
+    if np.isfinite(variation):
+        rounding = 4 * float(np.finfo(np.float64).eps) * float(np.max(np.abs(y_sub), initial=0.0))
+        strict_tol = min(tol, max(1e-13 * variation, rounding))
+
     alpha = np.zeros(n_units)
     beta = np.zeros(n_times)
     converged = False
@@ -5716,7 +5736,7 @@ def _iterative_fe_solve(
         )
         alpha = alpha_new
         beta = beta_new
-        if max_change < tol:
+        if max_change <= strict_tol:
             converged = True
             break
     if not converged and np.isfinite(y_sub).all() and _similar_in_size(y_sub, None):
@@ -5728,7 +5748,7 @@ def _iterative_fe_solve(
         if found is not None:
             alpha, beta = found
             converged = True
-    warn_if_not_converged(converged, method_name, max_iter, tol)
+    warn_if_not_converged(converged, method_name, max_iter, strict_tol)
 
     unit_fe_arr = np.where(unit_seen, alpha, np.nan)
     time_fe_arr = np.where(time_seen, beta, np.nan)

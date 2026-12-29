@@ -17,6 +17,7 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._imputation_rounding import imputation_screen, screen_events
 from diff_diff._lone_clusters import imputed_sides
 from diff_diff._treated_support import SUPPORT_ATTR
 from diff_diff.aggregation import (
@@ -322,6 +323,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             rank_deficient_action=bk["rank_deficient_action"],
         )
         lone = imputed_sides(bk, "y_tilde", _TS_WORKING_COLS)
+        screen = imputation_screen(bk, "y_tilde", _TS_WORKING_COLS)
         estimator = type(self).__name__.replace("Results", "")
         common: Dict[str, Any] = dict(
             df=bk["df"],
@@ -378,6 +380,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                     survey_df_seed=bk["survey_df_stage2"],
                     working_cols=bk.get("working_cols"),
                 )
+            screen.rows(effects, "group")
+            screen.warn(estimator, ["group"])
             return self._group_effects_to_aggregation(effects, kit, group_df=replay_df_g)
         # level == "event_study" (the mixin validated the vocabulary)
         es, es_vcov, es_vcov_index, support = agg._stage2_event_study(
@@ -413,6 +417,11 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 survey_df_seed=bk["survey_df_stage2"],
                 working_cols=bk.get("working_cols"),
             )
+        screen_events(screen, es)
+        screen.warn(estimator, ["event"])
+        es_vcov, es_vcov_index = drop_withheld_horizons(
+            es_vcov, es_vcov_index, [h for _, h in screen.withheld]
+        )
         # Carrier + shared builder, reproducing fit's M-092 mode gates
         # exactly (two_stage.py): analytical -> recomputed V + index + the
         # finite-and->0 df scalar; replicate -> vcov/index None with the

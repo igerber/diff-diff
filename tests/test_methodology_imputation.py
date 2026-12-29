@@ -743,8 +743,11 @@ class TestB2024AppendixA9LeaveOneOut:
         """Two treated units with effects (1, 1) and (0, 0), one with ``ratio`` times the
         weight. Adding +level and -level to both units' effects in the two periods changes
         no leave-one-out residual. Rescaled residuals gave horizon SEs of 0.001 and 1.544
-        for ratio 900 and level 1e10. The bootstrap uses the same scores."""
+        for ratio 900 and level 1e10. The bootstrap uses the same scores. At level 4e15 an SE
+        near 1 is below the rounding level of the outcome, so the scores are checked with that
+        rule off."""
         from diff_diff.survey import SurveyDesign
+        from diff_diff.utils import rounding_screen_off
 
         def ses(level, **kwargs):
             rows = []
@@ -767,11 +770,13 @@ class TestB2024AppendixA9LeaveOneOut:
         # PSU scores: the weight share of unit 0, minus that of unit 1, and two zeros.
         share = ratio / (ratio + 1.0)
         expected = np.sqrt(4.0 / 3.0 * (share**2 + (1 - share) ** 2 - (2 * share - 1) ** 2 / 4))
-        np.testing.assert_allclose(ses(0.0), expected, rtol=1e-10)
-        np.testing.assert_allclose(ses(level), expected, rtol=1e-10)
-        boot = dict(n_bootstrap=99, seed=1)
-        # Overall and cohort only: draws around a horizon's estimate of 4e15 are rounded.
-        np.testing.assert_allclose(ses(level, **boot)[::3], ses(0.0, **boot)[::3], rtol=1e-10)
+        assert np.isnan(ses(level)).all() == (level == 4e15)
+        with rounding_screen_off():
+            np.testing.assert_allclose(ses(0.0), expected, rtol=1e-10)
+            np.testing.assert_allclose(ses(level), expected, rtol=1e-10)
+            boot = dict(n_bootstrap=99, seed=1)
+            # Overall and cohort only: draws around a horizon's estimate of 4e15 are rounded.
+            np.testing.assert_allclose(ses(level, **boot)[::3], ses(0.0, **boot)[::3], rtol=1e-10)
 
     @pytest.mark.parametrize("leave_one_out, expected", [(False, 0.450), (True, 0.257)])
     def test_loo_se_can_be_smaller(self, leave_one_out, expected):

@@ -142,6 +142,14 @@ The joint test needs more clusters (or survey PSUs) than leads. Without
 covariance of the leads is singular, ``f_stat`` and ``p_value`` are NaN with a
 warning; test fewer leads with ``n_leads``.
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+``fit()``, with and without a bootstrap, to ``aggregate()`` and to the leads. With a
+withheld lead, ``pretrend_test()`` returns NaN.
+
 **One cluster or unit on a side.** When the treated or the comparison side of an
 estimate is a single cluster or unit, the data do not show how that side varies, and a
 standard error would be several times too small. The estimate is kept; its standard
