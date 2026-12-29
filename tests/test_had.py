@@ -6030,13 +6030,23 @@ class TestZeroWeightUnitsAndPanelContract:
         assert warning.filename == __file__
         assert "trends_lin" not in str(warning.message)
 
-    def test_uneven_periods_warn_about_the_trend(self):
+    @pytest.mark.parametrize(
+        "labels, dtype",
+        [
+            ([1, 2, 3, 5], "int64"),
+            ([-100, -99, 32, 33], "int8"),
+            ([-(2**25), 1, 2**25, 2**26], "float32"),
+        ],
+    )
+    def test_uneven_periods_warn_about_the_trend(self, labels, dtype):
         df = self._panel()
-        df["period"] = df["period"].replace(4, 5)
-        with pytest.warns(UserWarning, match="part of each unit's trend stays"):
-            HeterogeneousAdoptionDiD(design="mass_point").fit(
-                df, "y", "dose", "period", "unit", trends_lin=True
-            )
+        df["period"] = df["period"].map(dict(zip([1, 2, 3, 4], labels))).astype(dtype)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.warns(UserWarning, match="part of each unit's trend stays"):
+                HeterogeneousAdoptionDiD(design="mass_point").fit(
+                    df, "y", "dose", "period", "unit", trends_lin=True
+                )
 
     def test_design_column_can_be_the_adoption_date(self):
         df = self._panel()

@@ -1420,6 +1420,8 @@ def _warn_periods_not_one_apart(
     """Warn that event times count periods where numeric labels are not one apart (#1324)."""
     if not pd.api.types.is_numeric_dtype(time_dtype):
         return
+    # Python numbers: a narrow dtype would round or overflow the differences.
+    periods = [np.asarray(p).item() for p in periods]
     steps = {later - earlier for earlier, later in zip(periods, periods[1:])}
     if steps <= {1}:
         return
