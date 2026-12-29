@@ -80,6 +80,21 @@ _MIN_CELL_SIZE = 10
 # =============================================================================
 
 
+def _frac_at_trim_bounds(
+    pscore: np.ndarray, trim: float, weights: Optional[np.ndarray] = None
+) -> float:
+    """Share of the clipped propensity scores that lie at a trim bound.
+
+    Rows of weight zero are outside the estimation domain and are not counted.
+    """
+    if weights is not None:
+        pscore = pscore[weights > 0]
+    if len(pscore) == 0:
+        return 0.0
+    # 1e-10 tolerance for floating-point after np.clip
+    return float(np.mean((pscore <= trim + 1e-10) | (pscore >= 1 - trim - 1e-10)))
+
+
 class TripleDifference(
     _StaggeredTripleDiffEngineMixin,
     CallawaySantAnnaBootstrapMixin,
@@ -1235,14 +1250,7 @@ class TripleDifference(
                     all_pscores[j] = pscore_sub
 
                     # Check overlap: count obs at trim bounds
-                    # (1e-10 tolerance for floating-point after np.clip)
-                    n_trimmed = int(
-                        np.sum(
-                            (pscore_sub <= self.pscore_trim + 1e-10)
-                            | (pscore_sub >= 1 - self.pscore_trim - 1e-10)
-                        )
-                    )
-                    frac_trimmed = n_trimmed / len(pscore_sub)
+                    frac_trimmed = _frac_at_trim_bounds(pscore_sub, self.pscore_trim, w_sub)
                     if frac_trimmed > 0.05:
                         overlap_issues.append((j, frac_trimmed))
 
@@ -1264,14 +1272,15 @@ class TripleDifference(
                     # No covariates: unconditional probability
                     pscore_fit = np.full(n_sub, np.mean(PA4))
                     pscore_sub = np.clip(pscore_fit, self.pscore_trim, 1 - self.pscore_trim)
-                    # Check overlap (same logic as covariate branch)
-                    n_trimmed = int(
-                        np.sum(
-                            (pscore_sub <= self.pscore_trim + 1e-10)
-                            | (pscore_sub >= 1 - self.pscore_trim - 1e-10)
-                        )
+                    # Check overlap (same logic as covariate branch). The share cancels in
+                    # the estimate, so only the check needs the weighted one, on which
+                    # rows of weight zero have no influence.
+                    in_domain = w_sub is not None and np.any(w_sub > 0)
+                    share = np.average(PA4, weights=w_sub if in_domain else None)
+                    checked = np.clip(share, self.pscore_trim, 1 - self.pscore_trim)
+                    frac_trimmed = _frac_at_trim_bounds(
+                        np.full(n_sub, checked), self.pscore_trim, w_sub
                     )
-                    frac_trimmed = n_trimmed / len(pscore_sub)
                     if frac_trimmed > 0.05:
                         overlap_issues.append((j, frac_trimmed))
                     ps_score = None
