@@ -1863,6 +1863,13 @@ sources:
         section: "CallawaySantAnna"
         type: methodology
         note: "Note 'comparison units that do not cover the covariates': the rule, its cutoffs and limits; short Notes under TripleDifference, LPDiD, LWDiD and ChangesInChanges point to it"
+      - path: docs/methodology/REGISTRY.md
+        section: "ImputationDiD"
+        type: methodology
+        note: "Note 'treated observations that the untreated ones do not cover': the rule after unit and time effects, its limits, R; TwoStageDiD points to it"
+      - path: docs/troubleshooting.rst
+        section: "Rank condition violated"
+        type: user_guide
 
   diff_diff/_treated_support.py:
     drift_risk: medium

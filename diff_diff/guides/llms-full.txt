@@ -558,9 +558,11 @@ plot_event_study(es)
 # aggregate('event_study') / aggregate('group') relay them (balance_e unavailable).
 ```
 
+**Covariates:** coefficients come from untreated observations. A treated observation whose covariates (net of unit and period effects) move in a way no untreated observation shows, e.g. a covariate that is zero until treatment, gets a NaN effect and all averages leave it out. A `UserWarning` gives the count and the covariates, also under `rank_deficient_action="silent"`; `"error"` raises. Report how many observations remain, or drop the named covariates (brings back the observations that only they excluded, not adjusted for them). If treatment itself moves the covariate, drop it: the remaining observations are a selected group and their average can be biased.
+
 ### TwoStageDiD
 
-Gardner (2022) two-stage DiD estimator. Point estimates match ImputationDiD; uses GMM sandwich variance.
+Gardner (2022) two-stage DiD estimator. Point estimates match ImputationDiD, including the treated observations left out because of their covariates; uses GMM sandwich variance.
 
 ```python
 TwoStageDiD(
