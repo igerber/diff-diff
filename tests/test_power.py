@@ -329,13 +329,19 @@ class TestPowerAnalysis:
 
         with pytest.warns(UserWarning, match=message):
             result = pa.sample_size(effect_size=effect_size, sigma=10.0)
-        with pytest.warns(UserWarning, match=message):
-            pa.sample_size_curve(effect_size=effect_size, sigma=10.0)
+        for call in (
+            lambda: pa.sample_size_curve(effect_size=effect_size, sigma=10.0),
+            lambda: pa.power(effect_size, n_treated=50, n_control=50, sigma=10.0),
+        ):
+            with pytest.warns(UserWarning, match=message) as caught:
+                call()
+            assert [w.filename for w in caught] == [__file__]
 
         # The reported N is the one for the same size in the direction of the test.
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             aligned = pa.sample_size(effect_size=-effect_size, sigma=10.0)
+            pa.power_curve(50, 50, sigma=10.0, effect_sizes=[-5.0, 5.0])
         assert result.required_n == aligned.required_n
 
     @pytest.mark.parametrize("effect_size", [5.0, -5.0])

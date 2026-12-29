@@ -20,6 +20,7 @@ Djimeu, E. W., & Houndolo, D.-G. (2016). "Power Calculation for Causal Inference
     Journal of Development Effectiveness, 8(4), 508-527.
 """
 
+import sys
 import warnings
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -1451,13 +1452,17 @@ class PowerAnalysis:
             self.alternative == "greater" and effect_size < 0
         ):
             expected = "negative" if self.alternative == "less" else "positive"
+            # Point at the user's line, also through sample_size_curve() and compute_power()
+            level, frame = 1, sys._getframe()
+            while frame.f_back is not None and frame.f_globals.get("__name__") == __name__:
+                level, frame = level + 1, frame.f_back
             warnings.warn(
                 f"effect_size={effect_size} is against the direction of the test "
                 f"(alternative='{self.alternative}'), so no sample size gives the target "
                 f"power for it. The required sample size is for a {expected} effect of "
                 f"the same size.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=level,
             )
 
     @staticmethod
@@ -1604,6 +1609,8 @@ class PowerAnalysis:
         ----------
         effect_size : float
             Expected treatment effect, with its sign (negative for a decrease).
+            Against the direction of a one-sided test it gives a warning, as
+            ``required_n`` is then for an effect in that direction.
         n_treated : int
             Number of treated units.
         n_control : int
@@ -1637,6 +1644,21 @@ class PowerAnalysis:
         >>> results = pa.power(effect_size=2.0, n_treated=50, n_control=50, sigma=5.0)
         >>> print(f"Power: {results.power:.1%}")
         """
+        self._warn_if_wrong_direction(effect_size)
+        return self._power(effect_size, n_treated, n_control, sigma, n_pre, n_post, rho, deff=deff)
+
+    def _power(
+        self,
+        effect_size: float,
+        n_treated: int,
+        n_control: int,
+        sigma: float,
+        n_pre: int = 1,
+        n_post: int = 1,
+        rho: float = 0.0,
+        deff: float = 1.0,
+    ) -> PowerResults:
+        """``power()`` without the warning on ``required_n``, which the curves do not show."""
         self._validate_deff(deff)
         T = n_pre + n_post
         design = "panel" if T > 2 else "basic_did"
@@ -1857,8 +1879,8 @@ class PowerAnalysis:
             Treatment effect to detect.
             For a one-sided test, give it the sign of the test: negative for
             ``alternative="less"``, positive for ``"greater"``. The other sign
-            gives a warning, and the result is for an effect of the same size
-            in the direction of the test.
+            gives a warning, and ``required_n`` and ``power`` of the result are
+            for an effect of the same size in the direction of the test.
         sigma : float
             Standard deviation of the outcome around its group-by-period mean,
             stable differences between units included. Do not combine an SD
@@ -1985,7 +2007,7 @@ class PowerAnalysis:
 
         powers = []
         for es in effect_sizes:
-            result = self.power(
+            result = self._power(
                 effect_size=es,
                 n_treated=n_treated,
                 n_control=n_control,
@@ -2054,7 +2076,7 @@ class PowerAnalysis:
         for n in sample_sizes:
             n_treated = max(2, int(n * treat_frac))
             n_control = max(2, n - n_treated)
-            result = self.power(
+            result = self._power(
                 effect_size=effect_size,
                 n_treated=n_treated,
                 n_control=n_control,
