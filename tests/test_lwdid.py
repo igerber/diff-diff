@@ -279,6 +279,13 @@ class TestLWDiDInputValidation:
         with pytest.raises(ValueError, match="[Nn]o control"):
             LWDiD().fit(df, outcome="y", unit="unit", time="time", treatment="treat")
 
+    def test_unbalanced_panel_warning_when_every_unit_misses_one_period(self):
+        """Equal row counts per unit do not make a panel balanced."""
+        data = _make_common_timing_panel()
+        data = data[data["time"] != data["unit"] % 8 + 1]
+        with pytest.warns(UserWarning, match="80 of 80 units have fewer than 8 time periods"):
+            LWDiD().fit(data, outcome="y", unit="unit", time="time", treatment="treat")
+
 
 # ─── Treatment Design Validation Tests ──────────────────────────────────────
 
@@ -3386,27 +3393,20 @@ class TestReviewRound4Guards:
         cl = np.arange(n) % 8
         return y, treat, cl, rng
 
-    def test_collinear_control_identified_in_ri_and_wcb(self):
-        # Pre-fix, lstsq split the effect across the duplicate columns
-        # (minimum-norm: true ATT 2.0 reported as ~0.88). The shared
-        # rank-aware solver pivots, keeps the treatment column, drops the
-        # duplicate control, and reports the IDENTIFIED ATT (here exactly
-        # the difference in means) with a rank warning. The raise branch
-        # remains as a backstop should the treatment column itself be
-        # pivoted out.
+    def test_control_equal_to_treatment_refused_in_ri_and_wcb(self):
+        # The effect cannot be told apart from the control's. The solver keeps
+        # one of the two columns depending on their scale, so the difference in
+        # means used to be reported for some scales and refused for others.
         from diff_diff.lwdid_randomization import randomization_inference
         from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
 
         y, treat, cl, rng = self._arrays()
-        dup = treat.reshape(-1, 1).copy()
-        truth = y[treat == 1].mean() - y[treat == 0].mean()
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            ri = randomization_inference(y, treat, controls=dup, n_reps=49, seed=3)
-            wb = wild_cluster_bootstrap(y, treat, cl, controls=dup, n_bootstrap=49, seed=3)
-        np.testing.assert_allclose(ri.att_observed, truth, rtol=1e-12)
-        np.testing.assert_allclose(wb.att, truth, rtol=1e-12)
-        assert any("rank" in str(x.message).lower() for x in caught)
+        for scale in (0.5, 1.0, 2.0):
+            dup = scale * treat.reshape(-1, 1)
+            with pytest.raises(ValueError, match="do not cover the covariates"):
+                randomization_inference(y, treat, controls=dup, n_reps=49, seed=3)
+            with pytest.raises(ValueError, match="not identified"):
+                wild_cluster_bootstrap(y, treat, cl, controls=dup, n_bootstrap=49, seed=3)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             # valid controls: studentization stays coherent
@@ -4129,6 +4129,55 @@ class TestReviewRound11Guards:
         score_clipped = ((d - probs_clipped)[:, None] * X_ps).sum(axis=0)
         assert np.abs(score_raw).max() < 1e-6  # MLE estimating equation
         assert np.abs(score_clipped).max() > 1e-2  # the pre-fix construction
+
+    @pytest.mark.parametrize("pscore_trim", [0.01, 0.25])
+    def test_ipw_se_matches_refits_with_perturbed_weights(self, pscore_trim):
+        # The influence of a unit is n times the derivative of the ATT in its
+        # weight, taken here by refitting the logit and the Hajek means.
+        rng = np.random.default_rng(0)
+        n = 200
+        x = rng.normal(size=n)
+        d = (rng.random(n) < 1 / (1 + np.exp(-1.5 * x))).astype(float)
+        dy = x + 0.5 * d + rng.normal(size=n)
+        X = np.column_stack([np.ones(n), x])
+
+        def fit(weights):
+            gamma = np.zeros(2)
+            for _ in range(25):
+                p = 1 / (1 + np.exp(-X @ gamma))
+                hessian = (X.T * (weights * p * (1 - p))) @ X
+                gamma = gamma + np.linalg.solve(hessian, X.T @ (weights * (d - p)))
+            raw = 1 / (1 + np.exp(-X @ gamma))
+            p = np.clip(raw, pscore_trim, 1 - pscore_trim)
+            odds = weights * (1 - d) * p / (1 - p)
+            return np.average(dy, weights=weights * d) - np.average(dy, weights=odds), raw
+
+        att, raw = fit(np.ones(n))
+        clipped = (raw < pscore_trim) | (raw > 1 - pscore_trim)
+        assert clipped[d == 0].any() == (pscore_trim == 0.25)
+
+        step = 1e-5
+        influence = np.empty(n)
+        for i in range(n):
+            bump = step * (np.arange(n) == i)
+            influence[i] = n * (fit(1 + bump)[0] - fit(1 - bump)[0]) / (2 * step)
+
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "time": np.tile([0, 1], n),
+                "treat": np.column_stack([np.zeros(n), d]).ravel().astype(int),
+                "x": np.repeat(x, 2),
+                "y": np.column_stack([np.zeros(n), dy]).ravel(),
+            }
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = LWDiD(rolling="demean", estimation_method="ipw", pscore_trim=pscore_trim).fit(
+                df, covariates=["x"], **self.KW
+            )
+        np.testing.assert_allclose(res.att, att, rtol=1e-8)
+        np.testing.assert_allclose(res.se, influence.std(ddof=1) / np.sqrt(n), rtol=1e-6)
 
 
 class TestReviewRound12Guards:
@@ -5112,3 +5161,277 @@ class TestV4ResultsContract:
         assert not hasattr(common, old)
         canonical = getattr(common, new)
         assert canonical is not None
+
+
+def _hand_scores(y, d, x, vcov="hc1", clusters=None):
+    """ATT and per-unit scores from one regression per arm, without LWDiD's own algebra.
+
+    The ATT is mean(y1) - (1, Xbar_1) b0. A treated unit moves it by its residual and by
+    the distance of its two fitted lines from their mean, both over N_1.
+    """
+    treated, n, n1 = d == 1, len(d), int(d.sum())
+    design = np.column_stack([np.ones(n), x])
+    slopes, residuals, leverage = {}, np.empty(n), np.empty(n)
+    for arm in (treated, ~treated):
+        z = design[arm]
+        slopes[bool(arm[treated][0])] = b = np.linalg.lstsq(z, y[arm], rcond=None)[0]
+        residuals[arm] = y[arm] - z @ b
+        leverage[arm] = np.sum((z @ np.linalg.inv(z.T @ z)) * z, axis=1)
+    at_mean = design[treated].mean(axis=0)
+    z = design[~treated]
+    regression = np.empty(n)
+    regression[treated] = residuals[treated] / n1
+    regression[~treated] = -(z @ np.linalg.inv(z.T @ z) @ at_mean) * residuals[~treated]
+    dof = n - 2 * design.shape[1]
+    if clusters is not None:
+        n_draws = len(np.unique(clusters))
+        regression *= np.sqrt(n_draws / (n_draws - 1) * (n - 1) / dof)
+    else:
+        n_draws = n1
+        regression *= {
+            "hc1": np.sqrt(n / dof),
+            "hc2": 1 / np.sqrt(1 - leverage),
+            "hc3": 1 / (1 - leverage),
+        }[vcov]
+    mean = np.zeros(n)
+    mean[treated] = (design[treated] - at_mean) @ (slopes[True] - slopes[False]) / n1
+    att = y[treated].mean() - at_mean @ slopes[False]
+    return att, regression + mean * np.sqrt(n_draws / (n_draws - 1))
+
+
+def _hand_line_scores(y, d, x, vcov="hc1", clusters=None):
+    """Scores of the comparison line (intercept, slopes) and of the slope differences."""
+    treated, n = d == 1, len(d)
+    design = np.column_stack([np.ones(n), x])
+    lines = {}
+    dof = n - 2 * design.shape[1]
+    for arm in (True, False):
+        rows = treated == arm
+        z = design[rows]
+        inverse = np.linalg.inv(z.T @ z)
+        residuals = y[rows] - z @ (inverse @ z.T @ y[rows])
+        leverage = np.sum((z @ inverse) * z, axis=1)
+        if clusters is not None:
+            n_clusters = len(np.unique(clusters))
+            weight = np.sqrt(n_clusters / (n_clusters - 1) * (n - 1) / dof)
+        else:
+            weight = {
+                "hc1": np.sqrt(n / dof),
+                "hc2": 1 / np.sqrt(1 - leverage),
+                "hc3": 1 / (1 - leverage),
+            }[vcov]
+        lines[arm] = np.zeros((n, design.shape[1]))
+        lines[arm][rows] = (z @ inverse) * (residuals * weight)[:, None]
+    return np.column_stack([lines[False], (lines[True] - lines[False])[:, 1:]])
+
+
+def _norm(scores, clusters=None):
+    if clusters is not None:
+        scores = np.array([scores[clusters == c].sum() for c in np.unique(clusters)])
+    return float(np.sqrt(scores @ scores))
+
+
+def _slope_panel(starts, slope=1.0, noise=1.0, n_periods=4, seed=3, level=0.0):
+    """Units start treatment in period ``starts[i]`` (0: never); the effect is 1 + slope * x."""
+    rng = np.random.default_rng(seed)
+    starts = np.asarray(starts)
+    n, t = len(starts), np.arange(1, n_periods + 1)
+    x = rng.normal(size=n)
+    on = (starts[:, None] > 0) & (t >= starts[:, None])
+    y = 0.3 * t + 0.5 * x[:, None] * (t >= 3) + on * (1 + slope * x[:, None])
+    y = y + noise * rng.normal(size=(n, n_periods))
+    return pd.DataFrame(
+        {
+            "unit": np.repeat(np.arange(n), n_periods),
+            "time": np.tile(t, n),
+            "y": y.ravel(),
+            "x": np.repeat(x + level, n_periods),
+            "d": on.astype(int).ravel(),
+            "g": np.repeat(starts, n_periods),
+            "cl": np.repeat(np.arange(n) % 12, n_periods),
+            "arm": np.repeat(np.where(starts > 0, 0, 1 + np.arange(n) % 9), n_periods),
+        }
+    )
+
+
+def _fit_slope_panel(df, staggered=False, covariates=("x",), **config):
+    timing = {"first_treat": "g"} if staggered else {}
+    covs = list(covariates) or None
+    return LWDiD(**config).fit(df, "y", "unit", "time", treatment="d", covariates=covs, **timing)
+
+
+class TestTreatedCovariateMeanVariance:
+    """The ATT is evaluated at the treated covariate mean, which is an estimate (#1202)."""
+
+    @pytest.fixture(scope="class")
+    def sample(self):
+        rng = np.random.default_rng(5)
+        x = rng.normal(size=(90, 2))
+        d = (rng.random(90) < 0.4).astype(float)
+        y = 1 + x @ [0.5, -0.3] + d * (2 + x @ [1.0, 0.8]) + rng.normal(size=90)
+        return y, d, x, np.arange(90) % 14
+
+    @pytest.mark.parametrize("vcov", ["hc1", "hc2", "hc3", "cluster"])
+    def test_matches_separate_regressions(self, sample, vcov):
+        from diff_diff.linalg import solve_ols
+
+        y, d, x, labels = sample
+        clusters = labels if vcov == "cluster" else None
+        config = {"cluster": "cl"} if vcov == "cluster" else {"vcov_type": vcov}
+        att, se, _, v, _, influence = LWDiD(**config)._estimate_reg(y, d, x, clusters, 90)
+        hand_att, scores = _hand_scores(y, d, x, vcov, clusters)
+        assert att == pytest.approx(hand_att, rel=1e-9)
+        np.testing.assert_allclose(influence, scores, rtol=1e-8, atol=1e-12)
+        assert se == pytest.approx(_norm(scores, clusters), rel=1e-9)
+
+        # The treatment row of the covariance matrix, from the scores of each arm's own lines
+        assert v[1, 1] == pytest.approx(se**2, rel=1e-12)
+        lines = _hand_line_scores(y, d, x, vcov, clusters)
+        if clusters is not None:
+            groups = [clusters == c for c in np.unique(clusters)]
+            scores = np.array([scores[g].sum() for g in groups])
+            lines = np.array([lines[g].sum(axis=0) for g in groups])
+        row = np.insert(scores @ lines, 1, scores @ scores)
+        np.testing.assert_allclose(v[1], row, rtol=1e-8, atol=1e-12)
+        # The other coefficients keep theirs
+        design = np.column_stack([np.ones(90), d, x, d[:, None] * (x - x[d == 1].mean(axis=0))])
+        kind = "hc1" if vcov == "cluster" else vcov
+        plain = solve_ols(design, y, cluster_ids=clusters, vcov_type=kind)[2]
+        others = np.ix_([0, 2, 3, 4, 5], [0, 2, 3, 4, 5])
+        np.testing.assert_allclose(v[others], plain[others], rtol=1e-12)
+        assert v[1, 1] > 1.2 * plain[1, 1]
+        np.testing.assert_allclose(v, v.T, rtol=1e-12)
+        assert np.linalg.eigvalsh(v).min() > -1e-12
+
+    @pytest.mark.parametrize(
+        "case, vcov", [("classical", "classical"), ("few treated units", "hc1")]
+    )
+    def test_plain_regression_variance_is_kept(self, sample, case, vcov):
+        from diff_diff.linalg import solve_ols
+
+        y, d, x, _ = sample
+        design = [np.ones(90), d, x]
+        if case == "classical":
+            design.append(d[:, None] * (x - x[d == 1].mean(axis=0)))
+        else:  # three treated units and two covariates: one common slope
+            d = np.zeros(90)
+            d[:3] = 1
+            design[1] = d
+        _, se, _, v, _, _ = LWDiD(vcov_type=vcov)._estimate_reg(y, d, x, None, 90)
+        plain = solve_ols(np.column_stack(design), y, vcov_type=vcov)[2]
+        np.testing.assert_allclose(v, plain, rtol=1e-12)
+        assert se == pytest.approx(np.sqrt(plain[1, 1]), rel=1e-12)
+
+    def test_redundant_and_rescaled_covariates(self, sample):
+        y, d, x, _ = sample
+        _, se, *_ = LWDiD()._estimate_reg(y, d, x, None, 90)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the dropped column
+            more = np.column_stack([2 * x[:, 1] + 1, 1e6 * x[:, 0], x[:, 1]])
+            _, other, coefs, v, _, influence = LWDiD()._estimate_reg(y, d, more, None, 90)
+        assert np.isnan(coefs).any()
+        assert other == pytest.approx(se, rel=1e-8)
+        assert v[1, 1] == pytest.approx(se**2, rel=1e-8)
+        assert _norm(influence) == pytest.approx(se, rel=1e-8)
+
+    def test_common_timing_event_periods(self):
+        df = _slope_panel(np.repeat([0, 3], 40))
+        wide = df.pivot(index="unit", columns="time", values="y")
+        unit = df.drop_duplicates("unit")
+        d, x = (unit["g"] > 0).to_numpy(float), unit[["x"]].to_numpy()
+        fit = _fit_slope_panel(df)
+        drawn = _fit_slope_panel(df, n_bootstrap=999, seed=1)
+        for r, period in enumerate((3, 4)):
+            y = (wide[period] - wide[[1, 2]].mean(axis=1)).to_numpy()
+            se = _norm(_hand_scores(y, d, x)[1])
+            assert fit.event_study_effects[r]["se"] == pytest.approx(se, rel=1e-9)
+            # n_bootstrap draws multipliers of the same scores
+            assert drawn.event_study_effects[r]["se"] == pytest.approx(se, rel=0.12)
+
+    @pytest.mark.parametrize("cluster", [None, "cl"])
+    def test_staggered_averages(self, cluster):
+        starts = np.repeat([0, 3, 4], [50, 30, 20])
+        df = _slope_panel(starts, n_periods=5)
+        wide = df.pivot(index="unit", columns="time", values="y").to_numpy()
+        x = df.drop_duplicates("unit")[["x"]].to_numpy()
+        labels = None if cluster is None else np.arange(100) % 12
+        cells = {}
+        for g, t in [(3, 3), (3, 4), (3, 5), (4, 4), (4, 5)]:
+            use = (starts == 0) | (starts == g)
+            y = wide[use, t - 1] - wide[use, : g - 1].mean(axis=1)
+            scores = np.zeros(100)
+            scores[use] = _hand_scores(
+                y,
+                (starts[use] == g) * 1.0,
+                x[use],
+                clusters=None if cluster is None else labels[use],
+            )[1]
+            cells[g, t] = scores
+        fit = _fit_slope_panel(df, True, control_group="never_treated", cluster=cluster)
+        cohort = {
+            3: (cells[3, 3] + cells[3, 4] + cells[3, 5]) / 3,
+            4: (cells[4, 4] + cells[4, 5]) / 2,
+        }
+        assert fit.se == pytest.approx(_norm(0.6 * cohort[3] + 0.4 * cohort[4], labels), rel=1e-9)
+        for g, scores in cohort.items():
+            assert fit.cohort_effects[g]["se"] == pytest.approx(_norm(scores, labels), rel=1e-9)
+        for key, scores in cells.items():
+            expected = pytest.approx(_norm(scores, labels), rel=1e-9)
+            assert fit.cohort_time_effects[key]["se"] == expected
+        event = 0.6 * cells[3, 4] + 0.4 * cells[4, 5]
+        assert fit.event_study_effects[1]["se"] == pytest.approx(_norm(event, labels), rel=1e-9)
+
+    @pytest.mark.parametrize("staggered", [False, True])
+    def test_exact_fit(self, staggered):
+        """Without noise only the covariate mean is uncertain, and only if the effects differ."""
+        starts = np.repeat([0, 3], 30)
+        df = _slope_panel(starts, noise=0.0)
+        x = df.drop_duplicates("unit")["x"].to_numpy()[30:]
+        se = _fit_slope_panel(df, staggered).se
+        assert se == pytest.approx(np.std(x, ddof=1) / np.sqrt(30), rel=1e-6)
+        # Rounding must not become a standard error, also with a covariate far from zero
+        for level in (0.0, 1e3, 1e6):
+            fit = _fit_slope_panel(_slope_panel(starts, 0.0, 0.0, level=level), staggered)
+            assert np.isnan(fit.se) and np.isnan(fit.p_value)
+            assert all(np.isnan(row["se"]) for row in fit.event_study_effects.values())
+
+    @pytest.mark.parametrize("noise", [0.0, 1.0])
+    @pytest.mark.parametrize("staggered", [False, True])
+    @pytest.mark.parametrize("lone", ["cluster", "unit"])
+    def test_one_cluster_or_unit_stays_withheld(self, noise, staggered, lone):
+        n_treated, config = (15, {"cluster": "arm"}) if lone == "cluster" else (1, {})
+        df = _slope_panel(np.repeat([0, 3], [30, n_treated]), noise=noise)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit = _fit_slope_panel(df, staggered, **config)
+        assert np.isfinite(fit.att) and np.isnan(fit.se) and np.isnan(fit.p_value)
+        assert all(np.isnan(row["se"]) for row in fit.event_study_effects.values())
+
+    def test_wild_bootstrap_warns_and_keeps_its_result(self):
+        from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
+
+        df = _slope_panel(np.repeat([0, 3], 48))
+        fit = _fit_slope_panel(df, cluster="cl")
+        with pytest.warns(UserWarning, match="n_bootstrap= for the cluster bootstrap"):
+            wild = fit.wild_cluster_bootstrap(n_bootstrap=99, seed=1)
+        wide = df.pivot(index="unit", columns="time", values="y")
+        y = (wide[[3, 4]].mean(axis=1) - wide[[1, 2]].mean(axis=1)).to_numpy()
+        x, d = df.drop_duplicates("unit")["x"].to_numpy(), np.repeat([0.0, 1.0], 48)
+        controls = np.column_stack([x, d * (x - x[48:].mean())])
+        plain = wild_cluster_bootstrap(y, d, np.arange(96) % 12, controls, n_bootstrap=99, seed=1)
+        assert (wild.se, wild.p_value) == pytest.approx((plain.se, plain.p_value), rel=1e-9)
+        assert wild.se < 0.9 * fit.se
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # no covariates, nothing to say
+            _fit_slope_panel(df, covariates=(), cluster="cl").wild_cluster_bootstrap(n_bootstrap=99)
+
+    def test_standard_error_matches_the_spread(self):
+        """Mean SE / standard deviation was 0.59 and coverage 0.75 with the mean taken as known."""
+        rng = np.random.default_rng(1202)
+        estimates, ses = np.empty(1000), np.empty(1000)
+        for i in range(1000):
+            x, d = rng.normal(size=100), (rng.random(100) < 0.5).astype(float)
+            y = 0.5 * x + d * (1 + x) + 0.7 * rng.normal(size=100)
+            estimates[i], ses[i], *_ = LWDiD()._estimate_reg(y, d, x[:, None], None, 100)
+        assert 0.9 < ses.mean() / estimates.std(ddof=1) < 1.1
+        assert np.mean(np.abs(estimates - 1) < 1.96 * ses) > 0.92

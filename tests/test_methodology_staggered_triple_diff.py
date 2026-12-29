@@ -885,19 +885,13 @@ class TestRankGuardedAnalyticalSE:
             )
 
     @pytest.mark.parametrize("method", ["reg", "dr"])
-    def test_control_cell_aliasing_close_to_drop_one(self, method):
-        # A covariate collinear ONLY within the
-        # never-treated control cell (x2d == 2*x1 there, varying in treated) is
-        # dropped from the central control OR regression (column-drop, matching
-        # the point estimate / R), so the SE is FINITE (not the prior 1e13
-        # garbage) and ≈ dropping the covariate. The small residual (< a few %)
-        # is the covariate's genuine effect in the treated-side / propensity
-        # terms, where it is full-rank.
+    def test_aliased_covariate_equals_drop_one(self, method):
+        # x2d == 2*x1 for every unit is dropped from each fit (column-drop, matching
+        # the point estimate / R), so the SE is that of the fit without it, not the
+        # prior 1e13 garbage. Collinear only among the comparison units: no estimate,
+        # see tests/test_covariate_support.py.
         data = self._data()
-        rng = np.random.default_rng(0)
-        nt = (data["first_treat"] == 0).to_numpy()
-        x2d = np.where(nt, 2.0 * data["x1"].to_numpy(), rng.normal(size=len(data)))
-        data["x2d"] = pd.Series(x2d, index=data.index).groupby(data["unit"]).transform("first")
+        data["x2d"] = 2.0 * data["x1"]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             drop_one = TripleDifference(
@@ -923,7 +917,9 @@ class TestRankGuardedAnalyticalSE:
                 covariates=["x1", "x2d"],
             )
         assert np.isfinite(with_deg.se) and with_deg.se > 0
-        np.testing.assert_allclose(with_deg.se, drop_one.se, rtol=5e-2)
+        np.testing.assert_allclose(
+            [with_deg.att, with_deg.se], [drop_one.att, drop_one.se], rtol=1e-8
+        )
 
 
 class TestStaggeredTripleDiffCovariateScaleEquilibration:

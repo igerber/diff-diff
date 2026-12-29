@@ -59,7 +59,18 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    homogeneous covariate effects (online Appendix B.2.2) — the
    regression-adjustment path (``reweight=True``) is preferred for
    covariate-adjusted designs (it does not auto-switch; the default remains
-   ``reweight=False``, which emits the warning). The ``time`` column must be
+   ``reweight=False``, which emits the warning). With direct inclusion, if the
+   treatment entry is collinear with the other regressors on observations of
+   positive weight, the affected horizon or pooled effect and its inference
+   are ``NaN``. A redundant regressor that does not confound the treatment
+   leaves the effect identified. ``rank_deficient_action="warn"`` warns about
+   the unidentified effect; ``"silent"`` suppresses that warning and ``"error"``
+   raises on rank deficiency. A regression with more columns than rows,
+   redundant ones included, still raises ``ValueError``. With ``reweight=True``, a
+   horizon or pooled window whose clean controls do not cover the covariates of
+   the treated entries (for example a region without clean controls) is ``NaN``
+   with a warning, because its number would depend on how the covariates are
+   written. The ``time`` column must be
    numeric with integer-spaced periods (long differences use ``t-1`` / ``t+h``
    arithmetic on the labels); map irregular or datetime periods to consecutive
    integers first. The *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full

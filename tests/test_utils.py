@@ -19,10 +19,11 @@ import pytest
 from scipy import stats
 
 from diff_diff.utils import (
-    _compute_outcome_changes,
+    _consecutive_changes,
     _get_critical_value,
     _iterative_fe_solve,
     _project_simplex,
+    _trend_sample,
     check_parallel_trends,
     check_parallel_trends_robust,
     compute_confidence_interval,
@@ -802,179 +803,54 @@ class TestCheckParallelTrends:
 
 
 # =============================================================================
-# Tests for _compute_outcome_changes
+# Tests for the outcome changes
 # =============================================================================
 
 
-class TestComputeOutcomeChanges:
-    """Tests for _compute_outcome_changes helper function."""
+class TestOutcomeChanges:
+    """The changes `check_parallel_trends_robust` and `equivalence_test_trends` use."""
 
-    def test_with_unit_specified(self, parallel_trends_data):
-        """Test outcome changes computation with unit identifier."""
-        pre_data = parallel_trends_data[parallel_trends_data["period"] < 3]
+    @staticmethod
+    def changes(data, unit):
+        sample = _trend_sample(data, "outcome", "period", "treated", unit, [0, 1, 2], "check")
+        return _consecutive_changes(sample)
 
-        treated_changes, control_changes = _compute_outcome_changes(
-            pre_data, outcome="outcome", time="period", treatment_group="treated", unit="unit"
-        )
-
-        # Should have changes for each unit-period transition
-        assert len(treated_changes) > 0
-        assert len(control_changes) > 0
-
-    def test_without_unit_specified(self, parallel_trends_data):
-        """Test outcome changes computation without unit identifier."""
-        pre_data = parallel_trends_data[parallel_trends_data["period"] < 3]
-
-        treated_changes, control_changes = _compute_outcome_changes(
-            pre_data, outcome="outcome", time="period", treatment_group="treated", unit=None
-        )
-
-        # Should have aggregate changes (fewer than with unit)
-        assert len(treated_changes) > 0
-        assert len(control_changes) > 0
-
-    def test_returns_float_arrays(self, parallel_trends_data):
-        """Test that function returns float arrays."""
-        pre_data = parallel_trends_data[parallel_trends_data["period"] < 3]
-
-        treated_changes, control_changes = _compute_outcome_changes(
-            pre_data, outcome="outcome", time="period", treatment_group="treated", unit="unit"
-        )
-
-        assert treated_changes.dtype == np.float64
-        assert control_changes.dtype == np.float64
+    @pytest.mark.parametrize("unit", ["unit", None])
+    def test_one_change_per_unit_or_group_and_pair(self, parallel_trends_data, unit):
+        changes = self.changes(parallel_trends_data, unit)
+        n_units = parallel_trends_data.groupby("treated")["unit"].nunique()
+        for group, treated in ((1, True), (0, False)):
+            expected = 2 * n_units[group] if unit else 2
+            assert (changes.treated == treated).sum() == expected
+        assert changes.value.dtype == np.float64
 
     def test_changes_reflect_trend(self):
-        """Test that changes reflect the underlying trend."""
-        # Create data with known trend
-        data = []
-        for unit in range(10):
-            is_treated = unit < 5
-            for period in range(3):
-                y = 10.0 + period * 2.0  # Trend of 2.0 per period
-                data.append(
-                    {
-                        "unit": unit,
-                        "period": period,
-                        "treated": int(is_treated),
-                        "outcome": y,
-                    }
-                )
+        """A common trend of 2.0 per period gives changes of 2.0."""
+        df = pd.DataFrame([(u, t) for u in range(10) for t in range(3)], columns=["unit", "period"])
+        df["treated"] = (df["unit"] < 5).astype(int)
+        df["outcome"] = 10.0 + 2.0 * df["period"]
+        for unit in ("unit", None):
+            np.testing.assert_allclose(self.changes(df, unit).value, 2.0)
 
-        df = pd.DataFrame(data)
-
-        treated_changes, control_changes = _compute_outcome_changes(
-            df, outcome="outcome", time="period", treatment_group="treated", unit="unit"
-        )
-
-        # All changes should be approximately 2.0
-        np.testing.assert_array_almost_equal(treated_changes, 2.0, decimal=5)
-        np.testing.assert_array_almost_equal(control_changes, 2.0, decimal=5)
-
-    def test_silent_on_balanced_panel(self):
-        """Balanced panel: only first-period-per-unit drops, no warning."""
-        import warnings
-
+    @pytest.mark.parametrize(
+        "check", [check_parallel_trends, check_parallel_trends_robust, equivalence_test_trends]
+    )
+    def test_missing_outcomes_warn_under_the_public_name(self, check):
+        """A balanced panel is silent; missing outcomes are counted, under the name of the
+        function the user called."""
         rng = np.random.default_rng(0)
-        rows = []
-        for unit in range(10):
-            treated = int(unit >= 5)
-            for t in range(1, 5):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "treated": treated,
-                        "outcome": rng.normal(),
-                    }
-                )
-        df = pd.DataFrame(rows)
-
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            _compute_outcome_changes(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-            )
-
-        # Generic filter on "dropped" catches both the old and new label so a
-        # regression in the label wouldn't hide a real silent-drop warning.
-        drop_warnings = [x for x in w if "dropped" in str(x.message).lower()]
-        assert drop_warnings == []
-
-    def test_warns_on_nan_outcomes_with_excess_drop_count(self):
-        """Extra NaN-outcome rows beyond first-period drops must surface via
-        a UserWarning reporting the excess count (axis-E drop counter)."""
-        rng = np.random.default_rng(0)
-        rows = []
-        for unit in range(10):
-            treated = int(unit >= 5)
-            for t in range(1, 5):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "treated": treated,
-                        "outcome": rng.normal(),
-                    }
-                )
-        df = pd.DataFrame(rows)
-        df.loc[[5, 12, 22], "outcome"] = np.nan
-
+        df = pd.DataFrame([(u, t) for u in range(10) for t in range(8)], columns=["unit", "period"])
+        df["treated"] = (df["unit"] >= 5).astype(int)
+        df["outcome"] = rng.normal(size=len(df))
+        kw = dict(outcome="outcome", time="period", treatment_group="treated", unit="unit")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check(df, **kw)
+        df.loc[[1, 10, 18], "outcome"] = np.nan
         with pytest.warns(
-            UserWarning,
-            match=r"parallel-trend diagnostic: dropped \d+ row\(s\).*additional NaN first-differences",
+            UserWarning, match=rf"^{check.__name__}: left out 3 row\(s\) with a missing value"
         ):
-            _compute_outcome_changes(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-            )
-
-    def test_warning_label_reflects_public_caller(self):
-        """`check_parallel_trends_robust` and `equivalence_test_trends` must
-        each surface the axis-E excess-drop warning under their own name so
-        users can trace the signal back to the function they called."""
-        rng = np.random.default_rng(0)
-        rows = []
-        for unit in range(10):
-            treated = int(unit >= 5)
-            for t in range(1, 5):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "treated": treated,
-                        "outcome": rng.normal(),
-                    }
-                )
-        df = pd.DataFrame(rows)
-        df.loc[[5, 12, 22], "outcome"] = np.nan
-
-        with pytest.warns(UserWarning, match="check_parallel_trends_robust:"):
-            check_parallel_trends_robust(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-                n_permutations=100,
-                seed=0,
-            )
-
-        with pytest.warns(UserWarning, match="equivalence_test_trends:"):
-            equivalence_test_trends(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-            )
+            check(df, **kw)
 
 
 # =============================================================================

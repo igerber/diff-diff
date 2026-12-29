@@ -266,7 +266,7 @@ class _ContinuousDiDAggregationMixin:
         unit_cohorts: Optional[np.ndarray] = None,
         anticipation: int = 0,
     ) -> Dict[int, Dict[str, Any]]:
-        """Aggregate binarized ATT_glob by relative period."""
+        """Aggregate the binarized ATT by relative period."""
         effects_by_e: Dict[int, List[Tuple[float, float, Tuple]]] = {}
 
         for (g, t), r in gt_results.items():
@@ -307,6 +307,8 @@ class _ContinuousDiDAggregationMixin:
                 "p_value": np.nan,
                 "conf_int": (np.nan, np.nan),
             }
+            if all(gt_results[gt].get("_is_reference_cell", False) for _, _, gt in entries):
+                result[e]["is_reference"] = True
         return result
 
     def _compute_event_study_inference(

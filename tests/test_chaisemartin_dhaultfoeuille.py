@@ -7951,8 +7951,9 @@ class TestByPathTrendsLinear:
             )
         assert res.path_cumulated_event_study is None
 
-    def test_path_cumulated_se_is_sum_of_component_ses(self):
-        """Cumulated SE per (path, l) equals sum of per-horizon DID^{fd} SEs."""
+    def test_path_cumulated_se_is_below_sum_of_component_ses(self):
+        """One SE of the summed scores: the horizons are not perfectly
+        correlated, so it is smaller than the sum of their SEs."""
         data = _by_path_data_with_trends_linear()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
@@ -7971,12 +7972,10 @@ class TestByPathTrendsLinear:
             running_sum = 0.0
             for l_h in (1, 2, 3):
                 running_sum += horizons[l_h]["se"]
-                np.testing.assert_allclose(
-                    cum[l_h]["se"],
-                    running_sum,
-                    rtol=1e-12,
-                    err_msg=f"path={path} l={l_h}: cumulated SE not running sum",
-                )
+                if l_h == 1:
+                    assert cum[l_h]["se"] == pytest.approx(running_sum, rel=1e-12)
+                else:
+                    assert 0.5 * running_sum < cum[l_h]["se"] < 0.99 * running_sum
 
     def test_path_cumulated_recovers_per_group_running_sum(self):
         """Cumulated point estimate matches the per-path running sum
@@ -8356,54 +8355,31 @@ class TestByPathTrendsLinear:
         )
 
     @pytest.mark.slow
-    def test_bootstrap_cumulated_uses_post_bootstrap_per_horizon_se(self):
-        """Cumulated SE under bootstrap equals running sum of bootstrap per-horizon SEs.
-
-        Regression for the post-bootstrap propagation invariant: the
-        per-path cumulated layer must be derived from the FINAL post-
-        bootstrap per-horizon SEs, not the analytical SEs that
-        path_effects was initially populated with. Mirrors the global
-        `linear_trends_effects` post-bootstrap recomputation contract.
-        """
+    def test_bootstrap_cumulated_uses_bootstrap_se(self):
+        """With a bootstrap, the cumulated SE per path is the bootstrap's, not
+        the analytical one, which it is close to."""
         data = _by_path_data_with_trends_linear()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            est = ChaisemartinDHaultfoeuille(
-                drop_larger_lower=False, by_path=3, n_bootstrap=200, seed=42
-            )
-            res = est.fit(
+        fits = [
+            _ms_fit(
                 data,
-                outcome="outcome",
-                unit="group",
-                time="period",
-                treatment="treatment",
-                trends_linear=True,
                 L_max=3,
-            )
-        # Sanity: bootstrap path produced the cumulated layer.
-        assert res.path_cumulated_event_study is not None
-        for path, cum in res.path_cumulated_event_study.items():
-            horizons = res.path_effects[path]["horizons"]
-            running = 0.0
-            for l_h in (1, 2, 3):
-                bs_se = horizons[l_h]["se"]
-                assert np.isfinite(bs_se), (
-                    f"path={path} l={l_h}: bootstrap SE not finite "
-                    "(precondition for cumulated assertion)"
-                )
-                running += bs_se
-                np.testing.assert_allclose(
-                    cum[l_h]["se"],
-                    running,
-                    rtol=1e-12,
-                    err_msg=(
-                        f"path={path} l={l_h}: cumulated SE not equal "
-                        f"to running sum of post-bootstrap per-horizon SEs "
-                        f"(cum_se={cum[l_h]['se']:.6f}, "
-                        f"sum_bs_se={running:.6f}). The cumulated layer "
-                        "must be recomputed AFTER bootstrap propagation."
-                    ),
-                )
+                est_kwargs={
+                    "drop_larger_lower": False,
+                    "by_path": 3,
+                    "n_bootstrap": n_bootstrap,
+                    "seed": 42,
+                },
+                trends_linear=True,
+            )[0]
+            for n_bootstrap in (0, 200)
+        ]
+        analytical, boot = (r.path_cumulated_event_study for r in fits)
+        assert analytical and analytical.keys() == boot.keys()
+        for path, rows in boot.items():
+            for horizon, row in rows.items():
+                other = analytical[path][horizon]["se"]
+                assert row["se"] != other
+                assert row["se"] == pytest.approx(other, rel=0.35)
 
     def test_multi_baseline_panel_emits_r_deviation_warning(self):
         """When ``by_path + trends_linear`` is fit on a panel where
@@ -10063,8 +10039,7 @@ class TestPathsOfInterest:
             for l_h, vals in res.path_effects[path]["horizons"].items():
                 assert np.isfinite(vals["se"]), f"path={path} l={l_h}: bootstrap SE not finite"
         # (iii) post-bootstrap path_cumulated_event_study populated for
-        # the same paths AND derived from the post-bootstrap per-horizon
-        # SEs (cumulated SE = sum of post-bootstrap component SEs).
+        # the same paths.
         assert res.path_cumulated_event_study is not None
         assert set(res.path_cumulated_event_study.keys()) == set(user_paths)
         for path in user_paths:
@@ -13700,13 +13675,475 @@ class TestKnownLimitWarnings:
         assert len(hits) == 1 and np.isnan(results.event_study_effects[1]["se"])
         assert results.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
 
-    @pytest.mark.parametrize("late, warns", [("0000001", True), ("0001111", False)])
-    def test_cumulated_trend_effects(self, late, warns):
-        data = _ms_panel({"0001111": 10, late: 10, "0000000": 20})
-        _, hits = self._hits(data, "linear_trends_effects at", L_max=3, trends_linear=True)
-        assert len(hits) == warns
-        if warns:
-            assert "horizon(s) [2, 3]" in hits[0]
+
+class TestCumulatedTrendEffectSE:
+    """The SE of a cumulated ``trends_linear`` effect is that of one score over
+    the switchers of its horizon, the sum of the components' scores."""
+
+    FALLING = {"0001111": 10, "0000001": 40, "0000000": 40}
+
+    @staticmethod
+    def _contrast(data, horizon):
+        """Per-group level change over ``horizon``, net of the group's trend."""
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        return y[:, 2 + horizon] - y[:, 2] - horizon * (y[:, 2] - y[:, 1])
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 400])
+    @pytest.mark.parametrize("est", [{}, {"paths_of_interest": [(0, 1, 1, 1)]}])
+    def test_fewer_switchers_at_later_horizons(self, est, n_bootstrap, ci_params):
+        """Every period up to horizon 3 has the same comparison groups, so the
+        cumulated effect is one difference in means."""
+        data = _ms_panel(self.FALLING)
+        n_boot = ci_params.bootstrap(n_bootstrap, min_n=199) if n_bootstrap else 0
+        r, _ = _ms_fit(
+            data,
+            L_max=3,
+            est_kwargs={"n_bootstrap": n_boot, "seed": 1, **est},
+            trends_linear=True,
+        )
+        rows = r.path_cumulated_event_study[(0, 1, 1, 1)] if est else r.linear_trends_effects
+        cohort = np.repeat([0, 1, 2], [10, 40, 40])
+        for horizon in (2, 3):
+            change = self._contrast(data, horizon)
+            means = np.array([change[cohort == k].mean() for k in range(3)])
+            score = (change - means[cohort]) * np.where(cohort == 0, 1 / 10, 1 / 80)
+            row = rows[horizon]
+            assert row["effect"] == pytest.approx(means[0] - means[1:].mean(), rel=1e-9)
+            tolerance = 0.25 if n_boot else 1e-9
+            assert row["se"] == pytest.approx(np.sqrt((score**2).sum()), rel=tolerance)
+            z = (row["conf_int"][1] - row["effect"]) / row["se"]
+            assert z == pytest.approx(1.959964, rel=1e-5)
+        if n_boot:
+            boot = r.bootstrap_results
+            stored = boot.path_cumulated_ses[(0, 1, 1, 1)] if est else boot.cumulated_ses
+            assert stored == {k: row["se"] for k, row in rows.items()}
+
+    def test_r_parity(self):
+        """R DIDmultiplegtDYN 2.3.3, run on this panel (periods 1-7) with
+        ``effects = 3, trends_lin = TRUE``."""
+        effects = {1: 1.943542, 2: 1.717042, 3: 2.105555}
+        ses = {1: 0.4357995, 2: 0.8933219, 3: 1.2531946}
+        r, _ = _ms_fit(_ms_panel(self.FALLING), L_max=3, trends_linear=True)
+        for horizon, row in r.linear_trends_effects.items():
+            assert row["effect"] == pytest.approx(effects[horizon], rel=1e-5)
+        # R's group-count factor, sqrt(10 / 9) for the 10 switchers; horizon 1
+        # has 50.
+        for horizon in (2, 3):
+            ratio = ses[horizon] / r.linear_trends_effects[horizon]["se"]
+            assert 1.03 < ratio < np.sqrt(10 / 9)
+
+    @pytest.mark.parametrize("by_path", [None, 1])
+    @pytest.mark.parametrize("route", ["plain", "bootstrap", "strata_fpc", "replicates"])
+    def test_equals_the_fit_of_the_contrast(self, route, by_path):
+        """With one switch date, the cumulated effect is ``DID_1`` of the
+        group's detrended change: same SE and degrees of freedom."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0001111": 24, "0000000": 24})
+        survey = route in ("strata_fpc", "replicates")
+        est = {"by_path": by_path}
+        if route == "bootstrap":
+            est.update(n_bootstrap=60, seed=1)
+
+        def add_design(df):
+            psu = df["group"].to_numpy() // 2
+            df = df.assign(pw=1.0, psu=psu, stratum=psu % 2, size=60)
+            if route == "strata_fpc":
+                return df, SurveyDesign(weights="pw", psu="psu", strata="stratum", fpc="size")
+            factors = np.where(psu[:, None] == np.arange(24), 0.0, 24 / 23)
+            reps = [f"rep{k}" for k in range(24)]
+            df = pd.concat([df, pd.DataFrame(factors, columns=reps, index=df.index)], axis=1)
+            return df, SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+
+        full, design = add_design(data)
+        kwargs = {"survey_design": design} if survey else {}
+        r, _ = _ms_fit(full, L_max=3, est_kwargs=est, trends_linear=True, **kwargs)
+        rows = r.path_cumulated_event_study[(0, 1, 1, 1)] if by_path else r.linear_trends_effects
+        for horizon in (1, 2, 3):
+            two = data[data["period"].isin([2, 3])].copy()
+            change = self._contrast(data, horizon)
+            two["outcome"] = np.where(two["period"] == 3, change[two["group"]], 0.0)
+            two, design = add_design(two)
+            kwargs = {"survey_design": design} if survey else {}
+            reference, _ = _ms_fit(two, L_max=1, est_kwargs=est, **kwargs)
+            expected, row = reference.event_study_effects[1], rows[horizon]
+            assert row["effect"] == pytest.approx(expected["effect"], rel=1e-9)
+            if route == "bootstrap" and by_path:
+                continue  # draws of its own
+            assert row["se"] == pytest.approx(expected["se"], rel=1e-9)
+            if route != "bootstrap":
+                np.testing.assert_allclose(row["conf_int"], expected["conf_int"], rtol=1e-7)
+
+    @pytest.mark.parametrize("replicates", [False, True])
+    def test_survey_with_fewer_switchers(self, replicates):
+        """The path with every switcher of horizons 2 and 3 has the same
+        cumulated effects there, scored on another route."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel(self.FALLING).assign(pw=1.0)
+        psu = data["group"].to_numpy() // 2
+        data["psu"] = psu
+        design = SurveyDesign(weights="pw", psu="psu")
+        if replicates:
+            reps = [f"rep{k}" for k in range(45)]
+            factors = np.where(psu[:, None] == np.arange(45), 0.0, 45 / 44)
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps)], axis=1)
+            design = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        r, messages = _ms_fit(
+            data,
+            L_max=3,
+            est_kwargs={"paths_of_interest": [(0, 1, 1, 1)]},
+            trends_linear=True,
+            survey_design=design,
+        )
+        assert not any("cover fewer" in m or "No inference" in m for m in messages)
+        horizons = {k: row["se"] for k, row in r.event_study_effects.items()}
+        for horizon in (2, 3):
+            a, b = (
+                rows[horizon]
+                for rows in (r.linear_trends_effects, r.path_cumulated_event_study[(0, 1, 1, 1)])
+            )
+            assert a["se"] == pytest.approx(b["se"], rel=1e-9)
+            np.testing.assert_allclose(a["conf_int"], b["conf_int"], rtol=1e-9)
+        # 40 of the 50 switchers of horizon 1 are not in the effect at 2.
+        assert r.linear_trends_effects[2]["se"] > horizons[1] + horizons[2]
+
+    def test_split_groups_warn_about_cumulated_effects(self):
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0001111": 20, "0000000": 20}).assign(pw=1.0)
+        data["psu"] = 2 * data["group"] + data["period"] % 2
+        design = SurveyDesign(weights="pw", psu="psu")
+        for trends_linear in (True, False):
+            _, messages = _ms_fit(data, L_max=2, trends_linear=trends_linear, survey_design=design)
+            hits = [m for m in messages if "cumulated trends_linear effects also omit" in m]
+            assert len(hits) == trends_linear
+
+    def test_bootstrap_of_a_path_at_horizon_1(self):
+        """The cumulated effect at horizon 1 is the path's first effect."""
+        r, _ = _ms_fit(
+            _ms_panel({"0011": 24, "0000": 24}),
+            L_max=2,
+            est_kwargs={"by_path": 1, "n_bootstrap": 60, "seed": 1},
+            trends_linear=True,
+        )
+        raw = r.path_effects[(0, 1, 1)]["horizons"]
+        cumulated = r.path_cumulated_event_study[(0, 1, 1)]
+        assert cumulated[1]["se"] == raw[1]["se"] > 0
+        assert cumulated[2]["se"] > 0
+
+    @staticmethod
+    def _cancelling_fit(route, noise, by_path, effects=(0.0, 1.1), first_noise=1.0):
+        """The noise of the first post-period enters both components at
+        horizon 2 with opposite signs; ``noise`` is that of the second."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0011": 24, "0000": 24}).assign(pw=1.0, size=48)
+        rng = np.random.default_rng(0)
+        first, second = rng.normal(size=(2, 48))
+        treated = np.arange(48) < 24
+        first = effects[0] * treated + first_noise * first
+        last = effects[1] * treated + noise * second
+        zero = np.zeros(48)
+        data["outcome"] = np.column_stack([zero, zero, first, last]).ravel()
+        est, kwargs = {"by_path": by_path}, {}
+        if "bootstrap" in route:
+            est.update(n_bootstrap=60, seed=1)
+        if "taylor" in route or route == "census":
+            fpc = "size" if route == "census" else None
+            kwargs["survey_design"] = SurveyDesign(weights="pw", psu="group", fpc=fpc)
+        if route == "replicates":
+            reps = [f"rep{k}" for k in range(48)]
+            factors = np.where(data[["group"]].to_numpy() == np.arange(48), 0.0, 48 / 47)
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps)], axis=1)
+            kwargs["survey_design"] = SurveyDesign(
+                weights="pw", replicate_weights=reps, replicate_method="JK1"
+            )
+        r, messages = _ms_fit(data, L_max=2, est_kwargs=est, trends_linear=True, **kwargs)
+        rows = [r.linear_trends_effects]
+        if by_path:
+            rows.append(r.path_cumulated_event_study[(0, 1, 1)])
+        score = [noise * (x - x.mean()) / 24 for x in (second[treated], second[~treated])]
+        se = float(np.sqrt(sum((x**2).sum() for x in score)))
+        return rows, [m for m in messages if "cancel up to rounding" in m], se
+
+    ROUTES = [
+        ("plain", None),
+        ("plain", 1),
+        ("bootstrap", None),
+        ("bootstrap", 1),
+        ("taylor", None),
+        ("taylor", 1),
+        ("taylor_bootstrap", None),
+        ("replicates", None),
+        ("replicates", 1),
+    ]
+
+    @pytest.mark.parametrize("route, by_path", ROUTES)
+    def test_components_that_cancel(self, route, by_path):
+        """An SE of rounding residue is no SE: the estimate is kept."""
+        rows, messages, _ = self._cancelling_fit(route, 0.0, by_path)
+        for effects in rows:
+            assert effects[1]["se"] > 0
+            assert effects[2]["effect"] == pytest.approx(1.1, rel=1e-9)
+            assert_nan_inference(effects[2])
+        assert len(messages) == 1
+        assert ("path (0, 1, 1) the cumulated effect at horizon 2" in messages[0]) == bool(by_path)
+        assert messages[0].count("the cumulated effect at horizon 2") == len(rows)
+        assert "horizon 1" not in messages[0]
+
+    @pytest.mark.parametrize("route, by_path", ROUTES)
+    @pytest.mark.parametrize("effects, first_noise", [((1e9, 1e9 + 0.1), 1.0), ((2.2, 1.1), 1e-10)])
+    def test_components_with_little_spread_that_cancel(self, effects, first_noise, route, by_path):
+        """The residue comes from the size of the effects, not from their spread."""
+        rows, messages, _ = self._cancelling_fit(route, 0.0, by_path, effects, first_noise)
+        for row in rows:
+            assert row[2]["effect"] == pytest.approx(effects[1], rel=1e-9)
+            assert_nan_inference(row[2])
+        assert len(messages) == 1
+
+    @pytest.mark.parametrize("by_path", [None, 1])
+    def test_equal_draws_are_no_cancellation(self, by_path):
+        """Two draws can give the same value; the scores do not cancel then."""
+        data = _ms_panel({"0011": 24, "0000": 24})
+        first = np.random.default_rng(0).normal(size=48)
+        last = np.r_[1.0, -1.0, np.zeros(46)]
+        data["outcome"] = np.column_stack([np.zeros((48, 2)), first, last]).ravel()
+        undefined = 0
+        for seed in range(12):
+            est = {"by_path": by_path, "n_bootstrap": 2, "seed": seed}
+            r, messages = _ms_fit(data, L_max=2, est_kwargs=est, trends_linear=True)
+            assert not any("cancel up to rounding" in m for m in messages)
+            rows = r.path_cumulated_event_study[(0, 1, 1)] if by_path else r.linear_trends_effects
+            undefined += np.isnan(rows[2]["se"])
+        assert undefined  # otherwise no draws were equal and nothing was tested
+
+    @pytest.mark.parametrize("route, by_path", ROUTES)
+    def test_components_that_nearly_cancel(self, route, by_path):
+        """Real noise about ten times the threshold (1e-7 of the largest
+        component SE) is reported."""
+        rows, messages, expected = self._cancelling_fit(route, 1e-6, by_path)
+        assert not messages
+        for effects in rows:
+            assert expected / 1.5 < effects[2]["se"] < 1.5 * expected
+            assert np.isfinite(effects[2]["conf_int"]).all()
+
+    def test_a_census_is_no_cancellation(self):
+        (rows,), messages, _ = self._cancelling_fit("census", 0.0, None)
+        assert not messages
+        assert np.isnan([rows[1]["p_value"], rows[2]["p_value"]]).all()
+
+    @staticmethod
+    def _survey_fit(data, route, est):
+        """``data`` has a column ``psu``; for replicates, one JK1 replicate
+        leaves out each PSU."""
+        from diff_diff import SurveyDesign
+
+        data, design = data.assign(pw=1.0), SurveyDesign(weights="pw", psu="psu")
+        if route == "replicates":
+            psus = np.unique(data["psu"])
+            n = len(psus)
+            factors = np.where(data[["psu"]].to_numpy() == psus, 0.0, n / (n - 1))
+            reps = [f"rep{k}" for k in range(n)]
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps, index=data.index)], axis=1)
+            design = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        if route == "bootstrap":
+            est = {**est, "n_bootstrap": 199, "seed": 1}
+        return _ms_fit(data, L_max=2, est_kwargs=est, trends_linear=True, survey_design=design)
+
+    SURVEY_ROUTES = [
+        ("taylor", False),
+        ("taylor", True),
+        ("replicates", False),
+        ("replicates", True),
+        ("bootstrap", False),
+    ]
+
+    @pytest.mark.parametrize("route, path", SURVEY_ROUTES)
+    @pytest.mark.parametrize("psu", ["by_period", "same_at_both_horizons", "group", "pair"])
+    def test_cancellation_is_that_of_the_psu_scores(self, psu, route, path):
+        """The noise of period 3 cancels within each group. It stays in the
+        variance when the two horizons lie in different PSUs."""
+        data = _ms_panel({"00011": 24, "00000": 24})
+        g, t = data["group"], data["period"]
+        noise, treated = g % 2, 1.0 * (g < 24)
+        data["outcome"] = np.select([t == 3, t == 4], [noise, treated], 0.0)
+        data["psu"] = {
+            "by_period": 2 * g + t % 2,
+            "same_at_both_horizons": 2 * g + (t >= 3),
+            "group": g,
+            "pair": g % 24,
+        }[psu]
+        if psu == "pair":
+            # Each PSU has a treated and an untreated group; only the noise of
+            # single groups, at horizon 1, does not cancel in it.
+            shock = np.random.default_rng(0).normal(size=(24, 5))[g % 24, t]
+            data["outcome"] = shock + noise * (g < 24) * (t == 3) + treated * (t >= 3)
+        est = {"by_path": 1} if path else {}
+        r, messages = self._survey_fit(data, route, est)
+        surfaces = [r.linear_trends_effects]
+        if path:
+            surfaces.append(r.path_cumulated_event_study[(0, 1, 1)])
+        hits = [m for m in messages if "cancel up to rounding" in m]
+        assert len(hits) == (psu != "by_period")
+        for rows in surfaces:
+            assert rows[2]["effect"] == pytest.approx(1.0, rel=1e-9)
+            assert rows[1]["se"] > 0
+            if psu != "by_period":
+                assert_nan_inference(rows[2])
+                continue
+            # Scores +-0.5 / 24 in 48 PSUs per horizon, with the factors of 24
+            # units per cohort and of 96 PSUs.
+            expected = np.sqrt(96 * (0.5 / 24) ** 2 * 24 / 23 * 96 / 95)
+            assert rows[2]["se"] == pytest.approx(
+                expected, rel=0.2 if route == "bootstrap" else 1e-9
+            )
+            assert np.isfinite(rows[2]["conf_int"]).all()
+
+    @staticmethod
+    def _stratified_fit(first, last, n_psu, fpc=None, lonely="remove", **est):
+        """24 treated and 24 untreated groups, each its own PSU. The noise of
+        ``first`` (period 3) cancels at horizon 2, that of ``last`` does not.
+        ``n_psu`` holds the PSUs per stratum, in the order of the groups."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"00011": 24, "00000": 24}).assign(pw=1.0)
+        g, t = data["group"], data["period"]
+        data["outcome"] = np.select([t == 3, t == 4], [first[g], last[g]], 0.0)
+        data["stratum"] = np.repeat(np.arange(len(n_psu)), n_psu)[g]
+        if fpc is not None:
+            data["fpc"] = np.repeat(fpc, n_psu)[g]
+        design = SurveyDesign(
+            weights="pw",
+            psu="group",
+            strata="stratum",
+            fpc=None if fpc is None else "fpc",
+            lonely_psu=lonely,
+        )
+        r, messages = _ms_fit(
+            data, L_max=2, est_kwargs=est, trends_linear=True, survey_design=design
+        )
+        surfaces = [r.linear_trends_effects]
+        if est.get("by_path"):
+            surfaces.append(r.path_cumulated_event_study[(0, 1, 1)])
+        return surfaces, [m for m in messages if "cancel up to rounding" in m]
+
+    @pytest.mark.parametrize("noise", [0.0, 0.3])
+    @pytest.mark.parametrize("est", [{}, {"by_path": 1}, {"n_bootstrap": 199, "seed": 1}])
+    def test_cancellation_in_the_sampled_strata(self, est, noise):
+        """Noise in fully enumerated strata has no Taylor variance, and does
+        not hide that the scores of the sampled strata cancel. The bootstrap
+        ignores the FPC, so there it is variance."""
+        first, second, census = np.random.default_rng(0).normal(size=(3, 48))
+        stratum = np.arange(48) // 12
+        sampled = stratum % 2 == 0
+        last = 1.0 * (stratum < 2) + 0.25 * stratum + np.where(sampled, noise * second, census)
+        fpc = [120, 12, 120, 12]
+        surfaces, messages = self._stratified_fit(first, last, [12] * 4, fpc, **est)
+        withheld = noise == 0 and "n_bootstrap" not in est
+        assert len(messages) == withheld
+        for rows in surfaces:
+            assert rows[1]["se"] > 0
+            if withheld:
+                assert_nan_inference(rows[2])
+                continue
+            assert np.isfinite(rows[2]["conf_int"]).all()
+            if "n_bootstrap" in est:
+                assert rows[2]["se"] > 0.1
+                continue
+            squares = sum(12 * (noise * second[stratum == h]).var() for h in (0, 2))
+            # FPC, 12 PSUs per stratum and 24 per cohort.
+            expected = np.sqrt(0.9 * 12 / 11 * 24 / 23 * squares) / 24
+            assert rows[2]["se"] == pytest.approx(expected, rel=1e-9)
+
+    @pytest.mark.parametrize("by_path", [None, 1])
+    @pytest.mark.parametrize("lonely", ["remove", "certainty", "adjust"])
+    def test_cancellation_beside_a_lonely_psu(self, lonely, by_path):
+        """Only the group alone in its stratum has noise at horizon 2, which
+        is variance with ``adjust`` alone."""
+        first = np.random.default_rng(0).normal(size=48)
+        last = 1.0 * (np.arange(48) < 24)
+        last[47] += 2.0
+        # Equal scores within the other strata, also after centering.
+        surfaces, messages = self._stratified_fit(
+            first, last, [24, 23, 1], lonely=lonely, by_path=by_path
+        )
+        assert len(messages) == (lonely != "adjust")
+        for rows in surfaces:
+            assert rows[1]["se"] > 0
+            if lonely == "adjust":
+                assert rows[2]["se"] > 0.01
+            else:
+                assert_nan_inference(rows[2])
+
+    def test_rounding_of_large_effects_in_strata(self):
+        """With the treated groups in one stratum, centering removes the large
+        effects from every SE, but not their rounding errors."""
+        first = np.random.default_rng(0).normal(size=48) + 1e9 * (np.arange(48) < 24)
+        last = (1e9 + 0.1) * (np.arange(48) < 24)
+        (rows,), messages = self._stratified_fit(first, last, [24, 24])
+        assert_nan_inference(rows[2])
+        assert len(messages) == 1
+
+    @pytest.mark.parametrize("route, path", SURVEY_ROUTES)
+    def test_only_the_switchers_of_the_horizon_need_inference(self, route, path):
+        """The 48 late switchers, all in one PSU, take the inference of horizon
+        1. The effect at horizon 2 does not contain them."""
+        from scipy import stats
+
+        data = _ms_panel({"000111": 24, "000000": 24, "111110": 48, "111111": 48})
+        g = data["group"]
+        data["psu"] = g.where((g < 48) | (g >= 96), 1000)
+        est = {"paths_of_interest": [(0, 1, 1)]} if path else {}
+        r, messages = self._survey_fit(data, route, est)
+        rows = r.linear_trends_effects
+        assert_nan_inference(r.event_study_effects[1])
+        assert_nan_inference(rows[1])
+        assert any("No inference for horizon 1 (" in m for m in messages)
+        assert not any("over the switchers of" in m for m in messages)
+        # The same effect in a panel without the late switchers.
+        alone, _ = self._survey_fit(data[g < 48], route, {})
+        reference = alone.linear_trends_effects[2]
+        row = rows[2]
+        assert row["effect"] == pytest.approx(reference["effect"], rel=1e-9)
+
+        def critical(x):
+            return (x["conf_int"][1] - x["effect"]) / x["se"]
+
+        # t with the 46 degrees of freedom of two cohorts of 24 PSUs.
+        assert critical(row) == pytest.approx(stats.t.ppf(0.975, 46), rel=1e-6)
+        assert row["se"] == pytest.approx(
+            reference["se"], rel=0.25 if route == "bootstrap" else 0.02
+        )
+        if path:
+            other = r.path_cumulated_event_study[(0, 1, 1)][2]
+            assert row["se"] == pytest.approx(other["se"], rel=1e-9)
+            np.testing.assert_allclose(row["conf_int"], other["conf_int"], rtol=1e-9)
+
+    @pytest.mark.parametrize("route", ["taylor", "replicates", "bootstrap"])
+    def test_switchers_of_the_horizon_without_inference(self, route):
+        """Reversed: horizon 1 keeps its inference through the late switchers,
+        and the switchers of horizon 2 all lie in one PSU."""
+        data = _ms_panel({"000111": 3, "000000": 48, "111110": 96, "111111": 48})
+        g = data["group"]
+        data["psu"] = g.where(g >= 3, 1000)
+        r, messages = self._survey_fit(data, route, {})
+        assert r.event_study_effects[1]["se"] > 0
+        assert_nan_inference(r.linear_trends_effects[2])
+        assert any("horizon 1 over the switchers of horizon 2 (" in m for m in messages)
+
+    @pytest.mark.slow
+    def test_spread_of_the_estimates(self):
+        """The sum of the horizons' SEs was 0.85 and 1.01 of the spread."""
+        effects, ses = [], []
+        for seed in range(200):
+            data = _ms_panel({"0001111": 40, "0000001": 100, "0000000": 100}, seed=seed)
+            r, _ = _ms_fit(data, L_max=3, est_kwargs={"placebo": False}, trends_linear=True)
+            rows = [r.linear_trends_effects[k] for k in (2, 3)]
+            effects.append([row["effect"] for row in rows])
+            ses.append([row["se"] for row in rows])
+        ratio = np.mean(ses, axis=0) / np.std(effects, axis=0, ddof=1)
+        assert ((0.88 < ratio) & (ratio < 1.1)).all(), ratio
 
 
 class TestPathsNeedComparisonGroups:
@@ -13898,6 +14335,145 @@ class TestHeterogeneityWithinCohorts:
                 assert_nan_inference({**entry, "effect": entry["beta"]})
         hits = [m for m in messages if "heterogeneity: no standard error for" in m]
         assert len(hits) == 1 - inference
+
+    @staticmethod
+    def _replicate_factors(method, n_rep=16):
+        """Factors by PSU for 24 PSUs, two per stratum, and the design options."""
+        from scipy.linalg import hadamard
+
+        stratum, sign = np.arange(24) // 2, np.where(np.arange(24) % 2, -1, 1)
+        own, same = np.eye(24) > 0, stratum[:, None] == stratum
+        options = {"replicate_method": method}
+        if method == "JK1":
+            return np.where(own, 0, 24 / 23), 23 / 24, options
+        if method == "JKn":
+            options["replicate_strata"] = list(stratum)
+            return np.where(own, 0, np.where(same, 2.0, 1.0)), 1 / 2, options
+        if method == "SDR":
+            h = hadamard(32)[1:]
+            pairs = h[np.arange(24)] - h[np.arange(1, 25)]
+            return 1 + pairs / 2**1.5, 4 / 32, options
+        half = sign[:, None] * hadamard(n_rep)[1 + stratum % (n_rep - 1)]
+        if method == "BRR":
+            return 1 + half, 1 / n_rep, options
+        return 1 + 0.7 * half, 1 / (n_rep * 0.49), {**options, "fay_rho": 0.3}
+
+    @staticmethod
+    def _replicate_fit(factors, exposed, options, combined=True, digits=None):
+        """36 switchers and 12 never-treated groups, two groups per PSU."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0011": 36, "0000": 12}, noise=1.0, seed=3)
+        # Three switchers in four, so that every PSU has one
+        data["group"] = data["group"].map(
+            dict(enumerate(sorted(range(48), key=lambda g: (g % 4 == 3, g))))
+        )
+        group = data["group"].to_numpy()
+        data["z"] = np.isin(group, exposed).astype(float)
+        weights = 1.0 + 0.37 * (group % 7)
+        names = [f"r{i}" for i in range(factors.shape[1])]
+        replicates = factors[group // 2] * (weights[:, None] if combined else 1.0)
+        if digits:
+            replicates = np.array([float(f"%.{digits}g" % v) for v in replicates.ravel()])
+            replicates = replicates.reshape(len(data), -1)
+        data = data.assign(pw=weights).join(
+            pd.DataFrame(replicates, columns=names, index=data.index)
+        )
+        results, messages = _ms_fit(
+            data,
+            L_max=1,
+            est_kwargs={"by_path": 1},
+            heterogeneity="z",
+            survey_design=SurveyDesign(
+                weights="pw", replicate_weights=names, combined_weights=combined, **options
+            ),
+        )
+        hits = [m for m in messages if "heterogeneity: no standard error for" in m]
+        rows = [results.heterogeneity_effects[1], results.path_heterogeneity_effects[(0, 1)][1]]
+        return rows, hits, data
+
+    @pytest.mark.parametrize("method", ["JK1", "JKn", "BRR", "Fay", "SDR"])
+    @pytest.mark.parametrize("exposed", [[0, 1], [0, 2], [0, 4], [0, 1, 4]])
+    def test_no_inference_from_one_psu_with_replicate_weights(self, method, exposed):
+        """Groups 0 and 1 share a PSU: with the covariate only they, no
+        replicate shows how their outcomes vary. Group 2 is in the other PSU of
+        their stratum, group 4 in another stratum. The standard error that
+        remains is that of the replicates of the weighted scores."""
+        factors, scale, options = self._replicate_factors(method)
+        rows, hits, data = self._replicate_fit(factors, exposed, options)
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        w = data.groupby("group")["pw"].first().to_numpy()
+        switcher = np.arange(48) % 4 < 3
+        z, change = np.isin(np.arange(48), exposed), y[:, 2] - y[:, 1]
+        score = np.zeros(48)
+        beta = 0.0
+        for arm, sign in ((switcher & z, 1), (switcher & ~z, -1)):
+            mean = np.average(change[arm], weights=w[arm])
+            beta += sign * mean
+            score[arm] = sign * w[arm] * (change[arm] - mean) / w[arm].sum()
+        moved = score @ (factors[np.arange(48) // 2] - 1)
+        for entry in rows:
+            assert entry["beta"] == pytest.approx(beta, rel=1e-9)
+            if exposed == [0, 1]:
+                assert_nan_inference({**entry, "effect": entry["beta"]})
+            else:
+                assert entry["se"] == pytest.approx(np.sqrt(scale * moved @ moved), rel=1e-9)
+                assert 0 < entry["p_value"] < 1
+        assert len(hits) == (exposed == [0, 1])
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"combined": False}, {"digits": 6}, {"digits": 4}, {"mse": False}]
+    )
+    def test_one_psu_in_other_forms_of_replicate_weights(self, kwargs):
+        factors, _, options = self._replicate_factors("JK1")
+        options.update({k: v for k, v in kwargs.items() if k == "mse"})
+        form = {k: v for k, v in kwargs.items() if k != "mse"}
+        for exposed, inference in (([0, 1], False), ([0, 4], True)):
+            rows, hits, _ = self._replicate_fit(factors, exposed, options, **form)
+            assert [np.isfinite(entry["p_value"]) for entry in rows] == [inference] * 2
+            assert len(hits) == (not inference)
+
+    def test_psus_with_the_same_replicate_factors(self):
+        """With 8 replicates, the first PSUs of strata 0 and 7 have the same BRR
+        factors: the replicates see only the sum of their scores, which is
+        zero when they alone have the covariate. With 16 they differ."""
+        for n_rep, inference in ((8, False), (16, True)):
+            factors, _, options = self._replicate_factors("BRR", n_rep)
+            assert (factors[0] == factors[14]).all() == (not inference)
+            rows, hits, _ = self._replicate_fit(factors, [0, 28], options)
+            assert [np.isfinite(entry["p_value"]) for entry in rows] == [inference] * 2
+            assert len(hits) == (not inference)
+
+    @pytest.mark.parametrize("mse", [True, False])
+    def test_replicates_with_scale_zero_do_not_tell_psus_apart(self, mse):
+        """Grouped JK1 drops PSUs 0 and 1 together. Two more columns drop them
+        one at a time, but have scale zero, so the variance does not use them."""
+        dropped = np.arange(24)[:, None] // 3 == np.arange(8)
+        alone = np.arange(24)[:, None] == np.arange(2)
+        factors = np.hstack([np.where(dropped, 0, 8 / 7), np.where(alone, 0, 1.0)])
+        for scale, inference in ((0.0, False), (1.0, True)):
+            options = {"replicate_method": "JK1", "mse": mse}
+            options["replicate_rscales"] = [1.0] * 8 + [scale] * 2
+            rows, hits, _ = self._replicate_fit(factors, [0, 2], options)
+            assert [np.isfinite(entry["p_value"]) for entry in rows] == [inference] * 2
+            assert all(np.isfinite(entry["beta"]) for entry in rows)
+            assert len(hits) == (not inference)
+
+    @pytest.mark.parametrize("mse", [True, False])
+    def test_inference_when_no_replicate_moves_the_one_psu(self, mse):
+        """The exposed switchers' stratum adds no variance: its replicates have
+        scale zero, or it has none (a PSU drawn with certainty)."""
+        factors, _, options = self._replicate_factors("JKn")
+        options["mse"] = mse
+        zero = {**options, "replicate_rscales": [0.0] * 2 + [0.5] * 22}
+        left_out = {**options, "replicate_strata": options["replicate_strata"][2:]}
+        ses = []
+        for f, design in ((factors, zero), (factors[:, 2:], left_out)):
+            rows, hits, _ = self._replicate_fit(f, [0, 1], design)
+            assert not hits
+            assert all(0 < entry["p_value"] < 1 for entry in rows)
+            ses.append(rows[0]["se"])
+        assert ses[0] == pytest.approx(ses[1], rel=1e-9)
 
     @pytest.mark.parametrize(
         "lonely, population, inference",

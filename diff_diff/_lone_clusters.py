@@ -8,7 +8,7 @@ estimators)", Note "one cluster or unit on a side", states the rule and its limi
 import warnings
 from dataclasses import dataclass
 from itertools import chain
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -28,13 +28,16 @@ class LoneSide:
 
     side: str  #: "treated", "comparison", or "treated and comparison" for a cluster with both
     level: str  #: what there is only one of, e.g. "unit" or "'state' cluster"
-    part: str = ""  #: the kind of part ("period") in which that is so, if not overall
+    #: the kind of part ("period") in which that is so, if not overall, or "baseline"
+    part: str = ""
     net_of_effects: bool = False  #: only the fixed effects of the fit make it so
 
     @property
     def on(self) -> str:
         """What the side rests on."""
         where = f" in at least one {self.part}" if self.part else ""
+        if self.part == "baseline":
+            where = " in the periods before treatment"
         effects = " once the fixed effects are taken out" if self.net_of_effects else ""
         return f"a single {self.level}{where}{effects}"
 
@@ -371,37 +374,94 @@ def _linking(
     the rows (a mask) of the groups that do.
     """
     n_groups, top = int(group.max(initial=-1)) + 1, int(label.max(initial=-1)) + 1
-    low = np.full((n_means, n_groups), top)
-    high = np.full((n_means, n_groups), -1)
-    np.minimum.at(low, (mean, group), label)
-    np.maximum.at(high, (mean, group), label)
-    several, present = low < high, high >= 0
+    # The pairs of a mean and a group that have rows, sorted by mean: a table of all pairs
+    # would be far larger than the data when units have rows in few of many periods.
+    pairs, of_row = np.unique(mean * n_groups + group, return_inverse=True)
+    of_mean, of_group = pairs // max(n_groups, 1), pairs % max(n_groups, 1)
+    low, high = np.full(len(pairs), top), np.full(len(pairs), -1)
+    np.minimum.at(low, of_row, label)
+    np.maximum.at(high, of_row, label)
+    several = low < high
+    mean_starts = np.searchsorted(of_mean, np.arange(n_means + 1))
+    by_group = np.argsort(of_group, kind="stable")
+    group_starts = np.searchsorted(of_group[by_group], np.arange(n_groups + 1))
+    size = np.diff(group_starts)
+
     set_of = np.full(n_means, -1)
+    unassigned = n_means
+    rest = np.arange(len(pairs))  # holds all pairs whose mean has no set yet
+    # For the mean that is looked at: its groups, and its low and several by group
+    seen, low_here = np.full(n_groups, -1), np.empty(n_groups, dtype=np.int64)
+    several_here = np.empty(n_groups, dtype=bool)
     for start in range(n_means):
         if set_of[start] >= 0:
             continue
         set_of[start], waiting = start, [start]
-        while waiting:
+        unassigned -= 1
+        while waiting and unassigned:
             here = waiting.pop()
-            who = np.flatnonzero(present[here])
-            free = np.flatnonzero(set_of < 0)
-            free = free[present[np.ix_(free, who)].any(axis=1)]
-            if len(free) == 0:
+            of_here = slice(mean_starts[here], mean_starts[here + 1])
+            who = of_group[of_here]
+            seen[who], low_here[who], several_here[who] = here, low[of_here], several[of_here]
+            # The pairs of these groups with means that have no set, found the shorter way
+            n_pairs = size[who]
+            if len(rest) <= n_pairs.sum():
+                rest = rest[set_of[of_mean[rest]] < 0]
+                at = rest[seen[of_group[rest]] == here]
+            else:
+                skip = np.repeat(group_starts[who] - (np.cumsum(n_pairs) - n_pairs), n_pairs)
+                at = by_group[skip + np.arange(len(skip))]
+                at = at[set_of[of_mean[at]] < 0]
+            if len(at) == 0:
                 continue
-            at = np.ix_(free, who)
+            free, which = np.unique(of_mean[at], return_inverse=True)
+            both = several[at] & several_here[of_group[at]]
+            same = ~several[at] & ~several_here[of_group[at]] & (low[at] == low_here[of_group[at]])
+            first, last = np.full(len(free), top), np.full(len(free), -1)
+            np.minimum.at(first, which[same], low[at][same])
+            np.maximum.at(last, which[same], low[at][same])
             # a group with several labels at both ends keeps a row at each
-            robust = (several[at] & several[here, who]).any(axis=1)
-            same = present[at] & ~several[at] & ~several[here, who] & (low[at] == low[here, who])
-            first = np.where(same, low[at], top).min(axis=1)
-            last = np.where(same, low[at], -1).max(axis=1)
-            robust |= first < last
+            robust = (np.bincount(which[both], minlength=len(free)) > 0) | (first < last)
             set_of[free[robust]] = start
+            unassigned -= int(robust.sum())
             waiting.extend(free[robust].tolist())
-    first = np.where(present, set_of[:, None], n_means).min(axis=0)
-    last = np.where(present, set_of[:, None], -1).max(axis=0)
+    first, last = np.full(n_groups, n_means), np.full(n_groups, -1)
+    np.minimum.at(first, of_group, set_of[of_mean])
+    np.maximum.at(last, of_group, set_of[of_mean])
     open_rows = (first != last)[group]
-    alone = ~several[mean, group]
+    alone = ~several[of_row]
     return set_of, np.unique(label[open_rows & alone]).tolist(), open_rows
+
+
+def _between(
+    group: np.ndarray, mean: np.ndarray, rows: np.ndarray, ends: np.ndarray, n_means: int
+) -> np.ndarray:
+    """The part of ``rows`` (a mask) that can lie on a path between two of the means ``ends``.
+
+    Without the parts of the graph that hold none of them, and without dead ends.
+    """
+    is_end = np.zeros(n_means, dtype=bool)
+    is_end[ends] = True
+    linked = _linked(group[rows], mean[rows], n_means)
+    rows = rows & _present(linked, is_end)[linked[mean]]
+    at = np.flatnonzero(rows)
+    pairs, of_row = np.unique(
+        mean[at] * (int(group.max(initial=-1)) + 1) + group[at], return_inverse=True
+    )
+    first = np.zeros(len(pairs), dtype=np.int64)
+    first[of_row] = at
+    left = np.ones(len(pairs), dtype=bool)
+    of_mean, of_group = mean[first], group[first]
+    while True:
+        n_groups = np.bincount(of_mean[left], minlength=n_means)
+        n_of_group = np.bincount(of_group[left], minlength=int(group.max(initial=-1)) + 1)
+        dead = left & (((n_groups[of_mean] < 2) & ~is_end[of_mean]) | (n_of_group[of_group] < 2))
+        if not dead.any():
+            break
+        left &= ~dead
+    out = np.zeros(len(rows), dtype=bool)
+    out[at] = left[of_row]
+    return out
 
 
 _ALWAYS_IN = -1  # the cluster code of rows that no check leaves out
@@ -457,15 +517,400 @@ def _needed(rows: pd.DataFrame) -> List[int]:
     return needed
 
 
+class ImputedSides:
+    """Finds the estimates of an imputation fit that rest on a single cluster or unit.
+
+    The fit takes the unit and period effects from the untreated rows and imputes the
+    treated ones. An average of imputed effects rests on one of the comparison side if,
+    without its untreated rows, a unit and a period of the average are no longer linked
+    (``utils._linked_through_untreated``). The unit always keeps its own untreated rows
+    here: they belong to the treated side. That side rests on a single one if, without all
+    its rows, no effect of the average could be imputed.
+
+    Parameters
+    ----------
+    unit, period, cohort : np.ndarray
+        Labels by row. ``cohort`` only helps to find a small part of the units to look at.
+    untreated : np.ndarray
+        Boolean by row: the first step uses the row.
+    imputed : np.ndarray
+        Boolean by row: the row is treated and has a finite imputed effect.
+    levels, weights
+        As in :class:`LoneSides`.
+    varies : np.ndarray, optional
+        Boolean by row, for a survey fit: ``survey.rows_that_vary``.
+    """
+
+    def __init__(
+        self,
+        *,
+        unit: Any,
+        period: Any,
+        cohort: Any,
+        untreated: np.ndarray,
+        imputed: np.ndarray,
+        levels: Mapping[str, Any],
+        weights: Optional[np.ndarray] = None,
+        varies: Optional[np.ndarray] = None,
+    ) -> None:
+        used = np.ones(len(untreated), dtype=bool) if weights is None else np.asarray(weights) > 0
+        self._imputed = np.asarray(imputed, dtype=bool) & used
+        self._untreated = np.asarray(untreated, dtype=bool)
+        #: positions in the untreated rows of those with a positive weight
+        self._first_step = np.flatnonzero(used[self._untreated])
+        self._first_rows = np.flatnonzero(self._untreated & used)  #: the same, in all rows
+        self._unit, self._period = _codes(unit), _codes(period)
+        # Never-treated units (missing cohort) are one group here
+        self._cohort = pd.factorize(np.asarray(cohort))[0]
+        self._levels = {name: _codes(labels) for name, labels in levels.items()}
+        self._varies = np.ones(len(used), dtype=bool) if varies is None else np.asarray(varies)
+        self._lost: List[Tuple[str, np.ndarray]] = []
+        self._search = self._lost_links()
+        self._parts: Dict[str, np.ndarray] = {}
+        self.withheld: Dict[Tuple[str, Any], LoneSide] = {}
+        self.absorbed: Dict[Tuple[str, Any], str] = {}  #: leads that no data identify
+
+    def _at(self, by_row: np.ndarray) -> np.ndarray:
+        """The entries of the untreated rows with a positive weight."""
+        return by_row[self._untreated][self._first_step]
+
+    def check(self, label: Tuple[str, Any], rows: np.ndarray) -> bool:
+        """Whether the average of the imputed effects of ``rows`` (a mask) is withheld."""
+        rows = np.asarray(rows, dtype=bool) & self._imputed
+        if not rows.any():
+            return False
+        for name, codes in self._levels.items():
+            labels = codes[rows]
+            if (labels == labels[0]).all() and self._varies[rows].any():
+                self.withheld[label] = LoneSide("treated", name)
+                return True
+            part = self._needed_by_all(name, rows)
+            if part is not None:
+                self.withheld[label] = LoneSide("treated", name, part)
+                return True
+        for name, lost in self._each_lost():
+            found = np.count_nonzero(rows[lost])
+            if found:
+                part = "" if found == np.count_nonzero(rows) else "period"
+                self.withheld[label] = LoneSide("comparison", name, part)
+                return True
+        return False
+
+    def _needed_by_all(self, level: str, rows: np.ndarray) -> Optional[str]:
+        """Whether one cluster holds something that every effect of ``rows`` needs: "baseline"
+        if it holds none of these rows themselves, else "", and ``None`` without such a cluster.
+
+        Every unit of the average then has rows in it, which few clusters do, if any. (Where
+        a unit has none, the cluster can only take its comparison, which is judged by row.)
+        """
+        codes, at = self._levels[level], np.flatnonzero(rows)
+        of_units = _present(self._unit, rows)
+        own = self._first_rows[of_units[self._unit[self._first_rows]]]
+        own = np.concatenate([at, own])
+        own = own[self._varies[own]]
+        first = own[self._unit[own] == self._unit[at[0]]]
+        own = own[np.isin(codes[own], codes[first])]
+        pairs = np.unique(np.stack([codes[own], self._unit[own]]), axis=1)
+        labels, n_units = np.unique(pairs[0], return_counts=True)
+        for one in labels[n_units == of_units.sum()]:
+            gone = (codes == one) & self._varies
+            left, keep = at[~gone[at]], ~self._at(gone)
+            # Effects that a part of the units still gives need no look at the others
+            if not any(
+                self._linked(left, keep & part, keep).any() for part in (self._few(level), True)
+            ):
+                return "baseline" if len(left) == len(at) else ""
+        return None
+
+    def _linked(self, at: np.ndarray, keep: np.ndarray, own: np.ndarray) -> np.ndarray:
+        """For each row in ``at``: do the rows ``keep`` of the first step link its period to
+        one in which its unit has rows (those in ``own``)?"""
+        unit, period = self._at(self._unit), self._at(self._period)
+        n_periods = int(self._period.max(initial=-1)) + 1
+        set_of = _linked(unit[keep], period[keep], n_periods)
+        return np.isin(
+            self._unit[at] * n_periods + set_of[self._period[at]],
+            np.unique(unit[own] * n_periods + set_of[period[own]]),
+        )
+
+    def _each_lost(self) -> Iterator[Tuple[str, np.ndarray]]:
+        """:meth:`_lost_links`, searched only as far as a check needs and kept for the next."""
+        n = len(self._imputed)
+        for name, kept in self._lost:
+            packed = kept.dtype == np.uint8
+            yield name, np.flatnonzero(np.unpackbits(kept, count=n)) if packed else kept
+        for name, lost in self._search:
+            kept = lost
+            if lost.nbytes > n // 8:  # many rows: one bit for each row of the panel is less
+                mask = np.zeros(n, dtype=bool)
+                mask[lost] = True
+                kept = np.packbits(mask)
+            self._lost.append((name, kept))
+            yield name, lost
+
+    def _lost_links(self) -> Iterator[Tuple[str, np.ndarray]]:
+        """For each cluster or unit that some imputed effect needs: its level, and the rows
+        (positions) of these effects."""
+        unit, period = self._at(self._unit), self._at(self._period)
+        varies = self._at(self._varies)
+        n_periods = int(self._period.max(initial=-1)) + 1
+        everything = _linked(unit, period, n_periods)
+        at = np.flatnonzero(self._imputed)
+        # The effects compare these periods: theirs, and those in which their units have rows
+        compared = np.zeros(n_periods, dtype=bool)
+        compared[self._period[at]] = True
+        compared[period[_present(self._unit, self._imputed)[unit]]] = True
+
+        for name, codes in self._levels.items():
+            label = self._at(codes)
+            few = self._few(name)
+            if not _same_sets(_linked(unit[few], period[few], n_periods), everything):
+                few = np.ones(len(unit), dtype=bool)
+            # Rows that the design fixes stay in: they get a label that is never left out
+            labels = np.where(varies, label, _ALWAYS_IN)
+            some_units, some_labels = _codes(unit[few]), _codes(labels[few])
+            names = pd.unique(labels[few])  # in the order of these codes
+            set_of, needed, open_rows = _linking(some_units, period[few], some_labels, n_periods)
+            means = set_of[period[few]]
+            between = _between(some_units, means, open_rows, set_of[compared], n_periods)
+            between = _present(some_labels, between)
+            for one in needed:  # one at a time: with many, all the sets would fill the memory
+                if names[one] == _ALWAYS_IN or not between[one]:
+                    continue
+                left = open_rows & (some_labels != one)
+                if _same_sets(
+                    _linked(some_units[left], means[left], n_periods)[set_of], everything
+                ):
+                    continue
+                lost = at[~self._linked(at, labels != names[one], np.ones(len(unit), dtype=bool))]
+                if len(lost):
+                    yield name, lost
+
+    def _few(self, level: str) -> np.ndarray:
+        """A small part of the units, as a mask over the rows of the first step.
+
+        Each cohort and period has units of two labels in it, or two units, if there are
+        any. A cluster without which all rows lose something is also needed in every part
+        that identifies the same, so the search can start here.
+        """
+        if level not in self._parts:
+            rows = pd.DataFrame(
+                {
+                    "cohort": self._at(self._cohort),
+                    "period": self._at(self._period),
+                    "unit": self._at(self._unit),
+                    "label": self._at(self._levels[level]),
+                }
+            )
+            units: List[np.ndarray] = []
+            for column in ("label", "unit"):
+                each = rows.drop_duplicates(["cohort", "period", column])
+                each = each[each.groupby(["cohort", "period"]).cumcount() < 2]
+                units.append(each["unit"].to_numpy())
+            self._parts[level] = np.isin(rows["unit"].to_numpy(), np.concatenate(units))
+        return self._parts[level]
+
+    def check_lead(
+        self,
+        label: Tuple[str, Any],
+        lead: np.ndarray,
+        others: Optional[np.ndarray] = None,
+        *,
+        absorbed: bool = False,
+    ) -> bool:
+        """Whether a coefficient of the untreated rows is withheld.
+
+        ``lead`` is its indicator, given unit and period effects and the categories in
+        ``others`` (the other leads of the regression); both are by untreated row. It is
+        withheld if the data do not identify it without some single cluster or unit.
+        ``absorbed``: also if they do not identify it at all.
+        """
+        lead = np.asarray(lead, dtype=bool)[self._first_step]
+        if not lead.any():
+            return False
+        unit, period = self._at(self._unit), self._at(self._period)
+        columns = [unit, period]
+        if others is not None:
+            columns.append(_codes(np.asarray(others)[self._first_step]))
+        varies = self._at(self._varies)
+        of_lead = np.isin(unit, unit[lead])
+
+        # Units with rows in the same places say the same, so one of each kind is enough
+        place = lead.astype(np.int64)
+        for column in columns[1:]:
+            place = place * (int(column.max()) + 1) + column
+        place = _codes(place)
+
+        def identified(keep: np.ndarray) -> bool:
+            keep = keep & _one_of_each_kind(unit, place, keep)
+            return _identified(_distinct([np.zeros(len(lead)), lead, *columns], keep))
+
+        for name, codes in self._levels.items():
+            cluster = np.where(varies, self._at(codes), _ALWAYS_IN)
+            few = self._few(name)
+            if not identified(few):
+                few = np.ones(len(lead), dtype=bool)
+                if not identified(few):
+                    if absorbed:
+                        self.absorbed[label] = "absorbed by the unit and period effects"
+                    return absorbed
+            for one in _needed(_distinct([cluster, lead, *columns], few)):
+                rows = cluster == one
+                if identified(~rows):
+                    continue
+                side = "treated and comparison"
+                if not identified(~(rows & of_lead)):
+                    side = "treated"
+                elif not identified(~(rows & ~of_lead)):
+                    side = "comparison"
+                self.withheld[label] = LoneSide(side, name)
+                return True
+        return False
+
+    def __contains__(self, label: Tuple[str, Any]) -> bool:
+        return label in self.withheld or label in self.absorbed
+
+    def withhold(self, kind: str, rows: Optional[Mapping[Any, Dict[str, Any]]]) -> None:
+        """Remove the inference of the withheld result rows of one kind, in place."""
+        nan = float("nan")
+        for key, row in (rows or {}).items():
+            if (kind, key) in self:
+                row.update(se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan))
+
+    def withhold_bootstrap(self, results: Any) -> None:
+        """The same in the ``bootstrap_results`` of a fit; the draws are of the overall ATT."""
+        nan = float("nan")
+        if ("overall", None) in self:
+            results.overall_att_se = results.overall_att_p_value = nan
+            results.overall_att_ci = (nan, nan)
+            results.bootstrap_distribution = None
+        for kind, prefix in (("event", "event_study"), ("group", "group")):
+            for field, value in (("ses", nan), ("cis", (nan, nan)), ("p_values", nan)):
+                stored = getattr(results, f"{prefix}_{field}") or {}
+                for key in stored:
+                    if (kind, key) in self:
+                        stored[key] = value
+
+    def finish_fit(self, results: Any, estimator: str) -> None:
+        """Withhold in the results of a fit what they hold, and warn about it.
+
+        A bootstrapped fit stores its event times and cohorts; ``aggregate()`` computes and
+        judges those of other fits.
+        """
+        kinds = ["overall"]
+        if ("overall", None) in self:
+            nan = float("nan")
+            results.se = results.t_stat = results.p_value = nan
+            results.conf_int = (nan, nan)
+            results._headline_se_withheld = True
+            results._inference_withheld_reason = self.withheld["overall", None].reason
+        for kind, rows in (
+            ("event", results.event_study_effects),
+            ("group", results.group_effects),
+        ):
+            if rows:
+                kinds.append(kind)
+                self.withhold(kind, rows)
+        if results.bootstrap_results is not None:
+            self.withhold_bootstrap(results.bootstrap_results)
+        self.warn(estimator, kinds)
+
+    def warn(self, estimator: str, kinds: Sequence[str], advice: Optional[str] = None) -> None:
+        """One warning about the withheld estimates of these kinds."""
+        names = {
+            (kind, key): {"overall": "the overall ATT", "event": f"event time {key}"}.get(
+                kind, f"{kind} {key}"
+            )
+            for kind, key in (*self.withheld, *self.absorbed)
+            if kind in kinds
+        }
+        lone = {label: side for label, side in self.withheld.items() if label in names}
+        absorbed = ", ".join(names[label] for label in self.absorbed if label in names)
+        if absorbed:
+            absorbed = (
+                f"the unit and period effects absorb {absorbed}, so the estimate is zero by "
+                "construction and says nothing about the outcome"
+            )
+        if lone:
+            warn_lone_sides(estimator, lone, names, advice, also=absorbed)
+        elif absorbed:
+            warnings.warn(
+                f"{estimator}: {absorbed}. Standard errors, t-statistics, p-values and "
+                "confidence intervals are NaN.",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
+            )
+
+
+def imputed_sides(
+    fit: Mapping[str, Any], effect: str, default_cols: Mapping[str, str]
+) -> Optional[ImputedSides]:
+    """:class:`ImputedSides` for the working frame of a fit, or of its aggregation kit.
+
+    ``effect`` is the working column with the imputed effects. ``fit["lone_levels"]`` maps
+    the names of :func:`sampling_levels` to columns. ``None`` without them: replicate
+    weights, or a result pickled before the check existed. ``fit["keep_mask"]`` marks the
+    rows of the survey design that the frame still has. ``default_cols`` names the working
+    columns if the fit does not store ``working_cols``.
+    """
+    if fit.get("lone_levels") is None:
+        return None
+    df, columns = fit["df"], fit.get("working_cols") or default_cols
+    varies = None
+    if fit["resolved_survey"] is not None:
+        from diff_diff.survey import rows_that_vary
+
+        varies = rows_that_vary(fit["resolved_survey"])
+        if fit.get("keep_mask") is not None:
+            varies = varies[fit["keep_mask"].to_numpy(dtype=bool)]
+    untreated = fit["omega_0_mask"].to_numpy(dtype=bool)
+    never = df[columns["never_treated"]].to_numpy(dtype=bool)
+    return ImputedSides(
+        unit=df[fit["unit"]].to_numpy(),
+        period=df[fit["time"]].to_numpy(),
+        cohort=df[fit["first_treat"]].where(~never).to_numpy(),
+        untreated=untreated,
+        imputed=~untreated & np.isfinite(df[columns[effect]].to_numpy(dtype=float)),
+        levels={name: df[column].to_numpy() for name, column in fit["lone_levels"].items()},
+        weights=fit["survey_weights"],
+        varies=varies,
+    )
+
+
+def _same_sets(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two numberings divide the same things into the same sets."""
+    pairs = np.unique(np.stack([a, b]), axis=1).shape[1]
+    return bool(pairs == len(np.unique(a)) == len(np.unique(b)))
+
+
+def _one_of_each_kind(unit: np.ndarray, place: np.ndarray, keep: np.ndarray) -> np.ndarray:
+    """The rows (a mask) of one unit for every set of places in which units have rows to keep.
+
+    The sets are compared by two sums of random numbers, which are exact in floating point.
+    """
+    numbers = np.random.default_rng(0).integers(1, 2**40, size=(2, int(place.max()) + 1))
+    n_units = int(unit.max()) + 1
+    sums = [np.bincount(unit[keep], n[place[keep]], n_units) for n in numbers.astype(float)]
+    first = ~pd.DataFrame(dict(enumerate(sums))).duplicated().to_numpy()
+    return first[unit]
+
+
+def _distinct(columns: Sequence[np.ndarray], keep: np.ndarray) -> pd.DataFrame:
+    """The distinct rows of these columns among the ones to keep."""
+    return pd.DataFrame({i: column[keep] for i, column in enumerate(columns)}).drop_duplicates()
+
+
 def warn_lone_sides(
     estimator: str,
     withheld: Mapping[Any, LoneSide],
     names: Mapping[Any, str],
     advice: Optional[str] = None,
+    also: str = "",
 ) -> None:
     """One warning for the fit; ``names`` says how to call each estimate.
 
-    ``advice`` replaces the pointer to methods built for one treated unit.
+    ``advice`` replaces the pointer to methods built for one treated unit. ``also`` is
+    another reason why estimates have no inference, as a clause.
     """
     if not withheld:
         return
@@ -479,7 +924,8 @@ def warn_lone_sides(
             shown += f" and {len(labels) - 5} more"
         parts.append(f"the {found.side} side of {shown} rests on {found.on}")
     text = (
-        f"{estimator}: {'; '.join(parts)}, so the data do not show how that side varies. "
+        f"{estimator}: {'; '.join(parts)}, so the data do not show how that side "
+        f"varies{'; ' + also if also else ''}. "
         "Standard errors, t-statistics, p-values and confidence intervals are NaN; the "
         "estimates are unaffected."
     )
@@ -496,7 +942,7 @@ def warn_lone_sides(
 def lone_arm(treated: np.ndarray, cluster: Optional[Tuple[str, Any]] = None) -> Optional[LoneSide]:
     """The arm of a cross-section (one row per unit) that is one unit or cluster, if any."""
     units = np.arange(len(treated))
-    lone = LoneSides(np.asarray(treated) != 0, sampling_levels(unit=("", units), cluster=cluster))
+    lone = LoneSides(np.asarray(treated) != 0, sampling_levels(unit=(None, units), cluster=cluster))
     lone.check("it", np.ones(len(units), dtype=bool))
     return lone.withheld.get("it")
 

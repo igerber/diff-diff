@@ -24,7 +24,10 @@ Outcome ``y_it = a_i + 0.5 t + 1{t >= g} tau(D_i) + e_it``, ``a_i ~ N(0, 1)``,
   cohort 3 one; 60 never-treated; ``tau = 2``, ``s = 1``; targets the overall
   ATT and the e = 0 event-study bin (both 2).
 - ``reg`` / ``dr``: the discrete arm plus ``x ~ N(0, 1)`` entering as
-  ``0.5 x t``, ``covariates=["x"]``.
+  ``0.5 x t``, ``covariates=["x"]``, and two units at dose 2 in cohort 2 (18 at
+  dose 3): together they fit the level and the slope in ``x`` there exactly
+  (one unit does not identify them, Note #19). How far ``x`` is extrapolated
+  differs between draws, so read the coverage, not the mean SE.
 - ``weights``: the discrete arm with survey weights ``U(0.5, 2)``.
 - ``strata``: the discrete arm in two strata (no FPC).
 - ``hetero``: the discrete arm with ``s = 2`` for the dose-2 unit (the
@@ -49,6 +52,7 @@ from diff_diff import ContinuousDiD, SurveyDesign
 
 PERIODS = (1, 2, 3, 4)
 DISCRETE = {2: [1.0] * 20 + [3.0] * 19 + [2.0], 3: [1.0] * 13 + [2.0] * 14 + [3.0] * 13}
+DISCRETE_X = {2: [1.0] * 20 + [3.0] * 18 + [2.0] * 2, 3: DISCRETE[3]}
 SPLINE = {2: [1.0] * 14 + [2.0] * 14 + [3.0] * 13 + [4.0]}
 LONE = {2: [1.0] * 40, 3: [1.0]}
 
@@ -148,7 +152,7 @@ def main():
             est_kw=dict(disc["est_kw"], estimation_method=method),
             fit_kw=dict(covariates=["x"]),
         )
-        run(method, DISCRETE, lin, 4.0, "att_d", n, x=True, **kw)
+        run(method, DISCRETE_X, lin, 4.0, "att_d", n, x=True, **kw)
     run(
         "weights",
         DISCRETE,

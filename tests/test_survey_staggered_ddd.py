@@ -853,15 +853,18 @@ class TestReplicateCombinedWeightsFalse:
 class TestWeightedPscoreFallback:
     """Force pscore fallback and verify it uses survey-weighted treated share."""
 
-    def test_fallback_uses_weighted_mean(self, sddd_data):
-        """With a single covariate that is perfectly collinear with the
-        treatment indicator, logit will fail and fall back to the
-        unconditional propensity. The fallback should use survey-weighted
-        treated share, producing finite results."""
+    def test_fallback_uses_weighted_mean(self, sddd_data, monkeypatch):
+        """When the logit fails, the unconditional propensity is the survey-weighted
+        treated share, so the fit equals the one without covariates."""
+
+        def fail(*args, **kwargs):
+            raise np.linalg.LinAlgError("no solution")
+
+        monkeypatch.setattr("diff_diff._staggered_triple_diff_engine.solve_logit", fail)
         data = sddd_data.copy()
-        # Create a covariate perfectly collinear with eligibility to force
-        # logit failure in at least some subgroups
-        data["collinear_x"] = data["eligibility"].astype(float) * 100.0
+        data["x"] = np.random.default_rng(0).normal(size=data["unit"].nunique())[
+            pd.factorize(data["unit"])[0]
+        ]
         sd = SurveyDesign(weights="weight")
         est = TripleDifference(estimation_method="ipw", pscore_fallback="unconditional")
         import warnings
@@ -875,10 +878,20 @@ class TestWeightedPscoreFallback:
                 time="period",
                 first_treat="first_treat",
                 partition="eligibility",
-                covariates=["collinear_x"],
+                covariates=["x"],
+                survey_design=sd,
+            )
+            plain = est.fit(
+                data,
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                partition="eligibility",
                 survey_design=sd,
             )
         assert np.isfinite(res.att)
+        assert res.att == pytest.approx(plain.att, rel=1e-10)
 
 
 # ---------------------------------------------------------------------------

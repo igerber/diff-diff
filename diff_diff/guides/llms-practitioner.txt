@@ -148,18 +148,23 @@ from diff_diff import check_parallel_trends, equivalence_test_trends
 # Simple pre-trends test (compares slopes for a binary treatment indicator)
 pt_result = check_parallel_trends(
     data, outcome='y', time='period', treatment_group='treated',
-    pre_periods=[1, 2, 3]
+    pre_periods=[1, 2, 3], unit='unit_id'  # unit=: panel data only
 )
 print(f"Treated trend: {pt_result['treated_trend']:.4f}")
 print(f"Control trend: {pt_result['control_trend']:.4f}")
 print(f"Difference p-value: {pt_result['p_value']:.4f}")
 
-# Equivalence test (TOST) — tests that trends are meaningfully similar
+# Equivalence test (TOST): is the trend difference per period below the margin?
 equiv = equivalence_test_trends(
     data, outcome='y', time='period', treatment_group='treated',
-    pre_periods=[1, 2, 3], equivalence_margin=0.5
+    pre_periods=[1, 2, 3], unit='unit_id', equivalence_margin=0.5
 )
 ```
+Pass `unit=` for panel data only. Without it (repeated cross-sections) the tests
+assume that the errors of the gap between the group means are independent across
+periods, and warn. If your main fit clusters above the unit (counties by state),
+also pass `cluster='state'` to `check_parallel_trends`. A NaN p-value means the
+trends were not assessed, not that they are parallel.
 
 **For staggered designs** (multiple cohorts adopting at different times):
 The generic `check_parallel_trends()` assumes a single binary treatment with
@@ -339,7 +344,7 @@ print(data.groupby(ever_treated)[cluster_col].nunique())  # each side needs seve
 ```
 
 With a single treated or comparison cluster, `DifferenceInDifferences`, `TwoWayFixedEffects`,
-`StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD` and `LWDiD` (except `vcov_type='classical'`) return NaN inference with a warning; other estimators, and
+`StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` and `LWDiD` (except `vcov_type='classical'`) return NaN inference with a warning (`EfficientDiD` with the default `pt_assumption='all'` for the whole fit when any comparison cohort is one cluster or unit); other estimators, and
 any fit with replicate weights, can report an SE that is far too small. For one treated unit use `SyntheticControl` (placebo tests),
 `SyntheticDiD` (placebo variance) or `LWDiD(vcov_type='classical', n_bootstrap=0)`, which assumes normal errors with equal variance in both groups (staggered: averages over cells with different units are NaN; `control_group='never_treated'` gives an overall p-value if its one regression drops no unit).
 
@@ -720,6 +725,11 @@ br = BusinessReport(
 print(br.summary())           # short paragraph block
 print(br.full_report())       # structured markdown
 ```
+
+For a two-group fit (`DiDResults`), also pass `treatment=` and `pre_periods=[...]`
+(or a `first_treat=` column) to either report. The result does not store when
+treatment began, so without them the parallel-trends check is `inconclusive`: the
+trends were not assessed.
 
 `DiagnosticReport` uses power-aware phrasing: when a pre-trends test
 does not reject, a separate sentence reports pre-trends power, measured

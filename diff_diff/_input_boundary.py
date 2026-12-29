@@ -372,6 +372,15 @@ def _refuse_sparse_unit(data: pd.DataFrame, unit: Optional[Hashable], *, owner: 
     )
 
 
+def _labels_like(labels: List[Any], index: pd.Index) -> pd.Index:
+    """``labels`` in the type of ``index``, for a lookup in it (IC-07).
+
+    As a plain list, small integers next to integers above ``2**63`` become ``float64``,
+    which rounds neighbouring labels to the same number.
+    """
+    return pd.Index(labels, dtype=index.dtype, tupleize_cols=False)
+
+
 def _drop_unused_unit_categories(data: pd.DataFrame, unit: Hashable) -> pd.DataFrame:
     """``data`` with unused categories dropped from a categorical ``unit`` column.
 
@@ -404,6 +413,36 @@ def _single_column(data: pd.DataFrame, name: Any) -> Optional[pd.Series]:
     if isinstance(column, pd.DataFrame):  # a repeated label: out of contract
         return None
     return column
+
+
+def needs_ic13(data: Any, name: Hashable) -> bool:
+    """Whether a path that also takes dates and categories still needs IC-13 for ``name``.
+
+    True for an ``object`` column of integers and floats, which IC-13 reads as numbers, and
+    for Arrow decimals, which it refuses: pandas calls them numeric, and a cut to integers
+    would merge periods.
+    """
+    column = _single_column(data, name) if isinstance(data, pd.DataFrame) else None
+    if column is None:
+        return False
+    if column.dtype != object:
+        arrow_dtype = getattr(column.dtype, "pyarrow_dtype", None)
+        return arrow_dtype is not None and str(arrow_dtype).startswith("decimal")
+    held = pd.api.types.infer_dtype(column, skipna=True)
+    return held in ("integer", "floating", "mixed-integer-float")
+
+
+def n_periods(data: Any, time: Hashable) -> int:
+    """Distinct periods in ``data``, for a fit whose label arithmetic depends on it.
+
+    ``0`` when there is no such column; the estimator's own checks report it.
+    """
+    column = _single_column(data, time) if isinstance(data, pd.DataFrame) else None
+    if column is None:
+        return 0
+    if _is_encoded_arrow(column.dtype):  # Arrow cannot count the values of an encoded column
+        column = pd.Series(column.to_numpy(dtype=object, na_value=None))
+    return int(_native_order(column).nunique())
 
 
 def _sample_mask(out_of_sample: Any, n_rows: int, *, owner: str) -> np.ndarray:
@@ -580,7 +619,7 @@ def _not_numeric_label(
             f"4 * data['{name}'].dt.year + data['{name}'].dt.quarter for quarterly data, and "
             "recode the time column and the treatment dates the same way."
         )
-    elif clause == "IC-12":
+    elif clause == "IC-12" or (isinstance(dtype, pd.CategoricalDtype) and dtype.ordered):
         hint = f"{_RENUMBER}."
     else:
         hint = f"Convert it first, for example pd.to_numeric(data['{name}'])."
@@ -707,8 +746,8 @@ def _warn_uneven_periods(time: _LabelValues, name: Hashable, *, owner: str) -> N
         f"{owner}: the periods in '{name}' are {UNEVEN_PERIODS} (gaps between consecutive "
         f"periods range from {min(steps)!r} to {max(steps)!r}). Event times and "
         "anticipation are differences between labels, not counts of periods; if the labels "
-        "encode dates (such as 20241), number the periods 1, 2, 3, ... instead "
-        "(docs/input-contract.md, IC-14).",
+        "encode dates (such as 20241), number the periods instead, for example "
+        "4 * year + quarter (docs/input-contract.md, IC-14).",
         UserWarning,
         stacklevel=5,
     )

@@ -180,7 +180,7 @@ class DifferenceInDifferences(BaseEstimator):
           ``conley_coords=(lat_col, lon_col)``, ``conley_cutoff_km=<float>``,
           and ``conley_lag_cutoff=<int>`` on the constructor; pass
           ``unit=<col>`` as a fit-time kwarg to :meth:`fit` (NOT on
-          ``__init__``; unused unless Conley is set; not part of
+          ``__init__``; required with Conley; not part of
           ``get_params()`` / ``set_params()``), and on a panel with more than
           two periods ``time=<calendar col>``. The block-decomposed panel
           sandwich (matches R ``conleyreg`` with ``lag_cutoff > 0``) sums
@@ -226,7 +226,7 @@ class DifferenceInDifferences(BaseEstimator):
         and ``conley_lag_cutoff=<int>`` on the constructor; the ``unit``
         identifier (and, on a panel with more than two periods, the calendar
         column ``time``) is passed as a fit-time arg to ``fit(...)`` (NOT on
-        ``__init__``) - ``unit`` is unused unless ``vcov_type="conley"`` and is
+        ``__init__``) - ``unit`` is required only with ``vcov_type="conley"`` and is
         therefore not part of ``get_params()`` / ``set_params()`` (which
         return constructor-arg dicts). The block-decomposed panel sandwich
         (matching R ``conleyreg`` with ``lag_cutoff > 0``) sums within-period
@@ -440,7 +440,8 @@ class DifferenceInDifferences(BaseEstimator):
             ``set_params()`` (which return constructor-arg dicts).
             With any ``vcov_type`` it also tells the fit when the treated or the
             comparison side is a single unit: inference is then NaN, with a warning.
-            It has no other effect unless ``vcov_type`` is ``"conley"``.
+            If supplied, ``unit`` must name a column in ``data`` for every
+            variance option. An unknown name raises ``ValueError``.
         time : str, optional
             Name of the calendar period column, for ``vcov_type="conley"`` only
             (``ValueError`` otherwise). The Conley sandwich sums spatial pairs within a
@@ -533,12 +534,14 @@ class DifferenceInDifferences(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             key_columns=keys,
-            # The unit column identifies units only for the panel Conley sandwich.
+            # Only the panel Conley sandwich requires the unit column.
             unit=unit if self.vcov_type == "conley" else None,
         )
 
         # Validate inputs
         self._validate_data(data, outcome, treatment, time, covariates)
+        if unit is not None and unit not in data.columns:
+            raise ValueError(f"Unit column '{unit}' not found in data")
 
         # Validate binary variables BEFORE any transformations
         validate_binary(data[treatment].values, "treatment")
@@ -555,7 +558,11 @@ class DifferenceInDifferences(BaseEstimator):
                     raise ValueError(f"Absorb column '{ab}' not found in data")
 
         # Resolve survey design if provided
-        from diff_diff.survey import _resolve_effective_cluster, _resolve_survey_for_fit
+        from diff_diff.survey import (
+            _resolve_effective_cluster,
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, self.inference)
@@ -839,6 +846,7 @@ class DifferenceInDifferences(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+        _warn_lonely_implicit_psu(resolved_survey)
 
         # When absorb + replicate: pass survey_design=None to prevent
         # LinearRegression from computing replicate vcov on already-demeaned
@@ -1149,13 +1157,12 @@ class DifferenceInDifferences(BaseEstimator):
             att, se, _inference_df_used = np.nan, np.nan, None
             t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
         else:
-            _unit = unit if unit is not None and unit in data.columns else None
             _effects = [*(absorb or []), *(fixed_effects or [])]
             lone = two_by_two(
                 data[treatment].to_numpy(),
                 data[time].to_numpy(),
                 sampling_levels(
-                    unit=(_unit, data[_unit]) if _unit is not None else None,
+                    unit=(unit, data[unit]) if unit is not None else None,
                     cluster=(
                         (user_cluster, data[user_cluster]) if user_cluster is not None else None
                     ),
@@ -1839,7 +1846,11 @@ class DifferenceInDifferences(BaseEstimator):
                     raise ValueError(f"Absorb column '{ab}' not found in data")
 
         # Resolve survey design if provided
-        from diff_diff.survey import _resolve_effective_cluster, _resolve_survey_for_fit
+        from diff_diff.survey import (
+            _resolve_effective_cluster,
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, effective_inference)
@@ -2131,6 +2142,7 @@ class DifferenceInDifferences(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+        _warn_lonely_implicit_psu(resolved_survey, stacklevel=4 + _frame_offset)
 
         # Determine if survey vcov should be used
         _use_survey_vcov = resolved_survey is not None and resolved_survey.needs_survey_vcov

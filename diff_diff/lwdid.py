@@ -26,6 +26,11 @@ from scipy import linalg as scipy_linalg
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import (
+    covariate_names,
+    uncovered_message,
+    unidentified_covariates,
+)
 from diff_diff._lone_clusters import LoneSide, lone_arm, warn_lone_sides
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import _detect_rank_deficiency, solve_logit, solve_ols
@@ -477,6 +482,11 @@ class LWDiD(BaseEstimator):
         over cells only if they all have the same units.
         'hc2': leverage-corrected (u_i^2 / (1-h_ii))
         'hc3': jackknife-style leverage correction (u_i^2 / (1-h_ii)^2)
+        With covariates, every option but 'classical' counts the sampling error
+        of the treated units' covariate mean, at which the ATT is evaluated.
+        'classical' takes the covariates as fixed: its interval is for the ATT at
+        the mean of this sample, and is too narrow for the population ATT when
+        the effect depends on the covariates.
         The full set applies to ``estimation_method='reg'`` only:
         'ipw'/'dr'/'psm' accept 'hc1' alone (the influence-function
         variance on ipw/dr; psm reports NaN inference - see below).
@@ -851,7 +861,16 @@ class LWDiD(BaseEstimator):
         from diff_diff.lwdid_staggered import fit_staggered
 
         results = fit_staggered(
-            self, df, outcome, unit, time, first_treat, cluster, covariates, season_col=season_col
+            self,
+            df,
+            outcome,
+            unit,
+            time,
+            first_treat,
+            cluster,
+            covariates,
+            season_col=season_col,
+            label_maps=label_maps,
         )
         if label_maps is not None:
             _relabel_staggered_results(results, label_maps)
@@ -1193,12 +1212,13 @@ class LWDiD(BaseEstimator):
             )
 
         # Panel balance check
-        obs_per_unit = df.groupby(unit)[time].nunique()
-        if obs_per_unit.nunique() > 1:
-            n_short = (obs_per_unit < obs_per_unit.max()).sum()
+        obs_per_unit = df.groupby(unit, observed=True)[time].nunique()
+        n_periods = df[time].nunique()
+        n_short = (obs_per_unit < n_periods).sum()
+        if n_short > 0:
             warnings.warn(
                 f"Unbalanced panel: {n_short} of {obs_per_unit.shape[0]} units have "
-                f"fewer than {obs_per_unit.max()} time periods. LWDiD assumes balanced "
+                f"fewer than {n_periods} time periods. LWDiD assumes balanced "
                 "panels for optimal performance.",
                 UserWarning,
                 stacklevel=2,
@@ -1373,6 +1393,7 @@ class LWDiD(BaseEstimator):
             cband_method,
             cband_crit_value,
             cband_n_bootstrap,
+            uncovered_periods,
         ) = self._common_timing_event_study(
             df, unit, time, cluster, controls, post_periods, treated_set, lone_events
         )
@@ -1448,9 +1469,30 @@ class LWDiD(BaseEstimator):
                 stacklevel=2,
             )
         lone_names = {"overall": "the overall ATT", **{k: f"event time {k}" for k in lone_events}}
+        # One warning for the event times and the overall ATT that the control
+        # units do not cover.
+        uncovered = [
+            (f"event time {r}", covariate_names(positions, controls) or ())
+            for r, positions in uncovered_periods
+        ]
+
+        def warn_uncovered() -> None:
+            if uncovered:
+                warnings.warn(
+                    uncovered_message(
+                        type(self).__name__,
+                        uncovered,
+                        "The event-study surface leaves such event times out.",
+                        what="estimate(s)",
+                    ),
+                    UserWarning,
+                    stacklevel=4,
+                )
+
         if len(cs_df) == 0:
             warn_lone_sides("LWDiD", lone_events, lone_names)
             nan = float("nan")
+            warn_uncovered()
             warnings.warn(
                 f"All units have NaN transformed outcomes for rolling='{self.rolling}'. "
                 "Likely insufficient pre-treatment periods. Cannot estimate ATT.",
@@ -1521,6 +1563,7 @@ class LWDiD(BaseEstimator):
 
         # Guard: if transformation produced all-NaN outcomes, return NaN result
         if np.all(np.isnan(y)):
+            warn_uncovered()
             warnings.warn(
                 f"All transformed outcomes are NaN (likely insufficient "
                 f"pre-treatment periods for '{self.rolling}' transformation). "
@@ -1601,6 +1644,12 @@ class LWDiD(BaseEstimator):
         att, se, coefs, vcov, n_params, _ = self._dispatch_estimator(
             y, treat, controls_matrix, cluster_ids, n_obs, diagnostics_out=info
         )
+        withheld = "uncovered" in info
+        if withheld:
+            uncovered.append(
+                ("the overall ATT", covariate_names(info["uncovered"], controls) or ())
+            )
+        warn_uncovered()
         if "contributing" in info:  # matching: treated units without a match do not count
             n_treated = int(treat[info["contributing"]].sum())
             n_obs = n_treated + n_control
@@ -1608,10 +1657,12 @@ class LWDiD(BaseEstimator):
             se = np.nan  # fail-closed (warned above); point retained
         # The unit bootstrap redraws a lone unit as itself, so it is withheld even with the
         # classical variance, which takes that arm's variance from the other one.
-        # Matching has no inference to withhold.
+        # Matching has no inference to withhold, and an uncovered fit has no estimate.
         lone = None
-        if self.estimation_method != "psm" and (
-            self.vcov_type != "classical" or self.n_bootstrap > 0
+        if (
+            not withheld
+            and self.estimation_method != "psm"
+            and (self.vcov_type != "classical" or self.n_bootstrap > 0)
         ):
             labels = None if cluster is None else (str(cluster), cs_df[cluster].to_numpy())
             lone = lone_arm(treat, labels)
@@ -1626,6 +1677,8 @@ class LWDiD(BaseEstimator):
             # (round-20 review: the exact-OLS residual-df guard below
             # rejected valid point-only matching fits whose nominal
             # propensity width exhausted an OLS df count PSM never uses).
+            df_dof = None
+        elif withheld:
             df_dof = None
         elif n_obs < 3 or n_obs - n_params <= 0:
             # Registry small-sample guards (N >= 3; N > K + 2 with controls):
@@ -1642,7 +1695,9 @@ class LWDiD(BaseEstimator):
             df_dof = n_obs - n_params
 
         # Issue 3: Cluster-robust inference uses df = G-1
-        if cluster_ids is not None:
+        if withheld:
+            pass
+        elif cluster_ids is not None:
             df_dof = max(int(len(np.unique(cluster_ids))) - 1, 1)
         elif collapsed_single_cluster:
             df_dof = 0  # safe_inference fails the tuple closed
@@ -1681,7 +1736,7 @@ class LWDiD(BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
-        elif self.n_bootstrap > 0 and lone is None:
+        elif self.n_bootstrap > 0 and lone is None and not withheld:
             att, se, t_stat, p_value, conf_int, df_dof = self._bootstrap(
                 df,
                 outcome,
@@ -1765,11 +1820,12 @@ class LWDiD(BaseEstimator):
                 "treatment": treat.copy(),
                 "controls": controls_matrix.copy() if controls_matrix is not None else None,
                 "cluster_ids": cluster_ids.copy() if cluster_ids is not None else None,
+                "withheld": withheld,
             },
         )
 
         # Final safety net: warn if result has NaN ATT
-        if np.isnan(result.att):
+        if np.isnan(result.att) and not withheld:
             warnings.warn(
                 f"LWDiD estimation returned NaN ATT. This typically indicates "
                 f"insufficient data for the '{self.rolling}' transformation or "
@@ -1800,6 +1856,7 @@ class LWDiD(BaseEstimator):
         Optional[str],
         Optional[float],
         Optional[int],
+        List[Tuple[int, List[int]]],
     ]:
         """Per-period event-study surface for a common-timing fit.
 
@@ -1825,7 +1882,9 @@ class LWDiD(BaseEstimator):
         tuple
             ``(event_effects, reference_periods, event_vcov,
             event_vcov_index, event_study_df, cband_method,
-            cband_crit_value, cband_n_bootstrap)``.
+            cband_crit_value, cband_n_bootstrap, uncovered)``. ``uncovered``
+            lists the event times left out because the control units do not
+            cover the covariates of the treated units, with their positions.
         """
         from diff_diff.lwdid_staggered import (
             _guard_standard_error,
@@ -1875,11 +1934,12 @@ class LWDiD(BaseEstimator):
             if cluster == unit:
                 global_cluster_ids = unit_rows.index.to_numpy()
             else:
-                global_cluster_ids = unit_rows.loc[all_units, cluster].to_numpy()
+                global_cluster_ids = unit_rows[cluster].to_numpy()
 
         event_effects: Dict[int, Dict[str, Any]] = {}
         event_influence: Dict[int, np.ndarray] = {}
         skipped: List[Tuple[int, str]] = []
+        uncovered: List[Tuple[int, List[int]]] = []
         for t in post_periods:
             relative_time = relative_of[t]
             columns = [unit, "_ydot"] + controls
@@ -1931,6 +1991,9 @@ class LWDiD(BaseEstimator):
                     skipped.append((relative_time, "insufficient_sample"))
                     continue
                 raise
+            if "uncovered" in info:
+                uncovered.append((relative_time, info["uncovered"]))
+                continue
             if not np.isfinite(att):
                 skipped.append((relative_time, "non_finite_estimate"))
                 continue
@@ -2005,6 +2068,7 @@ class LWDiD(BaseEstimator):
             cband_method,
             cband_crit_value,
             cband_n_bootstrap,
+            uncovered,
         )
 
     def _composite_regression_aggregation(
@@ -2923,6 +2987,7 @@ class LWDiD(BaseEstimator):
         cluster_ids: Optional[np.ndarray],
         n_obs: int,
         diagnostics_out: Optional[Dict[str, Any]] = None,
+        separate_slopes: Optional[bool] = None,
     ) -> Tuple[
         float,
         float,
@@ -2959,7 +3024,13 @@ class LWDiD(BaseEstimator):
             Number of cross-sectional observations (units).
         diagnostics_out : dict, optional
             If provided, ``estimation_method='psm'`` sets ``"contributing"``:
-            see ``_estimate_psm``. The other methods use every row.
+            see ``_estimate_psm``. The other methods use every row. Any other
+            method sets ``"uncovered"``, the positions of the covariates that
+            the control units do not cover, and then returns NaN.
+        separate_slopes : bool, optional
+            Whether ``"reg"`` fits a slope for each group. None applies the
+            sample-size rule of ``_fit_used_interactions``; bootstrap draws pass
+            the choice of the fit, so that they estimate the same model.
 
         Returns
         -------
@@ -3026,8 +3097,23 @@ class LWDiD(BaseEstimator):
             Inference with Difference-in-Differences Estimators with
             Small Cross-Sectional Sample Sizes." Procedure 2.1.
         """
+        if controls_matrix is not None and self.estimation_method != "psm":
+            # "reg" fits one slope for both groups in small samples.
+            extrapolates = self.estimation_method != "reg" or (
+                LWDiDResults._fit_used_interactions(treatment, controls_matrix)
+                if separate_slopes is None
+                else separate_slopes
+            )
+            uncovered = unidentified_covariates(treatment, controls_matrix, extrapolates)
+            if uncovered:
+                if diagnostics_out is not None:
+                    diagnostics_out["uncovered"] = uncovered
+                return np.nan, np.nan, None, None, 2, None
+
         if self.estimation_method == "reg":
-            return self._estimate_reg(y, treatment, controls_matrix, cluster_ids, n_obs)
+            return self._estimate_reg(
+                y, treatment, controls_matrix, cluster_ids, n_obs, separate_slopes
+            )
         elif self.estimation_method == "ipw":
             return self._estimate_ipw(y, treatment, controls_matrix, cluster_ids, n_obs)
         elif self.estimation_method == "psm":
@@ -3056,6 +3142,7 @@ class LWDiD(BaseEstimator):
         n_params: int,
         cluster_ids: Optional[np.ndarray],
         coef_index: int = 1,
+        adjustment: Optional[Tuple[float, Any]] = None,
     ) -> np.ndarray:
         r"""Influence contributions for the OLS treatment coefficient.
 
@@ -3064,6 +3151,8 @@ class LWDiD(BaseEstimator):
         remaps it when solve_ols dropped columns (fix-wave WS8: computing
         the bread/leverage on the full-width design while only the df
         moved left the influence function describing a min-norm fit).
+        ``adjustment`` is the result of :meth:`_score_adjustment` for this
+        design, for callers that need several coefficients.
 
         The asymptotically linear representation of :math:`\hat\tau` is
         :math:`\psi_i = e_2' (X'X)^{-1} x_i \varepsilon_i`. Each variance
@@ -3077,46 +3166,60 @@ class LWDiD(BaseEstimator):
         covariance between staggered cells that merely share control units.
         """
         basis = X @ xtx_inv[:, coef_index]
-        dof = max(n_obs - n_params, 1)
         psi = basis * residuals
 
-        if cluster_ids is not None:
-            n_clusters = len(np.unique(cluster_ids))
-            if n_clusters > 1:
-                cr1 = (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / dof)
-                return psi * float(np.sqrt(cr1))
-            # Degenerate single-cluster fallback that solve_ols resolves
-            # to hc1.
-            return psi * float(np.sqrt(n_obs / dof))
-
-        if self.vcov_type == "classical":
+        if cluster_ids is None and self.vcov_type == "classical":
             # Homoskedastic magnitude: sum_i sigma^2 (x_i' a)^2 = sigma^2
             # (X'X)^{-1}_22, the textbook OLS variance. The contributions are
             # the residual-based psi rescaled to that magnitude, so a single
             # cell reproduces the classical SE exactly while cross-cell
             # products retain the unit-level residual dependence.
-            sigma = float(np.sqrt(float(residuals @ residuals) / dof))
+            sigma = float(np.sqrt(float(residuals @ residuals) / max(n_obs - n_params, 1)))
             target = sigma * float(np.sqrt(float(basis @ basis)))
             norm = float(np.sqrt(float(psi @ psi)))
             if norm > 0.0 and np.isfinite(norm):
                 return psi * (target / norm)
             return psi
 
+        if adjustment is None:
+            adjustment = self._score_adjustment(X, xtx_inv, n_obs, n_params, cluster_ids)
+        factor, divisor = adjustment
+        return psi * factor / divisor
+
+    def _score_adjustment(
+        self,
+        X: np.ndarray,
+        xtx_inv: np.ndarray,
+        n_obs: int,
+        n_params: int,
+        cluster_ids: Optional[np.ndarray],
+    ) -> Tuple[float, Any]:
+        """Factor and row divisor of the robust variances, the same for every coefficient."""
+        dof = max(n_obs - n_params, 1)
+        if cluster_ids is not None:
+            n_clusters = len(np.unique(cluster_ids))
+            if n_clusters > 1:
+                cr1 = (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / dof)
+                return float(np.sqrt(cr1)), 1.0
+            # Degenerate single-cluster fallback that solve_ols resolves
+            # to hc1.
+            return float(np.sqrt(n_obs / dof)), 1.0
+
         if self.vcov_type in ("hc2", "hc3"):
             raw_leverage = np.sum((X @ xtx_inv) * X, axis=1)
-            if self.vcov_type in ("hc2", "hc3") and np.any(raw_leverage >= 1.0 - 1e-8):
+            if np.any(raw_leverage >= 1.0 - 1e-8):
                 # Match the shared HC2/HC3 covariance guard. Keep this
                 # safeguard when reconstructing influence contributions so
                 # aggregate inference cannot reuse a finite vector from a
                 # design whose covariance is unavailable.
-                return np.full_like(psi, np.nan)
+                return 1.0, np.nan
             leverage = np.clip(raw_leverage, 0.0, 1.0 - 1e-10)
             if self.vcov_type == "hc2":
-                return psi / np.sqrt(1.0 - leverage)
-            return psi / (1.0 - leverage)
+                return 1.0, np.sqrt(1.0 - leverage)
+            return 1.0, 1.0 - leverage
 
         # hc1
-        return psi * float(np.sqrt(n_obs / dof))
+        return float(np.sqrt(n_obs / dof)), 1.0
 
     def _moment_influence(
         self,
@@ -3142,6 +3245,7 @@ class LWDiD(BaseEstimator):
         controls_matrix: Optional[np.ndarray],
         cluster_ids: Optional[np.ndarray],
         n_obs: int,
+        separate_slopes: Optional[bool] = None,
     ) -> Tuple[
         float,
         float,
@@ -3157,7 +3261,12 @@ class LWDiD(BaseEstimator):
 
         The interaction term D*(X - X_bar_1) allows covariate effects to
         differ between treated and control groups. It is only included when
-        both N_treated > K+1 and N_control > K+1.
+        both N_treated > K+1 and N_control > K+1, unless ``separate_slopes``
+        says whether to include it.
+
+        With the interaction, the ATT depends on X_bar_1, which is estimated
+        too. The variance includes that (:meth:`_add_covariate_mean`), except
+        with ``vcov_type="classical"``, which takes the covariates as fixed.
 
         Parameters
         ----------
@@ -3187,6 +3296,7 @@ class LWDiD(BaseEstimator):
         """
         # Build design matrix: [intercept, treatment, controls, interaction]
         parts = [np.ones((n_obs, 1)), treatment.reshape(-1, 1)]
+        interaction = None
         if controls_matrix is not None:
             parts.append(controls_matrix)
             # Add D*(X - X_bar_1) interaction term when sample sizes permit
@@ -3194,17 +3304,16 @@ class LWDiD(BaseEstimator):
             # IDENTIFIED control dimension (round-11 review: the nominal
             # column count let a perfectly collinear control flip the gate
             # off and silently change the ATT while adding no information).
-            K = int(
-                _detect_rank_deficiency(np.column_stack([np.ones(n_obs), controls_matrix]))[0] - 1
-            )
-            treated_mask = treatment == 1
-            n_treated = int(treated_mask.sum())
-            n_control = n_obs - n_treated
-            if n_treated > K + 1 and n_control > K + 1:
-                X_bar_1 = controls_matrix[treated_mask].mean(axis=0)
+            interact = separate_slopes
+            if interact is None:
+                interact = LWDiDResults._fit_used_interactions(treatment, controls_matrix)
+            if interact:
+                X_bar_1 = controls_matrix[treatment == 1].mean(axis=0)
                 interaction = treatment.reshape(-1, 1) * (controls_matrix - X_bar_1)
                 parts.append(interaction)
         X = np.hstack(parts)
+        if separate_slopes is not None:
+            return self._draw_att(X, y), np.nan, None, None, 2, None
         # EFFECTIVE design rank on the column-equilibrated matrix
         # (round-13 review: the nominal width rejected designs whose
         # redundant columns the rank-aware solver drops, e.g. N=4 with
@@ -3278,19 +3387,82 @@ class LWDiD(BaseEstimator):
         used_scales[used_scales == 0] = 1.0
         X_scaled = X_used / used_scales
         xtx_inv = np.linalg.pinv(X_scaled.T @ X_scaled) / np.outer(used_scales, used_scales)
-        influence = self._finalize_influence(
-            self._ols_treatment_influence(
+
+        adjustment = self._score_adjustment(X_used, xtx_inv, n_obs, n_params_effective, cluster_ids)
+
+        def score(index: int) -> np.ndarray:
+            return self._ols_treatment_influence(
                 X_used,
                 xtx_inv,
                 residuals,
                 n_obs,
                 n_params_effective,
                 cluster_ids,
-                coef_index=coef_index,
-            ),
-            se,
-        )
+                coef_index=index,
+                adjustment=adjustment,
+            )
+
+        treatment_score = score(coef_index)
+        if interaction is not None and self.vcov_type != "classical" and np.isfinite(se):
+            slopes = np.nan_to_num(coefs[-interaction.shape[1] :])  # a dropped column is NaN
+            scores = np.column_stack([score(j) for j in range(X_used.shape[1])])
+            treatment_score, se, vcov = self._add_covariate_mean(
+                interaction @ slopes, treatment, scores, coef_index, ~nan_mask, vcov, cluster_ids
+            )
+        influence = self._finalize_influence(treatment_score, se)
         return att, se, coefs, vcov, n_params_effective, influence
+
+    @staticmethod
+    def _add_covariate_mean(
+        deviation: np.ndarray,
+        treatment: np.ndarray,
+        scores: np.ndarray,
+        coef_index: int,
+        kept: np.ndarray,
+        vcov: np.ndarray,
+        cluster_ids: Optional[np.ndarray],
+    ) -> Tuple[np.ndarray, float, np.ndarray]:
+        r"""Add the sampling error of the treated covariate mean to the ATT variance.
+
+        The ATT coefficient is the difference between the two fitted lines at
+        :math:`\bar X_1`, so treated unit i also moves it by
+        :math:`(X_i - \bar X_1)'\hat\delta / N_1` (``deviation / N_1``), with
+        :math:`\hat\delta` the interaction slopes. This is scaled as the variance of
+        a mean, by N_1/(N_1-1), or by G/(G-1) with clusters.
+
+        ``scores`` holds the influence contributions of the kept coefficients
+        (columns ``kept`` of the full design). Returns the ATT's contributions, its
+        standard error, and ``vcov`` with the ATT row and column recomputed; the
+        other coefficients do not depend on :math:`\bar X_1`.
+        """
+        from diff_diff.lwdid_staggered import _effective_influence
+
+        n_treated = int(treatment.sum())
+        n_draws = n_treated if cluster_ids is None else len(np.unique(cluster_ids))
+        scores = scores.copy()
+        scores[:, coef_index] += deviation / n_treated * np.sqrt(n_draws / (n_draws - 1))
+        summed = _effective_influence(scores, cluster_ids)
+        row = summed.T @ summed[:, coef_index]
+        vcov = vcov.copy()
+        vcov[1, kept] = row
+        vcov[kept, 1] = row
+        return scores[:, coef_index], float(np.sqrt(row[coef_index])), vcov
+
+    @staticmethod
+    def _draw_att(X: np.ndarray, y: np.ndarray) -> float:
+        """ATT of a bootstrap draw; ``X`` has treatment in column 1.
+
+        A draw needs no variance, so it may have no residual degrees of freedom,
+        or fewer rows than columns when some columns are redundant in it (the
+        dummies of regions that were not drawn).
+        """
+        if X.shape[0] < X.shape[1]:
+            others = np.delete(X, 1, axis=1)
+            others = np.delete(others, _detect_rank_deficiency(others)[1], axis=1)
+            if X.shape[0] <= others.shape[1]:
+                return np.nan  # the other columns fit anything, treatment included
+            X = np.column_stack([others[:, :1], X[:, 1], others[:, 1:]])
+        return float(solve_ols(X, y, return_vcov=False)[0][1])
 
     def _estimate_ipw(
         self,
@@ -3451,7 +3623,9 @@ class LWDiD(BaseEstimator):
 
         psi_ht = np.zeros(n_obs)
         psi_ht[treat_mask] = (y[treat_mask] - att_treated) / p_bar
-        psi_ht[ctrl_mask] = -w_ctrl * (y[ctrl_mask] - att_control) / p_bar
+        # Divide by the sum of the clipped odds, as the estimate does: it can
+        # differ from n_treated, above all with clipping.
+        psi_ht[ctrl_mask] = -w_ctrl * (y[ctrl_mask] - att_control) / w_ctrl_sum * n_obs
 
         # --- Propensity score estimation uncertainty correction ---
         # Design matrix with intercept (solve_logit adds intercept internally,
@@ -3481,9 +3655,7 @@ class LWDiD(BaseEstimator):
         # translation invariance of the resulting SE.
         dw_dgamma_ctrl = (w_ctrl * unclipped[ctrl_mask])[:, np.newaxis] * X_ps[ctrl_mask]
         Y_ctrl_centered = y[ctrl_mask] - att_control
-        dATT_dgamma = -(dw_dgamma_ctrl * Y_ctrl_centered[:, np.newaxis]).sum(axis=0) / (
-            n_obs * p_bar
-        )
+        dATT_dgamma = -(dw_dgamma_ctrl * Y_ctrl_centered[:, np.newaxis]).sum(axis=0) / w_ctrl_sum
 
         # PS adjustment: psi_adj_i = (S_i @ H^{-1}) @ dATT_dgamma
         ps_adjustment = (S_gamma @ H_gamma_inv.T) @ dATT_dgamma
@@ -4255,6 +4427,7 @@ class LWDiD(BaseEstimator):
         att_full, _, _, _, n_params_full, _ = self._dispatch_estimator(
             y_full, treat_full, controls_mat, None, len(y_full)
         )
+        separate_slopes = LWDiDResults._fit_used_interactions(treat_full, controls_mat)
 
         # Bootstrap replications. Resampling level: units (default) or
         # whole CLUSTERS when cluster= is set (campaign finding: the
@@ -4264,8 +4437,13 @@ class LWDiD(BaseEstimator):
         # filters (round-5 review: the raw-panel population let a raw
         # cluster map claim G clusters when fewer contribute).
         surviving = set(cs_df[unit])
-        treated_arr = np.array([u for u in treated_units if u in surviving])
-        control_arr = np.array([u for u in control_units if u in surviving])
+        unit_index = pd.Index(df[unit])
+        treated_arr = _input_boundary._labels_like(
+            [u for u in treated_units if u in surviving], unit_index
+        ).to_numpy()
+        control_arr = _input_boundary._labels_like(
+            [u for u in control_units if u in surviving], unit_index
+        ).to_numpy()
         n_treated = len(treated_arr)
         n_control = len(control_arr)
         unit_counts = df.groupby(unit).size().to_dict()
@@ -4281,13 +4459,17 @@ class LWDiD(BaseEstimator):
         cluster_draw: Optional[Dict[Any, np.ndarray]] = None
         if cluster is not None:
             # cluster is unit-constant (validated); map cluster -> units.
-            cluster_by_unit = df.drop_duplicates(subset=[unit], keep="first").set_index(unit)[
-                cluster
-            ]
+            # drop=False: the cluster can be the unit column itself.
+            cluster_by_unit = df.drop_duplicates(subset=[unit], keep="first").set_index(
+                unit, drop=False
+            )[cluster]
             cluster_lists: Dict[Any, List[Any]] = {}
             for u in all_unit_ids:
                 cluster_lists.setdefault(cluster_by_unit[u], []).append(u)
-            cluster_draw = {cl: np.asarray(us) for cl, us in cluster_lists.items()}
+            # The type of all units: that of one cluster's labels alone can merge large ids.
+            cluster_draw = {
+                cl: np.array(us, dtype=all_unit_ids.dtype) for cl, us in cluster_lists.items()
+            }
             if len(cluster_draw) < 2:
                 # Fewer than 2 effective clusters survive the
                 # transformation: clustered bootstrap inference is not
@@ -4319,6 +4501,9 @@ class LWDiD(BaseEstimator):
             boot_treated = rng_b.choice(treated_arr, size=n_treated, replace=True)
             boot_control = rng_b.choice(control_arr, size=n_control, replace=True)
             return np.concatenate([boot_treated, boot_control])
+
+        # One entry per replicate whose control units do not cover the covariates.
+        uncovered_draws: List[List[int]] = []
 
         def _replicate_att(boot_units: np.ndarray) -> float:
             """Estimate one bootstrap replicate (shared serial/parallel)."""
@@ -4378,10 +4563,19 @@ class LWDiD(BaseEstimator):
             treat_b = cs_b["_treat"].values.astype(np.float64)
             ctrl_b = cs_b[controls].values.astype(np.float64) if controls else None
 
+            info_b: Dict[str, Any] = {}
             try:
                 att_b, _, _, _, _, _ = self._dispatch_estimator(
-                    y_b, treat_b, ctrl_b, None, len(y_b)
+                    y_b,
+                    treat_b,
+                    ctrl_b,
+                    None,
+                    len(y_b),
+                    diagnostics_out=info_b,
+                    separate_slopes=separate_slopes,
                 )
+                if "uncovered" in info_b:
+                    uncovered_draws.append(info_b["uncovered"])
                 return float(att_b)
             except (np.linalg.LinAlgError, ValueError):
                 return np.nan
@@ -4420,9 +4614,20 @@ class LWDiD(BaseEstimator):
         # Compute bootstrap SE
         n_failed = int(np.isnan(boot_atts).sum())
         if n_failed > 0:
-            warnings.warn(
+            message = (
                 f"LWDiD bootstrap: {n_failed}/{self.n_bootstrap} replication(s) failed "
-                f"(returned NaN). Results based on {self.n_bootstrap - n_failed} valid replications.",
+                f"(returned NaN). Results based on {self.n_bootstrap - n_failed} valid replications."
+            )
+            if uncovered_draws:
+                names = covariate_names(sorted(set().union(*uncovered_draws)), controls) or ()
+                message += (
+                    f" In {len(uncovered_draws)} of them the control units drawn did not cover the "
+                    f"covariates of the treated units ({', '.join(names)}). If a category has "
+                    "very few control units, the standard error can be too small: merge "
+                    "categories or leave out the covariate."
+                )
+            warnings.warn(
+                message,
                 UserWarning,
                 stacklevel=2,
             )

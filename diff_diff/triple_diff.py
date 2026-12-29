@@ -35,6 +35,7 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import ComparisonSupport, covariate_names, uncovered_message
 from diff_diff._deprecation import (
     NOT_SUPPLIED,
     require_arg,
@@ -584,6 +585,7 @@ class TripleDifference(
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
             compute_survey_metadata,
         )
 
@@ -651,6 +653,7 @@ class TripleDifference(
                         else np.ones(len(data), dtype=np.float64)
                     )
                     survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+            _warn_lonely_implicit_psu(resolved_survey)
 
         # Get covariates if specified
         X = None
@@ -679,6 +682,7 @@ class TripleDifference(
                 X,
                 survey_weights=survey_weights,
                 resolved_survey=resolved_survey,
+                covariates=covariates,
             )
         elif self.estimation_method == "ipw":
             att, se, r_squared, pscore_stats, epv_diag = self._ipw_estimation(
@@ -689,6 +693,7 @@ class TripleDifference(
                 X,
                 survey_weights=survey_weights,
                 resolved_survey=resolved_survey,
+                covariates=covariates,
             )
         else:  # doubly robust
             att, se, r_squared, pscore_stats, epv_diag = self._doubly_robust(
@@ -699,6 +704,7 @@ class TripleDifference(
                 X,
                 survey_weights=survey_weights,
                 resolved_survey=resolved_survey,
+                covariates=covariates,
             )
 
         # Compute inference
@@ -1005,6 +1011,7 @@ class TripleDifference(
         X: Optional[np.ndarray],
         survey_weights: Optional[np.ndarray] = None,
         resolved_survey=None,
+        covariates: Optional[List[str]] = None,
     ) -> Tuple[
         float, float, Optional[float], Optional[Dict[str, float]], Dict[int, Dict[str, Any]]
     ]:
@@ -1024,6 +1031,7 @@ class TripleDifference(
             X,
             survey_weights=survey_weights,
             resolved_survey=resolved_survey,
+            covariates=covariates,
         )
 
     def _ipw_estimation(
@@ -1035,6 +1043,7 @@ class TripleDifference(
         X: Optional[np.ndarray],
         survey_weights: Optional[np.ndarray] = None,
         resolved_survey=None,
+        covariates: Optional[List[str]] = None,
     ) -> Tuple[
         float, float, Optional[float], Optional[Dict[str, float]], Dict[int, Dict[str, Any]]
     ]:
@@ -1054,6 +1063,7 @@ class TripleDifference(
             X,
             survey_weights=survey_weights,
             resolved_survey=resolved_survey,
+            covariates=covariates,
         )
 
     def _doubly_robust(
@@ -1065,6 +1075,7 @@ class TripleDifference(
         X: Optional[np.ndarray],
         survey_weights: Optional[np.ndarray] = None,
         resolved_survey=None,
+        covariates: Optional[List[str]] = None,
     ) -> Tuple[
         float, float, Optional[float], Optional[Dict[str, float]], Dict[int, Dict[str, Any]]
     ]:
@@ -1085,6 +1096,7 @@ class TripleDifference(
             X,
             survey_weights=survey_weights,
             resolved_survey=resolved_survey,
+            covariates=covariates,
         )
 
     def _estimate_ddd_decomposition(
@@ -1096,6 +1108,7 @@ class TripleDifference(
         X: Optional[np.ndarray],
         survey_weights: Optional[np.ndarray] = None,
         resolved_survey=None,
+        covariates: Optional[List[str]] = None,
     ) -> Tuple[
         float, float, Optional[float], Optional[Dict[str, float]], Dict[int, Dict[str, Any]]
     ]:
@@ -1139,6 +1152,11 @@ class TripleDifference(
         else:
             covX = np.ones((n, 1))
             has_covariates = False
+
+        if has_covariates and self._withhold_uncovered(
+            covX[:, 1:], subgroup, post, survey_weights, covariates
+        ):
+            return np.nan, np.nan, None, None, {}
 
         # Three DiD comparisons: j vs 4 for j in {3, 2, 1}
         did_results = {}
@@ -1447,6 +1465,53 @@ class TripleDifference(
             r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
 
         return att, se, r_squared, pscore_stats, epv_all
+
+    def _withhold_uncovered(
+        self,
+        X: np.ndarray,
+        subgroup: np.ndarray,
+        post: np.ndarray,
+        weights: Optional[np.ndarray],
+        covariates: Optional[List[str]],
+    ) -> bool:
+        """Warn and return True if some comparison does not cover the treated covariates.
+
+        Each comparison group has to cover the treated, eligible units (subgroup
+        4) of both periods, in each period. So do those units themselves under
+        ``"dr"``, which fits outcome regressions on them too.
+        """
+        groups = {
+            1: "untreated, ineligible",
+            2: "untreated, eligible",
+            3: "treated, ineligible",
+        }
+        if self.estimation_method == "dr":
+            groups[4] = "treated, eligible"
+
+        def rows(group: int, period: int) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+            mask = (subgroup == group) & (post == period)
+            return X[mask], None if weights is None else weights[mask]
+
+        found = []
+        for group, label in groups.items():
+            for period, when in ((0, "before"), (1, "after")):
+                support = ComparisonSupport(*rows(group, period))
+                positions = {j for p in (0, 1) for j in support.uncovered(*rows(4, p))}
+                names = covariate_names(sorted(positions), covariates)
+                if names is not None:
+                    found.append((f"{label} ({when} treatment)", names))
+        if not found:
+            return False
+        where = "; ".join(label for label, _ in found)
+        message = uncovered_message(
+            type(self).__name__,
+            [(None, names) for _, names in found],
+            f"Groups that do not cover them: {where}. Each group has to, in both periods.",
+        )
+        if self.rank_deficient_action == "error":
+            raise ValueError(message)
+        warnings.warn(message, UserWarning, stacklevel=5)
+        return True
 
     def _fit_predict_mu(
         self,

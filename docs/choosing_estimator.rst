@@ -420,7 +420,9 @@ the dose support:
 - **Design 1' (QUG case, ``d_lower = 0``)** identifies the **Weighted Average
   Slope (WAS)** under the Quasi-Untreated-Group assumption (units with the
   smallest dose serve as the comparison anchor). The shipped result class
-  exposes ``target_parameter == "WAS"``.
+  exposes ``target_parameter == "WAS"``. If untreated units are present and the
+  other doses start well above 0, ``design="mass_point"`` compares with
+  the untreated units directly; its target is also the WAS.
 - **Design 1 (no QUG, ``d_lower > 0``)** identifies ``WAS_{d_lower}`` under
   Assumption 6, or sign identification only under Assumption 5; neither
   additional assumption is testable via pre-trends. Result class exposes
@@ -851,7 +853,8 @@ Common Pitfalls
    The parallel trends assumption is untestable in the post-period but can
    be assessed using pre-treatment data.
 
-   *Solution*: Use :func:`~diff_diff.check_parallel_trends` and
+   *Solution*: Use :func:`~diff_diff.check_parallel_trends` (with ``unit`` for
+   panel data) and
    :class:`~diff_diff.HonestDiD` for sensitivity analysis.
 
 4. **Inappropriate clustering**
@@ -932,8 +935,8 @@ differences helps interpret results and choose appropriate inference.
 - **Very few clusters (< 10)**: Use Webb 6-point distribution (``bootstrap_weights='webb'``)
 - **One cluster or unit on the treated or comparison side**: no clustered, robust or bootstrap
   standard error measures how that side varies. ``DifferenceInDifferences`` (with ``unit=`` or
-  ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD`` and
-  ``LWDiD`` (except ``vcov_type='classical'``) report the
+  ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD``,
+  ``ImputationDiD``, ``TwoStageDiD``, ``EfficientDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
   estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
   that the design fixes is exempt); several other estimators still report a standard
   error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),

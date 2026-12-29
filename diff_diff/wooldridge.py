@@ -159,7 +159,7 @@ def _reject_zero_weight_groups(
         return
     w_series = pd.Series(weights, index=frame.index)
     for grp_col, grp_label in [(unit, "unit"), (time, "time period")]:
-        grp_sums = w_series.groupby(frame[grp_col]).sum()
+        grp_sums = w_series.groupby(frame[grp_col], observed=True).sum()
         zero_grps = grp_sums[grp_sums == 0].index.tolist()
         if zero_grps:
             raise ValueError(
@@ -1153,6 +1153,7 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
         _inject_cluster_as_psu,
         _resolve_effective_cluster,
         _resolve_survey_for_fit,
+        _warn_lonely_implicit_psu,
         compute_survey_metadata,
     )
 
@@ -1181,6 +1182,8 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
                     else np.ones(len(sample), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved, raw_w)
+        # user -> fit -> _fit_<method> -> this function
+        _warn_lonely_implicit_psu(resolved, stacklevel=6)
     df_inf = resolved.df_survey if resolved is not None else None
     return resolved, survey_weights, survey_weight_type, survey_metadata, df_inf
 
@@ -1733,7 +1736,9 @@ class WooldridgeDiD(BaseEstimator):
     seed : int or None
         Random seed for reproducibility.
     rank_deficient_action : {"warn", "error", "silent"}
-        How to handle rank-deficient design matrices.
+        How to handle rank-deficient design matrices. It does not apply to
+        few events per variable in a logit fit of a 0/1 outcome, which always
+        only warn.
     vcov_type : {"classical", "hc1", "hc2", "hc2_bm", "conley"}, default "hc1"
         Variance-covariance family for the analytical sandwich, OLS path only.
         ``hc1`` (default) is the CR1 Liang-Zeger cluster-robust sandwich via
@@ -3145,11 +3150,11 @@ class WooldridgeDiD(BaseEstimator):
         # unit only kicks in when the user explicitly set ``cluster=X``
         # (already handled above) — in that explicit-one-way + explicit-cluster
         # case the bootstrap matches the analytical cluster too.
-        bootstrap_cluster_col = user_cluster if user_cluster else unit
+        bootstrap_cluster_col = user_cluster if user_cluster is not None else unit
         cluster_ids_bootstrap = sample[bootstrap_cluster_col].values
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -3849,7 +3854,7 @@ class WooldridgeDiD(BaseEstimator):
         )
 
         # 9. Optional multiplier bootstrap (overrides analytic SE for overall ATT).
-        # Clusters at ``self.cluster if self.cluster else unit`` (via the
+        # Clusters at ``self.cluster``, or at unit when it is None (via the
         # ``cluster_ids_bootstrap`` variable set just below the cluster-
         # handling block at the top of _fit_ols) — i.e., the bootstrap
         # honors the user's explicit ``cluster=X`` and falls back to unit
@@ -3960,13 +3965,15 @@ class WooldridgeDiD(BaseEstimator):
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
         # normal-theory (or the survey df) - only the SE moves.
-        cluster_col: Optional[str] = None if self.cluster is False else (user_cluster or unit)
+        cluster_col: Optional[str] = user_cluster if user_cluster is not None else unit
+        if self.cluster is False:
+            cluster_col = None
         cluster_ids: Optional[np.ndarray] = (
             sample[cluster_col].values if cluster_col is not None else None
         )
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -3986,6 +3993,7 @@ class WooldridgeDiD(BaseEstimator):
             weights=survey_weights,
             diagnostics_out=solver,
             emit_fit_warnings=False,  # see below
+            outcome_model=True,
         )
         X_with_intercept = np.column_stack([np.ones(len(y)), X_full])
         _require_cells_not_aliased(
@@ -4335,13 +4343,15 @@ class WooldridgeDiD(BaseEstimator):
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
         # normal-theory (or the survey df) - only the SE moves.
-        cluster_col: Optional[str] = None if self.cluster is False else (user_cluster or unit)
+        cluster_col: Optional[str] = user_cluster if user_cluster is not None else unit
+        if self.cluster is False:
+            cluster_col = None
         cluster_ids: Optional[np.ndarray] = (
             sample[cluster_col].values if cluster_col is not None else None
         )
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )

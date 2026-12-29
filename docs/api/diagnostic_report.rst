@@ -36,6 +36,35 @@ and/or ``first_treat`` and they feed the runners. Without these
 kwargs, those specific checks are skipped with an explicit reason
 while the rest of the battery still runs.
 
+With ``unit``, the 2x2 parallel-trends check compares the trends of the two
+groups with unit and period effects and clusters by unit, or by the cluster column of
+the fit if it has another one (``cluster="state"``). The data must then hold that column,
+constant within units; otherwise the check is ``inconclusive``. So is the check of a panel
+fit with a Conley variance, which it does not have. Without ``unit``, or when the
+rows are repeated cross-sections, it tests the gap between the group means over
+time; the report then carries a warning with the assumption this needs.
+
+A ``DiDResults`` does not store when treatment began. The 2x2 parallel-trends check
+therefore needs the periods before treatment: pass ``pre_periods``, or ``first_treat``
+(the column with each unit's first treated period; 0, infinite or missing for
+never-treated units), and the periods before the earliest first treatment of any unit are
+used. If a row of the treated group has no first treatment, there is no verdict.
+Without either, the check gives no verdict: it is ``inconclusive`` with the reason.
+``pre_periods`` wins if both are given; the report warns if it holds periods from the
+first treatment on.
+
+.. code-block:: python
+
+   from diff_diff import DiagnosticReport, DifferenceInDifferences
+
+   did_result = DifferenceInDifferences().fit(
+       df, outcome="y", treatment="treated", post="post"
+   )
+   report = DiagnosticReport(
+       did_result, data=df, outcome="y", treatment="treated", unit="unit",
+       time="period", pre_periods=[0, 1, 2, 3],
+   )
+
 For survey-weighted fits (any result carrying
 ``survey_metadata``) pass the original ``SurveyDesign`` via
 ``survey_design=<design>``. It is threaded through to

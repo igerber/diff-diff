@@ -38,6 +38,7 @@ from diff_diff.survey import (
     _compute_if_variance_fast,
     _precompute_psu_scaffolding,
     _PsuScaffolding,
+    _warn_lonely_implicit_psu,
     compute_replicate_if_variance,
     compute_survey_if_variance,
 )
@@ -561,13 +562,18 @@ def validate_did_data(
             )
 
         # Check panel balance
-        periods_per_unit = data.groupby(unit)[time].nunique()
-        if periods_per_unit.min() != periods_per_unit.max():
-            warnings.append(
-                f"Unbalanced panel detected. Units have between "
-                f"{periods_per_unit.min()} and {periods_per_unit.max()} periods. "
-                "Consider using balance_panel() to balance the data."
+        periods_per_unit = data.groupby(unit, observed=True)[time].nunique()
+        n_periods = data[time].nunique()
+        n_short = (periods_per_unit < n_periods).sum()
+        if n_short > 0:
+            message = (
+                f"Unbalanced panel detected. {n_short} of {len(periods_per_unit)} units have "
+                f"fewer than {n_periods} periods."
             )
+            # By default balance_panel() keeps the complete units only.
+            if n_short < len(periods_per_unit):
+                message += " Consider using balance_panel() to balance the data."
+            warnings.append(message)
 
     valid = len(errors) == 0
 
@@ -1711,6 +1717,7 @@ def aggregate_survey(
         replace(survey_design, lonely_psu=lonely_psu) if lonely_psu else survey_design
     )
     full_resolved = effective_design.resolve(data)
+    _warn_lonely_implicit_psu(full_resolved)
 
     # Precompute stratum/PSU scaffolding once per design.  Amortizes
     # per-cell pandas groupby + np.unique + stratum FPC lookup that

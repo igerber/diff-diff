@@ -1,16 +1,22 @@
 import warnings
 from dataclasses import replace
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import uncovered_covariates, uncovered_message
 from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff._working_names import _unused_names
-from diff_diff.linalg import _RANK_GUARD_SE_NOTE, InvalidClusterKAdjustment, solve_ols
+from diff_diff.linalg import (
+    _RANK_GUARD_SE_NOTE,
+    InvalidClusterKAdjustment,
+    _unidentified_effects,
+    solve_ols,
+)
 from diff_diff.lpdid_results import LPDiDResults
 from diff_diff.utils import (
     ClusterArg,
@@ -700,7 +706,7 @@ class LPDiD(BaseEstimator):
         rhs_columns=None,
         absorb_columns=None,
         wn,
-    ) -> Dict[str, Optional[float]]:
+    ) -> Dict[str, Any]:
         if response_column is None:
             response_column = wn["_long_diff"]
         rhs_columns = list(rhs_columns or [])
@@ -797,6 +803,21 @@ class LPDiD(BaseEstimator):
             absorb_levels=absorb_levels,
             wn=wn,
         )
+
+        # No number when the clean controls do not cover the treated rows. ``fit``
+        # turns "uncovered" into one warning.
+        uncovered = uncovered_covariates(
+            treated_features.to_numpy(dtype=float),
+            control_features.to_numpy(dtype=float),
+            control_features.columns.tolist(),
+        )
+        if uncovered is not None:
+            n_time = len(time_levels) - 1 if time_levels else 0
+            time_names = control_features.columns[len(rhs_columns) : len(rhs_columns) + n_time]
+            named = [name for name in uncovered if name not in time_names] or list(uncovered)
+            if self.rank_deficient_action == "error":
+                raise ValueError(uncovered_message(type(self).__name__, [(None, named)]))
+            return {**empty_result, "n_obs": n_obs, "uncovered": named}
 
         control_design = np.column_stack(
             [np.ones(len(controls), dtype=float), control_features.to_numpy(dtype=float)]
@@ -925,6 +946,24 @@ class LPDiD(BaseEstimator):
             in_domain = sample[weight].astype(float).gt(0).to_numpy(dtype=float)
             dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
         return dummies.iloc[:, 1:]
+
+    def _entry_effect(
+        self, design: np.ndarray, coef: np.ndarray, weights: Optional[np.ndarray]
+    ) -> float:
+        # A finite coefficient is not necessarily identified: a dropped covariate
+        # can contain the treatment entry. Check the same positive-weight rows
+        # as the solver, rather than relying on which column it left out.
+        if _unidentified_effects(design, coef, [1], weights)[0]:
+            if self.rank_deficient_action == "warn":
+                warnings.warn(
+                    "LPDiD: Treatment effect cannot be identified due to collinearity. "
+                    "The data cannot separate the treatment entry from the other columns. "
+                    "The estimate and its inference are NaN.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            return np.nan
+        return float(coef[1])
 
     def _estimate_sample(
         self,
@@ -1070,7 +1109,7 @@ class LPDiD(BaseEstimator):
                 weights=weights,
             )
             saturated = {
-                "coefficient": float(coef[1]),
+                "coefficient": self._entry_effect(design, coef, weights),
                 "se": np.nan,
                 "t_stat": np.nan,
                 "p_value": np.nan,
@@ -1154,9 +1193,15 @@ class LPDiD(BaseEstimator):
                 weights=weights,
             )
 
-        effect = float(coef[1])
+        effect = self._entry_effect(design, coef, weights)
         se = np.nan
-        if vcov is not None and vcov.shape[0] > 1 and np.isfinite(vcov[1, 1]) and vcov[1, 1] >= 0:
+        if (
+            np.isfinite(effect)
+            and vcov is not None
+            and vcov.shape[0] > 1
+            and np.isfinite(vcov[1, 1])
+            and vcov[1, 1] >= 0
+        ):
             se = float(np.sqrt(vcov[1, 1]))
 
         n_clusters: Optional[int] = None if unclustered else len(pd.unique(cluster_ids))
@@ -1170,7 +1215,11 @@ class LPDiD(BaseEstimator):
         # above, or G<=1) keep the literal df=None (normal theory + NaN
         # provenance) under ALL conventions and never touch the resolver.
         # "residual" = n_eff - k_kept of this per-horizon design.
-        if vcov is not None and (unclustered or (n_clusters is not None and n_clusters >= 2)):
+        if (
+            np.isfinite(effect)
+            and vcov is not None
+            and (unclustered or (n_clusters is not None and n_clusters >= 2))
+        ):
             _n_eff_lp = (
                 int(np.count_nonzero(np.asarray(weights, dtype=float) > 0))
                 if weights is not None
@@ -1214,6 +1263,7 @@ class LPDiD(BaseEstimator):
         from diff_diff.survey import (
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
+            _warn_lonely_implicit_psu,
             compute_survey_vcov,
         )
 
@@ -1238,6 +1288,8 @@ class LPDiD(BaseEstimator):
             _resolve_effective_cluster(
                 resolved, cluster_ids, cluster_name=None if unclustered else self.cluster
             )
+        # user -> fit -> _estimate_horizon/_window -> _estimate_sample -> this method
+        _warn_lonely_implicit_psu(resolved, stacklevel=7)
 
         weights = resolved.weights
         # solve_ols returns the original-scale residuals computed on the IDENTIFIED
@@ -1251,7 +1303,7 @@ class LPDiD(BaseEstimator):
             column_names=column_names,
             weights=weights,
         )
-        effect = float(coef[1])
+        effect = self._entry_effect(design, coef, weights)
         se = np.nan
         kept = np.isfinite(coef)
         # Build the Binder sandwich on the kept-column design only. A redundant
@@ -1260,11 +1312,12 @@ class LPDiD(BaseEstimator):
         # singularize the X'WX bread (or NaN the kept-coef variance) and collapse an
         # otherwise-identified treatment SE to NaN, breaking the library's
         # rank-deficient contract (solve_ols reduces its own vcov the same way). When
-        # treatment itself is dropped (unidentified), effect is NaN and the SE stays
-        # NaN. Fail closed on a genuinely under-identified sample (n_obs <= k_kept,
+        # treatment is not identified (whether dropped or part of a dropped column),
+        # effect is NaN and the SE stays NaN. Fail closed on a genuinely
+        # under-identified sample (n_obs <= k_kept,
         # singular X'WX -> compute_survey_vcov raises) or an unidentified design-based
         # variance (e.g. all strata removed by lonely_psu='remove' -> NaN meat).
-        if kept[1]:
+        if np.isfinite(effect):
             try:
                 vcov = compute_survey_vcov(design[:, kept], residuals, resolved)
                 treat_pos = int(kept[:1].sum())  # treatment's index among kept columns
@@ -1277,7 +1330,7 @@ class LPDiD(BaseEstimator):
             except (ValueError, np.linalg.LinAlgError):
                 se = np.nan
 
-        df = resolved.df_survey
+        df = resolved.df_survey if np.isfinite(effect) else None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
         estimate = {
             "coefficient": effect,
@@ -1756,13 +1809,6 @@ class LPDiD(BaseEstimator):
             # re-checks below; this just moves the public error before first access.
             if not isinstance(survey_design, SurveyDesign):
                 raise TypeError("survey_design must be a SurveyDesign instance")
-            for _col in self._survey_columns(survey_design):
-                if isinstance(_col, str) and (_col.startswith("_") or _col == "horizon"):
-                    raise ValueError(
-                        f"survey_design column '{_col}' collides with an LPDiD "
-                        "reserved/internal name (names starting with '_' or named "
-                        "'horizon' are reserved by the estimator); rename it."
-                    )
             resolved_panel, _, _, _ = _resolve_survey_for_fit(survey_design, data, "analytical")
             if resolved_panel.weight_type != "pweight":
                 raise ValueError(
@@ -1844,6 +1890,7 @@ class LPDiD(BaseEstimator):
         event_study = None
         pooled = None
         lone_sides: Dict[Union[int, str], LoneSide] = {}
+        uncovered: List[Tuple[str, List[str]]] = []
 
         event_study_df: Optional[Dict[int, float]] = None
         pooled_df: Optional[Dict[str, float]] = None
@@ -1881,6 +1928,9 @@ class LPDiD(BaseEstimator):
                 _lone = estimate.pop("lone_side", None)
                 if _lone is not None:
                     lone_sides[horizon] = _lone
+                _names = estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"horizon {horizon}", _names))
                 _df_h = estimate.pop("df", None)
                 if _df_h is not None:
                     event_study_df[horizon] = float(_df_h)
@@ -1930,6 +1980,9 @@ class LPDiD(BaseEstimator):
                 _lone = _estimate.pop("lone_side", None)
                 if _lone is not None:
                     lone_sides[_window] = _lone
+                _names = _estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"the pooled {_window} window", _names))
             _pre_df = pre_estimate.pop("df", None)
             _post_df = post_estimate.pop("df", None)
             pooled_df = {
@@ -1949,6 +2002,12 @@ class LPDiD(BaseEstimator):
                 ]
             )
 
+        if uncovered:
+            warnings.warn(
+                uncovered_message(type(self).__name__, uncovered, what="estimate(s)"),
+                UserWarning,
+                stacklevel=2,
+            )
         warn_lone_sides(
             type(self).__name__,
             lone_sides,

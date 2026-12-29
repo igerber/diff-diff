@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from diff_diff import _input_boundary
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import BaseResults, _require_fit_alpha
 
@@ -1434,6 +1435,9 @@ class SyntheticControlResults(BaseResults):
         else:
             self._loo_status = "all_refits_failed"
         self._loo_df = pd.DataFrame(ordered, columns=self._LOO_COLS)
+        # object: next to the baseline's None, integer ids would become floats, which merge
+        # ids above 2**53.
+        self._loo_df["dropped_unit"] = pd.Series([r["dropped_unit"] for r in ordered], dtype=object)
         return self._loo_df.copy()
 
     def get_leave_one_out_df(self) -> pd.DataFrame:
@@ -2698,7 +2702,7 @@ class SyntheticControlResults(BaseResults):
         cal = pre + post  # calendar order
         Y = snap.pivots[snap.outcome]
         y1 = Y.loc[cal, snap.treated_id].to_numpy(dtype=float)
-        Y0 = Y.loc[cal, donors].to_numpy(dtype=float)
+        Y0 = Y.loc[cal, _input_boundary._labels_like(donors, Y.columns)].to_numpy(dtype=float)
         if not (np.all(np.isfinite(y1)) and np.all(np.isfinite(Y0))):
             raise ValueError(
                 "conformal inference: the outcome panel has non-finite (NaN/inf) cells."
@@ -2790,7 +2794,9 @@ class SyntheticControlResults(BaseResults):
                     f"covariate {var!r} is missing periods {missing[:5]!r} in the " "fitted panel."
                 )
             x1 = piv.loc[cal_periods, snap.treated_id].to_numpy(dtype=float)
-            X0 = piv.loc[cal_periods, donors].to_numpy(dtype=float)
+            X0 = piv.loc[cal_periods, _input_boundary._labels_like(donors, piv.columns)].to_numpy(
+                dtype=float
+            )
             if not (np.all(np.isfinite(x1)) and np.all(np.isfinite(X0))):
                 raise ValueError(
                     f"covariate {var!r} has non-finite cells over the requested "
