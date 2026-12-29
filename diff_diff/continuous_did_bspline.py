@@ -92,7 +92,21 @@ def build_bspline_basis(dose, degree=3, num_knots=0):
     if num_knots > 0:
         # Interior knots at evenly-spaced quantiles of dose distribution
         probs = np.linspace(0, 1, num_knots + 2)[1:-1]
-        interior_knots = _usable_interior_knots(np.quantile(dose, probs), d_L, d_U, degree)
+        interior = np.quantile(dose, probs)
+        # A quantile can land a rounding error above an observed dose (e.g.
+        # np.linspace(0, 1, 6)[3] == 0.6000000000000001 places the knot meant
+        # for dose 19 at 19.000000000000004). ACRT(d) at a knot is the slope to
+        # its right, so that hair above the dose silently returns the slope to
+        # its left. Snap knots that are within the same-dose tolerance of an
+        # observed dose onto that dose before building the basis.
+        tol = _SAME_KNOT_TOL * (d_U - d_L)
+        levels = np.unique(dose)
+        if len(levels) > 1:
+            idx = np.clip(np.searchsorted(levels, interior), 1, len(levels) - 1)
+            left, right = levels[idx - 1], levels[idx]
+            nearest = np.where(np.abs(left - interior) <= np.abs(right - interior), left, right)
+            interior = np.where(np.abs(nearest - interior) <= tol, nearest, interior)
+        interior_knots = _usable_interior_knots(interior, d_L, d_U, degree)
         if len(interior_knots) < num_knots:
             warnings.warn(
                 f"ContinuousDiD: only {len(interior_knots)} of {num_knots} interior knot(s) "

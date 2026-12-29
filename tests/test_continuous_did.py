@@ -8441,6 +8441,36 @@ class TestInteriorKnotsAtASharedDose:
         slope = res.dose_response_acrt.effects
         np.testing.assert_allclose(slope, slope[1], atol=1e-5)
 
+    @pytest.mark.parametrize("num_knots, knot", [(4, 19.0), (9, 10.0)])
+    def test_a_quantile_hair_above_an_observed_dose_snaps_to_that_dose(self, num_knots, knot):
+        """np.linspace(0, 1, 6)[3] == 0.6000000000000001 put the knot for dose 19 at
+        19.000000000000004, so ACRT(19) returned the slope to its left (2)
+        instead of the right-hand slope (7) promised by REGISTRY."""
+        from diff_diff.continuous_did_bspline import build_bspline_basis
+
+        dose = np.arange(1.0, 32.0)
+        knots, _ = build_bspline_basis(dose, degree=1, num_knots=num_knots)
+        assert knot in knots[2:-2]
+        raw = np.quantile(dose, np.linspace(0, 1, num_knots + 2)[1:-1])
+        assert any(0 < q - knot < 1e-9 for q in raw)  # raw quantile was just above the dose
+
+        dose = np.r_[np.zeros(36), dose]
+        n = len(dose)
+        y2 = 3 + 2 * dose + 5 * np.maximum(dose - knot, 0)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "period": np.tile([1, 2], n),
+                "dose": np.repeat(dose, 2),
+                "first_treat": np.repeat(np.where(dose > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(n), y2]).ravel(),
+            }
+        )
+        res = ContinuousDiD(
+            degree=1, num_knots=num_knots, dvals=[knot - 0.01, knot, knot + 0.01]
+        ).fit(data, "outcome", "unit", "period", "first_treat", "dose")
+        np.testing.assert_allclose(res.dose_response_acrt.effects, [2, 7, 7], atol=1e-6)
+
     @pytest.mark.parametrize("weight", [None, 1.0])
     @pytest.mark.parametrize("num_knots", [0, 1])
     def test_an_infinite_dose_is_refused(self, num_knots, weight):
