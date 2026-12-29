@@ -5,6 +5,8 @@ Tests the implementation of Roth (2022) methods for assessing
 the informativeness of pre-trends tests.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -1291,3 +1293,51 @@ class TestUndefinedSurveyDf:
     def test_distinct_replicates_are_admitted(self):
         surface = self._fit(self._panel(1.0, distinct=True)).aggregate("event_study")
         assert PreTrendsPower().fit(surface).mdv > 1e-6
+
+    def test_twfe_event_study_is_refused(self):
+        from diff_diff import SurveyDesign, TwoWayFixedEffects
+
+        df = self._panel(1.0)
+        df = df[df["g"] != 6].assign(d=lambda x: (x["g"] > 0).astype(int))
+        for r in range(6):  # identical columns, not proportional to the weights
+            df[f"r{r}"] = np.where(df["unit"] % 6 == 0, 2.0, 1.0)
+        design = SurveyDesign(
+            weights="w",
+            replicate_weights=[f"r{r}" for r in range(6)],
+            replicate_method="JK1",
+            mse=True,
+        )
+        surface = TwoWayFixedEffects().fit(
+            df,
+            outcome="y",
+            treatment="d",
+            time="time",
+            unit="unit",
+            event_study=True,
+            post_periods=[4, 5, 6, 7, 8],
+            reference_period=3,
+            survey_design=design,
+        )
+        assert surface.df_survey == 0 and np.nanmax(surface.se) > 1e-3
+        with pytest.raises(ValueError, match="degrees of freedom .* undefined"):
+            PreTrendsPower().fit(surface)
+
+    @pytest.mark.parametrize("estimator", ["cs", "sa"])
+    def test_bootstrap_with_one_psu_per_stratum_is_read(self, estimator):
+        from diff_diff import CallawaySantAnna, SunAbraham, SurveyDesign
+
+        design = SurveyDesign(weights="w", strata="unit", psu="unit", lonely_psu="adjust")
+        cs = CallawaySantAnna(base_period="universal", n_bootstrap=60, seed=1)
+        est = SunAbraham(n_bootstrap=30, seed=1) if estimator == "sa" else cs
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fitted = est.fit(
+                self._panel(1.0),
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="g",
+                survey_design=design,
+            )
+            fitted = fitted if estimator == "sa" else fitted.aggregate("event_study")
+            assert np.isfinite(PreTrendsPower().fit(fitted).mdv)

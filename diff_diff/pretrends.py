@@ -556,19 +556,24 @@ def _extract_event_study_vcov_subblock(
     return np.asarray(es_vcov)[np.ix_(indices, indices)], "full_pre_period_vcov"
 
 
-def _refuse_undefined_survey_df(df_survey: Optional[float]) -> None:
+def _refuse_undefined_survey_df(df_survey: Optional[float], p_values: Any) -> None:
     """Refuse an event study whose survey design supports no inference (#1086).
 
-    ``0.0`` is the sentinel of a replicate design with undefined degrees of
-    freedom. The producer keeps the standard errors of such a fit, but they can
-    be rounding residue, so an MDV computed from them has no meaning.
+    With survey degrees of freedom of 0 (also the sentinel of a replicate design
+    whose degrees of freedom are undefined) analytical p-values are all NaN. The
+    producer keeps the standard errors of such a fit, but they can be rounding
+    residue, so an MDV computed from them has no meaning. A bootstrap can still
+    give inference; then the p-values are finite and the fit is read.
     """
-    if df_survey is not None and df_survey == 0:
+    if df_survey is None or df_survey != 0:
+        return
+    if not np.any(np.isfinite(np.asarray(p_values, dtype=float))):
         raise ValueError(
             "PreTrendsPower cannot use this event study: the degrees of freedom of its "
-            "survey design are undefined (replicate weights of rank one or less), so its "
-            "p-values are NaN and its standard errors support no power calculation. Use a "
-            "replicate design with more independent replicates."
+            "survey design are zero or undefined (as many strata as PSUs, or replicate "
+            "weights of rank one or less), so its p-values are NaN and its standard errors "
+            "support no power calculation. Use a design with more PSUs than strata, or with "
+            "more independent replicates."
         )
 
 
@@ -1896,7 +1901,10 @@ class PreTrendsPower(BaseEstimator):
                         "(compute_pretrends_power(results.aggregate("
                         "'event_study'), ...)) instead."
                     )
-                _refuse_undefined_survey_df(_resolve_scalar_df_survey(results))
+                _refuse_undefined_survey_df(
+                    _resolve_scalar_df_survey(results),
+                    [row["p_value"] for row in results.event_study_effects.values()],
+                )
 
                 # Common-reference guard, mirroring the container branch
                 # and HonestDiD: multiple distinct cohort base event
@@ -2056,7 +2064,10 @@ class PreTrendsPower(BaseEstimator):
             from diff_diff.sun_abraham import SunAbrahamResults
 
             if isinstance(results, SunAbrahamResults):
-                _refuse_undefined_survey_df(_resolve_scalar_df_survey(results))
+                _refuse_undefined_survey_df(
+                    _resolve_scalar_df_survey(results),
+                    [row["p_value"] for row in results.event_study_effects.values()],
+                )
                 # Common-reference guard (mirrors the container route). A
                 # SunAbraham fit records more than one base when some cohort
                 # was not observed at e = -1 - anticipation and is normalized
@@ -2209,6 +2220,7 @@ class PreTrendsPower(BaseEstimator):
                 "exactly once."
             )
 
+        _refuse_undefined_survey_df(surface.df_survey, surface.p_value)
         ref_rows = surface.event_time[surface.is_reference].tolist()
         if len(ref_rows) != 1:
             raise ValueError(
@@ -2426,7 +2438,7 @@ class PreTrendsPower(BaseEstimator):
         # StackedDiD containers are admitted with the warning below (REGISTRY,
         # row M-024).
         if surface.source != "StackedDiDResults":
-            _refuse_undefined_survey_df(surface.df_survey)
+            _refuse_undefined_survey_df(surface.df_survey, surface.p_value)
         _producer = surface.source.replace("Results", "")
         if surface.time_scale != "relative":
             raise TypeError(
