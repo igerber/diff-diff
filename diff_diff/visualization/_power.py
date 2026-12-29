@@ -50,7 +50,9 @@ def plot_power_curve(
     powers : list of float, optional
         Power values (y-axis values). Required if results is None.
     mde : float, optional
-        Minimum detectable effect to mark on the plot.
+        Minimum detectable effect to mark on the plot, at this x value. For
+        ``PowerAnalysis`` pass the ``effect_size`` of the ``mde()`` result: it
+        has the sign of the test, while ``mde`` is always a positive size.
     target_power : float, default=0.80
         Target power level to show as horizontal line.
     plot_type : str, default="effect"
@@ -98,7 +100,7 @@ def plot_power_curve(
     >>> pa = PowerAnalysis(power=0.80)
     >>> curve_df = pa.power_curve(n_treated=50, n_control=50, sigma=5.0)
     >>> mde_result = pa.mde(n_treated=50, n_control=50, sigma=5.0)
-    >>> plot_power_curve(curve_df, mde=mde_result.mde)
+    >>> plot_power_curve(curve_df, mde=mde_result.effect_size)
 
     From simulation results:
 
@@ -256,7 +258,8 @@ def _render_power_curve_mpl(
             effect_arr = np.array(effect_sizes)
             power_arr = np.array(powers)
             if effect_arr.min() <= mde <= effect_arr.max():
-                power_at_mde = np.interp(mde, effect_arr, power_arr)
+                order = np.argsort(effect_arr, kind="stable")  # interp needs rising x
+                power_at_mde = np.interp(mde, effect_arr[order], power_arr[order])
             else:
                 power_at_mde = None
 

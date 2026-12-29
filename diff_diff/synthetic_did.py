@@ -1446,10 +1446,12 @@ class SyntheticDiD(DifferenceInDifferences):
         pivot = data.pivot(index=time, columns=unit, values=outcome)
 
         # Extract submatrices
-        Y_pre_control = pivot.loc[pre_periods, control_units].values
-        Y_post_control = pivot.loc[post_periods, control_units].values
-        Y_pre_treated = pivot.loc[pre_periods, treated_units].values
-        Y_post_treated = pivot.loc[post_periods, treated_units].values
+        controls = _input_boundary._labels_like(control_units, pivot.columns)
+        treated = _input_boundary._labels_like(treated_units, pivot.columns)
+        Y_pre_control = pivot.loc[pre_periods, controls].values
+        Y_post_control = pivot.loc[post_periods, controls].values
+        Y_pre_treated = pivot.loc[pre_periods, treated].values
+        Y_post_treated = pivot.loc[post_periods, treated].values
 
         return (
             Y_pre_control.astype(float),

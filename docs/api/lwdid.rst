@@ -209,6 +209,15 @@ Key Assumptions
    have comparison support in its control pool — covariate patterns of
    treated units must occur among controls with positive probability.
    Full-rank and residual-df guards do not substitute for overlap.
+   One case is checked: when some treated unit has covariate values, or a
+   combination of them, that no control unit helps to predict (for example a
+   region without controls), ``reg`` with separate slopes, ``dr`` and ``ipw``
+   give ``NaN`` with a warning that names the covariates. In staggered fits
+   only the cells concerned are ``NaN``, with
+   ``skip_reason="uncovered_covariates"``. ``reg`` with one common slope (small
+   samples) is withheld only if treatment is itself a combination of the
+   covariates, for example when all treated units are in a region without
+   controls. ``psm`` is not checked.
 
 Small-Sample Inference
 ----------------------
@@ -247,7 +256,8 @@ confidence interval and a ``UserWarning``: the default ``"hc1"``, ``cluster=``,
 ``"classical"``) and the wild cluster bootstrap. In staggered fits this is
 decided for each cell, cohort, event time and the overall effect: the cells of
 a cohort with one unit are withheld, an average with other treated units in it
-is not. There ``"classical"`` gives inference for every cell, but for an
+is not (with ``"hc2"`` and ``"hc3"`` it is NaN too, because their variance is
+undefined for a cell with a single treated unit). There ``"classical"`` gives inference for every cell, but for an
 average over cells only if all of them have the same units (one cohort and no
 gaps, for example): otherwise its standard error leaves out part of what the
 lone unit adds to every cell, and it is NaN with a warning. With

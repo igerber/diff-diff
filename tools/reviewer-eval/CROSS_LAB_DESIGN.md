@@ -46,7 +46,8 @@ Every arm gets:
   without this folder and the saved review logs in `tests/fixtures/`. Its second is the proposed
   change, under a neutral message. Removing the corpus from a normal clone is not enough, because the
   answers stay readable in the Git history. The harness checks that the files on disk and the diff in
-  the prompt agree. This also closes the channels in the `TODO.md` row on answer-key isolation.
+  the prompt agree. This also closes the ways to the answer key that remain in the main harness: the shared Git
+  objects and refs, the corpus in the enclosing checkout, and the commit message of the case.
 - **The same backlog text:** the production prompt includes the open backlog issues, and a current list
   could name the very bug a case contains. Every arm gets the prompt's `UNAVAILABLE` form instead.
 - **The same limits:** read-only access, no reads outside the clone, no outside writes, a clean home

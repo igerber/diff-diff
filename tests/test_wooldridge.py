@@ -487,6 +487,56 @@ class TestWooldridgeDiDLogit:
         r = est.fit(binary_panel, outcome="y", unit="unit", time="time", first_treat="cohort")
         assert r.method == "logit"
 
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_few_events_only_warn(self, weighted):
+        """Few events per variable are not a rank deficiency (issue #1308)."""
+        rng = np.random.default_rng(0)
+        cohort = rng.choice([0, 3, 4], 100)
+        df = pd.DataFrame(
+            [
+                (u, t, cohort[u], int(rng.random() < 0.1 + 0.05 * (0 < cohort[u] <= t)))
+                for u in range(100)
+                for t in range(1, 6)
+            ],
+            columns=["unit", "time", "cohort", "y"],
+        )
+        design = SurveyDesign(weights="w") if weighted else None
+        df["w"] = 1.0 + df["unit"] % 2
+
+        def fit(action):
+            est = WooldridgeDiD(method="logit", rank_deficient_action=action)
+            with pytest.warns(UserWarning, match="Low Events Per Variable") as caught:
+                r = est.fit(df, "y", "unit", "time", "cohort", survey_design=design)
+            (message,) = [str(w.message) for w in caught if "Low Events" in str(w.message)]
+            assert "in outcome model" in message
+            assert "propensity" not in message and "estimation_method" not in message
+            return r.att, r.se
+
+        expected = fit("warn")
+        assert np.all(np.isfinite(expected))
+        assert fit("error") == expected
+        assert fit("silent") == expected
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_a_fractional_outcome_has_no_events_to_count(self, weighted):
+        """Shares that sum to less than 10 per regressor, on either side."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(80), 2), "time": np.tile([1, 2], 80)})
+        df["cohort"] = np.where(df.unit < 40, 2, 0)
+        df["y"] = (1 + (df.unit + df.time * (df.unit % 3)) % 4) / 32
+        df.loc[(df.cohort == 2) & (df.time == 2), "y"] += 1 / 16
+        df["w"] = 1.0
+        if weighted:  # the 0/1 rows are outside the sample, so they do not matter
+            df.loc[df.unit % 10 == 0, ["y", "w"]] = 0.0
+        design = SurveyDesign(weights="w") if weighted else None
+        for data in (df, df.assign(y=1 - df["y"])):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                r = WooldridgeDiD(method="logit", rank_deficient_action="error").fit(
+                    data, "y", "unit", "time", "cohort", survey_design=design
+                )
+            assert np.isfinite(r.att) and r.se > 0
+            assert not any("Events Per Variable" in str(w.message) for w in caught)
+
 
 class TestWooldridgeDiDPoisson:
     @pytest.fixture
@@ -3383,6 +3433,39 @@ class TestInvalidWeightsCannotHideBehindExclusion:
         assert (4, 3) not in res.group_time_effects, "zero-weight cell should be unsupported"
         assert [w for w in caught if "no pre-treatment period" in str(w.message)] == []
 
+    def test_filtered_out_categorical_units_are_not_zero_weight_units(self):
+        """A categorical unit column keeps the units that were filtered out. pandas 2
+        sums them to 0, which must not count as a unit with zero weight (#1291)."""
+        from diff_diff.survey import SurveyDesign
+
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(24), 4),
+                "time": np.tile([1, 2, 3, 4], 24),
+                "cohort": np.repeat([0, 4], 48),
+                "w": 1.0,
+            }
+        )
+        df["y"] = 0.3 * df["time"] + rng.normal(0, 0.2, len(df))
+        df.loc[0, "w"] = 0.0  # one zero-weight row; its unit keeps a positive total
+
+        def fit(unit):
+            return WooldridgeDiD(method="ols").fit(
+                df.assign(unit=unit).query("unit != 23"),
+                outcome="y",
+                unit="unit",
+                time="time",
+                first_treat="cohort",
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+        by_int = fit(df["unit"])
+        by_category = fit(df["unit"].astype("category"))
+        assert np.isfinite(by_int.att)
+        assert by_category.att == pytest.approx(by_int.att, rel=1e-12)
+        assert by_category.se == pytest.approx(by_int.se, rel=1e-12)
+
     @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
     def test_survey_plus_unidentified_cohort_is_refused(self, method):
         """Excluding a cohort under a survey design is DOMAIN estimation, and
@@ -5321,6 +5404,44 @@ class TestCovariateLeavesCellUnidentified:
             WooldridgeDiD(vcov_type="classical").fit(d, "y", "unit", "t", "g", **{kind: names})
         with pytest.raises(ValueError, match="Fewer observations"):
             self._fit(d, "y", names, kind, vcov_type="classical", rank_deficient_action="error")
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    @pytest.mark.parametrize("cluster", ["unit", None])
+    def test_a_small_panel_with_every_dummy_in_the_default_fit(self, cluster, weighted):
+        # More columns than the 54 rows until the redundant dummies are left out (#1231)
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame([(u, t) for u in range(18) for t in (1, 2, 3)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] >= 9, 2, 0)
+        d["industry"] = d["unit"] % 9 // 2 % 4
+        d["region"] = (d["unit"] % 9 + 1) // 2
+        d["w"] = 1.0 + d["unit"] % 3
+        cell = 1.0 * ((d["g"] > 0) & (d["t"] >= 2))
+        d["y"] = np.sin(d["unit"]) + 0.3 * d["t"] + cell * (1 + 0.2 * d["industry"])
+        d["y"] += 0.1 * d["t"] * d["region"] + 0.1 * rng.normal(size=len(d))
+
+        def fit(drop_first, **kwargs):
+            dummies = pd.get_dummies(
+                d, columns=["industry", "region"], dtype=float, drop_first=drop_first
+            )
+            names = [c for c in dummies if c.startswith(("industry_", "region_"))]
+            design = SurveyDesign(weights="w", psu="unit") if weighted else None
+            return WooldridgeDiD(cluster=cluster, **kwargs).fit(
+                dummies, "y", "unit", "t", "g", exovar=names, survey_design=design
+            )
+
+        with pytest.warns(UserWarning, match=r"leaving out \d+ covariate columns"):
+            every = fit(False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            one_less = fit(True)
+        np.testing.assert_allclose([every.att, every.se], [one_less.att, one_less.se], rtol=1e-8)
+        assert np.isfinite(every.se) and every.se > 0
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit(False, rank_deficient_action="silent")
+        assert not [w for w in caught if "leaving out" in str(w.message)]
+        with pytest.raises(ValueError, match="Fewer observations"):
+            fit(False, rank_deficient_action="error")
 
     @pytest.mark.parametrize("vcov_type", ["classical", "hc2", "hc2_bm"])
     def test_a_small_panel_with_redundant_time_varying_covariates(self, vcov_type):

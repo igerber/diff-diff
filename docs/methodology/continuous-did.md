@@ -207,8 +207,8 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
 
 **Implementation notes (diff-diff):**
 - **Intercept-free form.** The library subtracts the control counterfactual first
-  (`Delta_tilde_Y_i = Delta Y_i - mean_control(Delta Y)`, or the covariate-adjusted control
-  prediction) and then regresses `Delta_tilde_Y` on the `J` **indicator columns without an
+  (`Delta_tilde_Y_i = Delta Y_i - mean_control(Delta Y)`; with covariates see §6, "The dose curve
+  with covariates") and then regresses `Delta_tilde_Y` on the `J` **indicator columns without an
   intercept** (`beta_j = mean_{D=d_j}(Delta_tilde_Y) = ATT(d_j)`). The paper's `beta_0` is the
   control-group trend `E[Delta Y | D = 0]`, which is exactly what the control-mean subtraction
   removes — so the two formulations coincide, and each `beta_j` is a per-level 2×2 DiD.
@@ -217,19 +217,17 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   `ATT(0) = 0`: `ACRT(d_j) = [ATT(d_j) - ATT(d_{j-1})]/(d_j - d_{j-1})`. At the lowest positive dose
   this references the zero-dose baseline, `ACRT(d_1) = ATT(d_1)/d_1`, so a single positive dose
   (`J = 1`, e.g. binary `D in {0,1}`) gives `ACRT(d_1) = ATT(d_1)/d_1` and, for `d_1 = 1`, the
-  documented binary identity `ACRT = ATT`. **reg vs dr:** the constant DR augmentation cancels in the
-  `j >= 2` adjacent differences (reg/dr share `ACRT(d_j)` point+SE there), but `ACRT(d_1)` references
-  the fixed baseline `ATT(0) = 0`, so reg and dr differ at `ACRT(d_1)` by `eta_cont/d_1` (the dr
-  influence function carries the augmentation variance there). R `contdid` v0.1.0 does not implement
+  documented binary identity `ACRT = ATT`. **reg vs dr:** both share
+  `ACRT(d_j)` and its SE for `j >= 2`, but `ACRT(d_1)` references the fixed baseline `ATT(0) = 0`, so
+  they differ there by `eta_cont/d_1`. R `contdid` v0.1.0 does not implement
   the discrete path (§9, "Current limitations"), so there is no external R anchor — validated R-free
   (REGISTRY § ContinuousDiD Note #6).
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
-  SE of `ATT(d_j)` is the per-level 2×2 DiD SE on unweighted fits without covariates and with a
+  SE of `ATT(d_j)` is the per-level 2×2 DiD SE with a leverage correction (§6) on unweighted fits without covariates and with a
   single post-treatment cell (except where the cell's control-side variance is not identified, §6,
   and at a level held by a single unit, which adds the plug-in variance of its error, §6);
-  under `dr` a cell has one augmentation, estimated over all its treated units, so its SEs are not
-  those of a separate DR 2×2 DiD at each level;
+  with covariates the levels come from the regression described in §6;
   with several cells the curve averages them and several cohorts add the cohort-share term (§6). With survey weights the analytical SE is the
   square root of the design-based variance of the once-weighted per-unit influence function, under Taylor
   linearization or replicate weights (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
@@ -276,11 +274,13 @@ Algorithm for sieve dimension selection:
 
 ### 5.4 Summary parameter estimation
 
-**ATT^{glob} (binarized DiD)**: Under SPT (Eq. 4.6):
+**ATT^{loc} (binarized DiD)**: Without covariates, under PT:
 ```
-ATT^{glob} = E[Delta Y | D > 0] - E[Delta Y | D = 0]
+ATT^{loc} = E[Delta Y | D > 0] - E[Delta Y | D = 0]
 ```
-Simple difference in means between any-treated and untreated.
+Simple difference in means between any-treated and untreated, printed by `summary()` as
+`ATT_loc`. It equals `ATT^{glob}` under SPT (Eq. 4.6). With `covariates=` the `reg` or `dr`
+adjustment replaces the simple difference, and the two can differ (REGISTRY ContinuousDiD Note #19).
 
 **ACRT^{glob} (plug-in)**:
 ```
@@ -393,7 +393,7 @@ library keeps the point estimates (unless the covariate identification rule belo
 cell's control side enters, it reports NaN inference and warns once. Those targets are:
 
 - the overall ATT, ATT(d) and the event-study bins, always;
-- every ACRT target with covariates, or when the spline design is rank-deficient;
+- without covariates, every ACRT target when the spline design is rank-deficient;
 - on a discrete treatment, ACRT(d_1) and ACRT^{glob}.
 
 Controls in a certainty or full-census stratum are exempt, since their design variance is zero.
@@ -403,7 +403,7 @@ The full rule is REGISTRY § ContinuousDiD Deviation #11.
 
 A treated unit at leverage 1 in a cell's dose-response regression - the only unit of its cohort
 at a discrete dose level, or the only one that identifies part of the spline (for example one unit
-above the highest interior knot) - has a zero residual, so the influence function carries none of
+above the highest interior knot) or, with covariates, a covariate slope at its dose - has a zero residual, so the influence function carries none of
 its error. A cohort's only treated unit also has a zero binarized-ATT score. The library adds a
 separate plug-in term for each such unit: its exact loading on each target (the derivative of the
 target with respect to its outcome change) times an error SD pooled from the cell's other treated
@@ -422,6 +422,23 @@ ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too 
 with no singleton stratum) gets no term. Under `lonely_psu="adjust"` with singleton strata the
 grand-mean centering gives such a unit a small positive factor, and its term is added with it. Under PSU clustering or replicate weights no term is added, and those standard errors
 are usually understated. The fit warns in every case. See REGISTRY § ContinuousDiD Note #14.
+
+### Doses where a few units determine the curve (library rule)
+
+Below leverage 1 the dose regression still follows a unit of high leverage, so its residual is smaller than
+its error. This happens at the highest of skewed doses, at an isolated dose, and at a dose level with few
+units. The standard errors of ATT(d), ACRT(d) and ACRT^{glob} take a treated unit's error variance as `r^2 /
+(1 - h) + h s^2`, with `h` its leverage and `s^2` the error variance pooled as in the previous section. The
+first part enters the influence function (HC2); the second is a separate term, combined over a cohort's
+post-treatment cells with the correlation of their residuals. Where nothing estimates `s^2`, HC3 is used.
+The part with `s^2` assumes the same noise at all doses, so intervals at such doses are too narrow if the
+noise is larger there. The combination over cells assumes that the errors of all of a cohort's units
+correlate over time in the same way, so intervals are too narrow where the unit that determines the curve
+has more persistent errors than the others. A unit that is a not-yet-treated control in
+earlier cells is treated as independent of its later role. Survey designs with strata, a
+finite-population correction, PSUs or replicate weights get no correction (designs with weights only do), and
+their standard errors at such doses are too small (#1290). The overall ATT and the event study
+do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.
 
 ### Cells whose treated-side variance is not identified (library rule)
 
@@ -452,28 +469,63 @@ ATT was 1.57 against a true 2.47, the same under `x`, `x + 2` and `3x`.
 
 The library finds those units exactly (integer arithmetic on the covariates as given: a profile
 some control shares, or one on the controls' dependency, is kept; any departure from it is
-flagged) together with the shifts their counterfactual can take, and withholds by fixed rules
-decided from those exact shifts and the dose levels and counts:
+flagged) together with the shifts their counterfactual can take:
 
-- a shift common to every treated unit moves the levels (ATT(d), the overall ATT); on the spline
-  path it leaves every slope, and on the discrete path every slope but the lowest level's (measured
-  from the fixed baseline);
-- on the spline path any other shift withholds the whole curve and the overall ACRT;
-- on the discrete path a level's ATT is withheld when its mean shift is nonzero, its ACRT when that
-  mean differs from the level below, and the overall ACRT when the shifts do not cancel in it
-  exactly; a level whose units do not share one shift withholds the inference of what it enters;
-- the overall ATT keeps its estimate when the shifts sum to zero, with its inference withheld
-  unless the shift is common.
+- the overall ATT is withheld when the shifts do not sum to zero, and keeps its estimate with NaN
+  inference when they do but are not the same for every treated unit; under `dr` the propensity
+  model has no overlap there, so the overall ATT is withheld and that model is not fitted;
+- the dose curve uses the controls only through the overall ATT (next section), so every `ATT(d)`
+  follows it, and on the discrete path the lowest level's slope (measured from the fixed baseline)
+  and the overall ACRT; all other slopes are kept, under `reg` and `dr`.
 
-A withheld estimate is NaN with NaN inference. Under `dr` the propensity model has no overlap
-there, so such a cell is withheld whole and the propensity model is not fitted. Aggregates,
-event-study bins and `group_time_effects` follow the cells; one warning names the cells and
-covariates. A cell is also withheld whole, under `reg` and `dr`, when covariates are so nearly
-collinear among the controls that the control regression drops a direction in which they differ,
-which has its own warning. A duplicate up to rounding (the same covariate in other units) is dropped
-without effect and still reported, except that near the rank cutoff (a ratio of about `1e-7`) it can
-change which columns are kept and so withhold the cell, with the warning. See REGISTRY ContinuousDiD Note #17 and
+A withheld estimate is NaN with NaN inference. Aggregates, event-study bins and
+`group_time_effects` follow the cells; one warning names the cells and covariates. The same targets
+are withheld when covariates are so nearly collinear among the controls that the control regression
+drops a direction in which they differ, which has its own warning. A duplicate up to rounding (the
+same covariate in other units) is dropped without effect and still reported, except that near the
+rank cutoff (a ratio of about `1e-7`) it can change which columns are kept and so withhold these
+targets, with the warning. See REGISTRY ContinuousDiD Note #17 and
 `benchmarks/python/cdid_covariate_identification_repro.py`.
+
+### The dose curve with covariates (library extension)
+
+Under conditional parallel trends and conditional strong parallel trends (CGBS supplementary
+appendix SE.3) the effect at given covariates is identified,
+`ATT_x(d) = E[Delta Y | X = x, D = d] - E[Delta Y | X = x, D = 0]`. The reported curve averages it over
+the covariates of all treated units, `ATT(d) = E[ATT_X(d) | D > 0]` (Hettinger et al. 2025,
+arXiv 2401.14355). The library estimates it with a linear regression among the treated units of the
+outcome change on the dose basis and its products with the centred covariates, that is, with a
+separate covariate slope for each dose level or spline term:
+
+- the shape of the curve and its slopes come from this regression, evaluated at the average treated
+  covariates; they use no control;
+- the level comes from the overall ATT (`reg` or `dr`), whose adjustment uses the controls.
+
+Averaging the units at each dose with their own covariates instead would give `ATT(d|d)`, and slopes
+that mix the dose response with the change in covariates, whenever the effect varies with a
+covariate related to the dose. This is what the library reported through version 4.4.0 (issue #1307).
+
+What to know when using it:
+
+- The overall ATT averages the effects of the doses units received. It can differ from the
+  average of the reported `ATT(D_i)` when the effect varies with covariates that are related to the
+  dose.
+- `dr` is doubly robust for the control trend only. The treated regression is linear in the
+  covariates: for an effect curved in a covariate, add its square.
+- **Overlap.** Averaging over all treated units needs units at every dose with the covariates found
+  among them. Where the units at a dose cover only part of those values, `ATT(d)` extrapolates the
+  linear model, under `reg` and `dr` alike. Compare the covariates across doses before reading the curve. With
+  discrete doses a warning names the doses whose units do not surround the average treated covariates; the
+  estimates are kept. Spline fits are not checked.
+- `ATT(d)` needs every covariate slope at `d`. A category missing at a dose, too few treated units for
+  the covariates (a spline cell needs about `K (1 + p)` units for `K` basis functions and `p`
+  covariates: 20 for the default cubic with 4), or treated covariates that are nearly collinear
+  withhold the targets concerned, in the cell and in the aggregates that use it. A warning names the
+  cohorts, doses and reason; `rank_deficient_action="error"` raises. The overall ATT and the event
+  study stay. Merge rare categories, drop a covariate, use `degree=1`, or leave a small cohort out.
+- The separate slopes cost precision when the effect does not vary with the covariates.
+
+See REGISTRY ContinuousDiD Note #19 and `benchmarks/python/cdid_covariate_curve_repro.py`.
 
 ### Doses outside a cohort's dose range (library rule)
 
@@ -658,13 +710,14 @@ can be meaningfully aggregated.
 8. CCK nonparametric estimation
 9. Uniform confidence bands
 10. Covariates support — **implemented** for outcome-regression (`reg`) and doubly-robust (`dr`)
-   under conditional parallel trends (`covariates=`, `estimation_method=`). Each `(g,t)` cell replaces
-   the unconditional control mean with a covariate-adjusted counterfactual (`reg`:
-   `ΔY_i − X_i'γ̂`; `dr`: additionally minus the DRDID augmentation `η̄_cont`); the B-spline dose
-   layer is unchanged. On the single-cell validation panels, scalar `att` + SE match
+   under conditional parallel trends (`covariates=`, `estimation_method=`). Each `(g,t)` cell's overall
+   ATT replaces the unconditional control mean with a covariate-adjusted counterfactual (`reg`:
+   `ΔY_i − X_i'γ̂`; `dr`: additionally minus the DRDID augmentation `η̄_cont`); the dose curve comes from a
+   regression among the treated with a separate covariate slope per dose term (§6). On the single-cell validation panels, scalar `att` + SE match
    `DRDID::reg_did_panel` / `drdid_panel` (they need not where a control is fitted exactly, so the control-side variance is not identified, or for a cohort's only treated unit, whose error adds a plug-in variance - §6). `ipw`
-   is not offered on the dose curve (its covariate adjustment is a scalar level shift → `ACRT(d)`
-   unchanged), and `covariates=` + `survey_design=` is deferred. See REGISTRY § ContinuousDiD
+   is not offered on the dose curve (it has no outcome regression to separate the covariates' part of
+   the treated outcomes from the dose's), and `covariates=` + `survey_design=` is deferred. See REGISTRY
+   § ContinuousDiD Note #19 and
    Note #5.
 
 ### Defer

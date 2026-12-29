@@ -1,12 +1,13 @@
 import warnings
 from dataclasses import replace
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import uncovered_covariates, uncovered_message
 from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff._working_names import _unused_names
@@ -700,7 +701,7 @@ class LPDiD(BaseEstimator):
         rhs_columns=None,
         absorb_columns=None,
         wn,
-    ) -> Dict[str, Optional[float]]:
+    ) -> Dict[str, Any]:
         if response_column is None:
             response_column = wn["_long_diff"]
         rhs_columns = list(rhs_columns or [])
@@ -797,6 +798,21 @@ class LPDiD(BaseEstimator):
             absorb_levels=absorb_levels,
             wn=wn,
         )
+
+        # No number when the clean controls do not cover the treated rows. ``fit``
+        # turns "uncovered" into one warning.
+        uncovered = uncovered_covariates(
+            treated_features.to_numpy(dtype=float),
+            control_features.to_numpy(dtype=float),
+            control_features.columns.tolist(),
+        )
+        if uncovered is not None:
+            n_time = len(time_levels) - 1 if time_levels else 0
+            time_names = control_features.columns[len(rhs_columns) : len(rhs_columns) + n_time]
+            named = [name for name in uncovered if name not in time_names] or list(uncovered)
+            if self.rank_deficient_action == "error":
+                raise ValueError(uncovered_message(type(self).__name__, [(None, named)]))
+            return {**empty_result, "n_obs": n_obs, "uncovered": named}
 
         control_design = np.column_stack(
             [np.ones(len(controls), dtype=float), control_features.to_numpy(dtype=float)]
@@ -1759,13 +1775,6 @@ class LPDiD(BaseEstimator):
             # re-checks below; this just moves the public error before first access.
             if not isinstance(survey_design, SurveyDesign):
                 raise TypeError("survey_design must be a SurveyDesign instance")
-            for _col in self._survey_columns(survey_design):
-                if isinstance(_col, str) and (_col.startswith("_") or _col == "horizon"):
-                    raise ValueError(
-                        f"survey_design column '{_col}' collides with an LPDiD "
-                        "reserved/internal name (names starting with '_' or named "
-                        "'horizon' are reserved by the estimator); rename it."
-                    )
             resolved_panel, _, _, _ = _resolve_survey_for_fit(survey_design, data, "analytical")
             if resolved_panel.weight_type != "pweight":
                 raise ValueError(
@@ -1847,6 +1856,7 @@ class LPDiD(BaseEstimator):
         event_study = None
         pooled = None
         lone_sides: Dict[Union[int, str], LoneSide] = {}
+        uncovered: List[Tuple[str, List[str]]] = []
 
         event_study_df: Optional[Dict[int, float]] = None
         pooled_df: Optional[Dict[str, float]] = None
@@ -1884,6 +1894,9 @@ class LPDiD(BaseEstimator):
                 _lone = estimate.pop("lone_side", None)
                 if _lone is not None:
                     lone_sides[horizon] = _lone
+                _names = estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"horizon {horizon}", _names))
                 _df_h = estimate.pop("df", None)
                 if _df_h is not None:
                     event_study_df[horizon] = float(_df_h)
@@ -1933,6 +1946,9 @@ class LPDiD(BaseEstimator):
                 _lone = _estimate.pop("lone_side", None)
                 if _lone is not None:
                     lone_sides[_window] = _lone
+                _names = _estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"the pooled {_window} window", _names))
             _pre_df = pre_estimate.pop("df", None)
             _post_df = post_estimate.pop("df", None)
             pooled_df = {
@@ -1952,6 +1968,12 @@ class LPDiD(BaseEstimator):
                 ]
             )
 
+        if uncovered:
+            warnings.warn(
+                uncovered_message(type(self).__name__, uncovered, what="estimate(s)"),
+                UserWarning,
+                stacklevel=2,
+            )
         warn_lone_sides(
             type(self).__name__,
             lone_sides,

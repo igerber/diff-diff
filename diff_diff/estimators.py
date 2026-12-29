@@ -28,7 +28,9 @@ from diff_diff.linalg import (
     LinearRegression,
     _absorbed_fe_vcov_scale,
     _expand_vcov_with_nan,
+    _format_dropped_columns,
     _kept_positions,
+    _unidentified_effects,
     compute_r_squared,
     solve_ols,
 )
@@ -178,7 +180,7 @@ class DifferenceInDifferences(BaseEstimator):
           ``conley_coords=(lat_col, lon_col)``, ``conley_cutoff_km=<float>``,
           and ``conley_lag_cutoff=<int>`` on the constructor; pass
           ``unit=<col>`` as a fit-time kwarg to :meth:`fit` (NOT on
-          ``__init__``; unused unless Conley is set; not part of
+          ``__init__``; required with Conley; not part of
           ``get_params()`` / ``set_params()``), and on a panel with more than
           two periods ``time=<calendar col>``. The block-decomposed panel
           sandwich (matches R ``conleyreg`` with ``lag_cutoff > 0``) sums
@@ -224,7 +226,7 @@ class DifferenceInDifferences(BaseEstimator):
         and ``conley_lag_cutoff=<int>`` on the constructor; the ``unit``
         identifier (and, on a panel with more than two periods, the calendar
         column ``time``) is passed as a fit-time arg to ``fit(...)`` (NOT on
-        ``__init__``) - ``unit`` is unused unless ``vcov_type="conley"`` and is
+        ``__init__``) - ``unit`` is required only with ``vcov_type="conley"`` and is
         therefore not part of ``get_params()`` / ``set_params()`` (which
         return constructor-arg dicts). The block-decomposed panel sandwich
         (matching R ``conleyreg`` with ``lag_cutoff > 0``) sums within-period
@@ -438,7 +440,8 @@ class DifferenceInDifferences(BaseEstimator):
             ``set_params()`` (which return constructor-arg dicts).
             With any ``vcov_type`` it also tells the fit when the treated or the
             comparison side is a single unit: inference is then NaN, with a warning.
-            It has no other effect unless ``vcov_type`` is ``"conley"``.
+            If supplied, ``unit`` must name a column in ``data`` for every
+            variance option. An unknown name raises ``ValueError``.
         time : str, optional
             Name of the calendar period column, for ``vcov_type="conley"`` only
             (``ValueError`` otherwise). The Conley sandwich sums spatial pairs within a
@@ -464,6 +467,10 @@ class DifferenceInDifferences(BaseEstimator):
             point estimate is kept. The same holds, with a
             ``UserWarning``, when the treated or the comparison side rests on one
             cluster or unit. Fits with replicate weights are not checked for that.
+            When a covariate or fixed effect duplicates the treatment effect,
+            alone or together with other columns, the effect is not identified:
+            the estimate and its inference are NaN, with one ``UserWarning``
+            unless ``rank_deficient_action="silent"``.
 
         Raises
         ------
@@ -527,12 +534,14 @@ class DifferenceInDifferences(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             key_columns=keys,
-            # The unit column identifies units only for the panel Conley sandwich.
+            # Only the panel Conley sandwich requires the unit column.
             unit=unit if self.vcov_type == "conley" else None,
         )
 
         # Validate inputs
         self._validate_data(data, outcome, treatment, time, covariates)
+        if unit is not None and unit not in data.columns:
+            raise ValueError(f"Unit column '{unit}' not found in data")
 
         # Validate binary variables BEFORE any transformations
         validate_binary(data[treatment].values, "treatment")
@@ -967,9 +976,17 @@ class DifferenceInDifferences(BaseEstimator):
         fitted = reg.fitted_values_
         assert coefficients is not None
         att = coefficients[att_idx]
+        # A covariate or dummy that duplicates the interaction can be the column left out:
+        # the interaction then has a finite coefficient, the sum of both effects.
+        att_unidentified = bool(
+            _unidentified_effects(X, coefficients, [att_idx], survey_weights)[0]
+        )
 
+        # Nothing to judge when the effect is withheld below (None: no screen)
         screen = RoundingScreen(
-            outcome_scale(
+            None
+            if att_unidentified
+            else outcome_scale(
                 [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
             )
         )
@@ -1122,30 +1139,49 @@ class DifferenceInDifferences(BaseEstimator):
                 survey_metadata.df_survey = reg.survey_df_
 
         withheld_reason = None
-        _unit = unit if unit is not None and unit in data.columns else None
-        _effects = [*(absorb or []), *(fixed_effects or [])]
-        lone = two_by_two(
-            data[treatment].to_numpy(),
-            data[time].to_numpy(),
-            sampling_levels(
-                unit=(_unit, data[_unit]) if _unit is not None else None,
-                cluster=(user_cluster, data[user_cluster]) if user_cluster is not None else None,
-                psu=getattr(resolved_survey, "psu", None),
-                survey=resolved_survey is not None,
-                conley=self.vcov_type == "conley",
-            ),
-            weights=survey_weights,
-            effects=(
-                [data[c] for c in _effects] if np.isfinite(att) and not _uses_replicate else []
-            ),
-            design=resolved_survey,
-        )
-        # A replicate design does not say which units its replicates resample.
-        if lone.withheld and not _uses_replicate:
-            se, _inference_df_used = np.nan, None
+        if att_unidentified:
+            if self.rank_deficient_action == "warn":
+                dropped = _format_dropped_columns(np.flatnonzero(np.isnan(coefficients)), var_names)
+                warnings.warn(
+                    "Treatment effect cannot be identified due to collinearity. "
+                    f"Dropped columns: {dropped}. The data cannot separate "
+                    f"'{att_var_name}' from the other columns, for example because a "
+                    "covariate equals it. The estimate and its inference are NaN. "
+                    "Check your data structure and model specification.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            assert vcov is not None
+            coefficients, vcov = coefficients.copy(), vcov.copy()
+            coefficients[att_idx] = vcov[att_idx, :] = vcov[:, att_idx] = np.nan
+            att, se, _inference_df_used = np.nan, np.nan, None
             t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
-            withheld_reason = lone.withheld["overall"].reason
-            lone.warn(type(self).__name__, {"overall": "the overall ATT"})
+        else:
+            _effects = [*(absorb or []), *(fixed_effects or [])]
+            lone = two_by_two(
+                data[treatment].to_numpy(),
+                data[time].to_numpy(),
+                sampling_levels(
+                    unit=(unit, data[unit]) if unit is not None else None,
+                    cluster=(
+                        (user_cluster, data[user_cluster]) if user_cluster is not None else None
+                    ),
+                    psu=getattr(resolved_survey, "psu", None),
+                    survey=resolved_survey is not None,
+                    conley=self.vcov_type == "conley",
+                ),
+                weights=survey_weights,
+                effects=(
+                    [data[c] for c in _effects] if np.isfinite(att) and not _uses_replicate else []
+                ),
+                design=resolved_survey,
+            )
+            # A replicate design does not say which units its replicates resample.
+            if lone.withheld and not _uses_replicate:
+                se, _inference_df_used = np.nan, None
+                t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
+                withheld_reason = lone.withheld["overall"].reason
+                lone.warn(type(self).__name__, {"overall": "the overall ATT"})
         se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
         if screen.withheld:
             _inference_df_used = None
@@ -2228,6 +2264,22 @@ class DifferenceInDifferences(BaseEstimator):
             conley_lag_cutoff=self.conley_lag_cutoff,
         )
 
+        # A period whose interaction is tied to a column that was left out is not
+        # identified, although its own coefficient can be finite (see the static fit).
+        unidentified = [
+            p
+            for p, lost in zip(
+                non_ref_periods,
+                _unidentified_effects(
+                    X,
+                    coefficients,
+                    [interaction_indices[p] for p in non_ref_periods],
+                    survey_weights,
+                ),
+            )
+            if lost
+        ]
+
         # Compute survey vcov if applicable
         _n_valid_rep_mp = None
         if _use_survey_vcov and _uses_replicate_mp and absorb:
@@ -2301,7 +2353,8 @@ class DifferenceInDifferences(BaseEstimator):
             # No absorb + replicate: X is fixed, use compute_replicate_vcov directly
             from diff_diff.survey import compute_replicate_vcov
 
-            _effect_cols = list(interaction_indices.values())
+            # A period that is withheld below does not decide which replicates count.
+            _effect_cols = [c for p, c in interaction_indices.items() if p not in unidentified]
             nan_mask = np.isnan(coefficients)
             if np.any(nan_mask):
                 kept_cols = np.where(~nan_mask)[0]
@@ -2565,6 +2618,23 @@ class DifferenceInDifferences(BaseEstimator):
         es_df_used: Dict[Any, float] = {}
 
         assert vcov is not None
+        if unidentified:
+            if self.rank_deficient_action == "warn":
+                dropped = _format_dropped_columns(np.flatnonzero(np.isnan(coefficients)), var_names)
+                warnings.warn(
+                    f"Treatment effects of period(s) {', '.join(map(str, unidentified))} cannot "
+                    f"be identified due to collinearity. Dropped columns: {dropped}. The data "
+                    "cannot separate them from the other columns, for example because a "
+                    "covariate equals treated x post. Their estimates and inference are NaN. "
+                    "Check your data structure and model specification.",
+                    UserWarning,
+                    stacklevel=2 + _frame_offset,
+                )
+            lost_cols = [interaction_indices[p] for p in unidentified]
+            coefficients, vcov = coefficients.copy(), vcov.copy()
+            coefficients[lost_cols] = np.nan
+            vcov[lost_cols, :] = np.nan
+            vcov[:, lost_cols] = np.nan
         for period in non_ref_periods:
             idx = interaction_indices[period]
             effect = coefficients[idx]

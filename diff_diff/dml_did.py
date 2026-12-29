@@ -42,6 +42,7 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._crossfit import (
     DegenerateFoldError,
+    FoldAssignment,
     _fit_subset,
     _fold_loss,
     _predict_subset,
@@ -236,16 +237,22 @@ def _validate_seed(seed: Any) -> Optional[int]:
     return int(seed)
 
 
-def _fold_clusters(psu: np.ndarray, has_weight: np.ndarray) -> np.ndarray:
-    """PSU labels of a cell's units for :func:`assign_folds`.
-
-    ``has_weight`` says, per unit, whether its PSU holds a positive-weight unit
-    anywhere in the design. A PSU without one adds nothing to a training set, so
-    it must not count as a fold member: its units join another PSU's fold.
-    """
-    if has_weight.all():
-        return psu
-    return np.where(has_weight, psu, psu[has_weight][0])
+def _assign_psu_folds(
+    psu: np.ndarray,
+    weights: Optional[np.ndarray],
+    n_folds: int,
+    rng: np.random.Generator,
+) -> FoldAssignment:
+    """Draw cohesive folds using only PSUs with weight in this comparison."""
+    if weights is not None:
+        active = np.unique(psu[weights > 0])
+        if active.size < 2:
+            raise ValueError("Cross-fitting needs at least 2 PSUs with positive weight in the cell")
+        n_folds = min(n_folds, int(active.size))
+        # Keep every row for design-based inference. A PSU with no weight
+        # here joins an active PSU's fold, even if it contributes elsewhere.
+        psu = np.where(np.isin(psu, active), psu, active[0])
+    return assign_folds(len(psu), n_folds, rng=rng, cluster_ids=psu)
 
 
 class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, BaseEstimator):
@@ -282,7 +289,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         ``"linear"``, ``"ridge"``, ``"sieve"``, or ANY object with
         ``fit``/``predict`` (the regressor protocol).
     n_folds : int, default 5
-        Cross-fitting folds K (DML2; per-cell assignment).
+        Cross-fitting folds K (DML2, per-cell assignment). With a declared
+        survey design and PSU-cohesive folds, each cell uses at most as
+        many folds as PSUs with positive weight in that cell.
     control_group : str, default "never_treated"
         ``"never_treated"`` or ``"not_yet_treated"`` (CS semantics).
     anticipation : int, default 0
@@ -1229,15 +1238,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         try:
             if use_psu_folds and resolved_survey_unit is not None:
-                folds = assign_folds(
-                    n_cell,
+                folds = _assign_psu_folds(
+                    np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    w_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
-                    rng=rng,
-                    cluster_ids=_fold_clusters(
-                        np.asarray(resolved_survey_unit.psu)[cell_idx],
-                        precomputed["psu_has_weight"][cell_idx],
-                    ),
+                    rng,
                 )
+                diagnostics["n_folds"] = folds.n_folds
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell)
         except ValueError as exc:
@@ -2305,15 +2312,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         try:
             if use_psu_folds and resolved_survey_unit is not None:
-                folds = assign_folds(
-                    n_cell,
+                folds = _assign_psu_folds(
+                    np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    w_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
-                    rng=rng,
-                    cluster_ids=_fold_clusters(
-                        np.asarray(resolved_survey_unit.psu)[cell_idx],
-                        precomputed["psu_has_weight"][cell_idx],
-                    ),
+                    rng,
                 )
+                diagnostics["n_folds"] = folds.n_folds
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell + 2.0 * T_cell)
         except ValueError as exc:
@@ -2897,7 +2902,6 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     resolved_survey_unit.psu[resolved_survey_unit.weights > 0]
                 )
                 _n_psu_weighted = int(_weighted_psus.size)
-                precomputed["psu_has_weight"] = np.isin(resolved_survey_unit.psu, _weighted_psus)
                 if _n_psu_weighted < 2:
                     raise ValueError(
                         f"DMLDiD: only one of the {_n_psu_global} PSUs of the "
@@ -2992,6 +2996,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             raise ValueError(
                 "Could not estimate any group-time effects. "
                 "Check that data has sufficient observations."
+            )
+
+        n_reduced = sum(
+            diag.get("n_folds", effective_n_folds) < effective_n_folds
+            for diag in cross_fit_diagnostics.values()
+        )
+        if n_reduced:
+            warnings.warn(
+                f"DMLDiD: {n_reduced} (group, time) cell(s) used fewer than "
+                f"{effective_n_folds} folds because fewer PSUs had positive weight "
+                "in those cells. See cross_fit_diagnostics for each fold count.",
+                UserWarning,
+                stacklevel=2,
             )
 
         # Consolidated skip warning (fires only when >= 1 cell survives).

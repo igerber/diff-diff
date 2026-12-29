@@ -13899,6 +13899,145 @@ class TestHeterogeneityWithinCohorts:
         hits = [m for m in messages if "heterogeneity: no standard error for" in m]
         assert len(hits) == 1 - inference
 
+    @staticmethod
+    def _replicate_factors(method, n_rep=16):
+        """Factors by PSU for 24 PSUs, two per stratum, and the design options."""
+        from scipy.linalg import hadamard
+
+        stratum, sign = np.arange(24) // 2, np.where(np.arange(24) % 2, -1, 1)
+        own, same = np.eye(24) > 0, stratum[:, None] == stratum
+        options = {"replicate_method": method}
+        if method == "JK1":
+            return np.where(own, 0, 24 / 23), 23 / 24, options
+        if method == "JKn":
+            options["replicate_strata"] = list(stratum)
+            return np.where(own, 0, np.where(same, 2.0, 1.0)), 1 / 2, options
+        if method == "SDR":
+            h = hadamard(32)[1:]
+            pairs = h[np.arange(24)] - h[np.arange(1, 25)]
+            return 1 + pairs / 2**1.5, 4 / 32, options
+        half = sign[:, None] * hadamard(n_rep)[1 + stratum % (n_rep - 1)]
+        if method == "BRR":
+            return 1 + half, 1 / n_rep, options
+        return 1 + 0.7 * half, 1 / (n_rep * 0.49), {**options, "fay_rho": 0.3}
+
+    @staticmethod
+    def _replicate_fit(factors, exposed, options, combined=True, digits=None):
+        """36 switchers and 12 never-treated groups, two groups per PSU."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0011": 36, "0000": 12}, noise=1.0, seed=3)
+        # Three switchers in four, so that every PSU has one
+        data["group"] = data["group"].map(
+            dict(enumerate(sorted(range(48), key=lambda g: (g % 4 == 3, g))))
+        )
+        group = data["group"].to_numpy()
+        data["z"] = np.isin(group, exposed).astype(float)
+        weights = 1.0 + 0.37 * (group % 7)
+        names = [f"r{i}" for i in range(factors.shape[1])]
+        replicates = factors[group // 2] * (weights[:, None] if combined else 1.0)
+        if digits:
+            replicates = np.array([float(f"%.{digits}g" % v) for v in replicates.ravel()])
+            replicates = replicates.reshape(len(data), -1)
+        data = data.assign(pw=weights).join(
+            pd.DataFrame(replicates, columns=names, index=data.index)
+        )
+        results, messages = _ms_fit(
+            data,
+            L_max=1,
+            est_kwargs={"by_path": 1},
+            heterogeneity="z",
+            survey_design=SurveyDesign(
+                weights="pw", replicate_weights=names, combined_weights=combined, **options
+            ),
+        )
+        hits = [m for m in messages if "heterogeneity: no standard error for" in m]
+        rows = [results.heterogeneity_effects[1], results.path_heterogeneity_effects[(0, 1)][1]]
+        return rows, hits, data
+
+    @pytest.mark.parametrize("method", ["JK1", "JKn", "BRR", "Fay", "SDR"])
+    @pytest.mark.parametrize("exposed", [[0, 1], [0, 2], [0, 4], [0, 1, 4]])
+    def test_no_inference_from_one_psu_with_replicate_weights(self, method, exposed):
+        """Groups 0 and 1 share a PSU: with the covariate only they, no
+        replicate shows how their outcomes vary. Group 2 is in the other PSU of
+        their stratum, group 4 in another stratum. The standard error that
+        remains is that of the replicates of the weighted scores."""
+        factors, scale, options = self._replicate_factors(method)
+        rows, hits, data = self._replicate_fit(factors, exposed, options)
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        w = data.groupby("group")["pw"].first().to_numpy()
+        switcher = np.arange(48) % 4 < 3
+        z, change = np.isin(np.arange(48), exposed), y[:, 2] - y[:, 1]
+        score = np.zeros(48)
+        beta = 0.0
+        for arm, sign in ((switcher & z, 1), (switcher & ~z, -1)):
+            mean = np.average(change[arm], weights=w[arm])
+            beta += sign * mean
+            score[arm] = sign * w[arm] * (change[arm] - mean) / w[arm].sum()
+        moved = score @ (factors[np.arange(48) // 2] - 1)
+        for entry in rows:
+            assert entry["beta"] == pytest.approx(beta, rel=1e-9)
+            if exposed == [0, 1]:
+                assert_nan_inference({**entry, "effect": entry["beta"]})
+            else:
+                assert entry["se"] == pytest.approx(np.sqrt(scale * moved @ moved), rel=1e-9)
+                assert 0 < entry["p_value"] < 1
+        assert len(hits) == (exposed == [0, 1])
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"combined": False}, {"digits": 6}, {"digits": 4}, {"mse": False}]
+    )
+    def test_one_psu_in_other_forms_of_replicate_weights(self, kwargs):
+        factors, _, options = self._replicate_factors("JK1")
+        options.update({k: v for k, v in kwargs.items() if k == "mse"})
+        form = {k: v for k, v in kwargs.items() if k != "mse"}
+        for exposed, inference in (([0, 1], False), ([0, 4], True)):
+            rows, hits, _ = self._replicate_fit(factors, exposed, options, **form)
+            assert [np.isfinite(entry["p_value"]) for entry in rows] == [inference] * 2
+            assert len(hits) == (not inference)
+
+    def test_psus_with_the_same_replicate_factors(self):
+        """With 8 replicates, the first PSUs of strata 0 and 7 have the same BRR
+        factors: the replicates see only the sum of their scores, which is
+        zero when they alone have the covariate. With 16 they differ."""
+        for n_rep, inference in ((8, False), (16, True)):
+            factors, _, options = self._replicate_factors("BRR", n_rep)
+            assert (factors[0] == factors[14]).all() == (not inference)
+            rows, hits, _ = self._replicate_fit(factors, [0, 28], options)
+            assert [np.isfinite(entry["p_value"]) for entry in rows] == [inference] * 2
+            assert len(hits) == (not inference)
+
+    @pytest.mark.parametrize("mse", [True, False])
+    def test_replicates_with_scale_zero_do_not_tell_psus_apart(self, mse):
+        """Grouped JK1 drops PSUs 0 and 1 together. Two more columns drop them
+        one at a time, but have scale zero, so the variance does not use them."""
+        dropped = np.arange(24)[:, None] // 3 == np.arange(8)
+        alone = np.arange(24)[:, None] == np.arange(2)
+        factors = np.hstack([np.where(dropped, 0, 8 / 7), np.where(alone, 0, 1.0)])
+        for scale, inference in ((0.0, False), (1.0, True)):
+            options = {"replicate_method": "JK1", "mse": mse}
+            options["replicate_rscales"] = [1.0] * 8 + [scale] * 2
+            rows, hits, _ = self._replicate_fit(factors, [0, 2], options)
+            assert [np.isfinite(entry["p_value"]) for entry in rows] == [inference] * 2
+            assert all(np.isfinite(entry["beta"]) for entry in rows)
+            assert len(hits) == (not inference)
+
+    @pytest.mark.parametrize("mse", [True, False])
+    def test_inference_when_no_replicate_moves_the_one_psu(self, mse):
+        """The exposed switchers' stratum adds no variance: its replicates have
+        scale zero, or it has none (a PSU drawn with certainty)."""
+        factors, _, options = self._replicate_factors("JKn")
+        options["mse"] = mse
+        zero = {**options, "replicate_rscales": [0.0] * 2 + [0.5] * 22}
+        left_out = {**options, "replicate_strata": options["replicate_strata"][2:]}
+        ses = []
+        for f, design in ((factors, zero), (factors[:, 2:], left_out)):
+            rows, hits, _ = self._replicate_fit(f, [0, 1], design)
+            assert not hits
+            assert all(0 < entry["p_value"] < 1 for entry in rows)
+            ses.append(rows[0]["se"])
+        assert ses[0] == pytest.approx(ses[1], rel=1e-9)
+
     @pytest.mark.parametrize(
         "lonely, population, inference",
         [
