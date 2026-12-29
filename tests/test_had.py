@@ -5920,3 +5920,217 @@ class TestStaggeredFilterDomainEstimation:
         df.loc[df["unit"] == 0, "stratum"] = np.nan
         with pytest.raises(ValueError, match="missing values"):
             self._fit(df)
+
+
+class TestZeroWeightUnitsAndPanelContract:
+    """A unit with weight 0 must not decide dates or doses (issue #1325)."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.full(60, 0.5), rng.uniform(1, 2, 141)]
+        rows = [
+            (u, t, d if t >= 3 else 0.0, 2 * d * (t >= 3) + rng.normal(0, 0.1))
+            for u, d in enumerate(dose)
+            for t in (1, 2, 3, 4)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "period", "dose", "y"])
+        df["w"] = (df.unit < 200).astype(float)  # unit 200 is outside the domain
+        df["first"] = 3
+        return df
+
+    @staticmethod
+    def _fit(df, first_treat_col=None):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
+                df,
+                "y",
+                "dose",
+                "period",
+                "unit",
+                first_treat_col,
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+    @pytest.mark.parametrize(
+        "period, value, first, first_treat_col",
+        [
+            (3, 0.0, 4, None),  # later adoption date
+            (3, 0.0, 4, "first"),
+            (4, 0.0, 3, None),  # dose drops after adoption
+            (1, 1.0, 1, None),  # treated in the first period
+        ],
+    )
+    def test_event_study_ignores_zero_weight_dose_path(self, period, value, first, first_treat_col):
+        df = self._panel()
+        expected = self._fit(df)
+        outside = df.unit == 200
+        df.loc[outside & (df.period == period), "dose"] = value
+        df.loc[outside, "first"] = first
+        result = self._fit(df, first_treat_col)
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+
+    @pytest.mark.parametrize("first_treat_col", [None, "first"])
+    def test_two_period_ignores_zero_weight_dose_path(self, first_treat_col):
+        df = self._panel()
+        df = df[df.period.isin([2, 3])].copy()
+        expected = self._fit(df)
+        df.loc[(df.unit == 200) & (df.period == 2), "dose"] = 1.0
+        df.loc[df.unit == 200, "first"] = 2
+        result = self._fit(df, first_treat_col)
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+
+    @pytest.mark.parametrize("first_treat_col", [None, "first"])
+    def test_treatment_that_ends_is_refused(self, first_treat_col):
+        """The outsider's dose used to stop this fit; its own doses must do so now."""
+        df = self._panel()
+        df = df[df.period.isin([2, 3])].copy()
+        outside = df.unit == 200
+        ends = df["dose"].to_numpy().reshape(-1, 2)[:, ::-1].ravel()
+        df["dose"] = np.where(outside, df["dose"], ends)
+        df["first"] = np.where(outside, 3, 2)
+        with pytest.raises(ValueError, match="nobody is treated in the first period"):
+            self._fit(df, first_treat_col)
+
+    def test_never_treated_marker_on_periods_that_start_at_zero(self):
+        df = self._panel()
+        df["period"] -= 1
+        outside = df.unit == 200
+        df["first"] = np.where(outside, 0, 2)
+        df.loc[outside, "dose"] = 0.0
+        expected = self._fit(df, "first")
+        df.loc[outside & (df.period == 3), "dose"] = 1.0
+        before = df.copy()
+        result = self._fit(df, "first")
+        pd.testing.assert_frame_equal(df, before)
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+        assert result.survey_metadata.df_survey == expected.survey_metadata.df_survey
+
+    @pytest.mark.parametrize("outsider_adopts_late", [False, True])
+    def test_uneven_periods_warn(self, outsider_adopts_late):
+        df = self._panel()
+        if outsider_adopts_late:
+            df.loc[(df.unit == 200) & (df.period == 3), "dose"] = 0.0
+        kw = dict(survey_design=SurveyDesign(weights="w"))
+        est = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1")
+        args = ("y", "dose", "period", "unit")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            est.fit(df, *args, **kw)
+        assert not any("not one apart" in str(w.message) for w in caught)
+        df["period"] = df["period"].replace(4, 5)
+        with pytest.warns(UserWarning, match="Event times count periods") as record:
+            result = est.fit(df, *args, **kw)
+        assert result.event_times.tolist() == [-2, 0, 1]
+        (warning,) = [w for w in record if "not one apart" in str(w.message)]
+        assert warning.filename == __file__
+        assert "trends_lin" not in str(warning.message)
+
+    @pytest.mark.parametrize(
+        "labels, dtype",
+        [
+            ([1, 2, 3, 5], "int64"),
+            ([-100, -99, 32, 33], "int8"),
+            ([-(2**25), 1, 2**25, 2**26], "float32"),
+        ],
+    )
+    def test_uneven_periods_warn_about_the_trend(self, labels, dtype):
+        df = self._panel()
+        df["period"] = df["period"].map(dict(zip([1, 2, 3, 4], labels))).astype(dtype)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.warns(UserWarning, match="part of each unit's trend stays"):
+                HeterogeneousAdoptionDiD(design="mass_point").fit(
+                    df, "y", "dose", "period", "unit", trends_lin=True
+                )
+
+    def test_design_column_can_be_the_adoption_date(self):
+        df = self._panel()
+        late = df.unit >= 180
+        df["w"] = (~late).astype(float)
+        df.loc[late & (df.period == 3), "dose"] = 0.0
+        df.loc[late, "first"] = 4
+        df["stratum"], df["fpc"] = df["first"], 240.0
+        results = []
+        for strata in ("first", "stratum"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                results.append(
+                    HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
+                        *(df, "y", "dose", "period", "unit", "first"),
+                        survey_design=SurveyDesign(weights="w", strata=strata, fpc="fpc"),
+                    )
+                )
+        shared, separate = results
+        np.testing.assert_allclose(shared.se, separate.se, rtol=1e-12)
+        assert shared.survey_metadata.df_survey == separate.survey_metadata.df_survey
+
+    def test_filter_counts_and_index_labels(self):
+        """The largest dose in two cohorts: neither row order nor index labels matter."""
+        df = self._panel()
+        early = df.unit.between(40, 79)
+        df.loc[early & (df.period == 2), "dose"] = df.loc[early & (df.period == 3), "dose"].values
+        df.loc[early, "first"] = 2
+        df.loc[df.unit.isin([79, 150]) & (df.dose > 0), "dose"] = 3.0
+        expected = self._fit(df, "first")
+        assert expected.filter_info["n_dropped"] == 40
+        for other in (df[::-1], df.set_index("unit", drop=False).rename_axis(None)):
+            result = self._fit(other, "first")
+            assert result.filter_info == expected.filter_info
+            np.testing.assert_allclose(result.att, expected.att)
+            np.testing.assert_allclose(result.se, expected.se)
+
+    @pytest.mark.parametrize("column", ["first", "unit"])
+    def test_weight_column_can_have_another_role(self, column):
+        df = self._panel()
+        outside = df.unit >= 180
+        df.loc[outside, "dose"] = 0.0
+        df.loc[outside, "first"] = 0
+        df["w"] = df[column].astype(float)
+        metadata = []
+        for weights in (column, "w"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
+                    *(df, "y", "dose", "period", "unit", "first"),
+                    survey_design=SurveyDesign(weights=weights),
+                )
+            m = result.survey_metadata
+            metadata.append((m.sum_weights, m.effective_n, m.weight_range, *result.se))
+        assert metadata[0] == metadata[1]
+        unit_weights = df.groupby("unit")["w"].first()
+        assert metadata[0][0] == unit_weights.sum()
+        assert metadata[0][2] == (0, unit_weights.max())
+
+    def test_filter_still_drops_an_incomplete_earlier_unit(self):
+        df = self._panel()
+        outside = df.unit == 200
+        df.loc[outside & (df.period == 2), "dose"] = 1.0
+        df.loc[outside, "first"] = 2
+        expected = self._fit(df, "first")
+        assert expected.filter_info["n_dropped"] == 1
+        result = self._fit(df[~(outside & (df.period == 1))], "first")
+        np.testing.assert_allclose(result.att, expected.att)
+        np.testing.assert_allclose(result.se, expected.se)
+
+    def test_untreated_share_counts_positive_weights_only(self):
+        rng = np.random.default_rng(0)
+        dose = np.r_[np.zeros(15), rng.uniform(0.01, 2, 185)]
+        df = pd.DataFrame({"unit": np.repeat(np.arange(200), 2), "period": np.tile([1, 2], 200)})
+        df["dose"] = np.repeat(dose, 2) * (df.period == 2)
+        df["y"] = df.dose + rng.normal(0, 0.1, 400)
+        df["w"] = (df.unit < 100).astype(float)
+        with pytest.warns(UserWarning, match=r"15/100 units \(15%\) have exactly-zero"):
+            HeterogeneousAdoptionDiD(design="continuous_at_zero").fit(
+                df, "y", "dose", "period", "unit", survey_design=SurveyDesign(weights="w")
+            )
+
+    def test_positive_weight_unit_still_rejected(self):
+        df = self._panel()
+        df.loc[(df.unit == 0) & (df.period == 4), "dose"] = 0.0
+        with pytest.raises(ValueError, match="constant dose"):
+            self._fit(df)

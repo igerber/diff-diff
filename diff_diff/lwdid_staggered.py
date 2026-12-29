@@ -361,7 +361,7 @@ def fit_staggered(
             # The unit column was consumed by set_index; read it from the index.
             global_cluster_ids = unit_rows.index.to_numpy()
         else:
-            global_cluster_ids = unit_rows.loc[all_units, cluster].to_numpy()
+            global_cluster_ids = unit_rows[cluster].to_numpy()
 
     cell_effects: Dict[CellKey, Dict[str, Any]] = {}
     cell_influence: Dict[CellKey, np.ndarray] = {}
