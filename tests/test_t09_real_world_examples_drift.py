@@ -170,7 +170,7 @@ class TestCastleDoctrine:
                 control_group="never_treated", base_period="universal", n_bootstrap=999, seed=42
             ).fit(castle, **CASTLE_FIT)
             es = res.aggregate("event_study").to_dataframe().set_index("event_time")
-        assert any("non-finite or zero bootstrap SE" in str(w.message) for w in caught)
+        assert not any("non-finite or zero bootstrap SE" in str(w.message) for w in caught)
         assert es.index.tolist() == list(range(-9, 6))
         assert bool(es.loc[-1, "is_reference"]) and es.loc[-1, "att"] == 0.0
         # "From six years to two years before adoption they are all positive,

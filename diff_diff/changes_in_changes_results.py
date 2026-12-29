@@ -1,5 +1,6 @@
 """Results container for ChangesInChanges (the CiC and QDiD methods)."""
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -55,6 +56,8 @@ class ChangesInChangesResults(BaseResults):
     quantiles: np.ndarray = field(repr=False)
     alpha: float = 0.05
     covariates: Optional[List[str]] = None
+    # Per-quantile scale behind ``sup_t_crit``; None on results from before it was kept.
+    _band_scale: Optional[np.ndarray] = field(default=None, repr=False)
 
     # ------------------------------------------------------------------
     # convenience properties
@@ -77,19 +80,33 @@ class ChangesInChangesResults(BaseResults):
     def uniform_bands(self) -> pd.DataFrame:
         """Simultaneous (sup-t) confidence bands over the quantile grid.
 
-        ``qte +/- sup_t_crit * se`` per quantile, using the qte package's
-        IQR-scaled sup-t critical value at its hard-coded 95% level - the band
-        level does NOT follow ``alpha`` (qte parity). Rows whose ``se`` is NaN
+        ``qte +/- sup_t_crit * scale`` per quantile, with the qte package's
+        sup-t critical value at its hard-coded 95% level - the band level does
+        NOT follow ``alpha`` (qte parity). ``scale`` is the one that critical
+        value was computed with: the interquartile range of the bootstrap draws
+        over that of a standard normal or, when that range is 0 at any
+        quantile, the standard error (at least 1e-9). In general it is not
+        ``se``, so the band cannot be rebuilt from ``se``. Rows whose ``se`` is NaN
         (no bootstrap, failed replicate gate, or outside the interior range in
-        an unconditional CiC fit) get NaN bands.
+        an unconditional CiC fit) get NaN bands. So do all rows, with a warning,
+        of a result saved before that scale was kept.
         """
         qe = self.quantile_effects
+        scale = np.nan if self._band_scale is None else self._band_scale
+        if self._band_scale is None and np.isfinite(self.sup_t_crit):
+            warnings.warn(
+                "This result does not hold the scale its uniform bands need (it was saved "
+                "by an earlier version), so they are NaN. Fit again to get them.",
+                UserWarning,
+                stacklevel=2,
+            )
+        half = self.sup_t_crit * np.where(qe["se"].notna(), scale, np.nan)
         bands = pd.DataFrame(
             {
                 "quantile": qe["quantile"],
                 "qte": qe["qte"],
-                "band_low": qe["qte"] - self.sup_t_crit * qe["se"],
-                "band_high": qe["qte"] + self.sup_t_crit * qe["se"],
+                "band_low": qe["qte"] - half,
+                "band_high": qe["qte"] + half,
             }
         )
         return bands

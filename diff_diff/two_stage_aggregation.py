@@ -27,6 +27,12 @@ import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff._covariate_support import (
+    EffectCoverage,
+    covered_rows,
+    may_lack_directions,
+    uncovered_after_effects,
+)
 from diff_diff._lone_clusters import ImputedSides
 from diff_diff._treated_support import EventSupport, support_from_rows
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
@@ -212,8 +218,14 @@ class _TwoStageAggregationMixin:
         covariates: Optional[List[str]],
         omega_0_mask: pd.Series,
         weights: Optional[np.ndarray] = None,
+        rank_deficient_action: Optional[str] = None,
     ) -> Tuple[
-        Dict[Any, float], Dict[Any, float], float, Optional[np.ndarray], Optional[np.ndarray]
+        Dict[Any, float],
+        Dict[Any, float],
+        float,
+        Optional[np.ndarray],
+        Optional[np.ndarray],
+        Optional[EffectCoverage],
     ]:
         """
         Stage 1: Estimate unit + time FE on untreated observations.
@@ -223,10 +235,13 @@ class _TwoStageAggregationMixin:
         weights : np.ndarray, optional
             Full-panel survey weights (same length as df). The untreated subset
             is extracted internally via omega_0_mask. When None, unweighted.
+        rank_deficient_action : str, optional
+            Instead of the estimator's own.
 
         Returns
         -------
-        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask
+        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask, coverage
+            ``coverage`` as in ``ImputationDiD``: None if nothing had to be checked.
         """
         df_0 = df.loc[omega_0_mask]
         w_0 = weights[omega_0_mask.values] if weights is not None else None
@@ -239,7 +254,7 @@ class _TwoStageAggregationMixin:
             unit_fe, time_fe = self._iterative_fe(
                 y, df_0[unit].values, df_0[time].values, df_0.index, weights=w_0
             )
-            return unit_fe, time_fe, 0.0, None, None
+            return unit_fe, time_fe, 0.0, None, None, None
 
         else:
             y = df_0[outcome].values.copy()
@@ -276,7 +291,7 @@ class _TwoStageAggregationMixin:
                 pre_norms,
                 absorbed_desc="unit and time fixed effects among untreated observations",
                 group_vars=[time, unit],
-                rank_deficient_action=self.rank_deficient_action,
+                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
                 weights=w_0,
             )
             y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
@@ -286,7 +301,7 @@ class _TwoStageAggregationMixin:
                 X_dm,
                 y_dm,
                 return_vcov=False,
-                rank_deficient_action=self.rank_deficient_action,
+                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
                 column_names=covariates,
                 weights=w_0,
             )
@@ -297,7 +312,17 @@ class _TwoStageAggregationMixin:
             y_adj = y - np.dot(X_raw, delta_hat_clean)
             unit_fe, time_fe = self._iterative_fe(y_adj, units, times, df_0.index, weights=w_0)
 
-            return unit_fe, time_fe, 0.0, delta_hat_clean, kept_cov_mask
+            coverage = None
+            if may_lack_directions(X_dm, kept_cov_mask, w_0):
+                coverage = uncovered_after_effects(
+                    df[covariates].to_numpy(dtype=np.float64),
+                    df[unit].values,
+                    df[time].values,
+                    omega_0_mask.values,
+                    weights,
+                    kept_cov_mask,
+                )
+            return unit_fe, time_fe, 0.0, delta_hat_clean, kept_cov_mask, coverage
 
     def _residualize(
         self,
@@ -355,7 +380,8 @@ class _TwoStageAggregationMixin:
             if warn:
                 warnings.warn(
                     f"{n_nan} observation(s) have non-finite imputed outcomes "
-                    f"(y_tilde) from unidentified fixed effects. These "
+                    f"(y_tilde): the untreated observations do not identify their "
+                    f"unit or time effect or do not cover their covariates. These "
                     f"observations are excluded from ATT estimation.",
                     UserWarning,
                     stacklevel=3,
@@ -1678,8 +1704,14 @@ class _TwoStageAggregationMixin:
         wc = working_cols or _TS_WORKING_COLS
         _unit_vals, _time_vals = df[unit].values, df[time].values
         _finite_full = omega_1_mask.values & np.isfinite(df[wc["y_tilde"]].values)
+        # A replicate never uses a treated row that the full sample left out.
+        _usable = _finite_full | ~omega_1_mask.values
+        kept_covariates = covariates
+
+        covariates_cost_rows = False  # in any replicate
 
         def _refit_ts(w_r, covariates=covariates):
+            nonlocal covariates_cost_rows
             # Wave E.3 parity (PR #482 SpilloverDiD precedent): the main fit
             # path keeps `resolved_survey` at full-domain length but subsets
             # `survey_weights` for stage-1 / stage-2 OLS arithmetic via
@@ -1693,7 +1725,7 @@ class _TwoStageAggregationMixin:
             # swallowed by `compute_replicate_refit_variance` →
             # NaN replicate inference.
             w_r_fit = np.asarray(w_r)[keep_mask.values]
-            ufe_r, tfe_r, gm_r, delta_r, kcm_r = self._fit_untreated_model(
+            ufe_r, tfe_r, gm_r, delta_r, kcm_r, coverage_r = self._fit_untreated_model(
                 df,
                 outcome,
                 unit,
@@ -1702,6 +1734,25 @@ class _TwoStageAggregationMixin:
                 omega_0_mask,
                 weights=w_r_fit,
             )
+            if covariates is None and kept_covariates:
+                # After a refit that raised: which rows would it have covered?
+                coverage_r = self._fit_untreated_model(
+                    df,
+                    outcome,
+                    unit,
+                    time,
+                    kept_covariates,
+                    omega_0_mask,
+                    weights=w_r_fit,
+                    rank_deficient_action="silent",
+                )[5]
+            linked_r = _linked_through_untreated(
+                _unit_vals, _time_vals, omega_0_mask.values, w_r_fit
+            )
+            # Untreated rows (the leads) do not need the check.
+            covered_r = covered_rows(coverage_r, len(df)) | omega_0_mask.values
+            lost = _finite_full & linked_r & ~covered_r & (w_r_fit > 0)
+            covariates_cost_rows = covariates_cost_rows or bool(lost.any())
             y_tilde_r = self._residualize(
                 df,
                 outcome,
@@ -1712,9 +1763,7 @@ class _TwoStageAggregationMixin:
                 tfe_r,
                 gm_r,
                 delta_r,
-                linked=_linked_through_untreated(
-                    _unit_vals, _time_vals, omega_0_mask.values, w_r_fit
-                ),
+                linked=linked_r & _usable & covered_r,
             )
             df_tmp = df.copy()
             df_tmp[wc["y_tilde"]] = y_tilde_r
@@ -1808,7 +1857,8 @@ class _TwoStageAggregationMixin:
                 support_fn=lambda w_r: _refit_ts(w_r, covariates=None),
             )
         )
-        if self.rank_deficient_action != "silent":
+        # "silent" keeps quiet about lost links, not about covariates, as at fit.
+        if self.rank_deficient_action != "silent" or covariates_cost_rows:
             _rows = [
                 "overall ATT",
                 *(f"event time {e}" for e in _sorted_es_periods_ts),

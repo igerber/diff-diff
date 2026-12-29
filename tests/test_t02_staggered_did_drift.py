@@ -195,9 +195,8 @@ class TestBootstrap:
                 control_group="never_treated", base_period="universal", n_bootstrap=999, seed=42
             ).fit(df, **FIT)
             es = res.aggregate("event_study").to_dataframe()
-        # the warning the notebook explains: reference cells have zero bootstrap SE
         messages = [str(w.message) for w in caught]
-        assert any("non-finite or zero bootstrap SE" in m for m in messages)
+        assert not any("non-finite or zero bootstrap SE" in m for m in messages)
 
         pre = es[es["event_time"] < 0]
         assert pre["event_time"].tolist() == [-5, -4, -3, -2, -1]

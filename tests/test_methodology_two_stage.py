@@ -461,7 +461,7 @@ class TestGardner2022Section33GMMVariance:
         # Reconstruct the Stage-1 internals the bootstrap score-builder consumes.
         df = panel.copy()
         omega_0_mask = ~((df["first_treat"] > 0) & (df["time"] >= df["first_treat"]))
-        unit_fe, time_fe, gm, delta_hat, kcm = est._fit_untreated_model(
+        unit_fe, time_fe, gm, delta_hat, kcm, _ = est._fit_untreated_model(
             df, "outcome", "unit", "time", None, omega_0_mask
         )
         df["_y_tilde"] = est._residualize(
@@ -512,7 +512,7 @@ class TestGardner2022Section33GMMVariance:
 
         df = panel.copy()
         omega_0_mask = ~((df["first_treat"] > 0) & (df["time"] >= df["first_treat"]))
-        unit_fe, time_fe, gm, delta_hat, kcm = est._fit_untreated_model(
+        unit_fe, time_fe, gm, delta_hat, kcm, _ = est._fit_untreated_model(
             df, "outcome", "unit", "time", None, omega_0_mask
         )
         df["_y_tilde"] = est._residualize(
