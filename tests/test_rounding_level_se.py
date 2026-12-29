@@ -1344,6 +1344,25 @@ class TestOneEffectDetails:
             result, found = run(1e-10)
             assert not found and result.se > 0
 
+    def test_trop_local_has_no_tolerance_that_is_always_enough(self):
+        """A known limit: what was enough for the panel above gives p = 0.02 here."""
+        data = block_panel("no_effect")
+        data.loc[data["unit"] < 4, "y"] += 8.0
+
+        def run(tol):
+            grids = {"lambda_unit_grid": [0.5], "lambda_nn_grid": [0.1]}
+            est = dd.TROP(
+                n_bootstrap=20, seed=1, max_iter=1000, tol=tol, lambda_time_grid=[1.0], **grids
+            )
+            return caught(lambda: est.fit(data, "y", "d", "unit", "period"))
+
+        size = data["y"].abs().max()
+        result, found = run(1e-12 * size)
+        assert not found and result.se > 0
+        result, found = run(1e-14 * size)
+        assert len(found) == 1
+        assert np.all(np.isnan([result.se, result.t_stat, result.p_value, *result.conf_int]))
+
     @pytest.mark.parametrize("method", ["local", "global"])
     def test_business_report_of_a_withheld_trop_fit(self, method):
         result, _ = caught(lambda: trop(method)(block_panel("effect")))

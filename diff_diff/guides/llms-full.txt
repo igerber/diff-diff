@@ -1852,7 +1852,7 @@ apart from rounding (typically an outcome without noise): SE, t, p and CI are Na
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
 undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
 `EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD` (a withheld placebo SE makes its p-value NaN),
-`TROP` (`method="local"` needs `tol` near 1e-12 of the outcome's size for it), `ChangesInChanges` (quantile effects included),
+`TROP` (not reliably with `method="local"`: its solver error can exceed the limit on noiseless data; a smaller `tol` helps, none is guaranteed), `ChangesInChanges` (quantile effects included),
 `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
 `ContinuousDiD` (dose curves included; the ACRT cutoff is in outcome units per dose)
 and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)

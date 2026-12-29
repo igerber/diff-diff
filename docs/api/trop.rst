@@ -167,10 +167,12 @@ Use ``method='global'`` for faster estimation with global weights.
 outcome's largest magnitude cannot be told apart from floating-point rounding, as
 on simulated data without noise. It is reported as NaN with its t-statistic,
 p-value and confidence interval, and one ``RuntimeWarning`` names the affected
-estimates. The point estimates are kept. With
-``method="local"`` and the default ``tol=1e-6``, the solver's own error is larger
-than that on data without noise, so inference stays finite. ``tol`` is an absolute
-number in units of the outcome: about ``1e-12`` of its largest magnitude avoids it.
+estimates. The point estimates are kept. The rule does not reliably catch
+``method="local"``: on data without noise the solver's own error can be larger than
+the limit, for example at the default ``tol=1e-6``. Inference is then finite and
+meaningless, without a warning. A smaller ``tol`` (an absolute number in units of the
+outcome) reduces that error, but how small it has to be depends on the data, and no
+value is guaranteed to be enough.
 
 Non-absorbing (on/off) treatment
 --------------------------------

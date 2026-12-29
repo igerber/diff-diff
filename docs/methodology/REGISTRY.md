@@ -299,11 +299,12 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - `ChangesInChanges`: see "Standard errors" in its section.
 
   Limits:
-  - `TROP(method="local")` stops at an absolute tolerance (`tol`, default `1e-6`), so on
-    data without noise its standard error is about `1e-8`, above the cutoff, and inference is
-    not withheld. `tol` is in units of the outcome: with about `1e-12` of the
-    outcome's largest magnitude it is withheld, while a fixed `1e-10` is enough for outcomes near
-    20 and not for outcomes near 2.
+  - `TROP(method="local")` is not reliably covered. Its solver stops when successive iterates
+    differ by at most `tol` (absolute, in units of the outcome, default `1e-6`), which does not bound its
+    error. On data without noise the standard error is then solver error, about `1e-8` at the
+    default, and inference is finite without a warning. A smaller `tol` helps, but no value is
+    guaranteed: `1e-12` of the outcome's largest magnitude was enough on one test panel and gave
+    p = 0.02 on another, where `1e-13` was enough.
   - A genuine standard error below the cutoff is withheld too: a level about `1e11` times
     the noise, or less with very many observations. Subtracting a constant from the
     outcome brings it back.

@@ -16,5 +16,6 @@
     staggered `TripleDifference`, and `TROPResults.bootstrap_distribution`, are None when the
     overall standard error is withheld for this reason.
   - `DMLDiD.bad_control_summary()` judges the effects on the bad control by that column's own size.
-  - `TROP(method="local")` on data without noise needs a smaller `tol` (about `1e-12` of the outcome's size):
-    at the default its solver error is larger than the limit, and inference stays finite.
+  - `TROP(method="local")` is not reliably covered: on data without noise its solver error can be
+    larger than the limit, and inference then stays finite. A smaller `tol` helps, but no value is
+    guaranteed to be enough.
