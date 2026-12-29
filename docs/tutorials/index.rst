@@ -1,5 +1,5 @@
 .. meta::
-   :description: Hands-on diff-diff tutorials — 37 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
+   :description: Hands-on diff-diff tutorials — 40 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
    :keywords: DiD tutorial, difference-in-differences examples, causal inference notebooks
 
 Tutorials
@@ -59,12 +59,12 @@ Practitioner walkthroughs built around marketing and policy scenarios.
       Estimate a population effect from a stratified sample when the effect
       differs across strata.
 
-   .. grid-item-card:: Spillover DiD (TVA)
+   .. grid-item-card:: Spillover DiD (Place-Based Policy)
       :link: 23_spillover_tva
       :link-type: doc
 
-      Handle treatment that spills over onto nearby control units in a
-      TVA-style worked example.
+      Estimate a place-based program's effect when it also affects nearby
+      control units, and choose standard errors when neighbors share shocks.
 
    .. grid-item-card:: Composition Drift & Calibration
       :link: 26_composition_drift_calibration
@@ -78,6 +78,13 @@ Practitioner walkthroughs built around marketing and policy scenarios.
 
       See which quantiles moved when the average hides the action, with
       Changes-in-Changes.
+
+   .. grid-item-card:: Did the Change Cost Us Customers?
+      :link: 39_duration_did
+      :link-type: doc
+
+      Customer churn with DurationDiD: why standard DiD invents a win or
+      hides a loss when customers can cancel only once.
 
    .. grid-item-card:: MMM Calibration: PyMC-Marketing
       :link: 29_mmm_calibration_pymc
@@ -104,9 +111,10 @@ Practitioner walkthroughs built around marketing and policy scenarios.
    HAD Brand Campaign <20_had_brand_campaign>
    HAD Pre-test Workflow <21_had_pretest_workflow>
    Survey-Weighted HAD <22_had_survey_design>
-   Spillover DiD (TVA) <23_spillover_tva>
+   Spillover DiD (Place-Based Policy) <23_spillover_tva>
    Composition Drift & Calibration <26_composition_drift_calibration>
    Distributional Effects (CiC) <27_cic_distributional_effects>
+   Customer Churn (DurationDiD) <39_duration_did>
    MMM Calibration: PyMC-Marketing <29_mmm_calibration_pymc>
    MMM Calibration: Meridian <30_mmm_calibration_meridian>
 
@@ -268,6 +276,13 @@ Modern estimators for designs the basic toolkit cannot handle.
       Recover effects from a panel in which no unit spans the full window,
       and see what happens when a link in the chain is missing.
 
+   .. grid-item-card:: TWFE Weights
+      :link: 37_twfe_weights
+      :link-type: doc
+
+      List the weight a two-way fixed effects regression puts on every
+      group-time effect, and see when negative weights do damage.
+
 .. toctree::
    :maxdepth: 1
    :caption: Advanced Methods
@@ -287,6 +302,7 @@ Modern estimators for designs the basic toolkit cannot handle.
    Double ML DiD (Chang 2020) <32_dml_did>
    Bad Controls (Caetano et al.) <33_bad_controls>
    Chained DiD: Incomplete Panels <35_chained_did>
+   TWFE Weights <37_twfe_weights>
 
 Study Design
 ------------
@@ -337,12 +353,19 @@ Assess identifying assumptions and size your study before committing to it.
       Check candidate estimators on your own untreated history, lock the
       chosen one, and report how the analysis compares with the lock.
 
+   .. grid-item-card:: Planning a Campaign in Markets You Already Picked
+      :link: 38_declared_units
+      :link-type: doc
+
+      Real unemployment claims: what naming the weak markets can cost, how to
+      check a list you already have, and what it can detect.
+
    .. grid-item-card:: Project Ledger
       :link: 36_project_ledger
       :link-type: doc
 
-      Record every fit of every script and agent in a project, read them
-      back as one ledger, and see what an edited record shows.
+      Record every fit of every script and agent in a project, list them
+      all in the write-up, and see what an edited record shows.
 
 .. toctree::
    :maxdepth: 1
@@ -355,4 +378,5 @@ Assess identifying assumptions and size your study before committing to it.
    Pre-Trends Power <07_pretrends_power>
    Staggered vs Collapsed Power <24_staggered_vs_collapsed_power>
    Design Diagnosis and Lock <34_design_diagnosis>
+   Markets Already Picked <38_declared_units>
    Project Ledger <36_project_ledger>

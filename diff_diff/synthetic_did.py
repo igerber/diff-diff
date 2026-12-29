@@ -14,6 +14,7 @@ from diff_diff.bootstrap_utils import generate_rao_wu_weights
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import solve_ols
 from diff_diff.results import SyntheticDiDResults, _SyntheticDiDFitSnapshot
+from diff_diff.results_base import _calendar_match_key
 from diff_diff.utils import (
     _compute_regularization,
     _sum_normalize,
@@ -23,6 +24,7 @@ from diff_diff.utils import (
     compute_time_weights,
     compute_time_weights_survey,
     safe_inference,
+    sorted_periods,
     validate_binary,
     validate_n_bootstrap,
 )
@@ -302,10 +304,16 @@ class SyntheticDiD(DifferenceInDifferences):
         unit : str
             Name of the unit identifier column.
         time : str
-            Name of the time period column.
+            Name of the time period column. Periods are ordered by value; an ordered
+            categorical states the order itself (names sort alphabetically).
         post_periods : list, optional
             List of time period values that are post-treatment.
-            If None, uses the last half of periods.
+            If None, uses the last half of periods. Duplicate values are
+            removed, values are sorted by the time axis, and the result must
+            be a contiguous suffix of the observed periods (block treatment).
+            Because ``treatment`` is an ever-treated indicator, a suffix
+            that starts after the true start of treatment cannot be detected
+            automatically.
         covariates : list, optional
             List of covariate column names. Covariates are residualized
             out before computing the SDID estimator.
@@ -484,7 +492,7 @@ class SyntheticDiD(DifferenceInDifferences):
         validate_binary(data[treatment].values, "treatment")
 
         # Get all unique time periods
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
 
         if len(all_periods) < 2:
             raise ValueError("Need at least 2 time periods")
@@ -495,18 +503,30 @@ class SyntheticDiD(DifferenceInDifferences):
             post_periods = list(all_periods[mid:])
             pre_periods = list(all_periods[:mid])
         else:
-            post_periods = list(post_periods)
-            pre_periods = [p for p in all_periods if p not in post_periods]
+            position = {_calendar_match_key(p): i for i, p in enumerate(all_periods)}
+            given = set()
+            for p in post_periods:
+                key = _calendar_match_key(p)
+                if key not in position:
+                    raise ValueError(f"Post-period '{p}' not found in time column")
+                given.add(position[key])
+            n_pre = len(all_periods) - len(given)
+            # The labels of the data: a repeated hour given as ``datetime`` would select
+            # the wrong row.
+            post_periods = [all_periods[i] for i in sorted(given)]
+            pre_periods = list(all_periods[:n_pre])
+            if sorted(given) != list(range(n_pre, len(all_periods))):
+                raise ValueError(
+                    "post_periods must be a contiguous suffix of the time axis (block "
+                    f"treatment). Got {', '.join(map(str, post_periods))}; the last "
+                    f"{len(given)} periods are {', '.join(map(str, all_periods[n_pre:]))}. "
+                    "To study only some of the treated periods, drop the others from the data."
+                )
 
         if len(post_periods) == 0:
             raise ValueError("Must have at least one post-treatment period")
         if len(pre_periods) == 0:
             raise ValueError("Must have at least one pre-treatment period")
-
-        # Validate post_periods are in data
-        for p in post_periods:
-            if p not in all_periods:
-                raise ValueError(f"Post-period '{p}' not found in time column")
 
         # Identify treated and control units
         # Treatment indicator should be constant within unit
@@ -617,7 +637,8 @@ class SyntheticDiD(DifferenceInDifferences):
                         fpc_h = float(resolved_survey_unit.fpc[mask_h][0])
                         if fpc_h < n_h_units:
                             raise ValueError(
-                                f"FPC ({fpc_h}) in stratum {h} is less than "
+                                f"FPC ({fpc_h}) in stratum "
+                                f"{resolved_survey_unit.stratum_label(h)} is less than "
                                 f"the number of units in that stratum "
                                 f"({n_h_units}). With no explicit psu= "
                                 "column, SDID Rao-Wu treats each unit as "
@@ -968,15 +989,17 @@ class SyntheticDiD(DifferenceInDifferences):
             )
             has_nondegenerate_stratum = False
             assert w_control is not None  # always set on full-design survey
+            assert resolved_survey_unit is not None
+            stratum_label = resolved_survey_unit.stratum_label
             for h, n_t_h in zip(unique_treated_strata, treated_counts):
                 n_c_h = int(np.sum(_strata_control_eff == h))
                 if n_c_h == 0:
                     raise ValueError(
                         "Stratified-permutation placebo requires at least "
                         f"one control per stratum containing treated units; "
-                        f"stratum {h} has 0 controls and {int(n_t_h)} "
+                        f"stratum {stratum_label(h)} has 0 controls and {int(n_t_h)} "
                         "treated units. Either rebalance the panel, drop "
-                        f"stratum {h} from the design, or use "
+                        f"stratum {stratum_label(h)} from the design, or use "
                         "variance_method='bootstrap' (which supports the "
                         "same full survey design via weighted-FW + Rao-Wu "
                         "without a permutation-feasibility constraint)."
@@ -986,7 +1009,7 @@ class SyntheticDiD(DifferenceInDifferences):
                         "Stratified-permutation placebo requires at least "
                         "n_treated controls per stratum containing treated "
                         "units (for exact-count within-stratum "
-                        f"permutation); stratum {h} has {n_c_h} controls "
+                        f"permutation); stratum {stratum_label(h)} has {n_c_h} controls "
                         f"but {int(n_t_h)} treated units. Either rebalance "
                         "the panel, drop the undersupplied stratum, or use "
                         "variance_method='bootstrap' (which supports the "
@@ -1010,7 +1033,7 @@ class SyntheticDiD(DifferenceInDifferences):
                         "n_treated controls with positive survey weight "
                         "per stratum containing treated units (the "
                         "pseudo-treated mean uses survey-weighted "
-                        f"averaging); stratum {h} has {n_c_h_positive} "
+                        f"averaging); stratum {stratum_label(h)} has {n_c_h_positive} "
                         f"positive-weight controls (out of {n_c_h} total) "
                         f"but {int(n_t_h)} treated units. Either rebalance "
                         "the panel, drop the undersupplied stratum, or use "
@@ -1052,7 +1075,7 @@ class SyntheticDiD(DifferenceInDifferences):
             # front rather than silently reporting a near-zero SE.
             if not has_nondegenerate_stratum:
                 detail = ", ".join(
-                    f"stratum {h}: n_c={int(np.sum(_strata_control_eff == h))}, "
+                    f"stratum {stratum_label(h)}: n_c={int(np.sum(_strata_control_eff == h))}, "
                     f"n_c_positive={int(np.sum(w_control[_strata_control_eff == h] > 0))}, "
                     f"n_t={int(n_t_h)}"
                     for h, n_t_h in zip(unique_treated_strata, treated_counts)
@@ -1157,6 +1180,11 @@ class SyntheticDiD(DifferenceInDifferences):
                     fpc_control=_fpc_control,
                     fpc_treated=_fpc_treated,
                     lonely_psu=_lonely_psu_mode,
+                    stratum_labels=(
+                        None
+                        if resolved_survey_unit is None
+                        else resolved_survey_unit.stratum_labels
+                    ),
                 )
             else:
                 # Fixed-weight jackknife (R's synthdid Algorithm 3)
@@ -1418,10 +1446,12 @@ class SyntheticDiD(DifferenceInDifferences):
         pivot = data.pivot(index=time, columns=unit, values=outcome)
 
         # Extract submatrices
-        Y_pre_control = pivot.loc[pre_periods, control_units].values
-        Y_post_control = pivot.loc[post_periods, control_units].values
-        Y_pre_treated = pivot.loc[pre_periods, treated_units].values
-        Y_post_treated = pivot.loc[post_periods, treated_units].values
+        controls = _input_boundary._labels_like(control_units, pivot.columns)
+        treated = _input_boundary._labels_like(treated_units, pivot.columns)
+        Y_pre_control = pivot.loc[pre_periods, controls].values
+        Y_post_control = pivot.loc[post_periods, controls].values
+        Y_pre_treated = pivot.loc[pre_periods, treated].values
+        Y_post_treated = pivot.loc[post_periods, treated].values
 
         return (
             Y_pre_control.astype(float),
@@ -1454,7 +1484,10 @@ class SyntheticDiD(DifferenceInDifferences):
 
         # Add unit and time dummies
         unit_dummies = pd.get_dummies(data[unit], prefix="u", drop_first=True)
-        time_dummies = pd.get_dummies(data[time], prefix="t", drop_first=True)
+        times = data[time]
+        if isinstance(times.dtype, pd.CategoricalDtype):  # no zero column for an unused category
+            times = times.cat.remove_unused_categories()
+        time_dummies = pd.get_dummies(times, prefix="t", drop_first=True)
 
         X_full = np.column_stack([np.ones(len(data)), X, unit_dummies.values, time_dummies.values])
 
@@ -2565,6 +2598,7 @@ class SyntheticDiD(DifferenceInDifferences):
         fpc_control: Optional[np.ndarray],
         fpc_treated: Optional[np.ndarray],
         lonely_psu: str = "remove",
+        stratum_labels: Optional[Tuple[Any, ...]] = None,
     ) -> Tuple[float, np.ndarray]:
         """PSU-level leave-one-out jackknife with stratum aggregation.
 
@@ -2870,9 +2904,11 @@ class SyntheticDiD(DifferenceInDifferences):
             # the SE is undefined; returning a finite value on the
             # remaining replicates (still multiplied by (n_h-1)/n_h) would
             # systematically under-scale variance.
+            from diff_diff.survey import _stratum_label
+
             warnings.warn(
                 "Jackknife survey SE is undefined: delete-one replicate "
-                f"for stratum {undefined_replicate_stratum} PSU "
+                f"for stratum {_stratum_label(stratum_labels, undefined_replicate_stratum)} PSU "
                 f"{undefined_replicate_psu} is not computable "
                 f"({undefined_replicate_reason}). The stratified Rust & "
                 "Rao (1996) jackknife formula requires τ̂_{(h,j)} defined "

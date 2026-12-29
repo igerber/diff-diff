@@ -41,7 +41,8 @@ distribution with the fitted design's residual degrees of freedom —
 :math:`\mathcal{T}_{N-K-2}` for the plain covariate design, and
 :math:`\mathcal{T}_{N-2K-2}` when the automatically selected
 treatment-covariate interaction is active — valid even with a single
-treated unit (:math:`N_1 = 1`). When :math:`T_0` or :math:`T_1` is large,
+treated unit (:math:`N_1 = 1`). This is ``vcov_type="classical"``, not the
+default. When :math:`T_0` or :math:`T_1` is large,
 the central limit theorem across time justifies the normality assumption
 without requiring a large cross section.
 
@@ -208,6 +209,15 @@ Key Assumptions
    have comparison support in its control pool — covariate patterns of
    treated units must occur among controls with positive probability.
    Full-rank and residual-df guards do not substitute for overlap.
+   One case is checked: when some treated unit has covariate values, or a
+   combination of them, that no control unit helps to predict (for example a
+   region without controls), ``reg`` with separate slopes, ``dr`` and ``ipw``
+   give ``NaN`` with a warning that names the covariates. In staggered fits
+   only the cells concerned are ``NaN``, with
+   ``skip_reason="uncovered_covariates"``. ``reg`` with one common slope (small
+   samples) is withheld only if treatment is itself a combination of the
+   covariates, for example when all treated units are in a region without
+   controls. ``psm`` is not checked.
 
 Small-Sample Inference
 ----------------------
@@ -233,6 +243,31 @@ This holds even with :math:`N_1 = 1` (single treated unit), where the
 t-statistic is interpretable as a *studentized residual* — testing whether
 the treated unit is an "outlier" relative to the controls (LW 2026,
 Section 2.1).
+
+**One cluster or unit on a side.** When all treated or all comparison units of
+an estimate are a single unit or, with ``cluster=``, a single cluster, only
+``vcov_type="classical"`` gives inference (for the overall ATT of a
+common-timing fit with ``n_bootstrap=0`` only; the multiplier bands of the event
+study are available with it). It takes the variance from the arm with several units, so it relies on normal errors with
+the same variance in both arms, which one unit cannot check. Every other
+option returns the estimate with NaN standard error, t-statistic, p-value and
+confidence interval and a ``UserWarning``: the default ``"hc1"``, ``cluster=``,
+``ipw`` and ``dr``, the unit bootstrap of a common-timing fit (also with
+``"classical"``) and the wild cluster bootstrap. In staggered fits this is
+decided for each cell, cohort, event time and the overall effect: the cells of
+a cohort with one unit are withheld, an average with other treated units in it
+is not (with ``"hc2"`` and ``"hc3"`` it is NaN too, because their variance is
+undefined for a cell with a single treated unit). There ``"classical"`` gives inference for every cell, but for an
+average over cells only if all of them have the same units (one cohort and no
+gaps, for example): otherwise its standard error leaves out part of what the
+lone unit adds to every cell, and it is NaN with a warning. With
+``control_group="never_treated"``, ``rolling="demean"`` or ``"detrend"`` and no
+covariates, the overall ATT comes from one regression and keeps its exact
+inference, unless a unit without a usable outcome after treatment has to be
+dropped from it (the overall ATT is then an average over cells like the others, and
+``att_tau_omega_complete_case`` has the estimate of that regression if there is one). Randomization inference remains available. Two or three units or
+clusters on a side are not withheld, and their robust standard errors are
+still too small.
 
 When :math:`N` is not too small, the HC3 heteroskedasticity-robust
 standard error (Davidson & MacKinnon, 1993) provides reliable inference
@@ -507,7 +542,9 @@ automatically when :math:`2^G \le` ``n_bootstrap``. The result carries
 (``None`` when the degenerate-design guard fires), and ``n_dropped``
 (non-finite outcome rows dropped with a warning). Exactly-identified
 designs (cluster-invariant treatment with zero cluster scores) fail
-closed: the point estimate is retained with NaN inference.
+closed: the point estimate is retained with NaN inference. The same holds, with
+a warning, when all treated or all comparison rows are in one cluster: the
+bootstrap does not show how that cluster varies.
 
 The RESULT-LEVEL methods ``LWDiDResults.wild_cluster_bootstrap()`` and
 ``LWDiDResults.randomization_test()`` take no data arguments: they REPLAY
@@ -542,7 +579,7 @@ studies:
   authors' own package, which implements the inclusive Phipson-Smyth rule
   and converges to ~0.051 at 100k replications — see the methodology
   registry's RI Note; the implementation follows the package convention.) This demonstrates the
-  method works with as few as one treated unit.
+  method works with as few as one treated unit, given ``vcov_type="classical"``.
 
 - **Walmart minimum-wage study** (LW 2025, Section 6): A balanced panel of
   1,280 counties over 23 years, with staggered Walmart openings. The

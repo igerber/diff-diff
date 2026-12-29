@@ -2,7 +2,7 @@
 
 > A Python library for Difference-in-Differences causal inference analysis. Provides sklearn-like estimators with statsmodels-style output for econometric analysis.
 
-- Version: 4.3.0
+- Version: 4.4.0
 - Repository: https://github.com/igerber/diff-diff
 - License: MIT
 - Dependencies: numpy, pandas, scipy (no statsmodels dependency)
@@ -80,10 +80,18 @@ did.fit(
     covariates: list[str] = None,          # Linear control variables
     fixed_effects: list[str] = None,       # Low-dimensional FE (dummy variables)
     absorb: list[str] = None,             # High-dimensional FE (within-transformation)
+    survey_design: SurveyDesign = None,    # Design-based inference
+    unit: str = None,                      # Unit column; required with vcov_type="conley"
+    *,
+    time: str = None,                      # Calendar period column, with vcov_type="conley" only; pass it there whenever the panel spans more than two dates
 ) -> DiDResults
 ```
 
-The `time=` alias for `post=` and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
+`unit=` lets the fit detect a single treated or comparison unit. A survey fit counts the PSUs
+instead when the design names them, and replicate weights are not checked. With every variance
+option, a column name absent from `data` raises `ValueError`.
+
+The `time=` alias for `post=` (`time=` is now the calendar column of a Conley fit) and the `robust=` constructor flag (alias for `vcov_type=`) were removed in 4.0 - use `post=` in `fit()` and `vcov_type=` in the constructor.
 
 **Usage:**
 
@@ -123,14 +131,14 @@ twfe.fit(
     data: pd.DataFrame,
     outcome: str,
     treatment: str,
-    post: str,                    # the static 0/1 post dummy; passing time= in static mode raises (use post=)
+    post: str,                    # the static 0/1 post dummy; time= is never a substitute for it
     unit: str,
     covariates: list[str] = None,
     event_study: bool = False,    # per-period event study returning EventStudyResults
     spec: str = "within",         # "within" (unit-FE event study) | "pooled" (the pooled design of the former MultiPeriodDiD class)
     reference_period: Any = None, # ES mode: omitted period (default: last pre-period, e=-1)
     post_periods: list = None,    # ES mode: post-treatment period values
-    time: str = ...,              # ES mode: the CALENDAR column (keyword); static mode: raises - pass post=
+    time: str = ...,              # the CALENDAR column (keyword): ES mode, and static mode with vcov_type="conley" (next to post=); other static fits raise
 ) -> DiDResults | EventStudyResults
 ```
 
@@ -150,6 +158,12 @@ es = twfe.fit(data, outcome='y', treatment='treated', unit='unit_id',
               event_study=True, time='period', post_periods=[4, 5, 6, 7])
 print(es.summary())
 ```
+
+Periods are ordered by value, which sets the default reference (the last pre-period) and the
+row order. Strings and unordered categoricals sort alphabetically: number the periods, or pass
+an ordered categorical (`pd.Categorical(months, categories=["Jan", "Feb", ...], ordered=True)`),
+whose declared order is used. The same holds for `ChaisemartinDHaultfoeuille`, `SyntheticDiD`,
+`SyntheticControl` and `TROP`.
 
 **Note:** TWFE can be biased with staggered treatment timing and heterogeneous effects. Consider CallawaySantAnna, SunAbraham, or ImputationDiD for staggered designs.
 
@@ -426,10 +440,11 @@ print(f"sigma_fe (sign-flipping threshold): {diagnostic.sigma_fe:.3f}")
 
 **Notes:**
 - Validated against R `DIDmultiplegtDYN` v2.3.3 at horizon `l = 1`
-- Placebo SE contract: single-period placebo `DID_M^pl` (`L_max=None`) has `NaN` SE because the per-period aggregation path has no influence-function derivation; inference fields stay NaN-consistent **even when `n_bootstrap > 0`** for the single-period path (single-period bootstrap covers only `DID_M`, `DID_+`, and `DID_-`). Multi-horizon dynamic placebos `DID^{pl}_l` (`L_max >= 1`) have valid analytical SE via the placebo influence function (same cohort-recentered structure as positive horizons, applied to backward outcome differences), with bootstrap SE override when `n_bootstrap > 0` — bootstrap at `L_max >= 1` covers `DID_M`, `DID_+`, `DID_-`, per-horizon event-study effects (`event_study_effects[l]`), placebo horizons (`placebo_event_study[-l]`), and at `L_max >= 2` the cost-benefit `delta` headline (draws are the Lemma 4 weighted sum of the shared per-horizon draws; percentile CI and p-value), with shared weights across horizons for valid joint (sup-t) bands. This is a library extension beyond the dynamic companion paper, which states Theorem 1 variance for `DID_l` only.
+- Placebo SE contract: single-period placebo `DID_M^pl` (`L_max=None`) has `NaN` SE because the per-period aggregation path has no influence-function derivation; inference fields stay NaN-consistent **even when `n_bootstrap > 0`** for the single-period path (single-period bootstrap covers only `DID_M`, `DID_+`, and `DID_-`). Multi-horizon dynamic placebos `DID^{pl}_l` (`L_max >= 1`) have valid analytical SE via the placebo influence function (same cohort-recentered structure as positive horizons, applied to backward outcome differences), with bootstrap SE override when `n_bootstrap > 0` — bootstrap at `L_max >= 1` covers `DID_M`, `DID_+`, `DID_-`, per-horizon event-study effects (`event_study_effects[l]`), placebo horizons (`placebo_event_study[-l]`), and at `L_max >= 2` the cost-benefit `delta` headline (draws are the Lemma 4 weighted sum of the shared per-horizon draws; percentile CI and p-value without a survey design, t-based ones in survey fits, see below), with shared weights across horizons for valid joint (sup-t) bands without a survey design. Survey fits use Bonferroni bands instead (`sup_t_bands["method"] == "bonferroni"`): the t quantile at `alpha / (2 m)` for the `m` horizons in the band, with the smallest of their degrees of freedom, because the bootstrap maximum is unreliable with few PSUs. They are as reliable as the pointwise intervals, and 2-6% wider than sup-t bands with 40 or more PSUs per arm and 2-4 horizons (9% with 10 strongly correlated horizons). This is a library extension beyond the dynamic companion paper, which states Theorem 1 variance for `DID_l` only.
 - For each dynamic horizon `DID_l` (no covariates, trends or survey design), Theorem 1 of the dynamic companion paper (Assumptions 3, 4 and 8-10, as the horizon's switcher count `N_l` grows) makes the analytical CI asymptotically conservative, with asymptotic equality only if, given the treatment paths, all groups of a variance cohort have the same expected score (groups on different paths need not); it is not a finite-sample guarantee. The `L_max >= 2` cost-benefit `delta` CI is a library extension outside that result (its SE combines the horizons' influence functions, so it carries their covariance)
-- The fit warns when a result can be wrong: few comparison groups, survey PSUs or sets of replicate factors (one to three, or a few that hold most comparison groups, make the SEs far too small; a PSU that holds a whole cohort can go unnamed, see the next point), survey designs that split a group's rows across PSUs, covariate-adjusted SEs (they omit the uncertainty of the covariate coefficients), and cumulated `trends_linear` SEs when later horizons have fewer switchers
-- Tiny comparison cohorts: without `trends_nonparam` (which adds the state set to the variance cohorts and centers a group alone in its set on the same cohort in all sets), a group alone in its `(D_{g,1}, F_g, S_g)` cohort (for example a lone never-treated control) has a zero cohort-recentered score (and a cohort whose groups all share one survey PSU has recentered scores that sum to zero inside it), so its outcome variance is missing from the SEs, which can be far too small (one control against 100 switchers: 95% coverage about 0.19). The fit emits a `UserWarning` naming each horizon, the cost-benefit `delta`, or `DID_M` / `DID_+` / `DID_-` (with a finite, positive SE, including those that a bootstrap fit with `L_max` keeps only on `bootstrap_results`) for which such groups carry more than half of the variance as modeled with equally variable groups (and shocks shared within a PSU), so a much noisier comparison group can keep it silent. Placebo lags and `by_path` / `paths_of_interest` effects are not checked: when one PSU holds a cohort with most of their comparison groups, their SEs can be far too small with no warning (95% coverage 0.40 and 0.54 in two examples). Point estimates are unaffected
+- The fit warns when a result can be wrong: few comparison groups without a survey design (one to three make the SEs far too small), survey designs that split a group's rows across PSUs, covariate-adjusted SEs (they omit the uncertainty of the covariate coefficients), and cumulated `trends_linear` SEs when later horizons have fewer switchers
+- Tiny comparison cohorts: without `trends_nonparam` (which adds the state set to the variance cohorts and centers a group alone in its set on the same cohort in all sets), a group alone in its `(D_{g,1}, F_g, S_g)` cohort (for example a lone never-treated control) has a zero cohort-recentered score, so in fits without a survey design its outcome variance is missing from the SEs, which can be far too small (one control against 100 switchers: 95% coverage about 0.19). The fit emits a `UserWarning` naming each horizon, the cost-benefit `delta`, or `DID_M` / `DID_+` / `DID_-` (with a finite, positive SE, including those that a bootstrap fit with `L_max` keeps only on `bootstrap_results`) for which such groups carry more than half of the variance as modeled with equally variable groups, so a much noisier comparison group can keep it silent. Placebo lags and `by_path` / `paths_of_interest` effects are not checked. Point estimates are unaffected
+- Survey fits: the variance of every effect is corrected for cohort means estimated from few or unequal PSUs (sets of replicate factors count as PSUs), and p-values and intervals use the t distribution with the effect's Satterthwaite degrees of freedom, on every route: with `n_bootstrap > 0` the SE is the bootstrap's, the interval is not a percentile interval. The degrees of freedom follow the reported variance: Taylor linearization uses strata, `fpc` and `lonely_psu`, replicate weights their scales; the bootstrap draws ignore strata and `fpc`. `event_study_df` is a dict `{horizon: df}` (placebo lags negative), `aggregate("simple").df` the headline's; `survey_metadata.df_survey` stays the design's df. When cohorts that lie in a single PSU carry more than 20% of an effect's variance (with equally variable shocks per PSU and period and per group and period), its SE, p-value and interval are NaN, with a `UserWarning` ("No inference for ...") that names it; report the point estimate without inference, or use a design with more PSUs per cohort. HonestDiD leaves such horizons and lags out and a warning names them: its default target then averages the remaining horizons only
 - Survey design supported: pweight with strata/PSU/FPC via Taylor Series Linearization (analytical) or replicate-weight variance (BRR/Fay/JK1/JKn/SDR). Opt-in PSU-level Hall-Mammen wild bootstrap via `n_bootstrap > 0`. Replicate + `n_bootstrap > 0` rejected with `NotImplementedError` (replicate variance is closed-form)
 
 ### SunAbraham
@@ -473,9 +488,9 @@ sa.fit(
 An event time or overall ATT that cannot be computed without one of the clusters (the units by default,
 or the survey PSUs) keeps its estimate and gets NaN SE, t, p-value and CI, with a UserWarning that names
 it, with or without a bootstrap: for example an event time that a single unit reaches, or a single treated
-cluster. Not checked: replicate weights, and analytical fits without clusters (`cluster=False`, `"hc2"`,
-`"classical"`, Conley without `cluster=`). With `n_bootstrap > 0` the first three resample units and are
-checked over them; Conley has no bootstrap. The SEs in `cohort_effects` are not withheld.
+cluster. Fits without clusters (`cluster=False`, `"hc2"`, `"classical"`, Conley) and clusters finer than the
+unit are checked over the units. A `cohort_effects` cell that one cluster or unit identifies has a NaN SE; the
+warning gives the number of such cells. Not checked: replicate weights.
 
 **Usage:**
 
@@ -773,7 +788,7 @@ TripleDifference(
 
 **Alias:** `DDD`
 
-Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`).
+Staggered mode (`fit(first_treat=...)`) adds constructor params not shown here — `anticipation` (non-negative integer; `bool` rejected), `control_group`, `base_period`, `n_bootstrap` (non-default values of these FOUR are rejected in 2x2x2 mode; the defaults are fine), plus `bootstrap_weights`/`seed`/`cband` (accepted but inert in 2x2x2 — unreachable without `n_bootstrap > 0`). The base period is the last observed period before `g - anticipation`, so a panel with skipped years or two-yearly waves keeps its cohorts (event times stay label differences: 0, 2, 4, ...); a cohort with no such period is left out of the ATT with a warning. `base_period="universal"` lists each cohort's base as a zero reference cell (`is_reference`).
 
 **fit() parameters:**
 
@@ -834,11 +849,12 @@ Continuous Difference-in-Differences estimator (Callaway, Goodman-Bacon & Sant'A
 ```python
 ContinuousDiD(
     degree: int = 3,                          # B-spline degree (3 = cubic)
-    num_knots: int = 0,                       # Interior knots
+    num_knots: int = 0,                       # Interior knots at dose quantiles; one on the lowest/highest dose is left out, with a warning
     dvals: np.ndarray | None = None,          # Custom dose evaluation grid
     control_group: str = "never_treated",     # "never_treated", "not_yet_treated", or "lowest_dose" (Remark 3.1, P(D=0)=0)
     anticipation: int = 0,  # non-negative integer; bool rejected
-    base_period: str = "varying",             # "varying" or "universal"
+    base_period: str = "varying",             # "varying" or "universal"; post cells use the last observed
+                                              #   period before g - anticipation (panels with gaps included)
     alpha: float = 0.05,
     n_bootstrap: int = 0,
     bootstrap_weights: str = "rademacher",
@@ -855,24 +871,35 @@ ContinuousDiD(
 )
 ```
 
-Covariates give conditional parallel trends: each (g,t) cell's control counterfactual becomes a
-covariate-adjusted prediction. In cells both keep, `reg`/`dr` share the ATT(d) *shape* and ACRT(d) (except at the lowest discrete dose, REGISTRY ContinuousDiD, Note 6); `dr` (doubly-robust,
-default) differs in the att/ATT(d) level and SE, and through that level in the lowest discrete dose's ACRT(d) and the overall ACRT with discrete doses. `att`+SE match DRDID
+Covariates give conditional (strong) parallel trends. The overall `att` and the event study use a
+covariate-adjusted control counterfactual per (g,t) cell. The dose curve averages the effect at each
+dose over the covariates of ALL treated units: a regression among the treated with a separate
+covariate slope per dose level or spline term gives its shape and slopes, and `att` its level. (Through
+4.4.0 each dose kept its own covariate mix, which is ATT(d|d).) `reg`/`dr` share every slope except the
+lowest discrete dose's and the overall ACRT with discrete doses (measured from the zero-dose baseline);
+`dr` (doubly-robust for the control trend, default) differs in the att/ATT(d) level and SE. The treated
+regression is linear in the covariates: add a squared term for an effect curved in one. It needs about
+K*(1+p) treated units per cohort (K spline terms, p covariates; 20 for the default cubic with 4) and every
+category at every discrete dose, and it extrapolates linearly where the units at a dose do not cover the
+treated units' covariates (check overlap across doses; with discrete doses a UserWarning names doses
+whose units do not surround the average treated covariates, estimates kept; spline fits are not checked); what it cannot identify is NaN with a UserWarning naming cohorts,
+doses and reason (ValueError under rank_deficient_action="error"), also in the aggregate over
+cohorts, while `att` stays. Fixes: merge rare categories, drop a covariate, degree=1, leave a small
+cohort out (REGISTRY ContinuousDiD, Note 19). `att`+SE match DRDID
 reg_did_panel/drdid_panel (except for a cohort's only treated unit, whose error adds a plug-in variance). `covariates=` + `survey_design=` is not yet supported.
 
 When a covariate is collinear among the controls only (constant among them, or a category no control
 has) and treated units' covariates leave the controls' span (found exactly), their counterfactual
-depends on how the covariates are written. Under `reg` the targets it moves are NaN with NaN inference
-and those whose influence function only it moves keep the estimate with NaN inference (a shift common to
-all treated units withholds levels and keeps slopes, except the lowest dose's ACRT(d) and the overall
-ACRT with discrete doses, measured from the fixed zero-dose baseline; on the spline path any other
-shift withholds the curve); under `dr` the propensity model has no overlap there and the whole cell is withheld. One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17). Covariates so nearly collinear among the controls that the regression drops a direction its rank check kept withhold the whole cell under `reg` and `dr`, with their own warning.
+depends on how the covariates are written. `att` is then NaN (or, when the shifts sum to zero, keeps
+its estimate with NaN inference; under `dr` always NaN), and with it every ATT(d) and, with discrete
+doses, the lowest dose's ACRT(d) and the overall ACRT; the other slopes use no controls and are kept.
+One UserWarning names the cells and covariates (REGISTRY ContinuousDiD, Note 17). Covariates so nearly collinear among the controls that the regression drops a direction in which they differ by more than rounding withhold the same targets under `reg` and `dr`, with their own warning (duplicates up to rounding are still reported, except where one tips the rank check near its `1e-7` cutoff; a copy that float32 storage has changed can count as different).
 
 A (g,t) cell whose control-side variance is not identified (a single positive-weight control, a
 control the covariate regression fits exactly, or every survey control in one PSU or replicate
 cluster) keeps its point
 estimates (unless the covariate rule above withholds them) but gives NaN SE/t/p/CI on the estimates its control side enters (overall ATT, ATT(d),
-event-study bins; ACRT with covariates or at the lowest discrete level), with one UserWarning.
+event-study bins; ACRT(d) at the lowest discrete level and the overall ACRT with discrete doses; without covariates, every ACRT target of a rank-deficient spline design), with one UserWarning.
 Under a survey design the treated side has the same rule: when two or more positive-weight treated
 units of a cell all lie in one PSU or replicate cluster, every estimate the cell enters gets NaN
 inference; when that holds for the units at one discrete dose level, only ATT(d)/ACRT(d) that depend
@@ -881,7 +908,7 @@ certainty or census strata, and the universal-base reference cell are exempt. Wh
 not all of a cohort's treated weight, the SEs stay finite but are understated.
 
 `treatment_type="discrete"` fits a **saturated regression** for a multi-valued dose: one indicator per
-distinct dose level, so `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 2×2 DiD) and `ACRT(d_j)`
+distinct dose level, so without covariates `ATT(d_j) = mean_{D=d_j}(ΔY) − control` (a per-level 2×2 DiD) and `ACRT(d_j)`
 is the paper's backward finite difference on `{0, d_1, …, d_J}` (`ACRT(d_1) = ATT(d_1)/d_1`, so binary
 `D ∈ {0,1}` gives `ACRT = ATT`). It reuses the full inference stack (analytical / bootstrap /
 covariate / survey); without survey weights or covariates and with a single post-treatment (g,t) cell
@@ -891,7 +918,7 @@ the square root of the design-based variance of the survey-weighted influence fu
 linearization or replicate weights). Discrete multi-cohort fits need a shared dose
 support across cohorts (else `NotImplementedError`); an off-support `dvals` value raises `ValueError`.
 On the spline path cohorts may differ in dose range: the default grid keeps only the doses inside the
-range of every cohort that can contribute (a post-treatment period and its base period in the panel;
+range of every cohort that can contribute (a post-treatment period and a base period in the panel;
 when those ranges do not overlap, the pooled grid is kept and its doses outside the range of a
 cohort that actually contributes are NaN), and an explicit `dvals` value outside a contributing cohort's range gets NaN
 `ATT(d)`/`ACRT(d)` and NaN inference with one UserWarning (that cohort's curve would be extrapolated);
@@ -899,7 +926,11 @@ overall ATT and the event study are unaffected. A contributing cohort with a sin
 identified slope: `ACRT(d)` and overall ACRT are NaN with a UserWarning, `ATT(d)` is kept where
 every cohort's doses identify it. More
 generally, a target that a contributing cohort's few distinct doses do not identify under the spline
-(an ATT(d) between its doses, an ACRT(d), overall ACRT) is NaN with a UserWarning.
+(an ATT(d) between its doses, an ACRT(d), overall ACRT) is NaN with a UserWarning. When a contributing
+cohort's doses cover about 1% or less of the pooled range (default cubic), the solver can fit only a
+lower-order curve: `ATT(d)`, `ACRT(d)` and overall ACRT are NaN with a UserWarning.
+(A curve with a spike much narrower than that cohort's dose range at a knot, or with outcome noise
+millions of times smaller than the curve, can still be reported from the reduced fit, wrongly.)
 A treated unit that the dose-response regression fits exactly (the only unit of its cohort at a discrete
 dose level, or the only one that identifies part of the spline) has a zero residual; the SEs add a
 model-based variance for its error (pooled from the cell's other treated units, else its controls,
@@ -910,6 +941,14 @@ and event-study SEs for a cohort's only treated unit, on the analytical and boot
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
 gets NaN inference; under PSU clustering or
 replicate weights no variance is imputed and those SEs are usually understated. The fit warns.
+Where a few units determine the curve without being fitted exactly (the highest of skewed doses, an
+isolated dose, a dose level with few units), the SEs of ATT(d), ACRT(d) and overall ACRT are corrected for
+leverage: unit error variance `r^2 / (1 - h) + h * s^2`, `s^2` pooled as above, HC3 where nothing estimates
+it. This assumes the same noise at all doses, and errors that correlate over time in the same way for all units
+of a cohort; if noise is larger or more persistent at those doses, intervals there are too narrow. Under a
+survey design with strata, `fpc`, PSUs or replicate weights there is no correction (with weights only there is): do
+not rely on intervals at such doses.
+The overall ATT and event study do not use the dose regression.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
 
@@ -954,7 +993,7 @@ HeterogeneousAdoptionDiD(
     d_lower: float | None = None,      # Support infimum; auto-detected when None
     kernel: str = "epanechnikov",      # Local-linear kernel
     alpha: float = 0.05,
-    vcov_type: str | None = None,      # Mass-point only: "classical" (default) or "hc1"
+    vcov_type: str | None = None,      # Mass-point only: "classical" (default at d_lower > 0) or "hc1" (default at d_lower = 0)
     cluster: str | None | False = None,  # Cluster column for cluster-robust SEs (all designs; event-study adds a cluster-robust sup-t band); False = accepted no-op. cluster= + survey_design= rejected
     n_bootstrap: int = 999,            # Multiplier-bootstrap iterations for sup-t bands (event-study, when weighted/survey OR clustered)
     seed: int | None = None,
@@ -1016,7 +1055,9 @@ print(es.aggregate('event_study').to_dataframe())   # unified EventStudyResults 
 
 **Staggered panels.** On multi-cohort multi-period panels (the event-study mode), `fit()` auto-filters to the last treatment cohort plus never-treated units (paper Appendix B.2) and emits a `UserWarning` naming kept/dropped counts. The estimand is then a **last-cohort-only WAS**, not a multi-cohort average. For full multi-cohort staggered support, see `ChaisemartinDHaultfoeuille`.
 
-**Mass-point + survey constraint.** When fitting `design="mass_point"` with `survey_design=SurveyDesign(...)`, `vcov_type="hc1"` is required: the survey path composes the standard error via Binder-TSL on the HC1-scale influence function, so the default classical sandwich path raises `NotImplementedError` — on both the static path and the event-study path (the event-study rejection fires regardless of `cband`, since the Binder-TSL analytical SE consumes the HC1-scaled IF either way). The one exception is `cluster=`: a clustered mass-point fit resolves to the CR1 sandwich regardless of `vcov_type` (and uses the clustered sup-t band), so there is no classical-vs-HC1 mismatch. Passing `vcov_type="hc1"` is a safe default on weighted survey + sup-t examples since `vcov_type` is unused on the continuous designs (CCT-2014 robust SE is the only formula there).
+**Mass-point + survey constraint.** When fitting `design="mass_point"` with `survey_design=SurveyDesign(...)`, `vcov_type="hc1"` is required: the survey path composes the standard error via Binder-TSL on the HC1-scale influence function, so the classical sandwich (the default at `d_lower > 0`) raises `NotImplementedError` — on both the static path and the event-study path (the event-study rejection fires regardless of `cband`, since the Binder-TSL analytical SE consumes the HC1-scaled IF either way). The one exception is `cluster=`: a clustered mass-point fit resolves to the CR1 sandwich regardless of `vcov_type` (and uses the clustered sup-t band), so there is no classical-vs-HC1 mismatch. Passing `vcov_type="hc1"` is a safe default on weighted survey + sup-t examples since `vcov_type` is unused on the continuous designs (CCT-2014 robust SE is the only formula there).
+
+**Untreated units and a gap above 0.** When units with dose 0 sit next to doses that start well above 0 (or doses are rounded to a few values), the continuous design can stop with a `ValueError` ("too few distinct doses near 0 ...", with the counts). A fit that runs gives a `UserWarning` if the gap above 0 is wider than the span of the lowest 21 distinct positive doses (the baseline depends on the fit across the gap), or if a local polynomial fit has fewer distinct doses than coefficients (result depends on rounding error). If the units at dose 0 are untreated, use `HeterogeneousAdoptionDiD(design="mass_point")`: the estimate is `(mean(dY) - mean(dY of untreated)) / mean(D)`, `target_parameter` is `"WAS"`, and Assumptions 5/6 are not needed. `"auto"` never selects it. `vcov_type` defaults to `"hc1"` here (`"classical"` is wrong when the effect per dose unit varies); with fewer than about 15 untreated units the interval is too narrow; with one untreated (or one treated) unit or cluster, or an SE at rounding level, the inference is NaN with a warning.
 
 ### RegressionDiscontinuity
 
@@ -1120,9 +1161,9 @@ StackedDiD(
 
 **Weighting schemes (Wing et al. 2024, Table 1):** each scheme fixes the share `pi_a` with which sub-experiment `a` enters the aggregate `sum_a pi_a ATT(a, a+e)`: the share of treated units (`"aggregate"`), of the treated units' population (`"population"`, needs `fit(population=...)`: finite, non-negative, constant within a unit) or of all units (`"sample_share"`). Treated AND control rows are weighted so that each arm carries `pi_a`; treated rows have weight 1 only under `"aggregate"`. Under `survey_design=` the shares are formed from survey-weighted unit masses (the design-weighted aggregate), survey columns must be constant within a unit, and replicate refits recompute the weights. A sub-experiment with no treated or control unit of positive weight, or a zero treated population, carries zero weight and is named in a `UserWarning`.
 
-**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` both the unit-level exclusion and a dropped event raise `NotImplementedError`. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
+**Complete event windows:** a unit enters a sub-experiment only if it is observed at every event time of the window `[-kappa_pre - anticipation, kappa_post]` (the regression contrasts event-time cell means, which needs the same units in every cell; Wing et al. 2024, Section 5.1). On a panel with missing observations the units that are not are excluded from that sub-experiment with a `UserWarning` giving the counts, and the estimand is the trimmed aggregate ATT over the units observed across their whole window. An adoption event left without a complete treated unit or clean control (including one whose window contains a period no unit observes) is dropped with a warning and listed in `results.trimmed_groups`; if none is left `fit()` raises `ValueError`. Under `survey_design=` the same units leave the regression and stay in the design: every sampled unit without a row in the stack (a trimmed cohort included) has a zero score, so its PSU and stratum still count in the Taylor-linearized variance and `df_survey`. With replicate weights such a unit changes no replicate estimate, and the variance and its df use the replicate weights of the stacked rows. When the treated units of the stack, or the clean controls of any sub-experiment, are a single unit (under `survey_design=`: a single sampled PSU), the estimates are kept and inference is NaN, with a warning. Replicate weights do not name their PSUs: such a fit is not recognized and its SE is too small. `time` must be integer-valued (consecutive integers) with at most one row per unit and period, and `first_treat` an integer period: duplicates, a missing or fractional `time` and a fractional `first_treat` raise `ValueError`.
 
-**Clean controls under anticipation:** with `anticipation=k` a later adopter is a clean control for event `a` only if it starts responding after the window closes: `A_s > a + kappa_post + k` (`"not_yet_treated"`), `A_s > a + kappa_post + kappa_pre + k` (`"strict"`). With the default `anticipation=0` these are the paper's rules. Under `survey_design=`, a fit in which that shift leaves a later cohort out of every sub-experiment raises `NotImplementedError` (its PSUs or strata can drop out of the design).
+**Clean controls under anticipation:** with `anticipation=k` a later adopter is a clean control for event `a` only if it starts responding after the window closes: `A_s > a + kappa_post + k` (`"not_yet_treated"`), `A_s > a + kappa_post + kappa_pre + k` (`"strict"`). With the default `anticipation=0` these are the paper's rules.
 
 **fit() parameters:**
 
@@ -1317,7 +1358,7 @@ results = qdid.fit(data, outcome='y', treatment='treated', time='post')
 
 ### LWDiD
 
-Lee & Wooldridge (2025, 2026) rolling-transformation DiD. Unit-specific demeaning/detrending over each unit's pre-treatment window converts the panel into per-(cohort, period) cross-sectional treatment-effects problems, estimated on the collapsed cross-section. Unique capability in this library: exact small-sample inference (classical exact t on the collapsed regression), valid down to a SINGLE treated unit.
+Lee & Wooldridge (2025, 2026) rolling-transformation DiD. Unit-specific demeaning/detrending over each unit's pre-treatment window converts the panel into per-(cohort, period) cross-sectional treatment-effects problems, estimated on the collapsed cross-section. Unique capability in this library: exact small-sample inference (classical exact t on the collapsed regression), valid down to a SINGLE treated unit with `vcov_type='classical'` and `n_bootstrap=0` (the default `hc1`, `cluster=`, ipw/dr and every unit or wild bootstrap return NaN inference with a UserWarning when one arm of an estimate is a single unit or cluster).
 
 **Identification and inference contract** (the CANONICAL statement - other guide surfaces reference this paragraph rather than restating it; full equations in `docs/methodology/REGISTRY.md` "LWDiD" and `docs/api/lwdid.rst` "Key Assumptions"):
 
@@ -1429,7 +1470,7 @@ Key contracts:
 - Per-cell complete cases (one consolidated unbalanced-input warning); degenerate cells (fewer members than folds, singleton treated stratum, fail-closed learner) become NaN cells with machine-readable skip_reason and a consolidated warning; surviving cells still aggregate.
 - Missing outcomes (input contract IC-03): without a survey design, units with no observed outcome (rows, with panel=False) leave the sample at entry, so the fit equals the fit without those rows when every period keeps an observed outcome. A period with no observed outcome stays on the time axis (the fit without those rows would drop it): the cells that need it are NaN, and since DMLDiD's cross-fitting folds depend on the calendar, its other cells keep their base periods but can differ in value. Under base_period="universal" a cohort none of whose units has an observed outcome at its base period (missing outcomes or absent rows) raises ValueError (both estimators; with a survey design only outcomes with a positive weight count, and a CallawaySantAnna jackknife delete-one refit leaves such a cohort out instead). When the cohort's own units are observed at its base but none of its cells can be estimated (for example, no comparison unit is observed there), its reference cell is left out with a warning; a fit with no estimable cell at all still raises. `n_obs` counts observed outcomes. With a survey design those units (rows) stay in the design with zero weight, outside the estimation domain: estimates, cohort masses and counts follow the observed units, while their strata and PSUs stay in the variance. CallawaySantAnna follows the same rule (except `allow_unbalanced_panel=True` on unbalanced data, which drops every missing-outcome row as R does).
 - Bad controls (Caetano, Callaway, Payne & Sant'Anna 2026): `fit(..., bad_control='x', bad_control_covariates=[outcome])` swaps the cell score for the paper's Neyman-orthogonal doubly-robust score (Eq. 10; parallel trends conditional on the bad control's UNTREATED path, its untreated evolution identified by covariate unconfoundedness given the base-period bad control, W and Z; four cross-fitted nuisances incl. two nested second stages) and stores the per-cell `ATT_X(g,t)` pre-test (`results.bad_control_summary()`, `results.bad_control_diagnostics`; analytical SE only, never bootstrapped/aggregated). Panel lane only, bare `cluster=` only (`survey_design=` raises), `anticipation=0` and `base_period='varying'` only; the bad control may not appear in `covariates`; `bad_control_covariates=None` means no W. Headline `att` keeps the CS simple weighting (not the paper's Remark 4 overall). Approach 1 (condition on the PRE-treatment bad control) = pass it in `covariates` on the panel lane instead.
-- Survey/cluster support on BOTH designs (bad-control lane: panel only, `cluster=` only). `survey_design=` (pweight-only): weighted moment kernels (Hajek p-hat/lambda-hat/theta), sample_weight into the nuisance learners (user learner objects must accept sample_weight by keyword — rejected up front otherwise); two variance lanes. Full-design TSL (weights/strata/PSU/FPC): PSU-cohesive cross-fitting folds when the PSU is strictly coarser than the sampling unit, design-based per-cell/aggregate variance with df = n_PSU - n_strata t-inference. Replicate weights (BRR/Fay/JK1/JKn/SDR): per-cell AND aggregate IF-reweighting variance on the augmented cross-fitted scores with df = rank(replicate matrix) - 1 t-inference (nuisances not re-estimated per replicate; replicate + cluster= and replicate + bootstrap rejected). A documented library EXTENSION of Chang's i.i.d. theory (Theorem 2's coverage claim does not carry over on the weighted-lambda RCS lane — REGISTRY DMLDiD Notes). Bare cluster= keeps the kernels unweighted (variance/folds/df only). aggregate('total') fails closed on declared-survey fits. panel=False requires row-unique unit IDs and assumes stationary cross-sectional sampling (Assumption 2.3, warned, not data-checkable). Reproducibility: set seed (fold draws move point estimates; PSU folds consume the RNG differently than stratified folds).
+- Survey/cluster support on BOTH designs (bad-control lane: panel only, `cluster=` only). `survey_design=` (pweight-only): weighted moment kernels (Hajek p-hat/lambda-hat/theta), sample_weight into the nuisance learners (user learner objects must accept sample_weight by keyword — rejected up front otherwise); two variance lanes. Full-design TSL (weights/strata/PSU/FPC): PSU-cohesive cross-fitting folds when the PSU is strictly coarser than the sampling unit (at most as many folds as PSUs with positive weight in each group-time cell), design-based per-cell/aggregate variance with df = n_PSU - n_strata t-inference. Replicate weights (BRR/Fay/JK1/JKn/SDR): per-cell AND aggregate IF-reweighting variance on the augmented cross-fitted scores with df = rank(replicate matrix) - 1 t-inference (nuisances not re-estimated per replicate; replicate + cluster= and replicate + bootstrap rejected). A documented library EXTENSION of Chang's i.i.d. theory (Theorem 2's coverage claim does not carry over on the weighted-lambda RCS lane — REGISTRY DMLDiD Notes). Bare cluster= keeps the kernels unweighted (variance/folds/df only). aggregate('total') fails closed on declared-survey fits. panel=False requires row-unique unit IDs and assumes stationary cross-sectional sampling (Assumption 2.3, warned, not data-checkable). Reproducibility: set seed (fold draws move point estimates; PSU folds consume the RNG differently than stratified folds).
 
 ### DurationDiD
 
@@ -1773,7 +1814,7 @@ Returned by `CallawaySantAnna.fit()`.
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell |
+| `group_time_effects` | `dict[(g,t), dict]` | ATT(g,t) cell for each (group, time), stored as a plain dict: `{effect, se, t_stat, p_value, conf_int, n_treated, n_control, skip_reason}`. Read a value as `cell["effect"]`; `skip_reason` is `None` for an estimable cell; `"uncovered_covariates"` means that the comparison units do not cover the covariates of the treated units (e.g. a region without comparison units): merge categories or drop the covariate |
 | `att` | `float` | Overall ATT |
 | `se` | `float` | SE of overall ATT |
 | `t_stat` | `float` | T-statistic |
@@ -1808,9 +1849,26 @@ supported, `"total"` relay
 the stored bootstrap inference with a NaN df column (the per-level rule).
 A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be told
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
-with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN because the
-survey df is undefined, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
-staggered `TripleDifference`.
+with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
+undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
+staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
+`ContinuousDiD` (dose curves included; the ACRT cutoff is in outcome units per dose)
+and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
+(with `survey_design=`, noiseless data can still give finite inference there).
+
+When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
+`DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
+study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD` (also `aggregate()`), `LWDiD` and `EfficientDiD` (also `aggregate()`) keeps the estimate and returns NaN SE, t, p and CI with one
+UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
+fully enumerated stratum, is exempt). Do not
+work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
+`SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical", n_bootstrap=0)`, the one exempt `LWDiD` option, which assumes
+normal errors with equal variance in both arms (staggered: NaN for an average over cells with different units; with
+`control_group="never_treated"`, `rolling="demean"` or `"detrend"` and no covariates the overall ATT is one regression and has a p-value if it drops no unit). With several cohorts each cell, cohort, event time and the overall effect of
+`WooldridgeDiD` and `LWDiD` is judged on its own: a one-unit cohort loses its SEs, an average over other treated units too does not.
+`EfficientDiD(pt_assumption="post")` does the same; under the default `"all"` every cohort with an untreated period after the first is a comparison
+for all estimates, so a one-unit cohort there withholds the inference of the whole fit, and `hausman_pretest` is `"inconclusive"` (not a pass).
+The other estimators still report an SE there that is far too small.
 
 ### ChainedDiDResults
 
@@ -1954,6 +2012,7 @@ staggered design's event-study / cohort surfaces are post-fit (`aggregate()`).
 | `groups`, `time_periods` | `list` | Staggered: enabling cohorts that produced cells; calendar periods |
 | `n_treated_units`, `n_control_units`, `n_never_enabled`, `n_eligible`, `n_ineligible` | `int \| None` | Staggered unit counts (None in 2x2x2) |
 | `control_group`, `base_period`, `anticipation`, `pscore_trim` | | Staggered engine configuration (`pscore_trim` in both designs) |
+| `reference_event_times` | `tuple \| None` | Staggered, `base_period="universal"`: the distinct event times of the cohorts' base periods (more than one is possible on panels with gaps) |
 | `bootstrap_results` | `CSBootstrapResults \| None` | Staggered multiplier-bootstrap payload |
 | `epv_diagnostics` | `dict \| None` | Keyed by subgroup (2x2x2) or `(g, t)` cell (staggered) |
 
@@ -2114,7 +2173,7 @@ Single-period results container for `HeterogeneousAdoptionDiD`. The table below 
 | `conf_int` | `tuple[float, float]` | Confidence interval |
 | `alpha` | `float` | CI level used at fit time |
 | `design` | `str` | Resolved design: `"continuous_at_zero"`, `"continuous_near_d_lower"`, or `"mass_point"` |
-| `target_parameter` | `str` | `"WAS"` (Design 1') or `"WAS_d_lower"` (Design 1 / mass-point) |
+| `target_parameter` | `str` | `"WAS"` (Design 1', and mass-point at `d_lower = 0`) or `"WAS_d_lower"` (Design 1 / mass-point) |
 | `d_lower` | `float` | Support infimum (`0.0` on Design 1', `min(d)` otherwise) |
 | `dose_mean` | `float` | `D_bar = (1/G) * sum(D_{g,2})` |
 | `n_obs` | `int` | Units contributing to estimation |
@@ -2285,7 +2344,7 @@ dropped no unit by its own complete-case rules (DMLDiD records this; results
 pickled by <= 3.12.0 carry no record and are refused). Gaps the estimator
 itself could not fill are handled rather than raised, each with a
 `UserWarning`, keyed on the cells' `skip_reason` (`missing_period`,
-`zero_treated_control`, `zero_weight_mass`): a cohort with no estimable post
+`zero_treated_control`, `zero_weight_mass`, `uncovered_covariates`): a cohort with no estimable post
 cell under the anticipation window is dropped from the table and the cohort
 shares for every `type` (`did`'s first-period drop), and a cohort that keeps
 one estimable post cell has its absent cells carved out, so `"overall"` /
@@ -2453,7 +2512,7 @@ all_results = run_all_placebo_tests(
 ```python
 # Fake timing test
 placebo_timing_test(data, outcome, treatment, time,
-                    fake_treatment_period, post_periods=None, alpha=0.05)
+                    fake_treatment_period, post_periods=None, alpha=0.05, unit=None)
 
 # Fake group test
 placebo_group_test(data, outcome, time, unit,
@@ -2538,7 +2597,7 @@ Individual tests:
 - `qug_test(d)` — paper Theorem 4 support-infimum test (`H_0: d_lower = 0`; the QUG decides whether Design 1' or Design 1 applies in step 1 of the workflow). Extreme order statistics, Exp(1)/Exp(1) limit law. The QUG itself does NOT test Assumption 5 (which is the Design 1 sign-identification condition and is not testable via pre-trends per registry). **Rejects** non-`None` `survey_design=` (`NotImplementedError`) — extreme-value functionals are not smooth in the empirical CDF, so standard survey machinery does not yield a calibrated test.
 - `stute_test(d, dy)` — Assumption 8 linearity of `E[ΔY|D]` (paper Section 4.2 step 3) via Stute Cramér-von Mises functional with Mammen wild bootstrap. Survey-aware via PSU-level Mammen multiplier bootstrap.
 - `yatchew_hr_test(d, dy, *, null="linearity")` — Assumption 8 linearity of `E[ΔY|D]` (alternative test for step 3) via Yatchew (1997) heteroskedasticity-robust variance-ratio test. The `null="mean_independence"` mode (R `YatchewTest::yatchew_test(order=0)`) is also exposed for placebo-style mean-independence testing. Survey-aware via closed-form weighted variance components (no bootstrap).
-- `stute_joint_pretest(residuals_dict, d)` — joint Cramér-von Mises across K horizons with shared-η Mammen wild bootstrap (Delgado-Manteiga 2001 / Hlávka-Hušková 2020). Residuals-in core; the two data-in wrappers below construct residuals for the two paper-spelled nulls.
+- `stute_joint_pretest(residuals_by_horizon, fitted_by_horizon, doses, design_matrix)` — joint Cramér-von Mises across K horizons with shared-η Mammen wild bootstrap (de Chaisemartin et al. 2026, arXiv v8, Appendix B). Residuals-in core; the two data-in wrappers below construct residuals for the two paper-spelled nulls.
 - `joint_pretrends_test(...)` — Assumption 7 joint pre-trends on K pre-periods (paper Section 4.2 step 2 closure on the event-study path).
 - `joint_homogeneity_test(...)` — joint linearity-and-homogeneity on K post-periods (event-study step 3 alternative).
 
@@ -2575,7 +2634,9 @@ honest = HonestDiD(
     l_vec=None,                      # Weighting vector (None = uniform)
 )
 
-# Fit to event study results
+# Fit to event study results. Raises ValueError when the periods of a TWFE event study are
+# not evenly spaced (2002, then 2004); number irregular waves 0, 1, 2, ... before the fit.
+# A gap in name labels ("Jan", "wave 1") is not seen: use numbers, dates or pd.Period.
 bounds = honest.fit(event_study_results)
 print(bounds.summary())
 
@@ -2613,7 +2674,8 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 | `original_estimate` | `float` | Original point estimate |
 | `original_se` | `float` | Original SE |
 | `ci_method` | `str` | "FLCI" or "C-LF" |
-| `event_study_bounds` | `dict` | Per-period bounds (optional) |
+| `target_label` | `str` | What the bounds and CI are for: the average post-treatment effect, or the `l_vec` combination |
+| `event_study_bounds` | `dict` | Per-period bounds set by the caller, for `plot_honest_event_study`; `fit()` leaves it `None` |
 
 **Properties:** `is_significant` (CI excludes zero)
 
@@ -2622,7 +2684,8 @@ sensitivity_plot(results, method="relative_magnitude", M_grid=[0, 0.5, 1, 1.5, 2
 ```python
 from diff_diff import PowerAnalysis, compute_mde, compute_power, compute_sample_size, simulate_power
 
-# Class-based interface
+# Class-based interface. alternative='less' tests for a decrease: pass negative effects;
+# mde() then returns a positive .mde and .effect_size == -mde, and power_curve() defaults to negatives
 pa = PowerAnalysis(alpha=0.05, power=0.80, alternative='two-sided')
 mde_result = pa.mde(n_treated=50, n_control=50, sigma=1.0)
 sample_result = pa.sample_size(effect_size=0.5, sigma=1.0)
@@ -2748,8 +2811,19 @@ test inference (size, power) on the panel's error structure, not parallel trends
 
 **Declared treated units (experimental):** when the treated units are known,
 pass `treated_units=[...]` (values of `unit`) with `n_pre=` (baseline periods
-per fit) and one adoption period. `cohort_periods=[P]` is still a period of the
+per fit). `cohort_periods=[P]` is still a period of the
 panel: the one that begins the last stretch as long as the planned campaign.
+For a rollout in waves pass a dict with the same periods,
+`cohort_periods=[97, 101], treated_units={97: ["A", "B"], 101: ["C"]}`: the whole
+schedule moves through the history, a placebo date is the start of the first
+wave, `n_pre` counts the periods before it, the window runs from there to as many
+periods after it as the panel has, and the random-units check keeps the wave
+sizes. A rollout needs evenly spaced periods (number them 1, 2, 3, ...) and an
+estimator for staggered adoption that uses every wave: `StackedDiD` needs
+`kappa_post` at most the periods from the last wave on, minus one, and
+`EfficientDiD(control_group="last_cohort")` is refused. On the result
+`treated_units` stays one list, in adoption order, and `treated_periods` (`None`
+with one adoption period) holds the period of each entry.
 Every other unit is a control, and each period where `n_pre` earlier periods
 and the post window fit is used once as a placebo adoption date (Doudchenko,
 Gilinson, Taylor & Wernerfelt 2019). One call runs two checks and
@@ -2780,8 +2854,9 @@ weaker direction, and the MDV is exact (no Roth formula; the set's placebo
 lean is included). `PreTrendsPower.alpha` must equal the diagnosis `alpha`;
 the Wald form is refused. `HonestDiD.power_by_M` scores each date's robust
 interval with the effective count. Both raise `ValueError`, with the cause,
-when the estimator failed either size check. Not yet supported there
-(`NotImplementedError`): several adoption periods.
+when the estimator failed either size check. In a rollout the earliest
+pre-periods of `CallawaySantAnna` rest on some of the waves only; plan on the
+nearer ones with `pre_periods=` or `power_by_pre_periods`.
 `resample_units=True` is refused, and so is an estimator whose `cluster` names
 a column other than `unit`. Limit of the two checks: random units are typical
 sets, so declared units that differ from the others (more variable outcomes,
@@ -2793,7 +2868,20 @@ scored placebo dates, and a large gap to the reported one means the history may 
 resemble the campaign period (diagnose the recent part of the panel then). The
 declared units are taken as given: if they were chosen by comparing candidate
 sets on the same history, the rates and the MDE are in-sample and optimistic,
-so choose on one part of the history and diagnose the chosen set on the rest. The mode is experimental: arguments, checks and
+so choose on the earlier part of the history and diagnose the chosen set on the
+later part, up to the launch. `recent_gap` (also in `summary()`, `to_dict()`
+and the lock) is `{"recent", "earlier"}`: the declared units' mean minus the other
+units' mean over the last `n_pre` periods and over the periods before, in outcome
+units. If the gap closed by itself, a plain 2x2 DiD on all `n_pre` periods would
+move by about `earlier - recent` without any effect; compare its size with the MDE.
+An estimator with another baseline (`CallawaySantAnna`: the last pre-period) can
+move differently, even the other way. It is a
+description, not a test, and never comes with a warning. Units chosen for recent
+results partly revert: on two real panels without a campaign, naming 20 of 50
+markets for weak recent growth gave false effects in 33% to 46% of cases (5% for
+random markets), and both checks can pass all the same. Whole regions that share
+shocks are risky too. Record why each unit was chosen and report it with the
+result. The mode is experimental: arguments, checks and
 reported fields may change in a later release.
 
 ```python
@@ -2827,16 +2915,22 @@ fingerprint per diagnosed period) and `size_checks`; `lock.fit` fits the
 window of each placebo fit (`n_pre` periods before the real adoption and the
 post periods from it, by position) and warns when it leaves periods out, and
 the reconciliation adds `treated_units` and `n_pre` and compares the
-fingerprint on the diagnosed periods the analysis holds.
+fingerprint on the diagnosed periods the analysis holds. The lock of a rollout
+also records `treated_periods`; its units are compared wave by wave (pass
+`first_treat=`), the window starts `n_pre` periods before the first real wave,
+and `lock.fit` raises `ValueError` for another number of waves, a wave outside
+the window, an adoption period the data does not have, or uneven periods.
 
 **`DesignLock`:** plain JSON data. Fields include `label`, `estimator_name`,
 `params`, `estimator_kwargs`, the declared design, `time_periods`,
 `data_sha256`, `comparison_results` (every estimator compared),
 `rerun_results` (the chosen one's rerun; empty with one estimator),
 `size_controlled`, `mde`,
-`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.1"; 1.0 files still load),
+`schema_version` (`DESIGN_LOCK_SCHEMA_VERSION`, "1.4"; 1.0 to 1.3 files still load),
 `sha256`, and with declared treated units `treated_units`, `n_pre`,
-`period_sha256`, `size_checks` (left out otherwise). Methods:
+`period_sha256`, `size_checks`, `recent_gap` (left out otherwise), and with several adoption
+periods for them `treated_periods`. `lock(..., estimand="...")` adds `estimand`: one
+sentence on the effect to estimate, printed as stated and never checked. Methods:
 `to_json()`, `to_dict()`, `DesignLock.from_json()`, `DesignLock.from_dict()`,
 `to_estimator()`, `fit()`, `reconcile()`, `to_dataframe()`, `summary()`.
 
@@ -2926,7 +3020,9 @@ plot_event_study(
     reference_period=None,
     pre_periods=None,
     post_periods=None,
-    alpha=0.05,
+    alpha=0.05,                        # Only for intervals computed from the SE (effects=/se=, DataFrame rows without a band or with use_cband=False).
+                                       # Results objects and EventStudyResults draw their stored intervals at the fit's level;
+                                       # a different alpha gives a UserWarning
     figsize=(10, 6),
     title="Event Study",
     xlabel="Period Relative to Treatment",
@@ -2980,7 +3076,7 @@ plot_sensitivity(
 from diff_diff import plot_honest_event_study
 
 plot_honest_event_study(
-    honest_results,                    # HonestDiDResults with event_study_bounds
+    honest_results,                    # HonestDiDResults from HonestDiD.fit()
     periods=None,
     reference_period=None,
     figsize=(10, 6),
@@ -2989,6 +3085,11 @@ plot_honest_event_study(
     show=True,
 )
 ```
+
+The periods have standard intervals. The robust interval of the fit is drawn once,
+beside them, at its target (`target_label`, by default the average post-treatment
+effect): it is not an interval of any single period. For one period, fit `HonestDiD`
+with an `l_vec` that selects it.
 
 ### plot_bacon
 
@@ -3218,7 +3319,7 @@ results = cs.fit(data, outcome='y', unit='id', time='t',
                  first_treat='ft', survey_design=sd)
 
 # Survey metadata on results
-print(results.survey_metadata.design_effect)  # Design effect
+print(results.survey_metadata.design_effect)  # Kish design effect (rows with positive weight)
 print(results.survey_metadata.effective_n)  # Effective sample size
 print(results.survey_metadata.df_survey)    # Survey degrees of freedom
 ```
@@ -3291,8 +3392,16 @@ modes:
 
 `DifferenceInDifferences(vcov_type="conley").fit(..., unit="<col>")` is
 supported. `unit` is a fit-time kwarg (NOT on `__init__`;
-unused unless Conley is set; not part of `get_params()` / `set_params()`)
-mirroring `TwoWayFixedEffects.fit(unit=...)`.
+required with Conley, optional otherwise; not part of `get_params()` / `set_params()`)
+mirroring `TwoWayFixedEffects.fit(unit=...)`. On a panel that spans more than
+two dates, static fits of both classes also need `time="<calendar col>"`: the
+0/1 `post` column does not say which rows belong to the same period.
+Leaving it out raises `ValueError` when a unit has several rows with one
+`post` value; an unbalanced panel in which no unit has is not detected. Each
+`time` label must have one `post` value in the whole sample (`ValueError`
+otherwise): use labels that do not repeat (a date, not a month name), and a
+staggered estimator such as `CallawaySantAnna` when groups are treated at
+different dates.
 
 ```python
 import numpy as np
@@ -3312,17 +3421,15 @@ se = np.sqrt(np.diag(reg.vcov_))
 
 # Panel design: TWFE with within-unit Bartlett serial HAC.
 # Static TWFE's `post` column is a binary post indicator (treatment * post
-# interaction; passing `time=` in static mode raises - use `post`); only
-# numeric encodings are supported on this surface. `conley_lag_cutoff=1`
-# includes the cross-period pair under the Bartlett taper. For multi-period
-# panels, use the TWFE event-study mode (`event_study=True, time=<calendar
-# col>`; `MultiPeriodDiD` was removed in 4.0 - use `TwoWayFixedEffects`).
+# interaction). `time` is the calendar column of the Conley sums (any
+# orderable encoding); it can be left out on a two-period panel.
+# `conley_lag_cutoff=1` includes adjacent periods under the Bartlett taper.
 res = TwoWayFixedEffects(
     vcov_type="conley",
     conley_coords=("lat", "lon"),        # column names on `data`
     conley_cutoff_km=500.0,
     conley_lag_cutoff=1,                 # within-unit Bartlett, lag 1 panel period
-).fit(data, outcome="y", treatment="treated", post="post", unit="unit_id")
+).fit(data, outcome="y", treatment="treated", post="post", unit="unit_id", time="period")
 
 # Panel design: multi-period event study (TWFE event-study mode; the same
 # shared core that ran the removed MultiPeriodDiD class).
@@ -3370,12 +3477,11 @@ raw-label differences. Internally, time labels are normalized to dense codes
 `0..T-1` via `np.unique(return_inverse=True)`. For example, the TWFE
 event-study mode with `time` values `(2020, 2021, 2022)` and `(202012, 202101,
 202102)` both
-produce the same codes `(0, 1, 2)` and the same lag matrix. **TWFE caveat:**
-the time-label normalization runs inside `_compute_conley_vcov`, but TWFE's
-own design step `_treatment_post = treated * time` requires numeric `time`;
-non-numeric labels (datetime64, pd.Period, strings) are TWFE-incompatible
-end-to-end. Use the TWFE event-study mode (`event_study=True,
-time=<calendar col>`) if you need datetime/Period/string time labels. **Deviation from R `conleyreg`:** R uses raw `time` values directly
+produce the same codes `(0, 1, 2)` and the same lag matrix. **Labels:**
+the `time` column of a Conley fit, static or event-study, can hold numbers,
+datetime64, pd.Period or strings. Periods are ordered by value, so strings
+(also in an unordered categorical) sort alphabetically: `"Apr"` comes before `"Jan"`.
+Use an ordered categorical to state the order of month names. **Deviation from R `conleyreg`:** R uses raw `time` values directly
 in the lag computation, which silently mishandles non-dense encodings.
 diff-diff is the more robust default; for bit-exact R parity, pass `time`
 as a dense integer index.
@@ -3658,7 +3764,34 @@ ledger.to_dataframe()          # one row per entry: class_name, source, status, 
 ledger.entry_for(cs)           # the entry whose fit returned cs
 text = ledger.to_json()        # a string
 FitLedger.from_json(text).verify()   # None when the hash chain is intact
+print(ledger.report(cs))       # Markdown section for the write-up: every fit, cs marked
 ```
+
+`report(presented=NOT_SUPPLIED, derivation=None, *, label=None, script=None, since=None, lock=None)`
+returns a string: the settings in which the fits differ, data, estimates and
+intervals, robustness checks, failed calls, and what the list can miss. End the
+report with it. A fit without one overall estimate (an event study only, a
+`LinearRegression`) shows its number of coefficients: report those from
+`to_dataframe()["coefficients"]`. Records made by diff-diff 4.3.0 or earlier can
+hold a `LinearRegression` SE that is only rounding residue, and `verify()` does not
+show it: take the SE from `get_se()` of the fit, run again if needed, or leave it out.
+- `presented`: the fits behind the headline, as results, entries, row numbers
+  (position in `entries`, from 0) or a list of these. A result of `aggregate()`
+  stands for its fit if it was computed while fits were recorded. In another process, or for
+  a ledger loaded from JSON, use row numbers.
+- `derivation`: one sentence on how the headline was computed from them, printed
+  as the author's statement.
+- `label`, `script` (project only; `*` and `?` are wildcards) and `since` (ISO
+  text, UTC without an offset, or a `datetime` with a time zone) select fits. The
+  section says how many are left out.
+- `lock` (a `DesignLock`) adds a part "Locked design": the row where the lock was
+  made, the locked analysis (the fit `lock.fit()` made) with its status, fits with the
+  same settings made outside the lock, the number of other fits recorded before and
+  after the lock, and for each presented row the settings in which it differs. Data
+  and realized design are not compared there (`lock.reconcile` does that). The order
+  of the records does not prove when the design was fixed.
+- `ValueError` for an object the ledger did not record, a failed call, a design step
+  (`diagnose_design`, `lock`), a row the filters leave out, or a lock that was edited.
 
 Project ledger: when the user has turned it on, the processes in the project that
 import diff-diff record their fits; each that records prints one line on stderr
@@ -3674,9 +3807,11 @@ ledger.verify()                     # None, or the first problem (edited, missin
 FitLedger.project_off()             # stops recording, keeps the records
 ```
 
-From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show`
+From a terminal: `python -m diff_diff ledger on` / `off` / `status` / `show` / `report`
 (the project folder as an optional last argument). `show` prints the summary and
-one line per entry, and exits 1 when the records do not verify.
+one line per entry with its row number; `report` prints the section of `report()`
+(`--label`, `--script`, `--since`, `--presented ROW`, `--derivation TEXT`, `--lock FILE`). Both exit
+1 when the records do not verify.
 
 `DIFF_DIFF_LEDGER=off` turns it off for one process and the processes it starts
 afterwards, `DIFF_DIFF_LEDGER=<project folder>` records to that project from
@@ -3711,6 +3846,11 @@ error messages.
   `result` adds the `coefficients` of the returned table; a direct
   `CallawaySantAnna` / `SunAbraham` / `ImputationDiD` fit keeps its scalar
   headline.
+- `diagnose_design` and `DesignDiagnosisResults.lock` record one entry each
+  (`class_name` `DesignDiagnosis` / `DesignLock`, listed under "Design steps"). Their
+  `data` is not read by the recorder. `treated_units` is recorded as values when short,
+  as a digest when long or an array. The entry of `DesignLock.fit` has a key `lock`
+  with the lock's `sha256` and the status.
 - Robustness helpers record one entry per call: `HonestDiD.sensitivity_analysis`
   / `breakdown_value` / `power_by_M`, `sensitivity_plot`,
   `PreTrendsPower.power_at` / `sensitivity_to_honest_did`, `run_placebo_test`,

@@ -105,6 +105,11 @@ Example
    ``wild_bootstrap_se()`` is a low-level function that operates on numpy arrays
    (X, y, residuals, cluster_ids). For most users, the estimator-level
    ``inference='wild_bootstrap'`` parameter shown above is more convenient.
+   Its ``X`` must hold every regressor, fixed-effect dummies included. With data demeaned by a
+   fixed effect instead, the p-value and interval are wrong unless every level of the effect lies
+   inside one cluster. The estimators handle absorbed effects themselves.
+   It cannot tell when the treated or the comparison side is a single cluster. The bootstrap does
+   not help there; the estimators then report NaN inference.
 
 WildBootstrapResults
 ~~~~~~~~~~~~~~~~~~~~

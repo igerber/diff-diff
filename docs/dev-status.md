@@ -236,11 +236,11 @@ which about 4.5 were three test runs one after another.
 | Run | Python test jobs | Slow-marked tests | Fallback | Rust unit tests |
 |---|---|---|---|---|
 | Merge to main | Linux x64 3.15 | in that job | 2 halves | none |
-| PR labeled `ready-for-ci` | Linux x64 3.11 + 3.15, Linux ARM, Windows and macOS 3.11 + 3.15 | 2 extra jobs, Linux x64 3.15 and macOS 3.15 | 2 halves | 4 |
+| PR labeled `ready-for-ci` | Linux x64, Linux ARM and Windows 3.11 + 3.15, macOS 3.15 | 1 extra job, Linux x64 3.15 | 2 halves | 4 |
 | PR that changes `rust/`, `pyproject.toml` or `rust-test.yml` | all 17 | in every job | 2 halves | 4 |
 | PR that changes tooling only | none (see `tooling-tests.yml` below) | none | none | none |
-| Nightly | all 17 | in every job | 2 halves, balance check | 4 |
-| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 17 | in every job | 2 halves, balance check (reports only) | 4 |
+| Nightly | all 17 | in every job | 2 halves, balance report | 4 |
+| By hand (`gh workflow run rust-test.yml --ref <branch>`) | all 17 | in every job | 2 halves, balance report | 4 |
 | By hand with `-f lane=pr` | as a labeled PR | as a labeled PR | 2 halves | 4 |
 
 A run started by hand shows its lane in its title, such as `Rust Backend Tests (lane full)`;
@@ -261,16 +261,24 @@ A run started by hand shows its lane in its title, such as `Rust Backend Tests (
   them on Linux 3.15 for library PRs, for merges that touch `tests/` or the library, and in
   the nightly. The macOS-only tests of the session-model evaluation run in
   `model-eval-tests.yml` when the evaluation changes, and in the macOS 3.11 job of
-  `rust-test.yml`.
+  `rust-test.yml`, which runs in full runs only.
 - Every job installs the latest numpy, pandas and scipy. The Linux x64 3.11 job then also
   installs the minimums from `pyproject.toml` and runs `tools/min_deps_smoke.py` (Rust
   backend loaded, a known-effect fit, no warning).
-- A labeled PR runs the oldest and newest Python on each OS. Over the 90 days before
-  2026-12-22 that set would have missed 3 of 40 failed runs, all of them runner setup
-  problems; when an OS broke, every Python version on it broke together. The versions in
-  between run in the nightly.
+- A labeled PR runs the oldest and newest Python on each OS except macOS (next item). Over
+  the 90 days before 2026-12-22 the oldest and newest on every OS would have missed 3 of 40
+  failed runs, all of them runner setup problems; when an OS broke, every Python version on
+  it broke together. The versions in between run in the nightly.
+- On macOS a labeled PR runs only the newest Python, without the slow-marked tests. GitHub
+  runs at most 5 macOS jobs at once, and at three Python jobs of about 30 minutes per PR those five
+  cleared about three PRs an hour: on 2026-12-26, with seven PRs labeled, 16 macOS jobs were
+  waiting, the oldest for an hour. Of the 26 failed runs between 2026-12-05 and 2026-12-26
+  whose jobs GitHub still listed, none failed on macOS alone. The cost: a problem that shows
+  only on macOS with an older Python, or only in a slow test there (except those in
+  `tests/test_rust_backend.py`, see below), surfaces in the nightly, after the merge. A PR that changes `rust/`, `pyproject.toml` or
+  `rust-test.yml` still runs every macOS job.
 - On a PR the regular jobs skip the slow-marked tests (1.3% of the tests, about half of the
-  test time) and two extra jobs run only those. `tests/test_rust_backend.py` is the
+  test time) and one extra job runs only those. `tests/test_rust_backend.py` is the
   exception: its own step runs the whole file, slow tests included, in every regular job.
 - A PR that changes the Rust code, the build settings (any `pyproject.toml` change,
   Dependabot's included) or this workflow gets the full matrix. The files come from the
@@ -281,10 +289,16 @@ A run started by hand shows its lane in its title, such as `Rust Backend Tests (
   Any other PR can get it by hand: `gh workflow run rust-test.yml --ref <branch>`.
 - The fallback runs in two halves side by side. `tests/conftest.py` assigns each test to
   a half by a hash of its name (`DIFF_DIFF_TEST_SHARD=k/n`), so new tests spread over
-  both. The nightly's "Fallback balance" job fails when one half takes more than 65% of
-  the time (runner speed alone moves the share by several points between runs), and lists
-  the heaviest tests; a run by hand only reports the share. The fix is a new
-  `_SHARD_SALT` in `tests/conftest.py`, or shortening the heavy tests it lists.
+  both. The "Fallback balance" job runs in the nightly and in full runs started by hand, not
+  on PRs. It warns when one half takes more than 65% of the time, and lists the heaviest tests. An uneven share does not fail it (missing or
+  unreadable timings do, on the nightly): the halves run on different machines, and in 56
+  runs on 2026-12-27 and 28 the same half took from 24 to 60 minutes (the other 28 to 73).
+  At equal speed the split was about 45/55, yet 10 of the 56 runs were over the limit. When
+  the same half is over it in most runs, compare halves that ran at similar speed; if the
+  split itself is uneven, the fix is a new `_SHARD_SALT` in `tests/conftest.py`, or
+  shortening the heavy tests.
+  Limiting OpenBLAS to one thread per test process does not help: on one runner on
+  2026-12-28 the heaviest tests took 972 and 982 s without the limit, 910 and 982 s with it.
   Marking a test slow takes it out of the fallback, which is the only job with the
   checkout's reference data (`benchmarks/data`), so do that only when another job still
   runs it.
@@ -342,8 +356,8 @@ date every `macos-14` job is rejected before it starts (`The configuration
   release build unannounced. When GitHub announces the macOS 15 retirement, move the pin
   and re-run the full-matrix rehearsal, checking that the wheels keep the
   `macosx_11_0_arm64` platform tag.
-- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.11 and
-  3.15 there, plus the slow-marked tests on 3.15; 3.13 and 3.14 run nightly.
+- `rust-test.yml`'s test matrix intentionally stays on `macos-latest`. PRs run 3.15
+  there; 3.11, 3.13, 3.14 and most slow-marked tests run nightly.
 
 ## maturin pinned to 1.16.0
 

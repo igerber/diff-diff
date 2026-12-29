@@ -69,11 +69,7 @@ Wild Cluster Bootstrap
 
 - **Djogbenou, A. A., MacKinnon, J. G., & Nielsen, M. Ø. (2019).** "Asymptotic Theory and Wild Bootstrap Inference with Clustered Errors." *Journal of Econometrics*, 212(2), 393-412. https://doi.org/10.1016/j.jeconom.2019.04.035
 
-  Section 3 establishes the cluster wild bootstrap for studentized linear-regression contrasts with independent cluster multipliers. It motivates, but does not cover, the stratified survey Stute CvM bootstrap in :func:`diff_diff.had_pretests.stute_test` / :func:`stute_joint_pretest`, for which the only size evidence is a Monte Carlo of the single-horizon ``stute_test`` on one stratified design; the joint test has no size study (see the Methodology Registry).
-
-- **Hlávka, Z., & Hušková, M. (2020).** "Multivariate Tests of Independence and the Wild Bootstrap." *Computational Statistics & Data Analysis*, 152, 107048. https://doi.org/10.1016/j.csda.2020.107048
-
-  Vector-valued wild bootstrap consistency for empirical-process functionals (§3 condition on shared per-replicate multipliers preserving cross-component dependence). It motivates sharing the same ``psu_mults[b, :]`` row across horizons in :func:`diff_diff.had_pretests.stute_joint_pretest`, which preserves cross-horizon empirical-process dependence; it does not cover survey weights or multipliers that are dependent within a stratum, and the joint survey test has no size study yet.
+  Section 3 establishes the cluster wild bootstrap for studentized linear-regression contrasts with independent cluster multipliers. It motivates, but does not cover, the stratified survey Stute CvM bootstrap in :func:`diff_diff.had_pretests.stute_test` / :func:`stute_joint_pretest`, for which the size evidence is a Monte Carlo study of the single-horizon and joint tests over several designs (see the Methodology Registry).
 
 Nonparametric Bias-Corrected Inference
 --------------------------------------
@@ -257,7 +253,7 @@ Multi-Period and Staggered Adoption
 
 - **Butts, K. (2023).** "Difference-in-Differences with Spatial Spillovers." *arXiv:2105.03737v3* (originally posted 2021). https://arxiv.org/abs/2105.03737
 
-  Identifies the ring-indicator estimator implemented in our ``SpilloverDiD`` class. Section 2-3 covers non-staggered timing (Equations 5/6/8); Section 5 covers staggered timing via two-stage Gardner (Table 2). Section 3.1 (page 13) recommends Conley spatial-HAC for inference with cutoff = ``d_bar``. Section 4 Table 1 Panel A (TVA agriculture) is the empirical anchor for tutorial ``docs/tutorials/23_spillover_tva.ipynb`` (~40% understatement direction).
+  Identifies the ring-indicator estimator implemented in our ``SpilloverDiD`` class. Section 2-3 covers non-staggered timing (Equations 5/6/8); Section 5 covers staggered timing via two-stage Gardner (Table 2). Section 3.1 (page 13) recommends Conley spatial-HAC for inference and names ``d_bar`` as a natural cutoff. Section 4 (Table 1, Panel A) revisits the Tennessee Valley Authority, the motivating study in ``docs/tutorials/23_spillover_tva.ipynb``.
 
 - **Kline, P., & Moretti, E. (2014).** "Local Economic Development, Agglomeration Economies, and the Big Push: 100 Years of Evidence from the Tennessee Valley Authority." *The Quarterly Journal of Economics*, 129(1), 275-331. https://doi.org/10.1093/qje/qjt034
 
@@ -370,7 +366,11 @@ Continuous Treatment DiD
 
 - **Callaway, B., Goodman-Bacon, A., & Sant'Anna, P. H. C. (2024).** "Difference-in-Differences with a Continuous Treatment." *NBER Working Paper* 32117. https://www.nber.org/papers/w32117
 
-  Primary source for ATT(d), ACRT, dose-response curves, and B-spline flexibility implemented in our ``ContinuousDiD`` class.
+  Primary source for ATT(d), ACRT, dose-response curves, and B-spline flexibility implemented in our ``ContinuousDiD`` class. Its supplementary appendix SE.3 gives the conditional assumptions behind ``covariates=``.
+
+- **Hettinger, G., Lee, Y., & Mitra, N. (2025).** "Multiply robust difference-in-differences estimation of causal effect curves for continuous exposures." *Biometrics*, 81(1), ujaf015. https://doi.org/10.1093/biomtc/ujaf015 (arXiv:2401.14355)
+
+  Averages the effect of a dose over the covariates of the treated, the target of ``ContinuousDiD``'s dose curve with ``covariates=`` (Theorem 1).
 
 Heterogeneous Adoption (No-Untreated Designs)
 ---------------------------------------------
@@ -420,6 +420,14 @@ Design Diagnosis
 - **Doudchenko, N., Gilinson, D., Taylor, S., & Wernerfelt, N. (2019).** "Designing Experiments with Synthetic Controls." Working paper.
 
   Undated working paper (2019 from citations in later work). Source of the placebo used when the treated units are declared (``diagnose_design(treated_units=...)``): a simulated launch date moved through the history of fixed units, with the false-positive rate and power counted over those dates. The size rule and the minimum detectable effect reported there are library choices; see ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
+
+- **Daw, J. R., & Hatfield, L. A. (2018).** "Matching and Regression to the Mean in Difference-in-Differences Analysis." *Health Services Research*, 53(6), 4138-4156. https://doi.org/10.1111/1475-6773.12993
+
+  Shows that selecting units on pre-period outcome levels can bias difference-in-differences through regression to the mean. Motivates ``recent_gap`` of ``diagnose_design(treated_units=...)``, which is a library description and not taken from the paper.
+
+- **Ghanem, D., Sant'Anna, P. H. C., & Wüthrich, K. (2022).** "Selection and parallel trends." arXiv:2203.09001. https://arxiv.org/abs/2203.09001
+
+  Conditions under which parallel trends holds for a given way of selecting into treatment, selection on the past outcome included.
 
 MMM Calibration Interop
 -----------------------

@@ -946,6 +946,8 @@ sources:
         type: methodology
       - path: docs/api/duration_did.rst
         type: api_reference
+      - path: docs/tutorials/39_duration_did.ipynb
+        type: tutorial
       - path: README.md
         section: "Estimators (one-line catalog entry)"
         type: user_guide
@@ -979,6 +981,8 @@ sources:
     docs:
       - path: docs/api/duration_did.rst
         type: api_reference
+      - path: docs/tutorials/39_duration_did.ipynb
+        type: tutorial
       - path: docs/methodology/REGISTRY.md
         section: "DurationDiD"
         type: methodology
@@ -1284,6 +1288,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "Plan the sensitivity analysis (section 5); drift-locked at tests/test_t34_design_diagnosis_drift.py"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "power_by_M for declared treated units on real data; drift-locked at tests/test_t38_declared_units_drift.py"
       - path: README.md
         section: "Diagnostics & Sensitivity (one-line entry)"
         type: user_guide
@@ -1308,6 +1315,9 @@ sources:
   diff_diff/twfe_weights.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/methodology/REGISTRY.md
         section: "TWFE Weight Diagnostics"
         type: methodology
@@ -1330,6 +1340,9 @@ sources:
   diff_diff/twfe_weights_results.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/api/twfe_weights.rst
         type: api_reference
       - path: docs/methodology/REGISTRY.md
@@ -1407,6 +1420,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "Planned pre-trend power section"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "power_by_pre_periods for declared treated units on real data"
       - path: docs/tutorials/04_parallel_trends.ipynb
         type: tutorial
       - path: docs/tutorials/07_pretrends_power.ipynb
@@ -1456,7 +1472,7 @@ sources:
         note: "What is and is not recorded, entry contents, integrity limits, recording mechanism by Python version, project ledger"
       - path: docs/api/design.rst
         type: api_reference
-        note: "DesignLock.fit records one entry"
+        note: "diagnose_design, lock and DesignLock.fit record one entry each; report(lock=)"
       - path: docs/api/honest_did.rst
         type: api_reference
         note: "compute_honest_did and the HonestDiD helpers record one entry each"
@@ -1473,6 +1489,25 @@ sources:
       - path: docs/tutorials/36_project_ledger.ipynb
         type: tutorial
         note: "drift-locked at tests/test_t36_project_ledger_drift.py"
+
+  diff_diff/_ledger_report.py:
+    drift_risk: medium
+    docs:
+      - path: docs/api/fit_ledger.rst
+        type: api_reference
+        note: "A section for the write-up: what report() lists, filters, marks; Against a design lock"
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+        section: "FitLedger"
+      - path: diff_diff/guides/llms-practitioner.txt
+        type: user_guide
+        section: "Step 8"
+      - path: docs/methodology/REGISTRY.md
+        type: methodology
+        section: "Placebo tests: what se and conf_int of permutation and leave-one-out tests are"
+      - path: docs/tutorials/36_project_ledger.ipynb
+        type: tutorial
+        note: "prints two sections; drift-locked at tests/test_t36_project_ledger_drift.py"
 
   diff_diff/_ledger_files.py:
     drift_risk: medium
@@ -1609,7 +1644,7 @@ sources:
     docs:
       - path: docs/api/fit_ledger.rst
         type: api_reference
-        note: "DesignLock.fit records one ledger entry"
+        note: "Design steps and DesignLock.fit as ledger entries; Against a design lock"
       - path: docs/methodology/REGISTRY.md
         section: "DesignDiagnosis"
         type: methodology
@@ -1637,6 +1672,9 @@ sources:
       - path: docs/tutorials/34_design_diagnosis.ipynb
         type: tutorial
         note: "diagnose_design, lock, DesignLock.fit, reconcile and the report keyword on one worked panel; drift-locked at tests/test_t34_design_diagnosis_drift.py"
+      - path: docs/tutorials/38_declared_units.ipynb
+        type: tutorial
+        note: "diagnose_design(treated_units=...), recent_gap, lock and DesignLock.fit on real claims; drift-locked at tests/test_t38_declared_units_drift.py"
       - path: docs/api/pretrends.rst
         type: api_reference
         note: "Design-stage input: PreTrendsPower on a placebo event study recorded by diagnose_design(event_study=True)"
@@ -1805,6 +1843,14 @@ sources:
         type: tutorial
         note: "aggregate('total') container route taught end-to-end"
 
+  diff_diff/_covariate_support.py:
+    drift_risk: high
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "CallawaySantAnna"
+        type: methodology
+        note: "Note 'comparison units that do not cover the covariates': the rule, its cutoffs and limits; short Notes under TripleDifference, LPDiD, LWDiD and ChangesInChanges point to it"
+
   diff_diff/_treated_support.py:
     drift_risk: medium
     docs:
@@ -1815,6 +1861,34 @@ sources:
       - path: docs/methodology/REGISTRY.md
         section: "HonestDiD (smoothness at M = 0 on small samples)"
         type: methodology
+
+  diff_diff/_lone_clusters.py:
+    drift_risk: high
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "Numerical conventions (all estimators)"
+        type: methodology
+        note: "Note 'one cluster or unit on a side': the rule, its limits and the list of estimators that follow it"
+      - path: docs/choosing_estimator.rst
+        section: "Recommendations by sample size"
+        type: user_guide
+      - path: docs/api/estimators.rst
+        type: api_reference
+      - path: docs/api/stacked_did.rst
+        type: api_reference
+      - path: docs/api/lpdid.rst
+        type: api_reference
+      - path: docs/api/wooldridge_etwfe.rst
+        type: api_reference
+      - path: docs/api/lwdid.rst
+        type: api_reference
+      - path: docs/api/efficient_did.rst
+        type: api_reference
+      - path: diff_diff/guides/llms-full.txt
+        type: user_guide
+      - path: diff_diff/guides/llms-practitioner.txt
+        section: "Step 5"
+        type: user_guide
 
   diff_diff/_input_boundary.py:
     drift_risk: high
@@ -1926,6 +2000,9 @@ sources:
   diff_diff/prep_dgp.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/methodology/REGISTRY.md
         section: "Survey DGP (`generate_survey_did_data`)"
         type: methodology
@@ -1946,6 +2023,9 @@ sources:
   diff_diff/datasets.py:
     drift_risk: low
     docs:
+      - path: docs/tutorials/37_twfe_weights.ipynb
+        type: tutorial
+        note: "drift-locked at tests/test_t37_twfe_weights_drift.py"
       - path: docs/api/datasets.rst
         type: api_reference
       - path: docs/tutorials/09_real_world_examples.ipynb

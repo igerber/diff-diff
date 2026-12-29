@@ -29,7 +29,7 @@ import datetime
 import inspect
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -37,7 +37,7 @@ from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
 from diff_diff.fit_ledger import _user_helper
-from diff_diff.results_base import Diagnostic, _validate_vcov_subblock
+from diff_diff.results_base import Diagnostic, _calendar_order, _validate_vcov_subblock
 
 # Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
 # (randomized Genz QMC integration). SciPy >= 1.16 accepts ``rng``, so the
@@ -332,9 +332,45 @@ def _elapsed_ns_unchecked(x: Any) -> Optional[Tuple[str, int]]:
     return kind, int(value.view("i8")) * _NS_PER_UNIT[unit] * int(count)
 
 
+def _are_consecutive_whole_numbers(labels: Iterable[Any]) -> bool:
+    """Whether the labels, in the order given, read as n, n + 1, n + 2, ..."""
+    labels = list(labels)
+    try:
+        numbers = [int(label) for label in labels]
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if any(not isinstance(label, str) and label != n for label, n in zip(labels, numbers)):
+        return False  # int() truncated a fraction
+    return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+
+
+def _are_calendar_codes_with_gaps(labels: Iterable[Any]) -> bool:
+    """Whether whole numbers read as calendar codes whose differences do not count periods.
+
+    True for 202312, 202401 (89 apart, one month), False for 202401, 202402. Covers the
+    codes ``HonestDiD`` reads: months, ISO weeks and quarters of 1800 to 2200, and days.
+    """
+    from diff_diff.honest_did import _code_positions
+
+    labels = list(labels)
+    try:
+        codes = [int(label) for label in labels]
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if any(label != code for label, code in zip(labels, codes)):
+        return False
+    steps = np.diff(codes).tolist()
+    readings = [np.diff(np.array(r, dtype=object)) for r in _code_positions(codes)]
+    # Days are also read as elapsed nanoseconds.
+    return bool(readings) and all(
+        steps not in (r.tolist(), (r / _NS_PER_DAY).tolist()) for r in readings
+    )
+
+
 def _coerce_relative_times_from_reference(
     estimated_pre_periods: List[Any],
     reference_period: Any,
+    calendar: Optional[List[Any]] = None,
 ) -> Optional[np.ndarray]:
     """
     Convert ``estimated_pre_periods`` to Roth-style relative-time offsets
@@ -351,7 +387,14 @@ def _coerce_relative_times_from_reference(
     Supported regimes:
 
     - Numeric (``int`` / ``float`` / ``np.int64``): direct ``float()``
-      coercion gives the correct relative offset.
+      coercion gives the correct relative offset. Calendar codes whose
+      differences do not count periods (202312, 202401) are subtracted as
+      numbers too; the caller warns about the codes that
+      ``_are_calendar_codes_with_gaps`` recognizes.
+    - Strings: read as numbers only when all periods from the tested ones to
+      the reference (``calendar``, in calendar order; default the labels
+      given) are consecutive whole numbers, such as years. ``"202312", "202401"`` are one month
+      apart, not 89.
     - ``pandas.Period`` / ``pandas.Timestamp`` / ``np.datetime64``: period
       arithmetic returns an offset / ``Timedelta`` that we coerce to a
       float via ``.n`` (for Period frequencies); datetime, date and
@@ -384,8 +427,14 @@ def _coerce_relative_times_from_reference(
                 dtype=float,
             )
 
-    # Path 2a: direct float coercion (numeric scalars).
+    # Path 2a: direct float coercion (numeric scalars, strings that count periods).
+    labels = [*estimated_pre_periods, reference_period]
     try:
+        if any(isinstance(label, str) for label in labels):
+            if not _are_consecutive_whole_numbers(calendar or labels):
+                raise ValueError
+            ref_int = int(reference_period)
+            return np.asarray([int(p) - ref_int for p in estimated_pre_periods], dtype=float)
         ref_float = float(reference_period)
         return np.asarray(
             [float(p) - ref_float for p in estimated_pre_periods],
@@ -2152,7 +2201,7 @@ class PreTrendsPower(BaseEstimator):
         # The calendar complement rule for the declared pre grid; the
         # eligible set then drops the reference and unusable-inference rows
         # in CHRONOLOGICAL (sorted) order.
-        declared_pre = [p for p in sorted(_all_labels) if p not in post_set]
+        declared_pre = [p for p in _calendar_order(surface) if p not in post_set]
         if len(declared_pre) == 0:
             raise ValueError(
                 "No pre-treatment periods found in results. "
@@ -2236,7 +2285,50 @@ class PreTrendsPower(BaseEstimator):
         # semantics): numeric/Period/Timestamp labels subtract to Roth
         # relative offsets; string labels degrade to None with the
         # helper's pinned UserWarning (MDV then NOT in gamma units).
-        relative_times = _coerce_relative_times_from_reference(estimated_pre_periods, ref)
+        rows = [_by_label[p] for p in estimated_pre_periods]
+        first, last = min(*rows, _by_label[ref]), max(*rows, _by_label[ref])
+        calendar = _all_labels[first : last + 1]
+        if surface._declared_categories is None:
+            relative_times = _coerce_relative_times_from_reference(
+                estimated_pre_periods, ref, calendar
+            )
+        else:
+            # Label differences are distances only where the labels run with the
+            # declared order (not for months 11 < 12 < 1 < 2). Every period between
+            # the tested ones and the reference counts, tested or not.
+            relative_times = _coerce_relative_times_from_reference(calendar, ref, calendar)
+            if relative_times is None:
+                pass
+            elif np.all(np.diff(relative_times) > 0):
+                relative_times = relative_times[np.array(rows) - first]
+            else:
+                warnings.warn(
+                    "PreTrendsPower: the period labels do not increase in the order the "
+                    "time column declares, so relative times cannot be read from them. "
+                    "Linear-violation weights use the count-based direction and the "
+                    "reported MDV is not in Roth (2022) gamma units. Number the periods "
+                    "in order to obtain it.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+                relative_times = None
+        if (
+            self.violation_type == "linear"
+            and relative_times is not None
+            and _are_calendar_codes_with_gaps([*estimated_pre_periods, ref])
+        ):
+            # Naming the labels also makes Python show the warning for each set of them.
+            names = [str(p) for p in [*estimated_pre_periods, ref]]
+            shown = ", ".join(names if len(names) <= 6 else [*names[:3], "...", *names[-2:]])
+            warnings.warn(
+                f"PreTrendsPower: the period labels {shown} look like calendar codes (such "
+                "as 202312, 202401 for months), whose differences as numbers do not count "
+                "periods. The linear violation uses these differences, so its weights and "
+                "the MDV do not describe a trend per period. Fit the event study again "
+                "with pandas.Period labels, or number the periods 0, 1, 2, ...",
+                UserWarning,
+                stacklevel=2,
+            )
         return effects, ses, vcov, n_pre, relative_times, covariance_source
 
     def _extract_container_pre_period_params(

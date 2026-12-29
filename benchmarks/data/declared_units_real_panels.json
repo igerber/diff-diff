@@ -1,0 +1,790 @@
+{
+ "cells": {
+  "iowa_sales_halfgrowth_K10": {
+   "false_effects": {
+    "mean": 0.1795121951219512,
+    "n": 1025
+   },
+   "false_effects_when_passing": {
+    "mean": 0.17397078353253653,
+    "n": 753
+   },
+   "mean_estimate": {
+    "mean": 0.06701042561424418,
+    "n": 1025
+   },
+   "mean_gap": {
+    "mean": -0.09745925255867122,
+    "n": 1025
+   },
+   "mean_mde_when_passing": 0.23902578727866747,
+   "passes": {
+    "mean": 0.7346341463414634,
+    "n": 1025
+   }
+  },
+  "iowa_sales_halfgrowth_K20": {
+   "false_effects": {
+    "mean": 0.20097560975609757,
+    "n": 1025
+   },
+   "false_effects_when_passing": {
+    "mean": 0.1949616648411829,
+    "n": 913
+   },
+   "mean_estimate": {
+    "mean": 0.057768005829534994,
+    "n": 1025
+   },
+   "mean_gap": {
+    "mean": -0.07979360903779255,
+    "n": 1025
+   },
+   "mean_mde_when_passing": 0.18861795527087805,
+   "passes": {
+    "mean": 0.8907317073170732,
+    "n": 1025
+   }
+  },
+  "iowa_sales_highgrowth_K10": {
+   "false_effects": {
+    "mean": 0.45365853658536587,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.4375,
+    "n": 96
+   },
+   "mean_estimate": {
+    "mean": -0.11481860439869127,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": 0.14939515908500814,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.2544708642415548,
+   "passes": {
+    "mean": 0.4682926829268293,
+    "n": 205
+   }
+  },
+  "iowa_sales_highgrowth_K20": {
+   "false_effects": {
+    "mean": 0.4926829268292683,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.5299145299145299,
+    "n": 117
+   },
+   "mean_estimate": {
+    "mean": -0.10049417053263361,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": 0.127017333512167,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.19674037844569273,
+   "passes": {
+    "mean": 0.5707317073170731,
+    "n": 205
+   }
+  },
+  "iowa_sales_highyoy_K10": {
+   "false_effects": {
+    "mean": 0.2975609756097561,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.2714285714285714,
+    "n": 140
+   },
+   "mean_estimate": {
+    "mean": -0.08154416887079466,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": 0.13991378775078153,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.24578073178410637,
+   "passes": {
+    "mean": 0.6829268292682927,
+    "n": 205
+   }
+  },
+  "iowa_sales_highyoy_K20": {
+   "false_effects": {
+    "mean": 0.33658536585365856,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.32934131736526945,
+    "n": 167
+   },
+   "mean_estimate": {
+    "mean": -0.07821327051891268,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": 0.1287817048690184,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.19403909449346904,
+   "passes": {
+    "mean": 0.8146341463414634,
+    "n": 205
+   }
+  },
+  "iowa_sales_largest_K10": {
+   "false_effects": {
+    "mean": 0.16585365853658537,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.1875,
+    "n": 112
+   },
+   "mean_estimate": {
+    "mean": -0.00394761022415788,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": 0.02000192698544122,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.16724242648644608,
+   "passes": {
+    "mean": 0.5463414634146342,
+    "n": 205
+   }
+  },
+  "iowa_sales_largest_K20": {
+   "false_effects": {
+    "mean": 0.06829268292682927,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.06862745098039216,
+    "n": 204
+   },
+   "mean_estimate": {
+    "mean": -0.002861276287674151,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": 0.010917219859266398,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.18360390193962908,
+   "passes": {
+    "mean": 0.9951219512195122,
+    "n": 205
+   }
+  },
+  "iowa_sales_lowgrowth_K10": {
+   "false_effects": {
+    "mean": 0.424390243902439,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.37,
+    "n": 100
+   },
+   "mean_estimate": {
+    "mean": 0.11413347436467944,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": -0.16160334970786747,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.2384611824971958,
+   "passes": {
+    "mean": 0.4878048780487805,
+    "n": 205
+   }
+  },
+  "iowa_sales_lowgrowth_K20": {
+   "false_effects": {
+    "mean": 0.4585365853658537,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.4962962962962963,
+    "n": 135
+   },
+   "mean_estimate": {
+    "mean": 0.09975913996865592,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": -0.13136567565454246,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.19455284501045852,
+   "passes": {
+    "mean": 0.6585365853658537,
+    "n": 205
+   }
+  },
+  "iowa_sales_lowyoy_K10": {
+   "false_effects": {
+    "mean": 0.35121951219512193,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.3937007874015748,
+    "n": 127
+   },
+   "mean_estimate": {
+    "mean": 0.10511389318458246,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": -0.17892599307669374,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.23924728686254815,
+   "passes": {
+    "mean": 0.6195121951219512,
+    "n": 205
+   }
+  },
+  "iowa_sales_lowyoy_K20": {
+   "false_effects": {
+    "mean": 0.37073170731707317,
+    "n": 205
+   },
+   "false_effects_when_passing": {
+    "mean": 0.4012345679012346,
+    "n": 162
+   },
+   "mean_estimate": {
+    "mean": 0.08186522490393855,
+    "n": 205
+   },
+   "mean_gap": {
+    "mean": -0.13867747836323036,
+    "n": 205
+   },
+   "mean_mde_when_passing": 0.19320980858629316,
+   "passes": {
+    "mean": 0.7902439024390244,
+    "n": 205
+   }
+  },
+  "iowa_sales_random_K10": {
+   "false_effects": {
+    "mean": 0.06682926829268293,
+    "n": 4100
+   },
+   "false_effects_when_passing": {
+    "mean": 0.06695069993913573,
+    "n": 3286
+   },
+   "mean_estimate": {
+    "mean": 0.0012367052031149702,
+    "n": 4100
+   },
+   "mean_gap": {
+    "mean": -0.0004167855299006762,
+    "n": 4100
+   },
+   "mean_mde_when_passing": 0.21097910991077218,
+   "passes": {
+    "mean": 0.8014634146341464,
+    "n": 4100
+   }
+  },
+  "iowa_sales_random_K20": {
+   "false_effects": {
+    "mean": 0.054390243902439024,
+    "n": 4100
+   },
+   "false_effects_when_passing": {
+    "mean": 0.05467196819085487,
+    "n": 4024
+   },
+   "mean_estimate": {
+    "mean": -0.0009054840463376776,
+    "n": 4100
+   },
+   "mean_gap": {
+    "mean": 9.555658288372497e-05,
+    "n": 4100
+   },
+   "mean_mde_when_passing": 0.17664185929902335,
+   "passes": {
+    "mean": 0.9814634146341463,
+    "n": 4100
+   }
+  },
+  "iowa_sales_twolargest_K10": {
+   "false_effects": {
+    "mean": 0.08,
+    "n": 1025
+   },
+   "false_effects_when_passing": {
+    "mean": 0.07117008443908324,
+    "n": 829
+   },
+   "mean_estimate": {
+    "mean": 0.005021675985632217,
+    "n": 1025
+   },
+   "mean_gap": {
+    "mean": 0.0030009314706171348,
+    "n": 1025
+   },
+   "mean_mde_when_passing": 0.20013248056206484,
+   "passes": {
+    "mean": 0.8087804878048781,
+    "n": 1025
+   }
+  },
+  "iowa_sales_twolargest_K20": {
+   "false_effects": {
+    "mean": 0.06048780487804878,
+    "n": 1025
+   },
+   "false_effects_when_passing": {
+    "mean": 0.05888223552894212,
+    "n": 1002
+   },
+   "mean_estimate": {
+    "mean": 0.0033787697533154393,
+    "n": 1025
+   },
+   "mean_gap": {
+    "mean": 0.00014450497871090791,
+    "n": 1025
+   },
+   "mean_mde_when_passing": 0.17585291350553325,
+   "passes": {
+    "mean": 0.9775609756097561,
+    "n": 1025
+   }
+  },
+  "state_claims_halfgrowth_K10": {
+   "false_effects": {
+    "mean": 0.15726027397260273,
+    "n": 1825
+   },
+   "false_effects_when_passing": {
+    "mean": 0.09205020920502092,
+    "n": 717
+   },
+   "mean_estimate": {
+    "mean": 0.0283473497069168,
+    "n": 1825
+   },
+   "mean_gap": {
+    "mean": -0.09459630273198429,
+    "n": 1825
+   },
+   "mean_mde_when_passing": 0.21256486182336995,
+   "passes": {
+    "mean": 0.39287671232876714,
+    "n": 1825
+   }
+  },
+  "state_claims_halfgrowth_K20": {
+   "false_effects": {
+    "mean": 0.16657534246575342,
+    "n": 1825
+   },
+   "false_effects_when_passing": {
+    "mean": 0.07894736842105263,
+    "n": 950
+   },
+   "mean_estimate": {
+    "mean": 0.026784500853529625,
+    "n": 1825
+   },
+   "mean_gap": {
+    "mean": -0.0867227664357442,
+    "n": 1825
+   },
+   "mean_mde_when_passing": 0.17039997850264424,
+   "passes": {
+    "mean": 0.5205479452054794,
+    "n": 1825
+   }
+  },
+  "state_claims_highgrowth_K10": {
+   "false_effects": {
+    "mean": 0.4,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.13333333333333333,
+    "n": 15
+   },
+   "mean_estimate": {
+    "mean": -0.05344704081342695,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": 0.16451266262632772,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.20479739654169976,
+   "passes": {
+    "mean": 0.0410958904109589,
+    "n": 365
+   }
+  },
+  "state_claims_highgrowth_K20": {
+   "false_effects": {
+    "mean": 0.3780821917808219,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.2222222222222222,
+    "n": 9
+   },
+   "mean_estimate": {
+    "mean": -0.050755884669133014,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": 0.1482309188793838,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.17461623629615144,
+   "passes": {
+    "mean": 0.024657534246575342,
+    "n": 365
+   }
+  },
+  "state_claims_highyoy_K10": {
+   "false_effects": {
+    "mean": 0.1726027397260274,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.12987012987012986,
+    "n": 154
+   },
+   "mean_estimate": {
+    "mean": -0.029881404233032937,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": 0.1436646491071886,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.20431550673716994,
+   "passes": {
+    "mean": 0.42191780821917807,
+    "n": 365
+   }
+  },
+  "state_claims_highyoy_K20": {
+   "false_effects": {
+    "mean": 0.20273972602739726,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.14754098360655737,
+    "n": 244
+   },
+   "mean_estimate": {
+    "mean": -0.024979621538635255,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": 0.12366575195981724,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.1668855426996523,
+   "passes": {
+    "mean": 0.6684931506849315,
+    "n": 365
+   }
+  },
+  "state_claims_largest_K10": {
+   "false_effects": {
+    "mean": 0.0547945205479452,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.05508474576271186,
+    "n": 236
+   },
+   "mean_estimate": {
+    "mean": -0.0005076620356543376,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": -0.0013098409032584585,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.16720131182612932,
+   "passes": {
+    "mean": 0.6465753424657534,
+    "n": 365
+   }
+  },
+  "state_claims_largest_K20": {
+   "false_effects": {
+    "mean": 0.18356164383561643,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.18248175182481752,
+    "n": 274
+   },
+   "mean_estimate": {
+    "mean": -0.003440205250386497,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": -0.0067447255964658785,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.16161810329073273,
+   "passes": {
+    "mean": 0.7506849315068493,
+    "n": 365
+   }
+  },
+  "state_claims_lowgrowth_K10": {
+   "false_effects": {
+    "mean": 0.3232876712328767,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.0,
+    "n": 2
+   },
+   "mean_estimate": {
+    "mean": 0.05213529612295006,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": -0.1716064755757935,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.20465806549940485,
+   "passes": {
+    "mean": 0.005479452054794521,
+    "n": 365
+   }
+  },
+  "state_claims_lowgrowth_K20": {
+   "false_effects": {
+    "mean": 0.33424657534246577,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.2,
+    "n": 10
+   },
+   "mean_estimate": {
+    "mean": 0.04771361182193085,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": -0.1511871061727105,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.16747434301944372,
+   "passes": {
+    "mean": 0.0273972602739726,
+    "n": 365
+   }
+  },
+  "state_claims_lowyoy_K10": {
+   "false_effects": {
+    "mean": 0.1589041095890411,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.11176470588235295,
+    "n": 170
+   },
+   "mean_estimate": {
+    "mean": 0.024533846534355416,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": -0.14040368642801337,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.19859175193732362,
+   "passes": {
+    "mean": 0.4657534246575342,
+    "n": 365
+   }
+  },
+  "state_claims_lowyoy_K20": {
+   "false_effects": {
+    "mean": 0.16164383561643836,
+    "n": 365
+   },
+   "false_effects_when_passing": {
+    "mean": 0.10460251046025104,
+    "n": 239
+   },
+   "mean_estimate": {
+    "mean": 0.024362783034034757,
+    "n": 365
+   },
+   "mean_gap": {
+    "mean": -0.12415933214314902,
+    "n": 365
+   },
+   "mean_mde_when_passing": 0.16485090376526298,
+   "passes": {
+    "mean": 0.6547945205479452,
+    "n": 365
+   }
+  },
+  "state_claims_random_K10": {
+   "false_effects": {
+    "mean": 0.0715068493150685,
+    "n": 7300
+   },
+   "false_effects_when_passing": {
+    "mean": 0.06534150983294565,
+    "n": 4729
+   },
+   "mean_estimate": {
+    "mean": -0.0014251996324682206,
+    "n": 7300
+   },
+   "mean_gap": {
+    "mean": 0.0009317618758438927,
+    "n": 7300
+   },
+   "mean_mde_when_passing": 0.1819266648600663,
+   "passes": {
+    "mean": 0.6478082191780822,
+    "n": 7300
+   }
+  },
+  "state_claims_random_K20": {
+   "false_effects": {
+    "mean": 0.051095890410958904,
+    "n": 7300
+   },
+   "false_effects_when_passing": {
+    "mean": 0.0479461857735795,
+    "n": 6987
+   },
+   "mean_estimate": {
+    "mean": 0.00021451613342342673,
+    "n": 7300
+   },
+   "mean_gap": {
+    "mean": 0.00036055773092311143,
+    "n": 7300
+   },
+   "mean_mde_when_passing": 0.15245267749040975,
+   "passes": {
+    "mean": 0.9571232876712329,
+    "n": 7300
+   }
+  },
+  "state_claims_region": {
+   "false_effects": {
+    "mean": 0.4458904109589041,
+    "n": 1460
+   },
+   "false_effects_when_passing": {
+    "mean": 0.23076923076923078,
+    "n": 52
+   },
+   "mean_estimate": {
+    "mean": 1.4833375068878979e-05,
+    "n": 1460
+   },
+   "mean_gap": {
+    "mean": -3.841863515733361e-05,
+    "n": 1460
+   },
+   "mean_mde_when_passing": 0.17393257264904388,
+   "passes": {
+    "mean": 0.03561643835616438,
+    "n": 1460
+   }
+  },
+  "state_claims_twolargest_K10": {
+   "false_effects": {
+    "mean": 0.05808219178082192,
+    "n": 1825
+   },
+   "false_effects_when_passing": {
+    "mean": 0.05070656691604322,
+    "n": 1203
+   },
+   "mean_estimate": {
+    "mean": -0.0017673416911991077,
+    "n": 1825
+   },
+   "mean_gap": {
+    "mean": 0.0025325988273756247,
+    "n": 1825
+   },
+   "mean_mde_when_passing": 0.17769766928620875,
+   "passes": {
+    "mean": 0.6591780821917809,
+    "n": 1825
+   }
+  },
+  "state_claims_twolargest_K20": {
+   "false_effects": {
+    "mean": 0.0536986301369863,
+    "n": 1825
+   },
+   "false_effects_when_passing": {
+    "mean": 0.044126074498567334,
+    "n": 1745
+   },
+   "mean_estimate": {
+    "mean": -0.0008066428161532056,
+    "n": 1825
+   },
+   "mean_gap": {
+    "mean": 0.0009858077283581754,
+    "n": 1825
+   },
+   "mean_mde_when_passing": 0.15224199081758824,
+   "passes": {
+    "mean": 0.9561643835616438,
+    "n": 1825
+   }
+  }
+ },
+ "meta": {
+  "diff_diff_version": "4.3.0",
+  "draws": 500,
+  "history": 104,
+  "largest_difference_from_library": 2.050443148604586e-14,
+  "n_post": 4,
+  "n_pre": 12,
+  "panels": {
+   "iowa_sales": {
+    "first_week": "2014-01-06",
+    "last_week": "2019-12-23",
+    "launch_dates": 205,
+    "markets": 50,
+    "values_filled": 234,
+    "weeks": 312
+   },
+   "state_claims": {
+    "first_week": "1990-01-06",
+    "last_week": "2019-12-28",
+    "launch_dates": 365,
+    "markets": 50,
+    "values_filled": 0,
+    "weeks": 1565
+   }
+  },
+  "script": "benchmarks/python/declared_units_real_panels.py"
+ }
+}

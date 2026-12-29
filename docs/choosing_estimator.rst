@@ -82,7 +82,7 @@ Quick Reference
    * - ``ChaisemartinDHaultfoeuille``
      - Reversible / non-absorbing treatments (most general; allows dynamic effects)
      - Parallel trends + A5 (no crossing) + A11 (stable controls)
-     - DID_l event study (L_max), normalized DID^n_l, cost-benefit delta, placebos, sup-t bands, TWFE diagnostic
+     - DID_l event study (L_max), normalized DID^n_l, cost-benefit delta, placebos, simultaneous bands, TWFE diagnostic
    * - ``SyntheticDiD``
      - Few treated units, many controls
      - Synthetic parallel trends
@@ -267,7 +267,7 @@ Use :class:`~diff_diff.ChaisemartinDHaultfoeuille` (alias :class:`~diff_diff.DCD
   ``DID_M``
 - You want a multi-horizon event study (pass ``L_max`` to ``fit()``) with
   normalized effects, cost-benefit aggregation, dynamic placebos, and
-  sup-t simultaneous confidence bands
+  simultaneous confidence bands (sup-t; Bonferroni with a survey design)
 
 This is the **most general** library estimator for non-absorbing treatment: it
 allows dynamic (carryover) effects and reports separate joiner/leaver views.
@@ -420,7 +420,9 @@ the dose support:
 - **Design 1' (QUG case, ``d_lower = 0``)** identifies the **Weighted Average
   Slope (WAS)** under the Quasi-Untreated-Group assumption (units with the
   smallest dose serve as the comparison anchor). The shipped result class
-  exposes ``target_parameter == "WAS"``.
+  exposes ``target_parameter == "WAS"``. If untreated units are present and the
+  other doses start well above 0, ``design="mass_point"`` compares with
+  the untreated units directly; its target is also the WAS.
 - **Design 1 (no QUG, ``d_lower > 0``)** identifies ``WAS_{d_lower}`` under
   Assumption 6, or sign identification only under Assumption 5; neither
   additional assumption is testable via pre-trends. Result class exposes
@@ -930,6 +932,15 @@ differences helps interpret results and choose appropriate inference.
   throughout the guides)
 - **Small samples (clusters < 50)**: Use wild cluster bootstrap (``inference='wild_bootstrap'`` with ``cluster=`` — ``TwoWayFixedEffects`` auto-clusters at unit level)
 - **Very few clusters (< 10)**: Use Webb 6-point distribution (``bootstrap_weights='webb'``)
+- **One cluster or unit on the treated or comparison side**: no clustered, robust or bootstrap
+  standard error measures how that side varies. ``DifferenceInDifferences`` (with ``unit=`` or
+  ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD``,
+  ``EfficientDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
+  estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
+  that the design fixes is exempt); several other estimators still report a standard
+  error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),
+  ``SyntheticDiD`` (placebo variance) or ``LWDiD(vcov_type='classical', n_bootstrap=0)``, which
+  assumes normal errors with equal variance on both sides
 
 **Common pitfall:** Forgetting to cluster when units are observed multiple times.
 For panel data, always cluster at the unit level unless you have a strong reason not to.

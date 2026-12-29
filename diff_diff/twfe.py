@@ -14,19 +14,25 @@ if TYPE_CHECKING:
 
 from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
+from diff_diff._lone_clusters import sampling_levels, two_by_two
 from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
-from diff_diff.linalg import LinearRegression
+from diff_diff.linalg import LinearRegression, _unidentified_effects
 from diff_diff.results import DiDResults
 from diff_diff.results_base import EventStudyResults, _from_event_study_payload
 from diff_diff.utils import (
+    RoundingScreen,
+    _AbsorbedProjection,
+    _wild_absorbed_projection,
     absorbed_fe_cr1_k_increment,
     absorbed_fe_rank,
     build_fe_dummy_blocks,
     cluster_nested_fe_dims,
     fe_dummy_names,
+    outcome_scale,
     pre_demean_norms,
+    safe_inference,
     snap_absorbed_regressors,
     validate_cluster,
     validate_covariate_names,
@@ -148,8 +154,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
     block-decomposed panel sandwich (matches R ``conleyreg`` with
     ``lag_cutoff > 0``).** Pass ``conley_coords=(lat_col, lon_col)``,
     ``conley_cutoff_km=<float>``, and ``conley_lag_cutoff=<int>`` on the
-    constructor; the ``time`` / ``unit`` arrays are auto-derived from the
-    estimator's ``time`` and ``unit`` column-name arguments at fit-time.
+    constructor; the period and unit arrays come from the ``time`` and
+    ``unit`` column names passed to ``fit`` (a static fit with one row per unit and
+    ``post`` value may leave ``time`` out).
     The sandwich sums within-period spatial pairs plus within-unit
     Bartlett serial pairs (lag=0 excluded to avoid double-counting); this
     is NOT a multiplicative product kernel. FWL composability: the
@@ -201,7 +208,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             Name of treatment indicator column.
         post : str
             Static mode: name of the 0/1 post-treatment indicator column
-            (passing ``time=`` in static mode raises - see ``time``). Not
+            (``time=`` never stands in for it - see ``time``). Not
             accepted in event-study mode (which takes the calendar ``time=``
             instead).
         unit : str
@@ -235,7 +242,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             see the class Notes.
         reference_period : any, optional
             Event-study mode: the omitted (reference) period. Defaults to
-            the last pre-treatment period (e=-1 convention).
+            the last pre-treatment period (e=-1 convention). Periods are
+            ordered by value (strings alphabetically), an ordered categorical
+            ``time`` column by its categories.
         post_periods : list
             Event-study mode: the post-treatment period values. REQUIRED
             (non-empty) when ``event_study=True``: the treatment boundary
@@ -245,9 +254,21 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         time : str
             Event-study mode: the calendar time column (keyword-only in
             practice - positional slot 4 belongs to ``post``). In static
-            mode ``time=`` is not accepted: it means the calendar
-            column only, and passing it raises ``ValueError`` naming
+            mode it is used only with ``vcov_type="conley"``, next to
+            ``post=``: the Conley sandwich sums spatial pairs within a calendar
+            period and counts ``conley_lag_cutoff`` in periods; the estimate does
+            not use it. Pass it there whenever the panel spans more than two
+            dates: without it ``post`` is taken as the period. Leaving it out raises
+            ``ValueError`` when a unit has several rows with the same ``post``
+            value; a panel in which no unit has is not detected. A label with more than
+            one ``post`` value raises ``ValueError``: use labels that do not repeat, and
+            a staggered estimator such as :class:`CallawaySantAnna` when groups are
+            treated at different dates. Periods are ordered by value (strings
+            alphabetically), an ordered categorical by its categories. Any other static fit raises ``ValueError`` naming
             ``post=``.
+
+            .. versionchanged:: 4.4
+               Accepted in static mode with ``vcov_type="conley"``.
 
             .. versionchanged:: 4.0
                ``time=`` is no longer an alias for ``post``; use ``post=``
@@ -257,7 +278,14 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         -------
         DiDResults or EventStudyResults
             Static estimation results, or the unified event-study surface
-            when ``event_study=True``.
+            when ``event_study=True``. A standard
+            error at the float64 rounding level of the outcome (at most ``1e-12``
+            of its largest magnitude) is NaN together with its t-statistic,
+            p-value and confidence interval, with one ``RuntimeWarning``; the
+            point estimate is kept. The same holds, with a
+            ``UserWarning``, for an estimate whose treated or comparison side rests
+            on one cluster or unit. Fits with replicate weights are not checked for
+            that.
 
         Raises
         ------
@@ -265,10 +293,15 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             If a covariate name collides with a reserved structural term name
             or duplicates another covariate; if event-study-only parameters
             are passed with ``event_study=False``; if ``time=`` is passed in
-            static mode; if ``post=`` is passed in
+            static mode without ``vcov_type="conley"``; if ``post=`` is passed in
             event-study mode; if ``spec="within"`` lacks ``unit=``; or if
             ``inference="wild_bootstrap"`` is combined with event-study mode
-            (the wild cluster bootstrap covers the static ATT only).
+            (the wild cluster bootstrap covers the static ATT only). In static
+            mode also if the treatment effect is not identified because the
+            fixed effects or a covariate duplicate it, alone or together with
+            other columns, whatever ``rank_deficient_action``. In event-study
+            mode the affected periods are NaN instead, with one ``UserWarning``
+            unless ``rank_deficient_action="silent"`` (``"error"`` raises).
         """
         # Fit-time re-check of the shared cluster contract (str | None | False,
         # [M-155]): __init__ and set_params validate eagerly, so this only
@@ -335,20 +368,25 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         # 3.x it was the deprecated alias for `post`, row M-082): both supplied
         # keeps the both-supplied error; time= alone raises rather than being
         # reinterpreted as the post dummy (the TripleDifference M-085 pattern).
-        if post is not NOT_SUPPLIED and time is not NOT_SUPPLIED:
+        # Conley also needs the calendar in static mode, next to post= (row M-158).
+        conley = self.vcov_type == "conley"
+        if post is not NOT_SUPPLIED and time is not NOT_SUPPLIED and not conley:
             raise ValueError(
                 "TwoWayFixedEffects.fit: got both post= and time=; in static mode "
-                "pass only post= (time= is the event-study calendar column)."
+                "pass only post= (time= is the calendar column, used there only with "
+                "vcov_type='conley')."
             )
-        if time is not NOT_SUPPLIED:
+        if time is not NOT_SUPPLIED and post is NOT_SUPPLIED:
             raise ValueError(
                 "TwoWayFixedEffects.fit: in static mode (event_study=False) time= is "
-                "the event-study calendar column only; pass the 0/1 "
+                "the calendar column only; pass the 0/1 "
                 "post-treatment indicator as post=."
             )
         require_arg("TwoWayFixedEffects.fit", "post", post)
         require_arg("TwoWayFixedEffects.fit", "unit", unit)
-        # Body-local name; the public static parameter is post (M-082).
+        # Body-local names: `time` is the public static post= (M-082), `calendar` the
+        # period column of the Conley sums.
+        calendar = None if time is NOT_SUPPLIED else time
         time = post
 
         # Validate unit column exists
@@ -384,7 +422,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         # with the original (un-demeaned) time / unit vectors and coords
         # yields the correct block-decomposed sandwich.
         if self.vcov_type == "conley":
-            from diff_diff.conley import _validate_conley_estimator_inputs
+            from diff_diff.conley import (
+                _conley_periods,
+                _static_conley_time,
+                _validate_conley_estimator_inputs,
+            )
 
             _validate_conley_estimator_inputs(
                 estimator_name="TwoWayFixedEffects",
@@ -396,6 +438,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 survey_design=survey_design,
                 inference=self.inference,
                 cluster=user_cluster,
+            )
+            calendar = _static_conley_time(
+                "TwoWayFixedEffects", data, unit=unit, post=time, time=calendar
             )
 
         # Check for staggered treatment timing and warn if detected
@@ -540,6 +585,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         _reserved.update(fe_dummy_names(data[time], f"_fe_{time}"))
         validate_covariate_names(covariates, _reserved, estimator="TwoWayFixedEffects")
 
+        _wild_absorbed: Optional[_AbsorbedProjection] = None
         if use_full_dummy:
             # HC2 / HC2-BM full-dummy build: bypass the within-transform
             # and stack [intercept, treated×post, covariates, unit_dummies,
@@ -603,17 +649,26 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             _twfe_regressors = all_vars[1:]  # everything except outcome
             _pre_norms = pre_demean_norms(data, _twfe_regressors, weights=survey_weights)
             dm_sfx = _unused_suffix("_demeaned", all_vars, data)
-            data_demeaned = _within_transform_util(
-                data,
-                all_vars,
-                unit,
-                time,
-                suffix=dm_sfx,
-                weights=survey_weights,
-                # Precise to each column's size when there are covariates
-                # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
-                rescaled_pass=bool(covariates),
-            )
+            if self.inference == "wild_bootstrap" and cluster_var is not None:
+                _wild_absorbed = _wild_absorbed_projection(
+                    [data[unit], data[time]], data[cluster_var].values
+                )
+            if _wild_absorbed is not None and _wild_absorbed.direct:
+                # The bootstrap needs data exactly free of the absorbed effects.
+                data_demeaned = _wild_absorbed.demean(data, all_vars, suffix=dm_sfx)
+            else:
+                data_demeaned = _within_transform_util(
+                    data,
+                    all_vars,
+                    unit,
+                    time,
+                    suffix=dm_sfx,
+                    weights=survey_weights,
+                    # Precise to each column's size when there are covariates
+                    # (REGISTRY "Absorbed Fixed Effects with Survey Weights"),
+                    # and for the bootstrap, whose draws are.
+                    rescaled_pass=bool(covariates) or _wild_absorbed is not None,
+                )
             # Snap FE-spanned regressors (e.g. a unit-constant covariate) to
             # exact zero so rank handling drops them deterministically.
             snap_absorbed_regressors(
@@ -717,11 +772,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     data[self.conley_coords[1]].values.astype(np.float64),
                 ]
             )
-            # Preserve the original time-label dtype (int, datetime64, pd.Period,
-            # string). `_compute_conley_vcov` normalizes to dense 0..T-1 codes
+            # Not coerced to float: labels can be datetime64, pd.Period or
+            # strings. `_compute_conley_vcov` normalizes to dense 0..T-1 codes
             # internally; float coercion here would break datetime64 / Period /
             # string encodings before the normalizer runs.
-            _conley_time_arr: Optional[np.ndarray] = np.asarray(data[time].values)
+            _conley_time_arr: Optional[np.ndarray] = _conley_periods(data[calendar])
             _conley_unit_arr: Optional[np.ndarray] = data[unit].values
             # Combined spatial + cluster product kernel: thread the user's
             # EXPLICIT cluster=<col> through when set. TWFE's default auto-
@@ -826,19 +881,21 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             ]
 
             # Determine the source of collinearity for better error message
-            if att_idx in dropped_indices:
-                # Treatment coefficient is unidentified
+            if _unidentified_effects(X, coefficients, [att_idx], survey_weights)[0]:
+                # Treatment coefficient is unidentified: its column was dropped, or
+                # the solver dropped a duplicate of it and kept the sum of both effects
                 raise ValueError(
                     f"Treatment effect cannot be identified due to collinearity. "
                     f"Dropped columns: {', '.join(dropped_names)}. "
                     "This can happen when: (1) treatment is perfectly collinear with "
                     "unit/time fixed effects, (2) all treated units are treated in all "
-                    "periods, or (3) a covariate is collinear with the treatment indicator. "
+                    "periods, or (3) a covariate is collinear with the treatment indicator, "
+                    "alone or together with other columns. "
                     "Check your data structure and model specification."
                 )
             else:
-                # Only covariates are dropped - this is a warning, not an error
-                # The ATT can still be estimated
+                # The dropped columns do not involve the treatment - this is a warning,
+                # not an error. The ATT can still be estimated
                 # Respect rank_deficient_action setting for warning
                 if self.rank_deficient_action == "warn":
                     warnings.warn(
@@ -848,6 +905,11 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                         stacklevel=2,
                     )
 
+        screen = RoundingScreen(
+            outcome_scale(
+                [data[outcome] if survey_weights is None else data[outcome][survey_weights > 0]]
+            )
+        )
         # Get inference - replicate, bootstrap, or analytical
         if _uses_replicate_twfe:
             # Estimator-level replicate variance: re-do within-transform per replicate
@@ -898,7 +960,8 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     X_r[:, _id_cols_twfe],
                     y_r,
                     weights=w_nz,
-                    weight_type=survey_weight_type,
+                    # Rescaled weights are not frequency counts; the coefficients are the same
+                    weight_type="pweight",
                     rank_deficient_action="silent",
                     return_vcov=False,
                 )
@@ -958,12 +1021,19 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                         weights=survey_weights,
                     )
             se, p_value, conf_int, t_stat, vcov, _ = self._run_wild_bootstrap_inference(
-                X, y, residuals, cluster_ids, att_idx, cluster_k_adjustment=_wcb_k_adj_twfe
+                X,
+                y,
+                residuals,
+                cluster_ids,
+                att_idx,
+                screen,
+                cluster_k_adjustment=_wcb_k_adj_twfe,
+                absorbed=_wild_absorbed,
             )
         else:
             # Use analytical inference from LinearRegression
             vcov = reg.vcov_
-            inference = reg.get_inference(att_idx)
+            inference = reg._computed_inference(att_idx)
             se = inference.se
             t_stat = inference.t_stat
             p_value = inference.p_value
@@ -971,6 +1041,33 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             _inference_df_used = (
                 float(inference.df) if inference.df is not None and inference.df > 0 else None
             )
+
+        withheld_reason = None
+        lone = two_by_two(
+            data[treatment].to_numpy(),
+            data[time].to_numpy(),
+            sampling_levels(
+                unit=(unit, data[unit]),
+                cluster=(user_cluster, data[user_cluster]) if user_cluster is not None else None,
+                psu=getattr(resolved_survey, "psu", None),
+                survey=resolved_survey is not None,
+                conley=self.vcov_type == "conley",
+            ),
+            weights=survey_weights,
+            unit_effects=data[unit],
+            design=resolved_survey,
+        )
+        # A replicate design does not say which units its replicates resample.
+        if lone.withheld and not _uses_replicate_twfe:
+            se, _inference_df_used = np.nan, None
+            t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
+            withheld_reason = lone.withheld["overall"].reason
+            lone.warn(type(self).__name__, {"overall": "the overall ATT"})
+        se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
+        if screen.withheld:
+            _inference_df_used = None
+            if withheld_reason is None:  # one warning says why the SE is NaN
+                screen.warn(type(self).__name__, ("overall",))
 
         # Count observations
         treated_units = data[data[treatment] == 1][unit].unique()
@@ -1036,7 +1133,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             if _twfe_var_names is not None
             else {"ATT": float(att)}
         )
-        self.results_ = DiDResults(
+        results = DiDResults(
             att=att,
             se=se,
             t_stat=t_stat,
@@ -1064,6 +1161,9 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             df_convention=self.df_convention,
             inference_df=_inference_df_used,
         )
+        results._headline_se_withheld = bool(screen.withheld) or withheld_reason is not None
+        results._inference_withheld_reason = withheld_reason
+        self.results_ = results
 
         self.is_fitted_ = True
         return self.results_

@@ -99,8 +99,8 @@ def nhanes_results():
     if not NHANES_RESULTS_FILE.exists():
         pytest.skip(
             f"NHANES golden values not found: {NHANES_RESULTS_FILE}. "
-            "Run: python benchmarks/scripts/download_nhanes.py && "
-            "Rscript benchmarks/R/benchmark_realdata_nhanes.R"
+            "Run: Rscript benchmarks/R/benchmark_realdata_nhanes.R "
+            "(its input ships in benchmarks/data/real/nhanes_aca_subset.csv)"
         )
     with open(NHANES_RESULTS_FILE) as f:
         return json.load(f)
@@ -112,8 +112,8 @@ def recs_results():
     if not RECS_RESULTS_FILE.exists():
         pytest.skip(
             f"RECS golden values not found: {RECS_RESULTS_FILE}. "
-            "Run: python benchmarks/scripts/download_recs.py && "
-            "Rscript benchmarks/R/benchmark_realdata_recs.R"
+            "Run: Rscript benchmarks/R/benchmark_realdata_recs.R "
+            "(its input ships in benchmarks/data/real/recs_subset.csv)"
         )
     with open(RECS_RESULTS_FILE) as f:
         return json.load(f)

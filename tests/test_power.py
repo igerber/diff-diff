@@ -262,6 +262,44 @@ class TestPowerAnalysis:
         assert result_greater.mde < result_two.mde
         assert result_less.mde < result_two.mde
 
+    @pytest.mark.parametrize("alternative, sign", [("two-sided", 1), ("greater", 1), ("less", -1)])
+    @pytest.mark.parametrize("periods", [(1, 1), (3, 4)])
+    def test_mde_effect_size_has_the_stated_power(self, alternative, sign, periods):
+        """``mde`` is a size; ``effect_size`` carries the direction of the test."""
+        pa = PowerAnalysis(power=0.8, alternative=alternative)
+        design = dict(n_treated=50, n_control=60, sigma=10, n_pre=periods[0], n_post=periods[1])
+        result = pa.mde(**design)
+        assert result.mde > 0
+        assert result.effect_size == sign * result.mde
+        assert result.to_dict()["effect_size"] == result.effect_size
+        assert f"{result.effect_size:>10.4f}" in result.summary()
+        again = pa.power(effect_size=result.effect_size, **design)
+        assert again.power == pytest.approx(0.8, abs=1e-4)
+        assert again.mde == result.mde
+
+    def test_default_curve_for_a_decrease_mirrors_the_one_for_an_increase(self):
+        design = dict(n_treated=50, n_control=50, sigma=10)
+        less = PowerAnalysis(alternative="less").power_curve(**design)
+        greater = PowerAnalysis(alternative="greater").power_curve(**design)
+        np.testing.assert_array_equal(less["effect_size"], -greater["effect_size"])
+        np.testing.assert_allclose(less["power"], greater["power"], rtol=1e-12)
+        assert less["power"].is_monotonic_increasing
+        assert less["power"].iloc[0] == pytest.approx(0.05)
+        assert less["power"].iloc[-1] > 0.99
+
+    def test_a_target_below_alpha_keeps_the_direction(self):
+        """No effect meets such a target already; the curve must still show decreases."""
+        pa = PowerAnalysis(alpha=0.10, power=0.08, alternative="less")
+        curve = pa.power_curve(n_treated=50, n_control=50, sigma=1)
+        assert (curve["effect_size"].iloc[1:] < 0).all()
+        assert curve["power"].is_monotonic_increasing
+
+    def test_explicit_effect_sizes_keep_their_sign(self):
+        effects = [-5.0, 0.0, 5.0]
+        curve = PowerAnalysis(alternative="less").power_curve(50, 50, 10, effect_sizes=effects)
+        assert curve["effect_size"].tolist() == effects
+        assert curve["power"].is_monotonic_decreasing
+
     def test_one_sided_power_calculation(self):
         """Test power calculation for one-sided alternatives."""
         pa_greater = PowerAnalysis(alternative="greater")
@@ -741,6 +779,21 @@ class TestVisualization:
 
         ax = plot_power_curve(df, show=False)
         assert ax is not None
+
+    @pytest.mark.parametrize("alternative, sign", [("two-sided", 1), ("greater", 1), ("less", -1)])
+    def test_mde_marker_lies_on_the_default_curve(self, alternative, sign):
+        plt = pytest.importorskip("matplotlib.pyplot")
+        from diff_diff.visualization import plot_power_curve
+
+        pa = PowerAnalysis(alternative=alternative)
+        design = dict(n_treated=50, n_control=50, sigma=10)
+        mde = pa.mde(**design)
+        ax = plot_power_curve(pa.power_curve(**design), mde=mde.effect_size, show=False)
+        ((x, y),) = ax.collections[0].get_offsets()
+        assert x == pytest.approx(sign * mde.mde)
+        assert y == pytest.approx(0.8, abs=0.01)
+        assert f"MDE = {sign * mde.mde:.3f}" in ax.get_legend_handles_labels()[1]
+        plt.close(ax.figure)
 
     def test_plot_power_curve_manual_data(self):
         """Test plotting with manual effect sizes and powers."""
@@ -1936,6 +1989,88 @@ class TestEstimatorCoverage:
 # ---------------------------------------------------------------------------
 # simulate_mde tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["DifferenceInDifferences", "TwoWayFixedEffects"])
+class TestStaticConleyCalendar:
+    """A static Conley fit needs the generator's calendar in ``estimator_kwargs``."""
+
+    KW = dict(n_simulations=4, progress=False, seed=1)
+
+    @staticmethod
+    def _generator(rename=None):
+        from diff_diff.prep import generate_did_data
+
+        def generate(**kwargs):
+            df = generate_did_data(**kwargs)
+            xy = np.random.default_rng(0).uniform(0, 100, (int(df["unit"].max()) + 1, 2))
+            df["a"], df["b"] = xy[df["unit"], 0], xy[df["unit"], 1]
+            return df.rename(columns=rename or {})
+
+        return generate
+
+    @staticmethod
+    def _est(name):
+        import diff_diff
+
+        return getattr(diff_diff, name)(
+            vcov_type="conley",
+            conley_coords=("a", "b"),
+            conley_cutoff_km=40.0,
+            conley_metric="euclidean",
+            conley_lag_cutoff=1,
+        )
+
+    def test_calendar_in_estimator_kwargs_reaches_the_fit(self, name):
+        kw = dict(data_generator=self._generator(), n_units=40, n_periods=4, **self.KW)
+        kw["treatment_period"] = 2
+        by_period, by_post = (
+            simulate_power(self._est(name), estimator_kwargs={"unit": "unit", "time": time}, **kw)
+            for time in ("period", "post")
+        )
+        assert by_period.n_simulation_failures == 0
+        # The post column as calendar pools the periods, so its SE differs.
+        assert by_post.mean_se != pytest.approx(by_period.mean_se, rel=1e-3)
+
+    def test_two_periods_need_no_calendar(self, name):
+        """A column of the generator called ``period`` is not taken for the calendar."""
+
+        def generate(**kwargs):
+            df = self._generator({"period": "wave"})(**kwargs)
+            return df.assign(period=df["wave"] + 2 * (df["unit"] % 2))
+
+        kw = dict(data_generator=generate, n_units=40, n_periods=2, treatment_period=1, **self.KW)
+        run = simulate_power(self._est(name), estimator_kwargs={"unit": "unit"}, **kw)
+        by_wave = simulate_power(
+            self._est(name), estimator_kwargs={"unit": "unit", "time": "wave"}, **kw
+        )
+        assert run.mean_se == by_wave.mean_se
+
+    def test_without_a_calendar_the_error_says_what_is_missing(self, name):
+        with pytest.warns(UserWarning, match="simulations"):
+            with pytest.raises(RuntimeError, match="Last error: ValueError: .*needs the calendar"):
+                simulate_power(
+                    self._est(name),
+                    data_generator=self._generator(),
+                    estimator_kwargs={"unit": "unit"},
+                    n_units=40,
+                    **self.KW,
+                )
+
+    def test_mde_and_sample_size(self, name):
+        kw = dict(
+            data_generator=self._generator(),
+            estimator_kwargs={"unit": "unit", "time": "period"},
+            **self.KW,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mde = simulate_mde(self._est(name), n_units=40, max_steps=3, **kw)
+            size = simulate_sample_size(
+                self._est(name), treatment_effect=5.0, n_range=(20, 60), max_steps=3, **kw
+            )
+        assert mde.mde > 0
+        assert 20 <= size.required_n <= 60
 
 
 class TestSimulateMDE:

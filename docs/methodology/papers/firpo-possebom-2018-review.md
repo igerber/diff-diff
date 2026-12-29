@@ -85,7 +85,7 @@ Large `φ̲` / `φ̄` boost confidence that the conclusion is robust to deviatio
     (10)  H_0^f:  Y^I_{j,t} = Y^N_{j,t} + f_j(t)        (region-specific effect function f_j, j ∈ {1,…,J+1})
     (11)  H_0^f:  Y^I_{j,t} = Y^N_{j,t} + f(t)          (common effect function f : {1,…,T} → ℝ; the practical case)
 
-Under a sharp null all potential outcomes are known, so `Y^N` is recoverable from the observed data. The RMSPE statistic becomes (Equation 12):
+Under a sharp null all potential outcomes are known, so `Y^N` is recoverable from the observed data. Eq. 11 holds for **every** region `j`, so a permutation that treats region `j` instead of region 1 is evaluated on the outcomes that assignment would have produced: `Y_{1,t} − f(t)` for region 1 and `Y_{j,t} + f(t)` for region `j`. The authors' April 2016 working paper ("Synthetic Control Estimator: A Generalized Inference Procedure and Confidence Sets") spells this out in its Appendix A: for each region `j̃ ∈ {2, …, J+1}`, "Compute the counterfactual outcomes for regions 1 and j̃ using the sharp null hypothesis", substitute them for the realized outcomes, solve for the weights again, and only then subtract `f(t)` from the estimated gap. The RMSPE statistic becomes (Equation 12), with `Y_{j,t}` for a permuted region `j` read as that imputed outcome:
 
     (12)  RMSPE^f_j := [ Σ_{t=T0+1}^{T} (Y_{j,t} − Ŷ^N_{j,t} − f(t))² / (T − T0) ]  /  [ Σ_{t=1}^{T0} (Y_{j,t} − Ŷ^N_{j,t} − f(t))² / T0 ]
 
@@ -132,7 +132,7 @@ A re-analysis of ETA terrorism on Basque Country GDP per capita (Abadie & Gardea
 - Built on the authors' `Synth` package (R / MATLAB / Stata) for the underlying SCM fit.
 
 **Requirements checklist** (features this paper adds beyond ADH 2010/2015; **PR-B** = the planned next implementation target, **deferred** = later):
-- [x] (PR-B) Sharp-null `RMSPE^f` test (Eqs. 12–13) reusing the in-space placebo permutation — subtract the hypothesized `f(t)` from the post-period gaps and re-rank. **Shipped:** `SyntheticControlResults.test_sharp_null(effect, gamma=...)`.
+- [x] (PR-B) Sharp-null `RMSPE^f` test (Eqs. 12–13) reusing the in-space placebo permutation — shift the post-period gaps as the null implies (treated unit `−f(t)`, placebo `j` `+w_j1·f(t)`) and re-rank. **Shipped:** `SyntheticControlResults.test_sharp_null(effect, gamma=...)`.
 - [x] (PR-B) Confidence **interval** for a constant-in-time effect (Eqs. 15–16) by test inversion over a `c`-grid. **Shipped:** `confidence_set(family="constant")`.
 - [x] (PR-B) Confidence **set** for a linear-in-time effect (Eqs. 17–18) by test inversion over a `c̃`-grid. **Shipped:** `confidence_set(family="linear")`.
 - [x] (PR-B) Benchmark `(φ = 0, v = (1,…,1))` p-value (reuse `in_space_placebo`'s RMSPE-ratio): shipped — `test_sharp_null(0)` is identically `placebo_p_value`. **One-sided variant (Section 7): still `[ ]` deferred** — §7 uses the signed-`t` statistic `θ³` from the deferred general-`θ` menu (Eq. 19), so it ships with that menu, not here.
@@ -150,7 +150,7 @@ A re-analysis of ETA terrorism on Basque Country GDP per capita (Abadie & Gardea
 
 ### Computational Considerations
 - The benchmark test (Eq. 5) is `O(J)` synthetic-control refits (the permutation reference set). The sensitivity analysis (Eqs. 8–9) is a **closed-form re-weighting** of the *already-computed* `RMSPE_j` plus a one-dimensional root-find for `φ̲`/`φ̄` — no refits.
-- **Test-inversion CI = a grid search × the permutation test.** For each grid value `c` (or `c̃`): subtract `f(t)` from the relevant post-period outcomes, recompute `RMSPE^f` for all `J+1` units (Eq. 12), and evaluate Eq. 13. Because the donor weights and the pre-period denominators are unchanged across the grid (only the post-period residuals move: the treated unit's by `−f(t)`, placebo `j`'s by `−(1 − w_j1)·f(t)`, where `w_j1` is its weight on the treated unit, which stays in the placebo pools, fn. 10), the per-grid-value cost is dominated by re-ranking, not refitting. Cost scales with grid resolution × `J`.
+- **Test-inversion CI = a grid search × the permutation test.** For each grid value `c` (or `c̃`): impute the outcomes the null implies for each assignment, recompute `RMSPE^f` for all `J+1` units (Eq. 12), and evaluate Eq. 13. Because the donor weights and the pre-period denominators are unchanged across the grid (only the post-period residuals move: the treated unit's by `−f(t)`, placebo `j`'s by `+w_j1·f(t)`, where `w_j1` is its weight on the treated unit, which stays in the placebo pools, fn. 10: its own imputed `+f(t)` and the `−f(t)` of Eq. 12 cancel), the per-grid-value cost is dominated by re-ranking, not refitting. Cost scales with grid resolution × `J`.
 - The general `ℝ^T` confidence set (Eq. 14) is computationally infeasible — an implementation must restrict to the constant / linear (or a small parametric) family and choose a finite grid.
 
 ### Tuning Parameters
@@ -164,7 +164,7 @@ A re-analysis of ETA terrorism on Basque Country GDP per capita (Abadie & Gardea
 | grid bounds + resolution | scalar grid | **unspecified by the paper** | implementation choice (documented deviation) |
 
 ### Relation to Existing diff-diff Estimators
-- This is the **inference layer for the existing `SyntheticControl`** estimator (`diff_diff/synthetic_control.py`); it introduces **no new estimator**. PR-B would reuse `SyntheticControlResults.in_space_placebo`, `_placebo_fit_unit`, and the `_rmspe_ratio` / `_mspe` helpers: the benchmark test (`φ = 0`) is literally the existing in-space placebo (ADH 2010 §2.4, already shipped), and the CI adds the sharp-null `f(t)` subtraction + the grid inversion on top.
+- This is the **inference layer for the existing `SyntheticControl`** estimator (`diff_diff/synthetic_control.py`); it introduces **no new estimator**. PR-B would reuse `SyntheticControlResults.in_space_placebo`, `_placebo_fit_unit`, and the `_rmspe_ratio` / `_mspe` helpers: the benchmark test (`φ = 0`) is literally the existing in-space placebo (ADH 2010 §2.4, already shipped), and the CI adds the sharp-null shift of the gaps + the grid inversion on top.
 - The paper's **footnote 7** cross-validation `V` selection is the `v_method="cv"` shipped in PR-1 (#523); the sensitivity analysis is orthogonal to (and composes with) the existing `placebo_p_value`.
 - Complements **conformal inference (Chernozhukov–Wüthrich–Zhu 2021)** — the other SCM inference track on the roadmap (review already on file). Firpo–Possebom is permutation / Fisher-randomization-based (finite-sample, valid under exchangeability of placebo assignments); CWZ is residual-exchangeability conformal. They are alternative routes to SCM uncertainty quantification.
 

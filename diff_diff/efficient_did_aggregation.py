@@ -31,11 +31,14 @@ bucketed (see the truncation Note in the Methodology Registry,
 *EfficientDiD* section).
 """
 
+import dataclasses
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
+from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
+from diff_diff.efficient_did_weights import enumerate_valid_triples
 from diff_diff.utils import safe_inference
 
 if TYPE_CHECKING:
@@ -93,6 +96,136 @@ def _compute_se_from_eif(
         var = correction * np.sum(centered**2) / (n_units**2)
         return float(np.sqrt(max(var, 0.0)))
     return float(np.sqrt(np.mean(eif**2) / n_units))
+
+
+def _label(value: Any) -> str:
+    """A cohort or period as text: whole numbers in full (20200104, not 2.02001e+07)."""
+    return str(int(value)) if float(value).is_integer() else str(float(value))
+
+
+class LoneEstimates:
+    """The estimates of a fit whose treated or comparison side is one cluster or unit.
+
+    REGISTRY.md, "Numerical conventions (all estimators)", Note "one cluster or unit on a
+    side". The panel is balanced, so units decide, not rows. The treated side of an estimate
+    is all units of its cohorts. Its comparison side is the never-treated units and, under
+    PT-All, also every cohort that gives a baseline (:func:`enumerate_valid_triples`), each
+    on its own: the sample variance of one unit is zero, so the efficient weights load on it.
+    """
+
+    def __init__(
+        self,
+        unit_cohorts: np.ndarray,
+        treatment_groups: List[Any],
+        time_periods: List[Any],
+        pt_assumption: str,
+        anticipation: int,
+        cluster_name: Optional[str] = None,
+        cluster_indices: Optional[np.ndarray] = None,
+        unit_weights: Optional[np.ndarray] = None,
+        design: Optional["ResolvedSurveyDesign"] = None,
+    ) -> None:
+        self._cohorts = unit_cohorts
+        self._base = -1 - anticipation if pt_assumption == "post" else None
+        units = np.arange(len(unit_cohorts))
+        # One unit in every cluster: the units say it all
+        by_cluster = cluster_indices is not None and len(np.unique(cluster_indices)) < len(units)
+        self._sides = LoneSides(
+            unit_cohorts > 0,
+            sampling_levels(
+                unit=(None, units),
+                cluster=(str(cluster_name), cluster_indices) if by_cluster else None,
+                psu=None if design is None else design.psu,
+                survey=design is not None,
+            ),
+            weights=unit_weights,
+            design=design,
+        )
+        self._everywhere = np.ones(len(units), dtype=bool)
+        #: The comparison side, if it is lone. It is the same for every estimate.
+        self.comparison = self._side("comparison", [0])
+        #: The comparison cohorts that are one cluster or unit
+        self.comparison_cohorts: List[Any] = []
+        if self.comparison is None and pt_assumption == "all":
+            pairs = enumerate_valid_triples(
+                treatment_groups[0],
+                treatment_groups,
+                time_periods,
+                time_periods[0],
+                "all",
+                anticipation,
+            )
+            used = {g for g, _ in pairs if np.isfinite(g)}
+            found = {g: self._side("comparison", [g]) for g in sorted(used)}
+            alone = {g: side for g, side in found.items() if side is not None}
+            if alone:
+                self.comparison_cohorts = list(alone)
+                names = ", ".join(_label(g) for g in self.comparison_cohorts[:5])
+                if len(alone) > 5:
+                    names += f" and {len(alone) - 5} more"
+                self.comparison = dataclasses.replace(
+                    next(iter(alone.values())), part=f"comparison cohort (cohort {names})"
+                )
+        self.withheld: Dict[Tuple[str, Any], LoneSide] = {}
+        #: Those that had a standard error; another warning has named the others
+        self.told: Dict[Tuple[str, Any], LoneSide] = {}
+
+    def _side(self, side: str, cohorts: Iterable[Any]) -> Optional[LoneSide]:
+        rows = np.isin(self._cohorts, list(cohorts))
+        self._sides.check_side("it", side, rows, self._everywhere)
+        return self._sides.withheld.pop("it", None)
+
+    def treated(self, cohorts: Iterable[Any]) -> Optional[LoneSide]:
+        """The treated side that these cohorts form together, if it is lone."""
+        return self._side("treated", cohorts)
+
+    def is_reference(self, g: Any, t: Any) -> bool:
+        """A cell of PT-Post at its own baseline: zero by construction, not an estimate."""
+        return self._base is not None and t == g + self._base
+
+    def check(self, kind: str, key: Any, cells: Iterable[Tuple[Any, Any]]) -> None:
+        """Record the estimate ("overall", "cell", "event" or "group") that averages ``cells``."""
+        cohorts = {g for g, t in cells if not self.is_reference(g, t)}
+        side = (self.treated(cohorts) or self.comparison) if cohorts else None
+        if side is not None:
+            self.withheld[(kind, key)] = side
+
+    def withhold(self, kind: str, rows: Dict[Any, Dict[str, Any]]) -> None:
+        """Set the inference of the recorded rows of this kind to NaN."""
+        for (of_kind, key), side in self.withheld.items():
+            if of_kind == kind:
+                if np.isfinite(rows[key]["se"]):
+                    self.told[(kind, key)] = side
+                rows[key].update(se=np.nan, t_stat=np.nan, p_value=np.nan, conf_int=(np.nan,) * 2)
+                if "df_used" in rows[key]:
+                    rows[key]["df_used"] = None
+
+    def warn(self) -> None:
+        """One warning for the estimates that lost their inference."""
+        names = {"overall": "the overall ATT", "event": "event time", "group": "cohort"}
+        advice, side = None, self.comparison
+        if side is not None and self.comparison_cohorts and side in self.told.values():
+            advice = (
+                " The efficient weights of pt_assumption='all' use every cohort with an untreated "
+                "period after the first as a comparison for all estimates. pt_assumption='post' "
+                "compares with the never-treated units only (control_group='last_cohort': together "
+                "with the last cohort); there an "
+                f"estimate whose treated side is a single {side.level} still has no "
+                "inference."
+            )
+        warn_lone_sides(
+            "EfficientDiD",
+            self.told,
+            {
+                (kind, key): (
+                    f"ATT(g={_label(key[0])}, t={_label(key[1])})"
+                    if kind == "cell"
+                    else names[kind] if key is None else f"{names[kind]} {_label(key)}"
+                )
+                for kind, key in self.told
+            },
+            advice,
+        )
 
 
 class _EfficientAggregationMixin:
@@ -347,6 +480,7 @@ class _EfficientAggregationMixin:
         unit_cohorts: Optional[np.ndarray] = None,
         cluster_indices: Optional[np.ndarray] = None,
         n_clusters: Optional[int] = None,
+        lone: Optional[LoneEstimates] = None,
     ) -> Dict[int, Dict[str, Any]]:
         """Aggregate ATT(g,t) by relative time ``e = int(t - g)``.
 
@@ -373,6 +507,8 @@ class _EfficientAggregationMixin:
             Balance event study at this relative period.
         unit_cohorts : ndarray, optional
             Cohort assignment for each unit (for WIF correction).
+        lone : LoneEstimates, optional
+            Records the rows that rest on one cluster or unit; the caller withholds them.
         """
         # Organize by relative time. Fractional horizons truncation-bucket
         # (int() toward zero) — a lossy, documented convention that must not
@@ -424,6 +560,8 @@ class _EfficientAggregationMixin:
         result: Dict[int, Dict[str, Any]] = {}
         for e, elist in sorted(effects_by_e.items()):
             gt_pairs = [x[0] for x in elist]
+            if lone is not None:
+                lone.check("event", e, gt_pairs)
             effs = np.array([x[1] for x in elist])
             pgs = np.array([x[2] for x in elist])
             total_pg = pgs.sum()
@@ -506,6 +644,7 @@ class _EfficientAggregationMixin:
         unit_cohorts: Optional[np.ndarray] = None,
         cluster_indices: Optional[np.ndarray] = None,
         n_clusters: Optional[int] = None,
+        lone: Optional[LoneEstimates] = None,
     ) -> Dict[Any, Dict[str, Any]]:
         """Aggregate ATT(g,t) by treatment cohort.
 
@@ -524,6 +663,8 @@ class _EfficientAggregationMixin:
         unit_cohorts : ndarray, optional
             Cohort assignment for each unit (unused — group aggregation
             uses equal weights, not cohort-size weights).
+        lone : LoneEstimates, optional
+            Records the rows that rest on one cluster or unit; the caller withholds them.
 
         Notes
         -----
@@ -546,6 +687,8 @@ class _EfficientAggregationMixin:
             ]
             if not g_gts:
                 continue
+            if lone is not None:
+                lone.check("group", g, g_gts)
 
             effs = np.array([group_time_effects[gt]["effect"] for gt in g_gts])
             w = np.ones(len(effs)) / len(effs)

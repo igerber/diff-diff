@@ -61,10 +61,14 @@ FUNCTION_TIER_IF = np.array(
 
 ESTIMATOR_TIER_OVERALL_ATT = 4.459287706210213
 ESTIMATOR_TIER_OVERALL_ATT_SE = 0.21458964510376213
-ESTIMATOR_TIER_OVERALL_ACRT = 1.9764778160087522
+ESTIMATOR_TIER_OVERALL_ACRT = 1.7652321840166387
 # Recaptured via ``estimator_tier_fit()`` when overall ACRT's SE started including
-# the sampling variability of the treated dose mix (0.131747670707081 before).
-ESTIMATOR_TIER_OVERALL_ACRT_SE = 0.13094949960467742
+# the sampling variability of the treated dose mix (0.131747670707081 before), and
+# when the dose regression's residuals were corrected for leverage (REGISTRY
+# ContinuousDiD Note #18; 0.13094949960467742 before). Both overall ACRT values
+# recaptured when the curve became that of all treated units (Note #19, issue
+# #1307; 1.9764778160087522 and 0.13965072691742983 before).
+ESTIMATOR_TIER_OVERALL_ACRT_SE = 0.20996561833002134
 
 
 def _dr_inf_func(dY, D, X, gamma, ps):
@@ -523,3 +527,81 @@ def test_ps_fit_is_validated():
     for bad in (ps[:-1], np.full_like(ps, 1.5), np.full_like(ps, np.nan)):
         with pytest.raises(ValueError, match="ps_fit must hold one probability"):
             drdid_panel_inf_func(dY, D, X, np.zeros(2), ps, ps_fit=bad)
+
+
+def _first_stage_design(separation, n=60):
+    """Orthonormal directions with a known smallest singular value, and weights with zeros."""
+    rng = np.random.default_rng(4)
+    z, e = rng.normal(size=(2, n))
+    X = np.column_stack([np.ones(n), z, z + separation * e])
+    w = rng.uniform(0.5, 2.0, n)
+    w[::7] = 0.0
+    return X, w
+
+
+def _qr_score(X, w):
+    """x_i' (X'WX)^-1 from a QR decomposition of W^(1/2) X."""
+    r = np.linalg.qr(np.sqrt(w)[:, None] * X, mode="r")
+    score = np.linalg.solve(r, np.linalg.solve(r.T, X.T)).T
+    return np.where(w[:, None] > 0, score, 0.0)
+
+
+@pytest.mark.parametrize("separation", [1.0, 1e-3, 3e-4, 1e-4, 3e-5, 1e-5])
+def test_first_stage_score_matches_qr_on_both_paths(separation):
+    """The Gram path ends at a singular-value ratio of 1e-4, the SVD path follows."""
+    from diff_diff._dr_scores import first_stage_score
+
+    X, w = _first_stage_design(separation)
+    tracker = []
+    score = first_stage_score(X, w, np.ones(3, bool), 1e-7, tracker)
+    # Several gradients at once; the error grows with the condition number.
+    gradients = np.random.default_rng(1).normal(size=(3, 2))
+    got, expected = score @ gradients, _qr_score(X, w) @ gradients
+    np.testing.assert_allclose(got, expected, atol=1e-7 * np.abs(expected).max())
+    assert np.all(score[w == 0] == 0)
+    assert tracker == []
+
+
+def test_first_stage_score_dropped_column_and_direction():
+    from diff_diff._dr_scores import first_stage_score
+
+    X, w = _first_stage_design(1.0)
+    kept = np.array([True, True, False])
+    tracker = []
+    score = first_stage_score(X, w, kept, 1e-7, tracker)
+    np.testing.assert_allclose(score[:, :2], _qr_score(X[:, :2], w), atol=1e-12)
+    assert np.all(score[:, 2] == 0) and len(tracker) == 1
+
+    # Every column kept, one direction below the cutoff: the score of the other two.
+    X, w = _first_stage_design(1e-9)
+    tracker = []
+    score = first_stage_score(X, w, np.ones(3, bool), 1e-7, tracker)
+    fitted = np.sum(score * X, axis=1) * w
+    expected = np.sum(_qr_score(X[:, :2], w) * X[:, :2], axis=1) * w
+    np.testing.assert_allclose(fitted, expected, atol=1e-7)
+    assert len(tracker) == 1 and tracker[0] > 1e14
+
+
+def test_first_stage_score_without_weights_is_nan():
+    from diff_diff._dr_scores import first_stage_score
+
+    X, w = _first_stage_design(1.0)
+    assert np.all(np.isnan(first_stage_score(X, 0.0 * w, np.ones(3, bool), 1e-7)))
+
+
+def test_odds_move_only_where_clipping_changed_nothing():
+    from diff_diff._dr_scores import odds_move
+
+    fitted = np.array([0.0, 0.05, 0.1, 0.1 * (1 + 1e-13), 0.5, 0.9, 0.95, 1.0])
+    moves = odds_move(np.clip(fitted, 0.1, 0.9), fitted)
+    np.testing.assert_array_equal(moves, [0, 0, 1, 1, 1, 1, 0, 0])
+    # Near 1 the odds differ although the probabilities barely do.
+    near = np.array([1 - 3e-10])
+    np.testing.assert_array_equal(odds_move(np.clip(near, 1e-9, 1 - 1e-9), near), [0])
+
+
+def test_logit_working_weights_use_the_solver_floor():
+    from diff_diff._dr_scores import logit_working_weights
+
+    w = logit_working_weights(np.array([0.0, 0.2, 1.0]))
+    np.testing.assert_allclose(w, [1e-10, 0.16, 1e-10], rtol=1e-6)

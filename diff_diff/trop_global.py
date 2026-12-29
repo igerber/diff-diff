@@ -37,7 +37,7 @@ from diff_diff.trop_local import (
     _soft_threshold_svd,
 )
 from diff_diff.trop_results import TROPResults
-from diff_diff.utils import safe_inference, warn_if_not_converged
+from diff_diff.utils import safe_inference, sorted_periods, warn_if_not_converged
 
 
 def _estimable_treated_cells(
@@ -1030,7 +1030,7 @@ class TROPGlobalMixin:
             try:
                 # Create matrices for Rust function
                 all_units = sorted(data[unit].unique())
-                all_periods = sorted(data[time].unique())
+                all_periods = sorted_periods(data[time])
 
                 Y = (
                     data.pivot(index=time, columns=unit, values=outcome)
@@ -1072,7 +1072,7 @@ class TROPGlobalMixin:
         if draws is None:
             # Python fallback: consume the same indices the Rust branch would have used.
             # Each draw keeps the full sample's calendar.
-            full_periods = sorted(data[time].unique())
+            full_periods = sorted_periods(data[time])
             bootstrap_estimates_list, nonconverg_tracker = _run_trop_bootstrap_loop(
                 data,
                 unit,
@@ -1168,7 +1168,7 @@ class TROPGlobalMixin:
         # Bootstrap loop with Rao-Wu rescaled weights
         all_units = sorted(data[unit].unique())
         n_units = len(all_units)
-        all_periods = sorted(data[time].unique())
+        all_periods = sorted_periods(data[time])
         n_periods = len(all_periods)
 
         Y = (
@@ -1265,7 +1265,7 @@ class TROPGlobalMixin:
 
         all_units = sorted(data[unit].unique())
         if all_periods is None:
-            all_periods = sorted(data[time].unique())
+            all_periods = sorted_periods(data[time])
 
         # Extract per-unit survey weights for weighted ATT in bootstrap
         if survey_design is not None and survey_design.weights is not None:

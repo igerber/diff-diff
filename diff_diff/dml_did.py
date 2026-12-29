@@ -42,6 +42,7 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._crossfit import (
     DegenerateFoldError,
+    FoldAssignment,
     _fit_subset,
     _fold_loss,
     _predict_subset,
@@ -72,6 +73,7 @@ from diff_diff.staggered import (
     _build_aggregation_kit,
     _cluster_robust_se_from_per_gt_if,
     _nan_gt_entry,
+    _observed_at,
 )
 from diff_diff.staggered import (
     check_universal_bases as _check_universal_bases_impl,
@@ -235,6 +237,24 @@ def _validate_seed(seed: Any) -> Optional[int]:
     return int(seed)
 
 
+def _assign_psu_folds(
+    psu: np.ndarray,
+    weights: Optional[np.ndarray],
+    n_folds: int,
+    rng: np.random.Generator,
+) -> FoldAssignment:
+    """Draw cohesive folds using only PSUs with weight in this comparison."""
+    if weights is not None:
+        active = np.unique(psu[weights > 0])
+        if active.size < 2:
+            raise ValueError("Cross-fitting needs at least 2 PSUs with positive weight in the cell")
+        n_folds = min(n_folds, int(active.size))
+        # Keep every row for design-based inference. A PSU with no weight
+        # here joins an active PSU's fold, even if it contributes elsewhere.
+        psu = np.where(np.isin(psu, active), psu, active[0])
+    return assign_folds(len(psu), n_folds, rng=rng, cluster_ids=psu)
+
+
 class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, BaseEstimator):
     """Chang (2020) DML DiD: staggered ATT(g,t) with cross-fitted ML nuisances.
 
@@ -269,7 +289,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         ``"linear"``, ``"ridge"``, ``"sieve"``, or ANY object with
         ``fit``/``predict`` (the regressor protocol).
     n_folds : int, default 5
-        Cross-fitting folds K (DML2; per-cell assignment).
+        Cross-fitting folds K (DML2, per-cell assignment). With a declared
+        survey design and PSU-cohesive folds, each cell uses at most as
+        many folds as PSUs with positive weight in that cell.
     control_group : str, default "never_treated"
         ``"never_treated"`` or ``"not_yet_treated"`` (CS semantics).
     anticipation : int, default 0
@@ -1216,12 +1238,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         try:
             if use_psu_folds and resolved_survey_unit is not None:
-                folds = assign_folds(
-                    n_cell,
+                folds = _assign_psu_folds(
+                    np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    w_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
-                    rng=rng,
-                    cluster_ids=np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    rng,
                 )
+                diagnostics["n_folds"] = folds.n_folds
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell)
         except ValueError as exc:
@@ -2289,12 +2312,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         try:
             if use_psu_folds and resolved_survey_unit is not None:
-                folds = assign_folds(
-                    n_cell,
+                folds = _assign_psu_folds(
+                    np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    w_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
-                    rng=rng,
-                    cluster_ids=np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    rng,
                 )
+                diagnostics["n_folds"] = folds.n_folds
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell + 2.0 * T_cell)
         except ValueError as exc:
@@ -2548,7 +2572,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             without it is rejected up front). Two variance lanes:
             full-design TSL (weights/strata/PSU/FPC) switches cross-fitting
             to PSU-cohesive folds when the PSU is strictly coarser than the
-            sampling unit and routes the per-cell and aggregate variances
+            sampling unit (at most as many folds as PSUs with a
+            positive-weight unit) and routes the per-cell and aggregate variances
             through the design-based kernels with ``df = n_PSU - n_strata``
             t-inference; replicate-weight designs (BRR / Fay / JK1 / JKn /
             SDR) compute per-cell AND aggregate variances by IF-reweighting
@@ -2863,18 +2888,34 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # Only the single-PSU design falls back to stratified unit folds:
         # cohesive splitting is impossible and the clustered variance is
         # NaN either way (the <2-PSU contract; REGISTRY Note).
+        # The coarser-than-unit decision reads the full design; the fold count
+        # is capped by the PSUs that hold a positive-weight unit.
         use_psu_folds = False
         effective_n_folds = self.n_folds
         if resolved_survey_unit is not None and resolved_survey_unit.psu is not None:
             _n_psu_global = int(np.unique(resolved_survey_unit.psu).size)
             if _n_psu_global < len(resolved_survey_unit.psu) and _n_psu_global >= 2:
                 use_psu_folds = True
-                if _n_psu_global < self.n_folds:
-                    effective_n_folds = _n_psu_global
+                _weighted_psus = np.unique(
+                    resolved_survey_unit.psu[resolved_survey_unit.weights > 0]
+                )
+                _n_psu_weighted = int(_weighted_psus.size)
+                if _n_psu_weighted < 2:
+                    raise ValueError(
+                        f"DMLDiD: only one of the {_n_psu_global} PSUs of the "
+                        "survey design holds a unit with a positive weight "
+                        "(units with no observed outcome have zero weight), so "
+                        "no PSU is left to train the nuisance models on. "
+                        "Cross-fitting needs at least 2 PSUs with a positive "
+                        "weight."
+                    )
+                if _n_psu_weighted < self.n_folds:
+                    effective_n_folds = _n_psu_weighted
+                    _which = " with a positive weight" if _n_psu_weighted < _n_psu_global else ""
                     warnings.warn(
-                        f"DMLDiD survey/cluster design has only {_n_psu_global} "
-                        f"PSU(s), fewer than n_folds={self.n_folds}; "
-                        f"cross-fitting uses {_n_psu_global} PSU-cohesive folds "
+                        f"DMLDiD survey/cluster design has only {_n_psu_weighted} "
+                        f"PSU(s){_which}, fewer than n_folds={self.n_folds}; "
+                        f"cross-fitting uses {_n_psu_weighted} PSU-cohesive folds "
                         "instead (fold count reduced to preserve cluster "
                         "cohesion — unit-level folds would leak information "
                         "within PSUs while the clustered variance is "
@@ -2955,6 +2996,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 "Check that data has sufficient observations."
             )
 
+        n_reduced = sum(
+            diag.get("n_folds", effective_n_folds) < effective_n_folds
+            for diag in cross_fit_diagnostics.values()
+        )
+        if n_reduced:
+            warnings.warn(
+                f"DMLDiD: {n_reduced} (group, time) cell(s) used fewer than "
+                f"{effective_n_folds} folds because fewer PSUs had positive weight "
+                "in those cells. See cross_fit_diagnostics for each fold count.",
+                UserWarning,
+                stacklevel=2,
+            )
+
         # Consolidated skip warning (fires only when >= 1 cell survives).
         n_skipped = sum(len(v) for v in skipped.values())
         if n_skipped > 0:
@@ -3027,7 +3081,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         # Universal base period: per-cohort zero reference cells (full
         # nine-key CS dict; the kit hard-reads effect AND n_treated, the
-        # aggregators read n_treated as the pg mass, renderers read se). A
+        # aggregators read agg_weight as the pg mass, renderers read se). A
         # cohort with no estimated cell gets none, with a warning (CS rule,
         # REGISTRY universal-mode zero reference cells). reference_event_times
         # holds the base event times of the materialized reference cells.
@@ -3068,19 +3122,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "t_stat": np.nan,
                     "p_value": np.nan,
                     "conf_int": (np.nan, np.nan),
-                    "n_treated": int(round(cohort_mass)),
+                    "n_treated": _observed_at(precomputed, unit_cohorts == g, base),
                     "n_control": 0,
                     "skip_reason": None,
                     "is_reference": True,
                 }
                 if _ref_weighted_mass is not None:
                     ref_entry["survey_weight_sum"] = _ref_weighted_mass
-                if not self.panel:
-                    # Keep the RCS pg basis uniform: reference cells carry the
-                    # same fixed cohort row mass as estimated cells.
-                    ref_entry["agg_weight"] = precomputed["rcs_cohort_masses"].get(
-                        g, int(round(cohort_mass))
-                    )
+                # The fixed cohort mass; on RCS the same basis as estimated cells.
+                ref_entry["agg_weight"] = (
+                    cohort_mass
+                    if self.panel
+                    else precomputed["rcs_cohort_masses"].get(g, int(round(cohort_mass)))
+                )
                 group_time_effects[(g, base)] = ref_entry
                 influence_func_info[(g, base)] = {
                     "treated_idx": np.array([], dtype=np.int64),

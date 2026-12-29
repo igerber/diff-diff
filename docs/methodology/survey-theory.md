@@ -594,9 +594,18 @@ factor, and n_h is the number of replicates in stratum h (for JKn).
 ### Replicate variance for IF-based estimators
 
 For regression-based estimators, `compute_replicate_vcov()` re-runs WLS for
-each replicate weight column to obtain theta_r. For IF-based estimators, this
-would require R complete re-fits of the estimator, which is computationally
-expensive.
+each replicate weight column to obtain theta_r.
+
+In `DifferenceInDifferences` without `absorb=` and in the pooled event study of
+`TwoWayFixedEffects`, a replicate counts when its weights identify the reported
+effects (REGISTRY.md, "Replicate Weight Variance", has the rule for the other
+fits). It may leave other coefficients unidentified, such as the dummy of a
+fixed-effect level that it leaves out; their entries in the covariance matrix
+are then NaN. A replicate in which the solver leaves out a column is discarded
+with a warning unless it clearly identifies the reported effects.
+
+For IF-based estimators, a refit per replicate would require R complete re-fits
+of the estimator, which is computationally expensive.
 
 diff-diff avoids this for most IF-based estimators (CallawaySantAnna,
 EfficientDiD, ContinuousDiD, TripleDifference (both modes),
@@ -669,7 +678,8 @@ estimand is not well-defined regardless of the variance estimator.
 
 **Weight variability.** Highly variable weights reduce effective sample size.
 The Kish design effect due to unequal weighting,
-deff_w = n * sum(w_i^2) / (sum(w_i))^2, measures this: when deff_w >> 1,
+deff_w = n * sum(w_i^2) / (sum(w_i))^2 with n the number of observations with
+positive weight, measures this: when deff_w >> 1,
 estimates are less precise than the nominal sample size suggests. (This
 captures only the weighting component of the full design effect discussed in
 Section 1.1, which also incorporates clustering and stratification effects.)

@@ -83,8 +83,9 @@ class TestLeverageOneEstimatorInference:
         # The core's additional contrast-DOF calculation must not warn a second time.
         assert sum(f"{family} variance is undefined" in str(w.message) for w in caught) == 1
         if event_study:
-            # Per-period surface: every non-reference row fails closed.
-            assert np.isnan(result.vcov).all()
+            # Per-period surface: every non-reference row fails closed. Each period also
+            # rests on one treated row, so all of them have left the covariance.
+            assert result.vcov is None
             rows = np.where(~result.is_reference)[0]
             assert len(rows) > 0
             np.testing.assert_allclose(result.att[rows], baseline.att[rows])
@@ -2414,7 +2415,7 @@ class TestDfConvention:
         lon = {u: -100 + rng.uniform(-2, 2) for u in units}
         data["lat"] = data["unit"].map(lat)
         data["lon"] = data["unit"].map(lon)
-        kw = dict(outcome="y", treatment="group", post="post", unit="unit")
+        kw = dict(outcome="y", treatment="group", post="post", unit="unit", time="time")
         common = dict(
             vcov_type="conley",
             cluster="unit",
@@ -2671,10 +2672,10 @@ class TestDfConventionNormal:
             conley_lag_cutoff=0,
         )
         rk = DifferenceInDifferences(**common, df_convention="normal").fit(
-            data, unit="unit", **self._kw
+            data, unit="unit", time="time", **self._kw
         )
         assert rk.p_value == pytest.approx(2 * stats.norm.sf(abs(rk.t_stat)), rel=1e-14)
-        rk_res = DifferenceInDifferences(**common).fit(data, unit="unit", **self._kw)
+        rk_res = DifferenceInDifferences(**common).fit(data, unit="unit", time="time", **self._kw)
         assert rk.p_value != rk_res.p_value
 
     def test_twfe_normal(self):

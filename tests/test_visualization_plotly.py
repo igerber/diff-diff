@@ -479,6 +479,17 @@ class TestPlotlyPowerCurveStyling:
         assert fig.layout.xaxis.showgrid is False
         assert fig.layout.yaxis.showgrid is False
 
+    @pytest.mark.parametrize("mde", [0.7, -0.7])
+    @pytest.mark.parametrize("effects", [[0.0, -0.5, -1.0], [-1.0, 0.0, 1.0]])
+    def test_mde_line_at_the_value_given(self, effects, mde):
+        """The side is the caller's: a grid of decreases does not make the test one-sided."""
+        from diff_diff.visualization import plot_power_curve
+
+        fig = plot_power_curve(
+            effect_sizes=effects, powers=[0.05, 0.5, 0.95], mde=mde, backend="plotly", show=False
+        )
+        assert mde in [shape.x0 for shape in fig.layout.shapes]
+
     def test_show_grid_true(self):
         from diff_diff.visualization import plot_power_curve
 

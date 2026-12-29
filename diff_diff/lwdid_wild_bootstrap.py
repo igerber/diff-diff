@@ -11,7 +11,9 @@ The wild cluster bootstrap is recommended when:
 
 - Number of clusters G < 30
 - Cluster sizes are unbalanced
-- Few treated clusters
+- Few treated clusters, but more than one: with a single cluster on the treated
+  or the comparison side no draws are run and the inference is NaN. With two or
+  three it runs, but its rejection rate can still be far from ``alpha``.
 
 P-value convention: the house strict-exceedance count with a ~1e-9 relative
 tie guard and a documented zero-p floor at ``1/(n_valid + 1)`` when that
@@ -42,6 +44,8 @@ from typing import Optional
 
 import numpy as np
 
+from diff_diff._covariate_support import treatment_is_combination
+from diff_diff._lone_clusters import lone_arm, warn_lone_sides
 from diff_diff.linalg import solve_ols
 from diff_diff.results_base import _coverage_pct
 from diff_diff.utils import wild_bootstrap_se
@@ -81,8 +85,10 @@ class WildClusterBootstrapResult:
     alpha : float
         Significance level used for the CI.
     bootstrap_distribution : np.ndarray or None
-        Bootstrap t* distribution (finite-filtered, so its length may be
-        below ``n_bootstrap``); ``None`` when the degenerate guard fired.
+        Bootstrap t* distribution. A draw without variance has a signed
+        infinite statistic; one without variance and numerator has none and
+        is left out, so the length may be below ``n_bootstrap``. ``None``
+        when the degenerate guard fired.
     n_dropped : int
         Observations dropped for non-finite ``y`` (warned).
     """
@@ -175,7 +181,8 @@ def wild_cluster_bootstrap(
     ------
     ValueError
         On incompatible shapes, an invalid ``weight_type``, non-finite
-        controls, or fewer than 2 clusters.
+        controls, fewer than 2 clusters, or treatment that is a combination of
+        the controls, so that its effect is not identified.
 
     Examples
     --------
@@ -296,6 +303,13 @@ def wild_cluster_bootstrap(
     # returned a finite minimum-norm treatment coefficient when a control
     # duplicated the treatment column, so an unidentified ATT was reported
     # with finite bootstrap inference).
+    if controls is not None and treatment_is_combination(treatment, controls):
+        raise ValueError(
+            "The treatment coefficient is not identified: treatment is a combination "
+            "of the controls (e.g. all treated units in a region without control "
+            "units). Merge categories or leave out the control before running the "
+            "wild cluster bootstrap."
+        )
     beta_hat, resid, _ = solve_ols(X, y)
     if not np.isfinite(beta_hat[1]):
         raise ValueError(
@@ -307,7 +321,11 @@ def wild_cluster_bootstrap(
     att_point = float(beta_hat[1])
     scores = np.array([X[cluster_ids == cl].T @ resid[cluster_ids == cl] for cl in unique_clusters])
     score_scale = float(np.abs(X.T @ np.abs(resid)).max())
-    if score_scale > 0 and float(np.abs(scores).max()) <= 1e-10 * score_scale:
+    exactly_fitted = score_scale > 0 and float(np.abs(scores).max()) <= 1e-10 * score_scale
+    lone = None if exactly_fitted else lone_arm(treatment, ("cluster_ids", cluster_ids))
+    if lone is not None:
+        warn_lone_sides("wild_cluster_bootstrap", {"it": lone}, {"it": "the ATT"})
+    if exactly_fitted:
         warnings.warn(
             "wild_cluster_bootstrap: the cluster-level scores are exactly "
             "zero (exactly-identified design, e.g. cluster-invariant "
@@ -317,6 +335,7 @@ def wild_cluster_bootstrap(
             UserWarning,
             stacklevel=2,
         )
+    if exactly_fitted or lone is not None:
         return WildClusterBootstrapResult(
             att=att_point,
             se=np.nan,

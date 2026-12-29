@@ -46,7 +46,8 @@ Every arm gets:
   without this folder and the saved review logs in `tests/fixtures/`. Its second is the proposed
   change, under a neutral message. Removing the corpus from a normal clone is not enough, because the
   answers stay readable in the Git history. The harness checks that the files on disk and the diff in
-  the prompt agree. This also closes the channels in the `TODO.md` row on answer-key isolation.
+  the prompt agree. This also closes the ways to the answer key that remain in the main harness: the shared Git
+  objects and refs, the corpus in the enclosing checkout, and the commit message of the case.
 - **The same backlog text:** the production prompt includes the open backlog issues, and a current list
   could name the very bug a case contains. Every arm gets the prompt's `UNAVAILABLE` form instead.
 - **The same limits:** read-only access, no reads outside the clone, no outside writes, a clean home
@@ -290,6 +291,11 @@ No past run recorded token use, so these are planning figures. They assume 1.2M 
 - That trial ran on 2026-12-25 (`README.md`, "Cross-lab harness"): $0.53 for the control, $2.36 for opus, $3.34
   for neon and $4.32 for carbon, in 5 to 19 minutes. At those figures the pilot reviews cost about $190 and take
   about 4.5 hours, four at a time. One review per arm is a rough basis.
+- The 11 public cases ran on 2026-12-25 and 26, one review per arm and case: $0.44 per review for the control,
+  $1.54 for opus, $2.25 for neon and $3.77 for carbon. At those figures the pilot reviews cost about $145 and
+  take about 2.5 hours, four at a time. The reviews of the full campaign come to about $145 to $305 with one
+  finalist and $305 to $465 with two. These figures replace the ones above. They cover finished reviews only, not
+  repeats after a usage limit, and not grading.
 
 ## 9. Data and accounts
 
@@ -301,9 +307,10 @@ Otherwise it works only on public ones.
 
 - **OpenAI and Anthropic:** on subscriptions, use of data for model improvement is an account setting. A
   clean local home folder does not change it, so the maintainer checks it in each account.
-- **Google:** `agy` signs in with a personal Google AI Pro subscription. The plan includes Neon and Carbon;
+- **Google:** `agy` signs in with a personal Google AI subscription, Pro at first. The plan includes Neon and Carbon;
   a trial of it does not. It has a five-hour and a weekly limit whose sizes Google does not publish, so
-  the pilot measures how many reviews fit. Buying extra credits stays off, so the subscription price is
+  the pilot measures how many reviews fit. AI Pro was too small for the 11 public cases. The top plan, in
+  use since 2026-12-26, was enough for the last 12 of those reviews (`README.md`). Buying extra credits stays off, so the subscription price is
   the most that can be spent.
 - **Google's data setting:** under the Antigravity terms, usage data is used to improve Google's products
   unless the user opts out. The opt-out is the "Enable Telemetry" setting, which is saved with the
@@ -313,7 +320,8 @@ Otherwise it works only on public ones.
   - *Privacy.* Google's API terms say that paid prompts and responses are not used to improve its
     products. But with a key there is no signed-in account, so the telemetry setting may not apply to
     what `agy` itself collects. Until that is confirmed, this route handles public cases only.
-  - *Spending.* The limit is $75 for the pilot. Google's own cap can be overshot, because billing lags.
+  - *Spending.* The limit is $75 for the pilot. At the measured costs the 36 Gemini reviews of the pilot come to
+    about $108, so this covers only a part of them; a full pilot on a key needs a new limit first. Google's own cap can be overshot, because billing lags.
     So the key belongs to a separate project, and the harness keeps its own account. The key stays with
     a small local program that every model call has to pass; the reviewer never holds it. Before it
     passes a call on, it sets aside the most that this call can cost: the counted input at the full
@@ -332,7 +340,7 @@ Otherwise it works only on public ones.
 
 1. **Harness PR:** runners for Claude Code and `agy`, the local-prompt variant, isolated clones, the
    preflight check and token recording. Every public case is built and checked without a model, and one
-   merged pull request is reviewed by each arm. The 11 public cases run after the merge. Cases outside git can be loaded
+   merged pull request is reviewed by each arm. The 11 public cases ran after the merge (`README.md`). Cases outside git can be loaded
    and checked; reviewing them stays refused until a later PR.
 2. **Cases:** the brief, then 9 pilot cases, written and checked outside git.
 3. **Grading code:** section 5 as code, with the lowest acceptable severity for a catch, false blockers

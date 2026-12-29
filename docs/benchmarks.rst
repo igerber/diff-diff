@@ -977,8 +977,8 @@ cohorts at *t* = 3 and *t* = 4; 200-observation DDD cross-section (4 strata,
      - ``TripleDifference``
      - ``svyglm()`` three-way interaction (``group:partition:time``)
      - < 1e-10
-     - 0.36%
-     - 1.5%
+     - 0.00%
+     - 1e-8
 
 **Key details:**
 
@@ -990,7 +990,7 @@ cohorts at *t* = 3 and *t* = 4; 200-observation DDD cross-section (4 strata,
   sample-share Q-weight computation, Q x survey weight composition with
   normalization, then ``svyglm()`` on the stacked data with strata/PSU structure.
   The 0.77% SE gap arises because R omits FPC on the stacked data while Python
-  re-resolves the full survey design.
+  keeps the full survey design.
 - **S3** compares both individual cohort x relative-time effects and the
   IW-aggregated overall ATT (with survey-weighted cohort masses and delta-method
   SE via the vcov submatrix).
@@ -1017,12 +1017,10 @@ Reproducing Survey Real-Data Validation
    # 1. Generate API golden values (no download needed — data ships with R)
    Rscript benchmarks/R/benchmark_realdata_api.R
 
-   # 2. Download and process NHANES data from CDC
-   python benchmarks/scripts/download_nhanes.py
+   # 2. NHANES (CDC): the extract ships in benchmarks/data/real/nhanes_aca_subset.csv
    Rscript benchmarks/R/benchmark_realdata_nhanes.R
 
-   # 3. Download and subset RECS 2020 from EIA
-   python benchmarks/scripts/download_recs.py
+   # 3. RECS 2020 (EIA): the extract ships in benchmarks/data/real/recs_subset.csv
    Rscript benchmarks/R/benchmark_realdata_recs.R
 
    # 4. Run validation tests

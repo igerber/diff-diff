@@ -41,7 +41,12 @@ from diff_diff.survey import (
     compute_replicate_if_variance,
     compute_survey_if_variance,
 )
-from diff_diff.utils import _sc_weight_nnls
+from diff_diff.utils import (
+    _sc_weight_nnls,
+    is_ordered_categorical,
+    sorted_periods,
+    without_unordered_categories,
+)
 
 # Constants for rank_control_units
 _SIMILARITY_THRESHOLD_SD = 0.5  # Controls within this many SDs are "similar"
@@ -364,7 +369,7 @@ def balance_panel(
         raise ValueError(f"method must be 'inner', 'outer', or 'fill', got '{method}'")
 
     all_units = data[unit_column].unique()
-    all_periods = sorted(data[time_column].unique())
+    all_periods = sorted_periods(data[time_column])
     n_periods = len(all_periods)
 
     if method == "inner":
@@ -379,6 +384,8 @@ def balance_panel(
             [all_units, all_periods], names=[unit_column, time_column]
         )
         full_df = pd.DataFrame(index=full_index).reset_index()
+        if is_ordered_categorical(data[time_column]):  # the index holds bare labels
+            full_df[time_column] = full_df[time_column].astype(data[time_column].dtype)
 
         # Merge with original data
         result = full_df.merge(data, on=[unit_column, time_column], how="left")
@@ -554,13 +561,18 @@ def validate_did_data(
             )
 
         # Check panel balance
-        periods_per_unit = data.groupby(unit)[time].nunique()
-        if periods_per_unit.min() != periods_per_unit.max():
-            warnings.append(
-                f"Unbalanced panel detected. Units have between "
-                f"{periods_per_unit.min()} and {periods_per_unit.max()} periods. "
-                "Consider using balance_panel() to balance the data."
+        periods_per_unit = data.groupby(unit, observed=True)[time].nunique()
+        n_periods = data[time].nunique()
+        n_short = (periods_per_unit < n_periods).sum()
+        if n_short > 0:
+            message = (
+                f"Unbalanced panel detected. {n_short} of {len(periods_per_unit)} units have "
+                f"fewer than {n_periods} periods."
             )
+            # By default balance_panel() keeps the complete units only.
+            if n_short < len(periods_per_unit):
+                message += " Consider using balance_panel() to balance the data."
+            warnings.append(message)
 
     valid = len(errors) == 0
 
@@ -604,15 +616,17 @@ def summarize_did_data(
     >>> summary = summarize_did_data(df, 'y', 'treated', 'post')
     >>> print(summary)
     """
+    data = without_unordered_categories(data, time)
+
     # Group by treatment and time
     summary = (
-        data.groupby([treatment, time])[outcome]
+        data.groupby([treatment, time], observed=True)[outcome]
         .agg([("n", "count"), ("mean", "mean"), ("std", "std"), ("min", "min"), ("max", "max")])
         .round(4)
     )
 
     # Calculate time values for labeling
-    time_vals = sorted(data[time].unique())
+    time_vals = sorted_periods(data[time])
 
     # Add group labels based on sorted time values (not literal 0/1)
     if len(time_vals) == 2:
@@ -934,7 +948,7 @@ def rank_control_units(
     # -------------------------------------------------------------------------
     # Determine pre-treatment periods
     # -------------------------------------------------------------------------
-    all_periods = sorted(data[time_column].unique())
+    all_periods = sorted_periods(data[time_column])
     if pre_periods is None:
         mid_point = len(all_periods) // 2
         pre_periods = all_periods[:mid_point]
@@ -1761,8 +1775,11 @@ def aggregate_survey(
         # Cell-level statistics (Kish ESS is a property of the cell)
         cell_w = full_resolved.weights[cell_mask]
         sum_w = float(np.sum(cell_w))
-        sum_w2 = float(np.sum(cell_w**2))
-        cell_n_eff = (sum_w**2 / sum_w2) if sum_w2 > 0 else 0.0
+        # Relative to the largest weight, so that squares of extreme weights stay finite
+        w_max = float(np.max(cell_w, initial=0.0))
+        relative = cell_w / w_max if w_max > 0 else cell_w
+        sum_rel2 = float(np.sum(relative**2))
+        cell_n_eff = float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else 0.0
 
         # Build row dict with grouping columns
         row: Dict[str, Any] = {}

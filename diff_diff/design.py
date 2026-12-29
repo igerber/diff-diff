@@ -24,7 +24,9 @@ declared set behaved before treatment together with inference; placebo dates
 that share data are dependent, so their size check rules out gross
 over-rejection only. A second check therefore assigns the same number of units
 at random, which tests the standard errors at that number of treated units,
-and an estimator has to pass both. This mode is experimental.
+and an estimator has to pass both. A rollout in waves is declared with one
+list of units per adoption period; the whole schedule then moves through the
+history with the gaps between its waves unchanged. This mode is experimental.
 
 :meth:`DesignDiagnosisResults.lock` records one estimator and its
 configuration as a :class:`DesignLock`. When several estimators were compared
@@ -33,6 +35,9 @@ draws, or with declared treated units on the same placebo dates and a new
 random-units check (the dates are the panel's own history).
 :meth:`DesignLock.reconcile` checks the analysis that was finally run against
 the lock.
+
+With a :class:`~diff_diff.FitLedger` recording, both steps leave an entry, and
+``FitLedger.report(lock=...)`` says which recorded fit is the locked analysis.
 
 References
 ----------
@@ -62,13 +67,15 @@ import textwrap
 import warnings
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
 
-from diff_diff import _input_boundary
+from diff_diff import _input_boundary, _ledger_report
 from diff_diff._input_boundary import _decode_encoded_arrow, _outcome_to_float64
+from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR
+from diff_diff.fit_ledger import _user_helper
 from diff_diff.power import (
     SimulationMDEResults,
     SimulationPowerResults,
@@ -86,7 +93,7 @@ __all__ = [
     "DESIGN_LOCK_SCHEMA_VERSION",
 ]
 
-DESIGN_LOCK_SCHEMA_VERSION = "1.1"
+DESIGN_LOCK_SCHEMA_VERSION = "1.4"
 
 # Estimators that need one common post indicator (common timing only).
 _COMMON_TIMING_ESTIMATORS = ("DifferenceInDifferences", "TwoWayFixedEffects")
@@ -185,7 +192,10 @@ _DATES_SCOPE_LINES = (
     "differ from the others (more variable outcomes, say) can reject more often",
     "than either check shows. If this set was chosen by comparing sets on this",
     "same history, the rates and the MDE are in-sample and optimistic: choose on",
-    "one part of the history and diagnose the chosen set on another.",
+    "the earlier part of the history and diagnose on the later part, up to the",
+    "launch. 'Size OK' describes these placebo runs and does not vouch for the",
+    "campaign: a set chosen for its recent results can pass both checks and still",
+    "find effects that are not there far too often (see 'Recent gap' above).",
     "Experimental: this mode may change in a later release.",
 )
 
@@ -199,14 +209,17 @@ _MAX_DATES_BOUND = 0.5
 _UNITS_BOUND_FACTOR = 2.0
 # Declared treated units: how much choosing among several estimators on the
 # same placebo dates can overstate the chosen one's realized power, in
-# percentage points (largest upper 95% bound across the cells of
-# benchmarks/python/placebo_dates_lock.py). The lock's rerun cannot redraw the
-# dates, so its warning quotes this figure.
-_DATES_SELECTION_PP = 2
+# percentage points: the largest upper 95% bound across the cells of
+# benchmarks/python/placebo_dates_lock.py (one adoption period, 2 points) and
+# benchmarks/python/placebo_dates_rollout.py (two, 5 points). The lock's rerun
+# cannot redraw the dates, so its warning quotes this figure.
+_DATES_SELECTION_PP = 5
 # DesignLock fields that only a lock of declared treated units has. They are
 # None otherwise, and left out of the lock's JSON and digest when None, so a
 # lock of random assignment keeps the schema-1.0 keys.
 _DECLARED_LOCK_FIELDS = ("treated_units", "n_pre", "period_sha256", "size_checks")
+# Further DesignLock fields that are left out when None, each with its own rule.
+_OPTIONAL_LOCK_FIELDS = ("treated_periods", "recent_gap", "estimand")
 # The effect injected to check a minimum detectable effect lies this far (in
 # relative terms) above the value read from the no-effect intervals, past the
 # interval endpoint that sits exactly on zero at that value.
@@ -278,10 +291,24 @@ class DesignDiagnosisResults(Diagnostic):
     treated_units : list or None
         The declared treated units, when the diagnosis moved a placebo date
         through the history of a fixed set; ``None`` when placebo-treated
-        units were drawn at random.
+        units were drawn at random. A plain list also when the units were
+        declared per adoption period: it is then ordered by period.
+    treated_periods : list or None
+        The adoption period of each entry of ``treated_units``, when several
+        adoption periods were declared; ``None`` otherwise.
     n_pre : int or None
         Periods before the placebo date in each fit, when ``treated_units``
-        was given.
+        was given. With several adoption periods, before the first one.
+    recent_gap : dict or None
+        The declared units' average outcome minus the other units' average:
+        ``"recent"`` over the last ``n_pre`` periods of the panel and
+        ``"earlier"`` over the periods before them (all adoption periods
+        together); ``None`` when placebo-treated units were drawn at random
+        or a gap is too large for a floating-point number. If the gap went
+        back to its earlier level by itself, a plain 2x2 DiD on all ``n_pre``
+        pre-periods would move by about ``earlier - recent`` without any
+        effect; an estimator with another baseline can move differently. A
+        description of the panel, not a test.
     n_units, n_periods, n_obs : int
         Shape of the panel actually used.
     n_dropped : int
@@ -341,6 +368,8 @@ class DesignDiagnosisResults(Diagnostic):
     event_study_results: Dict[str, EventStudyResults] = field(default_factory=dict, compare=False)
     treated_units: Optional[List[Any]] = None
     n_pre: Optional[int] = None
+    treated_periods: Optional[List[Any]] = None
+    recent_gap: Optional[Dict[str, Any]] = None
     # The configuration as diagnosed (lock() refuses one that was changed
     # afterwards) and the labels lock() has rerun.
     _classes: Dict[str, type] = field(default_factory=dict, repr=False, compare=False)
@@ -391,6 +420,8 @@ class DesignDiagnosisResults(Diagnostic):
         self.__dict__.setdefault("_event_study_checks", {})
         self.__dict__.setdefault("treated_units", None)
         self.__dict__.setdefault("n_pre", None)
+        self.__dict__.setdefault("treated_periods", None)
+        self.__dict__.setdefault("recent_gap", None)
         self.__dict__.setdefault("_n_effective", {})
         self.__dict__.setdefault("_units_cells", {})
         self.__dict__.setdefault("_size_checks", {})
@@ -449,7 +480,8 @@ class DesignDiagnosisResults(Diagnostic):
             ``False`` with a rate below ``bound``. The placebo-date
             check also has ``n_effective``. A value that does not exist (no
             draw scored) is ``None``. ``"size_checks"`` is ``None`` when
-            placebo-treated units were drawn at random.
+            placebo-treated units were drawn at random, and so is
+            ``"recent_gap"`` (see the class attributes).
         """
         return {
             "estimators": {
@@ -474,7 +506,11 @@ class DesignDiagnosisResults(Diagnostic):
             "seed": self.seed,
             "event_study": self.event_study,
             "treated_units": None if self.treated_units is None else list(self.treated_units),
+            "treated_periods": (
+                None if self.treated_periods is None else list(self.treated_periods)
+            ),
             "n_pre": self.n_pre,
+            "recent_gap": copy.deepcopy(self.recent_gap),
             "n_units": self.n_units,
             "n_periods": self.n_periods,
             "n_obs": self.n_obs,
@@ -531,11 +567,11 @@ class DesignDiagnosisResults(Diagnostic):
         )
         dates = self.treated_units is not None
         if dates:
-            n_post = _count_post(self.time_periods, self.cohort_periods[0])
+            n_post = _count_post(self.time_periods, min(self.cohort_periods))
             title = "Design Diagnosis (declared treated units; experimental)"
             design = [
                 f"{'Declared treated units:':<32} {self.n_treated}",
-                f"{'Declared adoption period:':<32} {self.cohort_periods[0]}",
+                *_schedule_lines(self.cohort_periods, self.treated_periods, width),
                 f"{'Periods per fit (pre + post):':<32} {self.n_pre} + {n_post}",
                 f"{'Significance level (alpha):':<32} {self.alpha:.3f}",
                 f"{'Seed (random-units draws):':<32} {self.seed}",
@@ -603,6 +639,7 @@ class DesignDiagnosisResults(Diagnostic):
             lines.extend(_event_study_lines(self, width))
         if dates:
             lines.extend(_size_check_lines(self, width))
+            lines.extend(_recent_gap_lines(self.recent_gap, self.time_periods, self.n_pre))
         lines.extend(
             [
                 "",
@@ -635,6 +672,8 @@ class DesignDiagnosisResults(Diagnostic):
         label: Optional[str] = None,
         data: Optional[pd.DataFrame] = None,
         progress: bool = True,
+        *,
+        estimand: Optional[str] = None,
     ) -> "DesignLock":
         """
         Record one estimator and its configuration as a :class:`DesignLock`.
@@ -656,8 +695,8 @@ class DesignDiagnosisResults(Diagnostic):
         addition, both runs report it (the rerun passed). A
         warning says so with the overstatement the library's simulations
         found. The lock also records the declared units, ``n_pre``, one
-        fingerprint per diagnosed period and the two size checks
-        (``size_checks``).
+        fingerprint per diagnosed period, the two size checks
+        (``size_checks``) and ``recent_gap``.
 
         Parameters
         ----------
@@ -673,13 +712,20 @@ class DesignDiagnosisResults(Diagnostic):
             ``data_sha256``).
         progress : bool, default=True
             Print one line per effect of the rerun.
+        estimand : str, optional
+            The effect the study is to estimate, in one sentence. It is stored
+            in the lock and printed, and nothing checks it. Line breaks become
+            spaces.
 
         Returns
         -------
         DesignLock
             The recorded design. Write ``lock.to_json()`` to a file to keep
             it; :meth:`DesignLock.reconcile` checks an analysis against it.
-            The lock does not record when it was made.
+            The lock does not record when it was made. With a
+            :class:`FitLedger` recording, this call leaves an entry, and
+            ``FitLedger.report(lock=...)`` shows which fits were recorded
+            before and after it.
 
         Notes
         -----
@@ -695,7 +741,14 @@ class DesignDiagnosisResults(Diagnostic):
         estimator each is not visible here: each of those locks reports its
         own diagnosis, with no rerun.
         """
-        return _lock(self, label, data, progress)
+        # One entry in an open FitLedger, linked to the diagnosis's (no-op otherwise).
+        with _user_helper(
+            "DesignDiagnosisResults.lock",
+            {"diagnosis": self, "label": label, "estimand": estimand},
+            class_name="DesignLock",
+            tables_by_type=True,
+        ) as record:
+            return record.returned(_lock(self, label, data, progress, estimand))
 
 
 def _records(
@@ -749,6 +802,13 @@ _UNSTORED_CAUSE = (
 )
 
 
+def _waves_text(wave_sizes: Sequence[int]) -> str:
+    """The sizes of several waves for a message; empty with one."""
+    if len(wave_sizes) < 2:
+        return ""
+    return f" (in waves of {' + '.join(str(size) for size in wave_sizes)})"
+
+
 def _units_check_cause(
     n_treated: int,
     rate: float,
@@ -756,6 +816,7 @@ def _units_check_cause(
     lost: int,
     alpha: float,
     bound: Optional[float] = None,
+    wave_sizes: Sequence[int] = (),
 ) -> Tuple[str, bool]:
     """Why the random-units check of declared treated units failed.
 
@@ -785,7 +846,7 @@ def _units_check_cause(
             False,
         )
     return (
-        f"it rejects too often when {n_treated} units are treated at "
+        f"it rejects too often when {n_treated} units{_waves_text(wave_sizes)} are treated at "
         f"random ({_fmt_rate(rate)}{_against(bound)}). Standard errors that are too small for this number "
         f"of treated units are the usual cause; consider inference built for "
         f"few treated units, for example "
@@ -990,11 +1051,42 @@ _BOUND_FOOTNOTE = (
 )
 
 
+def _schedule_lines(
+    cohort_periods: Sequence[Any], treated_periods: Optional[Sequence[Any]], width: int
+) -> List[str]:
+    """The declared adoption period, or each wave with its number of units."""
+    if treated_periods is None:
+        return [f"{'Declared adoption period:':<32} {cohort_periods[0]}"]
+    waves = ", ".join(
+        f"{period} ({size} unit{'' if size == 1 else 's'})"
+        for period, size in _wave_sizes(treated_periods).items()
+    )
+    return textwrap.wrap(
+        waves,
+        width,
+        initial_indent=f"{'Declared adoption periods:':<32} ",
+        subsequent_indent=" " * 33,
+    )
+
+
 def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[str]:
     """The two checks behind ``size_controlled`` for declared treated units."""
     nan = float("nan")
     alpha = diagnosis.alpha
     ceiling = _UNITS_BOUND_FACTOR * alpha
+    wave_sizes = list(_wave_sizes(diagnosis.treated_periods or []).values())
+    if len(wave_sizes) > 1:
+        units_title = textwrap.wrap(
+            f"Random-units check ({diagnosis.n_treated} units in waves of "
+            f"{' + '.join(str(size) for size in wave_sizes)}, drawn at random, at a placebo "
+            f"date drawn at random)",
+            width,
+        )
+    else:
+        units_title = [
+            f"Random-units check ({diagnosis.n_treated} units drawn at random, at a placebo date",
+            "drawn at random)",
+        ]
     lines = [
         "",
         "-" * width,
@@ -1032,8 +1124,7 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
     lines.extend(
         [
             "",
-            f"Random-units check ({diagnosis.n_treated} units drawn at random, at a placebo date",
-            "drawn at random)",
+            *units_title,
             f"{'Estimator':<26}{'Rate':>8}{'Scored':>8}{'Lost':>7}{'Bound':>13}{'Passed':>8}",
         ]
     )
@@ -1056,7 +1147,13 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
         if checks is None or checks.get("units", True):
             continue
         cause, _ = _units_check_cause(
-            diagnosis.n_treated, float(cell.rejection_rate), scored, lost, alpha, bound=bound
+            diagnosis.n_treated,
+            float(cell.rejection_rate),
+            scored,
+            lost,
+            alpha,
+            bound=bound,
+            wave_sizes=wave_sizes,
         )
         causes.append(f"{label} fails the random-units check: {cause}")
     if ranges:
@@ -1166,6 +1263,43 @@ def _has_finite_inference(result: Any) -> bool:
         return False
 
 
+def _waves_in_estimate(result: Any) -> Set[Any]:
+    """The adoption periods with a weight in a staggered fit's estimate.
+
+    Read from what each result records per adoption period: post-treatment
+    group-time effects (``CallawaySantAnna``, ``EfficientDiD``) or cohort
+    effects (``SunAbraham``) that are finite, or the adoption periods of the
+    treated rows with a weight, which ``ImputationDiD``, ``TwoStageDiD`` and
+    ``StackedDiD`` store at the fit. ``results.groups`` alone can list an adoption period
+    that contributes nothing.
+    """
+    by_period = getattr(result, "group_time_effects", None)
+    if by_period:
+        return {g for (g, t), cell in by_period.items() if t >= g and np.isfinite(cell["effect"])}
+    by_event_time = getattr(result, "cohort_effects", None)
+    if by_event_time:
+        return {
+            g
+            for (g, e), cell in by_event_time.items()
+            if e >= 0 and np.isfinite(cell["effect"]) and cell["weight"] > 0
+        }
+    recorded = getattr(result, ESTIMATED_COHORTS_ATTR, None)
+    if recorded is not None:
+        return set(recorded)
+    return set(getattr(result, "groups", None) or [])
+
+
+def _lost_waves(window: pd.DataFrame, result: Any) -> List[Any]:
+    """Waves of the units treated in ``window`` that a placebo fit leaves out.
+
+    [] when the design has one adoption period.
+    """
+    if not window.attrs.get(_ROLLOUT_KEY, False):
+        return []
+    codes = window[_FIRST_TREAT_COLUMN]
+    return sorted(set(codes[codes > 0].tolist()) - _waves_in_estimate(result))
+
+
 class _PlaceboFit:
     """Wrap one estimator copy for one cell and count the replicates it loses.
 
@@ -1193,6 +1327,8 @@ class _PlaceboFit:
         self.n_raised = 0
         self.n_noiseless = 0
         self.errors: Dict[str, int] = {}
+        #: Why the estimator withheld inference, for those of ``n_nan`` where it says so.
+        self.withheld: Dict[str, int] = {}
 
     @property
     def n_lost(self) -> int:
@@ -1208,6 +1344,8 @@ class _PlaceboFit:
                 if problem is not None:
                     self.n_noiseless += 1
                     raise ValueError(problem)
+                if _lost_waves(data, result):
+                    raise ValueError("the estimate leaves out a wave of the declared rollout")
         except _DATA_DEPENDENT_ERRORS as exc:
             self.n_raised += 1
             message = f"{type(exc).__name__}: {exc}"
@@ -1215,11 +1353,20 @@ class _PlaceboFit:
                 self.errors[message] = self.errors.get(message, 0) + 1
             raise
         if not _has_scalar_inference(result) or not _has_finite_inference(result):
+            message = _no_inference_message(result)
             self.n_nan += 1
-            raise ValueError("non-finite inference")
+            if getattr(result, "_inference_withheld_reason", None) is not None:
+                self.withheld[message] = self.withheld.get(message, 0) + 1
+            raise ValueError(message)
         if self._capture is not None:
             self._capture.append(_event_study_record(result, intervals=self._intervals))
         return result
+
+
+def _no_inference_message(result: Any) -> str:
+    """What to report for a fit without a finite SE, p-value or interval."""
+    reason = getattr(result, "_inference_withheld_reason", None)
+    return "non-finite inference" if reason is None else f"inference withheld: {reason}"
 
 
 def _clone(estimator: Any) -> Any:
@@ -1310,6 +1457,7 @@ def _placebo_event_study(
     alpha: float,
     n_lost: int = 0,
     window: Optional[int] = None,
+    n_waves: int = 1,
 ) -> Tuple[Optional[EventStudyResults], Optional[Dict[str, Any]], Optional[str]]:
     """Reduce one estimator's no-effect event studies to one planned surface.
 
@@ -1333,7 +1481,8 @@ def _placebo_event_study(
     study; the retained layout is that of the declared adoption period
     (entry 0), the minimum count is also twice the window, and the record
     keeps each date's reported intervals of the pre-periods, from which
-    planned pre-trend power is counted.
+    planned pre-trend power is counted. ``n_waves`` is the number of declared
+    adoption periods; it changes the messages only.
     """
     dates = window is not None
     n_captured = len(records)
@@ -1347,7 +1496,9 @@ def _placebo_event_study(
             return (
                 None,
                 None,
-                "the event study at the declared adoption period could not be computed",
+                "the event study at the declared adoption "
+                + ("schedule" if n_waves > 1 else "period")
+                + " could not be computed",
             )
         layout = first[0]
     else:
@@ -1388,8 +1539,12 @@ def _placebo_event_study(
                 None,
                 None,
                 f"{n_used} placebo dates are too few for the covariance of {k} "
-                f"coefficients (at least {need} needed); use a longer panel or a "
-                f"smaller n_pre",
+                f"coefficients (at least {need} needed); use a longer panel"
+                + (
+                    ", a smaller n_pre or a shorter gap between waves"
+                    if n_waves > 1
+                    else " or a smaller n_pre"
+                ),
             )
     elif n_used < 2 * k + 1:
         return (
@@ -2064,10 +2219,9 @@ def _validate_estimators(
         if params.get("vcov_type") == "conley":
             raise ValueError(
                 f"Estimator '{label}' uses vcov_type='conley', which diagnose_design "
-                f"does not support. {name} takes its Conley time dimension from the "
-                f"0/1 post indicator, so on a multi-period panel every pre-period "
-                f"would count as one period and the spatial and serial terms would "
-                f"be wrong; resampled copies of a unit would also share one location."
+                f"does not support: resampled copies of a unit would share one location, "
+                f"and the static two-period estimators are not given the calendar "
+                f"column that their Conley fit needs as time=."
             )
         cluster = params.get("cluster")
         # StackedDiD's ``cluster`` is a mode ("unit" / "unit_subexp"), not a column.
@@ -2360,6 +2514,9 @@ _ROUNDING_SE_RTOL = 1e-12
 _SHIFT_SE_RTOL = 1e-6
 # Frame attribute set by the placebo generators (see _Untreated).
 _UNTREATED_KEY = "_placebo_untreated_outcome"
+# ``DataFrame.attrs`` key: the frame is a placebo run of a rollout in waves, every
+# one of which must have a weight in the estimate.
+_ROLLOUT_KEY = "_diff_diff_design_rollout"
 _NOISELESS_MESSAGE = (
     "the outcome in this placebo window has no variation beyond unit and period "
     "effects, so its standard errors are rounding residue and size and power are "
@@ -2723,6 +2880,7 @@ def _make_placebo_generator(
         frame.attrs[_UNTREATED_KEY] = untreated
         frame[_FIRST_TREAT_COLUMN] = first_treat_rows
         frame[_TREATED_COLUMN] = ever_treated.astype(int)
+        frame.attrs[_ROLLOUT_KEY] = not common
         if common:
             frame[_POST_COLUMN] = (time_tiled >= cohorts[0]).astype(int)
         return frame
@@ -2746,7 +2904,30 @@ def _fit_kwargs(
     The treatment columns default to the placebo frame's; ``DesignLock.fit``
     passes the analysis frame's.
     """
-    if type(estimator).__name__ in _COMMON_TIMING_ESTIMATORS:
+    return _fit_kwargs_for(
+        type(estimator).__name__,
+        outcome,
+        unit,
+        time,
+        estimator_kwargs,
+        treatment,
+        post,
+        first_treat,
+    )
+
+
+def _fit_kwargs_for(
+    estimator_name: str,
+    outcome: str,
+    unit: str,
+    time: str,
+    estimator_kwargs: Dict[str, Any],
+    treatment: str = _TREATED_COLUMN,
+    post: str = _POST_COLUMN,
+    first_treat: str = _FIRST_TREAT_COLUMN,
+) -> Dict[str, Any]:
+    """:func:`_fit_kwargs` for an estimator class given by name."""
+    if estimator_name in _COMMON_TIMING_ESTIMATORS:
         columns: Dict[str, Any] = {
             "outcome": outcome,
             "treatment": treatment,
@@ -2775,19 +2956,58 @@ def _replicate_seeds(seed: int, count: int) -> List[int]:
     return [int(rng.integers(0, 2**31)) for _ in range(count)]
 
 
+def _wave_codes(panel: pd.DataFrame, time: str, declared: Sequence[Any]) -> Dict[Any, Any]:
+    """The declared adoption period behind each label that the placebo frames use."""
+    return dict(zip(_labels_from_zero(panel, time, declared)[1].tolist(), declared))
+
+
+def _absent_window_periods(estimator: Any, code: Any, calendar: pd.Series) -> List[int]:
+    """Periods of the ``StackedDiD`` event window around ``code`` that no unit has."""
+    first = int(code) - estimator.kappa_pre - estimator.anticipation
+    return sorted(set(range(first, int(code) + estimator.kappa_post + 1)) - set(calendar))
+
+
+def _refuse_settings_that_lose_a_wave(
+    label: str, estimator: Any, frame: pd.DataFrame, waves: Dict[Any, Any], time: str
+) -> None:
+    """Refuse an estimator whose settings leave one of several declared waves out.
+
+    Read from the settings and not from the placebo fits: a random draw can miss the wave.
+    A window that needs a period the calendar skips is left to the fits (REGISTRY.md,
+    DesignDiagnosis, "calendar gaps"): the draws it affects are lost.
+    """
+    name = type(estimator).__name__
+    lost: List[Any] = []
+    if name == "StackedDiD":
+        first, last = int(frame[time].min()), int(frame[time].max())
+        lost = [code for code in waves if not estimator._window_fits(int(code), first, last)]
+    elif name == "EfficientDiD" and estimator.control_group == "last_cohort":
+        lost = [max(waves)]
+    if lost:
+        raise ValueError(_lost_wave_refusal(label, estimator, frame, lost, waves, time)[0])
+
+
 def _preflight(
     label: str,
     estimator: Any,
     data_generator: Callable[..., pd.DataFrame],
     fit_kwargs: Dict[str, Any],
     seed: int,
+    waves: Dict[Any, Any],
 ) -> None:
-    """Refuse an estimator that cannot fit any of the first placebo replicates."""
+    """Refuse an estimator that cannot fit any of the first placebo replicates.
+
+    ``waves`` maps the label of each wave in the frames to its declared period. A fit that
+    leaves out a wave of its draw does not count, as in the simulation.
+    """
+    lost_wave: Optional[str] = None
     first_error: Optional[str] = None
     name = type(estimator).__name__
     n_noiseless = 0
     for replicate_seed in _replicate_seeds(seed, _PREFLIGHT_ATTEMPTS):
         frame = data_generator(treatment_effect=0.0, seed=replicate_seed)
+        if len(waves) > 1:
+            _refuse_settings_that_lose_a_wave(label, estimator, frame, waves, fit_kwargs["time"])
         try:
             with rounding_screen_off():
                 result = _clone(estimator).fit(frame, **fit_kwargs)
@@ -2803,14 +3023,24 @@ def _preflight(
             )
         if _has_finite_inference(result):
             if _rounding_problem(frame, result, estimator, fit_kwargs) is None:
-                return
+                lost_codes = _lost_waves(frame, result)
+                if not lost_codes:
+                    return
+                if lost_wave is None:
+                    lost_wave, _ = _lost_wave_refusal(
+                        label, estimator, frame, lost_codes, waves, fit_kwargs["time"]
+                    )
+                continue
             n_noiseless += 1
             continue
-        if _is_noiseless_window(frame):
+        told = getattr(result, "_inference_withheld_reason", None) is not None
+        if not told and _is_noiseless_window(frame):
             n_noiseless += 1  # zero variance: NaN inference on a window with no noise
             continue
         if first_error is None:
-            first_error = "non-finite inference"
+            first_error = _no_inference_message(result)
+    if lost_wave is not None:
+        raise ValueError(lost_wave)
     if n_noiseless == _PREFLIGHT_ATTEMPTS:
         raise ValueError(_noiseless_refusal(f"the first {_PREFLIGHT_ATTEMPTS} placebo replicates"))
     raise ValueError(
@@ -2894,7 +3124,8 @@ def _run_cell(
 def _lost_message(adapter: _PlaceboFit) -> str:
     parts = [f"{adapter.n_lost} of {adapter.n_fits} fits lost"]
     if adapter.n_nan:
-        parts.append(f"{adapter.n_nan} with non-finite inference")
+        why = ", ".join(f"{count} x {message}" for message, count in adapter.withheld.items())
+        parts.append(f"{adapter.n_nan} with non-finite inference" + (f" ({why})" if why else ""))
     for message, count in adapter.errors.items():
         parts.append(f"{count} x {message}")
     return "; ".join(parts)
@@ -3206,6 +3437,108 @@ def _resolve_treated_units(
     return known[resolved].tolist(), resolved
 
 
+def _resolve_declared_units(
+    treated_units: Any, declared: Sequence[Any], unit_values: np.ndarray
+) -> Tuple[List[Any], np.ndarray, List[Any]]:
+    """The declared units, their panel positions and each one's adoption period.
+
+    ``treated_units`` is a list of units (one adoption period) or a mapping
+    from each period of ``declared`` to its units. Units come back wave by
+    wave, in the order of the periods, and as declared within a wave.
+    """
+    schedule = sorted(declared)
+    if not isinstance(treated_units, Mapping):
+        if len(schedule) > 1:
+            raise ValueError(
+                f"cohort_periods declares {len(schedule)} adoption periods, so "
+                f"treated_units must say which units adopt when: pass a dict from each "
+                f"adoption period to its list of units, for example "
+                f"treated_units={{{schedule[0]!s}: [...], {schedule[1]!s}: [...]}}."
+            )
+        units, positions = _resolve_treated_units(treated_units, unit_values)
+        return units, positions, [schedule[0]] * len(units)
+    waves = {_identifier_key(period): units for period, units in treated_units.items()}
+    missing = [period for period in schedule if period not in waves]
+    extra = [period for period in waves if period not in schedule]
+    if missing or extra:
+        problems = []
+        if missing:
+            problems.append(f"no units for adoption period(s) {_shown(missing)}")
+        if extra:
+            problems.append(f"period(s) {_shown(extra)} that cohort_periods does not declare")
+        raise ValueError(
+            f"The keys of treated_units must be the periods in cohort_periods; it has "
+            f"{' and '.join(problems)}."
+        )
+    flat: List[Any] = []
+    treated_periods: List[Any] = []
+    wave_of: Dict[Any, Any] = {}
+    for period in schedule:
+        members = waves[period]
+        if isinstance(members, (str, bytes)) or not isinstance(members, (list, tuple, np.ndarray)):
+            raise TypeError(
+                f"treated_units[{period!s}] must be a list, tuple or array of unit "
+                f"identifiers (values of the unit column)."
+            )
+        if len(members) == 0:
+            raise ValueError(
+                f"treated_units[{period!s}] is empty; declare at least one treated unit "
+                f"for each adoption period."
+            )
+        for value in members:
+            key = _identifier_key(value)
+            try:
+                earlier = wave_of.setdefault(key, period)
+            except TypeError:
+                earlier = period  # unhashable: refused below as an unknown unit
+            if earlier != period:
+                raise ValueError(
+                    f"treated_units declares unit {key!r} under two adoption periods "
+                    f"({earlier!s} and {period!s}); a unit adopts once."
+                )
+        flat.extend(members)
+        treated_periods.extend([period] * len(members))
+    units, positions = _resolve_treated_units(flat, unit_values)
+    return units, positions, treated_periods
+
+
+def _shown(values: Sequence[Any]) -> str:
+    """Up to five values for a message, without NumPy type names."""
+    text = ", ".join(str(value) for value in values[:5])
+    return text + (f" and {len(values) - 5} more" if len(values) > 5 else "")
+
+
+def _wave_offsets(periods: np.ndarray, treated_periods: Sequence[Any]) -> np.ndarray:
+    """How many panel periods after the first wave each declared unit adopts."""
+    adoption = np.searchsorted(periods, np.asarray(treated_periods))
+    return np.asarray(adoption - adoption.min(), dtype=int)
+
+
+def _wave_sizes(treated_periods: Sequence[Any]) -> Dict[Any, int]:
+    """Adoption period -> number of units, in the order of the periods."""
+    sizes: Dict[Any, int] = {}
+    for period in sorted(treated_periods):
+        sizes[period] = sizes.get(period, 0) + 1
+    return sizes
+
+
+def _uneven_periods_problem(periods: Any) -> Optional[str]:
+    """Why sorted period labels are not evenly spaced, or None.
+
+    With several adoption periods the label gap between two waves must be the
+    same at every placebo date. Otherwise different waves stand behind one
+    event time at different dates, and an average over the dates mixes them.
+    """
+    steps = np.diff(np.asarray(periods).astype("int64"))
+    if len(steps) == 0 or np.all(steps == steps[0]):
+        return None
+    odd = int(np.flatnonzero(steps != steps[0])[0])
+    return (
+        f"the periods are not evenly spaced ({periods[0]!s} to {periods[1]!s}, but "
+        f"{periods[odd]!s} to {periods[odd + 1]!s})"
+    )
+
+
 def _dates_suffice(alpha: float, n_dates: int, window: int) -> bool:
     """Whether the placebo-date check can rule out a gross failure.
 
@@ -3227,14 +3560,17 @@ def _min_dates(alpha: float, window: int) -> int:
 
 
 def _placebo_date_positions(
-    periods: np.ndarray, adoption_period: Any, n_pre: Any, alpha: float
+    periods: np.ndarray, adoption_period: Any, n_pre: Any, alpha: float, n_waves: int = 1
 ) -> np.ndarray:
     """Positions in ``periods`` of the placebo dates, most recent first.
 
     A placebo date is a period with ``n_pre`` earlier periods and as many
     periods from it onward as the declared adoption period has. The last one
-    is the declared adoption period itself. Every one is used.
+    is the declared adoption period itself. Every one is used. With several
+    adoption periods, ``adoption_period`` is the first one and a placebo date
+    is a date for the first wave.
     """
+    first = "first " if n_waves > 1 else ""
     if isinstance(n_pre, bool) or not isinstance(n_pre, (int, np.integer)):
         raise ValueError(f"n_pre must be an integer, got {n_pre!r}.")
     n_pre = int(n_pre)
@@ -3246,7 +3582,7 @@ def _placebo_date_positions(
     available = position - n_pre + 1
     if available < 1:
         raise ValueError(
-            f"n_pre={n_pre} leaves no placebo date: adoption period "
+            f"n_pre={n_pre} leaves no placebo date: {first}adoption period "
             f"{adoption_period!r} has {position} earlier period(s) in the untreated "
             f"panel."
         )
@@ -3254,7 +3590,7 @@ def _placebo_date_positions(
         need = _min_dates(alpha, window)
         raise ValueError(
             f"Too few periods: with n_pre={n_pre} and {n_post} period(s) from the "
-            f"adoption period onward, the untreated panel holds {available} placebo "
+            f"{first}adoption period onward, the untreated panel holds {available} placebo "
             f"date(s); at least {need} are needed for a size check (a panel of "
             f"{need + window - 1} periods)."
         )
@@ -3267,6 +3603,7 @@ def _make_date_frames(
     panel: pd.DataFrame,
     outcome: str,
     declared_positions: np.ndarray,
+    offsets: np.ndarray,
     periods: np.ndarray,
     n_pre: int,
     n_post: int,
@@ -3275,53 +3612,64 @@ def _make_date_frames(
 
     ``panel`` is balanced and sorted by (unit, time), and
     ``declared_positions`` are the positions of the declared units among its
-    units. ``frame(position)`` returns the rows of the ``n_pre`` periods before ``periods[position]`` and
-    the ``n_post`` periods from it onward, for every unit, with the declared
-    units adopting at ``periods[position]``. ``treated``, a boolean mask over
-    the units in the panel's order, replaces the declared units (the
-    random-units check).
+    units. ``frame(position)`` returns the rows of the ``n_pre`` periods
+    before ``periods[position]`` and the ``n_post`` periods from it onward,
+    for every unit. A declared unit adopts ``offsets`` periods after
+    ``periods[position]`` (0 for the first wave, so for every unit when there
+    is one adoption period): the schedule moves as a whole. ``adoption``, one
+    offset per unit in the panel's order and -1 for an untreated unit,
+    replaces the declared units (the random-units check).
     """
     n_periods = len(periods)
     n_units = len(panel) // n_periods
     window = n_pre + n_post
-    is_declared = np.zeros(n_units, dtype=bool)
-    is_declared[declared_positions] = True
-    declared_rows = np.repeat(is_declared, window)
+    staggered = bool(np.any(offsets != 0))
+    declared_adoption = np.full(n_units, -1, dtype=int)
+    declared_adoption[declared_positions] = offsets
     unit_offsets = np.arange(n_units)[:, None] * n_periods
     outcome_position = panel.columns.get_loc(outcome)
     first_treat_dtype = np.result_type(periods.dtype, np.int64)
 
     def frame(
-        position: int, treatment_effect: float = 0.0, treated: Optional[np.ndarray] = None
+        position: int, treatment_effect: float = 0.0, adoption: Optional[np.ndarray] = None
     ) -> pd.DataFrame:
-        treated_rows = declared_rows if treated is None else np.repeat(treated, window)
-        offsets = np.arange(position - n_pre, position + n_post)
-        out = panel.iloc[(unit_offsets + offsets[None, :]).ravel()].reset_index(drop=True)
-        post_rows = np.tile(offsets >= position, n_units)
+        adoption_rows = np.repeat(declared_adoption if adoption is None else adoption, window)
+        treated_rows = adoption_rows >= 0
+        columns = np.arange(position - n_pre, position + n_post)
+        out = panel.iloc[(unit_offsets + columns[None, :]).ravel()].reset_index(drop=True)
+        # Periods since the placebo date; a unit is treated from its own offset on.
+        since = np.tile(columns - position, n_units)
         values = out.iloc[:, outcome_position].to_numpy(dtype=float, copy=True)
         untreated = _Untreated(values, n_units)
         if treatment_effect != 0.0:
-            out[outcome] = _inject(values, treated_rows & post_rows, treatment_effect, outcome)
+            exposed = treated_rows & (since >= adoption_rows)
+            out[outcome] = _inject(values, exposed, treatment_effect, outcome)
         out.attrs[_UNTREATED_KEY] = untreated
+        # Untreated units keep the never-treated code 0.
         first_treat_rows = np.zeros(len(out), dtype=first_treat_dtype)
-        first_treat_rows[treated_rows] = periods[position]
+        first_treat_rows[treated_rows] = periods[position + adoption_rows[treated_rows]]
         out[_FIRST_TREAT_COLUMN] = first_treat_rows
         out[_TREATED_COLUMN] = treated_rows.astype(int)
-        out[_POST_COLUMN] = post_rows.astype(int)
+        out.attrs[_ROLLOUT_KEY] = staggered
+        if not staggered:
+            # One post indicator exists with one adoption period only.
+            out[_POST_COLUMN] = (since >= 0).astype(int)
         return out
 
     return frame
 
 
 def _make_units_generator(
-    frame: Callable[..., pd.DataFrame], positions: np.ndarray, n_units: int, n_treated: int
+    frame: Callable[..., pd.DataFrame], positions: np.ndarray, n_units: int, offsets: np.ndarray
 ) -> Callable[..., pd.DataFrame]:
     """A ``data_generator`` for ``simulate_power``: the random-units check.
 
-    Each draw takes one placebo date, uniformly among those used, and
-    ``n_treated`` units, uniformly without replacement, as the placebo-treated
-    ones. The date is drawn first. The remaining keywords ``simulate_power``
-    passes describe a synthetic design and are ignored.
+    Each draw takes one placebo date, uniformly among those used, and as many
+    units as were declared, uniformly without replacement, as the
+    placebo-treated ones. The date is drawn first. The ``j``-th drawn unit
+    adopts when the ``j``-th declared unit does, so the waves keep their
+    sizes. The remaining keywords ``simulate_power`` passes describe a
+    synthetic design and are ignored.
     """
 
     def data_generator(
@@ -3329,10 +3677,10 @@ def _make_units_generator(
     ) -> pd.DataFrame:
         rng = np.random.default_rng(seed)
         position = int(positions[rng.integers(len(positions))])
-        chosen = rng.choice(n_units, size=n_treated, replace=False)
-        treated = np.zeros(n_units, dtype=bool)
-        treated[chosen] = True
-        return frame(position, treatment_effect, treated=treated)
+        chosen = rng.choice(n_units, size=len(offsets), replace=False)
+        adoption = np.full(n_units, -1, dtype=int)
+        adoption[chosen] = offsets
+        return frame(position, treatment_effect, adoption=adoption)
 
     return data_generator
 
@@ -3342,20 +3690,23 @@ def _date_machinery(
     outcome: str,
     time: str,
     declared_positions: np.ndarray,
+    treated_periods: Sequence[Any],
     periods: np.ndarray,
     positions: np.ndarray,
     n_pre: int,
 ) -> Tuple[Callable[..., pd.DataFrame], Callable[..., pd.DataFrame], int]:
     """The placebo-date frame builder, the random-units generator and the window.
 
-    ``positions`` are the placebo dates, most recent (the declared adoption
-    period) first; ``n_post`` is the number of periods from that one on.
+    ``positions`` are the placebo dates, most recent (the first declared
+    adoption period) first; ``n_post`` is the number of periods from that one
+    on. ``treated_periods`` holds each declared unit's adoption period.
     """
+    offsets = _wave_offsets(periods, treated_periods)
     n_post = len(periods) - int(positions[0])
     n_units = len(panel) // len(periods)
     panel, periods = _labels_from_zero(panel, time, periods)
-    frame = _make_date_frames(panel, outcome, declared_positions, periods, n_pre, n_post)
-    units_generator = _make_units_generator(frame, positions, n_units, len(declared_positions))
+    frame = _make_date_frames(panel, outcome, declared_positions, offsets, periods, n_pre, n_post)
+    units_generator = _make_units_generator(frame, positions, n_units, offsets)
     return frame, units_generator, n_pre + n_post
 
 
@@ -3365,8 +3716,8 @@ def _dates_inputs(
     unit: str,
     time: str,
     treated_units: Sequence[Any],
+    treated_periods: Sequence[Any],
     periods: np.ndarray,
-    cohort: Any,
     n_pre: int,
     alpha: float,
 ) -> Tuple[np.ndarray, Callable[..., pd.DataFrame], Callable[..., pd.DataFrame], int]:
@@ -3378,11 +3729,104 @@ def _dates_inputs(
     _, declared_positions = _resolve_treated_units(
         list(treated_units), panel[unit].to_numpy()[:: len(periods)]
     )
-    positions = _placebo_date_positions(periods, cohort, n_pre, alpha)
+    positions = _placebo_date_positions(
+        periods, min(treated_periods), n_pre, alpha, n_waves=len(set(treated_periods))
+    )
     frame, units_generator, window = _date_machinery(
-        panel, outcome, time, declared_positions, periods, positions, n_pre
+        panel, outcome, time, declared_positions, treated_periods, periods, positions, n_pre
     )
     return positions, frame, units_generator, window
+
+
+def _check_rollout_population(
+    label: str,
+    estimator: Any,
+    panel: pd.DataFrame,
+    fit_kwargs: Dict[str, Any],
+    treated_periods: Sequence[Any],
+) -> None:
+    """Refuse a population that changes over time for a rollout in waves.
+
+    ``StackedDiD(weighting="population")`` weights each wave by its population
+    in the fitted window. If that changes through the history, the placebo
+    dates estimate different averages of the waves, and no single minimum
+    detectable effect describes them.
+    """
+    column = fit_kwargs.get("population")
+    if (
+        len(set(treated_periods)) == 1
+        or getattr(estimator, "weighting", None) != "population"
+        or column not in panel.columns
+    ):
+        return
+    values = panel.groupby(fit_kwargs["unit"], observed=True)[column].nunique(dropna=False)
+    changing = values.index[values > 1].tolist()
+    if changing:
+        raise ValueError(
+            f"Estimator '{label}' ({type(estimator).__name__}) weights the waves by "
+            f"population, but column '{column}' changes over time for {len(changing)} "
+            f"unit(s), e.g. {_shown(changing[:3])}. The placebo dates would then weight "
+            f"the waves differently and not estimate one effect. Give each unit one "
+            f"population for all periods: the one the real analysis will use."
+        )
+
+
+def _lost_wave_refusal(
+    label: str,
+    estimator: Any,
+    window: pd.DataFrame,
+    lost_codes: Sequence[Any],
+    waves: Dict[Any, Any],
+    time: str,
+) -> Tuple[str, bool]:
+    """Why an estimator that leaves a declared wave out is refused.
+
+    ``waves`` maps the label of each declared wave in ``window`` to its declared period.
+    The second value is whether its settings alone decide that, so that no
+    other date can be different.
+    """
+    lost = [waves[code] for code in lost_codes]
+    name = type(estimator).__name__
+    by_settings = True
+    # Event windows are distances between period labels.
+    first, last = int(window[time].min()), int(window[time].max())
+    if name == "StackedDiD" and not all(
+        estimator._window_fits(int(code), first, last) for code in lost_codes
+    ):
+        before = int(min(waves)) - first - estimator.anticipation
+        after = last - int(max(waves))
+        advice = (
+            f"Its event window (kappa_pre before each adoption, kappa_post after) must fit "
+            f"around every wave: here kappa_pre can be at most {before} and kappa_post can be "
+            f"at most {after}, the time after the last adoption period."
+        )
+    elif name == "EfficientDiD" and getattr(estimator, "control_group", None) == "last_cohort":
+        advice = (
+            "control_group='last_cohort' uses the last wave as controls, so it cannot "
+            "estimate this rollout; use another control_group."
+        )
+    elif name == "StackedDiD" and (
+        absent := {
+            t + int(waves[code]) - int(code)
+            for code in lost_codes
+            for t in _absent_window_periods(estimator, code, window[time])
+        }
+    ):
+        advice = (
+            f"Its event window needs period(s) {_shown(sorted(absent))}, which the data do not "
+            f"have. Shorten kappa_pre or kappa_post, or number the periods 1, 2, 3, ..."
+        )
+    else:
+        by_settings = False
+        advice = (
+            "Check its configuration, and any weights or populations of those units, or "
+            "drop it from estimators."
+        )
+    message = (
+        f"Estimator '{label}' ({name}) leaves out the units adopting at "
+        f"{_shown(lost)}, so it would not estimate the declared rollout. {advice}"
+    )
+    return message, by_settings
 
 
 def _preflight_dates(
@@ -3391,12 +3835,16 @@ def _preflight_dates(
     frame: Callable[..., pd.DataFrame],
     positions: np.ndarray,
     fit_kwargs: Dict[str, Any],
+    treated_periods: Sequence[Any],
+    periods: Sequence[Any],
 ) -> None:
     """Refuse an estimator that cannot be fitted on any placebo date.
 
     Tries the dates from the most recent backwards and stops at the first fit
-    with finite inference.
+    with finite inference that uses every declared wave. A date on which a
+    wave is missing is counted as lost later, like any other failed fit.
     """
+    lost_wave: Optional[str] = None
     first_error: Optional[str] = None
     name = type(estimator).__name__
     n_noiseless = 0
@@ -3417,14 +3865,33 @@ def _preflight_dates(
             )
         if _has_finite_inference(result):
             if _rounding_problem(window, result, estimator, fit_kwargs) is None:
+                lost_codes = _lost_waves(window, result)
+                if lost_codes:
+                    if lost_wave is None:
+                        codes = window[_FIRST_TREAT_COLUMN]
+                        schedule = sorted(set(treated_periods))
+                        lost_wave, by_settings = _lost_wave_refusal(
+                            label,
+                            estimator,
+                            window,
+                            lost_codes,
+                            dict(zip(np.unique(codes[codes > 0]).tolist(), schedule)),
+                            fit_kwargs["time"],
+                        )
+                        if by_settings:
+                            break
+                    continue
                 return
             n_noiseless += 1
             continue
-        if _is_noiseless_window(window):
+        told = getattr(result, "_inference_withheld_reason", None) is not None
+        if not told and _is_noiseless_window(window):
             n_noiseless += 1  # zero variance: NaN inference on a window with no noise
             continue
         if first_error is None:
-            first_error = "non-finite inference"
+            first_error = _no_inference_message(result)
+    if lost_wave is not None:
+        raise ValueError(lost_wave)
     if n_noiseless == len(positions):
         raise ValueError(_noiseless_refusal(f"all {len(positions)} placebo dates"))
     raise ValueError(
@@ -3726,6 +4193,46 @@ def _run_dates_estimator(
     return cells, nan_counts, size_ok, value, effective, units_cell, checks, recent, captured
 
 
+def _recent_gap(values: np.ndarray, named_positions: Any, n_pre: int) -> Optional[Dict[str, float]]:
+    """The declared units' average minus the others', recently and before.
+
+    ``values`` is periods by units, in time order. None when a gap, or the
+    difference between the two, is outside the range of floating-point numbers.
+    """
+    named = np.zeros(values.shape[1], dtype=bool)
+    named[named_positions] = True
+    # Scaled first, so that the averages of very large outcomes do not overflow.
+    scale = float(np.abs(values).max()) or 1.0
+    scaled = values / scale
+    gap = scaled[:, named].mean(axis=1) - scaled[:, ~named].mean(axis=1)
+    recent = float(gap[-n_pre:].mean()) * scale
+    earlier = float(gap[:-n_pre].mean()) * scale
+    if not math.isfinite(earlier - recent):
+        return None
+    return {"recent": recent, "earlier": earlier}
+
+
+def _recent_gap_lines(
+    record: Optional[Mapping[str, Any]], periods: Sequence[Any], n_pre: Optional[int]
+) -> List[str]:
+    """The recent gap of declared units, for the summaries."""
+    if record is None or n_pre is None:
+        return ["", f"{'Recent gap:':<32} not recorded (earlier version, or too large)"]
+    recent, earlier = record["recent"], record["earlier"]
+    return [
+        "",
+        "Recent gap (declared minus other units, average outcome):",
+        f"  {f'periods {periods[-n_pre]!s} to {periods[-1]!s}':<40} {recent:>12.4g}",
+        f"  {f'periods {periods[0]!s} to {periods[-n_pre - 1]!s}':<40} {earlier:>12.4g}",
+        "  If the gap went back to its earlier level by itself, a plain 2x2 DiD on",
+        f"  all {n_pre} pre-periods would move by about {earlier - recent:+.4g} without any effect. An",
+        "  estimator with another baseline (the last pre-period, say) can move",
+        "  differently, even the other way. Compare the size of this with the MDE,",
+        "  above all if the units were chosen for recent results. It describes the",
+        "  panel; it is not a test and does not say what will happen.",
+    ]
+
+
 def _diagnose_dates(
     resolved: Dict[str, Any],
     effects: List[float],
@@ -3734,6 +4241,7 @@ def _diagnose_dates(
     time: str,
     treated_units: List[Any],
     declared_positions: np.ndarray,
+    treated_periods: List[Any],
     periods: np.ndarray,
     positions: np.ndarray,
     n_pre: int,
@@ -3752,13 +4260,23 @@ def _diagnose_dates(
     estimator).
     """
     n_units = len(panel) // len(periods)
+    sizes = _wave_sizes(treated_periods)
     frame, units_generator, window = _date_machinery(
-        panel, outcome, time, declared_positions, periods, positions, n_pre
+        panel, outcome, time, declared_positions, treated_periods, periods, positions, n_pre
     )
     for label, est in resolved.items():
+        _check_rollout_population(label, est, panel, fit_kwargs[label], treated_periods)
         with _WarningCapture() as capture:
-            _preflight_dates(label, est, frame, positions, fit_kwargs[label])
+            _preflight_dates(
+                label, est, frame, positions, fit_kwargs[label], treated_periods, periods
+            )
         _reemit(label, capture.records, stacklevel=4)
+
+    recent_gap = _recent_gap(
+        panel[outcome].to_numpy(dtype=np.float64).reshape(n_units, len(periods)).T,
+        declared_positions,
+        n_pre,
+    )
 
     results: Dict[str, List[SimulationPowerResults]] = {}
     n_nan_inference: Dict[str, List[int]] = {}
@@ -3814,7 +4332,7 @@ def _diagnose_dates(
         if captured is None:
             continue
         surface, es_checks, reason = _placebo_event_study(
-            est, captured, alpha, n_lost=0, window=window
+            est, captured, alpha, n_lost=0, window=window, n_waves=len(sizes)
         )
         if surface is None or es_checks is None:
             warnings.warn(
@@ -3832,6 +4350,7 @@ def _diagnose_dates(
                 int(units_cell.n_simulations),
                 int(units_cell.n_simulation_failures),
                 alpha,
+                wave_sizes=list(sizes.values()),
             )
             causes.append(text)
             over_rejects = over_rejects or flag
@@ -3873,7 +4392,9 @@ def _diagnose_dates(
         n_nan_inference=n_nan_inference,
         mde=mde,
         treated_units=list(treated_units),
+        treated_periods=list(treated_periods) if len(sizes) > 1 else None,
         n_pre=n_pre,
+        recent_gap=recent_gap,
         _n_effective=n_effective,
         _units_cells=units_cells,
         _size_checks=size_checks,
@@ -3909,7 +4430,9 @@ def diagnose_design(
     seed: Optional[int] = None,
     progress: bool = True,
     event_study: bool = False,
-    treated_units: Optional[Union[List[Any], Tuple[Any, ...], np.ndarray]] = None,
+    treated_units: Optional[
+        Union[List[Any], Tuple[Any, ...], np.ndarray, Mapping[Any, Sequence[Any]]]
+    ] = None,
     n_pre: Optional[int] = None,
 ) -> DesignDiagnosisResults:
     """
@@ -3953,7 +4476,8 @@ def diagnose_design(
         The planned adoption periods, as values of ``time``. One value
         declares a common adoption date; two or more declare a staggered
         design in which each placebo-treated unit draws its period uniformly
-        from the list. Each needs at least two earlier periods. A period of
+        from the list (with ``treated_units``, the units you declare for each
+        period keep it). Each needs at least two earlier periods. A period of
         the panel, not a future date: for a campaign that has not started,
         pass the period that begins the last stretch of the panel as long as
         the campaign (the periods from it onward are the post window). Each
@@ -4031,26 +4555,35 @@ def diagnose_design(
         random-units draws record none), with the declared window's layout;
         no surface is kept when the fit at the declared adoption period
         fails, when more than 10% of the dates are lost, or when fewer than
-        ``max(2k + 1, 2 * window)`` dates are left for ``k`` coefficients.
+        ``max(2k + 1, 2 * window)`` dates are left for ``k`` coefficients
+        (later waves of a rollout add event times, so ``k`` grows with the
+        gap between waves).
         ``PreTrendsPower`` then counts planned power over those dates (no
         formula) and ``HonestDiD.power_by_M`` scores each date's robust
         interval; both report nothing, with the reason, when the estimator
         failed either size check.
-    treated_units : list, tuple or array, optional
+    treated_units : list, tuple, array or dict, optional
         Experimental: the arguments, the checks and what is reported for
         declared units may change in a later release. The units that will be
         treated, as values of ``unit``. Every other unit of ``data`` is a
         control, so drop the units you do not want as controls first. The
         placebo is then a date, not an assignment: each period with ``n_pre``
         earlier periods and as many periods from it onward as
-        ``cohort_periods[0]`` has is used once as a placebo adoption date, and
-        each estimator is fitted on that window alone. A second check assigns
-        the same number of units at random; an estimator passes the size check
-        only if it passes both (see the Notes). Needs ``n_pre`` and exactly
-        one adoption period.
+        the declared adoption period has is used once as a placebo adoption
+        date, and each estimator is fitted on that window alone. A second
+        check assigns the same number of units at random; an estimator passes
+        the size check only if it passes both (see the Notes). Needs
+        ``n_pre``.
+
+        For a rollout in waves pass a dict from each period in
+        ``cohort_periods`` to its units, for example
+        ``{101: ["A", "B"], 105: ["C"]}``. The placebo date is then that of
+        the first wave, and the other waves follow at their declared
+        distance. The periods must be evenly spaced.
     n_pre : int, optional
         Periods before the placebo date in each fit: the baseline length of
-        the planned analysis. Required with ``treated_units``, refused
+        the planned analysis. With several adoption periods, the periods
+        before the first one. Required with ``treated_units``, refused
         otherwise.
 
     Returns
@@ -4135,14 +4668,33 @@ def diagnose_design(
     candidate sets on the same history (keeping the set with the smallest
     minimum detectable effect, say), the rejection rates and the minimum
     detectable effect are in-sample and optimistic, although both checks and
-    the injected check pass. Choose on one part of the history and diagnose
-    the chosen set on another: pass ``diagnose_design`` only the rows of the
-    periods that the choice did not use.
+    the injected check pass. Choose on the earlier part of the history and
+    diagnose the chosen set on the later part, up to the launch: pass
+    ``diagnose_design`` only the rows of those later periods.
+
+    Units chosen for their recent results are a separate problem: part of a
+    recent dip or rise often reverses on its own, both checks can pass, and
+    the campaign estimate then includes the reversal. No check on the panel
+    can tell why the units were chosen. ``recent_gap`` therefore only shows
+    how far the declared units' average was from the others' in the last
+    ``n_pre`` periods and before, in outcome units, to be read beside the
+    minimum detectable effect. It changes no other number. Whole regions
+    whose units share shocks are risky too: standard errors clustered on the
+    unit are then too small, and random units do not show it.
+
+    With several adoption periods the schedule moves as a whole. The window
+    is ``n_pre`` periods before the first wave and every period from it on, so
+    a rollout needs a longer history than one adoption period with the same
+    ``n_pre``. The random-units check assigns random units to waves of the
+    declared sizes. An estimator whose settings leave a wave out is refused.
+    In an event study, the earliest and latest event times of an estimator
+    that uses every available period rest on some of the waves only.
 
     What each estimator estimates inside the window is set by its own
-    configuration, as under random assignment (for ``StackedDiD``,
-    ``kappa_post`` one less than the number of post periods covers the
-    declared post window).
+    configuration, as under random assignment. For ``StackedDiD``,
+    ``kappa_post`` can be at most the number of periods from the last
+    adoption period on, minus one; with one adoption period that value covers
+    the declared post window.
 
     The methodology, its sources and the choices that have no paper source
     are documented in ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
@@ -4168,278 +4720,318 @@ def diagnose_design(
     ...     n_pre=12, power=0.8, seed=1,
     ... )  # doctest: +SKIP
     >>> result.print_summary()  # doctest: +SKIP
+
+    The same campaign as a rollout: two markets start in week 97, three in
+    week 101:
+
+    >>> result = diagnose_design(
+    ...     panel, outcome="sales", unit="market", time="week",
+    ...     estimators=[CallawaySantAnna()],
+    ...     cohort_periods=[97, 101],
+    ...     treated_units={97: ["A", "B"], 101: ["C", "D", "E"]},
+    ...     n_pre=12, power=0.8, seed=1,
+    ... )  # doctest: +SKIP
     """
-    if isinstance(n_simulations, bool) or not isinstance(n_simulations, (int, np.integer)):
-        raise ValueError(f"n_simulations must be a positive integer, got {n_simulations!r}.")
-    if n_simulations < 1:
-        raise ValueError(f"n_simulations must be a positive integer, got {n_simulations}.")
-    if not 0.0 < alpha < 1.0:
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}.")
-    if power is not None and not alpha < power < 1.0:
-        raise ValueError(f"power must satisfy alpha < power < 1, got {power}.")
-    if not isinstance(event_study, (bool, np.bool_)):
-        raise ValueError(f"event_study must be True or False, got {event_study!r}.")
-    event_study = bool(event_study)
-    given = [
-        name
-        for name, value in (
-            ("treatment_fraction", treatment_fraction),
-            ("n_treated", n_treated),
-            ("treated_units", treated_units),
-        )
-        if value is not None
-    ]
-    if len(given) != 1:
-        raise ValueError(
-            "Pass exactly one of treatment_fraction, n_treated and treated_units"
-            + (f" (got {', '.join(given)})." if given else ".")
-        )
-    dates = treated_units is not None
-    if dates:
-        _check_dates_arguments(n_pre, resample_units, alpha, int(n_simulations))
-        resample = False
-    else:
-        if n_pre is not None:
+    # One entry in an open FitLedger (no-op otherwise). The data is not recorded:
+    # rows from the first real adoption on are never read here.
+    with _user_helper(
+        "diagnose_design",
+        locals(),
+        class_name="DesignDiagnosis",
+        skip=("data", "progress"),
+        tables_by_type=True,
+    ) as record:
+        if isinstance(n_simulations, bool) or not isinstance(n_simulations, (int, np.integer)):
+            raise ValueError(f"n_simulations must be a positive integer, got {n_simulations!r}.")
+        if n_simulations < 1:
+            raise ValueError(f"n_simulations must be a positive integer, got {n_simulations}.")
+        if not 0.0 < alpha < 1.0:
+            raise ValueError(f"alpha must be in (0, 1), got {alpha}.")
+        if power is not None and not alpha < power < 1.0:
+            raise ValueError(f"power must satisfy alpha < power < 1, got {power}.")
+        if not isinstance(event_study, (bool, np.bool_)):
+            raise ValueError(f"event_study must be True or False, got {event_study!r}.")
+        event_study = bool(event_study)
+        given = [
+            name
+            for name, value in (
+                ("treatment_fraction", treatment_fraction),
+                ("n_treated", n_treated),
+                ("treated_units", treated_units),
+            )
+            if value is not None
+        ]
+        if len(given) != 1:
             raise ValueError(
-                "n_pre applies only with treated_units; when placebo-treated units "
-                "are drawn at random, every period before the adoption period is used."
+                "Pass exactly one of treatment_fraction, n_treated and treated_units"
+                + (f" (got {', '.join(given)})." if given else ".")
             )
-        resample = True if resample_units is None else bool(resample_units)
+        dates = treated_units is not None
+        if dates:
+            _check_dates_arguments(n_pre, resample_units, alpha, int(n_simulations))
+            resample = False
+        else:
+            if n_pre is not None:
+                raise ValueError(
+                    "n_pre applies only with treated_units; when placebo-treated units "
+                    "are drawn at random, every period before the adoption period is used."
+                )
+            resample = True if resample_units is None else bool(resample_units)
 
-    resolved = _resolve_estimators(estimators)
-    # A private copy: the caller's dict and the lists in it stay theirs.
-    fit_extras = copy.deepcopy(dict(estimator_kwargs or {}))
-    effects = _resolve_effect_sizes(effect_sizes)
+        resolved = _resolve_estimators(estimators)
+        # A private copy: the caller's dict and the lists in it stay theirs.
+        fit_extras = copy.deepcopy(dict(estimator_kwargs or {}))
+        effects = _resolve_effect_sizes(effect_sizes)
 
-    untreated, n_dropped = _untreated_rows(data, outcome, unit, time, first_treat)
-    # The fingerprint keys every column by its string name and the candidates
-    # read theirs through pandas: a name the two resolve differently would let
-    # the lock record one column while the fits use another.
-    aliased = _aliased_column(
-        untreated,
-        (outcome, unit, time, first_treat) + tuple(str(c) for c in untreated.columns),
-    )
-    if aliased is not None:
-        raise ValueError(f"diagnose_design: {aliased}.")
-    all_periods = np.unique(_period_values(untreated[time]))
-    if len(all_periods) < _MIN_PRE_PERIODS + 1:
-        raise ValueError(
-            f"Too few periods: the untreated panel has {len(all_periods)} period(s); at "
-            f"least {_MIN_PRE_PERIODS + 1} are needed."
+        untreated, n_dropped = _untreated_rows(data, outcome, unit, time, first_treat)
+        # The fingerprint keys every column by its string name and the candidates
+        # read theirs through pandas: a name the two resolve differently would let
+        # the lock record one column while the fits use another.
+        aliased = _aliased_column(
+            untreated,
+            (outcome, unit, time, first_treat) + tuple(str(c) for c in untreated.columns),
         )
-    declared = _validate_cohort_periods(cohort_periods, all_periods)
-    periods = all_periods
-    panel = _check_panel(untreated, outcome, unit, time)
-    n_periods = len(periods)
-    n_units = panel[unit].nunique()
-    positions: Optional[np.ndarray] = None
-    declared_units: Optional[List[Any]] = None
-    declared_positions: Optional[np.ndarray] = None
-    if dates:
-        if len(declared) != 1:
-            raise NotImplementedError(
-                "treated_units is not yet supported with several adoption periods; "
-                "declare one adoption period."
+        if aliased is not None:
+            raise ValueError(f"diagnose_design: {aliased}.")
+        all_periods = np.unique(_period_values(untreated[time]))
+        if len(all_periods) < _MIN_PRE_PERIODS + 1:
+            raise ValueError(
+                f"Too few periods: the untreated panel has {len(all_periods)} period(s); at "
+                f"least {_MIN_PRE_PERIODS + 1} are needed."
             )
-        declared_units, declared_positions = _resolve_treated_units(
-            treated_units, panel[unit].to_numpy()[::n_periods]
-        )
-        positions = _placebo_date_positions(periods, declared[0], n_pre, alpha)
-        count = len(declared_units)
-    else:
-        count = _resolve_n_treated(treatment_fraction, n_treated, n_units)
-    _validate_estimators(
-        resolved,
-        alpha,
-        staggered=len(declared) > 1,
-        unit=unit,
-        resample_units=resample,
-        declared_units=dates,
-    )
-    _validate_estimator_kwargs(resolved, fit_extras)
-
-    if seed is None:
-        resolved_seed = int(np.random.SeedSequence().generate_state(1)[0])
-    else:
-        resolved_seed = int(seed)
-
-    for label, est in resolved.items():
-        if _uses_unseeded_bootstrap(est):
-            if dates:
-                message = (
-                    f"[{label}] uses bootstrap inference with seed=None, so its "
-                    f"results are not reproducible; the seed of diagnose_design fixes "
-                    f"the random-units draws only, and the check of the minimum "
-                    f"detectable effect may withhold it. Set the estimator's own seed."
-                )
-            else:
-                message = (
-                    f"[{label}] uses bootstrap inference with seed=None, so its results "
-                    f"are not reproducible; the seed of diagnose_design fixes the "
-                    f"placebo draws only. Set the estimator's own seed."
-                )
-            warnings.warn(message, UserWarning, stacklevel=2)
-        problems = _unlockable(est, fit_extras)
-        if problems:
-            warnings.warn(
-                f"[{label}] cannot be recorded in a design lock: {'; '.join(problems)}. "
-                f"The diagnosis runs, but lock() will refuse this estimator.",
-                UserWarning,
-                stacklevel=2,
+        declared = [
+            _identifier_key(period)
+            for period in _validate_cohort_periods(cohort_periods, all_periods)
+        ]
+        periods = all_periods
+        panel = _check_panel(untreated, outcome, unit, time)
+        n_periods = len(periods)
+        n_units = panel[unit].nunique()
+        positions: Optional[np.ndarray] = None
+        declared_units: Optional[List[Any]] = None
+        declared_positions: Optional[np.ndarray] = None
+        treated_periods: List[Any] = []
+        if dates:
+            declared_units, declared_positions, treated_periods = _resolve_declared_units(
+                treated_units, declared, panel[unit].to_numpy()[::n_periods]
             )
-        if event_study:
-            reason = _event_study_skip_reason(est)
-            if reason is not None:
-                warnings.warn(
-                    f"[{label}] no placebo event study is recorded: {reason}.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-
-    data_sha256, data_columns = _data_fingerprint(panel, unit, time)
-    fit_kwargs = {
-        label: _fit_kwargs(est, outcome, unit, time, fit_extras) for label, est in resolved.items()
-    }
-    # Everything of the result that does not depend on how placebos are made.
-    shared: Dict[str, Any] = {
-        "estimators": {label: _clone(est) for label, est in resolved.items()},
-        "effect_sizes": effects,
-        "alpha": alpha,
-        "target_power": power,
-        "outcome": outcome,
-        "unit": unit,
-        "time": time,
-        "first_treat": first_treat,
-        "treatment_fraction": treatment_fraction,
-        "n_treated": count,
-        "cohort_periods": declared,
-        "resample_units": resample,
-        "estimator_kwargs": fit_extras,
-        "seed": resolved_seed,
-        "n_units": n_units,
-        "n_periods": n_periods,
-        "n_obs": len(panel),
-        "n_dropped": n_dropped,
-        "data_sha256": data_sha256,
-        "data_columns": data_columns,
-        "time_periods": periods.tolist(),
-        "event_study": event_study,
-        "_classes": {label: type(est) for label, est in resolved.items()},
-        "_params": {label: _snapshot(est.get_params()) for label, est in resolved.items()},
-        "_fit_keywords": _snapshot(fit_extras),
-        "_period_sha256": (_period_digests(panel, unit, time, periods.tolist()) if dates else []),
-    }
-    if positions is not None:
-        assert declared_units is not None and declared_positions is not None
-        assert n_pre is not None
-        return _diagnose_dates(
+            if len(declared) > 1:
+                uneven = _uneven_periods_problem(periods)
+                if uneven is not None:
+                    raise ValueError(
+                        f"With several adoption periods, treated_units needs evenly spaced "
+                        f"periods: {uneven}. Number the periods of '{time}' 1, 2, 3, ... and "
+                        f"declare the adoption periods in those numbers."
+                    )
+            positions = _placebo_date_positions(
+                periods, min(declared), n_pre, alpha, n_waves=len(declared)
+            )
+            count = len(declared_units)
+        else:
+            count = _resolve_n_treated(treatment_fraction, n_treated, n_units)
+        _validate_estimators(
             resolved,
-            effects,
-            panel,
-            outcome,
-            time,
-            declared_units,
-            declared_positions,
-            periods,
-            positions,
-            int(n_pre),
-            fit_kwargs,
             alpha,
-            power,
-            int(n_simulations),
-            resolved_seed,
-            progress,
-            shared,
+            staggered=len(declared) > 1,
+            unit=unit,
+            resample_units=resample,
+            declared_units=dates,
         )
-    data_generator = _make_placebo_generator(panel, outcome, unit, time, count, declared, resample)
+        _validate_estimator_kwargs(resolved, fit_extras)
 
-    for label, est in resolved.items():
-        with _WarningCapture() as capture:
-            _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed)
-        _reemit(label, capture.records)
+        if seed is None:
+            resolved_seed = int(np.random.SeedSequence().generate_state(1)[0])
+        else:
+            resolved_seed = int(seed)
 
-    results: Dict[str, List[SimulationPowerResults]] = {}
-    n_nan_inference: Dict[str, List[int]] = {}
-    size_controlled: Dict[str, bool] = {}
-    mde_results: Dict[str, SimulationMDEResults] = {}
-    mde: Dict[str, float] = {}
-    event_study_results: Dict[str, EventStudyResults] = {}
-    event_study_checks: Dict[str, Dict[str, Any]] = {}
-    size_bounds: Dict[str, Dict[str, float]] = {}
+        for label, est in resolved.items():
+            if _uses_unseeded_bootstrap(est):
+                if dates:
+                    message = (
+                        f"[{label}] uses bootstrap inference with seed=None, so its "
+                        f"results are not reproducible; the seed of diagnose_design fixes "
+                        f"the random-units draws only, and the check of the minimum "
+                        f"detectable effect may withhold it. Set the estimator's own seed."
+                    )
+                else:
+                    message = (
+                        f"[{label}] uses bootstrap inference with seed=None, so its results "
+                        f"are not reproducible; the seed of diagnose_design fixes the "
+                        f"placebo draws only. Set the estimator's own seed."
+                    )
+                warnings.warn(message, UserWarning, stacklevel=2)
+            problems = _unlockable(est, fit_extras)
+            if problems:
+                warnings.warn(
+                    f"[{label}] cannot be recorded in a design lock: {'; '.join(problems)}. "
+                    f"The diagnosis runs, but lock() will refuse this estimator.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            if event_study:
+                reason = _event_study_skip_reason(est)
+                if reason is not None:
+                    warnings.warn(
+                        f"[{label}] no placebo event study is recorded: {reason}.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
 
-    for label, est in resolved.items():
-        cells, nan_counts, size_ok, found, value, captured = _run_estimator(
-            "diagnose_design",
-            label,
-            est,
-            effects,
-            data_generator,
-            fit_kwargs[label],
-            n_units,
-            n_periods,
-            int(n_simulations),
-            alpha,
-            power,
-            resolved_seed,
-            progress,
-            event_study=event_study,
-        )
-        results[label] = cells
-        n_nan_inference[label] = nan_counts
-        size_controlled[label] = size_ok
-        scored = int(cells[0].n_simulations)
-        size_bounds[label] = {
-            "no_effect": _size_bound(alpha, scored) if scored > 0 else float("nan")
+        data_sha256, data_columns = _data_fingerprint(panel, unit, time)
+        fit_kwargs = {
+            label: _fit_kwargs(est, outcome, unit, time, fit_extras)
+            for label, est in resolved.items()
         }
-        if found is not None:
-            mde_results[label] = found
-        mde[label] = value
-        if captured is not None:
-            surface, checks, reason = _placebo_event_study(
-                est, captured, alpha, n_lost=int(cells[0].n_simulation_failures)
+        # Everything of the result that does not depend on how placebos are made.
+        shared: Dict[str, Any] = {
+            "estimators": {label: _clone(est) for label, est in resolved.items()},
+            "effect_sizes": effects,
+            "alpha": alpha,
+            "target_power": power,
+            "outcome": outcome,
+            "unit": unit,
+            "time": time,
+            "first_treat": first_treat,
+            "treatment_fraction": treatment_fraction,
+            "n_treated": count,
+            "cohort_periods": declared,
+            "resample_units": resample,
+            "estimator_kwargs": fit_extras,
+            "seed": resolved_seed,
+            "n_units": n_units,
+            "n_periods": n_periods,
+            "n_obs": len(panel),
+            "n_dropped": n_dropped,
+            "data_sha256": data_sha256,
+            "data_columns": data_columns,
+            "time_periods": periods.tolist(),
+            "event_study": event_study,
+            "_classes": {label: type(est) for label, est in resolved.items()},
+            "_params": {label: _snapshot(est.get_params()) for label, est in resolved.items()},
+            "_fit_keywords": _snapshot(fit_extras),
+            "_period_sha256": (
+                _period_digests(panel, unit, time, periods.tolist()) if dates else []
+            ),
+        }
+        if positions is not None:
+            assert declared_units is not None and declared_positions is not None
+            assert n_pre is not None
+            return record.returned(
+                _diagnose_dates(
+                    resolved,
+                    effects,
+                    panel,
+                    outcome,
+                    time,
+                    declared_units,
+                    declared_positions,
+                    treated_periods,
+                    periods,
+                    positions,
+                    int(n_pre),
+                    fit_kwargs,
+                    alpha,
+                    power,
+                    int(n_simulations),
+                    resolved_seed,
+                    progress,
+                    shared,
+                )
             )
-            if surface is None or checks is None:
-                warnings.warn(
-                    f"[{label}] no placebo event study is recorded: {reason}.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-                continue
-            event_study_results[label] = surface
-            event_study_checks[label] = checks
-            if not checks["pretest_agrees"]:
-                warnings.warn(
-                    f"[{label}] a pre-trend test over all {checks['n_pre']} "
-                    f"pre-periods (any coefficient individually significant at "
-                    f"{alpha:g}) rejected {checks['pretest_rejection_rate']:.1%} of "
-                    f"the {checks['n_draws']} no-effect replicates, against "
-                    f"{checks['pretest_expected_rate']:.1%} assumed by the "
-                    f"pre-trend power formula. PreTrendsPower repeats this "
-                    f"comparison for the pre-periods it plans and reports planned "
-                    f"power only where the two agree; a test of fewer pre-periods "
-                    f"may still agree (see PreTrendsPower.power_by_pre_periods).",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            if not size_ok:
-                warnings.warn(
-                    f"[{label}] did not pass the size check, so pre-trend power "
-                    f"planned from its placebo event study may be overstated.",
-                    UserWarning,
-                    stacklevel=2,
-                )
+        data_generator = _make_placebo_generator(
+            panel, outcome, unit, time, count, declared, resample
+        )
+        waves = _wave_codes(panel, time, declared)
 
-    return DesignDiagnosisResults(
-        power_results=results,
-        mde_results=mde_results,
-        size_controlled=size_controlled,
-        n_nan_inference=n_nan_inference,
-        mde=mde,
-        event_study_results=event_study_results,
-        _event_study_checks=event_study_checks,
-        _size_bounds=size_bounds,
-        **shared,
-    )
+        for label, est in resolved.items():
+            with _WarningCapture() as capture:
+                _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed, waves)
+            _reemit(label, capture.records)
+
+        results: Dict[str, List[SimulationPowerResults]] = {}
+        n_nan_inference: Dict[str, List[int]] = {}
+        size_controlled: Dict[str, bool] = {}
+        mde_results: Dict[str, SimulationMDEResults] = {}
+        mde: Dict[str, float] = {}
+        event_study_results: Dict[str, EventStudyResults] = {}
+        event_study_checks: Dict[str, Dict[str, Any]] = {}
+        size_bounds: Dict[str, Dict[str, float]] = {}
+
+        for label, est in resolved.items():
+            cells, nan_counts, size_ok, found, value, captured = _run_estimator(
+                "diagnose_design",
+                label,
+                est,
+                effects,
+                data_generator,
+                fit_kwargs[label],
+                n_units,
+                n_periods,
+                int(n_simulations),
+                alpha,
+                power,
+                resolved_seed,
+                progress,
+                event_study=event_study,
+            )
+            results[label] = cells
+            n_nan_inference[label] = nan_counts
+            size_controlled[label] = size_ok
+            scored = int(cells[0].n_simulations)
+            size_bounds[label] = {
+                "no_effect": _size_bound(alpha, scored) if scored > 0 else float("nan")
+            }
+            if found is not None:
+                mde_results[label] = found
+            mde[label] = value
+            if captured is not None:
+                surface, checks, reason = _placebo_event_study(
+                    est, captured, alpha, n_lost=int(cells[0].n_simulation_failures)
+                )
+                if surface is None or checks is None:
+                    warnings.warn(
+                        f"[{label}] no placebo event study is recorded: {reason}.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
+                event_study_results[label] = surface
+                event_study_checks[label] = checks
+                if not checks["pretest_agrees"]:
+                    warnings.warn(
+                        f"[{label}] a pre-trend test over all {checks['n_pre']} "
+                        f"pre-periods (any coefficient individually significant at "
+                        f"{alpha:g}) rejected {checks['pretest_rejection_rate']:.1%} of "
+                        f"the {checks['n_draws']} no-effect replicates, against "
+                        f"{checks['pretest_expected_rate']:.1%} assumed by the "
+                        f"pre-trend power formula. PreTrendsPower repeats this "
+                        f"comparison for the pre-periods it plans and reports planned "
+                        f"power only where the two agree; a test of fewer pre-periods "
+                        f"may still agree (see PreTrendsPower.power_by_pre_periods).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                if not size_ok:
+                    warnings.warn(
+                        f"[{label}] did not pass the size check, so pre-trend power "
+                        f"planned from its placebo event study may be overstated.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+
+        return record.returned(
+            DesignDiagnosisResults(
+                power_results=results,
+                mde_results=mde_results,
+                size_controlled=size_controlled,
+                n_nan_inference=n_nan_inference,
+                mde=mde,
+                event_study_results=event_study_results,
+                _event_study_checks=event_study_checks,
+                _size_bounds=size_bounds,
+                **shared,
+            )
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -4452,7 +5044,7 @@ _DEVIATES = "deviates"
 _NOT_CHECKED = "not_checked"
 # Lock fields whose NaN entries (a cell that could not be scored, an MDE that
 # was not reported) are stored as None.
-_RECORD_FIELDS = ("comparison_results", "rerun_results", "mde", "size_checks")
+_RECORD_FIELDS = ("comparison_results", "rerun_results", "mde", "size_checks", "recent_gap")
 
 
 def _size_facts(run: str, null: Any, verdict: bool) -> str:
@@ -4469,8 +5061,13 @@ def _lock(
     label: Optional[str],
     data: Optional[pd.DataFrame],
     progress: bool,
+    estimand: Optional[str],
 ) -> "DesignLock":
     """Implementation of :meth:`DesignDiagnosisResults.lock`."""
+    if estimand is not None:
+        if not isinstance(estimand, str) or not estimand.strip():
+            raise ValueError("estimand must be a sentence, as text.")
+        estimand = " ".join(estimand.splitlines()).strip()
     declared = diagnosis.treated_units is not None
     labels = list(diagnosis.estimators)
     if label is None:
@@ -4602,14 +5199,17 @@ def _lock(
             if declared:
                 assert diagnosis.treated_units is not None and diagnosis.n_pre is not None
                 periods = np.unique(_period_values(panel[time]))
+                treated_periods = diagnosis.treated_periods or (
+                    [diagnosis.cohort_periods[0]] * len(diagnosis.treated_units)
+                )
                 positions, frame, units_generator, window = _dates_inputs(
                     panel,
                     outcome,
                     unit,
                     time,
                     diagnosis.treated_units,
+                    treated_periods,
                     periods,
-                    diagnosis.cohort_periods[0],
                     int(diagnosis.n_pre),
                     diagnosis.alpha,
                 )
@@ -4617,8 +5217,11 @@ def _lock(
                 n_draws = int(compared_units.n_simulations) + int(
                     compared_units.n_simulation_failures
                 )
+                _check_rollout_population(label, chosen, panel, fit_kwargs, treated_periods)
                 with _WarningCapture() as capture:
-                    _preflight_dates(label, chosen, frame, positions, fit_kwargs)
+                    _preflight_dates(
+                        label, chosen, frame, positions, fit_kwargs, treated_periods, periods
+                    )
                 _reemit(label, capture.records, stacklevel=4)
                 (
                     cells,
@@ -4665,8 +5268,9 @@ def _lock(
                 )
                 null = diagnosis.power_results[label][0]
                 n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
+                waves = _wave_codes(panel, time, list(diagnosis.cohort_periods))
                 with _WarningCapture() as capture:
-                    _preflight(label, chosen, generator, fit_kwargs, lock_seed)
+                    _preflight(label, chosen, generator, fit_kwargs, lock_seed, waves)
                 _reemit(label, capture.records, stacklevel=4)
                 cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
                     "lock",
@@ -4783,6 +5387,12 @@ def _lock(
                 "size_checks": size_checks,
             }
         )
+        if diagnosis.treated_periods is not None:
+            payload["treated_periods"] = diagnosis.treated_periods
+        if diagnosis.recent_gap is not None:
+            payload["recent_gap"] = diagnosis.recent_gap
+    if estimand is not None:
+        payload["estimand"] = estimand
     converted = {
         key: _json_value(value, key, "none" if key in _RECORD_FIELDS else "raise")
         for key, value in payload.items()
@@ -4849,6 +5459,44 @@ def _same_cell(left: Any, right: Any) -> bool:
         elif a != b:
             return False
     return True
+
+
+def _treated_periods_problem(data: Mapping[str, Any]) -> Optional[str]:
+    """Why ``treated_periods`` does not fit the other fields of a lock, or None."""
+    units, cohorts = data.get("treated_units"), data.get("cohort_periods")
+    given = data.get("treated_periods")
+    cohorts = cohorts if isinstance(cohorts, list) else []
+    needed = units is not None and len(cohorts) > 1
+    if given is None:
+        if needed:
+            return (
+                "treated_units with several cohort_periods needs treated_periods, the "
+                "adoption period of each unit"
+            )
+        return None
+    if not needed:
+        return "treated_periods applies only to treated_units with several cohort_periods"
+    if not isinstance(given, list) or not isinstance(units, list) or len(given) != len(units):
+        return "treated_periods must hold one adoption period for each entry of treated_units"
+    if any(period not in cohorts for period in given) or any(c not in given for c in cohorts):
+        return "treated_periods and cohort_periods do not name the same periods"
+    return None
+
+
+def _recent_gap_problem(data: Mapping[str, Any]) -> Optional[str]:
+    """Why ``recent_gap`` is not a record this library writes, or None."""
+    given = data.get("recent_gap")
+    if given is None:
+        return None
+    if data.get("treated_units") is None:
+        return "recent_gap applies only to declared treated_units"
+    if not isinstance(given, Mapping) or set(given) != {"recent", "earlier"}:
+        return "recent_gap must hold exactly recent and earlier"
+    if not all(isinstance(value, float) and math.isfinite(value) for value in given.values()):
+        return "recent_gap: recent and earlier must be finite decimal numbers"
+    if not math.isfinite(given["earlier"] - given["recent"]):
+        return "recent_gap: the difference of recent and earlier must be a finite decimal number"
+    return None
 
 
 @dataclass(frozen=True)
@@ -4929,13 +5577,17 @@ class DesignLock(Diagnostic):
         SHA-256 of the canonical JSON of every other field. It detects
         accidental edits; it is not a signature.
     treated_units : list or None
-        Declared treated units only (``None`` otherwise, like the three
+        Declared treated units only (``None`` otherwise, like the
         fields below, and then left out of the JSON). Each unit as
         ``[type tag, text]``, the encoding of the fingerprint (a
         timezone-aware timestamp in UTC).
+    treated_periods : list or None
+        The adoption period of each entry of ``treated_units``, when several
+        adoption periods were declared; ``None``, and left out of the JSON,
+        otherwise.
     n_pre : int or None
-        Periods before the adoption in each placebo fit. With the periods
-        from the adoption on, the window :meth:`fit` keeps.
+        Periods before the (first) adoption in each placebo fit. With the
+        periods from that adoption on, the window :meth:`fit` keeps.
     period_sha256 : list of str or None
         One fingerprint per entry of ``time_periods`` (the rows of that
         period), so that :meth:`reconcile` can check an analysis that holds
@@ -4944,6 +5596,17 @@ class DesignLock(Diagnostic):
         The two size checks behind ``size_controlled`` in the run the lock
         reports: ``{"placebo_dates": {...}, "random_units": {...}}``, as in
         :meth:`DesignDiagnosisResults.to_dict`.
+    recent_gap : dict or None
+        The declared units' average minus the other units', in the last
+        ``n_pre`` periods of the diagnosed panel and before, as in
+        :class:`DesignDiagnosisResults`. ``None``, and left out of the JSON,
+        in a lock made before schema 1.3. :meth:`reconcile` does not compare
+        it: it describes the plan, not the realized design.
+    estimand : str or None
+        The effect the study is to estimate, as stated in
+        :meth:`DesignDiagnosisResults.lock`. ``None``, and left out of the
+        JSON, when none was stated. Nothing checks it, :meth:`reconcile`
+        included.
     """
 
     schema_version: str
@@ -4980,6 +5643,12 @@ class DesignLock(Diagnostic):
     n_pre: Optional[int] = None
     period_sha256: Optional[List[str]] = None
     size_checks: Optional[Dict[str, Dict[str, Any]]] = None
+    # Declared treated units with several adoption periods only.
+    treated_periods: Optional[List[Any]] = None
+    # Declared treated units only; None in a lock made before schema 1.3.
+    recent_gap: Optional[Dict[str, Any]] = None
+    # As stated by the user; None when not stated.
+    estimand: Optional[str] = None
 
     def __repr__(self) -> str:
         """Concise string representation."""
@@ -5000,8 +5669,16 @@ class DesignLock(Diagnostic):
             f.name: getattr(self, f.name)
             for f in dataclasses.fields(self)
             if f.name != "sha256"
-            and not (f.name in _DECLARED_LOCK_FIELDS and getattr(self, f.name) is None)
+            and not (
+                f.name in _DECLARED_LOCK_FIELDS + _OPTIONAL_LOCK_FIELDS
+                and getattr(self, f.name) is None
+            )
         }
+
+    @property
+    def _n_waves(self) -> int:
+        """Adoption periods of declared treated units (1 for any other lock)."""
+        return 1 if self.treated_periods is None else len(set(self.treated_periods))
 
     @property
     def _declared(self) -> bool:
@@ -5029,7 +5706,8 @@ class DesignLock(Diagnostic):
         Dict[str, Any]
             Every field, as a deep copy. The fields of declared treated units
             (``treated_units``, ``n_pre``, ``period_sha256``,
-            ``size_checks``) are left out when unset.
+            ``size_checks``, ``treated_periods``, ``recent_gap``) and
+            ``estimand`` are left out when unset.
         """
         result = copy.deepcopy(self._payload())
         result["sha256"] = self.sha256
@@ -5054,7 +5732,9 @@ class DesignLock(Diagnostic):
             raise TypeError("A design lock is read from a dictionary.")
         names = [f.name for f in dataclasses.fields(cls)]
         unknown = sorted(str(key) for key in set(data) - set(names))
-        missing = sorted(set(names) - set(data) - set(_DECLARED_LOCK_FIELDS))
+        missing = sorted(
+            set(names) - set(data) - set(_DECLARED_LOCK_FIELDS + _OPTIONAL_LOCK_FIELDS)
+        )
         if unknown or missing:
             raise ValueError(
                 f"Not a design lock: unknown key(s) {unknown}, missing key(s) {missing}."
@@ -5066,6 +5746,12 @@ class DesignLock(Diagnostic):
                 f"together ({', '.join(_DECLARED_LOCK_FIELDS)}); found only "
                 f"{', '.join(given)}."
             )
+        problem = _treated_periods_problem(data) or _recent_gap_problem(data)
+        if problem is not None:
+            raise ValueError(f"Not a design lock: {problem}.")
+        estimand = data.get("estimand")
+        if estimand is not None and not (isinstance(estimand, str) and estimand.strip()):
+            raise ValueError("Not a design lock: estimand must be text that is not blank.")
         version = str(data["schema_version"])
         if version.split(".")[0] != DESIGN_LOCK_SCHEMA_VERSION.split(".")[0]:
             raise ValueError(
@@ -5100,9 +5786,15 @@ class DesignLock(Diagnostic):
         return [row for row in self.comparison_results if row.get("label") == self.label]
 
     def _n_post(self) -> int:
-        """Periods of the diagnosed panel from the (latest) adoption period on."""
-        cohort = max(self.cohort_periods)
+        """Periods of the diagnosed panel from the (first) adoption period on."""
+        cohort = min(self.cohort_periods)
         return sum(1 for period in self.time_periods if period >= cohort)
+
+    def _period_step(self) -> Optional[int]:
+        """Distance between consecutive diagnosed periods of a rollout, else None."""
+        if self._n_waves == 1:
+            return None
+        return int(self.time_periods[1] - self.time_periods[0])
 
     def _dates_repeated(self) -> bool:
         """Whether the rerun's no-effect placebo-date row equals the comparison's."""
@@ -5192,6 +5884,16 @@ class DesignLock(Diagnostic):
             "",
             f"{'Chosen:':<32} {self.label} ({self.estimator_name})",
             f"{'Compared:':<32} {', '.join(compared)}",
+            *(
+                textwrap.wrap(
+                    f"{'Estimand (stated, not checked):':<32} {self.estimand}",
+                    width,
+                    subsequent_indent=" " * 33,
+                    drop_whitespace=True,
+                )
+                if self.estimand is not None
+                else []
+            ),
             f"{'Units x periods:':<32} {self.n_units} x {self.n_periods}",
             *(
                 [
@@ -5201,13 +5903,22 @@ class DesignLock(Diagnostic):
                 if self._declared
                 else [f"{'Placebo-treated units:':<32} {self.n_treated}"]
             ),
-            f"{'Adoption periods (' + timing + '):':<32} {list(self.cohort_periods)}",
+            *(
+                [f"{'Adoption periods (' + timing + '):':<32} {list(self.cohort_periods)}"]
+                if self.treated_periods is None
+                else _schedule_lines(self.cohort_periods, self.treated_periods, width)
+            ),
             f"{'Significance level (alpha):':<32} {self.alpha:.3f}",
             f"{'Reported numbers from:':<32} {source}",
             f"{'Size OK:':<32} {size_text}",
             *self._no_effect_range_line(),
             f"{'MDE:':<32} {mde_text}",
             *self._size_check_summary(),
+            *(
+                _recent_gap_lines(self.recent_gap, self.time_periods, self.n_pre)
+                if self._declared
+                else []
+            ),
             "",
             "-" * width,
             f"{'Effect':>10}{'Rejects':>10}{'Bias':>12}{'RMSE':>12}{'Coverage':>10}"
@@ -5231,7 +5942,8 @@ class DesignLock(Diagnostic):
                 "=" * width,
             ]
         )
-        return "\n".join(lines)
+        # The text comes from a file that another person can have written.
+        return "\n".join(_ledger_report.printable(line) for line in lines)
 
     def print_summary(self) -> None:
         """Print the summary to stdout."""
@@ -5319,11 +6031,15 @@ class DesignLock(Diagnostic):
         periods from it (by position among the sorted periods of ``data``; an
         ordered categorical period column keeps its own order),
         and warns when it leaves periods out. It raises ``ValueError`` when
-        ``data`` has several adoption periods or no treated unit, a missing
-        unit or period label, a ``treatment`` column that holds a value
-        other than 0 and 1 or varies within a unit, or when
-        ``post`` holds a value other than 0 and 1, is never 1, or is not 0
-        before its first 1 and 1 from then on. With fewer periods than the
+        ``data`` has no treated unit or another number of adoption periods
+        than the lock, a missing unit or period label, a ``treatment``
+        column that holds a value other than 0 and 1 or varies within a
+        unit, or when ``post`` holds a value other than 0 and 1, is never 1,
+        or is not 0 before its first 1 and 1 from then on. For a lock with
+        several adoption periods the window starts ``n_pre`` periods before
+        the first wave, and ``fit`` also raises when a wave adopts in a
+        period that ``data`` does not have or after the window ends, or when
+        the kept periods are not evenly spaced. With fewer periods than the
         window, it keeps what exists, and the reconciliation reports the
         shorter window.
 
@@ -5345,8 +6061,10 @@ class DesignLock(Diagnostic):
                 "treatment": treatment,
                 "post": post,
             },
+            only_estimator=True,
+            lock_sha256=self.sha256,
         ) as record:
-            estimator = self.to_estimator()
+            record.estimator = estimator = self.to_estimator()
             if not isinstance(data, pd.DataFrame):
                 raise TypeError("data must be a pandas DataFrame.")
             # Rows of a run-end-encoded outcome cannot be taken (IC-01 covers it).
@@ -5424,6 +6142,7 @@ class DesignLock(Diagnostic):
         """The rows of the locked window: ``n_pre`` periods before the adoption, ``n_post`` from it.
 
         Periods are taken by position among the sorted periods of ``data``.
+        With several adoption periods the window is set by the first one.
         """
         assert self.n_pre is not None
         time = self.time
@@ -5451,12 +6170,19 @@ class DesignLock(Diagnostic):
             cohorts = sorted(set(values))
             if not cohorts:
                 raise ValueError(f"data has no treated unit ('{first_treat}').")
-            if len(cohorts) > 1:
+            if self._n_waves == 1 and len(cohorts) > 1:
                 raise ValueError(
                     f"The lock was diagnosed for one adoption period; data has "
                     f"{len(cohorts)} ({cohorts})."
                 )
+            if len(cohorts) != self._n_waves:
+                raise ValueError(
+                    f"The lock was diagnosed for {self._n_waves} adoption periods; data "
+                    f"has {len(cohorts)} ({cohorts})."
+                )
             adoption = int(np.sum(periods < cohorts[0]))
+            if self._n_waves > 1:
+                self._check_rollout_window(periods, cohorts, adoption, first_treat)
         else:
             assert treatment is not None and post is not None
             # The estimator multiplies the raw codes (TwoWayFixedEffects forms
@@ -5496,6 +6222,39 @@ class DesignLock(Diagnostic):
                 stacklevel=3,
             )
         return data.loc[data[time].isin(kept)]
+
+    def _check_rollout_window(
+        self, periods: np.ndarray, cohorts: Sequence[float], adoption: int, first_treat: str
+    ) -> None:
+        """Raise when the locked window cannot hold the real rollout.
+
+        Each case would otherwise leave a wave out of the fit, or mix waves
+        in its event study, without an error.
+        """
+        assert self.n_pre is not None
+        unobserved = [f"{cohort:g}" for cohort in cohorts if not np.any(periods == cohort)]
+        if unobserved:
+            raise ValueError(
+                f"'{first_treat}' holds adoption period(s) {_shown(unobserved)} that are "
+                f"not periods of data."
+            )
+        n_post = self._n_post()
+        kept = periods[max(0, adoption - self.n_pre) : adoption + n_post]
+        outside = [f"{cohort:g}" for cohort in cohorts if cohort > kept[-1]]
+        if outside:
+            raise ValueError(
+                f"The lock was diagnosed on a window of {self.n_pre} + {n_post} periods "
+                f"around the first adoption period, and the units adopting at "
+                f"{_shown(outside)} start after it ends ({kept[-1]!s}): the gap between "
+                f"the waves is longer than the one diagnosed."
+            )
+        uneven = _uneven_periods_problem(kept)
+        if uneven is not None:
+            raise ValueError(
+                f"A lock with several adoption periods needs evenly spaced periods: "
+                f"{uneven}. Number the periods 1, 2, 3, ... and give '{first_treat}' in "
+                f"those numbers."
+            )
 
     def reconcile(
         self,
@@ -5573,7 +6332,14 @@ class DesignLock(Diagnostic):
         (the realized treated units as a set; not checked without a
         treatment column) and ``n_pre`` (periods of ``data`` before the
         realized adoption; not checked with ``treatment`` but no ``post``,
-        and deviating with several adoption periods). ``data_sha256`` then
+        and deviating with several adoption periods). When the lock itself
+        has several adoption periods, ``treated_units`` compares the units
+        wave by wave, in adoption order, and ``n_pre`` counts the periods
+        before the first wave. That needs ``first_treat``: ``treatment`` and
+        ``post`` cannot show who adopted when, so those items deviate and ask
+        for it. A fit in ``results`` that left a wave out deviates in
+        ``n_cohorts``; periods another distance apart than the diagnosed ones
+        deviate in ``n_post_by_cohort``. ``data_sha256`` then
         compares the diagnosed periods that ``data`` holds, period by
         period: its locked and realized values are digests of those
         periods' fingerprints, not the lock's ``data_sha256``. Those periods
@@ -5644,6 +6410,12 @@ class DesignLock(Diagnostic):
         else:
             checks.append(_compare("alpha", self.alpha, getattr(results, "alpha", _ABSENT)))
         checks.extend(_design_checks(self, data, unit, time, first_treat, treatment, post, outcome))
+        if (
+            self._n_waves > 1
+            and results is not None
+            and type(estimator).__name__ == self.estimator_name
+        ):
+            _check_fitted_waves(checks, self._n_waves, results)
 
         deviates = any(check["status"] == _DEVIATES for check in checks)
         return DesignReconciliationResults(
@@ -5654,6 +6426,25 @@ class DesignLock(Diagnostic):
             results=results,
             declared=declared,
         )
+
+
+def _check_fitted_waves(checks: List[Dict[str, Any]], n_waves: int, results: Any) -> None:
+    """Make ``n_cohorts`` deviate when the fit left a wave of a rollout out.
+
+    The data can hold every wave while the estimate does not: ``StackedDiD``
+    trims an adoption period its event window does not fit around, and a wave
+    can have no usable outcomes or no weight. A row that already deviates,
+    because the data hold another number of waves, stays as it is.
+    """
+    used = len(_waves_in_estimate(results))
+    if used == n_waves:
+        return
+    for check in checks:
+        if check["item"] == "n_cohorts" and check["status"] != _DEVIATES:
+            check["realized"] = (
+                f"{used} (the fit left out a wave)" if used < n_waves else f"{used} in the fit"
+            )
+            check["status"] = _DEVIATES
 
 
 def _fmt_cell(value: Optional[float], rate: bool = False) -> str:
@@ -5704,6 +6495,118 @@ def _compare_mapping(
     return rows
 
 
+# fit() arguments that a lock does not hold: the analysis data and its real
+# treatment columns.
+_NOT_IN_LOCK = frozenset({"data", "first_treat", "treatment", "post"})
+_Named = Tuple[str, str]  # a setting, and a remark on it ("" for none)
+
+
+def _recorded_same(locked: Any, recorded: Any) -> Optional[bool]:
+    """Whether a recorded setting equals the lock's; None when that cannot be told.
+
+    Both are records of ``FitLedger``. An array, and a container with many
+    values, is recorded as a digest, which can only be compared with another
+    digest of the same kind.
+    """
+
+    def digest(value: Any) -> Optional[str]:
+        kinds = ("long", "array", "series", "$frame")
+        if isinstance(value, dict) and len(value) == 1:
+            (kind,) = value
+            return kind if kind in kinds and isinstance(value[kind], dict) else None
+        return None
+
+    if _ledger_report._has_gap(recorded):
+        return None
+    kinds = digest(locked), digest(recorded)
+    if kinds == ("long", "long"):
+        # A tuple and a list of the same values are the same setting.
+        return all(locked["long"].get(k) == recorded["long"].get(k) for k in ("length", "sha256"))
+    if kinds[0] != kinds[1]:
+        # Unknown for a digest against values or another kind of digest; a
+        # digest never stands for None or a single value.
+        plain = [value for value, kind in zip((locked, recorded), kinds) if kind is None]
+        return None if all(isinstance(value, (list, dict)) for value in plain) else False
+    return _same(locked, recorded)
+
+
+def _call_differences(
+    lock: DesignLock, params: Optional[Dict[str, Any]], arguments: Optional[Dict[str, Any]]
+) -> Tuple[List[_Named], List[_Named]]:
+    """The settings in which a recorded ``fit()`` of the locked class differs
+    from the call the lock would make, and those that cannot be compared.
+
+    ``params`` and ``arguments`` are the entry's records. The class is the
+    locked one by name. Its data and treatment columns are not compared.
+    """
+    import diff_diff
+    from diff_diff._deprecation import NOT_SUPPLIED
+    from diff_diff.fit_ledger import _value_record
+
+    differs: List[_Named] = []
+    unknown: List[_Named] = []
+
+    def compare(name: str, locked: Any, recorded: Any) -> None:
+        same = _recorded_same(_value_record(locked), recorded)
+        if same is None:
+            unknown.append((name, ""))
+        elif not same:
+            differs.append((name, "not passed" if recorded is None else ""))
+
+    if params is None:
+        unknown.append(("params", "not recorded"))
+    else:
+        for name in list(lock.params) + [name for name in params if name not in lock.params]:
+            if name not in params:
+                differs.append((name, "not recorded"))
+            elif name not in lock.params:
+                differs.append((name, "not in the lock"))
+            else:
+                # None is a value a constructor takes, not an omission.
+                same = _recorded_same(_value_record(lock.params[name]), params[name])
+                if same is None:
+                    unknown.append((name, ""))
+                elif not same:
+                    differs.append((name, ""))
+    if arguments is None:
+        unknown.append(("arguments", "not recorded"))
+        return differs, unknown
+
+    signature = inspect.signature(getattr(diff_diff, lock.estimator_name).fit)
+    defaults = {
+        name: parameter.default
+        for name, parameter in signature.parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+        and parameter.default is not NOT_SUPPLIED
+    }
+    expected = {
+        **defaults,
+        **_fit_kwargs_for(
+            lock.estimator_name, lock.outcome, lock.unit, lock.time, lock.estimator_kwargs
+        ),
+    }
+    skipped = set(_NOT_IN_LOCK)
+    if arguments.get("formula") is not None:
+        # The formula names the columns; it is not read here.
+        for name in ("formula", "outcome", "covariates"):
+            skipped.add(name)
+            if name != "covariates" or expected.get(name):
+                unknown.append((name, ""))
+    for name in list(expected) + [name for name in arguments if name not in expected]:
+        if name in skipped:
+            continue
+        if name not in expected:
+            if arguments[name] is not None:
+                differs.append((name, "not in the lock"))
+        elif name in arguments:
+            compare(name, expected[name], arguments[name])
+        elif expected[name] is not None and not (
+            name in defaults and _same(expected[name], defaults[name])
+        ):
+            differs.append((name, "not passed"))
+    return differs, unknown
+
+
 def _design_checks(
     lock: DesignLock,
     data: Optional[pd.DataFrame],
@@ -5733,7 +6636,10 @@ def _design_checks(
     timing: Tuple[str, ...] = ("n_treated", "n_cohorts", "n_post_by_cohort")
     if lock._declared:
         assert lock.treated_units is not None
-        locked["treated_units"] = _sorted_codes(lock.treated_units)
+        if lock.treated_periods is None:
+            locked["treated_units"] = _sorted_codes(lock.treated_units)
+        else:
+            locked["treated_units"] = _codes_by_wave(lock.treated_periods, lock.treated_units)
         locked["n_pre"] = lock.n_pre
         timing += ("treated_units", "n_pre")
 
@@ -5814,6 +6720,8 @@ def _design_checks(
                 requested,
                 realized,
                 problems,
+                n_waves=lock._n_waves,
+                period_step=lock._period_step(),
             )
         except (KeyError, TypeError, ValueError, NotImplementedError) as exc:
             # reconcile() does not raise because of what the analysis frame
@@ -6044,13 +6952,17 @@ def _realized_design(
     requested: Tuple[str, ...],
     realized: Dict[str, Any],
     problems: Dict[str, str],
+    n_waves: int = 1,
+    period_step: Optional[int] = None,
 ) -> None:
     """Read the realized design from the analysis frame into ``realized``.
 
     Every column that is read must be present exactly once and, for the unit
     and period identifiers, complete: a row whose unit or period is missing
     cannot be placed, so the unit count, the balance and the timing are then
-    reported as deviations and never as matches.
+    reported as deviations and never as matches. ``n_waves`` is the number of
+    adoption periods of a lock of declared treated units; with several,
+    ``period_step`` is the distance between consecutive diagnosed periods.
     """
     panel_items = ("n_units", "is_balanced") + requested
     unreadable = [text for text in (_column_problem(data, c) for c in (unit, time)) if text]
@@ -6080,6 +6992,9 @@ def _realized_design(
         realized_cohorts = sorted(set(values))
         realized["n_treated"] = len(values)
         realized["n_cohorts"] = len(realized_cohorts)
+        if n_waves > 1:
+            _realized_rollout(periods, values, ids, n_waves, period_step, realized, problems)
+            return
         if declared:
             realized["treated_units"] = _sorted_codes([_unit_code(value) for value in ids])
         try:
@@ -6137,6 +7052,80 @@ def _realized_design(
                         problems["n_pre"] = f"{post} returns to 0 after its first 1"
             if declared and "n_pre" not in realized:
                 problems.setdefault("n_pre", problems.get("n_post_by_cohort", "could not be read"))
+        if n_waves > 1:
+            # A 0/1 group column says who is treated, not in which wave.
+            for item in ("treated_units", "n_cohorts", "n_post_by_cohort", "n_pre"):
+                problems[item] = "cannot be read from treatment= and post=; pass first_treat="
+    if n_waves > 1 and first_treat is None:
+        # The calendar can be checked without knowing who adopted when.
+        try:
+            reason = _calendar_problem(np.sort(np.asarray(periods)), period_step)
+        except (TypeError, ValueError) as exc:
+            reason = f"the periods could not be read: {exc}"
+        if reason is not None:
+            for item in ("n_post_by_cohort", "n_pre"):
+                known = problems.get(item)
+                problems[item] = reason if known is None else f"{known}; {reason}"
+
+
+def _codes_by_wave(periods: Sequence[Any], codes: Sequence[Any]) -> List[Any]:
+    """Unit codes per adoption period, in the order of the periods.
+
+    The periods themselves are left out: real adoption dates differ from the
+    diagnosed ones.
+    """
+    return [
+        _sorted_codes([code for period, code in zip(periods, codes) if period == wave])
+        for wave in sorted(set(periods))
+    ]
+
+
+def _calendar_problem(ordered: np.ndarray, step: Optional[int]) -> Optional[str]:
+    """Why sorted periods are another calendar than the diagnosed one, or None.
+
+    ``step`` is the distance between consecutive diagnosed periods. Event
+    times and an estimator's windows are differences between period labels, so
+    a calendar with another step is another design, although the number of
+    periods is the same.
+    """
+    if np.any(np.mod(ordered.astype(float), 1) != 0):
+        return "the period labels are not whole numbers"
+    reason = _uneven_periods_problem(ordered)
+    if reason is None and step is not None and len(ordered) > 1:
+        found = int(ordered[1] - ordered[0])
+        if found != step:
+            reason = f"consecutive periods are {found} apart, and {step} apart in the diagnosis"
+    return reason
+
+
+def _realized_rollout(
+    periods: Any,
+    values: List[float],
+    ids: List[Any],
+    n_waves: int,
+    step: Optional[int],
+    realized: Dict[str, Any],
+    problems: Dict[str, str],
+) -> None:
+    """The timing items of a lock with several declared adoption periods."""
+    ordered = np.sort(np.asarray(periods))
+    cohorts = sorted(set(values))
+    realized["n_post_by_cohort"] = [int(np.sum(ordered >= cohort)) for cohort in cohorts]
+    if len(cohorts) == n_waves:
+        realized["treated_units"] = _codes_by_wave(values, [_unit_code(value) for value in ids])
+        realized["n_pre"] = int(np.sum(ordered < cohorts[0]))
+    else:
+        count = f"{len(cohorts)} adoption period(s) instead of {n_waves}"
+        problems["treated_units"] = problems["n_pre"] = count if cohorts else "no treated unit"
+    unobserved = [f"{cohort:g}" for cohort in cohorts if not np.any(ordered == cohort)]
+    reason = (
+        f"adoption period(s) {_shown(unobserved)} are not periods of the data"
+        if unobserved
+        else _calendar_problem(ordered, step)
+    )
+    if reason is not None:
+        problems["n_post_by_cohort"] = reason
+        problems.setdefault("n_pre", reason)
 
 
 def _cohort_code_problem(

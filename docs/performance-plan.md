@@ -24,8 +24,14 @@ the share falls well under 2%, and the absolute cost is flat O(n) with no
 allocation cliffs. The remaining mitigation — reusing the factorized codes
 `demean_by_groups`/`within_transform` already produce instead of re-factorizing
 — requires threading demeaner internals through the call sites and is
-deliberately deferred (tracked alongside the D3 N-way row in TODO.md);
+deliberately not done (it would save a few milliseconds per fit);
 correctness on disconnected/hierarchical panels ships first.
+
+With three or more absorbed effects that overlap without containing each other,
+the count eliminates a matrix with one row per level outside the largest effect,
+twice in integer arithmetic (#1219): about 0.3 s at 1,400 levels, once per unclustered and
+twice per clustered fit. Above 2,000 connected levels a bound from the level graphs is
+used instead. Contained effects (state besides unit) cost no more than before.
 
 ## Opt-in solve_ols normal-equations Cholesky fast path (v3.7, 2026-07)
 
@@ -86,7 +92,8 @@ Memory: rust-side allocator high-water on the 2.4M×130 clustered solve
 (alloc-profile build) drops **7.27 GB -> 2.66 GB** knob-on — the fast path's
 working set is essentially the single equilibrated buffer, sidestepping the
 SVD residual memory floor documented below (that floor still governs the
-default path).
+default path). A clustered vcov also holds the cluster scores and, since #1077, the
+cluster influences: two (clusters x k) buffers.
 
 **Why opt-in and not default**: the default path's byte-stability is load-bearing
 (benchmark identity conventions, golden pins at 1e-8) and the SVD truncation is
@@ -125,6 +132,9 @@ the gap is machinery, not architecture:
   order-level random incidence 8-9; contiguous 20% lifetimes 238-279 - the
   last crosses the `max_iter=100` cap, so the fit warns and returns
   slightly-off residuals where fixest/reghdfe/pyfixest (cap 10,000) converge.
+  (Since then the cap is 10,000. Conjugate gradients then try to finish the fit, unless its
+  values or weights are too uneven (REGISTRY.md, "(long chains)", #1185): 1-2 s per
+  column on a chain of 5,000 periods, 12-21 s at 20,000.)
 - **Measured fix candidate.** A factorize-once + `np.bincount` rewrite of the
   MAP loop (pure numpy, identical convergence semantics) measured **3.4x** on
   the 5M-row two-way case and reaches full convergence on the stress case in
@@ -295,7 +305,7 @@ Two pure-Python fast paths in `diff_diff/linalg.py`:
    reciprocal-condition estimate (guard 1e-6; cho_factor alone can succeed
    with garbage on cond(G) ~1e10-1e16, and working weights can crush a
    column's effective scale on near-separated subgroups). Any uncertified
-   iteration falls back to the exact legacy lstsq line. Columns are
+   iteration falls back to lstsq, on scaled columns. Columns are
    equilibrated ONCE (the repo removed a prior un-equilibrated cho_solve OR
    fast path for scale sensitivity - this addresses that removal reason);
    IRLS state stays in the raw basis (a scaled-basis tol would be ~sqrt(n)x
@@ -1038,7 +1048,8 @@ Replace loop with vectorized groupby:
 ```python
 scores = X * residuals[:, np.newaxis]
 cluster_scores = pd.DataFrame(scores).groupby(cluster_ids).sum()
-meat = cluster_scores.values.T @ cluster_scores.values
+influence = np.linalg.solve(XtX, cluster_scores.values.T)  # cancel before squaring
+vcov = influence @ influence.T
 ```
 
 **Expected speedup:** 5-10x for SE computation

@@ -45,6 +45,14 @@ For an estimator with post-fit aggregation, plot the event-study container:
                                time='period', first_treat='first_treat')
    plot_event_study(etwfe.aggregate('event_study'))
 
+The plot draws the intervals that the fit stored, at the level of the fit. To
+change the level, fit the estimator with another ``alpha``.
+
+For an ``LWDiD`` fit, ``plot_event_study(results)`` shows the same reference
+periods as ``plot_event_study(results.aggregate('event_study'))``. Hollow
+markers at zero identify the reference periods, including both periods
+when ``rolling="detrend"`` and both are present in the data.
+
 plot_group_effects
 ------------------
 
@@ -91,7 +99,9 @@ Example
 plot_honest_event_study
 -----------------------
 
-Event study plot with honest confidence intervals.
+Event study plot with the standard confidence interval of each period. Beside the
+periods it shows the robust confidence interval of the ``HonestDiD`` fit once, at its
+target: the average post-treatment effect unless ``l_vec`` says otherwise.
 
 .. autofunction:: diff_diff.plot_honest_event_study
 

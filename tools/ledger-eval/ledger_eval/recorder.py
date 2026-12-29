@@ -43,6 +43,7 @@ import re
 import sys
 import threading
 import time
+import weakref
 
 TOOL_ID = 5
 TOOL_NAME = "analysis-session"
@@ -439,10 +440,10 @@ class Recorder:
         self.counts = {}
         self.lock = threading.Lock()
         self.numbers = itertools.count(1)
-        self.ledgers = {}
-        self.open_ledgers = set()
+        self.ledgers = {}  # id(ledger) -> (its number, weak reference to it)
+        self.ledger_numbers = itertools.count(1)
+        self.open_ledgers = set()  # their numbers
         self.automatic = None
-        self.aside = {}  # id(agent's ledger) -> token that brings the automatic one back
         self._name_process()
         if hasattr(os, "register_at_fork"):
             os.register_at_fork(after_in_child=self._forked)
@@ -709,8 +710,22 @@ class Recorder:
     # -- ledgers ------------------------------------------------------------ #
 
     def ledger_number(self, ledger):
+        """The ledger's number in the log. The recorder does not keep the ledger alive."""
+        key = id(ledger)
         with self.lock:
-            return self.ledgers.setdefault(id(ledger), (len(self.ledgers) + 1, ledger))[0]
+            number, reference = self.ledgers.get(key, (None, None))
+            if reference is not None and reference() is ledger:
+                return number
+            number = next(self.ledger_numbers)
+
+            def freed(reference):
+                # No lock: garbage collection can run while this thread holds it.
+                if self.ledgers.get(key, (None, None))[1] is reference:
+                    self.ledgers.pop(key, None)
+                self.open_ledgers.discard(number)
+
+            self.ledgers[key] = (number, weakref.ref(ledger, freed))
+            return number
 
     def ledger_state(self):
         module = sys.modules.get("diff_diff.fit_ledger")
@@ -801,7 +816,9 @@ class Recorder:
                 note("open_failed", error=f"{type(exc).__name__}: {exc}"[:300])
                 raise
             if token is not None:
-                recorder.aside[id(ledger)] = token
+                # On the ledger, not here: the token holds its context, and that holds
+                # the ledger, so the recorder would keep both.
+                ledger._recorder_token = token
             opened(ledger)
             return result
 
@@ -813,11 +830,11 @@ class Recorder:
             try:
                 return exit_(ledger, *details)
             finally:
-                token = recorder.aside.get(id(ledger))
+                token = getattr(ledger, "_recorder_token", None)
                 if token is not None:
                     try:
                         module._ACTIVE.reset(token)
-                        del recorder.aside[id(ledger)]
+                        del ledger._recorder_token
                     except ValueError:
                         pass  # closed from another context: kept for the one it belongs to
                 closed(ledger)

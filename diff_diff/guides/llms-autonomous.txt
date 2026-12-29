@@ -369,8 +369,8 @@ supported / out of scope; `warn` supported but with documented caveats;
   transformation collapses the panel to one row per unit).
 - `LWDiD` + few-treated (`partial`): supports few or even a single treated
   unit, but the mechanism is exact small-sample inference on the collapsed
-  regression (classical exact t / randomization inference, valid at one
-  treated unit) - NOT synthetic weighting; the column's synthetic-control
+  regression (`vcov_type='classical'` exact t / randomization inference,
+  valid at one treated unit; `hc1` returns NaN inference there) - NOT synthetic weighting; the column's synthetic-control
   reading applies to `SyntheticDiD`/`TROP`.
 - `TwoWayFixedEffects` + staggered: fits but mixes positive and negative
   cohort-weights that violate the ATT interpretation; consult
@@ -404,8 +404,8 @@ supported / out of scope; `warn` supported but with documented caveats;
   raises `NotImplementedError` (the covariate-adjusted identification of
   paper Appendix B.1 is not implemented). Omit `covariates=` for an
   unadjusted fit, whose target follows the design: `WAS` under Design 1'
-  (dose support reaching zero) and `WAS_d_lower` under Design 1 (positive
-  lowest dose, Assumption 6), each under the paper's unconditional
+  (dose support reaching zero, or untreated units as the mass point)
+  and `WAS_d_lower` under Design 1 (positive lowest dose, Assumption 6), each under the paper's unconditional
   assumptions. Residualizing the outcome on covariates beforehand is not
   a substitute for the conditional estimator: when dose and covariates
   are correlated it can remove part of the treatment signal.
@@ -737,7 +737,8 @@ but derivable from `cohort_sizes` + `has_never_treated`):
   regression: `vcov_type='classical'` (with `n_bootstrap=0`; a positive
   `n_bootstrap` replaces the common-timing headline inference with the
   unit/cluster bootstrap) gives an exact t reference
-  distribution valid down to a single treated unit. Causal only under the
+  distribution valid down to a single treated unit; the default `hc1`,
+  `cluster=` and the unit and wild bootstraps return NaN inference there. Causal only under the
   LWDiD identifying assumptions (no anticipation + parallel trends - the
   heterogeneous-linear-trends variant for `rolling='detrend'` - +
   overlap) and exact only under the classical error assumptions; the
@@ -772,7 +773,11 @@ intensity of exposure differs):
   untreated group exists (paper Equation 2 / Theorem 1). The
   `target_parameter` attribute on the results object is literally
   `"WAS"` for Design 1' and `"WAS_d_lower"` for Design 1 with lower-dose
-  comparison under Assumption 6. `fit()` selects the mode from the panel
+  comparison under Assumption 6. If untreated units (dose 0) sit next to
+  doses that start well above 0, the default fit raises `ValueError` ("too
+  few distinct doses near 0") or warns about the gap; then use
+  `HeterogeneousAdoptionDiD(design="mass_point")`, which compares with the
+  untreated units and targets `"WAS"`. `fit()` selects the mode from the panel
   shape: a two-period panel returns a single scalar WAS; a
   multi-period panel returns per-event-time WAS estimates. The fit-time
   `aggregate=` was removed in 4.0 - use `results.aggregate("simple")`
@@ -1153,7 +1158,8 @@ section is the API-reference index.
 - `PreTrendsPower().fit(diagnose_design(..., event_study=True))` - the same
   analysis for a design that has not been run (planned pre-trend power);
   `power_by_pre_periods` tabulates it by number of pre-periods tested;
-  with `treated_units=` it is counted over the placebo dates (no formula)
+  with `treated_units=` (a list, or a dict by adoption period for a rollout
+  in waves) it is counted over the placebo dates (no formula)
   and raises `ValueError` with the cause when a size check failed
 - `HonestDiD(...).power_by_M(diagnose_design(..., event_study=True))` -
   planned power of the sensitivity analysis, by `M`, counted on the placebo
@@ -1217,7 +1223,8 @@ Some estimators expose diagnostics as methods on the result object:
 - `plot_staircase(results, ...)`
 - `plot_honest_event_study(honest_results, ...)` - takes a
   `HonestDiDResults` returned by `compute_honest_did`, not a fit
-  result directly.
+  result directly. Draws its one robust interval beside the periods, at
+  its target (by default the average post-treatment effect).
 - `plot_sensitivity(sensitivity_results, ...)` - takes a
   `SensitivityResults` object (the result of honest-DiD sensitivity
   analysis), not a fit result directly.

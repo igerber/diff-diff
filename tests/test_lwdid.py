@@ -279,6 +279,13 @@ class TestLWDiDInputValidation:
         with pytest.raises(ValueError, match="[Nn]o control"):
             LWDiD().fit(df, outcome="y", unit="unit", time="time", treatment="treat")
 
+    def test_unbalanced_panel_warning_when_every_unit_misses_one_period(self):
+        """Equal row counts per unit do not make a panel balanced."""
+        data = _make_common_timing_panel()
+        data = data[data["time"] != data["unit"] % 8 + 1]
+        with pytest.warns(UserWarning, match="80 of 80 units have fewer than 8 time periods"):
+            LWDiD().fit(data, outcome="y", unit="unit", time="time", treatment="treat")
+
 
 # ─── Treatment Design Validation Tests ──────────────────────────────────────
 
@@ -3386,27 +3393,20 @@ class TestReviewRound4Guards:
         cl = np.arange(n) % 8
         return y, treat, cl, rng
 
-    def test_collinear_control_identified_in_ri_and_wcb(self):
-        # Pre-fix, lstsq split the effect across the duplicate columns
-        # (minimum-norm: true ATT 2.0 reported as ~0.88). The shared
-        # rank-aware solver pivots, keeps the treatment column, drops the
-        # duplicate control, and reports the IDENTIFIED ATT (here exactly
-        # the difference in means) with a rank warning. The raise branch
-        # remains as a backstop should the treatment column itself be
-        # pivoted out.
+    def test_control_equal_to_treatment_refused_in_ri_and_wcb(self):
+        # The effect cannot be told apart from the control's. The solver keeps
+        # one of the two columns depending on their scale, so the difference in
+        # means used to be reported for some scales and refused for others.
         from diff_diff.lwdid_randomization import randomization_inference
         from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
 
         y, treat, cl, rng = self._arrays()
-        dup = treat.reshape(-1, 1).copy()
-        truth = y[treat == 1].mean() - y[treat == 0].mean()
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            ri = randomization_inference(y, treat, controls=dup, n_reps=49, seed=3)
-            wb = wild_cluster_bootstrap(y, treat, cl, controls=dup, n_bootstrap=49, seed=3)
-        np.testing.assert_allclose(ri.att_observed, truth, rtol=1e-12)
-        np.testing.assert_allclose(wb.att, truth, rtol=1e-12)
-        assert any("rank" in str(x.message).lower() for x in caught)
+        for scale in (0.5, 1.0, 2.0):
+            dup = scale * treat.reshape(-1, 1)
+            with pytest.raises(ValueError, match="do not cover the covariates"):
+                randomization_inference(y, treat, controls=dup, n_reps=49, seed=3)
+            with pytest.raises(ValueError, match="not identified"):
+                wild_cluster_bootstrap(y, treat, cl, controls=dup, n_bootstrap=49, seed=3)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             # valid controls: studentization stays coherent
@@ -3491,7 +3491,7 @@ class TestReviewRound4Guards:
             res = LWDiD(rolling="demean", control_group="never_treated").fit(
                 df, first_treat="g", **self.KW
             )
-        assert res.reference_periods == ()  # anchor r=-1 unobserved -> not emitted
+        assert res.reference_periods == (-2,)  # r=-1 unobserved -> last observed period
 
 
 class TestReviewRound5Guards:
@@ -4130,6 +4130,55 @@ class TestReviewRound11Guards:
         assert np.abs(score_raw).max() < 1e-6  # MLE estimating equation
         assert np.abs(score_clipped).max() > 1e-2  # the pre-fix construction
 
+    @pytest.mark.parametrize("pscore_trim", [0.01, 0.25])
+    def test_ipw_se_matches_refits_with_perturbed_weights(self, pscore_trim):
+        # The influence of a unit is n times the derivative of the ATT in its
+        # weight, taken here by refitting the logit and the Hajek means.
+        rng = np.random.default_rng(0)
+        n = 200
+        x = rng.normal(size=n)
+        d = (rng.random(n) < 1 / (1 + np.exp(-1.5 * x))).astype(float)
+        dy = x + 0.5 * d + rng.normal(size=n)
+        X = np.column_stack([np.ones(n), x])
+
+        def fit(weights):
+            gamma = np.zeros(2)
+            for _ in range(25):
+                p = 1 / (1 + np.exp(-X @ gamma))
+                hessian = (X.T * (weights * p * (1 - p))) @ X
+                gamma = gamma + np.linalg.solve(hessian, X.T @ (weights * (d - p)))
+            raw = 1 / (1 + np.exp(-X @ gamma))
+            p = np.clip(raw, pscore_trim, 1 - pscore_trim)
+            odds = weights * (1 - d) * p / (1 - p)
+            return np.average(dy, weights=weights * d) - np.average(dy, weights=odds), raw
+
+        att, raw = fit(np.ones(n))
+        clipped = (raw < pscore_trim) | (raw > 1 - pscore_trim)
+        assert clipped[d == 0].any() == (pscore_trim == 0.25)
+
+        step = 1e-5
+        influence = np.empty(n)
+        for i in range(n):
+            bump = step * (np.arange(n) == i)
+            influence[i] = n * (fit(1 + bump)[0] - fit(1 - bump)[0]) / (2 * step)
+
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "time": np.tile([0, 1], n),
+                "treat": np.column_stack([np.zeros(n), d]).ravel().astype(int),
+                "x": np.repeat(x, 2),
+                "y": np.column_stack([np.zeros(n), dy]).ravel(),
+            }
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = LWDiD(rolling="demean", estimation_method="ipw", pscore_trim=pscore_trim).fit(
+                df, covariates=["x"], **self.KW
+            )
+        np.testing.assert_allclose(res.att, att, rtol=1e-8)
+        np.testing.assert_allclose(res.se, influence.std(ddof=1) / np.sqrt(n), rtol=1e-6)
+
 
 class TestReviewRound12Guards:
     """Local-review round 12: execution-verified guards.
@@ -4420,6 +4469,23 @@ class TestReviewRound16Guards:
         assert res_psm.psm_config["caliper"] == 0.5
         assert np.isnan(res_cl.att)
         assert res_cl.cluster_name == "cl"
+
+    def test_plot_of_a_fit_without_effects_raises(self):
+        # One pre-period: detrending is undefined, so there is only a reference period.
+        pytest.importorskip("matplotlib")
+        from diff_diff import plot_event_study
+
+        rows = [
+            dict(unit=u, time=t, treat=int(u < 4 and t >= 3), y=float(u % 3 + t))
+            for u in range(8)
+            for t in range(2, 7)
+        ]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = LWDiD(rolling="detrend").fit(pd.DataFrame(rows), **self.KW)
+        assert result.event_study_effects == {}
+        with pytest.raises(ValueError, match="No valid data to plot"):
+            plot_event_study(result, show=False)
 
 
 class TestReviewRound17Guards:

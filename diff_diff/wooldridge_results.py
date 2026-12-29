@@ -13,6 +13,7 @@ from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
 )
+from diff_diff._lone_clusters import LoneSide, warn_lone_sides
 from diff_diff.results_base import (
     _SUMMARY_ALPHA_MESSAGE,
     BaseResults,
@@ -20,7 +21,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
-from diff_diff.utils import safe_inference
+from diff_diff.utils import RoundingScreen, safe_inference
 
 
 @dataclass
@@ -122,6 +123,8 @@ class WooldridgeDiDResults(BaseResults):
     # ``results.groups`` is derived from the emitted cells, so a cohort
     # retained only as the trend baseline appears in neither -- but a
     # cohort with a trend slope and no cells appears here and not there.
+    # A slope that the data cannot determine (a covariate with a trend of its
+    # own, such as age) is NaN, and ``fit()`` warns.
     # See REGISTRY ``## WooldridgeDiD (ETWFE)`` → "Heterogeneous cohort
     # trends" Notes for the exact normalization contract.
     cohort_trend_coefs: Dict[Any, float] = field(default_factory=dict, repr=False)
@@ -233,6 +236,16 @@ class WooldridgeDiDResults(BaseResults):
     _survey_cell_weights: bool = field(default=False, repr=False)
     """Whether ``_gt_weights`` holds survey-weight totals. False on survey results
     pickled by 4.2.1 or earlier, which keep the observation counts they were fit with."""
+    _outcome_scale: Optional[float] = field(default=None, repr=False)
+    """Largest ``|y|`` over the rows with positive weight, for the rounding-level screen.
+    None on results pickled by 4.2.1 or earlier, which are not screened."""
+
+    _lone_sides: Dict[Tuple[str, Any], LoneSide] = field(default_factory=dict, repr=False)
+    """Estimates with one cluster or unit on a side, by (kind, key), including those that
+    ``aggregate()`` can form. Empty on results pickled by 4.3.0 or earlier."""
+
+    # Whether the headline SE was replaced by NaN (read by the power module).
+    _headline_se_withheld = False
 
     # ------------------------------------------------------------------ #
     # Public methods                                                      #
@@ -267,6 +280,7 @@ class WooldridgeDiDResults(BaseResults):
             self.__dict__["df_convention"] = "residual"
         self.__dict__.setdefault("unsupported_period_action", "drop")
         self.__dict__.setdefault("_survey_cell_weights", False)
+        self.__dict__.setdefault("_lone_sides", {})
         # 3.x pickles written before the "event" -> "event_study" value
         # unification carry the legacy aggregation_weights key - 3.9-3.13
         # pickles carry BOTH (the old mirror). Drop the legacy key
@@ -277,6 +291,65 @@ class WooldridgeDiDResults(BaseResults):
             legacy = aw.pop("event", None)
             if legacy is not None:
                 aw.setdefault("event_study", legacy)
+
+    def _screen_overall(self, screen: RoundingScreen) -> None:
+        self.se, self.t_stat, self.p_value, self.conf_int = screen.scalar(
+            "overall", self.se, self.t_stat, self.p_value, self.conf_int
+        )
+
+    def _withhold_rounding_inference(self) -> None:
+        """Withhold the fit's analytical inference where the SE is rounding residue.
+
+        A bootstrap headline is left as it is. ``_gt_vcov`` keeps the computed matrix;
+        ``aggregate()`` screens what it derives from it.
+        """
+        screen = RoundingScreen(self._outcome_scale)
+        if not self._bootstrap_used:
+            self._screen_overall(screen)
+        self._headline_se_withheld = bool(screen.withheld)
+        screen.rows(self.group_time_effects, "cell")
+        screen.warn("WooldridgeDiD", ("overall", "cell"))
+
+    def _withhold_lone_sides(self, lone_sides: Dict[Tuple[str, Any], LoneSide]) -> None:
+        """Withhold the fit's inference where one side is a single cluster or unit."""
+        self._lone_sides = lone_sides
+        self._apply_lone_sides({"overall": None, "cell": self.group_time_effects})
+        overall = lone_sides.get(("overall", None))
+        if overall is not None:
+            self._headline_se_withheld = True
+            self._inference_withheld_reason = overall.reason
+
+    def _apply_lone_sides(
+        self, surfaces: Dict[str, Optional[Dict[Any, Dict[str, Any]]]], warn: bool = True
+    ) -> None:
+        """Withhold the rows of these kinds; ``"overall"`` stands for the headline."""
+        nan = float("nan")
+        told: Dict[Tuple[str, Any], LoneSide] = {}
+        for (kind, key), side in self._lone_sides.items():
+            if kind not in surfaces:
+                continue
+            rows = surfaces[kind]
+            if kind == "overall":
+                had_se = np.isfinite(self.se)
+                self.se = self.t_stat = self.p_value = nan
+                self.conf_int = (nan, nan)
+            elif rows and key in rows:
+                had_se = np.isfinite(rows[key]["se"])
+                rows[key].update(se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan))
+            else:
+                continue
+            if had_se:  # otherwise another warning has named it
+                told[(kind, key)] = side
+        if warn:
+            names: Dict[Tuple[str, Any], str] = {}
+            for kind, key in told:
+                name = {"overall": "the overall ATT", "event": "event time"}.get(kind, kind)
+                if kind == "cell":
+                    name = f"ATT(g={key[0]}, t={key[1]})"
+                elif kind != "overall":
+                    name += f" {key}"
+                names[(kind, key)] = name
+            warn_lone_sides("WooldridgeDiD", told, names)
 
     def aggregate(self, type: str, weights: str = "cell") -> "WooldridgeDiDResults":  # noqa: A002
         """Compute and store one of the four jwdid_estat aggregation types.
@@ -696,6 +769,24 @@ class WooldridgeDiDResults(BaseResults):
             self.event_study_effects = result
             self.aggregation_weights["event_study"] = weights
 
+        screen = RoundingScreen(self._outcome_scale)
+        if type == "simple":
+            self._screen_overall(screen)
+        elif type == "group":
+            screen.rows(self.group_effects or {}, "group")
+        elif type == "calendar":
+            screen.rows(self.calendar_effects or {}, "period")
+        else:
+            screen.rows(self.event_study_effects or {}, "event")
+        screen.warn("WooldridgeDiD", ("overall", "group", "period", "event"))
+        kind = {"simple": "overall", "group": "group", "calendar": "period"}.get(type, "event")
+        rows = {
+            "group": self.group_effects,
+            "period": self.calendar_effects,
+            "event": self.event_study_effects,
+        }.get(kind)
+        # fit() has already told about the overall effect.
+        self._apply_lone_sides({kind: rows}, warn=type != "simple")
         return self
 
     def summary(self, alpha: Optional[float] = None) -> str:
@@ -948,19 +1039,12 @@ class WooldridgeDiDResults(BaseResults):
 
         from diff_diff.visualization import plot_event_study
 
-        effects = {k: v["att"] for k, v in (self.event_study_effects or {}).items()}
-        if weights == "cohort_share":
-            # Honor the fail-closed inference contract per paper Section
-            # 7.5: the conditional-on-shares SE understates unconditional
-            # uncertainty, so passing the finite SE into the plotter
-            # would let it render a normal-theory CI that contradicts
-            # the NaN inference fields the aggregate() helper produces.
-            # Pass NaN SEs so the plotter suppresses error bars / CI
-            # bands. Locked by ``test_plot_event_study_cohort_share_suppresses_error_bars``.
-            se = {k: float("nan") for k in (self.event_study_effects or {})}
-        else:
-            se = {k: v["se"] for k, v in (self.event_study_effects or {}).items()}
-        plot_event_study(effects=effects, se=se, alpha=self.alpha, **kwargs)
+        # Draws the stored intervals. A ``cohort_share`` aggregation stores NaN
+        # intervals (paper Section 7.5: its SE is conditional on the shares), so it
+        # gets none. This method shades no pre-periods unless asked to.
+        kwargs.setdefault("pre_periods", [])
+        kwargs.setdefault("alpha", self.alpha)
+        plot_event_study(self, **kwargs)
 
     def __repr__(self) -> str:
         n_gt = len(self.group_time_effects)

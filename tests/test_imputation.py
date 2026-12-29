@@ -15,6 +15,7 @@ from diff_diff.imputation import (
     ImputationDiDResults,
 )
 from diff_diff.survey import SurveyDesign
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
 # Shared test data generation
@@ -1928,7 +1929,7 @@ class TestImputationEdgeCases:
         assert np.isfinite(results.att)
 
         # Behavioral assertion: coercion applied — first_treat is now constant per unit
-        fit_df = est._fit_data["df"]
+        fit_df = results._aggregation_kit.bookkeeping["df"]
         bad_rows = fit_df[fit_df["unit"] == bad_unit]
         ft_vals = bad_rows["first_treat"].unique()
         assert (
@@ -2002,7 +2003,7 @@ class TestImputationEdgeCases:
         assert results.se > 0
 
         # Verify kept_cov_mask is stored and has one True + one False
-        mask = est._fit_data["kept_cov_mask"]
+        mask = results._aggregation_kit.bookkeeping["kept_cov_mask"]
         assert mask is not None
         assert mask.sum() == 1, f"Expected 1 kept covariate, got {mask.sum()}"
         assert len(mask) == 2
@@ -2084,8 +2085,9 @@ class TestImputationEdgeCases:
         )
         assert all(mask1)
 
-    def test_iterative_fe_warns_on_nonconvergence(self):
-        """Silent-failure audit axis B: _iterative_fe must warn when max_iter exhausts."""
+    def test_iterative_fe_warns_on_nonconvergence(self, monkeypatch):
+        """Silent-failure audit axis B: _iterative_fe must warn when nothing converges."""
+        refuse_fe_system(monkeypatch)
         rng = np.random.default_rng(42)
         n_units, n_periods = 8, 5
         units = np.repeat(np.arange(n_units), n_periods)

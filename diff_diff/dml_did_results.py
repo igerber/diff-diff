@@ -96,10 +96,10 @@ class DMLDiDResults(CallawaySantAnnaResults):
     n_folds : int
         Cross-fitting fold count K as REQUESTED (the configuration value).
     effective_n_folds : int, optional
-        The REALIZED fold count when it differs from ``n_folds`` — set only
-        when a coarse survey/cluster PSU design reduced K to the global PSU
-        count to preserve cluster cohesion (warned at fit); ``None``
-        otherwise.
+        The design-wide fold limit if the number of PSUs with positive
+        weight reduced ``n_folds``, otherwise ``None``. A survey cell can use
+        fewer folds. For PSU-cohesive survey fits, the count for each
+        successful draw is in ``cross_fit_diagnostics[(g, t)]["n_folds"]``.
     cross_fit_diagnostics : dict, optional
         Per-``(g, t)`` cross-fit diagnostics: per-stage fold losses and fit
         counts, ``p_hat``, propensity clip count, and the fold-seed
