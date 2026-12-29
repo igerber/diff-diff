@@ -1667,6 +1667,7 @@ class PowerAnalysis:
 
         # Also compute MDE and required N for reference
         mde = self._compute_mde_from_se(se)
+        treat_frac = n_treated / (n_treated + n_control)
         required_n = self._compute_required_n(
             effect_size,
             sigma,
@@ -1674,9 +1675,10 @@ class PowerAnalysis:
             n_post,
             rho,
             design,
-            n_treated / (n_treated + n_control),
+            treat_frac,
             deff=deff,
         )
+        required_n = sum(self._group_sizes(required_n, treat_frac))  # as sample_size() plans
 
         return PowerResults(
             power=power_val,
@@ -1695,8 +1697,28 @@ class PowerAnalysis:
             design=design,
         )
 
+    @staticmethod
+    def _group_sizes(n_total: int, treat_frac: float) -> Tuple[int, int]:
+        """Treated and control units of a plan, each rounded up, at least 2 per group."""
+        if n_total >= MAX_SAMPLE_SIZE:  # no finite plan: keep the total
+            n_treated = min(max(2, int(np.ceil(n_total * treat_frac))), n_total - 2)
+            return n_treated, n_total - n_treated
+        # round() absorbs float noise in the products (25 * 0.28 is 7.000000000000001).
+        n_treated, n_control = (
+            max(2, int(np.ceil(round(n_total * share, 9))))
+            for share in (treat_frac, 1 - treat_frac)
+        )
+        return n_treated, n_control
+
     def _power_from_se(self, effect_size: float, se: float) -> float:
         """Probability that the test rejects, given the effect and its standard error."""
+        if se == 0:  # no noise (sigma=0): an effect in the direction of the test is found
+            if effect_size == 0:
+                return self.alpha
+            return float(
+                self.alternative == "two-sided"
+                or (effect_size > 0) == (self.alternative == "greater")
+            )
         if self.alternative == "two-sided":
             z_alpha = stats.norm.ppf(1 - self.alpha / 2)
             # Power = P(reject | effect) = P(|Z| > z_alpha | effect)
@@ -1915,13 +1937,7 @@ class PowerAnalysis:
             effect_size, sigma, n_pre, n_post, rho, design, treat_frac, deff=deff
         )
 
-        n_treated = max(2, int(np.ceil(n_total * treat_frac)))
-        # Round each group up on its own, so neither loses a unit to the other
-        # (round() absorbs float noise in n_total * (1 - treat_frac)).
-        if n_total < MAX_SAMPLE_SIZE:
-            n_control = max(2, int(np.ceil(round(n_total * (1 - treat_frac), 9))))
-        else:
-            n_control = max(2, n_total - n_treated)
+        n_treated, n_control = self._group_sizes(n_total, treat_frac)
         n_total = n_treated + n_control
 
         # Compute actual power achieved
@@ -1936,10 +1952,7 @@ class PowerAnalysis:
         planned = effect_size
         if self.alternative != "two-sided":
             planned = abs(effect_size) if self.alternative == "greater" else -abs(effect_size)
-        if se > 0:
-            achieved = self._power_from_se(planned, se)
-        else:  # no noise (sigma=0): any effect is found
-            achieved = 1.0 if planned != 0 else self.alpha
+        achieved = self._power_from_se(planned, se)
 
         return PowerResults(
             power=achieved,

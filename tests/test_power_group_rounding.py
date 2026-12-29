@@ -32,3 +32,28 @@ def test_plan_without_noise_and_with_a_design_effect_below_one():
     with pytest.warns(UserWarning, match="deff") as caught:
         pa.sample_size(effect_size=5, sigma=10, deff=0.8)
     assert len(caught) == 1
+
+
+@pytest.mark.parametrize("effect,frac", [(0.5, 0.5), (0.45, 0.5), (0.5, 0.8), (3.55, 0.5)])
+def test_power_and_sample_size_agree_on_the_required_total(effect, frac):
+    pa = PowerAnalysis()
+    n_treated = round(100 * frac)
+    needed = pa.power(effect, n_treated, 100 - n_treated, sigma=1).required_n
+    assert needed == pa.sample_size(effect_size=effect, sigma=1, treat_frac=frac).required_n
+
+
+def test_float_noise_does_not_add_a_unit_to_either_group():
+    pa = PowerAnalysis()
+    plan = pa.sample_size(effect_size=1.78, sigma=1, treat_frac=0.28)
+    mirrored = pa.sample_size(effect_size=1.78, sigma=1, treat_frac=0.72)
+    assert (plan.n_treated, plan.n_control) == (mirrored.n_control, mirrored.n_treated) == (7, 18)
+
+
+@pytest.mark.parametrize(
+    "alternative,effect,expected",
+    [("two-sided", -1, 1.0), ("greater", 1, 1.0), ("greater", -1, 0.0), ("less", 0, 0.05)],
+)
+def test_power_without_noise(alternative, effect, expected):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert PowerAnalysis(alternative=alternative).power(effect, 5, 5, sigma=0).power == expected

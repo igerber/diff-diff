@@ -11,7 +11,7 @@ The tutorial covers closed-form and simulated power. Its claims:
 3. **Closed form and simulation agree for matching designs.** Power 85.1%
    against a simulated 83.0%; MDE 2.80 against 2.81; 32 units against a
    searched 35, with 79.5% simulated power at 32. The closed-form default of
-   one pre and one post period needs 63 units, a different design.
+   one pre and one post period needs 64 units, a different design.
 4. **Clustering.** Unclustered standard errors on the simulated panel average
    1.08, the value that counts the unit effect as noise; clustered ones 1.00.
 
