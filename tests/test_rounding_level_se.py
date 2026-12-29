@@ -335,22 +335,74 @@ class TestScreen:
 
 
 class TestNothingElseChanges:
-    @pytest.mark.parametrize("estimator", [dd.CallawaySantAnna, dd.TripleDifference])
-    def test_universal_base_bootstrap_on_noisy_data(self, estimator):
+    @pytest.mark.parametrize(
+        "estimator, kwargs",
+        [
+            (dd.CallawaySantAnna, {}),
+            (dd.TripleDifference, {"partition": "q"}),
+            (dd.DMLDiD, {"covariates": ["x"]}),
+            (dd.ContinuousDiD, {"dose": "dose"}),
+        ],
+    )
+    def test_universal_base_bootstrap_on_noisy_data(self, estimator, kwargs):
+        data = make_panel(noise=1.0, n=120)
+        data["dose"] = np.where(data.g > 0, np.exp(data.x), 0.0)
+        # Without period 5, e=-2 mixes cohort 6's reference with cohort 4's
+        # estimated pre-trend. Only e=-1 consists entirely of references.
+        data = data[data.period != 5]
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
             results = estimator(base_period="universal", n_bootstrap=60, seed=1).fit(
-                make_panel(noise=1.0),
-                **STAG,
-                **({"partition": "q"} if estimator is dd.TripleDifference else {}),
+                data, **STAG, **kwargs
             )
-            surface = results.aggregate("event_study")
+            rows = results.aggregate("event_study").to_dataframe().set_index("event_time")
         messages = [str(w.message) for w in record]
         assert not any(TEXT in m for m in messages)
-        # The reference rows' zero draws keep their own warning.
-        assert any("had non-finite or zero bootstrap SE" in m for m in messages)
+        assert not any("non-finite or zero" in m for m in messages)
         assert np.isfinite(results.p_value)
-        assert np.isfinite(surface.p_value).sum() >= len(surface.p_value) - 1
+        assert rows.loc[-1, "att"] == 0
+        assert rows.loc[-1, ["se", "p_value", "conf_int_lower", "conf_int_upper"]].isna().all()
+        assert rows.loc[-2, "se"] > 0
+        assert np.isfinite(rows.drop(-1)["p_value"]).all()
+
+    def test_balancing_leaves_only_a_reference_at_a_mixed_event_time(self):
+        data = make_panel(noise=1.0, n=120)
+        # Missing period 5 removes cohort 4 at e=1 and makes period 4
+        # the reference for cohort 6. Balancing at e=1 drops cohort 4.
+        results = dd.CallawaySantAnna(base_period="universal", n_bootstrap=60, seed=1).fit(
+            data[data.period != 5], **STAG
+        )
+        mixed = results.aggregate("event_study").to_dataframe().set_index("event_time")
+        assert mixed.loc[-2, "se"] > 0
+
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            balanced = results.aggregate("event_study", balance_e=1)
+        assert not any("non-finite or zero bootstrap SE" in str(w.message) for w in record)
+        row = balanced.to_dataframe().set_index("event_time").loc[-2]
+        assert row["is_reference"] and row["att"] == 0
+        assert np.isnan(row["se"])
+
+    @pytest.mark.parametrize("estimator", [dd.CallawaySantAnna, dd.ContinuousDiD])
+    def test_zero_se_still_warns_for_an_estimated_period(self, estimator):
+        data = make_panel(noise=1.0, cohorts=(0, 4))
+        data["dose"] = np.where(data.g > 0, np.exp(data.x), 0.0)
+        # Period 2 has exactly the same outcomes as the base period 3.
+        data.loc[data.period == 2, "y"] = data.loc[data.period == 3, "y"].to_numpy()
+        kwargs = {"dose": "dose"} if estimator is dd.ContinuousDiD else {}
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            results = estimator(base_period="universal", n_bootstrap=60, seed=1).fit(
+                data, **STAG, **kwargs
+            )
+            rows = results.aggregate("event_study").to_dataframe().set_index("event_time")
+        messages = [str(w.message) for w in record if "non-finite or zero" in str(w.message)]
+        assert messages
+        if estimator is dd.ContinuousDiD:
+            assert all("event study e=-2" in m for m in messages)
+        else:
+            assert all(m.startswith("1 effect(s)") for m in messages)
+        assert np.isnan(rows.loc[-2, "se"])
 
     @pytest.mark.parametrize("config", [{}, {"n_bootstrap": 60, "seed": 1}])
     def test_full_census(self, config):
