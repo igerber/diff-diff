@@ -220,6 +220,11 @@ def bspline_derivative_design_matrix(x, knots, degree, include_intercept=True):
         # mathematically well-defined degenerate case (single dose value
         # means no dose variation to differentiate), handled silently.
         pass
+    elif degree == 0:
+        # A step function: its derivative is 0 between the knots and does not
+        # exist at one. ``ContinuousDiD`` withholds the slopes of such a curve
+        # and says why, so there is nothing to report here.
+        pass
     else:
         failed_basis_indices = []
         for j in range(n_basis):

@@ -1240,6 +1240,16 @@ def _enough_df(df: float) -> bool:
     return bool(df >= _MIN_ERROR_DF * (1.0 - 1e-9))
 
 
+def _step_curve_message(num_knots: int) -> str:
+    """Why a degree-0 spline with interior knots reports no slope."""
+    return (
+        f"ContinuousDiD: degree=0 with {num_knots} interior knot(s) fits a step curve, one "
+        "average effect per dose bin. It jumps at the knots, so it has no slope there: "
+        "ACRT(d) and the overall ACRT are NaN. ATT(d) and the overall ATT are not affected. "
+        "Use degree=1 or higher to estimate ACRT (REGISTRY ContinuousDiD, Edge Cases)."
+    )
+
+
 def _new_withhold(n_grid: int) -> Dict[str, Any]:
     """Empty accumulator of the targets whose inference is withheld."""
     return {
@@ -2552,6 +2562,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         num_knots = 0 if self.treatment_type == "discrete" else self.num_knots
         knots, degree = build_bspline_basis(modelled_doses, degree=self.degree, num_knots=num_knots)
         num_knots = len(knots) - 2 * (degree + 1)
+        # Degree 0 with an interior knot is a step curve: it has no slope at a
+        # knot, and the 0 between knots describes the basis, not the data (#1266).
+        step_curve = self.treatment_type != "discrete" and degree == 0 and num_knots > 0
 
         # Unit-level survey design, built ONCE and threaded into the cell
         # control-variance rule and the analytical/bootstrap helpers (they
@@ -2826,6 +2839,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # A contributing cohort with a single dose has no identified slope:
             # withhold ACRT(d) and overall ACRT (same Deviation).
             dose_unsupported: Optional[Dict[str, Any]] = None
+            if step_curve:
+                warnings.warn(_step_curve_message(num_knots), UserWarning, stacklevel=2)
             if self.treatment_type != "discrete":
                 out_mask, dose_offenders = self._dose_support(
                     precomp, cell_weights, dvals, lowest_dose
@@ -2874,9 +2889,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 # Report only what the range, single-dose and truncation rules
                 # do not already withhold.
                 new_att = unid_att & ~out_mask
-                new_acrt = unid_acrt & ~out_mask & (not single)
-                new_glob = unid_glob and not single
-                new_glob_inf = unid_glob_inf and not unid_glob and not single
+                slopes_kept = not single and not step_curve
+                new_acrt = unid_acrt & ~out_mask & slopes_kept
+                new_glob = unid_glob and slopes_kept
+                new_glob_inf = unid_glob_inf and not unid_glob and slopes_kept
                 if (
                     unid_cohorts
                     and not truncated_cohorts
@@ -2903,11 +2919,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     or unid_acrt.any()
                     or unid_glob
                     or unid_glob_inf
+                    or step_curve
                 ):
+                    no_slope = bool(single) or step_curve
                     dose_unsupported = {
                         "att_d": out_mask | unid_att,
-                        "acrt_d": out_mask | bool(single) | unid_acrt,
-                        "acrt_glob": bool(single) or unid_glob,
+                        "acrt_d": out_mask | no_slope | unid_acrt,
+                        "acrt_glob": no_slope or unid_glob,
                         # Overall ACRT identified, but its dose-mix influence
                         # term is not: the estimate is kept, inference withheld.
                         "acrt_glob_inf": unid_glob_inf,
@@ -3528,6 +3546,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 clean_gt[gt]["acrt_d"] = np.where(u["acrt_d"], np.nan, r["acrt_d"])
                 if u["acrt_glob"]:
                     clean_gt[gt]["acrt_glob"] = np.nan
+            if step_curve:
+                clean_gt[gt]["acrt_d"] = np.full_like(
+                    np.asarray(clean_gt[gt]["acrt_d"], dtype=float), np.nan
+                )
+                clean_gt[gt]["acrt_glob"] = np.nan
             gap = r.get("_covariate_curve")
             if gap is not None:
                 # Note #19: the treated units do not identify these.
