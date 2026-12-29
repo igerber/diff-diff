@@ -8,7 +8,8 @@
   staggered timing, for every cell, event time, cohort, the overall effect and the simultaneous
   bands, and for the treatment row and column of `vcov`. Estimates do not change, and neither do fits
   without covariates or with too few units per side for treatment-covariate interactions.
-  - An exactly fitted panel whose effect depends on the covariates now has a standard error; it was NaN.
+  - A panel without noise whose effect depends on the covariates now has a standard error for the
+    affected effects; it was NaN. Staggered averages stay NaN when one of their cells has no variance.
   - `vcov_type="classical"` is unchanged: it takes the covariates of the sample as fixed. The
     documentation now says so, and which of its intervals are exact.
   - `LWDiDResults.wild_cluster_bootstrap()` holds the covariates fixed too. Its result is unchanged, and

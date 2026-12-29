@@ -166,7 +166,8 @@ the paper's printed influence function (Equation E.2) does not. ``"classical"``
 takes the covariates as fixed: its standard errors are for the ATT at the
 treated units' covariate mean in this sample, and are too small for the ATT in
 the population when the effect depends on the covariates.
-Averages over cohorts take the cohort shares as given.
+Averages over cells take their weights as given: the cohort shares and, when units
+miss periods, the share of each period within a cohort.
 
 Whether a ``"classical"`` interval has the *exact* t distribution is a separate
 question. It needs the classical error assumptions (independent units; normal
