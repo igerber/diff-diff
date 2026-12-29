@@ -6798,9 +6798,10 @@ class _SurveyEffects:
         inside = unit >= 0
         values = np.abs(values[inside]) if error else values[inside]
         totals = np.bincount(unit[inside], weights=values, minlength=len(self.form.diagonal))
-        if error:  # the scale last: its square can overflow
-            totals = totals * np.sqrt(np.maximum(self.form.weights, 0.0)) * self.form.scale
-        return float(np.linalg.norm(totals))
+        if not error:
+            return float(np.linalg.norm(totals))
+        size = np.linalg.norm(totals * np.sqrt(np.maximum(self.form.weights, 0.0)))
+        return float(size) * self.form.scale  # last, because its square can overflow
 
     def combine(self, name: Any, parts: Sequence[Any]) -> None:
         """Set the degrees of freedom of the effect ``name``, whose centered

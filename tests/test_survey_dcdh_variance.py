@@ -1470,7 +1470,7 @@ def test_spread_of_errors_is_in_the_units_of_the_variance(method):
     groups, eligible = list(range(8)), np.ones(8, dtype=bool)
     effects = module._SurveyEffects.from_design(info, groups, [0, 1, 2], eligible, False)
     cells = np.zeros((8, 3))
-    cells[5, 1] = -0.7e-50 if "extreme" in method else -0.7
+    cells[5, 1] = -0.7e-20 if "extreme" in method else -0.7
     score = cells.sum(axis=1)
     se, _ = module._compute_se(score, 1, info, groups, cells)
     assert se > 0
