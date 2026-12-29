@@ -2267,7 +2267,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if n_nonzero_dose_never_treated > 0:
             warnings.warn(
                 f"{n_nonzero_dose_never_treated} row(s) have '{first_treat}'=0 "
-                f"(never-treated) but nonzero '{dose}'; zeroing the dose. Pass "
+                f"(never-treated) but nonzero '{dose}' (or a missing one); zeroing the dose. Pass "
                 f"dose=0 for never-treated rows to avoid this coercion.",
                 UserWarning,
                 stacklevel=2,
