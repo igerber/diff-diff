@@ -1916,7 +1916,12 @@ class PowerAnalysis:
         )
 
         n_treated = max(2, int(np.ceil(n_total * treat_frac)))
-        n_control = max(2, n_total - n_treated)
+        # Round each group up on its own, so neither loses a unit to the other
+        # (round() absorbs float noise in n_total * (1 - treat_frac)).
+        if n_total < MAX_SAMPLE_SIZE:
+            n_control = max(2, int(np.ceil(round(n_total * (1 - treat_frac), 9))))
+        else:
+            n_control = n_total - n_treated
         n_total = n_treated + n_control
 
         # Compute actual power achieved
@@ -1926,8 +1931,19 @@ class PowerAnalysis:
         se = np.sqrt(variance)
         mde = self._compute_mde_from_se(se)
 
+        achieved = self._power(
+            effect_size=effect_size,
+            n_treated=n_treated,
+            n_control=n_control,
+            sigma=sigma,
+            n_pre=n_pre,
+            n_post=n_post,
+            rho=rho,
+            deff=deff,
+        ).power
+
         return PowerResults(
-            power=self.target_power,
+            power=achieved,
             mde=mde,
             required_n=n_total,
             effect_size=effect_size,
