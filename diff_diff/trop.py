@@ -35,6 +35,7 @@ from diff_diff._base import BaseEstimator
 from diff_diff.trop_global import TROPGlobalMixin
 from diff_diff.trop_local import (
     TROPLocalMixin,
+    _outcomes_in_fit,
     _setup_trop_data,
     _treated_cell_is_estimable,
 )
@@ -43,7 +44,13 @@ from diff_diff.trop_results import (
     TROPResults,
     _PrecomputedStructures,
 )
-from diff_diff.utils import safe_inference, validate_n_bootstrap, warn_if_not_converged
+from diff_diff.utils import (
+    RoundingScreen,
+    outcome_scale,
+    safe_inference,
+    validate_n_bootstrap,
+    warn_if_not_converged,
+)
 
 
 class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
@@ -941,6 +948,14 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
         # Compute test statistics
         df_trop = max(1, n_valid_treated - 1)
         t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha, df=df_trop)
+        in_fit = _outcomes_in_fit(
+            Y, D, treatment_effects, idx_to_unit, idx_to_period, unit_weight_arr
+        )
+        screen = RoundingScreen(outcome_scale([in_fit]))
+        se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
+        if screen.withheld:
+            bootstrap_dist = np.array([])  # its spread is the withheld SE
+        screen.warn("TROP", ("overall",))
 
         # Create results dictionaries
         unit_effects_dict = {idx_to_unit[i]: alpha_hat[i] for i in range(n_units)}
@@ -975,6 +990,7 @@ class TROP(TROPLocalMixin, TROPGlobalMixin, BaseEstimator):
             non_absorbing=self.non_absorbing,
         )
 
+        self.results_._headline_se_withheld = bool(screen.withheld)
         self.is_fitted_ = True
         return self.results_
 

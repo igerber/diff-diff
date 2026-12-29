@@ -6,14 +6,19 @@ of ``[1, X]`` of the comparison units. Outside it (a region without comparison
 units, a covariate that is constant among them) the counterfactual is not
 identified and the number depends on how the covariates are written. The rule
 and its limits are in ``docs/methodology/REGISTRY.md``, CallawaySantAnna, "Note
-(comparison units that do not cover the covariates)".
+(comparison units that do not cover the covariates)". Estimators that fit unit and time
+effects on untreated observations use :func:`uncovered_after_effects`; see ImputationDiD,
+"Note (treated observations that the untreated ones do not cover)".
 """
 
-from typing import Any, List, Optional, Sequence, Tuple
+import warnings
+from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
+import pandas as pd
 
 from diff_diff._dr_scores import _GRAM_RCOND, _OUTCOME_SOLVE_COND
+from diff_diff.utils import _FixedEffectSystem
 
 # ``skip_reason`` of a cell withheld by this check.
 UNCOVERED_COVARIATES = "uncovered_covariates"
@@ -24,6 +29,10 @@ _LEVEL_ROUNDING = 8.0 * float(np.finfo(np.float64).eps)
 # Largest deviation, in comparison standard deviations, put down to rounding of the
 # absent directions. Only extreme treated values next to near-copies get this far.
 _MAX_BASIS_ROUNDING = 1e-3
+
+# Relative size at which unit and time effects count as explaining a covariate fully,
+# as in ``utils.snap_absorbed_regressors``.
+_ABSORBED = 1e-10
 
 
 class ComparisonSupport:
@@ -52,36 +61,12 @@ class ComparisonSupport:
         self._constant = spread <= _LEVEL_ROUNDING * self._level
         self._varying = np.flatnonzero(~self._constant)
         self._spread = spread[self._varying]
-        self._absent = self._absent_directions(scaled[:, self._varying])
+        self._absent, self._basis_rounding = _absent_directions(scaled[:, self._varying])
         if self._absent is not None:
             # What the comparison units themselves deviate along these directions.
             steps = centered[:, self._varying] / self._spread
             self._own = np.abs(steps @ self._absent).max(axis=0)
         self.covers_everything = not self._constant.any() and self._absent is None
-
-    def _absent_directions(self, scaled: np.ndarray) -> Optional[np.ndarray]:
-        """Projector on the directions absent among the rows, or None if there are none."""
-        n, p = scaled.shape
-        if p == 0:
-            return None
-        design = scaled / np.linalg.norm(scaled, axis=0)
-        if n > p:
-            # Squared singular values: clearly full rank needs no factorization.
-            eigenvalues = np.linalg.eigvalsh(design.T @ design)
-            if eigenvalues[0] > _GRAM_RCOND * eigenvalues[-1]:
-                return None
-        _, sizes, directions = np.linalg.svd(np.linalg.qr(design, mode="r"), full_matrices=True)
-        sizes = np.concatenate([sizes, np.zeros(p - len(sizes))])
-        is_absent = sizes <= _OUTCOME_SOLVE_COND * sizes[0]
-        if not is_absent.any():
-            return None
-        # An absent direction is known up to rounding error along each present one,
-        # more so the smaller that one is. This gives a unit's error from it.
-        present = directions[~is_absent]
-        self._basis_rounding = _LEVEL_ROUNDING * p * present.T * (sizes[0] / sizes[~is_absent])
-        # The projector does not depend on the basis the SVD returns.
-        absent = directions[is_absent]
-        return absent.T @ absent
 
     def uncovered(self, X_treated: np.ndarray, weights: Optional[np.ndarray] = None) -> List[int]:
         """Positions of the covariates along which some treated unit is not covered."""
@@ -102,6 +87,7 @@ class ComparisonSupport:
             rounding = _LEVEL_ROUNDING * ((level[:, v] / self._spread) @ size)
             # A covariate without a part in a direction enters it with rounding error only.
             # Capped: beyond it the check cannot tell, and withholding is the safe side.
+            assert self._basis_rounding is not None
             basis = np.abs(steps @ self._basis_rounding).sum(axis=1, keepdims=True)
             rounding += np.minimum(basis, _MAX_BASIS_ROUNDING)
             violated = (
@@ -111,6 +97,31 @@ class ComparisonSupport:
             )
             outside[v] |= violated.any(axis=0)
         return np.flatnonzero(outside).tolist()
+
+
+def _absent_directions(scaled: np.ndarray) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Projector on the directions absent among the rows, and its rounding, or (None, None)."""
+    n, p = scaled.shape
+    if p == 0:
+        return None, None
+    design = scaled / np.linalg.norm(scaled, axis=0)
+    if n > p:
+        # Squared singular values: clearly full rank needs no factorization.
+        eigenvalues = np.linalg.eigvalsh(design.T @ design)
+        if eigenvalues[0] > _GRAM_RCOND * eigenvalues[-1]:
+            return None, None
+    _, sizes, directions = np.linalg.svd(np.linalg.qr(design, mode="r"), full_matrices=True)
+    sizes = np.concatenate([sizes, np.zeros(p - len(sizes))])
+    is_absent = sizes <= _OUTCOME_SOLVE_COND * sizes[0]
+    if not is_absent.any():
+        return None, None
+    # An absent direction is known up to rounding error along each present one,
+    # more so the smaller that one is. This gives a unit's error from it.
+    present = directions[~is_absent]
+    basis_rounding = _LEVEL_ROUNDING * p * present.T * (sizes[0] / sizes[~is_absent])
+    # The projector does not depend on the basis the SVD returns.
+    absent = directions[is_absent]
+    return absent.T @ absent, basis_rounding
 
 
 def _positive_weight_rows(X: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
@@ -138,6 +149,194 @@ def uncovered_covariates(
     """
     found = ComparisonSupport(X_comparison, w_comparison).uncovered(X_treated, w_treated)
     return covariate_names(found, names)
+
+
+class EffectCoverage(NamedTuple):
+    """Result of :func:`uncovered_after_effects`.
+
+    ``outside`` has one row per observation and one column per covariate: True
+    where the untreated observations do not cover the observation along that
+    covariate. None if the unit and time effects could not be computed.
+    """
+
+    outside: Optional[np.ndarray]
+
+
+def covered_rows(coverage: Optional[EffectCoverage], n: int) -> np.ndarray:
+    """Per observation: known to be covered.
+
+    True for all if nothing had to be checked (``coverage`` is None), False for all
+    if the check could not be done, so that a replicate then gives no standard error.
+    """
+    if coverage is None:
+        return np.ones(n, dtype=bool)
+    if coverage.outside is None:
+        return np.zeros(n, dtype=bool)
+    return ~coverage.outside.any(axis=1)
+
+
+def may_lack_directions(
+    demeaned: np.ndarray, kept: np.ndarray, weights: Optional[np.ndarray] = None
+) -> bool:
+    """Did the first stage drop a covariate, or can its solve have cut off a direction?
+
+    The solve can return finite coefficients for all covariates and still ignore a
+    combination of them. ``demeaned`` and ``weights`` are those of the solve.
+    """
+    if not kept.all():
+        return True
+    if weights is not None:
+        seen = weights > 0
+        demeaned = demeaned[seen] * np.sqrt(weights[seen])[:, None]
+    size = np.linalg.norm(demeaned, axis=0)
+    if not np.all(size > 0):
+        return True
+    design = demeaned / size
+    eigenvalues = np.linalg.eigvalsh(design.T @ design)
+    return not eigenvalues[0] > _GRAM_RCOND * eigenvalues[-1]
+
+
+def uncovered_after_effects(
+    X: np.ndarray,
+    unit: np.ndarray,
+    time: np.ndarray,
+    untreated: np.ndarray,
+    weights: Optional[np.ndarray] = None,
+    kept: Optional[np.ndarray] = None,
+) -> EffectCoverage:
+    """Which treated observations do the untreated ones not cover, net of unit and time effects?
+
+    For estimators that fit unit effects, time effects and covariates on untreated
+    observations and predict for treated ones. The rule and its limits are in
+    ``docs/methodology/REGISTRY.md``, ImputationDiD, "Note (treated observations
+    that the untreated ones do not cover)".
+
+    All arguments cover the same rows. Untreated rows of zero weight do not count.
+    The others count by their weight, as in the first stage, so that both see the same
+    directions.
+    ``kept`` marks the covariates that the first stage did not drop (default: all).
+    The result means nothing for a treated row whose unit and period the untreated
+    rows do not link (``_linked_through_untreated``).
+    """
+    X = np.asarray(X, dtype=np.float64)
+    untreated = np.asarray(untreated, dtype=bool)
+    base = untreated if weights is None else untreated & (np.asarray(weights) > 0)
+    outside = np.zeros(X.shape, dtype=bool)
+    if not base.any() or untreated.all():
+        return EffectCoverage(outside)
+
+    w = np.ones(int(base.sum())) if weights is None else np.asarray(weights, dtype=float)[base]
+    w = w / w.max()
+    root = np.sqrt(w)[:, None]
+    total = w.sum()
+
+    level = np.abs(X[base]).max(axis=0)
+    scaled = X - (w @ X[base]) / total
+    scaled = scaled - (w @ scaled[base]) / total
+    reach = np.abs(scaled[base]).max(axis=0)
+    constant = reach <= _LEVEL_ROUNDING * level
+    scale = np.where(constant, np.where(level > 0, level, 1.0), reach)
+    scaled = scaled / scale
+
+    unit_codes, units = pd.factorize(unit)
+    time_codes, times = pd.factorize(time)
+    system = _FixedEffectSystem(
+        [unit_codes[base], time_codes[base]],
+        [len(units), len(times)],
+        w,
+        10_000,
+        eliminate=0,
+    )
+    effects = np.empty_like(scaled)
+    for k in range(X.shape[1]):
+        found = system.effects(scaled[base, k])
+        if found is None:
+            return EffectCoverage(None)
+        effects[:, k] = found[0][unit_codes] + found[1][time_codes]
+    net = scaled - effects
+    size = np.abs(scaled) + np.abs(effects)
+    rounding = _LEVEL_ROUNDING * (np.maximum(level, np.abs(X)) / scale + size)
+
+    # Covariates that the effects explain fully among untreated rows.
+    spread = np.sqrt((w @ net[base] ** 2) / total)
+    spread_before = np.sqrt((w @ scaled[base] ** 2) / total)
+    spread_of_rounding = (root * rounding[base]).max(axis=0) * np.sqrt(len(w) / total)
+    absorbed = (spread <= _ABSORBED * spread_before) | (spread <= spread_of_rounding)
+    if kept is not None:
+        absorbed &= ~kept | (spread == 0)  # the first stage decides
+    moves = np.abs(net) > _OUTCOME_SOLVE_COND * np.maximum(size, spread_before)
+    moves &= np.abs(net) > 4.0 * rounding
+    outside[:, absorbed] = moves[:, absorbed]
+
+    # Combinations of the others that do not vary among untreated rows.
+    # The solve sees only the columns it kept, and may cut off more among them.
+    present = [~absorbed] if kept is None or kept.all() else [~absorbed, ~absorbed & kept]
+    for v in map(np.flatnonzero, present):
+        absent, basis_rounding = _absent_directions(root * net[np.ix_(base, v)])
+        if absent is not None:
+            assert basis_rounding is not None
+            parts = np.abs(absent)
+            steps = net[:, v] / spread[v]
+            component = np.abs(steps @ absent)
+            own = (root * component[base]).max(axis=0)
+            noise = (rounding[:, v] / spread[v]) @ parts
+            basis = np.abs(steps @ basis_rounding).sum(axis=1, keepdims=True)
+            noise += np.minimum(basis, _MAX_BASIS_ROUNDING)
+            # A part below the cutoff times the untreated spread is of no consequence.
+            terms = np.maximum(np.abs(steps), 1.0) @ parts
+            outside[:, v] |= (
+                (component > _OUTCOME_SOLVE_COND * terms)
+                & (component > noise)
+                & (component > (1.0 + _OUTCOME_SOLVE_COND) * own)
+            )
+    outside[untreated] = False
+    return EffectCoverage(outside)
+
+
+def leave_out_uncovered(
+    coverage: Optional[EffectCoverage],
+    linked: np.ndarray,
+    treated: np.ndarray,
+    weights: Optional[np.ndarray],
+    covariates: Optional[Sequence[Any]],
+    owner: str,
+    rank_deficient_action: str,
+) -> np.ndarray:
+    """``linked`` without the treated observations outside ``coverage``; reports them once.
+
+    ``coverage`` is None when nothing had to be checked. Observations of zero weight
+    are left out but not counted. Warns under ``rank_deficient_action="silent"`` too,
+    because effects are missing.
+    """
+    if coverage is None:
+        return linked
+    if coverage.outside is None:
+        warnings.warn(
+            f"{owner}: could not check whether the untreated observations cover the covariates "
+            "of the treated ones. If they do not, the estimates depend on how the covariates "
+            "are written.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return linked
+    counted = treated if weights is None else treated & (weights > 0)
+    judged = coverage.outside & (counted & linked)[:, None]
+    n_out = int(judged.any(axis=1).sum())
+    if n_out:
+        names = covariate_names(np.flatnonzero(judged.any(axis=0)).tolist(), covariates) or ()
+        message = (
+            f"{owner}: {n_out} of {int(counted.sum())} treated observations have no estimated "
+            "effect and are left out of all averages, because the untreated observations do not "
+            f"cover their covariates ({_listing(names, 10)}). These take values, or combinations "
+            "of values, that the untreated observations do not help to predict after unit and "
+            "time effects, for example a covariate that moves only after treatment. Without "
+            "such covariates the estimate covers these observations too, but is not adjusted for "
+            "them."
+        )
+        if rank_deficient_action == "error":
+            raise ValueError(message)
+        warnings.warn(message, UserWarning, stacklevel=3)
+    return linked & covered_rows(coverage, len(linked))
 
 
 def treatment_is_combination(treatment: np.ndarray, X: np.ndarray) -> bool:

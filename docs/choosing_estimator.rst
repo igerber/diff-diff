@@ -554,9 +554,10 @@ impute counterfactual Y(0) for treated observations, then aggregate.
    Callaway-Sant'Anna with never-treated controls, which restricts trends only from
    the period before each cohort's treatment.
 
-   On a patchy panel, estimates average the treated observations whose unit and
-   period are linked through untreated observations. Effects of the others are NaN,
-   with a warning.
+   Estimates average the treated observations whose unit and period are linked
+   through untreated observations and whose covariates these cover. Effects of the
+   others are NaN, with a warning. This happens on patchy panels, and with a
+   covariate that moves only after treatment.
 
 Two-Stage DiD
 ~~~~~~~~~~~~~
@@ -584,7 +585,7 @@ then regresses residuals on treatment indicators (stage 2).
 
    Point estimates are identical to ImputationDiD; the key difference is the
    variance estimator (GMM sandwich vs. conservative clustered). The same treated
-   observations are left out on a patchy panel.
+   observations are left out.
 
 Stacked DiD
 ~~~~~~~~~~~

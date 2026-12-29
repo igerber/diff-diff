@@ -117,6 +117,21 @@ produced it).
       ~ChangesInChangesResults.to_dict
       ~ChangesInChangesResults.uniform_bands
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+the ATT and to every quantile effect; a withheld quantile is left out of the
+maximum behind the critical value of ``uniform_bands()``. If the interquartile range
+of its draws is 0, the other quantiles are still scaled by their standard deviations.
+
+**Uniform bands.** ``uniform_bands()`` multiplies ``sup_t_crit`` by the scale that critical
+value was computed with: the interquartile range of a quantile's bootstrap draws over
+that of a standard normal or, when that range is 0 at any quantile, the standard
+errors. This is in general not the reported ``se``, so take the band from this method
+instead of building it from ``sup_t_crit * se``.
+
 Example Usage
 -------------
 
