@@ -2837,6 +2837,7 @@ class TestOutcomeFitHint:
         assert "more appropriate" in text  # appropriateness, not only efficiency
         assert "biased in some of them" in text  # two of the four designs, not all
         assert "less precise in every design" in text
+        assert "simulations where the nonlinear mean holds" in text  # not in all simulations
         assert "assumption" in text  # a different identifying assumption
         assert "recommended comparison" in text  # a comparison, not a switch
         # Never frame OLS as wrong / a link requirement or an automatic upgrade.

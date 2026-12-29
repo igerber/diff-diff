@@ -163,7 +163,7 @@ Two approaches:
 - [ ] Unit-level cluster-robust SEs
 - [ ] Delta-method SEs for aggregated ATTs
 - [ ] Panel bootstrap (unit resampling) as alternative inference
-- [ ] Four aggregation types: simple (all post-treatment cells; the paper's static effect is the event-study effect at `h = 0`), dynamic (event study), calendar, group
+- [ ] Four aggregation types: simple (all post-treatment cells; the paper's static effect is the event-study effect at `h = 0` with cohort-share weights, `aggregate("event_study", weights="cohort_share")`; the default cell weights can give another value on unbalanced panels), dynamic (event study), calendar, group
 - [ ] Pre-treatment testing: event-study and heterogeneous trends approaches (Section 4)
 - [ ] Support for both never-treated and all-eventually-treated designs (Section 7.1)
 - [ ] Treatment exit support (Section 7.2)

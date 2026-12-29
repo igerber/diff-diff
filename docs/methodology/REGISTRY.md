@@ -2261,11 +2261,12 @@ Untreated potential outcome paths are the same across all dose groups and the
 untreated group. Stronger than binary PT because it conditions on specific dose values.
 Identifies: `ATT(d|d)`, `ATT^{loc}`. Does NOT identify `ATT(d)`, `ACRT`, or cross-dose comparisons.
 
-**Strong Parallel Trends (SPT):** additionally, for all d in D,
+**Strong Parallel Trends (SPT):** for all d in D,
 `E[Y_t(d) - Y_{t-1}(0) | D > 0] = E[Y_t(d) - Y_{t-1}(0) | D = d]`.
 Given PT, equivalent to `ATT(d|d) = ATT(d)` for all d: no selection into dose groups on the
 basis of the average effect of the dose.
-Additionally identifies: `ATT(d)`, `ACRT(d)`, `ACRT^{glob}`, and cross-dose comparisons.
+Identifies: `ATT(d)`, `ACRT(d)`, `ACRT^{glob}`, and cross-dose comparisons. CGBS Theorem 3.3 uses SPT for this
+in place of PT, not on top of it.
 
 **Conditional assumptions (with covariates).** With `covariates=` the assumptions are those of CGBS's
 supplementary appendix SE.3, which hold given covariates `X`:
@@ -3543,7 +3544,7 @@ where `g(·)` is the link inverse (logistic or exp), `η_i` is the individual li
 - `never_treated`: Control pool restricted to never-treated units **on the OLS path only**. See the control-pool asymmetry Note below — on the nonlinear paths this setting does NOT restrict the comparison to never-treated units.
 
 *Edge cases:*
-- Single cohort (no staggered adoption): One cohort indicator remains, still with a separate effect for each post-treatment period (W2025 Eq. 5.10, p. 2562). With a never-treated group, one pre-treatment and one post-treatment period, a balanced panel and no covariates, the ATT of the unweighted OLS fit is the standard 2×2 DiD; logit and Poisson fits impose parallel trends on another scale and differ from it (W2023 Eqs. 2.17-2.19)
+- Single cohort (no staggered adoption): One cohort indicator remains, still with a separate effect for each post-treatment period (W2025 Eq. 5.10, p. 2562). With a never-treated group, one pre-treatment and one post-treatment period, a balanced panel and no covariates, the ATT of the unweighted OLS fit is the standard 2×2 DiD; logit and Poisson fits impose parallel trends on another scale and can differ from it (W2023 Eqs. 2.17-2.19)
 - Missing cohorts: Only cohorts observed in the data are included in interactions
 - Anticipation: When `anticipation > 0`, interactions include periods `t >= g - anticipation`
 - **Note:** Aggregation (simple/group/calendar) uses `t >= g` as the post-treatment threshold regardless of `anticipation`. Anticipation-window cells (g - anticipation <= t < g) are estimated but treated as pre-treatment placebos in aggregation, not included in overall ATT. This matches the standard post-treatment ATT definition; users who want anticipation cells in the aggregate should compute custom weighted averages from `group_time_effects`.

@@ -176,8 +176,8 @@ Given PT, SPT is equivalent to ATT(d|d) = ATT(d) for all d (pp. 12-13): no selec
 dose groups on the basis of the average effect of the dose. SPT alone does not imply it, because
 SPT does not require PT for every dose group.
 
-**Additionally identifies**: ATT(d), ACRT(d), ACRT^{glob}, and cross-dose
-comparisons have causal interpretation.
+**Identifies**: ATT(d), ACRT(d), ACRT^{glob}, and cross-dose comparisons have causal
+interpretation. Theorem 3.3 uses SPT for this in place of PT, not on top of it.
 
 ### Other assumptions
 
