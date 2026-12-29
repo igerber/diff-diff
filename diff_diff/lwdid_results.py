@@ -743,7 +743,13 @@ class LWDiDResults(BaseResults, AggregationMixin):
         ``estimation_method='reg'`` fit. ``alpha=None`` inherits the
         fitted confidence level. Result is cached and accessible via the
         ``bootstrap_pvalue`` property.
+
+        The bootstrap holds the covariates fixed. When the fit has
+        treatment-covariate interactions, a ``UserWarning`` says that the
+        sampling error of the treated covariate mean is left out.
         """
+        import warnings
+
         from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap as _wcb
 
         spec = self._replay_arrays("wild_cluster_bootstrap")
@@ -751,6 +757,16 @@ class LWDiDResults(BaseResults, AggregationMixin):
             raise ValueError(
                 "wild_cluster_bootstrap requires a clustered fit: construct "
                 "the estimator with cluster= and refit."
+            )
+        if self._fit_used_interactions(spec["treatment"], spec["controls"]):
+            warnings.warn(
+                "wild_cluster_bootstrap: the draws hold the covariates fixed, so the p-value "
+                "and interval leave out the sampling error of the treated covariate mean. The "
+                "interval is too narrow for the population ATT when the effect depends on the "
+                "covariates. For inference that includes it, use the fit's own standard error, "
+                "or refit with cluster= and n_bootstrap= for the cluster bootstrap.",
+                UserWarning,
+                stacklevel=2,
             )
         result = _wcb(
             spec["y"],

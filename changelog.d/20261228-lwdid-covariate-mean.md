@@ -1,0 +1,16 @@
+### Behavioral Changes
+- **`LWDiD(estimation_method="reg")` with covariates: standard errors include the uncertainty of the
+  treated units' covariate mean** (#1202): the ATT is evaluated at the covariate mean of the treated units, and the standard
+  error treated that mean as known, which is usually too small when the effect depends on the
+  covariates. In a simulation with 200 units and an effect that rises by 1 per
+  standard deviation of the covariate, the 95% interval covered the true ATT in 75% of samples; it now
+  does in 96%. This holds for `"hc1"` (the default), `"hc2"`, `"hc3"` and `cluster=`, with common and
+  staggered timing, for every cell, event time, cohort, the overall effect and the simultaneous
+  bands, and for the treatment row and column of `vcov`. Estimates do not change, and neither do fits
+  without covariates or with too few units per side for treatment-covariate interactions.
+  - An exactly fitted panel whose effect depends on the covariates now has a standard error; it was NaN.
+  - `vcov_type="classical"` is unchanged: its exact t inference is conditional on the covariates of
+    the sample. The documentation now says so.
+  - `LWDiDResults.wild_cluster_bootstrap()` holds the covariates fixed too. Its result is unchanged, and
+    it now warns when the fit has treatment-covariate interactions. The cluster bootstrap of a
+    common-timing fit (`cluster=` with `n_bootstrap`) includes the variation.

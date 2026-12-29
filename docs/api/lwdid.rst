@@ -159,6 +159,15 @@ the mean of covariates over treated units. The ATT is :math:`\hat{\beta}_1`.
 This is equivalent to separate regressions for treated and control groups
 (Equation 3.3, LW 2025).
 
+:math:`\bar{\mathbf{X}}_1` is an estimate, so when the effect depends on the
+covariates its sampling error is part of the uncertainty about the ATT. The
+standard errors with ``"hc1"``, ``"hc2"``, ``"hc3"`` and ``cluster=`` include it;
+the paper's printed influence function (Equation E.2) does not. ``"classical"``
+is exact *conditional on the covariates of the sample*: its interval is for the
+ATT at the treated units' covariate mean in this sample, and is too narrow for
+the ATT in the population when the effect depends on the covariates.
+Averages over cohorts take the cohort shares as given.
+
 Key Assumptions
 ---------------
 
@@ -556,6 +565,14 @@ the replayed statistic equals ``.att`` before caching a p-value — so
 They are defined for common-timing ``estimation_method='reg'`` fits
 (``wild_cluster_bootstrap`` additionally requires a ``cluster=`` fit);
 use the standalone module functions above for generic arrays.
+
+The wild cluster bootstrap holds the covariates fixed. When the fit has
+treatment-covariate interactions, the method therefore warns that its p-value
+and interval leave out the sampling error of the treated covariate mean. The
+fit's own clustered standard error includes it, and so does the cluster
+bootstrap of the overall effect with common timing (``cluster=`` with
+``n_bootstrap``). The multiplier bootstrap of the event study uses the scores of ``vcov_type``, so
+with ``"classical"`` it leaves that error out.
 
 
 Empirical Applications

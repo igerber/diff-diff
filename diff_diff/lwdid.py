@@ -482,6 +482,11 @@ class LWDiD(BaseEstimator):
         over cells only if they all have the same units.
         'hc2': leverage-corrected (u_i^2 / (1-h_ii))
         'hc3': jackknife-style leverage correction (u_i^2 / (1-h_ii)^2)
+        With covariates, every option but 'classical' counts the sampling error
+        of the treated units' covariate mean, at which the ATT is evaluated.
+        'classical' is conditional on the covariates of the sample: its interval
+        is for the ATT at that mean, and is too narrow for the population
+        ATT when the effect depends on the covariates.
         The full set applies to ``estimation_method='reg'`` only:
         'ipw'/'dr'/'psm' accept 'hc1' alone (the influence-function
         variance on ipw/dr; psm reports NaN inference - see below).
@@ -3242,6 +3247,11 @@ class LWDiD(BaseEstimator):
         both N_treated > K+1 and N_control > K+1, unless ``separate_slopes``
         says whether to include it.
 
+        With the interaction, the ATT depends on X_bar_1, which is estimated
+        too. The variance includes that (:meth:`_add_covariate_mean`), except
+        with ``vcov_type="classical"``, whose exact t inference is conditional
+        on the covariates.
+
         Parameters
         ----------
         y : ndarray of shape (n,)
@@ -3270,6 +3280,7 @@ class LWDiD(BaseEstimator):
         """
         # Build design matrix: [intercept, treatment, controls, interaction]
         parts = [np.ones((n_obs, 1)), treatment.reshape(-1, 1)]
+        interaction = None
         if controls_matrix is not None:
             parts.append(controls_matrix)
             # Add D*(X - X_bar_1) interaction term when sample sizes permit
@@ -3360,19 +3371,63 @@ class LWDiD(BaseEstimator):
         used_scales[used_scales == 0] = 1.0
         X_scaled = X_used / used_scales
         xtx_inv = np.linalg.pinv(X_scaled.T @ X_scaled) / np.outer(used_scales, used_scales)
-        influence = self._finalize_influence(
-            self._ols_treatment_influence(
+
+        def score(index: int) -> np.ndarray:
+            return self._ols_treatment_influence(
                 X_used,
                 xtx_inv,
                 residuals,
                 n_obs,
                 n_params_effective,
                 cluster_ids,
-                coef_index=coef_index,
-            ),
-            se,
-        )
+                coef_index=index,
+            )
+
+        treatment_score = score(coef_index)
+        if interaction is not None and self.vcov_type != "classical" and np.isfinite(se):
+            slopes = np.nan_to_num(coefs[-interaction.shape[1] :])  # a dropped column is NaN
+            scores = np.column_stack([score(j) for j in range(X_used.shape[1])])
+            treatment_score, se, vcov = self._add_covariate_mean(
+                interaction @ slopes, treatment, scores, coef_index, ~nan_mask, vcov, cluster_ids
+            )
+        influence = self._finalize_influence(treatment_score, se)
         return att, se, coefs, vcov, n_params_effective, influence
+
+    @staticmethod
+    def _add_covariate_mean(
+        deviation: np.ndarray,
+        treatment: np.ndarray,
+        scores: np.ndarray,
+        coef_index: int,
+        kept: np.ndarray,
+        vcov: np.ndarray,
+        cluster_ids: Optional[np.ndarray],
+    ) -> Tuple[np.ndarray, float, np.ndarray]:
+        r"""Add the sampling error of the treated covariate mean to the ATT variance.
+
+        The ATT coefficient is the difference between the two fitted lines at
+        :math:`\bar X_1`, so treated unit i also moves it by
+        :math:`(X_i - \bar X_1)'\hat\delta / N_1` (``deviation / N_1``), with
+        :math:`\hat\delta` the interaction slopes. This is scaled as the variance of
+        a mean, by N_1/(N_1-1), or by G/(G-1) with clusters.
+
+        ``scores`` holds the influence contributions of the kept coefficients
+        (columns ``kept`` of the full design). Returns the ATT's contributions, its
+        standard error, and ``vcov`` with the ATT row and column recomputed; the
+        other coefficients do not depend on :math:`\bar X_1`.
+        """
+        from diff_diff.lwdid_staggered import _effective_influence
+
+        n_treated = int(treatment.sum())
+        n_draws = n_treated if cluster_ids is None else len(np.unique(cluster_ids))
+        scores = scores.copy()
+        scores[:, coef_index] += deviation / n_treated * np.sqrt(n_draws / (n_draws - 1))
+        summed = _effective_influence(scores, cluster_ids)
+        row = summed.T @ summed[:, coef_index]
+        vcov = vcov.copy()
+        vcov[1, kept] = row
+        vcov[kept, 1] = row
+        return scores[:, coef_index], float(np.sqrt(row[coef_index])), vcov
 
     @staticmethod
     def _draw_att(X: np.ndarray, y: np.ndarray) -> float:
