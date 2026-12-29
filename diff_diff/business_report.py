@@ -2154,10 +2154,11 @@ def _build_caveats(
                 or "pretrends_power:" in lower
                 or lower.startswith("parallel_trends:")
             ):
+                late = _LATE_PRE_PERIODS in msg
                 caveats.append(
                     {
-                        "severity": "warning" if _LATE_PRE_PERIODS in msg else "info",
-                        "topic": "diagnostic_warning",
+                        "severity": "warning" if late else "info",
+                        "topic": "treated_pre_periods" if late else "diagnostic_warning",
                         "message": msg,
                     }
                 )
@@ -2939,17 +2940,21 @@ def _render_summary(schema: Dict[str, Any]) -> str:
 
     # Highest-severity caveat (if any).
     caveats = schema.get("caveats", [])
-    # A design deviation already has its own sentence above; the small-sample
-    # caution qualifies the pre-trend verdict above, so it always shows, beside
-    # the first other warning.
+    # A design deviation already has its own sentence above. The small-sample
+    # caution and treated periods in the test qualify the pre-trend verdict
+    # above, so they always show, beside the first other warning.
     warning_caveats = [
         c
         for c in caveats
         if c.get("severity") == "warning" and c.get("topic") != "design_deviation"
     ]
-    small_sample = [c for c in warning_caveats if c.get("topic") == "pretrends_small_sample"]
-    others = [c for c in warning_caveats if c not in small_sample]
-    for caveat in small_sample + others[:1]:
+    on_verdict = [
+        c
+        for c in warning_caveats
+        if c.get("topic") in ("treated_pre_periods", "pretrends_small_sample")
+    ]
+    others = [c for c in warning_caveats if c not in on_verdict]
+    for caveat in on_verdict + others[:1]:
         sentences.append(f"Caveat: {caveat.get('message')}")
 
     return " ".join(s for s in sentences if s)

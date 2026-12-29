@@ -1176,6 +1176,14 @@ class TestReportPrePeriods:
             for text in (report.summary(), report.full_report()):
                 assert "from the first treatment on" in text
 
+    def test_another_caveat_does_not_hide_treated_periods(self):
+        d = self.data()
+        d.loc[d["treated"] == 1, "first"] = 4
+        report = self.report(d, BusinessReport, pre_periods=range(6), first_treat="first")
+        report._results.n_treated = 3
+        text = report.summary()
+        assert "from the first treatment on" in text and "Only 3 treated" in text
+
     def test_diagnostics_object_wins(self):
         d = self.data()
         given = self.report(d, pre_periods=range(4))
