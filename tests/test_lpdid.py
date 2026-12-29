@@ -2334,6 +2334,26 @@ def test_absorbed_nested_effects_do_not_count_as_parameters(init_kwargs, fit_kwa
         np.testing.assert_allclose(nested[column], finest_only[column], rtol=1e-8)
 
 
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("absorb", [["city"], ["city", "county"]])
+@pytest.mark.parametrize("survey", [None, SurveyDesign(weights="w")])
+def test_no_residual_row_gives_no_standard_error(absorb, survey):
+    # 8 rows and rank 8: only units 0 and 1 share a city, and one of them is treated.
+    d = pd.DataFrame({"unit": np.repeat(np.arange(8), 2), "time": np.tile([1, 2], 8), "w": 1.0})
+    d["city"] = np.array([0, 0, 1, 2, 3, 4, 5, 6])[d["unit"]]
+    d["county"] = d["city"] // 2
+    d["treated"] = (d["unit"].isin([1, 5, 6, 7]) & (d["time"] == 2)).astype(int)
+    d["y"] = np.random.default_rng(0).normal(size=16) + 3 * d["treated"]
+
+    fit = LPDiD(pre_window=0, post_window=0).fit(
+        d, "y", "unit", "time", "treated", absorb=absorb, survey_design=survey, only_event=True
+    )
+
+    row = fit.event_study.set_index("horizon").loc[0]
+    assert np.isfinite(row["coefficient"])
+    assert row[["se", "t_stat", "p_value", "conf_low", "conf_high"]].isna().all()
+
+
 def test_redundant_dummies_stay_when_they_span_the_treatment():
     # The third column repeats the treatment column: no drop can identify the effect.
     design = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 1.0]])

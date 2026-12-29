@@ -1321,7 +1321,8 @@ class LPDiD(BaseEstimator):
         # NaN. Fail closed on a genuinely under-identified sample (n_obs <= k_kept,
         # singular X'WX -> compute_survey_vcov raises) or an unidentified design-based
         # variance (e.g. all strata removed by lonely_psu='remove' -> NaN meat).
-        if kept[1]:
+        # With no residual row the residuals are rounding error, and so is their variance.
+        if kept[1] and np.count_nonzero(weights > 0) > np.count_nonzero(kept):
             try:
                 vcov = compute_survey_vcov(design[:, kept], residuals, resolved)
                 treat_pos = int(kept[:1].sum())  # treatment's index among kept columns
