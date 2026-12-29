@@ -1000,6 +1000,54 @@ class TestBootstrapClusterLevel:
         assert r_unit.se != r_region.se
 
 
+@pytest.mark.parametrize(
+    "method, inference",
+    [
+        ("ols", "analytical"),
+        ("ols", "bootstrap"),
+        ("ols", "survey"),
+        ("logit", "analytical"),
+        ("logit", "survey"),
+        ("poisson", "analytical"),
+        ("poisson", "survey"),
+    ],
+)
+def test_cluster_column_with_an_empty_name(method, inference):
+    """cluster="" names a column; it must not fall back to the unit."""
+    from diff_diff.survey import SurveyDesign
+
+    rng = np.random.default_rng(0)
+    unit, time = np.repeat(np.arange(120), 5), np.tile(np.arange(1, 6), 120)
+    cohort = np.array([0, 3, 4])[unit % 3]
+    region = unit // 3 % 10
+    shock = rng.normal(scale=0.6, size=(10, 6))[region, time]
+    y = (shock + 0.4 * ((cohort > 0) & (time >= cohort)) + rng.logistic(size=600) > 0).astype(int)
+    df = pd.DataFrame(
+        {"unit": unit, "time": time, "cohort": cohort, "y": y, "w": 1.0, "region": region}
+    )
+    df[""] = df["region"]
+
+    empty, named, by_unit = (
+        WooldridgeDiD(
+            method=method,
+            cluster=cluster,
+            n_bootstrap=49 if inference == "bootstrap" else 0,
+            seed=0,
+        ).fit(
+            df,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="cohort",
+            survey_design=SurveyDesign(weights="w") if inference == "survey" else None,
+        )
+        for cluster in ("", "region", "unit")
+    )
+
+    assert empty.se == named.se
+    assert empty.se != by_unit.se
+
+
 class TestNonlinearRankDeficiency:
     """Regression test: rank-deficient logit/Poisson must produce finite SEs
     for estimable ATT cells when columns are dropped."""
