@@ -5681,7 +5681,7 @@ def _replicate_group_psus(
         return codes
     present, cell = np.unique(group[rows], return_inverse=True)
     # Columns with scale zero are not in the variance and cannot tell PSUs apart
-    unit, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
+    unit, _, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
     of_group = np.bincount(cell, weights=weights[rows])
 
     def factor(r: int) -> np.ndarray:
@@ -6624,11 +6624,13 @@ class _VarianceForm(NamedTuple):
     """The reported variance as a quadratic form in the totals of the survey
     units: the matrix ``diag(diagonal) + left @ right.T``. With replicate
     weights ``left`` and ``right`` are the same dense array and ``diagonal``
-    is zero, else they are sparse."""
+    is zero, else they are sparse. The matrix times ``scale ** 2`` is in the
+    units of the variance."""
 
     diagonal: np.ndarray
     left: Any
     right: Any
+    scale: float = 1.0
 
     @property
     def weights(self) -> np.ndarray:
@@ -6697,6 +6699,7 @@ class _SurveyEffects:
         cell_psu: np.ndarray,
         eligible: np.ndarray,
         form: _VarianceForm,
+        bootstrap: bool = False,
     ) -> None:
         # Unit of each group's score: one column when no group changes its
         # PSU, else one per period.
@@ -6704,7 +6707,7 @@ class _SurveyEffects:
         high = cell_psu.max(axis=1)
         self.by_period = not (low >= high)[eligible].all()
         self.unit = cell_psu if self.by_period else high[:, None]
-        self.form = form
+        self.form, self.bootstrap = form, bootstrap
         self.df: Dict[Any, float] = {}
         self.omitted: Dict[Any, float] = {}
         # Labels of the withheld effects, in the order of the result rows: those
@@ -6742,13 +6745,13 @@ class _SurveyEffects:
             )
         elif _variance_replicate_columns(resolved) is not None:
             cell = pd.factorize(g[rows] * len(all_periods) + t[rows])[0]
-            unit, deviations = _replicate_units(resolved, rows, cell, weights[rows])
+            unit, deviations, scale = _replicate_units(resolved, rows, cell, weights[rows])
             codes = unit[cell]
-            form = _VarianceForm(np.zeros(deviations.shape[0]), deviations, deviations)
+            form = _VarianceForm(np.zeros(deviations.shape[0]), deviations, deviations, scale)
         else:
             return None
         cell_psu[g[rows], t[rows]] = codes
-        return cls(cell_psu, eligible, form)
+        return cls(cell_psu, eligible, form, bootstrap)
 
     def cohorts(
         self,
@@ -6782,24 +6785,21 @@ class _SurveyEffects:
         self._set_df(name, [(level, result)])
         return result
 
-    def contributions(
-        self, score: np.ndarray, cells: np.ndarray, eligible: np.ndarray, bound: bool = False
-    ) -> np.ndarray:
-        """What enters the reported variance of a score, given per group and
-        per cell for the ``eligible`` groups: the total of each PSU, or with
-        replicate weights the deviation of each replicate. ``bound`` adds up
-        magnitudes instead, to bound the rounding error of the result."""
+    def spread(
+        self, score: np.ndarray, cells: np.ndarray, eligible: np.ndarray, error: bool = False
+    ) -> float:
+        """The root sum of squares of the PSU totals of a score, given per
+        group and per cell for the ``eligible`` groups: the spread of its
+        multiplier bootstrap. With ``error``, the standard error that
+        independent errors as large as the score itself have in the reported
+        variance."""
         values = cells if self.by_period else score[:, None]
-        unit, left = self.unit[eligible], self.form.left
-        if bound:
-            values = np.abs(values)
+        unit = self.unit[eligible]
         inside = unit >= 0
-        totals = np.bincount(
-            unit[inside], weights=values[inside], minlength=len(self.form.diagonal)
-        )
-        if isinstance(left, np.ndarray):
-            totals = (np.abs(left) if bound else left).T @ totals
-        return np.asarray(totals)
+        values = np.abs(values[inside]) if error else values[inside]
+        weights = self.form.scale**2 * np.maximum(self.form.weights, 0.0) if error else 1.0
+        totals = np.bincount(unit[inside], weights=values, minlength=len(self.form.diagonal))
+        return float(np.sqrt((weights * totals**2).sum()))
 
     def combine(self, name: Any, parts: Sequence[Any]) -> None:
         """Set the degrees of freedom of the effect ``name``, whose centered
@@ -7225,12 +7225,12 @@ def _replicate_units(
     cell: np.ndarray,
     weights: np.ndarray,
     compare: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, Any]:
+) -> Tuple[np.ndarray, Any, float]:
     """Survey units of a replicate design, for the cells ``cell`` of its
-    ``rows``. Returns the unit of each cell and, per unit and replicate, what
-    one unit of score adds to the root of the replicate's term in the variance,
+    ``rows``. Returns the unit of each cell; per unit and replicate, what one
+    unit of score adds to the root of the replicate's term in the variance,
     up to a common constant: the largest is between 1/2 and 1, so that powers
-    of these terms neither overflow nor underflow.
+    of these terms neither overflow nor underflow; and that constant.
 
     A cell enters a replicate with its weight-averaged factor. Two cells agree
     when their factors differ by at most ``_SAME_FACTOR`` of the larger one in
@@ -7256,9 +7256,10 @@ def _replicate_units(
         return np.bincount(cell, weights=factor) / w_cell
 
     columns = active[np.asarray((all_weights > 0).any(axis=0))[active]]
-    scale = np.ones(len(columns))
+    scale, constant = np.ones(len(columns)), 1.0
     for f in _replicate_term_factors(resolved, np.ones(n_rep, dtype=bool), n_rep):
-        scale = scale * np.sqrt(f[columns] / (f[columns].max(initial=0.0) or 1.0))
+        largest = float(f[columns].max(initial=0.0)) or 1.0
+        scale, constant = scale * np.sqrt(f[columns] / largest), constant * np.sqrt(largest)
     # First split at gaps between neighbours, one replicate at a time: cells that
     # agree are never separated here.
     unit = np.zeros(n_cells, dtype=np.int64)
@@ -7303,7 +7304,7 @@ def _replicate_units(
     deviations = (deviations - center[:, None]) * scale
     # A power of two, which leaves the digits as they are.
     exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
-    return unit, np.ldexp(deviations, -exponent)
+    return unit, np.ldexp(deviations, -exponent), float(np.ldexp(constant, exponent))
 
 
 def _warns_few_controls(few: Tuple[int, int], total: int, any_share: bool = False) -> bool:
@@ -8094,10 +8095,12 @@ def _cumulated_effect_se(
     switchers, so one standard error of the sum contains the covariance
     between horizons. Also returns whether the components cancel in the sum,
     and the centered score, per group and, in survey fits, per cell. They
-    cancel when what enters the variance (the group scores, in survey fits
-    ``_SurveyEffects.contributions``) has at most ``_DELTA_CANCEL_RTOL`` times
-    the norm of the largest component, or is within the rounding error of the
-    scores before centering.
+    cancel when the standard error of the sum is at most
+    ``_DELTA_CANCEL_RTOL`` times the largest one of a component, all with the
+    cohorts of the sum, or within the rounding error of the scores before
+    centering. The multiplier bootstrap of a survey fit ignores strata and
+    FPC, so there ``_SurveyEffects.spread`` takes the place of the standard
+    error.
     """
     eligible = cohorts.eligible
 
@@ -8122,10 +8125,28 @@ def _cumulated_effect_se(
             None if cells is None else _cohort_recenter_per_period(cells, cohorts),
         )
 
-    def entering(score: np.ndarray, cells: Any, bound: bool = False) -> float:
-        if survey_effects is not None:
-            score = survey_effects.contributions(score, cells, eligible, bound)
-        return float(np.linalg.norm(score))
+    def standard_error(score: np.ndarray, cells: Optional[np.ndarray]) -> Any:
+        return _compute_se(
+            U_centered=score,
+            divisor=divisor,
+            obs_survey_info=obs_survey_info,
+            eligible_groups=eligible_groups,
+            U_centered_per_period=cells,
+        )
+
+    def spread(score: np.ndarray, cells: Any) -> float:
+        if survey_effects is not None and survey_effects.bootstrap:
+            return survey_effects.spread(score, cells, eligible) / divisor
+        # NaN: zero variance, or none for any score of this design.
+        return float(np.nan_to_num(standard_error(score, cells)[0]))
+
+    def rounding_error(score: np.ndarray, cells: Any) -> float:
+        size = (
+            float(np.linalg.norm(score))
+            if survey_effects is None
+            else survey_effects.spread(score, cells, eligible, error=True)
+        )
+        return 8 * np.finfo(float).eps * size / divisor
 
     centered, per_period = center(
         total([scores[k][0] for k in horizons])[eligible],
@@ -8141,18 +8162,12 @@ def _cumulated_effect_se(
         for k in horizons:
             score, cells = scores[k]
             part = (score[eligible], None if cells is None else cells[eligible])
-            largest = max(largest, entering(*center(*part)))
-            rounding += 8 * np.finfo(float).eps * entering(*part, bound=True)
-        cancels = largest > 0 and entering(centered, per_period) <= max(
+            largest = max(largest, spread(*center(*part)))
+            rounding += rounding_error(*part)
+        cancels = largest > 0 and spread(centered, per_period) <= max(
             _DELTA_CANCEL_RTOL * largest, rounding
         )
-    se, n_valid = _compute_se(
-        U_centered=centered,
-        divisor=divisor,
-        obs_survey_info=obs_survey_info,
-        eligible_groups=eligible_groups,
-        U_centered_per_period=per_period,
-    )
+    se, n_valid = standard_error(centered, per_period)
     if n_valid is not None and replicate_n_valid_list is not None:
         replicate_n_valid_list.append(n_valid)
     return se, cancels, centered, per_period

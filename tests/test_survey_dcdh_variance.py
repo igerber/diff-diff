@@ -563,7 +563,7 @@ def test_quadratic_form_is_the_replicate_variance(method, mse):
     )
     resolved = design.resolve(data)
     cell = data["psu"].to_numpy()
-    unit, terms = _replicate_units(
+    unit, terms, _ = _replicate_units(
         resolved, np.arange(21), cell, np.asarray(resolved.weights, dtype=float)
     )
     assert unit[2] == unit[3] and len(set(unit)) == 6
@@ -624,7 +624,7 @@ def _units(factors):
     data, design = _replicates(
         pd.DataFrame({"psu": np.arange(n), "pw": 1.0}), np.asarray(factors), replicate_method="JK1"
     )
-    unit, terms = _replicate_units(design.resolve(data), np.arange(n), np.arange(n), np.ones(n))
+    unit, terms, _ = _replicate_units(design.resolve(data), np.arange(n), np.arange(n), np.ones(n))
     return unit, terms[unit]
 
 
@@ -655,7 +655,7 @@ def test_a_difference_of_exactly_the_tolerance_does_not_depend_on_row_order(fact
         data, design = _replicates(
             pd.DataFrame({"psu": cell, "pw": w}), reps, replicate_method="JK1"
         )
-        unit, _ = _replicate_units(design.resolve(data), np.arange(8), cell, w)
+        unit, _, _ = _replicate_units(design.resolve(data), np.arange(8), cell, w)
         assert unit[0] == unit[1], order
 
 
@@ -1400,7 +1400,7 @@ def test_replicate_memory_follows_one_column():
     ).resolve(data)
     tracemalloc.start()
     try:
-        unit, terms = _replicate_units(resolved, cells, cells, np.ones(n))
+        unit, terms, _ = _replicate_units(resolved, cells, cells, np.ones(n))
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -1433,3 +1433,39 @@ def test_degrees_of_freedom_with_one_large_psu(n):
     small = 2 * ((n + 1) / 30) ** 2 * 30 / 29
     expected = (large + 29 * small) ** 2 / (large**2 + 29 * small**2)
     assert _satterthwaite_df([(coef, cohorts)], unit) == pytest.approx(expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("method", ["taylor", "JK1", "BRR"])
+def test_spread_of_errors_is_in_the_units_of_the_variance(method):
+    """For a score in one PSU, ``_SurveyEffects.spread`` gives the SE."""
+    from diff_diff import chaisemartin_dhaultfoeuille as module
+
+    data = pd.DataFrame({"g": np.repeat(np.arange(8), 3), "t": np.tile(np.arange(3), 8), "w": 2.0})
+    if method == "taylor":
+        data["h"], data["n"] = data["g"] // 4, 10
+        design = SurveyDesign(weights="w", psu="g", strata="h", fpc="n")
+    else:
+        g = data["g"].to_numpy()[:, None]
+        factors = (
+            np.where(g == np.arange(8), 0.0, 8 / 7)
+            if method == "JK1"
+            else np.random.default_rng(0).choice([0.0, 2.0], (8, 12))[g[:, 0]]
+        )
+        names = [f"r{k}" for k in range(factors.shape[1])]
+        data = pd.concat([data, pd.DataFrame(2.0 * factors, columns=names)], axis=1)
+        design = SurveyDesign(weights="w", replicate_weights=names, replicate_method=method)
+    info = {
+        "resolved": design.resolve(data),
+        "group_ids": data["g"].to_numpy(),
+        "time_ids": data["t"].to_numpy(),
+        "weights": data["w"].to_numpy(),
+        "periods": np.arange(3),
+    }
+    groups, eligible = list(range(8)), np.ones(8, dtype=bool)
+    effects = module._SurveyEffects.from_design(info, groups, [0, 1, 2], eligible, False)
+    cells = np.zeros((8, 3))
+    cells[5, 1] = -0.7
+    score = cells.sum(axis=1)
+    se, _ = module._compute_se(score, 1, info, groups, cells)
+    assert se > 0
+    assert effects.spread(score, cells, eligible, error=True) == pytest.approx(se, rel=1e-9)

@@ -14000,6 +14000,91 @@ class TestCumulatedTrendEffectSE:
             )
             assert np.isfinite(rows[2]["conf_int"]).all()
 
+    @staticmethod
+    def _stratified_fit(first, last, n_psu, fpc=None, lonely="remove", **est):
+        """24 treated and 24 untreated groups, each its own PSU. The noise of
+        ``first`` (period 3) cancels at horizon 2, that of ``last`` does not.
+        ``n_psu`` holds the PSUs per stratum, in the order of the groups."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"00011": 24, "00000": 24}).assign(pw=1.0)
+        g, t = data["group"], data["period"]
+        data["outcome"] = np.select([t == 3, t == 4], [first[g], last[g]], 0.0)
+        data["stratum"] = np.repeat(np.arange(len(n_psu)), n_psu)[g]
+        if fpc is not None:
+            data["fpc"] = np.repeat(fpc, n_psu)[g]
+        design = SurveyDesign(
+            weights="pw",
+            psu="group",
+            strata="stratum",
+            fpc=None if fpc is None else "fpc",
+            lonely_psu=lonely,
+        )
+        r, messages = _ms_fit(
+            data, L_max=2, est_kwargs=est, trends_linear=True, survey_design=design
+        )
+        surfaces = [r.linear_trends_effects]
+        if est.get("by_path"):
+            surfaces.append(r.path_cumulated_event_study[(0, 1, 1)])
+        return surfaces, [m for m in messages if "cancel up to rounding" in m]
+
+    @pytest.mark.parametrize("noise", [0.0, 0.3])
+    @pytest.mark.parametrize("est", [{}, {"by_path": 1}, {"n_bootstrap": 199, "seed": 1}])
+    def test_cancellation_in_the_sampled_strata(self, est, noise):
+        """Noise in fully enumerated strata has no Taylor variance, and does
+        not hide that the scores of the sampled strata cancel. The bootstrap
+        ignores the FPC, so there it is variance."""
+        first, second, census = np.random.default_rng(0).normal(size=(3, 48))
+        stratum = np.arange(48) // 12
+        sampled = stratum % 2 == 0
+        last = 1.0 * (stratum < 2) + 0.25 * stratum + np.where(sampled, noise * second, census)
+        fpc = [120, 12, 120, 12]
+        surfaces, messages = self._stratified_fit(first, last, [12] * 4, fpc, **est)
+        withheld = noise == 0 and "n_bootstrap" not in est
+        assert len(messages) == withheld
+        for rows in surfaces:
+            assert rows[1]["se"] > 0
+            if withheld:
+                assert_nan_inference(rows[2])
+                continue
+            assert np.isfinite(rows[2]["conf_int"]).all()
+            if "n_bootstrap" in est:
+                assert rows[2]["se"] > 0.1
+                continue
+            squares = sum(12 * (noise * second[stratum == h]).var() for h in (0, 2))
+            # FPC, 12 PSUs per stratum and 24 per cohort.
+            expected = np.sqrt(0.9 * 12 / 11 * 24 / 23 * squares) / 24
+            assert rows[2]["se"] == pytest.approx(expected, rel=1e-9)
+
+    @pytest.mark.parametrize("by_path", [None, 1])
+    @pytest.mark.parametrize("lonely", ["remove", "certainty", "adjust"])
+    def test_cancellation_beside_a_lonely_psu(self, lonely, by_path):
+        """Only the group alone in its stratum has noise at horizon 2, which
+        is variance with ``adjust`` alone."""
+        first = np.random.default_rng(0).normal(size=48)
+        last = 1.0 * (np.arange(48) < 24)
+        last[47] += 2.0
+        # Equal scores within the other strata, also after centering.
+        surfaces, messages = self._stratified_fit(
+            first, last, [24, 23, 1], lonely=lonely, by_path=by_path
+        )
+        assert len(messages) == (lonely != "adjust")
+        for rows in surfaces:
+            assert rows[1]["se"] > 0
+            if lonely == "adjust":
+                assert rows[2]["se"] > 0.01
+            else:
+                assert_nan_inference(rows[2])
+
+    def test_rounding_of_large_effects_in_strata(self):
+        """With the treated groups in one stratum, centering removes the large
+        effects from every SE, but not their rounding errors."""
+        first = np.random.default_rng(0).normal(size=48) + 1e9 * (np.arange(48) < 24)
+        last = (1e9 + 0.1) * (np.arange(48) < 24)
+        (rows,), messages = self._stratified_fit(first, last, [24, 24])
+        assert_nan_inference(rows[2])
+        assert len(messages) == 1
+
     @pytest.mark.parametrize("route, path", SURVEY_ROUTES)
     def test_only_the_switchers_of_the_horizon_need_inference(self, route, path):
         """The 48 late switchers, all in one PSU, take the inference of horizon
