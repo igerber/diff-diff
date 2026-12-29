@@ -5582,7 +5582,9 @@ def _warn_replicates_lost_cells(
     if emptied:
         warnings.warn(
             "Some replicates have no observation from which to estimate: "
-            f"{', '.join(emptied)}. The standard error is not estimable and is NaN.",
+            f"{', '.join(emptied)}. The standard error is not estimable and is NaN. "
+            "A replicate uses a treated observation only if the untreated observations it "
+            "keeps link it and are known to cover its covariates.",
             UserWarning,
             stacklevel=3,
         )
@@ -5590,7 +5592,8 @@ def _warn_replicates_lost_cells(
         warnings.warn(
             f"{n_lost} of {resolved_survey.n_replicates} replicates could not impute some "
             "treated observations that the estimate uses, because the untreated "
-            "observations they keep do not link them. Those replicates average the "
+            "observations they keep do not link them or do not cover their covariates. "
+            "Those replicates average the "
             "remaining treated observations, so the standard error can be too small or "
             "too large.",
             UserWarning,

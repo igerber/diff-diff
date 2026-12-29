@@ -1,9 +1,11 @@
-"""ImputationDiD / TwoStageDiD: covariates the fixed effects absorb on Omega_0.
+"""ImputationDiD / TwoStageDiD: covariates whose effect the untreated rows do not show.
 
 Both estimators fit covariate coefficients on the untreated observations only. A
 covariate that unit and time effects fully explain there has no identified
-coefficient, however much it varies among treated observations. It must be
-dropped, so every result has to equal the fit without it.
+coefficient and is dropped. If it stays fixed after treatment too, every result
+equals the fit without it. A treated observation for which it moves, or which moves
+along a combination of covariates that no untreated observation shows, has no
+estimated effect (#1313).
 """
 
 import warnings
@@ -13,18 +15,21 @@ import pandas as pd
 import pytest
 
 from diff_diff import ImputationDiD, SurveyDesign, TwoStageDiD
+from diff_diff.utils import _FixedEffectSystem
+from tests.conftest import assert_nan_inference
 
 ESTIMATORS = [ImputationDiD, TwoStageDiD]
 FIT = dict(outcome="y", unit="unit", time="time", first_treat="first_treat")
 ABSORBED = "collinear with the absorbed fixed effects"
 RANK = "Rank-deficient design matrix"
+COVERAGE = "do not cover their covariates"
 
 
 def absorbed_panel(seed):
     """90 units in cohorts 3, 4 and never-treated, periods 1-5, true effect 2.
 
-    ``x`` is a fixed unit trait that shifts once the unit is treated; ``z`` is an
-    ordinary time-varying covariate.
+    ``trait`` is a fixed unit trait and ``x`` the same trait, but shifting once the
+    unit is treated; ``z`` is an ordinary time-varying covariate.
     """
     rng = np.random.default_rng(seed)
     rows = []
@@ -34,8 +39,8 @@ def absorbed_panel(seed):
         for t in range(1, 6):
             treated = g > 0 and t >= g
             x = b + (3 + rng.normal() if treated else 0)
-            rows.append((i, t, g, x, a + 0.3 * t + 2.0 * treated + rng.normal()))
-    df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
+            rows.append((i, t, g, b, x, a + 0.3 * t + 2.0 * treated + rng.normal()))
+    df = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "trait", "x", "y"])
     df["z"] = np.random.default_rng(1000 + seed).normal(size=len(df))
     return df
 
@@ -60,11 +65,11 @@ def fit(cls, df, covariates, survey_design=None, **params):
     return res, [str(w.message) for w in caught]
 
 
-def assert_same(res, ref, rtol=1e-10):
+def assert_same(res, ref, rtol=1e-10, skip=()):
     np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=rtol)
     for kind in ("event_study", "group"):
-        got = res.aggregate(kind).to_dataframe().select_dtypes("number")
-        want = ref.aggregate(kind).to_dataframe().select_dtypes("number")
+        got = res.aggregate(kind).to_dataframe().select_dtypes("number").drop(columns=list(skip))
+        want = ref.aggregate(kind).to_dataframe().select_dtypes("number").drop(columns=list(skip))
         assert len(want) > 0
         pd.testing.assert_frame_equal(got, want, rtol=rtol, atol=1e-12)
 
@@ -92,13 +97,14 @@ class TestAbsorbedCovariate:
     @pytest.mark.parametrize("seed", range(10))
     def test_equals_fit_without_it(self, cls, seed):
         df = absorbed_panel(seed)
-        res, messages = fit(cls, df, ["x"])
+        res, messages = fit(cls, df, ["trait"])
         ref, _ = fit(cls, df, None)
 
         assert_same(res, ref)
         assert abs(res.att - 2.0) < 1.0
         absorbed = [m for m in messages if ABSORBED in m]
-        assert len(absorbed) == 1 and "['x']" in absorbed[0]
+        assert len(absorbed) == 1 and "['trait']" in absorbed[0]
+        assert not any(COVERAGE in m for m in messages)
 
     def test_unit_level_plus_trend_on_unbalanced_panel(self, cls):
         df = absorbed_panel(0)
@@ -106,20 +112,20 @@ class TestAbsorbedCovariate:
         # Contiguous, staggered observation windows make the demeaning slow to converge.
         start = df["unit"].map(dict(enumerate(rng.integers(1, 3, 90))))
         df = df[(df["time"] >= start) | (df["first_treat"] == 0)].copy()
-        df["x"] = df["unit"] + 0.3 * df["time"] + 5.0 * is_treated(df)
+        df["trait"] = df["unit"] + 0.3 * df["time"]
 
-        res, messages = fit(cls, df, ["x"])
+        res, messages = fit(cls, df, ["trait"])
         ref, _ = fit(cls, df, None)
         assert_same(res, ref)
         assert any(ABSORBED in m for m in messages)
 
     def test_error_raises(self, cls):
         with pytest.raises(ValueError, match="[Rr]ank-deficient"):
-            fit(cls, absorbed_panel(0), ["x"], rank_deficient_action="error")
+            fit(cls, absorbed_panel(0), ["trait"], rank_deficient_action="error")
 
     def test_silent_drops_without_warning(self, cls):
         df = absorbed_panel(0)
-        res, messages = fit(cls, df, ["x"], rank_deficient_action="silent")
+        res, messages = fit(cls, df, ["trait"], rank_deficient_action="silent")
         ref, _ = fit(cls, df, None)
         assert_same(res, ref)
         assert messages == []
@@ -127,7 +133,7 @@ class TestAbsorbedCovariate:
     def test_ordinary_covariate_alongside_is_kept(self, cls):
         df = absorbed_panel(1)
         df["y"] += 0.5 * df["z"]
-        res, _ = fit(cls, df, ["x", "z"])
+        res, _ = fit(cls, df, ["trait", "z"])
         ref, messages = fit(cls, df, ["z"])
         assert_same(res, ref)
         assert not any(ABSORBED in m for m in messages)
@@ -137,8 +143,8 @@ class TestAbsorbedCovariate:
         df = absorbed_panel(2)
         # Relative within-variation about 1e-6: far above rounding noise.
         df["y"] += 0.5 * df["z"]
-        df["x"] = 1e6 + df["z"]
-        res, messages = fit(cls, df, ["x"])
+        df["trait"] = 1e6 + df["z"]
+        res, messages = fit(cls, df, ["trait"])
         ref, _ = fit(cls, df, ["z"])
         assert not any(ABSORBED in m for m in messages)
         # ATT only: at this offset the SE's normal equations lose several digits.
@@ -149,7 +155,7 @@ class TestAbsorbedCovariate:
         df = absorbed_panel(3)
         df["w"] = 1.0 + (df["unit"] % 4) / 2
         design = SurveyDesign(weights="w")
-        res, _ = fit(cls, df, ["x"], design)
+        res, _ = fit(cls, df, ["trait"], design)
         ref, _ = fit(cls, df, None, design)
         assert_same(res, ref)
 
@@ -159,9 +165,9 @@ class TestAbsorbedCovariate:
         # rows where x varies within a unit, on a scale that dwarfs the rest.
         zero = df["unit"].between(60, 62)
         df["w"] = np.where(zero, 0.0, 1.0)
-        df.loc[zero, "x"] = 1e9 * df.loc[zero, "z"]
+        df.loc[zero, "trait"] = 1e9 * df.loc[zero, "z"]
         design = SurveyDesign(weights="w")
-        res, messages = fit(cls, df, ["x"], design)
+        res, messages = fit(cls, df, ["trait"], design)
         ref, _ = fit(cls, df, None, design)
         np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
         assert any(ABSORBED in m for m in messages)
@@ -173,16 +179,16 @@ class TestAbsorbedCovariate:
         # the variation of z in the weighted rows look like rounding noise.
         zero = df["unit"].between(60, 62)
         df["w"] = np.where(zero, 0.0, 1.0)
-        df["x"] = df["z"].where(~zero, 1e13)
+        df["trait"] = df["z"].where(~zero, 1e13)
         design = SurveyDesign(weights="w")
-        res, messages = fit(cls, df, ["x"], design)
+        res, messages = fit(cls, df, ["trait"], design)
         ref, _ = fit(cls, df, ["z"], design)
         np.testing.assert_allclose(res.att, ref.att, rtol=1e-8)
         assert not any(ABSORBED in m for m in messages)
 
     def test_multiplier_bootstrap(self, cls):
         df = absorbed_panel(5)
-        res, _ = fit(cls, df, ["x"], n_bootstrap=50, seed=1)
+        res, _ = fit(cls, df, ["trait"], n_bootstrap=50, seed=1)
         ref, _ = fit(cls, df, None, n_bootstrap=50, seed=1)
         assert res.bootstrap_results is not None
         assert_same(res, ref)
@@ -192,7 +198,7 @@ class TestAbsorbedCovariate:
         df = absorbed_panel(6)
         df["y"] += 0.5 * df["z"]
         df, design = jk1(df)
-        res, messages = fit(cls, df, ["x", *ordinary], design)
+        res, messages = fit(cls, df, ["trait", *ordinary], design)
         ref, _ = fit(cls, df, ordinary or None, design)
         assert_same(res, ref, rtol=1e-8)
         # Reported by the full-sample fit only, not again by each replicate.
@@ -204,13 +210,14 @@ class TestAbsorbedCovariate:
 @pytest.mark.parametrize("cls", ESTIMATORS)
 class TestCovariateLostInOneReplicate:
     """Outside PSU 20, untreated ``v`` is ``2 * z`` and untreated ``f`` is a unit
-    effect plus a time effect, so only the replicate without PSU 20 loses them."""
+    effect plus a time effect, so only the replicate without PSU 20 loses them. The
+    treated units in ``moving`` move along what is lost; the others do not."""
 
     @staticmethod
-    def panel(covariates):
+    def panel(covariates, moving):
         df = absorbed_panel(7)
         other = np.random.default_rng(99).normal(size=len(df))
-        own = is_treated(df) | (df["unit"] // 3 == 20)
+        own = (is_treated(df) & df["unit"].isin(moving)) | (df["unit"] // 3 == 20)
         df["v"] = np.where(own, other, 2.0 * df["z"])
         df["f"] = df["unit"] + 0.3 * df["time"] + np.where(own, other, 0.0)
         df["y"] += 0.5 * df[covariates].sum(axis=1)
@@ -220,39 +227,413 @@ class TestCovariateLostInOneReplicate:
     def reported(messages, covariates):
         return sum((ABSORBED if covariates == ["f"] else RANK) in m for m in messages)
 
-    def test_error_fails_that_replicate(self, cls, covariates):
-        df, design = self.panel(covariates)
-        res, messages = fit(cls, df, covariates, design, rank_deficient_action="error")
-        assert any("1 of 30 replicate refits failed" in m for m in messages)
-        assert res.survey_metadata.df_survey == 28
-
-        # JK1 by hand, from plain fits that leave out each other PSU.
-        left_out = [p for p in range(30) if p != 20]
+    def by_hand(self, cls, df, covariates, left_out):
+        """JK1 from plain fits that leave out one PSU each."""
         loo = [fit(cls, df[df["unit"] // 3 != p], covariates)[0] for p in left_out]
 
-        def jk1_se(estimates):
+        def se(estimates):
             estimates = np.array(estimates)
             return np.sqrt(29 / 30 * np.sum((estimates - estimates.mean(axis=0)) ** 2, axis=0))
 
-        np.testing.assert_allclose(res.se, jk1_se([r.att for r in loo]), rtol=1e-8)
+        tables = {
+            kind: se([r.aggregate(kind).to_dataframe()["att"] for r in loo])
+            for kind in ("event_study", "group")
+        }
+        return se([r.att for r in loo]), tables
+
+    def test_error_fails_that_replicate(self, cls, covariates):
+        df, design = self.panel(covariates, moving=range(0, 60, 2))
+        res, messages = fit(cls, df, covariates, design, rank_deficient_action="error")
+        assert any("1 of 30 replicate refits failed" in m for m in messages)
+        assert not any(COVERAGE in m and "treated observations have" in m for m in messages)
+        assert res.survey_metadata.df_survey == 28
+        se, tables = self.by_hand(cls, df, covariates, [p for p in range(30) if p != 20])
+
+        np.testing.assert_allclose(res.se, se, rtol=1e-8)
         for kind in ("event_study", "group"):
             with pytest.warns(UserWarning, match="1 of 30 replicate refits failed"):
                 table = res.aggregate(kind).to_dataframe()
             estimated = table["se"].notna().to_numpy()
             assert estimated.sum() == {"event_study": 3, "group": 2}[kind]
             assert (table["df"][estimated] == 28).all()
-            by_hand = jk1_se([r.aggregate(kind).to_dataframe()["att"] for r in loo])
-            np.testing.assert_allclose(table["se"][estimated], by_hand[estimated], rtol=1e-8)
+            np.testing.assert_allclose(table["se"][estimated], tables[kind][estimated], rtol=1e-8)
 
-    def test_warn_reports_it(self, cls, covariates):
-        df, design = self.panel(covariates)
-        _, messages = fit(cls, df, covariates, design)
-        assert self.reported(messages, covariates) == 1
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    def test_that_replicate_averages_the_rows_it_covers(self, cls, covariates, action):
+        df, design = self.panel(covariates, moving=range(0, 60, 2))
+        res, messages = fit(cls, df, covariates, design, rank_deficient_action=action)
+        ref, _ = fit(cls, df, covariates)
+        assert res.att == pytest.approx(ref.att, rel=1e-10)
+        assert self.reported(messages, covariates) == (action == "warn")
+        # The standard error rests on fewer rows in one replicate: said under "silent" too.
+        assert sum("1 of 30 replicates could not impute some" in m for m in messages) == 1
+        if action == "silent":
+            assert len(messages) == 1
+        se, tables = self.by_hand(cls, df, covariates, range(30))
+        np.testing.assert_allclose(res.se, se, rtol=1e-8)
+        table = res.aggregate("group").to_dataframe()
+        np.testing.assert_allclose(table["se"], tables["group"], rtol=1e-8)
 
-    def test_silent(self, cls, covariates):
-        df, design = self.panel(covariates)
-        _, messages = fit(cls, df, covariates, design, rank_deficient_action="silent")
-        assert self.reported(messages, covariates) == 0
+    @pytest.mark.parametrize("action", ["warn", "silent", "error"])
+    def test_no_standard_error_when_it_covers_no_row(self, cls, covariates, action):
+        df, design = self.panel(covariates, moving=range(60))
+        res, messages = fit(cls, df, covariates, design, rank_deficient_action=action)
+        ref, _ = fit(cls, df, covariates)
+        assert res.att == pytest.approx(ref.att, rel=1e-10)
+        assert np.isnan(res.se)
+        assert any("from which to estimate: overall ATT (1 of 30)" in m for m in messages)
+        assert_nan_inference(vars(res) | {"se": res.se})
+
+    @pytest.mark.parametrize("action", ["warn", "silent", "error"])
+    def test_other_estimates_keep_their_standard_error(self, cls, covariates, action):
+        # All of cohort 3 moves, none of cohort 4.
+        df, design = self.panel(covariates, moving=range(30))
+        res, _ = fit(cls, df, covariates, design, rank_deficient_action=action)
+        table = fit_table(res, "group").set_index("cohort")
+        assert table["att"].notna().all()
+        assert np.isnan(table.loc[3, "se"]) and table.loc[4, "se"] > 0
+
+
+def fit_table(res, kind):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        table = res.aggregate(kind).to_dataframe()
+    return table.rename(columns={"label": "cohort"}) if kind == "group" else table
+
+
+def visits_panel(seed=0, missing=0.0):
+    """100 units, 6 periods, half treated from period 4 on, true effect 1 (#1313).
+
+    ``visits`` is zero until treatment, so untreated rows do not show its effect.
+    """
+    rng = np.random.default_rng(seed)
+    df = pd.DataFrame({"unit": np.repeat(np.arange(100), 6), "time": np.tile(range(1, 7), 100)})
+    df["first_treat"] = np.where(df["unit"] < 25, 4, np.where(df["unit"] < 50, 5, 0))
+    on = is_treated(df)
+    df["hours"] = rng.normal(size=len(df))
+    df["visits"] = np.where(on, rng.poisson(1, len(df)), 0)
+    df["total"] = df["hours"] + df["visits"]
+    df["y"] = df["hours"] + 0.5 * df["visits"] + on + rng.normal(size=len(df)) / 2
+    df["w"] = 1.0 + df["unit"] % 3
+    return df[rng.uniform(size=len(df)) >= missing].reset_index(drop=True)
+
+
+CODINGS = [["hours", "visits"], ["total", "hours"], ["visits", "total"]]
+
+
+@pytest.mark.parametrize("cls", ESTIMATORS)
+class TestTreatedRowsOutside:
+    @staticmethod
+    def without_them(df):
+        return df[df["visits"] == 0].reset_index(drop=True)
+
+    @pytest.mark.parametrize("missing", [0.0, 0.15])
+    @pytest.mark.parametrize("covariates", CODINGS)
+    def test_equals_a_fit_without_these_rows(self, cls, covariates, missing):
+        df = visits_panel(missing=missing)
+        res, _ = fit(cls, df, covariates)
+        ref, messages = fit(cls, self.without_them(df), ["hours"])
+        assert not any(COVERAGE in m for m in messages)
+        # The event-study n of ImputationDiD counts all treated rows.
+        assert_same(res, ref, skip=["n"])
+        assert abs(res.att - 1.0) < 0.3
+        effects = res.treatment_effects.set_index(["unit", "time"])["tau_hat"]
+        outside = df[df["visits"] > 0].set_index(["unit", "time"]).index
+        assert set(effects.index[effects.isna()]) == set(outside)
+        n = res.aggregate("event_study").to_dataframe().set_index("event_time")["n"]
+        kept = is_treated(df) & ((df["visits"] == 0) | (cls is ImputationDiD))
+        assert n[0] == (kept & (df["time"] == df["first_treat"])).sum()
+
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    @pytest.mark.parametrize("covariates", CODINGS)
+    def test_one_warning_with_counts_and_names(self, cls, covariates, action):
+        df = visits_panel()
+        _, messages = fit(cls, df, covariates, rank_deficient_action=action)
+        coverage = [m for m in messages if COVERAGE in m and m.startswith(cls.__name__)]
+        n_out, n_treated = int((df["visits"] > 0).sum()), int(is_treated(df).sum())
+        assert len(coverage) == 1
+        assert f"{n_out} of {n_treated} treated observations" in coverage[0]
+        for name in ("hours", "visits", "total"):
+            # Untreated rows show the effects of hours and of total, not of visits.
+            involved = ["visits"] if "visits" in covariates else covariates
+            assert (name in coverage[0].split("(")[1]) == (name in involved)
+        if action == "silent":
+            assert messages == coverage
+
+    def test_error_raises(self, cls):
+        df = visits_panel()
+        with pytest.raises(ValueError, match="[Rr]ank-deficient"):
+            fit(cls, df, ["total", "hours"], rank_deficient_action="error")
+        # Rounding keeps both coefficients finite, although one direction is cut off.
+        df["total"] = (2 * df["hours"] + df["visits"]).round(6)
+        with pytest.raises(ValueError, match=COVERAGE):
+            fit(cls, df, ["total", "hours"], rank_deficient_action="error")
+
+    def test_a_total_rounded_to_six_decimals(self, cls):
+        df = visits_panel()
+        ref, _ = fit(cls, self.without_them(df), ["hours"])
+        df["total"] = (2 * df["hours"] + df["visits"]).round(6)
+        res, _ = fit(cls, df, ["total", "hours"])
+        effects = res.treatment_effects.set_index(["unit", "time"])["tau_hat"]
+        keys = pd.MultiIndex.from_frame(df[["unit", "time"]])
+        left_out = keys.isin(effects.index[effects.isna()])
+        assert left_out[df["visits"] > 0].all()
+        # The documented limit: a few covered rows can go as well.
+        assert left_out[df["visits"] == 0].sum() <= 5
+        assert res.se == pytest.approx(ref.se, rel=0.1)
+        assert_same(res, fit(cls, df[~left_out], ["total", "hours"])[0], rtol=1e-6, skip=["n"])
+
+    def test_covariate_that_moves_for_every_treated_row(self, cls):
+        df = absorbed_panel(0)
+        res, messages = fit(cls, df, ["x"])
+        assert sum(COVERAGE in m and m.startswith(cls.__name__) for m in messages) == 1
+        assert np.isnan(res.att) and np.isnan(res.se)
+        assert_nan_inference(vars(res) | {"se": res.se})
+        for kind in ("event_study", "group"):
+            table = fit_table(res, kind)
+            table = table[table["event_time"] >= 0] if kind == "event_study" else table
+            assert table[["att", "se"]].isna().all().all()
+
+    def test_only_the_affected_cohort_and_horizon_have_no_number(self, cls):
+        df = visits_panel()
+        ref, _ = fit(cls, df, ["hours"])
+        moves = (df["first_treat"] == 5) & (df["time"] >= 5)
+        df["shift"] = moves * (1.0 + df["hours"] ** 2)
+        table = fit_table(fit(cls, df, ["hours", "shift"])[0], "group").set_index("cohort")
+        assert np.isnan(table.loc[5, "att"]) and np.isnan(table.loc[5, "se"])
+        want = fit_table(ref, "group").set_index("cohort").loc[4, ["att", "se"]].astype(float)
+        np.testing.assert_allclose(table.loc[4, ["att", "se"]].astype(float), want, rtol=1e-8)
+
+        df["late"] = ((df["first_treat"] == 4) & (df["time"] == 6)) * (1.0 + df["hours"] ** 2)
+        table = fit_table(fit(cls, df, ["hours", "late"])[0], "event_study").set_index("event_time")
+        assert np.isnan(table.loc[2, "att"]) and np.isnan(table.loc[2, "se"])
+        assert table.loc[[0, 1], ["att", "se"]].notna().all().all()
+
+    def test_always_treated_units_are_reported_by_the_linkage_warning_only(self, cls):
+        df = visits_panel()
+        df.loc[df["unit"].isin([47, 48, 49]), "first_treat"] = 1
+        df["trend"] = df["unit"] + 0.3 * df["time"]
+        _, messages = fit(cls, df, ["hours", "trend"])
+        assert not any(COVERAGE in m for m in messages if m.startswith(cls.__name__))
+        df["visits"] = df["visits"].where(is_treated(df), 0)
+        _, messages = fit(cls, df, ["hours", "visits"])
+        linked = is_treated(df) & (df["first_treat"] > 1)
+        n_out = int((linked & (df["visits"] > 0)).sum())
+        assert any(f": {n_out} of " in m and COVERAGE in m for m in messages)
+
+    @pytest.mark.parametrize("covariates", CODINGS)
+    def test_weights_and_bootstrap(self, cls, covariates):
+        df = visits_panel()
+        kept = self.without_them(df)
+        weighted = SurveyDesign(weights="w")
+        for design, params in ((weighted, {}), (None, dict(n_bootstrap=50, seed=1))):
+            res, _ = fit(cls, df, covariates, design, **params)
+            ref, _ = fit(cls, kept, ["hours"], design, **params)
+            assert_same(res, ref, skip=["n"])
+
+    def test_rows_of_zero_weight_are_not_reported(self, cls):
+        df = visits_panel()
+        df["visits"] = df["visits"].where(df["unit"] < 10, 0)
+        df["w"] = np.where(df["unit"] < 10, 0.0, 1.0)
+        design = SurveyDesign(weights="w")
+        res, messages = fit(cls, df, ["hours", "visits"], design)
+        assert not any(COVERAGE in m for m in messages if m.startswith(cls.__name__))
+        ref, _ = fit(cls, df, ["hours"], design)
+        np.testing.assert_allclose([res.att, res.se], [ref.att, ref.se], rtol=1e-10)
+
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    def test_replicate_weights(self, cls, action):
+        df = visits_panel()
+        reps = {f"r{j}": np.where(df["unit"] % 20 == j, 0, 20 / 19) for j in range(20)}
+        df = df.assign(w=1.0, **reps)
+        design = SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+        ref, _ = fit(cls, self.without_them(df), ["hours"], design)
+        for covariates in CODINGS:
+            res, _ = fit(cls, df, covariates, design, rank_deficient_action=action)
+            assert_same(res, ref, rtol=1e-8, skip=["n"])
+
+    def test_check_that_cannot_be_done_says_so(self, cls, monkeypatch):
+        df = visits_panel()
+        monkeypatch.setattr(_FixedEffectSystem, "effects", lambda *args, **kwargs: None)
+        for action in ("warn", "silent"):
+            res, messages = fit(cls, df, ["hours", "visits"], rank_deficient_action=action)
+            assert sum("could not check whether" in m for m in messages) == 1
+            assert res.treatment_effects["tau_hat"].notna().all()
+
+    def test_replicate_whose_check_cannot_be_done_gives_no_standard_error(self, cls, monkeypatch):
+        df = visits_panel()
+        # Rounding keeps both covariates in the fit, so each replicate has to check them.
+        df["total"] = (2 * df["hours"] + df["visits"]).round(6)
+        reps = {f"r{j}": np.where(df["unit"] % 20 == j, 0, 20 / 19) for j in range(20)}
+        df = df.assign(w=1.0, **reps)
+        design = SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+        ref, _ = fit(cls, df, ["total", "hours"], design)
+        assert ref.se > 0
+        effects, n_untreated = _FixedEffectSystem.effects, int((~is_treated(df)).sum())
+
+        def only_in_the_full_sample(self, y, *args, **kwargs):
+            return effects(self, y, *args, **kwargs) if len(y) == n_untreated else None
+
+        monkeypatch.setattr(_FixedEffectSystem, "effects", only_in_the_full_sample)
+        res, messages = fit(cls, df, ["total", "hours"], design)
+        assert res.att == pytest.approx(ref.att, rel=1e-12)
+        assert np.isnan(res.se)
+        assert any("no observation from which to estimate" in m for m in messages)
+
+    def test_leads_do_not_need_the_check(self, cls, monkeypatch):
+        if cls is ImputationDiD:
+            pytest.skip("no event study for pretrends with replicate weights")
+        df = visits_panel()
+        df["total"] = (2 * df["hours"] + df["visits"]).round(6)
+        reps = {f"r{j}": np.where(df["unit"] % 20 == j, 0, 20 / 19) for j in range(20)}
+        df = df.assign(w=1.0, **reps)
+        design = SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+
+        def event_study():
+            res, _ = fit(cls, df, ["total", "hours"], design, pretrends=True)
+            return fit_table(res, "event_study").set_index("event_time")["se"]
+
+        ref = event_study()
+        effects, n_untreated = _FixedEffectSystem.effects, int((~is_treated(df)).sum())
+
+        def only_in_the_full_sample(self, y, *args, **kwargs):
+            return effects(self, y, *args, **kwargs) if len(y) == n_untreated else None
+
+        monkeypatch.setattr(_FixedEffectSystem, "effects", only_in_the_full_sample)
+        se = event_study()
+        leads = ref.index[(ref.index < 0) & ref.notna()]
+        assert len(leads) >= 2 and ref.loc[[0, 1]].notna().all()
+        np.testing.assert_allclose(se[leads], ref[leads], rtol=1e-12)
+        assert se.loc[[0, 1]].isna().all()
+
+    def test_weights_decide_whether_a_covariate_is_absorbed(self, cls):
+        """Light controls make ``x`` look absorbed without weights. A redundant constant
+        starts the check, which must agree with the first stage."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(30), 2), "time": np.tile([1, 2], 30)})
+        treated, light = df["unit"] < 10, df["unit"] >= 20
+        df["first_treat"], df["w"] = np.where(treated, 2, 0), np.where(light, 0.01, 1.0)
+        wiggle = np.where((df["unit"] + df["time"]) % 2, 4e-11, -4e-11)
+        df["x"] = np.where(treated, df["time"] == 2, np.where(light, 1.0, wiggle))
+        df["y"], df["one"] = df["x"] + (treated & (df["time"] == 2)), 1.0
+        for covariates in (["x"], ["x", "one"]):
+            res, messages = fit(cls, df, covariates, SurveyDesign(weights="w"))
+            assert res.att == pytest.approx(1.0, rel=1e-9)
+            assert res.treatment_effects["tau_hat"].notna().sum() == 10
+            assert not any(COVERAGE in m for m in messages)
+
+    @pytest.mark.parametrize("replicates", [False, True])
+    def test_weights_decide_which_directions_are_there(self, cls, replicates):
+        """``near`` differs from ``hours`` in ten heavy untreated units only: enough for
+        the weighted solve (singular values 1.5e-7 apart), not without weights."""
+        rng = np.random.default_rng(1)
+        df = visits_panel()
+        on, heavy = is_treated(df), df["unit"] >= 90
+        df["w"] = np.where(heavy, 100.0, 1.0)
+        apart = np.where(on, 8.0, np.where(heavy, 1.0, 0.0)) * rng.normal(size=len(df))
+        df["apart"] = 3e-7 * apart
+        df["near"] = df["hours"] + df["apart"]
+        df["y"] -= 0.5 * df["visits"]
+        design = SurveyDesign(weights="w")
+        if replicates:
+            reps = {
+                f"r{j}": np.where(df["unit"] % 20 == j, 0, df["w"] * 20 / 19) for j in range(20)
+            }
+            df = df.assign(**reps)
+            design = SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+        ref, _ = fit(cls, df, ["hours", "apart"], design)
+        res, messages = fit(cls, df, ["hours", "near"], design)
+        assert not any(COVERAGE in m or "replicates could not" in m for m in messages)
+        assert res.treatment_effects["tau_hat"].notna().all()
+        assert res.att == pytest.approx(ref.att, rel=1e-6)
+        assert res.se == pytest.approx(ref.se, rel=1e-3) and res.se > 0
+
+    @pytest.mark.parametrize("cut_off", [True, False])
+    def test_weights_too_far_apart_to_check_say_so(self, cls, cut_off):
+        """The light units alone link the periods. Rounding their weights up would change
+        which directions are there, either way."""
+        block = np.repeat([0, 1, 2, 3], [10, 10, 20, 20])  # treated, period 1 only, two controls
+        df = pd.DataFrame({"unit": np.repeat(np.arange(60), 2), "time": np.tile([1, 2], 60)})
+        b, second = block[df["unit"]], (df["time"] == 2).to_numpy()
+        sign = np.where(df["unit"] % 2, 1.0, -1.0)
+        df["first_treat"], df["w"] = np.where(b == 0, 2, 0), np.array([1, 1, 1e-8, 1e-11])[b]
+        light = 5e-6 if cut_off else 1.0
+        df["h"] = np.where(second & ((b == 2) if cut_off else (b == 3)), sign, 0.0)
+        middle = 0.0 if cut_off else 2.5e-8 * sign
+        df["x"] = second * np.select([b == 0, b == 2, b == 3], [1.0, middle, light * cut_off], 0.0)
+        df["near"], df["y"] = df["h"] + df["x"], df["h"] + 2.0 * df["x"] + (second & (b == 0))
+        df = df[(b != 1) | ~second]
+        for action in ("warn", "silent"):
+            _, messages = fit(
+                cls,
+                df,
+                ["h", "near"],
+                SurveyDesign(weights="w"),
+                rank_deficient_action=action,
+            )
+            assert sum("could not check whether" in m for m in messages) == 1
+
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    @pytest.mark.parametrize("apart, covered", [(1.5e-7, False), (3e-7, True)])
+    def test_direction_cut_off_among_the_kept_covariates(self, cls, apart, covered, action):
+        """Three near-copies. The first stage drops one column and, at 1.5e-7, cuts off a
+        direction of the other two that all three together would still show."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(60), 2), "time": np.tile([1, 2], 60)})
+        unit, second = df["unit"], (df["time"] == 2).to_numpy()
+        df["first_treat"] = np.where(unit < 12, 2, 0)
+        df["h"] = second * np.where(unit % 2, 1.0, -1.0)
+        small = apart * np.where((unit // 2) % 2, 1.0, -1.0)
+        df["z"] = second * np.where(unit < 12, 1.0, small)
+        df["a"], df["b"], df["c"] = 1.25 * df["h"], df["h"] + df["z"], 1.05 * (df["h"] - df["z"])
+        df["y"] = df["h"] + 2.5 * df["z"] + (second & (unit < 12))
+        ref, _ = fit(cls, df, ["h", "z"], rank_deficient_action=action)
+        assert ref.att == pytest.approx(1.0, rel=1e-6)
+        res, messages = fit(cls, df, ["a", "b", "c"], rank_deficient_action=action)
+        assert any(COVERAGE in m for m in messages) == (not covered)
+        if covered:
+            assert res.att == pytest.approx(1.0, rel=1e-6)
+        else:
+            assert np.isnan(res.att) and np.isnan(res.se)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    def test_one_unit_left_has_no_standard_error(self, cls, n_bootstrap):
+        """Several treated units, but only one that the untreated rows cover."""
+        df = visits_panel()
+        df.loc[is_treated(df), "visits"] = 1.0 + df["unit"] % 3
+        df.loc[df["unit"] == 7, "visits"] = 0.0
+        kwargs = dict(n_bootstrap=n_bootstrap, seed=1)
+        res, messages = fit(cls, df, ["hours", "visits"], **kwargs)
+        ref, _ = fit(cls, self.without_them(df), ["hours"], **kwargs)
+        assert res.treatment_effects["tau_hat"].notna().sum() == 3
+        assert res.att == pytest.approx(ref.att, rel=1e-10)
+        assert np.isnan(res.se) and np.isnan(ref.se)
+        assert_nan_inference(vars(res) | {"se": res.se})
+        assert any("single unit" in m for m in messages)
+
+    def test_balance_e_judges_cohorts_by_the_rows_in_the_data(self, cls):
+        # Cohort 4 is the only one seen at event time 2, where it has no effect.
+        df = visits_panel()
+        df["late"] = ((df["first_treat"] == 4) & (df["time"] == 6)) * (1.0 + df["hours"] ** 2)
+        res, _ = fit(cls, df, ["hours", "late"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            table = res.aggregate("event_study", balance_e=2).to_dataframe()
+        att = table.set_index("event_time")["att"]
+        effects = res.treatment_effects.merge(df[["unit", "time", "first_treat"]])
+        first = effects[(effects["first_treat"] == 4) & (effects["time"] == 4)]
+        assert att[0] == pytest.approx(first["tau_hat"].mean(), rel=1e-10)
+        assert np.isnan(att[2])
+
+    def test_pre_treatment_rows_do_not_change(self, cls):
+        df = visits_panel()
+        tables = []
+        for covariates in (["hours", "visits"], ["hours"]):
+            res, _ = fit(cls, df, covariates, pretrends=True)
+            table = fit_table(res, "event_study")
+            tables.append(table[table["event_time"] < -1][["event_time", "att", "se"]])
+            if cls is ImputationDiD:
+                tables[-1] = tables[-1].assign(f=res.pretrend_test()["f_stat"])
+        assert len(tables[0]) > 1
+        pd.testing.assert_frame_equal(*tables, rtol=1e-8)
 
 
 def small_scale_panel(scale, level=0.0):
