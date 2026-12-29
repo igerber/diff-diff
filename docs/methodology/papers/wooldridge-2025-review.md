@@ -91,7 +91,7 @@ Five numbered assumptions:
 
   Without controls, (4.8) is definitional; with controls it imposes a functional-form restriction. Equation (4.9) implies CPT because `d` does not appear on its right-hand side. `x` may contain squares, interactions, logs, etc.
 
-CNA (Conditional No Anticipation) is implicit in Eq. 4.11 and used for identification of `τ_gt` — a stronger form than NA.
+"Conditional no anticipation" is the paper's name for this same NA when it derives Eq. 4.12: Eq. 4.3 already conditions on cohort and covariates `(d, x)`. The stronger form the paper names is pointwise, `y_t(g) = y_t(∞)` for `t < g` (p. 2552).
 
 Combining (4.8) and (4.9) gives the regression basis (Eq. 4.10):
 
@@ -573,7 +573,7 @@ On survey fits, `weights="cell"` uses the survey-weight total of each cell inste
 
 ### Edge Cases
 
-- **Single cohort (no staggered adoption):** Reduces to standard 2×2 DiD via the common-timing simplification (Eq. 5.10).
+- **Single cohort (no staggered adoption):** The common-timing equation (Eq. 5.10, p. 2562) needs one cohort dummy, but keeps a separate effect `τ_s` for each post-treatment period. With a never-treated group, one pre-treatment and one post-treatment period, a balanced panel and no covariates, this linear equation gives the standard 2×2 DiD.
 - **Missing cohorts:** Only cohorts observed in the data are included in interactions.
 - **Anticipation:** When the paper's NA is violated, the relaxed-PT model (Eq. 6.7) can absorb pre-treatment effects; the shipped library exposes this via `anticipation > 0`.
 - **Never-treated control only:** Pre-treatment placebo ATTs remain estimable; ATT for the last cohort under all-treated remains unidentified.
@@ -644,7 +644,7 @@ Key findings (Section 9, pp. 2575-2577):
 
 - **TWFE** = Two-way Fixed Effects; **ETWFE** = Extended TWFE (TWFE applied to flexible model (5.6)).
 - **TWM** = Two-way Mundlak; **POLS** = Pooled OLS; **RE** = Random Effects; **OWFE** = One-way Fixed Effects.
-- **SUTVA** = Stable Unit Treatment Value Assumption; **NBC** = No Bad Controls; **NA** = No Anticipation; **CNA** = Conditional No Anticipation; **CPT** = Conditional Parallel Trends; **PT** = (unconditional) Parallel Trends; **LIN** = Linearity (functional form).
+- **SUTVA** = Stable Unit Treatment Value Assumption; **NBC** = No Bad Controls; **NA** = No Anticipation; **CNA** = Conditional No Anticipation (the same assumption as NA, Eq. 4.3); **CPT** = Conditional Parallel Trends; **PT** = (unconditional) Parallel Trends; **LIN** = Linearity (functional form).
 - **ATT** = Average Treatment Effect on the Treated; **DiD** = Difference-in-Differences; **APE** = Average Partial Effect; **GMM** = Generalized Method of Moments.
 - **BJS 2024** = Borusyak, Jaravel & Spiess (2024); **CS 2021** = Callaway & Sant'Anna; **SA 2021** = Sun & Abraham; **DCDH** = De Chaisemartin & d'Haultfœuille.
 

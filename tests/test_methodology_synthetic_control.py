@@ -2107,8 +2107,7 @@ def test_leave_one_out_baseline_row_and_structure():
     assert list(loo.columns) == _LOO_COLS
     # Exactly one baseline row, first, reading directly from the full fit.
     base = loo.iloc[0]
-    # dropped_unit is "not applicable" for the baseline row (pandas renders the
-    # None as NA in the donor-id column).
+    # dropped_unit is "not applicable" for the baseline row.
     assert base["status"] == "baseline" and pd.isna(base["dropped_unit"])
     assert base["att"] == pytest.approx(res.att) and base["delta_att"] == 0.0
     assert base["pre_rmspe"] == pytest.approx(res.pre_rmspe)
@@ -2128,6 +2127,17 @@ def test_leave_one_out_baseline_row_and_structure():
     lo, hi = res._loo_att_range
     assert lo <= hi and lo == pytest.approx(loo_rows["att"].min())
     assert hi == pytest.approx(loo_rows["att"].max())
+
+
+@pytest.mark.parametrize("offset", [0, 2**53], ids=["small", "above_2_53"])
+def test_leave_one_out_keeps_integer_donor_ids(offset):
+    # As floats, neighbouring ids above 2**53 are the same number.
+    df, _, _ = _make_panel(n_donors=4)
+    text = _fit_cheap(df).leave_one_out()
+    ids = {f"d{j}": offset + j + 1 for j in range(4)} | {"treated": offset + 5}
+    loo = _fit_cheap(df.assign(unit=df["unit"].map(ids))).leave_one_out()
+    assert loo["dropped_unit"].tolist() == [None] + [ids[d] for d in text["dropped_unit"][1:]]
+    assert all(isinstance(d, int) for d in loo["dropped_unit"][1:])
 
 
 def test_leave_one_out_stable_when_no_donor_dominates():

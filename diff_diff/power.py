@@ -31,6 +31,7 @@ from scipy import stats
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
+    stacklevel_outside_package,
     staggered_ddd_ctor_offenders,
 )
 
@@ -1442,7 +1443,22 @@ class PowerAnalysis:
             warnings.warn(
                 f"deff={deff:.4f} < 1.0 implies net variance reduction "
                 f"(e.g., from stratification). This is valid but unusual.",
-                stacklevel=3,
+                stacklevel=stacklevel_outside_package(),
+            )
+
+    def _warn_if_wrong_direction(self, effect_size: float) -> None:
+        """Warn if a one-sided test cannot detect an effect of this sign."""
+        if (self.alternative == "less" and effect_size > 0) or (
+            self.alternative == "greater" and effect_size < 0
+        ):
+            expected = "negative" if self.alternative == "less" else "positive"
+            warnings.warn(
+                f"effect_size={effect_size} is against the direction of the test "
+                f"(alternative='{self.alternative}'), so at every sample size its power "
+                f"stays below alpha={self.alpha}. The required sample size is for a {expected} effect of "
+                f"the same size.",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
             )
 
     @staticmethod
@@ -1589,6 +1605,8 @@ class PowerAnalysis:
         ----------
         effect_size : float
             Expected treatment effect, with its sign (negative for a decrease).
+            Against the direction of a one-sided test it gives a warning, as
+            ``required_n`` is then for an effect in that direction.
         n_treated : int
             Number of treated units.
         n_control : int
@@ -1622,6 +1640,21 @@ class PowerAnalysis:
         >>> results = pa.power(effect_size=2.0, n_treated=50, n_control=50, sigma=5.0)
         >>> print(f"Power: {results.power:.1%}")
         """
+        self._warn_if_wrong_direction(effect_size)
+        return self._power(effect_size, n_treated, n_control, sigma, n_pre, n_post, rho, deff=deff)
+
+    def _power(
+        self,
+        effect_size: float,
+        n_treated: int,
+        n_control: int,
+        sigma: float,
+        n_pre: int = 1,
+        n_post: int = 1,
+        rho: float = 0.0,
+        deff: float = 1.0,
+    ) -> PowerResults:
+        """``power()`` without the warning on ``required_n``, which the curves do not show."""
         self._validate_deff(deff)
         T = n_pre + n_post
         design = "panel" if T > 2 else "basic_did"
@@ -1840,6 +1873,10 @@ class PowerAnalysis:
         ----------
         effect_size : float
             Treatment effect to detect.
+            For a one-sided test, give it the sign of the test: negative for
+            ``alternative="less"``, positive for ``"greater"``. The other sign
+            gives a warning, and ``required_n`` and ``power`` of the result are
+            for an effect of the same size in the direction of the test.
         sigma : float
             Standard deviation of the outcome around its group-by-period mean,
             stable differences between units included. Do not combine an SD
@@ -1870,6 +1907,7 @@ class PowerAnalysis:
         >>> print(f"Required N: {results.required_n}")
         """
         self._validate_deff(deff)
+        self._warn_if_wrong_direction(effect_size)
         T = n_pre + n_post
         design = "panel" if T > 2 else "basic_did"
 
@@ -1965,7 +2003,7 @@ class PowerAnalysis:
 
         powers = []
         for es in effect_sizes:
-            result = self.power(
+            result = self._power(
                 effect_size=es,
                 n_treated=n_treated,
                 n_control=n_control,
@@ -2034,7 +2072,7 @@ class PowerAnalysis:
         for n in sample_sizes:
             n_treated = max(2, int(n * treat_frac))
             n_control = max(2, n - n_treated)
-            result = self.power(
+            result = self._power(
                 effect_size=effect_size,
                 n_treated=n_treated,
                 n_control=n_control,

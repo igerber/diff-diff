@@ -401,7 +401,7 @@
    "nondefault_config_eventstudy": {
     "cband_crit_value": null,
     "es": {
-     "-1": {"ci_hi": null, "ci_lo": null, "effect": 0.0, "p_value": null, "se": 0.0, "t_stat": null},
+     "-1": {"ci_hi": null, "ci_lo": null, "effect": 0.0, "p_value": null, "se": null, "t_stat": null},
      "-2": {"ci_hi": 0.29209491347524086, "ci_lo": -0.35592131544218997, "effect": -0.031913200983474554, "p_value": 0.8712980039282524, "se": 0.19698294678002654, "t_stat": -0.1620099684015411},
      "-3": {"ci_hi": 0.5806420101806341, "ci_lo": -0.32786538499656526, "effect": 0.12638831259203442, "p_value": 0.647202223308722, "se": 0.27616663887017195, "t_stat": 0.4576523547851503},
      "0": {"ci_hi": 4.81794681905507, "ci_lo": 3.9161935562386994, "effect": 4.367070187646885, "p_value": 3.82375351575204e-57, "se": 0.27411352841397096, "t_stat": 15.93161130322492},
@@ -414,7 +414,7 @@
     "event_study_vcov_index": null,
     "group": null,
     "overall": {"att": 4.529321090618209, "ci_hi": 4.975980040395859, "ci_lo": 4.08266214084056, "p_value": 1.846046871296954e-62, "se": 0.2715493600518579, "t_stat": 16.67954986067079},
-    "ref_labels": [],
+    "ref_labels": ["-1"],
     "reference_event_times": null
    },
    "not_yet_treated_eventstudy": {

@@ -1050,6 +1050,54 @@ class TestBootstrapClusterLevel:
         assert r_unit.se != r_region.se
 
 
+@pytest.mark.parametrize(
+    "method, inference",
+    [
+        ("ols", "analytical"),
+        ("ols", "bootstrap"),
+        ("ols", "survey"),
+        ("logit", "analytical"),
+        ("logit", "survey"),
+        ("poisson", "analytical"),
+        ("poisson", "survey"),
+    ],
+)
+def test_cluster_column_with_an_empty_name(method, inference):
+    """cluster="" names a column; it must not fall back to the unit."""
+    from diff_diff.survey import SurveyDesign
+
+    rng = np.random.default_rng(0)
+    unit, time = np.repeat(np.arange(120), 5), np.tile(np.arange(1, 6), 120)
+    cohort = np.array([0, 3, 4])[unit % 3]
+    region = unit // 3 % 10
+    shock = rng.normal(scale=0.6, size=(10, 6))[region, time]
+    y = (shock + 0.4 * ((cohort > 0) & (time >= cohort)) + rng.logistic(size=600) > 0).astype(int)
+    df = pd.DataFrame(
+        {"unit": unit, "time": time, "cohort": cohort, "y": y, "w": 1.0, "region": region}
+    )
+    df[""] = df["region"]
+
+    empty, named, by_unit = (
+        WooldridgeDiD(
+            method=method,
+            cluster=cluster,
+            n_bootstrap=49 if inference == "bootstrap" else 0,
+            seed=0,
+        ).fit(
+            df,
+            outcome="y",
+            unit="unit",
+            time="time",
+            first_treat="cohort",
+            survey_design=SurveyDesign(weights="w") if inference == "survey" else None,
+        )
+        for cluster in ("", "region", "unit")
+    )
+
+    assert empty.se == named.se
+    assert empty.se != by_unit.se
+
+
 class TestNonlinearRankDeficiency:
     """Regression test: rank-deficient logit/Poisson must produce finite SEs
     for estimable ATT cells when columns are dropped."""
@@ -2729,8 +2777,9 @@ class TestOutcomeFitHint:
 
     Per Wooldridge (2023), a matching nonlinear model is often the *more
     appropriate* specification for binary/count outcomes -- link-scale (not
-    level) parallel trends, and less biased / more precise in the paper's
-    Section 5 simulations. A different identifying assumption, so a recommended
+    level) parallel trends. Where the nonlinear mean holds in the paper's
+    Section 5 simulations, it is more precise in every design and much less
+    biased in some (not all) of them. A different identifying assumption, so a recommended
     comparison, never a free efficiency upgrade or a canonical-link / validity
     requirement. See REGISTRY.md WooldridgeDiD "Nonlinear extensions".
     """
@@ -2822,8 +2871,8 @@ class TestOutcomeFitHint:
     def test_framing_paper_faithful(self):
         # Lock the paper-faithful framing (Wooldridge 2023: LPT vs IPT + the
         # Section 5 simulations). The nonlinear model is the *more appropriate*
-        # specification for binary/count outcomes — it reduces bias (not only
-        # variance) and rests on a *different identifying assumption* (link-scale
+        # specification for binary/count outcomes — it can reduce bias (in some
+        # designs, not all), not only variance, and rests on a *different identifying assumption* (link-scale
         # vs level parallel trends): a recommended comparison, never an
         # unconditional efficiency upgrade and never a "violation" of OLS.
         df = self._binary_panel()
@@ -2834,7 +2883,9 @@ class TestOutcomeFitHint:
         assert msgs
         text = msgs[0].lower()
         assert "more appropriate" in text  # appropriateness, not only efficiency
-        assert "biased" in text  # the paper's bias finding, not just precision
+        assert "biased in some of them" in text  # two of the four designs, not all
+        assert "less precise in every design" in text
+        assert "simulations where the nonlinear mean holds" in text  # not in all simulations
         assert "assumption" in text  # a different identifying assumption
         assert "recommended comparison" in text  # a comparison, not a switch
         # Never frame OLS as wrong / a link requirement or an automatic upgrade.
