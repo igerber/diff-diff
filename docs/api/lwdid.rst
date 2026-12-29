@@ -163,10 +163,27 @@ This is equivalent to separate regressions for treated and control groups
 covariates its sampling error is part of the uncertainty about the ATT. The
 standard errors with ``"hc1"``, ``"hc2"``, ``"hc3"`` and ``cluster=`` include it;
 the paper's printed influence function (Equation E.2) does not. ``"classical"``
-is exact *conditional on the covariates of the sample*: its interval is for the
-ATT at the treated units' covariate mean in this sample, and is too narrow for
-the ATT in the population when the effect depends on the covariates.
+takes the covariates as fixed: its standard errors are for the ATT at the
+treated units' covariate mean in this sample, and are too small for the ATT in
+the population when the effect depends on the covariates.
 Averages over cohorts take the cohort shares as given.
+
+Whether a ``"classical"`` interval has the *exact* t distribution is a separate
+question. It needs the classical error assumptions (independent units; normal
+errors with one variance, given treatment and covariates; see "Small-Sample
+Inference" below) and an estimate from a single regression:
+
+- with common timing, the overall ATT and each event period;
+- in staggered fits, each cohort-time cell, an average that consists of one
+  cell, and the overall ATT from the composite regression described below,
+  which needs a fit without covariates.
+
+An average over several cells combines their influence functions and uses the
+normal distribution, a large-sample approximation. A bootstrap replaces the
+exact inference: with ``n_bootstrap``, the overall ATT of a common-timing fit
+gets its standard error from redrawn units (which includes the
+sampling error of :math:`\bar{\mathbf{X}}_1`), and the event study, with either
+timing, from multiplier draws (which do not, with ``"classical"``).
 
 Key Assumptions
 ---------------

@@ -49,12 +49,7 @@ def _effective_influence(
 ) -> np.ndarray:
     if cluster_ids is None:
         return influence
-    frame = pd.DataFrame({"cluster": cluster_ids})
-    columns = []
-    for index in range(influence.shape[1]):
-        frame["value"] = influence[:, index]
-        columns.append(frame.groupby("cluster", sort=False)["value"].sum().to_numpy())
-    return np.column_stack(columns)
+    return pd.DataFrame(influence).groupby(cluster_ids, sort=False).sum().to_numpy()
 
 
 def _combine_influence(

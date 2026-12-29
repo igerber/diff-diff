@@ -484,9 +484,9 @@ class LWDiD(BaseEstimator):
         'hc3': jackknife-style leverage correction (u_i^2 / (1-h_ii)^2)
         With covariates, every option but 'classical' counts the sampling error
         of the treated units' covariate mean, at which the ATT is evaluated.
-        'classical' is conditional on the covariates of the sample: its interval
-        is for the ATT at that mean, and is too narrow for the population
-        ATT when the effect depends on the covariates.
+        'classical' takes the covariates as fixed: its interval is for the ATT at
+        the mean of this sample, and is too narrow for the population ATT when
+        the effect depends on the covariates.
         The full set applies to ``estimation_method='reg'`` only:
         'ipw'/'dr'/'psm' accept 'hc1' alone (the influence-function
         variance on ipw/dr; psm reports NaN inference - see below).
@@ -3142,6 +3142,7 @@ class LWDiD(BaseEstimator):
         n_params: int,
         cluster_ids: Optional[np.ndarray],
         coef_index: int = 1,
+        adjustment: Optional[Tuple[float, Any]] = None,
     ) -> np.ndarray:
         r"""Influence contributions for the OLS treatment coefficient.
 
@@ -3150,6 +3151,8 @@ class LWDiD(BaseEstimator):
         remaps it when solve_ols dropped columns (fix-wave WS8: computing
         the bread/leverage on the full-width design while only the df
         moved left the influence function describing a min-norm fit).
+        ``adjustment`` is the result of :meth:`_score_adjustment` for this
+        design, for callers that need several coefficients.
 
         The asymptotically linear representation of :math:`\hat\tau` is
         :math:`\psi_i = e_2' (X'X)^{-1} x_i \varepsilon_i`. Each variance
@@ -3163,46 +3166,60 @@ class LWDiD(BaseEstimator):
         covariance between staggered cells that merely share control units.
         """
         basis = X @ xtx_inv[:, coef_index]
-        dof = max(n_obs - n_params, 1)
         psi = basis * residuals
 
-        if cluster_ids is not None:
-            n_clusters = len(np.unique(cluster_ids))
-            if n_clusters > 1:
-                cr1 = (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / dof)
-                return psi * float(np.sqrt(cr1))
-            # Degenerate single-cluster fallback that solve_ols resolves
-            # to hc1.
-            return psi * float(np.sqrt(n_obs / dof))
-
-        if self.vcov_type == "classical":
+        if cluster_ids is None and self.vcov_type == "classical":
             # Homoskedastic magnitude: sum_i sigma^2 (x_i' a)^2 = sigma^2
             # (X'X)^{-1}_22, the textbook OLS variance. The contributions are
             # the residual-based psi rescaled to that magnitude, so a single
             # cell reproduces the classical SE exactly while cross-cell
             # products retain the unit-level residual dependence.
-            sigma = float(np.sqrt(float(residuals @ residuals) / dof))
+            sigma = float(np.sqrt(float(residuals @ residuals) / max(n_obs - n_params, 1)))
             target = sigma * float(np.sqrt(float(basis @ basis)))
             norm = float(np.sqrt(float(psi @ psi)))
             if norm > 0.0 and np.isfinite(norm):
                 return psi * (target / norm)
             return psi
 
+        if adjustment is None:
+            adjustment = self._score_adjustment(X, xtx_inv, n_obs, n_params, cluster_ids)
+        factor, divisor = adjustment
+        return psi * factor / divisor
+
+    def _score_adjustment(
+        self,
+        X: np.ndarray,
+        xtx_inv: np.ndarray,
+        n_obs: int,
+        n_params: int,
+        cluster_ids: Optional[np.ndarray],
+    ) -> Tuple[float, Any]:
+        """Factor and row divisor of the robust variances, the same for every coefficient."""
+        dof = max(n_obs - n_params, 1)
+        if cluster_ids is not None:
+            n_clusters = len(np.unique(cluster_ids))
+            if n_clusters > 1:
+                cr1 = (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / dof)
+                return float(np.sqrt(cr1)), 1.0
+            # Degenerate single-cluster fallback that solve_ols resolves
+            # to hc1.
+            return float(np.sqrt(n_obs / dof)), 1.0
+
         if self.vcov_type in ("hc2", "hc3"):
             raw_leverage = np.sum((X @ xtx_inv) * X, axis=1)
-            if self.vcov_type in ("hc2", "hc3") and np.any(raw_leverage >= 1.0 - 1e-8):
+            if np.any(raw_leverage >= 1.0 - 1e-8):
                 # Match the shared HC2/HC3 covariance guard. Keep this
                 # safeguard when reconstructing influence contributions so
                 # aggregate inference cannot reuse a finite vector from a
                 # design whose covariance is unavailable.
-                return np.full_like(psi, np.nan)
+                return 1.0, np.nan
             leverage = np.clip(raw_leverage, 0.0, 1.0 - 1e-10)
             if self.vcov_type == "hc2":
-                return psi / np.sqrt(1.0 - leverage)
-            return psi / (1.0 - leverage)
+                return 1.0, np.sqrt(1.0 - leverage)
+            return 1.0, 1.0 - leverage
 
         # hc1
-        return psi * float(np.sqrt(n_obs / dof))
+        return float(np.sqrt(n_obs / dof)), 1.0
 
     def _moment_influence(
         self,
@@ -3249,8 +3266,7 @@ class LWDiD(BaseEstimator):
 
         With the interaction, the ATT depends on X_bar_1, which is estimated
         too. The variance includes that (:meth:`_add_covariate_mean`), except
-        with ``vcov_type="classical"``, whose exact t inference is conditional
-        on the covariates.
+        with ``vcov_type="classical"``, which takes the covariates as fixed.
 
         Parameters
         ----------
@@ -3372,6 +3388,8 @@ class LWDiD(BaseEstimator):
         X_scaled = X_used / used_scales
         xtx_inv = np.linalg.pinv(X_scaled.T @ X_scaled) / np.outer(used_scales, used_scales)
 
+        adjustment = self._score_adjustment(X_used, xtx_inv, n_obs, n_params_effective, cluster_ids)
+
         def score(index: int) -> np.ndarray:
             return self._ols_treatment_influence(
                 X_used,
@@ -3381,6 +3399,7 @@ class LWDiD(BaseEstimator):
                 n_params_effective,
                 cluster_ids,
                 coef_index=index,
+                adjustment=adjustment,
             )
 
         treatment_score = score(coef_index)

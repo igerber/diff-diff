@@ -5199,6 +5199,32 @@ def _hand_scores(y, d, x, vcov="hc1", clusters=None):
     return att, regression + mean * np.sqrt(n_draws / (n_draws - 1))
 
 
+def _hand_line_scores(y, d, x, vcov="hc1", clusters=None):
+    """Scores of the comparison line (intercept, slopes) and of the slope differences."""
+    treated, n = d == 1, len(d)
+    design = np.column_stack([np.ones(n), x])
+    lines = {}
+    dof = n - 2 * design.shape[1]
+    for arm in (True, False):
+        rows = treated == arm
+        z = design[rows]
+        inverse = np.linalg.inv(z.T @ z)
+        residuals = y[rows] - z @ (inverse @ z.T @ y[rows])
+        leverage = np.sum((z @ inverse) * z, axis=1)
+        if clusters is not None:
+            n_clusters = len(np.unique(clusters))
+            weight = np.sqrt(n_clusters / (n_clusters - 1) * (n - 1) / dof)
+        else:
+            weight = {
+                "hc1": np.sqrt(n / dof),
+                "hc2": 1 / np.sqrt(1 - leverage),
+                "hc3": 1 / (1 - leverage),
+            }[vcov]
+        lines[arm] = np.zeros((n, design.shape[1]))
+        lines[arm][rows] = (z @ inverse) * (residuals * weight)[:, None]
+    return np.column_stack([lines[False], (lines[True] - lines[False])[:, 1:]])
+
+
 def _norm(scores, clusters=None):
     if clusters is not None:
         scores = np.array([scores[clusters == c].sum() for c in np.unique(clusters)])
@@ -5258,8 +5284,16 @@ class TestTreatedCovariateMeanVariance:
         np.testing.assert_allclose(influence, scores, rtol=1e-8, atol=1e-12)
         assert se == pytest.approx(_norm(scores, clusters), rel=1e-9)
 
-        # The covariance matrix agrees with the standard error; the other coefficients keep theirs
+        # The treatment row of the covariance matrix, from the scores of each arm's own lines
         assert v[1, 1] == pytest.approx(se**2, rel=1e-12)
+        lines = _hand_line_scores(y, d, x, vcov, clusters)
+        if clusters is not None:
+            groups = [clusters == c for c in np.unique(clusters)]
+            scores = np.array([scores[g].sum() for g in groups])
+            lines = np.array([lines[g].sum(axis=0) for g in groups])
+        row = np.insert(scores @ lines, 1, scores @ scores)
+        np.testing.assert_allclose(v[1], row, rtol=1e-8, atol=1e-12)
+        # The other coefficients keep theirs
         design = np.column_stack([np.ones(90), d, x, d[:, None] * (x - x[d == 1].mean(axis=0))])
         kind = "hc1" if vcov == "cluster" else vcov
         plain = solve_ols(design, y, cluster_ids=clusters, vcov_type=kind)[2]
