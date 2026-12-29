@@ -65,7 +65,8 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    are ``NaN``. A redundant regressor that does not confound the treatment
    leaves the effect identified. ``rank_deficient_action="warn"`` warns about
    the unidentified effect; ``"silent"`` suppresses that warning and ``"error"``
-   raises on rank deficiency. With ``reweight=True``, a
+   raises on rank deficiency. A regression with more columns than rows,
+   redundant ones included, still raises ``ValueError``. With ``reweight=True``, a
    horizon or pooled window whose clean controls do not cover the covariates of
    the treated entries (for example a region without clean controls) is ``NaN``
    with a warning, because its number would depend on how the covariates are
