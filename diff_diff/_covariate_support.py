@@ -413,7 +413,10 @@ def lone_for_covariates(
         return None
     treated = np.asarray(treatment) == 1
     fitted = ~treated if separate_slopes else np.ones(len(treated), dtype=bool)
-    columns = [np.ones(len(treated)), X] if separate_slopes else [np.ones(len(treated)), treated, X]
+    # Centered, so that the level of a covariate does not hide how it varies.
+    centered = X - X[fitted].mean(axis=0)
+    ones = np.ones(len(treated))
+    columns = [ones, centered] if separate_slopes else [ones, treated, centered]
     design = np.column_stack(columns).astype(np.float64)[fitted]
     levels = sampling_levels(unit=(None, np.arange(len(treated))), cluster=cluster)
     on_treated = None

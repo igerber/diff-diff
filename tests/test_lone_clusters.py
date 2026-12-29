@@ -2924,3 +2924,19 @@ def test_wild_cluster_bootstrap_does_not_depend_on_the_units_of_a_covariate(scal
             y, treated, np.arange(15), np.column_stack([x, z]), n_bootstrap=19, seed=1
         )
     assert wild.att == pytest.approx(y[:3].mean() - y[3]) and np.isnan(wild.se)
+
+
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+@pytest.mark.parametrize("level", [0.0, 600_000.0])
+def test_a_lone_control_region_is_found_at_any_level_of_the_code(method, level):
+    """One control unit in a region with 20 treated units, the region coded 0/1 or 600000/600001."""
+    region = np.r_[1.0, np.zeros(399), np.ones(20), np.zeros(20)]
+    unit, time = np.repeat(np.arange(440), 4), np.tile(np.arange(1, 5), 440)
+    treated = (unit >= 400) & (time >= 3)
+    y = np.random.default_rng(0).normal(size=len(unit)) + treated
+    data = pd.DataFrame(
+        {"unit": unit, "time": time, "D": treated.astype(int), "x": level + region[unit], "y": y}
+    )
+    with pytest.warns(UserWarning, match="for some values of the covariates|covariates are taken"):
+        res = LWDiD(estimation_method=method).fit(data, "y", "unit", "time", "D", covariates=["x"])
+    assert np.isfinite(res.att) and np.isnan(res.se)
