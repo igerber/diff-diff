@@ -264,6 +264,8 @@ class TestReturnSchema:
         design = names["design"] = SurveyDesign(weights="w", psu="psu", strata="post")
         with pytest.raises(NameError, match="other_args"):  # not dropped without notice
             exec(survey, dict(names))
+        with pytest.raises(AssertionError, match="another name"):  # nor overwrites a column
+            exec(survey, {**names, "data": panel.assign(placebo_post=0), "other_args": {}})
         for other_args, effect in ((dict(), 6.0), (dict(unit="unit", covariates=["x"]), 0.0)):
             exec(survey, names := {**names, "other_args": other_args})
             placebo = names["placebo"]
