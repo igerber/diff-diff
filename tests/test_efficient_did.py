@@ -4132,9 +4132,7 @@ class TestInversePropensityZeroWeightCap:
             s_hat = estimate_inverse_propensity_sieve(X, mask, unit_weights=w)
 
         assert np.allclose(s_hat, float(n_pos))
-        overlap_msgs = [
-            str(m.message) for m in caught if f"outside [1, {n_pos}]" in str(m.message)
-        ]
+        overlap_msgs = [str(m.message) for m in caught if f"outside [1, {n_pos}]" in str(m.message)]
         assert overlap_msgs, (
             f"Expected overlap warning with [1, {n_pos}], "
             f"got {[str(m.message) for m in caught]}"
