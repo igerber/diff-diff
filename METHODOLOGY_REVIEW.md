@@ -1232,13 +1232,13 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [ ] Survey variance (M>0 smoothness): optimal FLCI uses asymptotic normal only; df_survey=0 → NaN
 - [x] CallawaySantAnna integration: universal base period, reference period filtering
 - [x] Three-period analytical case matches paper Section 2.3
-- [ ] ARP hybrid for Delta^RM: infrastructure implemented, moment inequality transformation needs calibration
-- [ ] R comparison: pending (benchmark scripts need updating)
+- [x] ARP hybrid confidence set for Delta^RM: closed-form dual vertices, exact least-favorable critical value, coverage simulated at the boundary
+- [x] R comparison: Delta^SD optimal FLCI and Delta^RM hybrid set against `HonestDiD` (goldens in `benchmarks/data/`)
 
 **Test Coverage:**
-- Comprehensive unit-test coverage in `tests/test_honest_did.py` (15 test classes spanning DeltaSD/DeltaRM/DeltaSDRM bounds, FLCI, ARP infrastructure, CS integration, edge cases) — all passing
-- 27 methodology verification tests in `tests/test_methodology_honest_did.py`
-- R benchmark tests (pending)
+- Comprehensive unit-test coverage in `tests/test_honest_did.py` (15 test classes spanning DeltaSD/DeltaRM/DeltaSDRM bounds, FLCI, CS integration, edge cases) — all passing
+- Methodology verification tests in `tests/test_methodology_honest_did.py`, including R parity
+  (`TestHonestFLCIParityR`, `TestRelativeMagnitudesParityR`)
 - Paper review on file: `docs/methodology/papers/rambachan-roth-2023-review.md`
 
 **Corrections Made:**
@@ -1275,17 +1275,19 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
    (5 iterations vs 100), centrosymmetric bias LP (1 solve vs 2), M=0 short-circuit,
    looser Nelder-Mead tolerances.
 
+7. **Hybrid confidence set for Delta^RM** (`honest_did.py`, `_rm_confidence_set`):
+   The interval was the identified set of the estimates widened by `z*se`, which treats the
+   largest pre-treatment change as known and covered in as few as 62% of the draws of a
+   nominal 95% interval. Replaced with the paper's conditional least-favorable hybrid set
+   (Section 3.2.2, kappa = alpha/10).
+
 **Outstanding Concerns:**
-- **Delta^RM CI**: uses naive FLCI, which can under-cover, instead of the paper's ARP
-  conditional/hybrid confidence sets. ARP infrastructure exists but moment inequality
-  transformation needs calibration. Tracked in #1054.
-- R benchmark comparison not yet run (Python benchmark needs API update)
 - Combined method uses single M for both SD and RM (DeltaSDRM dataclass has separate M/Mbar)
 
 **Deviations from R's HonestDiD:**
-1. **Deviation from R:** Delta^RM CIs use naive FLCI (`lb - z*se, ub + z*se`) instead of ARP
-   conditional/hybrid. Coverage can fall below nominal, because the estimated largest
-   pre-treatment change is treated as known. ARP tracked in #1054.
+1. **Deviation from R:** the Delta^RM hybrid set uses an exact least-favorable critical value
+   (R: 1,000 simulated draws), and caps the second-stage truncation at that value with a single
+   post-period too, as the paper does (R: only with several post-periods).
 2. **Note:** Delta^SD optimal FLCI matches the paper's Section 4.1 methodology: first-difference
    reparameterization, slope weights with sum(w)=sum_j j*l_j constraint (Eq. 17), bias LP in
    fd-space, folded normal (or folded non-central t for survey df). Nelder-Mead optimizer vs

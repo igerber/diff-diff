@@ -3988,10 +3988,7 @@ class TestDerivedEventStudySurface:
         d_plain = DiagnosticReport(plain).run_all().to_dict()["sensitivity"]
         d_raw = DiagnosticReport(raw).run_all().to_dict()["sensitivity"]
         assert d_plain["status"] == d_raw["status"] == "ran"
-        # On this fixture breakdown_M is None on BOTH routes — assert the
-        # shape equality, never a numeric tolerance on it.
-        assert d_plain["breakdown_M"] is None
-        assert d_raw["breakdown_M"] is None
+        assert d_plain["breakdown_M"] == pytest.approx(d_raw["breakdown_M"], rel=1e-9)
         assert len(d_plain["grid"]) == len(d_raw["grid"])
         for a, b in zip(d_plain["grid"], d_raw["grid"]):
             np.testing.assert_allclose(a["ci_lower"], b["ci_lower"], rtol=1e-12, atol=1e-12)

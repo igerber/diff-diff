@@ -10,8 +10,8 @@ claims:
 2. **Relative magnitudes bounds first differences, not levels.** At Mbar = 1 the
    identified set is the estimate +/- (largest pre-treatment step) x 3, where 3
    is the average number of steps over five treated periods; the robust interval
-   widens that by 1.96 SE and contains 5.0.
-3. **Breakdown value.** About 5.7 for relative magnitudes; a grid that stops
+   reaches further than that set widened by 1.96 SE and contains 5.0.
+3. **Breakdown value.** About 3.9 for relative magnitudes; a grid that stops
    short of it reports ``breakdown_M = None``.
 4. **Smoothness at M = 0** extrapolates the linear pre-trend: [4.82, 5.29]
    contains 5.0 with an empty (NaN) estimated identified set; breakdown about
@@ -143,17 +143,26 @@ class TestRelativeMagnitudes:
     def test_robust_interval_covers_the_truth(self, event_study):
         honest = HonestDiD(method="relative_magnitude", M=1.0).fit(event_study)
         conventional = HonestDiD(method="relative_magnitude", M=0.0).fit(event_study)
-        assert honest.ci_lb == pytest.approx(4.4451, abs=5e-4)
-        assert honest.ci_ub == pytest.approx(6.6414, abs=5e-4)
+        assert honest.ci_lb == pytest.approx(4.0373, abs=5e-4)
+        assert honest.ci_ub == pytest.approx(6.9814, abs=5e-4)
         assert honest.ci_lb <= TRUE_ATT <= honest.ci_ub
-        # "the identified set widened by 1.96 standard errors on each side"
-        assert honest.lb - honest.ci_lb == pytest.approx(1.96 * honest.original_se, abs=1e-3)
-        assert honest.ci_ub - honest.ub == pytest.approx(1.96 * honest.original_se, abs=1e-3)
-        # "about seven times as wide"
-        assert 6.5 < honest.ci_width / conventional.ci_width < 7.5
+        # "further than the identified set widened by 1.96 standard errors on each side"
+        plug_in = (
+            honest.lb - 1.96 * honest.original_se,
+            honest.ub + 1.96 * honest.original_se,
+        )
+        assert plug_in == pytest.approx((4.45, 6.64), abs=5e-3)
+        assert honest.ci_lb < plug_in[0] and plug_in[1] < honest.ci_ub
+        # "almost ten times as wide"
+        assert 9.4 < honest.ci_width / conventional.ci_width < 10
         assert_quotes_in_rendered(
             NB,
-            ["95% CI [ 4.445,  6.641]   covers 5.0: True"],
+            ["[4.04, 6.98], which contains 5.0", "which would be [4.45, 6.64]"],
+            surface="markdown",
+        )
+        assert_quotes_in_rendered(
+            NB,
+            ["95% CI [ 4.037,  6.981]   covers 5.0: True"],
             surface="output",
         )
 
@@ -162,16 +171,16 @@ class TestRelativeMagnitudes:
         full = rm.sensitivity_analysis(event_study, M_grid=[0, 0.5, 1, 2, 3, 4, 5, 6, 7])
         short = rm.sensitivity_analysis(event_study, M_grid=[0, 1, 2, 3])
         assert short.breakdown_M is None  # not reached on the short grid
-        assert full.breakdown_M == pytest.approx(5.70, abs=0.02)
-        assert rm.breakdown_value(event_study, tol=0.01) == pytest.approx(5.70, abs=0.02)
+        assert full.breakdown_M == pytest.approx(3.85, abs=0.02)
+        assert rm.breakdown_value(event_study, tol=0.01) == pytest.approx(3.85, abs=0.02)
         table = full.to_dataframe().set_index("M")
-        assert bool(table.loc[5.0, "is_significant"]) and not bool(table.loc[6.0, "is_significant"])
+        assert bool(table.loc[3.0, "is_significant"]) and not bool(table.loc[4.0, "is_significant"])
         assert_quotes_in_rendered(
             NB,
             [
                 "Grid up to 3: breakdown_M = None",
-                "Grid up to 7: breakdown_M = 5.701",
-                "Direct search: 5.698",
+                "Grid up to 7: breakdown_M = 3.853",
+                "Direct search: 3.852",
             ],
             surface="output",
         )
@@ -244,14 +253,14 @@ class TestTargetAndStaggered:
         assert honest.original_estimate == pytest.approx(1.999, abs=2e-3)
         assert honest.lb == pytest.approx(1.730, abs=2e-3)
         assert honest.ub == pytest.approx(2.268, abs=2e-3)
-        assert honest.ci_lb == pytest.approx(1.619, abs=2e-3)
-        assert honest.ci_ub == pytest.approx(2.379, abs=2e-3)
+        assert honest.ci_lb == pytest.approx(1.137, abs=2e-3)
+        assert honest.ci_ub == pytest.approx(2.837, abs=2e-3)
         assert honest.ci_lb <= STAGGERED_TRUE_ATT <= honest.ci_ub
         assert_quotes_in_rendered(
             NB,
             [
                 "Identified set (Mbar = 1): [1.730, 2.268]",
-                "Robust 95% CI:             [1.619, 2.379]",
+                "Robust 95% CI:             [1.137, 2.837]",
             ],
             surface="output",
         )
@@ -276,9 +285,8 @@ class TestNotebookSurface:
             '"not reached on this grid", not "no breakdown exists"',
             "large-sample conditions (the event-study coefficients are approximately jointly normal and",
             "their covariance is estimated consistently), the interval covers the true effect at least",
-            "relative magnitudes, the library reports a simpler interval at nominal 95% that can cover",
             "95% of the time *provided the violation is in* $\\Delta$. A poor covariance estimate",
-            "less often even when the violation is in $\\Delta$ (explained below).",
+            "an estimate, so the true one may be larger than 0.315, and the interval allows for that.",
         ):
             assert needle in md, needle
 

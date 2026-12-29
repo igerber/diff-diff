@@ -21,6 +21,14 @@ Two main restriction types are supported:
 2. **Smoothness (ΔSD)**: Bounds on the second differences of the trend violations,
    restricting how much the violation can change between periods.
 
+**The robust interval.** It allows for the sampling error in the pre-treatment coefficients as well
+as in the post-treatment ones. For smoothness it is the optimal fixed-length interval of the paper
+(``ci_method`` ``"FLCI"``). For relative magnitudes it is the conditional least-favorable hybrid
+interval (``"C-LF"``), the default of the R package: it is wider than the identified set plus the
+usual margin when the pre-treatment coefficients are noisy, and need not be symmetric around the
+estimate. ``method="combined"`` has a simpler interval without a coverage guarantee and says so in
+a warning.
+
 **Before the study has run.** :meth:`~diff_diff.HonestDiD.power_by_M` plans the
 sensitivity analysis for a design that has no outcome yet. Give it a
 :func:`~diff_diff.diagnose_design` result run with ``event_study=True`` and it
@@ -214,5 +222,8 @@ References
 
 - Rambachan, A., & Roth, J. (2023). A More Credible Approach to Parallel Trends.
   *Review of Economic Studies*, 90(5), 2555-2591.
+
+- Andrews, I., Roth, J., & Pakes, A. (2023). Inference for Linear Conditional Moment Inequalities.
+  *Review of Economic Studies*, 90(6), 2763-2791.
 
 - R package: `HonestDiD <https://github.com/asheshrambachan/HonestDiD>`_

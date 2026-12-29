@@ -1046,7 +1046,7 @@ class TestSurveyVariance:
             survey_design=sd,
         )
 
-        # Use RM method (naive FLCI) which honors df via _get_critical_value.
+        # Use RM method, whose set honors df via _get_critical_value.
         # The optimal FLCI (smoothness) uses folded normal which doesn't use df.
         honest = HonestDiD(method="relative_magnitude", M=1.0)
         h_result = honest.fit(cs_result.aggregate("event_study"))

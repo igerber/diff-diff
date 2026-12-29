@@ -139,12 +139,13 @@ class TestMpdtaCanonicalDirection:
     """Callaway-Sant'Anna benchmark (mpdta): staggered minimum-wage
     increases, log employment outcome.
 
-    Canonical finding: aggregate ATT is negative; the published fit is
-    robust under HonestDiD sensitivity; pre-trends do not reject
-    parallel trends.
+    Canonical finding: aggregate ATT is negative; pre-trends do not
+    reject parallel trends; under HonestDiD the average effect loses
+    significance for violations smaller than the largest pre-period change
+    (R ``HonestDiD`` agrees on the same coefficients and covariance).
     """
 
-    def test_negative_att_robust_sensitivity_clean_pretrends(self, mpdta_panel):
+    def test_negative_att_moderate_sensitivity_clean_pretrends(self, mpdta_panel):
         cs = CallawaySantAnna(base_period="universal").fit(
             mpdta_panel,
             outcome="lemp",
@@ -170,14 +171,12 @@ class TestMpdtaCanonicalDirection:
         assert (
             h["sign"] == "negative"
         ), f"mpdta canonical finding is negative ATT; got sign={h['sign']!r}"
-        # Canonical robustness: HonestDiD breakdown M > 1 means the
-        # result survives violations at least as large as the observed
-        # pre-period variation.
+        # HonestDiD: the result survives violations half as large as the
+        # largest pre-period change, but not as large as that change.
         bkd = h.get("breakdown_M")
-        assert isinstance(bkd, (int, float)) and bkd > 1.0, (
-            f"mpdta canonical finding is robust sensitivity "
-            f"(breakdown_M > 1.0); got breakdown_M={bkd!r}"
-        )
+        assert (
+            isinstance(bkd, (int, float)) and 0.5 < bkd < 1.0
+        ), f"mpdta loses significance between M = 0.5 and M = 1; got breakdown_M={bkd!r}"
         # Canonical pre-trends: do not reject PT.
         pt = d["pre_trends"]
         assert pt.get("verdict") == "no_detected_violation", (

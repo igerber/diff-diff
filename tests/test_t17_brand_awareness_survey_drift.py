@@ -282,18 +282,20 @@ def test_event_study_and_honest_did(cs):
     honest = compute_honest_did(es, method="relative_magnitude", M=1.0)
     event_truth = float(np.mean(truth))
     assert event_truth == pytest.approx(6.484, abs=1e-3)
-    assert honest.ci_lb == pytest.approx(-8.36, abs=TOL)
-    assert honest.ci_ub == pytest.approx(23.58, abs=TOL)
+    assert honest.ci_lb == pytest.approx(-33.44, abs=TOL)
+    assert honest.ci_ub == pytest.approx(47.76, abs=TOL)
     assert honest.ci_lb <= event_truth <= honest.ci_ub
     assert_quotes_in_rendered(
         NB,
-        ["Sensitivity interval at M = 1 (nominal 95%): [-8.36, 23.58] (truth 6.48)"],
+        ["Sensitivity interval at M = 1 (nominal 95%): [-33.44, 47.76] (truth 6.48)"],
         surface="output",
     )
-    assert_quotes_in_rendered(NB, ["coverage can fall below the nominal 95%"], surface="markdown")
+    assert_quotes_in_rendered(
+        NB, ["very wide because the pre-launch coefficients here are noisy"], surface="markdown"
+    )
     # the notebook's own sensitivity settings, so a changed M cannot pass on stale output
     assert {"method": "relative_magnitude", "M": 1.0} in notebook_calls(NB, "compute_honest_did")
-    assert_quotes_in_rendered(NB, ["interval at M = 1 is [-8.36, 23.58]"], surface="markdown")
+    assert_quotes_in_rendered(NB, ["interval at M = 1 is [-33.44, 47.76]"], surface="markdown")
 
 
 def test_headline_quotes():

@@ -223,6 +223,10 @@ The ``HonestDiD`` module implements sensitivity analysis methods for relaxing th
   - **Breakdown Analysis**: Finding the smallest violation magnitude that would overturn conclusions
   - **Robust Confidence Intervals**: Valid inference under partial identification
 
+- **Andrews, I., Roth, J., & Pakes, A. (2023).** "Inference for Linear Conditional Moment Inequalities." *The Review of Economic Studies*, 90(6), 2763-2791. https://doi.org/10.1093/restud/rdad004
+
+  The conditional and least-favorable hybrid tests behind the relative-magnitudes interval.
+
 - **Roth, J., & Sant'Anna, P. H. C. (2023).** "When Is Parallel Trends Sensitive to Functional Form?" *Econometrica*, 91(2), 737-747. https://doi.org/10.3982/ECTA19402
 
   Discusses functional form sensitivity in parallel trends assumptions, relevant to understanding when smoothness restrictions are appropriate.

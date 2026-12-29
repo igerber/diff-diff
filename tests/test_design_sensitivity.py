@@ -888,8 +888,8 @@ class TestSensitivityEvidence:
             ("smoothness", False, 200, 7, 9, (0.046, 0.110), (0.047, 0.107)),
             ("smoothness", True, 40, 9, 9, (0.016, 0.042), (0.010, 0.040)),
             ("smoothness", True, 200, 9, 9, (0.000, 0.010), (0.002, 0.009)),
-            ("relative_magnitude", None, 40, 18, 18, (0.000, 0.002), (0.000, 0.004)),
-            ("relative_magnitude", None, 200, 18, 18, (0.000, 0.000), (0.000, 0.002)),
+            ("relative_magnitude", None, 40, 18, 18, (0.000, 0.000), (0.000, 0.000)),
+            ("relative_magnitude", None, 200, 18, 18, (0.000, 0.000), (0.000, 0.001)),
         ],
     )
     def test_level_table(
@@ -918,7 +918,7 @@ class TestSensitivityEvidence:
         rows = self._rows(sensitivity_evidence)
         assert not any(row["flag_power"] for row in rows)
         powers = [row["observed_power"] for row in rows]
-        assert (min(powers), max(powers)) == pytest.approx((0.764, 0.848), abs=5e-4)
+        assert (min(powers), max(powers)) == pytest.approx((0.746, 0.856), abs=5e-4)
         assert np.mean(powers) == pytest.approx(0.803, abs=1e-3)
         assert {row["injected_sign"] for row in rows} == {-1, 1}
 
@@ -929,14 +929,14 @@ class TestSensitivityEvidence:
             spread[row["n_simulations"]].append(row["relative_spread"])
         assert len(spread[200]) == len(spread[500]) == 6
         assert (min(spread[200]), max(spread[200])) == pytest.approx((0.015, 0.059), abs=5e-4)
-        assert (min(spread[500]), max(spread[500])) == pytest.approx((0.014, 0.022), abs=6e-4)
+        assert (min(spread[500]), max(spread[500])) == pytest.approx((0.011, 0.022), abs=6e-4)
 
     def test_seconds_per_row(self, sensitivity_evidence):
         slow = [row["seconds"] for row in self._rows(sensitivity_evidence, "smoothness", True)]
         assert 95 <= min(slow) and max(slow) <= 139
-        fast = [
-            row["seconds"]
-            for row in self._rows(sensitivity_evidence)
-            if not (row["method"] == "smoothness" and row["M"] > 0)
-        ]
+        fast = [row["seconds"] for row in self._rows(sensitivity_evidence, "smoothness", False)]
         assert max(fast) < 1.0
+        relative = [
+            row["seconds"] for row in self._rows(sensitivity_evidence, "relative_magnitude")
+        ]
+        assert 2 <= min(relative) and max(relative) <= 8
