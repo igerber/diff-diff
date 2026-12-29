@@ -85,6 +85,7 @@ from diff_diff.efficient_did_weights import (
     weights_undefined,
 )
 from diff_diff.survey import SurveyDesign
+from diff_diff.utils import rounding_screen_off
 
 # =============================================================================
 # Helpers
@@ -2097,14 +2098,14 @@ class TestCovariateScoreCentring:
     extra variance of ``ATT^2 (1 - pi_g) / pi_g`` that has nothing to do with
     sampling noise."""
 
+    @rounding_screen_off()  # pins the arithmetic, not what is reported
     def test_noiseless_constant_effect_leaves_no_effect_sized_variance(
         self, assumption, omega_ridge
     ):
         """With no noise the scores carry nothing but roundoff, so the SE is at
         roundoff level instead of the 0.1414 scalar centring adds. This pins the
-        size of the SE only: a roundoff-level SE is not usable for inference (the
-        library does not yet detect it, here or in the other influence-function
-        estimators; REGISTRY, EfficientDiD roundoff Note)."""
+        size of the SE only: a roundoff-level SE is not usable for inference, and
+        ``fit()`` reports it as NaN (``tests/test_rounding_level_se.py``)."""
         res = _fit_cov(_covariate_panel(1, noise=0.0), assumption, omega_ridge)
         (cell,) = [v for (g, t), v in res.group_time_effects.items() if (g, t) == (2, 2)]
         assert cell["effect"] == pytest.approx(2.0, abs=1e-8)
@@ -2234,6 +2235,7 @@ class TestOutcomeUnits:
         assert res.att / scale == pytest.approx(base.att, rel=1e-9)
         assert res.se / scale == pytest.approx(base.se, rel=1e-9)
 
+    @rounding_screen_off()  # pins the arithmetic, not what is reported
     @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
     @pytest.mark.parametrize("scale", [1e-4, 1.0, 1e8])
     def test_a_unit_far_from_every_other_has_no_covariance(self, omega_ridge, scale):
@@ -2260,6 +2262,7 @@ class TestOutcomeUnits:
             rows += [(unit, t + 1, g, x, scale * y[t]) for t in range(4)]
         return pd.DataFrame(rows, columns=["unit", "time", "first_treat", "x", "y"])
 
+    @rounding_screen_off()  # pins the arithmetic, not what is reported
     @pytest.mark.parametrize("covariates", [None, ["x"]])
     @pytest.mark.parametrize("scale", [2.0**-20, 7 * 2.0**-20, 1.0, 7.0, 100.0])
     @pytest.mark.parametrize("small", [2.0**-10, 2.0**-16, 2.0**-22])
@@ -2291,6 +2294,7 @@ class TestOutcomeUnits:
         for w in res.efficient_weights.values():
             np.testing.assert_array_equal(w, np.full(len(w), 1.0 / len(w)))
 
+    @rounding_screen_off()  # pins the arithmetic, not what is reported
     @pytest.mark.parametrize("covariates", [None, ["x"]])
     @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
     @pytest.mark.parametrize("factor, shift", [(1e9, 0.0), (1.0, 2e14)])
@@ -2309,6 +2313,7 @@ class TestOutcomeUnits:
         assert res["effect"] == pytest.approx(base["effect"], rel=1e-9)
         assert res["se"] == pytest.approx(base["se"], rel=1e-9)
 
+    @rounding_screen_off()  # pins the arithmetic, not what is reported
     @pytest.mark.parametrize("covariates", [None, ["x"]])
     @pytest.mark.parametrize("omega_ridge", [0.0, 1e-6])
     @pytest.mark.parametrize("weight, jump", [(1e-14, 1e7), (1e-30, 1e14)])

@@ -2908,3 +2908,19 @@ def test_wild_cluster_bootstrap_with_a_treated_unit_the_covariates_leave_alone()
         wild = fit.wild_cluster_bootstrap(n_bootstrap=19, seed=1)
     assert wild.att == pytest.approx(fit.att) and np.isnan([wild.se, wild.p_value]).all()
     assert wild.n_bootstrap == 0
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-9])
+def test_wild_cluster_bootstrap_does_not_depend_on_the_units_of_a_covariate(scale):
+    """Only the first control unit shares the covariate values of the treated units."""
+    from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
+
+    treated = np.repeat([1.0, 0.0], [3, 12])
+    x, z = np.zeros(15), np.zeros(15)
+    x[4:], z[4:] = np.linspace(-5, 5, 11), scale
+    y = np.random.default_rng(0).normal(size=15)
+    with pytest.warns(UserWarning, match="once the covariates are taken out"):
+        wild = wild_cluster_bootstrap(
+            y, treated, np.arange(15), np.column_stack([x, z]), n_bootstrap=19, seed=1
+        )
+    assert wild.att == pytest.approx(y[:3].mean() - y[3]) and np.isnan(wild.se)

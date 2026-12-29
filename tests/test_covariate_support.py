@@ -1,4 +1,4 @@
-"""Cells whose comparison units do not cover the covariates of the treated units (#1269).
+"""Comparison units that do not cover the covariates of the treated units (#1269, #1313).
 
 The rule itself, then every estimator that applies it: an uncovered estimate is
 withheld under every coding of the covariate, everything else is unchanged.
@@ -13,11 +13,14 @@ import pytest
 import diff_diff as dd
 from diff_diff._covariate_support import (
     ComparisonSupport,
+    may_lack_directions,
     treatment_is_combination,
+    uncovered_after_effects,
     uncovered_covariates,
 )
 from diff_diff.lwdid_randomization import randomization_inference
 from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
+from diff_diff.utils import _FixedEffectSystem, _linked_through_untreated
 from tests.conftest import assert_nan_inference
 
 UNCOVERED = "uncovered_covariates"
@@ -217,6 +220,180 @@ class TestRuleDetails:
         assert ComparisonSupport(np.array([[np.nan], [0.0]])).uncovered(X + 1) == []
         assert ComparisonSupport(X[:0]).uncovered(X + 1) == []
         assert ComparisonSupport(X).uncovered(np.array([[np.inf]])) == []
+
+
+def _staggered_panel(seed, missing=0.0):
+    """60 units, 7 periods, cohorts 4 and 6 and never-treated.
+
+    ``h`` and ``e`` vary everywhere, ``a`` between units only, and ``v`` is a count
+    that is zero until treatment.
+    """
+    rng = np.random.default_rng(seed)
+    n, periods = 60, 7
+    d = pd.DataFrame(
+        {"unit": np.repeat(np.arange(n), periods), "time": np.tile(np.arange(1, 8), n)}
+    )
+    d["g"] = np.where(d["unit"] < 20, 4, np.where(d["unit"] < 30, 6, 0))
+    d["on"] = (d["g"] > 0) & (d["time"] >= d["g"])
+    d["h"], d["e"] = rng.normal(size=(2, len(d)))
+    d["v"] = np.where(d["on"], rng.poisson(1, len(d)), 0).astype(float)
+    d["a"] = rng.normal(size=n)[d["unit"]]
+    return d[rng.uniform(size=len(d)) >= missing].reset_index(drop=True)
+
+
+def _three_shares(d):
+    total = np.exp(d.h) + np.exp(d.e) + 1
+    first, second = np.exp(d.h) / total, np.exp(d.e) / total
+    return first, second, 1 - first - second
+
+
+def _with_far_treated_value(d):
+    x = d.h.where(~(d.on & (d.unit == 0) & (d.time == d.time.max())), 1e8)
+    return x, 2 * x
+
+
+# Per kind the covariates; no treated row is outside.
+COVERED_AFTER_EFFECTS = {
+    "scaled copy": lambda d: (d.h, 3 * d.h + 7),
+    "copy plus unit effect": lambda d: (d.h, d.h + d.a),
+    "copy plus period": lambda d: (d.h, d.h + d.time),
+    "unit trait": lambda d: (d.h, d.a),
+    "unit number at 1e9": lambda d: (d.h, d.unit + 1e9),
+    "period and its square": lambda d: (d.h, d.time, d.time**2),
+    "age": lambda d: (d.h, d.time - np.floor(1950 + 20 * d.a)),
+    "shares that add up to one": _three_shares,
+    "constant": lambda d: (d.h, 0 * d.h + 5),
+    "sum of two": lambda d: (d.h, d.e, d.h - 2 * d.e + d.a),
+    "unit conversion": lambda d: (d.h, d.h * 1e9 / 3.7),
+    "near copy, 1e-9": lambda d: (d.h, d.h + 1e-9 * d.e),
+    "copies at 1e7": lambda d: (d.h + 1e7, 2 * d.h + 3e7),
+    "level of 1e11": lambda d: (d.h + 1e11, d.e),
+    "timestamp": lambda d: (1.7e9 + 86400 * d.h, d.h),
+    "one far treated value": _with_far_treated_value,
+}
+# Here the rows with a positive count are outside.
+NOT_COVERED_AFTER_EFFECTS = {
+    "count": lambda d: (d.h, d.v),
+    "count alone": lambda d: (d.v,),
+    "sum first": lambda d: (d.h + d.v, d.h),
+    "count first": lambda d: (d.v, d.h + d.v),
+    "count times 1e6": lambda d: (d.h, d.v * 1e6),
+    "count times 1e-6": lambda d: (d.h, d.v * 1e-6),
+    "count plus unit effect": lambda d: (d.h, d.v + d.a),
+    "count plus unit and period": lambda d: (d.h, d.v + 40 * d.a + d.time),
+    "next to a spread of 1e8": lambda d: (d.h * 1e8, d.v),
+    "small part of a sum": lambda d: (d.h * 1e4 + d.v, d.h),
+    "count at a level of 1e6": lambda d: (d.h, d.v + 1e6),
+    "share": lambda d: (d.h, d.v / 100 + 0.3),
+    "two combinations": lambda d: (d.h + d.v, d.e, d.h - d.e),
+    "shared part at a level of 1e10": lambda d: (d.h + d.v + 1e10, d.h + 1e10),
+    "three near copies": lambda d: (d.h, d.h + d.v + 1e-9 * d.e, d.h - 1e-9 * d.e),
+    "rounded to 7 decimals": lambda d: ((d.h + d.v).round(7), d.h),
+}
+
+
+def _outside(d, columns, weights=None):
+    """Judged treated rows and, per covariate, whether they are outside."""
+    X = np.column_stack([np.asarray(c, dtype=float) for c in columns])
+    on = d["on"].to_numpy()
+    found = uncovered_after_effects(X, d["unit"].values, d["time"].values, ~on, weights).outside
+    assert not found[~on].any()
+    linked = _linked_through_untreated(d["unit"].values, d["time"].values, ~on, weights)
+    return on & linked, found
+
+
+@pytest.mark.parametrize("missing", [0.0, 0.15], ids=["balanced", "unbalanced"])
+class TestRuleAfterEffects:
+    """Unit and time effects are fitted on untreated rows too (ImputationDiD, TwoStageDiD)."""
+
+    @pytest.mark.parametrize("kind", COVERED_AFTER_EFFECTS)
+    def test_covered(self, kind, missing):
+        for seed in range(5):
+            d = _staggered_panel(seed, missing)
+            judged, found = _outside(d, COVERED_AFTER_EFFECTS[kind](d))
+            assert judged.sum() > 50 and not found[judged].any()
+
+    @pytest.mark.parametrize("kind", NOT_COVERED_AFTER_EFFECTS)
+    def test_not_covered(self, kind, missing):
+        for seed in range(5):
+            d = _staggered_panel(seed, missing)
+            columns = NOT_COVERED_AFTER_EFFECTS[kind](d)
+            for order in (columns, columns[::-1]):
+                judged, found = _outside(d, order)
+                np.testing.assert_array_equal(found.any(axis=1)[judged], (d.v > 0)[judged])
+
+    def test_names_and_order_shift_and_scale(self, missing):
+        d = _staggered_panel(1, missing)
+        for columns, named in (
+            ((d.h, d.v, d.e), [False, True, False]),
+            ((d.h + d.v, d.h, d.e), [True, True, False]),
+            ((d.v, d.e, d.h + d.v), [True, False, False]),
+        ):
+            judged, found = _outside(d, columns)
+            np.testing.assert_array_equal(found[judged].any(axis=0), named)
+            changed = [c * f + s for c, f, s in zip(columns, (-1e3, 1e-3, 7), (5, 0.1, -2))]
+            np.testing.assert_array_equal(_outside(d, changed)[1][judged], found[judged])
+
+    def test_rows_of_zero_weight_do_not_count(self, missing):
+        d = _staggered_panel(2, missing)
+        x = d.v.where(d.on | (d.unit < 57), d.e)
+        judged, found = _outside(d, (d.h, x))
+        assert not found[judged].any()
+        weights = np.where(d.unit < 57, 1.0, 0.0)
+        judged, found = _outside(d, (d.h, x), weights)
+        np.testing.assert_array_equal(found.any(axis=1)[judged], (d.v > 0)[judged])
+
+    def test_light_rows_count_unless_the_weights_are_too_far_apart(self, missing):
+        d = _staggered_panel(2, missing)
+        on, light = d["on"].to_numpy(), (~d.on & (d.unit >= 57)).to_numpy()
+        x = d.v.where(~light, d.e)
+        judged, found = _outside(d, (d.h, d.h + x), np.where(light, 1e-8, 1.0))
+        assert not found[judged].any()
+        X = np.column_stack([d.h, d.h + x])
+        weights = np.where(light, 1e-10, 1.0)
+        found = uncovered_after_effects(X, d["unit"].values, d["time"].values, ~on, weights)
+        assert found.outside is None
+
+    def test_movement_far_below_the_spread_counts_as_covered(self, missing):
+        # The documented limit: relative to the variation between units.
+        d = _staggered_panel(3, missing)
+        judged, found = _outside(d, (d.h, 1e9 * d.a + d.v))
+        assert not found[judged].any()
+
+
+class TestWhenTheRuleRuns:
+    def test_directions(self):
+        rng = np.random.default_rng(0)
+        x, z = rng.normal(size=(2, 200))
+        both, kept = np.column_stack([x, z]), np.array([True, True])
+        assert not may_lack_directions(both, kept)
+        assert not may_lack_directions(both * [1e9, 1e-9], kept)
+        assert may_lack_directions(both, np.array([True, False]))
+        assert may_lack_directions(np.column_stack([x, x + 1e-7 * z]), kept)
+        assert may_lack_directions(np.column_stack([x, 0 * x]), kept)
+
+    def test_weights_decide(self):
+        rng = np.random.default_rng(0)
+        x, z = rng.normal(size=(2, 200))
+        few = np.arange(200) < 5
+        X, kept = np.column_stack([x, np.where(few, z, x)]), np.array([True, True])
+        assert not may_lack_directions(X, kept)
+        assert not may_lack_directions(X, kept, np.ones(200))
+        assert may_lack_directions(X, kept, np.where(few, 0.0, 1.0))
+        assert may_lack_directions(X, kept, np.where(few, 1e-13, 1.0))
+
+    def test_effects_that_cannot_be_computed_leave_the_question_open(self, monkeypatch):
+        d = _staggered_panel(0)
+        monkeypatch.setattr(_FixedEffectSystem, "effects", lambda *args, **kwargs: None)
+        X = d[["h", "v"]].to_numpy()
+        found = uncovered_after_effects(X, d["unit"].values, d["time"].values, ~d["on"].to_numpy())
+        assert found.outside is None
+
+    def test_no_untreated_or_no_treated_rows(self):
+        d = _staggered_panel(0)
+        X, unit, time = d[["h", "v"]].to_numpy(), d["unit"].values, d["time"].values
+        for untreated in (np.zeros(len(d), bool), np.ones(len(d), bool)):
+            assert not uncovered_after_effects(X, unit, time, untreated).outside.any()
 
 
 # --------------------------------------------------------------------------

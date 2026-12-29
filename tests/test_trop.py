@@ -13,6 +13,7 @@ from diff_diff import HAS_RUST_BACKEND
 from diff_diff.prep import generate_factor_data
 from diff_diff.trop import TROP, TROPResults
 from diff_diff.trop_local import _run_trop_bootstrap_loop
+from diff_diff.utils import rounding_screen_off
 from tests.conftest import assert_nan_inference
 
 
@@ -4611,6 +4612,7 @@ def test_global_fit_does_not_depend_on_unit_labels(monkeypatch, backend, lambda_
     np.testing.assert_allclose(fits[2], fits[0], rtol=1e-9)
 
 
+@rounding_screen_off()  # pins the arithmetic, not what is reported
 @pytest.mark.parametrize("backend", ["rust", "python"])
 @pytest.mark.parametrize("large_first", [True, False])
 def test_global_fitted_values_do_not_pass_through_another_unit(monkeypatch, large_first, backend):
@@ -4998,6 +5000,7 @@ def test_random_unbalanced_panels_match_across_backends(
     assert n_with_draws >= 2
 
 
+@rounding_screen_off()  # pins the arithmetic, not what is reported
 @pytest.mark.parametrize("rust", [True, False])
 def test_global_draws_use_the_residual_of_the_point_fit(monkeypatch, rust):
     """Unit and period effects of 2**55 that cancel: effects 1 and 3 stay exact."""

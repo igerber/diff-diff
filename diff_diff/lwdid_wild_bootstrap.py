@@ -330,9 +330,9 @@ def wild_cluster_bootstrap(
             # separate slopes, where a treated unit alone in a category is not a reason.
             k = controls.shape[1] // 2
             X_only, rest = controls[:, :k], controls[:, k:]
-            centered = X_only - X_only[treatment == 1].mean(axis=0)
-            interacted = rest.shape == centered.shape and np.allclose(
-                rest, treatment[:, None] * centered
+            product = treatment[:, None] * (X_only - X_only[treatment == 1].mean(axis=0))
+            interacted = rest.shape == product.shape and bool(
+                np.all(np.abs(rest - product).max(axis=0) <= 1e-9 * np.abs(product).max(axis=0))
             )
             lone = lone_for_covariates(
                 treatment,

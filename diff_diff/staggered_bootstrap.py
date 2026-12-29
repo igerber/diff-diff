@@ -84,7 +84,8 @@ class CSBootstrapResults:
     group_effect_p_values : Optional[Dict[Any, float]]
         Bootstrap p-values for group effects.
     bootstrap_distribution : Optional[np.ndarray]
-        Full bootstrap distribution of overall ATT (if requested).
+        Full bootstrap distribution of overall ATT (if requested). None when its standard
+        error is withheld because it is at the rounding level of the outcome.
     overall_att_es_se : Optional[float]
         Bootstrap standard error for the paper Eq. 4.14 overall (event-study average).
     overall_att_es_ci : Optional[Tuple[float, float]]
@@ -855,6 +856,9 @@ class CallawaySantAnnaBootstrapMixin:
                 group_effect_cis = {k: (np.nan, np.nan) for k in group_effect_cis}
                 group_effect_p_values = {k: np.nan for k in group_effect_p_values}
             cband_crit_value = None
+
+        if rounding_screen is not None and ("overall", None) in rounding_screen.withheld:
+            bootstrap_overall = None  # its spread is the withheld SE
 
         result = CSBootstrapResults(
             n_bootstrap=self.n_bootstrap,
