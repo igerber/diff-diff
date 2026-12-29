@@ -1514,9 +1514,6 @@ CONSUMER_ALLOWLIST = {
         "getattr reads of GroupTimeEffect's SURVIVING CS-notation group field, "
         "not the dCDH unit-id kwarg"
     ),
-    ("group", "docs/methodology/papers/borusyak-jaravel-spiess-2024-review.md"): (
-        "partition/estimand math prose, not the dCDH unit-id kwarg"
-    ),
     ("group", "docs/methodology/papers/chen-santanna-xie-2025-review.md"): (
         "parallel-trends assumption math (G=g conditioning), not the dCDH kwarg"
     ),
