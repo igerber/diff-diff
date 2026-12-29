@@ -1640,8 +1640,12 @@ class SunAbraham(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
-        if self.n_bootstrap == 0:
-            # cluster=False: the rows are the PSUs. The bootstrap draws units instead.
+        no_draws = resolved_survey is not None and (
+            resolved_survey.weight_type == "fweight" and resolved_survey.fpc is not None
+        )
+        if self.n_bootstrap == 0 or no_draws:
+            # cluster=False: the rows are the PSUs. The bootstrap draws units instead,
+            # but it does not run for frequency weights with an FPC.
             _warn_lonely_implicit_psu(resolved_survey)
 
         # Fit saturated regression

@@ -1218,6 +1218,23 @@ class TestIntegration:
         expected = {(self._LONE_STRATUM_MESSAGE, __file__)} if warns else set()
         assert {(str(x.message), x.filename) for x in caught} == expected
 
+    def test_lonely_psu_warning_when_the_bootstrap_does_not_run(self):
+        """With frequency weights and an FPC, SunAbraham keeps only the row-level cohort SEs."""
+        from diff_diff import SunAbraham
+
+        df = self._lone_stratum_panel().assign(w=2, fpc=10_000)
+        df = df[(df["s"] != "c") | (df["time"] == 0)].reset_index(drop=True)
+        design = SurveyDesign(weights="w", weight_type="fweight", strata="s", fpc="fpc")
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = SunAbraham(cluster=False, n_bootstrap=20, seed=1).fit(
+                df, outcome="y", survey_design=design, **self._COHORTS
+            )
+        assert np.isnan(res.se)
+        assert all(np.isfinite(c["se"]) for c in res.cohort_effects.values())
+        caught = [str(x.message) for x in w if "has only" in str(x.message)]
+        assert caught == [self._LONE_STRATUM_MESSAGE]
+
     @pytest.mark.parametrize("lonely_psu, warns", [("remove", True), ("adjust", False)])
     def test_lonely_psu_warning_from_aggregate_survey(self, lonely_psu, warns):
         """The cell variances take each respondent as a PSU when the design names none."""
