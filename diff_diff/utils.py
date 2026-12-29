@@ -2597,8 +2597,8 @@ def check_parallel_trends_robust(
     Labels are shuffled only among units observed in the same shared periods. Units whose set
     of periods occurs in only one group are left out, with a warning that gives their number.
     Among the units observed in the same periods, the changes of the treated and of the
-    comparison units get the same total weight (``n_t * n_c / (n_t + n_c)`` per change of a
-    unit, for ``n_t`` treated and ``n_c`` comparison units). The distances, the mean difference
+    comparison units get the same total weight: ``n_t * n_c / (n_t + n_c)`` for each pair of
+    periods, with ``n_t`` treated and ``n_c`` comparison units. The distances, the mean difference
     and the variance ratio use these weights. If all units are observed in the same periods,
     every change weighs the same within its group.
 

@@ -247,8 +247,6 @@ class TestReturnSchema:
         )
         assert "check_parallel_trends(" in plain and "survey_design" not in plain
         assert "check_parallel_trends(" not in survey
-        assert "of your fit (unit=, covariates=, fixed_effects=, absorb=)" in survey
-        assert "the control variables of the formula as covariates=" in survey
         steps = practitioner_next_steps(estimator.fit(data, **args, survey_design=design))
         assert not any("run_all_placebo_tests" in s["code"] for s in steps["next_steps"])
 
@@ -256,13 +254,19 @@ class TestReturnSchema:
         rows = [(u, t, int(u < 12), 1.0 + u % 3, u // 3) for u in range(24) for t in range(6)]
         panel = pd.DataFrame(rows, columns=["unit", "period", "treated", "w", "psu"])
         panel = panel[(panel["period"] >= 4) | ~panel["psu"].isin([3, 7])]
-        panel["y"] = np.random.default_rng(0).normal(size=len(panel))
+        # A covariate that rises by 3 for the treated at the placebo date moves the outcome by 6.
+        noise = np.random.default_rng(0).normal(scale=0.1, size=(2, len(panel)))
+        panel["x"] = 3.0 * panel["treated"] * (panel["period"] >= 2) + noise[0]
+        panel["y"] = 2.0 * panel["x"] + noise[1]
         names = dict(data=panel, first_treated_period=4, placebo_period=2, estimator=estimator)
         names["design"] = SurveyDesign(weights="w", psu="psu")
-        exec(survey, names)
-        placebo = names["placebo"]
-        assert np.isfinite(placebo.se)
-        assert placebo.survey_metadata.n_psu == 8 and placebo.survey_metadata.df_survey == 7
+        with pytest.raises(NameError, match="other_args"):  # not dropped without notice
+            exec(survey, dict(names))
+        for other_args, effect in ((dict(), 6.0), (dict(unit="unit", covariates=["x"]), 0.0)):
+            exec(survey, names := {**names, "other_args": other_args})
+            placebo = names["placebo"]
+            assert placebo.att == pytest.approx(effect, abs=0.3) and np.isfinite(placebo.se)
+            assert placebo.survey_metadata.n_psu == 8 and placebo.survey_metadata.df_survey == 7
 
     def test_trend_check_of_a_conley_fit(self, did_data):
         args = dict(outcome="outcome", treatment="treated", post="post")
