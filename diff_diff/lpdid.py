@@ -948,21 +948,23 @@ class LPDiD(BaseEstimator):
             dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
         return dummies.iloc[:, 1:]
 
-    def _without_redundant_dummies(self, design, names, start, weights):
-        """Drop dummies from column ``start`` on that repeat the columns before them.
+    def _without_redundant_dummies(self, design, names, start, n_covariates, weights):
+        """Drop dummies from column ``start`` on that repeat the intercept or other dummies.
 
-        Returns the inputs unchanged when the other columns span the treatment
-        column, so no drop can identify the treatment effect.
+        Covariates (after the intercept and treatment) do not count: sums of dummies are
+        exact, but a covariate can be close to a dummy without repeating it. Returns the
+        inputs unchanged when the other columns span the treatment column, so no drop can
+        identify the treatment effect.
         """
         rows = design if weights is None else design[weights > 0]
-        others = np.delete(rows[:, :start], 1, axis=1)
+        others = np.delete(rows, 1, axis=1)
+        indicators = np.column_stack([rows[:, 0], rows[:, 2 + n_covariates : start]])
         dummies = rows[:, start:]
-        left = dummies - others @ np.linalg.lstsq(others, dummies, rcond=None)[0]
-        _, r, pivot = qr(left, mode="economic", pivoting=True)
+        left = dummies - indicators @ np.linalg.lstsq(indicators, dummies, rcond=None)[0]
+        r, pivot = qr(left, mode="r", pivoting=True)
         keep = np.sort(pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))])
-        span = np.column_stack([others, dummies[:, keep]])
         treatment = rows[:, 1]
-        fitted = span @ np.linalg.lstsq(span, treatment, rcond=None)[0]
+        fitted = others @ np.linalg.lstsq(others, treatment, rcond=None)[0]
         if np.linalg.norm(treatment - fitted) < 1e-8:
             return design, names
         columns = np.r_[np.arange(start), start + keep]
@@ -1130,7 +1132,7 @@ class LPDiD(BaseEstimator):
             if survey_design is not None and weight is not None:
                 row_weights = sample[weight].to_numpy(dtype=float)
             design, column_names = self._without_redundant_dummies(
-                design, column_names, absorb_start, row_weights
+                design, column_names, absorb_start, len(rhs_columns), row_weights
             )
         if survey_design is not None:
             # Complex-survey path: WLS point estimate weighted by the survey design,

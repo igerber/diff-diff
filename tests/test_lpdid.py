@@ -2359,7 +2359,31 @@ def test_redundant_dummies_stay_when_they_span_the_treatment():
     design = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
     names = ["intercept", "treatment_entry", "city_1"]
 
-    kept, kept_names = LPDiD()._without_redundant_dummies(design, names, 2, None)
+    kept, kept_names = LPDiD()._without_redundant_dummies(design, names, 2, 0, None)
 
     assert kept_names == names
     np.testing.assert_array_equal(kept, design)
+
+
+def test_close_covariate_does_not_replace_an_absorbed_dummy():
+    # (x - city) / 2**-29 is the treatment column: without the dummies x would hide that.
+    d = pd.DataFrame({"unit": np.repeat(np.arange(4), 3), "time": np.tile([1, 2, 3], 4)})
+    treated = d["unit"] % 2
+    d["city"] = d["county"] = d["unit"] // 2
+    d["x"] = d["city"] + 2.0**-29 * treated
+    d["treated"] = treated * (d["time"] >= 2)
+    d["y"] = np.array([0.0, 20.0, 0.0, 22.0])[d["unit"]] * (d["time"] == 3)
+
+    with pytest.warns(UserWarning, match="Treatment effect cannot be identified"):
+        fit = LPDiD(pre_window=0, post_window=0).fit(
+            d,
+            "y",
+            "unit",
+            "time",
+            "treated",
+            absorb=["city", "county"],
+            covariates=["x"],
+            only_event=True,
+        )
+
+    assert fit.event_study[["coefficient", "se", "p_value"]].isna().all(axis=None)
