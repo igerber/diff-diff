@@ -82,9 +82,11 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    is the baseline). ``trends_lin=True`` measures each unit's trend per unit of time
    in the same way. Unevenly spaced periods give a warning (it looks at every period
    in the data, also those of cohorts that are dropped), and fractional labels
-   are refused; if the labels are codes (such as 20241 for a quarter), number the
-   periods 1, 2, 3, ... first. The R package ``DIDHAD`` counts periods by position,
-   so its ``trends_lin`` estimates differ when the spacing is uneven.
+   are refused. If the labels are codes (such as 20241 for a quarter), number the
+   periods first so that a missing period stays a gap, for example
+   ``4 * year + quarter``, and recode ``first_treat`` the same way. The R package
+   ``DIDHAD`` counts periods by position, so its ``trends_lin`` estimates differ when the
+   spacing is uneven.
 
    Dates (``datetime64``, not pandas ``Period``) and ordered categoricals are accepted,
    and their positions are counted.

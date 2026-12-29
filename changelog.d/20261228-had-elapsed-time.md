@@ -21,7 +21,8 @@
   needs the new labels.
 - **`HeterogeneousAdoptionDiD` event studies refuse fractional and very large period labels**
   (`2**53` or more in magnitude; input contract IC-11 and IC-19), and so do the joint pretests with
-  `trends_lin=True`: number half-year or quarterly periods 1, 2, 3, ... Two-period fits are not
+  `trends_lin=True`: number half-year or quarterly periods with whole numbers, for example
+  `4 * year + quarter`, and `first_treat` the same way. Two-period fits are not
   affected.
 - **`trends_lin=True` refuses dates and ordered categoricals as periods** in
   `HeterogeneousAdoptionDiD.fit()`, `joint_pretrends_test`, `joint_homogeneity_test` and

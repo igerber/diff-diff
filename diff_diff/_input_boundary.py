@@ -746,8 +746,8 @@ def _warn_uneven_periods(time: _LabelValues, name: Hashable, *, owner: str) -> N
         f"{owner}: the periods in '{name}' are {UNEVEN_PERIODS} (gaps between consecutive "
         f"periods range from {min(steps)!r} to {max(steps)!r}). Event times and "
         "anticipation are differences between labels, not counts of periods; if the labels "
-        "encode dates (such as 20241), number the periods 1, 2, 3, ... instead "
-        "(docs/input-contract.md, IC-14).",
+        "encode dates (such as 20241), number the periods instead, for example "
+        "4 * year + quarter (docs/input-contract.md, IC-14).",
         UserWarning,
         stacklevel=5,
     )
