@@ -661,7 +661,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             # For cluster=None ImputationDiD still clusters at unit by default
             # (Theorem 3 equation 7 conservative variance on per-unit IF
             # sums), so cluster_name is populated with the unit column name
-            # and _format_vcov_label renders the unit-cluster CR1 label.
+            # and _format_vcov_label renders the unit-cluster CR0 label (no G/(G-1) factor).
             from diff_diff.results import _format_vcov_label
 
             vcov_label = _format_vcov_label(
@@ -669,6 +669,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                 cluster_name=self.cluster_name,
                 n_clusters=self.n_clusters,
                 n_obs=self.n_obs,
+                small_sample_factor=False,
             )
             if vcov_label:
                 lines.append(f"{'Variance estimator:':<30} {vcov_label:>15}")

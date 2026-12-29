@@ -1320,7 +1320,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         single hat matrix on which hat-matrix leverage or Bell-McCaffrey
         Satterthwaite DOF can be defined. Use ``cluster=<col>`` to select the
         cluster level; ``cluster=None`` (the default) clusters at the unit
-        level, so the summary renders the unit-cluster CR1 label.
+        level, so the summary renders the unit-cluster CR0 label.
 
     Attributes
     ----------
@@ -2218,7 +2218,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         #     cannot make the metadata undercount.
         # `cluster_var` is `user_cluster`, or the `unit` column when
         # `cluster=None` (the Gardner sandwich always clusters at unit by
-        # default), so the summary renders the unit-cluster CR1 label, not HC1.
+        # default), so the summary renders the unit-cluster CR0 label, not HC1.
         if resolved_survey is not None:
             _cluster_name_for_results: Optional[str] = None
             _n_clusters_for_results: Optional[int] = None

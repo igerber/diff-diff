@@ -1130,7 +1130,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         #   cluster=None  -> the Theorem 3 variance still clusters at the
         #                    `unit` column by default (cluster_var = unit
         #                    at L418), so the summary label must report
-        #                    unit-cluster CR1, not generic HC1.
+        #                    unit-cluster CR0, not generic HC1.
         if resolved_survey is not None:
             _cluster_name_for_results: Optional[str] = None
             _n_clusters_for_results: Optional[int] = None

@@ -198,7 +198,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
     # vcov_type is permanently narrow to {"hc1"} per the Gardner (2022) GMM
     # cluster-sandwich. cluster_name/n_clusters carry the cluster label (the
     # Gardner sandwich always clusters — default at the unit column, see
-    # two_stage.py:1547) so summary() renders the unit-cluster CR1 label rather
+    # two_stage.py:1547) so summary() renders the unit-cluster CR0 label rather
     # than generic HC1. Both are None under any survey design (the survey block
     # already reports the design's PSU/strata metadata).
     vcov_type: str = "hc1"
@@ -643,7 +643,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         #      variance line would be redundant/misleading.
         # Default cluster=None still clusters at the unit column (Gardner GMM
         # sandwich, two_stage.py:1547), so cluster_name carries the unit column
-        # and _format_vcov_label renders the unit-cluster CR1 label, not HC1.
+        # and _format_vcov_label renders the unit-cluster CR0 label (S'S has no
+        # G/(G-1) factor), not HC1.
         if self.bootstrap_results is not None:
             lines.append(f"{'Inference method:':<30} {'bootstrap':>15}")
             lines.append(
@@ -658,6 +659,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 cluster_name=self.cluster_name,
                 n_clusters=self.n_clusters,
                 n_obs=self.n_obs,
+                small_sample_factor=False,
             )
             if vcov_label:
                 lines.append(f"{'Variance estimator:':<30} {vcov_label:>15}")
@@ -854,7 +856,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         exposed via :meth:`to_dataframe`. ``inference_method`` reports
         ``"cluster"`` for the default fit because the Gardner GMM sandwich
         clusters at the unit column (``n_clusters`` populated) — consistent with
-        the CR1-at-unit summary label.
+        the CR0-at-unit summary label.
 
         Returns
         -------
