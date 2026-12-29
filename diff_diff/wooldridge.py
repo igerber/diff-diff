@@ -1153,6 +1153,7 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
         _inject_cluster_as_psu,
         _resolve_effective_cluster,
         _resolve_survey_for_fit,
+        _warn_lonely_implicit_psu,
         compute_survey_metadata,
     )
 
@@ -1181,6 +1182,8 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
                     else np.ones(len(sample), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved, raw_w)
+        # user -> fit -> _fit_<method> -> this function
+        _warn_lonely_implicit_psu(resolved, stacklevel=6)
     df_inf = resolved.df_survey if resolved is not None else None
     return resolved, survey_weights, survey_weight_type, survey_metadata, df_inf
 
@@ -1195,10 +1198,10 @@ def _suggest_nonlinear_method(outcome_values) -> Optional[str]:
     OLS/Gaussian QMLE is a valid method for any response (Wooldridge 2023
     Table 1), but for binary / count outcomes a matching nonlinear model
     (logit / Poisson) is often the *more appropriate* specification: it imposes
-    parallel trends on the link/index scale rather than in levels (level-PT is
-    implausible for such limited outcomes), and where that nonlinear mean holds
-    Wooldridge's (2023) simulations show the linear model is both biased and
-    less precise. It rests on a *different identifying assumption* — which one
+    parallel trends on the link/index scale rather than in levels (level-PT can be
+    unrealistic for such limited outcomes). In Wooldridge's (2023) simulations
+    where that nonlinear mean holds, the linear model is less precise in every
+    design and strongly biased in some of them. It rests on a *different identifying assumption* — which one
     fits depends on which parallel-trends restriction holds — so this is a
     recommended comparison, not a free upgrade and not a canonical-link
     requirement.
@@ -1679,9 +1682,9 @@ class WooldridgeDiD(BaseEstimator):
         non-negative integer-count outcome, a ``UserWarning`` notes that a
         matching nonlinear model (logit / Poisson) is often the *more
         appropriate* specification — it imposes parallel trends on the link
-        scale rather than in levels, and Wooldridge's (2023) simulations show
-        the linear model both biased and less precise for such outcomes when
-        the nonlinear mean holds. It rests on a different identifying assumption
+        scale rather than in levels. In Wooldridge's (2023) simulations where
+        the nonlinear mean holds, the linear model is less precise in every
+        design and strongly biased in some of them. It rests on a different identifying assumption
         than linear OLS, so it is a recommended comparison, not an automatic
         switch; suppress via ``warnings.filterwarnings``.
     control_group : {"not_yet_treated", "never_treated"}
@@ -2200,9 +2203,9 @@ class WooldridgeDiD(BaseEstimator):
         # non-negative-count outcome. For such outcomes a matching nonlinear
         # model (logit / Poisson) is often the MORE APPROPRIATE specification —
         # it imposes parallel trends on the link/index scale, not in levels
-        # (Wooldridge 2023: level-PT is implausible for limited outcomes), and
-        # where the nonlinear mean holds its sims show the linear model both
-        # biased and less precise. A DIFFERENT identifying assumption than
+        # (Wooldridge 2023: level-PT can be unrealistic for limited outcomes), and
+        # where the nonlinear mean holds its sims show the linear model less
+        # precise in every design and strongly biased in some. A DIFFERENT identifying assumption than
         # linear OLS (which fits depends on which PT holds), so the hint is a
         # recommended comparison, not a free upgrade (see REGISTRY.md
         # §WooldridgeDiD "Nonlinear extensions"). Detection reads the FULL
@@ -2227,9 +2230,10 @@ class WooldridgeDiD(BaseEstimator):
                     f"(method={suggested!r}) is often the more appropriate "
                     f"specification — it imposes parallel trends on the "
                     f"link/index scale, not in levels (Wooldridge 2023: "
-                    f"level-PT is implausible for limited outcomes), and where "
-                    f"that nonlinear mean holds its simulations show the linear "
-                    f"model both biased and less precise. It is a different "
+                    f"level-PT can be unrealistic for limited outcomes). In that "
+                    f"paper's simulations where the nonlinear mean holds, the "
+                    f"linear model is less precise in every design and strongly "
+                    f"biased in some of them. It is a different "
                     f"identifying assumption than linear OLS (which fits depends "
                     f"on which parallel-trends restriction holds), so treat "
                     f"method={suggested!r} as a recommended comparison, not an "
@@ -3147,11 +3151,11 @@ class WooldridgeDiD(BaseEstimator):
         # unit only kicks in when the user explicitly set ``cluster=X``
         # (already handled above) — in that explicit-one-way + explicit-cluster
         # case the bootstrap matches the analytical cluster too.
-        bootstrap_cluster_col = user_cluster if user_cluster else unit
+        bootstrap_cluster_col = user_cluster if user_cluster is not None else unit
         cluster_ids_bootstrap = sample[bootstrap_cluster_col].values
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -3851,7 +3855,7 @@ class WooldridgeDiD(BaseEstimator):
         )
 
         # 9. Optional multiplier bootstrap (overrides analytic SE for overall ATT).
-        # Clusters at ``self.cluster if self.cluster else unit`` (via the
+        # Clusters at ``self.cluster``, or at unit when it is None (via the
         # ``cluster_ids_bootstrap`` variable set just below the cluster-
         # handling block at the top of _fit_ols) — i.e., the bootstrap
         # honors the user's explicit ``cluster=X`` and falls back to unit
@@ -3962,13 +3966,15 @@ class WooldridgeDiD(BaseEstimator):
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
         # normal-theory (or the survey df) - only the SE moves.
-        cluster_col: Optional[str] = None if self.cluster is False else (user_cluster or unit)
+        cluster_col: Optional[str] = user_cluster if user_cluster is not None else unit
+        if self.cluster is False:
+            cluster_col = None
         cluster_ids: Optional[np.ndarray] = (
             sample[cluster_col].values if cluster_col is not None else None
         )
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -4338,13 +4344,15 @@ class WooldridgeDiD(BaseEstimator):
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
         # normal-theory (or the survey df) - only the SE moves.
-        cluster_col: Optional[str] = None if self.cluster is False else (user_cluster or unit)
+        cluster_col: Optional[str] = user_cluster if user_cluster is not None else unit
+        if self.cluster is False:
+            cluster_col = None
         cluster_ids: Optional[np.ndarray] = (
             sample[cluster_col].values if cluster_col is not None else None
         )
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )

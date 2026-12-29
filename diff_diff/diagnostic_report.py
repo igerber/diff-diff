@@ -2007,7 +2007,9 @@ class DiagnosticReport:
                         "inconclusive on this fit. Re-fit with a different "
                         "variance method (bootstrap / cluster) if the "
                         "affected rows are a small number of cohorts, or "
-                        "investigate why the per-period SE collapsed."
+                        "investigate why the per-period SE collapsed. No "
+                        "variance method helps when a warning says that a "
+                        "side rests on a single cluster or unit."
                     ),
                 }
             )

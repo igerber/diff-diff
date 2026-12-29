@@ -32,6 +32,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import imputed_sides, sampling_levels
 from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR, EventSupport
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
@@ -1438,6 +1439,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         -------
         TwoStageDiDResults
             Object containing all estimation results.
+            Estimates whose treated or comparison side rests on a single
+            cluster or unit have NaN inference, with a warning.
 
         Raises
         ------
@@ -1862,6 +1865,36 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             overall_att, overall_se, alpha=self.alpha, df=_survey_df
         )
 
+        # What counts as one cluster or unit on a side; replicate weights are not checked
+        lone_levels: Optional[Dict[str, str]] = None
+        if not _uses_replicate_ts:
+            lone_levels = sampling_levels(
+                unit=(unit, unit),
+                cluster=None if user_cluster is None else (user_cluster, user_cluster),
+                psu=(
+                    None if resolved_survey is None or resolved_survey.psu is None else cluster_var
+                ),
+                survey=resolved_survey is not None,
+            )
+        lone = imputed_sides(
+            {
+                "df": df,
+                "unit": unit,
+                "time": time,
+                "first_treat": first_treat,
+                "omega_0_mask": omega_0_mask,
+                "survey_weights": survey_weights,
+                "resolved_survey": resolved_survey,
+                "keep_mask": keep_mask,
+                "working_cols": working_cols,
+                "lone_levels": lone_levels,
+            },
+            "y_tilde",
+            working_cols,
+        )
+        if lone is not None:
+            lone.check(("overall", None), omega_1_mask.to_numpy())
+
         # Event study and group aggregation (full-sample, for point estimates).
         # Materialized at fit ONLY where the post-fit route cannot recompute
         # it: a bootstrapped fit (n_bootstrap > 0) needs the ES + group
@@ -1907,6 +1940,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                         score_pad_mask=score_pad_mask_arg,
                         cluster_ids_full=cluster_ids_full_arg,
                         working_cols=working_cols,
+                        lone=lone,
                     )
                 )
                 group_effects = self._stage2_group(
@@ -1931,6 +1965,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     score_pad_mask=score_pad_mask_arg,
                     cluster_ids_full=cluster_ids_full_arg,
                     working_cols=working_cols,
+                    lone=lone,
                 )
             except Exception as e:  # noqa: BLE001 - fail-soft by design
                 _surface_failure = e
@@ -2280,9 +2315,13 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             anticipation=self.anticipation,
             working_cols=working_cols,
             survey_cluster_col=sc_col,
+            lone_levels=lone_levels,
         )
         if self.results_.event_study_effects is not None:
             setattr(self.results_, SUPPORT_ATTR, _es_support)
+
+        if lone is not None:
+            lone.finish_fit(self.results_, type(self).__name__)
 
         self.is_fitted_ = True
         return self.results_
@@ -2417,6 +2456,7 @@ def _build_twostage_aggregation_kit(
     anticipation: int,
     working_cols: Dict[str, str],
     survey_cluster_col: str,
+    lone_levels: Optional[Dict[str, str]],
 ) -> AggregationKit:
     """Build the PANEL-BACKED post-fit aggregation kit (rows M-022/M-119).
 
@@ -2498,6 +2538,7 @@ def _build_twostage_aggregation_kit(
         "horizon_max": horizon_max,
         "rank_deficient_action": rank_deficient_action,
         "working_cols": dict(working_cols),
+        "lone_levels": lone_levels,
     }
     return AggregationKit(
         bookkeeping=bookkeeping,

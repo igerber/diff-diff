@@ -27,6 +27,7 @@ import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff._lone_clusters import ImputedSides
 from diff_diff._treated_support import EventSupport, support_from_rows
 from diff_diff.linalg import _rank_guarded_inv, solve_ols
 from diff_diff.utils import (
@@ -474,6 +475,7 @@ class _TwoStageAggregationMixin:
         count_support: bool = True,
         working_cols: Optional[Mapping[str, str]] = None,
         balance_weights: Optional[np.ndarray] = None,
+        lone: Optional[ImputedSides] = None,
     ) -> Tuple[
         Dict[int, Dict[str, Any]],
         Optional[np.ndarray],
@@ -491,7 +493,9 @@ class _TwoStageAggregationMixin:
         with NaN-filled rows/columns from the rank guard. ``support`` counts
         the units behind each coefficient. ``balance_weights`` are the weights that
         decide which rows count for ``balance_e`` (default ``survey_weights``; a
-        replicate refit passes the full-sample weights). ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
+        replicate refit passes the full-sample weights). ``lone`` records the horizons that rest
+        on one cluster or unit; the caller withholds their inference and warns.
+        ``(dict, None, None, None)`` on the degenerate early returns that fit no Stage-2
         regression.
         """
         wc = working_cols or _TS_WORKING_COLS
@@ -711,6 +715,13 @@ class _TwoStageAggregationMixin:
                 }
                 continue
 
+            if lone is not None:
+                of_h = X_2[:, j] != 0
+                if omega_1_mask.to_numpy()[of_h].any():
+                    lone.check(("event", h), of_h)
+                else:  # a mean of first-stage residuals
+                    lone.check_lead(("event", h), of_h[omega_0_mask.to_numpy()], absorbed=True)
+
             effect = float(coef[j])
             se = float(np.sqrt(max(V[j, j], 0.0)))
 
@@ -778,8 +789,12 @@ class _TwoStageAggregationMixin:
         cluster_ids_full: Optional[np.ndarray] = None,
         warn_nan: bool = True,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
     ) -> Dict[Any, Dict[str, Any]]:
-        """Group (cohort) Stage 2: OLS of y_tilde on cohort dummies."""
+        """Group (cohort) Stage 2: OLS of y_tilde on cohort dummies.
+
+        ``lone`` as in the event study.
+        """
         wc = working_cols or _TS_WORKING_COLS
         y_tilde = df[wc["y_tilde"]].values.copy()
         silent = self.rank_deficient_action == "silent" or not warn_nan
@@ -854,6 +869,9 @@ class _TwoStageAggregationMixin:
                     "n_obs": 0,
                 }
                 continue
+
+            if lone is not None:
+                lone.check(("group", g), X_2[:, j] != 0)
 
             effect = float(coef[j])
             se = float(np.sqrt(max(V[j, j], 0.0)))

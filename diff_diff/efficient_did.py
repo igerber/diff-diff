@@ -657,7 +657,11 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             labels=(time, first_treat),
         )
 
-        from diff_diff.survey import _resolve_survey_for_fit, build_unit_first_row_index
+        from diff_diff.survey import (
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+            build_unit_first_row_index,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, "analytical")
@@ -818,6 +822,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             self._unit_resolved_survey = resolved_survey.subset_to_units_by_row_idx(
                 self._unit_first_panel_row
             )
+            _warn_lonely_implicit_psu(self._unit_resolved_survey)
             # Use unit-level df (not panel-level) for t-distribution
             self._survey_df = self._unit_resolved_survey.df_survey
             # Re-apply replicate guard: undefined df → NaN inference

@@ -307,6 +307,8 @@ class _ContinuousDiDAggregationMixin:
                 "p_value": np.nan,
                 "conf_int": (np.nan, np.nan),
             }
+            if all(gt_results[gt].get("_is_reference_cell", False) for _, _, gt in entries):
+                result[e]["is_reference"] = True
         return result
 
     def _compute_event_study_inference(

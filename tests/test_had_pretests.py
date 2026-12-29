@@ -4915,6 +4915,41 @@ class TestJointPretestsTrendsLin:
         assert report.pretrends_joint.cvm_stat_joint == r_pretrends_direct.cvm_stat_joint
         assert report.homogeneity_joint.cvm_stat_joint == r_homogeneity_direct.cvm_stat_joint
 
+    @pytest.mark.parametrize("power, rejects", [(1, False), (2, True)])
+    def test_workflow_trends_lin_verdict_names_the_adjustment(self, power, rejects):
+        """The verdict must not call TWFE without trends admissible (#1354).
+
+        Units with a larger dose follow a steeper trend. A linear trend
+        (``power=1``) is removed before testing, a quadratic one is not.
+        """
+        rng = np.random.default_rng(1)
+        dose = rng.uniform(0, 1, 300)
+        df = pd.DataFrame(
+            [
+                (i, t, dose[i] * (t >= 5), t**power * dose[i] ** 2 + 0.3 * rng.normal())
+                for i in range(300)
+                for t in range(1, 8)
+            ],
+            columns=["unit", "time", "d", "y"],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            plain, adjusted = (
+                did_had_pretest_workflow(
+                    df, "y", "d", "time", "unit", n_bootstrap=199, seed=1, trends_lin=trends_lin
+                )
+                for trends_lin in (False, True)
+            )
+        assert "assumption 7 violated" in plain.verdict
+        assert "linear trends" not in plain.verdict
+        assert adjusted.all_pass is not rejects
+        if rejects:
+            assert "assumption 7 net of unit-specific linear trends violated" in adjusted.verdict
+            assert "heterogeneity bias net of unit-specific linear trends" in adjusted.verdict
+        else:
+            assert "(TWFE with unit-specific linear trends admissible" in adjusted.verdict
+            assert "TWFE without them not tested" in adjusted.verdict
+
     def test_workflow_trends_lin_minimal_panel_skips_step2_gracefully(self):
         """Minimal valid trends_lin event-study panel: 4 periods, F=3
         (so t_pre_list=[1,2], base=2, base-1=1 is the only earlier

@@ -2566,6 +2566,7 @@ class SpilloverDiD(BaseEstimator):
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
             _validate_unit_constant_survey,
+            _warn_lonely_implicit_psu,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -3531,6 +3532,11 @@ class SpilloverDiD(BaseEstimator):
                 "PSU), or use `conley_lag_cutoff=0` (cross-sectional "
                 "spatial HAC)."
             )
+        if resolved_survey_fit is not None and self.vcov_type == "conley":
+            # Without a PSU, the sandwich of each period takes that period's
+            # rows, one per unit, as PSUs.
+            _first_rows = np.flatnonzero(~data[unit].duplicated())
+            _warn_lonely_implicit_psu(resolved_survey_fit.subset_to_units_by_row_idx(_first_rows))
 
         # Derive the Wave D variance mode from the PUBLIC contract:
         #   - vcov_type="conley"          → "conley" (Conley spatial-HAC + GMM)
