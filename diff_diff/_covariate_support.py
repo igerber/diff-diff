@@ -262,6 +262,8 @@ def uncovered_after_effects(
     spread_before = np.sqrt((w @ scaled[base] ** 2) / total)
     spread_of_rounding = (root * rounding[base]).max(axis=0) * np.sqrt(len(w) / total)
     absorbed = (spread <= _ABSORBED * spread_before) | (spread <= spread_of_rounding)
+    if kept is not None:
+        absorbed &= ~kept | (spread == 0)  # the first stage decides
     moves = np.abs(net) > _OUTCOME_SOLVE_COND * np.maximum(size, spread_before)
     moves &= np.abs(net) > 4.0 * rounding
     outside[:, absorbed] = moves[:, absorbed]

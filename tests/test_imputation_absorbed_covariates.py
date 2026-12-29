@@ -594,6 +594,23 @@ class TestTreatedRowsOutside:
         else:
             assert np.isnan(res.att) and np.isnan(res.se)
 
+    @pytest.mark.parametrize("covariates", [["x"], ["x", "one"]])
+    def test_a_covariate_the_first_stage_keeps_is_not_absorbed(self, cls, covariates):
+        """Only two units of tiny weight identify ``x``, by little more than the first stage
+        needs. The constant is dropped, which starts the check."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(1012), 2), "time": np.tile([1, 2], 1012)})
+        unit, second = df["unit"], df["time"] == 2
+        df["first_treat"] = np.where(unit < 10, 2, 0)
+        treated = second & (unit < 10)
+        light = np.where(unit == 1010, 1.0, -1.0) * np.where(second, 1 + 2e-10, 1 - 2e-10)
+        df["x"], df["one"] = np.where(unit >= 1010, light, 1.0 * treated), 1.0
+        df["w"] = np.where(unit >= 1010, 1e-8, 1.0)
+        df["y"] = df["x"] + treated
+        res, messages = fit(cls, df, covariates, SurveyDesign(weights="w"))
+        assert res.att == pytest.approx(1.0, abs=1e-5)
+        assert res.treatment_effects["tau_hat"].notna().sum() == 10
+        assert not any(COVERAGE in m for m in messages)
+
     @pytest.mark.parametrize("n_bootstrap", [0, 50])
     def test_one_unit_left_has_no_standard_error(self, cls, n_bootstrap):
         """Several treated units, but only one that the untreated rows cover."""
@@ -633,6 +650,11 @@ class TestTreatedRowsOutside:
         assert np.isfinite(res.att) and np.isnan(res.se)
         assert_nan_inference(vars(res) | {"se": res.se})
         assert any("from which to estimate: overall ATT (1 of 20)" in m for m in messages)
+        for kind, label, value in (("event_study", "event_time", 0), ("group", "cohort", 2)):
+            row = fit_table(res, kind).set_index(label).loc[value]
+            assert np.isfinite(row["att"])
+            inference = ["se", "t_stat", "p_value", "conf_int_lower", "conf_int_upper"]
+            assert row[inference].isna().all()
 
     def test_cluster_without_covered_rows_stays_in_the_design(self, cls):
         """It has a score of zero, so only the finite-sample factor and the df differ."""
