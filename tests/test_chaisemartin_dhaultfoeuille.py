@@ -7951,8 +7951,9 @@ class TestByPathTrendsLinear:
             )
         assert res.path_cumulated_event_study is None
 
-    def test_path_cumulated_se_is_sum_of_component_ses(self):
-        """Cumulated SE per (path, l) equals sum of per-horizon DID^{fd} SEs."""
+    def test_path_cumulated_se_is_below_sum_of_component_ses(self):
+        """One SE of the summed scores: the horizons are not perfectly
+        correlated, so it is smaller than the sum of their SEs."""
         data = _by_path_data_with_trends_linear()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
@@ -7971,12 +7972,10 @@ class TestByPathTrendsLinear:
             running_sum = 0.0
             for l_h in (1, 2, 3):
                 running_sum += horizons[l_h]["se"]
-                np.testing.assert_allclose(
-                    cum[l_h]["se"],
-                    running_sum,
-                    rtol=1e-12,
-                    err_msg=f"path={path} l={l_h}: cumulated SE not running sum",
-                )
+                if l_h == 1:
+                    assert cum[l_h]["se"] == pytest.approx(running_sum, rel=1e-12)
+                else:
+                    assert 0.5 * running_sum < cum[l_h]["se"] < 0.99 * running_sum
 
     def test_path_cumulated_recovers_per_group_running_sum(self):
         """Cumulated point estimate matches the per-path running sum
@@ -8356,54 +8355,31 @@ class TestByPathTrendsLinear:
         )
 
     @pytest.mark.slow
-    def test_bootstrap_cumulated_uses_post_bootstrap_per_horizon_se(self):
-        """Cumulated SE under bootstrap equals running sum of bootstrap per-horizon SEs.
-
-        Regression for the post-bootstrap propagation invariant: the
-        per-path cumulated layer must be derived from the FINAL post-
-        bootstrap per-horizon SEs, not the analytical SEs that
-        path_effects was initially populated with. Mirrors the global
-        `linear_trends_effects` post-bootstrap recomputation contract.
-        """
+    def test_bootstrap_cumulated_uses_bootstrap_se(self):
+        """With a bootstrap, the cumulated SE per path is the bootstrap's, not
+        the analytical one, which it is close to."""
         data = _by_path_data_with_trends_linear()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            est = ChaisemartinDHaultfoeuille(
-                drop_larger_lower=False, by_path=3, n_bootstrap=200, seed=42
-            )
-            res = est.fit(
+        fits = [
+            _ms_fit(
                 data,
-                outcome="outcome",
-                unit="group",
-                time="period",
-                treatment="treatment",
-                trends_linear=True,
                 L_max=3,
-            )
-        # Sanity: bootstrap path produced the cumulated layer.
-        assert res.path_cumulated_event_study is not None
-        for path, cum in res.path_cumulated_event_study.items():
-            horizons = res.path_effects[path]["horizons"]
-            running = 0.0
-            for l_h in (1, 2, 3):
-                bs_se = horizons[l_h]["se"]
-                assert np.isfinite(bs_se), (
-                    f"path={path} l={l_h}: bootstrap SE not finite "
-                    "(precondition for cumulated assertion)"
-                )
-                running += bs_se
-                np.testing.assert_allclose(
-                    cum[l_h]["se"],
-                    running,
-                    rtol=1e-12,
-                    err_msg=(
-                        f"path={path} l={l_h}: cumulated SE not equal "
-                        f"to running sum of post-bootstrap per-horizon SEs "
-                        f"(cum_se={cum[l_h]['se']:.6f}, "
-                        f"sum_bs_se={running:.6f}). The cumulated layer "
-                        "must be recomputed AFTER bootstrap propagation."
-                    ),
-                )
+                est_kwargs={
+                    "drop_larger_lower": False,
+                    "by_path": 3,
+                    "n_bootstrap": n_bootstrap,
+                    "seed": 42,
+                },
+                trends_linear=True,
+            )[0]
+            for n_bootstrap in (0, 200)
+        ]
+        analytical, boot = (r.path_cumulated_event_study for r in fits)
+        assert analytical and analytical.keys() == boot.keys()
+        for path, rows in boot.items():
+            for horizon, row in rows.items():
+                other = analytical[path][horizon]["se"]
+                assert row["se"] != other
+                assert row["se"] == pytest.approx(other, rel=0.35)
 
     def test_multi_baseline_panel_emits_r_deviation_warning(self):
         """When ``by_path + trends_linear`` is fit on a panel where
@@ -10063,8 +10039,7 @@ class TestPathsOfInterest:
             for l_h, vals in res.path_effects[path]["horizons"].items():
                 assert np.isfinite(vals["se"]), f"path={path} l={l_h}: bootstrap SE not finite"
         # (iii) post-bootstrap path_cumulated_event_study populated for
-        # the same paths AND derived from the post-bootstrap per-horizon
-        # SEs (cumulated SE = sum of post-bootstrap component SEs).
+        # the same paths.
         assert res.path_cumulated_event_study is not None
         assert set(res.path_cumulated_event_study.keys()) == set(user_paths)
         for path in user_paths:
@@ -13700,13 +13675,276 @@ class TestKnownLimitWarnings:
         assert len(hits) == 1 and np.isnan(results.event_study_effects[1]["se"])
         assert results.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
 
-    @pytest.mark.parametrize("late, warns", [("0000001", True), ("0001111", False)])
-    def test_cumulated_trend_effects(self, late, warns):
-        data = _ms_panel({"0001111": 10, late: 10, "0000000": 20})
-        _, hits = self._hits(data, "linear_trends_effects at", L_max=3, trends_linear=True)
-        assert len(hits) == warns
-        if warns:
-            assert "horizon(s) [2, 3]" in hits[0]
+
+class TestCumulatedTrendEffectSE:
+    """The SE of a cumulated ``trends_linear`` effect is that of one score over
+    the switchers of its horizon, the sum of the components' scores."""
+
+    FALLING = {"0001111": 10, "0000001": 40, "0000000": 40}
+
+    @staticmethod
+    def _contrast(data, horizon):
+        """Per-group level change over ``horizon``, net of the group's trend."""
+        y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+        return y[:, 2 + horizon] - y[:, 2] - horizon * (y[:, 2] - y[:, 1])
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 400])
+    @pytest.mark.parametrize("est", [{}, {"paths_of_interest": [(0, 1, 1, 1)]}])
+    def test_fewer_switchers_at_later_horizons(self, est, n_bootstrap, ci_params):
+        """Every period up to horizon 3 has the same comparison groups, so the
+        cumulated effect is one difference in means."""
+        data = _ms_panel(self.FALLING)
+        n_boot = ci_params.bootstrap(n_bootstrap, min_n=199) if n_bootstrap else 0
+        r, _ = _ms_fit(
+            data,
+            L_max=3,
+            est_kwargs={"n_bootstrap": n_boot, "seed": 1, **est},
+            trends_linear=True,
+        )
+        rows = r.path_cumulated_event_study[(0, 1, 1, 1)] if est else r.linear_trends_effects
+        cohort = np.repeat([0, 1, 2], [10, 40, 40])
+        for horizon in (2, 3):
+            change = self._contrast(data, horizon)
+            means = np.array([change[cohort == k].mean() for k in range(3)])
+            score = (change - means[cohort]) * np.where(cohort == 0, 1 / 10, 1 / 80)
+            row = rows[horizon]
+            assert row["effect"] == pytest.approx(means[0] - means[1:].mean(), rel=1e-9)
+            tolerance = 0.25 if n_boot else 1e-9
+            assert row["se"] == pytest.approx(np.sqrt((score**2).sum()), rel=tolerance)
+            z = (row["conf_int"][1] - row["effect"]) / row["se"]
+            assert z == pytest.approx(1.959964, rel=1e-5)
+        if n_boot:
+            boot = r.bootstrap_results
+            stored = boot.path_cumulated_ses[(0, 1, 1, 1)] if est else boot.cumulated_ses
+            assert stored == {k: row["se"] for k, row in rows.items()}
+
+    def test_r_parity(self):
+        """R DIDmultiplegtDYN 2.3.3, run on this panel (periods 1-7) with
+        ``effects = 3, trends_lin = TRUE``."""
+        effects = {1: 1.943542, 2: 1.717042, 3: 2.105555}
+        ses = {1: 0.4357995, 2: 0.8933219, 3: 1.2531946}
+        r, _ = _ms_fit(_ms_panel(self.FALLING), L_max=3, trends_linear=True)
+        for horizon, row in r.linear_trends_effects.items():
+            assert row["effect"] == pytest.approx(effects[horizon], rel=1e-5)
+        # R's group-count factor, sqrt(10 / 9) for the 10 switchers; horizon 1
+        # has 50.
+        for horizon in (2, 3):
+            ratio = ses[horizon] / r.linear_trends_effects[horizon]["se"]
+            assert 1.03 < ratio < np.sqrt(10 / 9)
+
+    @pytest.mark.parametrize("by_path", [None, 1])
+    @pytest.mark.parametrize("route", ["plain", "bootstrap", "strata_fpc", "replicates"])
+    def test_equals_the_fit_of_the_contrast(self, route, by_path):
+        """With one switch date, the cumulated effect is ``DID_1`` of the
+        group's detrended change: same SE and degrees of freedom."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0001111": 24, "0000000": 24})
+        survey = route in ("strata_fpc", "replicates")
+        est = {"by_path": by_path}
+        if route == "bootstrap":
+            est.update(n_bootstrap=60, seed=1)
+
+        def add_design(df):
+            psu = df["group"].to_numpy() // 2
+            df = df.assign(pw=1.0, psu=psu, stratum=psu % 2, size=60)
+            if route == "strata_fpc":
+                return df, SurveyDesign(weights="pw", psu="psu", strata="stratum", fpc="size")
+            factors = np.where(psu[:, None] == np.arange(24), 0.0, 24 / 23)
+            reps = [f"rep{k}" for k in range(24)]
+            df = pd.concat([df, pd.DataFrame(factors, columns=reps, index=df.index)], axis=1)
+            return df, SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+
+        full, design = add_design(data)
+        kwargs = {"survey_design": design} if survey else {}
+        r, _ = _ms_fit(full, L_max=3, est_kwargs=est, trends_linear=True, **kwargs)
+        rows = r.path_cumulated_event_study[(0, 1, 1, 1)] if by_path else r.linear_trends_effects
+        for horizon in (1, 2, 3):
+            two = data[data["period"].isin([2, 3])].copy()
+            change = self._contrast(data, horizon)
+            two["outcome"] = np.where(two["period"] == 3, change[two["group"]], 0.0)
+            two, design = add_design(two)
+            kwargs = {"survey_design": design} if survey else {}
+            reference, _ = _ms_fit(two, L_max=1, est_kwargs=est, **kwargs)
+            expected, row = reference.event_study_effects[1], rows[horizon]
+            assert row["effect"] == pytest.approx(expected["effect"], rel=1e-9)
+            if route == "bootstrap" and by_path:
+                continue  # draws of its own
+            assert row["se"] == pytest.approx(expected["se"], rel=1e-9)
+            if route != "bootstrap":
+                np.testing.assert_allclose(row["conf_int"], expected["conf_int"], rtol=1e-7)
+
+    @pytest.mark.parametrize("replicates", [False, True])
+    def test_survey_with_fewer_switchers(self, replicates):
+        """The path with every switcher of horizons 2 and 3 has the same
+        cumulated effects there, scored on another route."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel(self.FALLING).assign(pw=1.0)
+        psu = data["group"].to_numpy() // 2
+        data["psu"] = psu
+        design = SurveyDesign(weights="pw", psu="psu")
+        if replicates:
+            reps = [f"rep{k}" for k in range(45)]
+            factors = np.where(psu[:, None] == np.arange(45), 0.0, 45 / 44)
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps)], axis=1)
+            design = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        r, messages = _ms_fit(
+            data,
+            L_max=3,
+            est_kwargs={"paths_of_interest": [(0, 1, 1, 1)]},
+            trends_linear=True,
+            survey_design=design,
+        )
+        assert not any("cover fewer" in m or "No inference" in m for m in messages)
+        horizons = {k: row["se"] for k, row in r.event_study_effects.items()}
+        for horizon in (2, 3):
+            a, b = (
+                rows[horizon]
+                for rows in (r.linear_trends_effects, r.path_cumulated_event_study[(0, 1, 1, 1)])
+            )
+            assert a["se"] == pytest.approx(b["se"], rel=1e-9)
+            np.testing.assert_allclose(a["conf_int"], b["conf_int"], rtol=1e-9)
+        # 40 of the 50 switchers of horizon 1 are not in the effect at 2.
+        assert r.linear_trends_effects[2]["se"] > horizons[1] + horizons[2]
+
+    def test_split_groups_warn_about_cumulated_effects(self):
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0001111": 20, "0000000": 20}).assign(pw=1.0)
+        data["psu"] = 2 * data["group"] + data["period"] % 2
+        design = SurveyDesign(weights="pw", psu="psu")
+        for trends_linear in (True, False):
+            _, messages = _ms_fit(data, L_max=2, trends_linear=trends_linear, survey_design=design)
+            hits = [m for m in messages if "cumulated trends_linear effects also omit" in m]
+            assert len(hits) == trends_linear
+
+    def test_bootstrap_of_a_path_at_horizon_1(self):
+        """The cumulated effect at horizon 1 is the path's first effect."""
+        r, _ = _ms_fit(
+            _ms_panel({"0011": 24, "0000": 24}),
+            L_max=2,
+            est_kwargs={"by_path": 1, "n_bootstrap": 60, "seed": 1},
+            trends_linear=True,
+        )
+        raw = r.path_effects[(0, 1, 1)]["horizons"]
+        cumulated = r.path_cumulated_event_study[(0, 1, 1)]
+        assert cumulated[1]["se"] == raw[1]["se"] > 0
+        assert cumulated[2]["se"] > 0
+
+    @staticmethod
+    def _cancelling_fit(route, noise, by_path, effects=(0.0, 1.1), first_noise=1.0):
+        """The noise of the first post-period enters both components at
+        horizon 2 with opposite signs; ``noise`` is that of the second."""
+        from diff_diff import SurveyDesign
+
+        data = _ms_panel({"0011": 24, "0000": 24}).assign(pw=1.0, size=48)
+        rng = np.random.default_rng(0)
+        first, second = rng.normal(size=(2, 48))
+        treated = np.arange(48) < 24
+        first = effects[0] * treated + first_noise * first
+        last = effects[1] * treated + noise * second
+        zero = np.zeros(48)
+        data["outcome"] = np.column_stack([zero, zero, first, last]).ravel()
+        est, kwargs = {"by_path": by_path}, {}
+        if "bootstrap" in route:
+            est.update(n_bootstrap=60, seed=1)
+        if "taylor" in route or route == "census":
+            fpc = "size" if route == "census" else None
+            kwargs["survey_design"] = SurveyDesign(weights="pw", psu="group", fpc=fpc)
+        if route == "replicates":
+            reps = [f"rep{k}" for k in range(48)]
+            factors = np.where(data[["group"]].to_numpy() == np.arange(48), 0.0, 48 / 47)
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps)], axis=1)
+            kwargs["survey_design"] = SurveyDesign(
+                weights="pw", replicate_weights=reps, replicate_method="JK1"
+            )
+        r, messages = _ms_fit(data, L_max=2, est_kwargs=est, trends_linear=True, **kwargs)
+        rows = [r.linear_trends_effects]
+        if by_path:
+            rows.append(r.path_cumulated_event_study[(0, 1, 1)])
+        score = [noise * (x - x.mean()) / 24 for x in (second[treated], second[~treated])]
+        se = float(np.sqrt(sum((x**2).sum() for x in score)))
+        return rows, [m for m in messages if "cancel up to rounding" in m], se
+
+    ROUTES = [
+        ("plain", None),
+        ("plain", 1),
+        ("bootstrap", None),
+        ("bootstrap", 1),
+        ("taylor", None),
+        ("taylor", 1),
+        ("taylor_bootstrap", None),
+        ("replicates", None),
+        ("replicates", 1),
+    ]
+
+    @pytest.mark.parametrize("route, by_path", ROUTES)
+    def test_components_that_cancel(self, route, by_path):
+        """An SE of rounding residue is no SE: the estimate is kept."""
+        rows, messages, _ = self._cancelling_fit(route, 0.0, by_path)
+        for effects in rows:
+            assert effects[1]["se"] > 0
+            assert effects[2]["effect"] == pytest.approx(1.1, rel=1e-9)
+            assert_nan_inference(effects[2])
+        assert len(messages) == 1
+        assert ("path (0, 1, 1) the cumulated effect at horizon 2" in messages[0]) == bool(by_path)
+        assert messages[0].count("the cumulated effect at horizon 2") == len(rows)
+        assert "horizon 1" not in messages[0]
+
+    @pytest.mark.parametrize("route, by_path", ROUTES)
+    @pytest.mark.parametrize("effects, first_noise", [((1e9, 1e9 + 0.1), 1.0), ((2.2, 1.1), 1e-10)])
+    def test_components_with_little_spread_that_cancel(self, effects, first_noise, route, by_path):
+        """The residue comes from the size of the effects, not from their spread."""
+        rows, messages, _ = self._cancelling_fit(route, 0.0, by_path, effects, first_noise)
+        for row in rows:
+            assert row[2]["effect"] == pytest.approx(effects[1], rel=1e-9)
+            assert_nan_inference(row[2])
+        assert len(messages) == 1
+
+    @pytest.mark.parametrize("by_path", [None, 1])
+    def test_equal_draws_are_no_cancellation(self, by_path):
+        """Two draws can give the same value; the scores do not cancel then."""
+        data = _ms_panel({"0011": 24, "0000": 24})
+        first = np.random.default_rng(0).normal(size=48)
+        last = np.r_[1.0, -1.0, np.zeros(46)]
+        data["outcome"] = np.column_stack([np.zeros((48, 2)), first, last]).ravel()
+        undefined = 0
+        for seed in range(12):
+            est = {"by_path": by_path, "n_bootstrap": 2, "seed": seed}
+            r, messages = _ms_fit(data, L_max=2, est_kwargs=est, trends_linear=True)
+            assert not any("cancel up to rounding" in m for m in messages)
+            rows = r.path_cumulated_event_study[(0, 1, 1)] if by_path else r.linear_trends_effects
+            undefined += np.isnan(rows[2]["se"])
+        assert undefined  # otherwise no draws were equal and nothing was tested
+
+    @pytest.mark.parametrize("route, by_path", ROUTES)
+    def test_components_that_nearly_cancel(self, route, by_path):
+        """Real noise about ten times the threshold (1e-7 of the largest
+        component SE) is reported."""
+        rows, messages, expected = self._cancelling_fit(route, 1e-6, by_path)
+        assert not messages
+        for effects in rows:
+            assert expected / 1.5 < effects[2]["se"] < 1.5 * expected
+            assert np.isfinite(effects[2]["conf_int"]).all()
+
+    def test_a_census_is_no_cancellation(self):
+        (rows,), messages, _ = self._cancelling_fit("census", 0.0, None)
+        assert not messages
+        assert np.isnan([rows[1]["p_value"], rows[2]["p_value"]]).all()
+
+    @pytest.mark.slow
+    def test_spread_of_the_estimates(self):
+        """The sum of the horizons' SEs was 0.85 and 1.01 of the spread."""
+        effects, ses = [], []
+        for seed in range(200):
+            data = _ms_panel({"0001111": 40, "0000001": 100, "0000000": 100}, seed=seed)
+            r, _ = _ms_fit(data, L_max=3, est_kwargs={"placebo": False}, trends_linear=True)
+            rows = [r.linear_trends_effects[k] for k in (2, 3)]
+            effects.append([row["effect"] for row in rows])
+            ses.append([row["se"] for row in rows])
+        ratio = np.mean(ses, axis=0) / np.std(effects, axis=0, ddof=1)
+        assert ((0.88 < ratio) & (ratio < 1.1)).all(), ratio
 
 
 class TestPathsNeedComparisonGroups:
