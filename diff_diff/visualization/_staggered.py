@@ -392,22 +392,25 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
             rows_per_unit = bookkeeping.get("obs_per_unit")
         cohort_counts = []
         for g in groups:
-            # Collect n_treated across all (g, t) cells for this cohort.
+            if cohort_sizes is not None:
+                cohort_counts.append((g, int(cohort_sizes.get(g, 0))))
+                continue
+            # Results without that record (other estimators, older saved fits):
+            # collect n_treated across all (g, t) cells for this cohort.
             # n_treated is a per-cell observation count that can vary with
             # missingness, so we use the max as the best cohort size estimate.
             cell_counts = []
             whole_cohort = None
-            if cohort_sizes is not None:
-                whole_cohort = int(cohort_sizes.get(g, 0))
-            elif cohort_of is not None:
-                members = np.asarray(cohort_of) == g  # the whole cohort
-                if rows_per_unit is None:
-                    whole_cohort = int(np.count_nonzero(members))
-                else:
-                    whole_cohort = round(float(np.sum(1.0 / np.asarray(rows_per_unit)[members])))
             for (gg, _tt), eff in results.group_time_effects.items():
                 if gg == g:
                     n = eff.get("n_treated", eff.get("n_obs", None))
+                    if eff.get("is_reference") and cohort_of is not None:
+                        members = np.asarray(cohort_of) == g  # the whole cohort
+                        if rows_per_unit is None:
+                            n = np.count_nonzero(members)
+                        else:
+                            n = round(float(np.sum(1.0 / np.asarray(rows_per_unit)[members])))
+                        whole_cohort = int(n)
                     if n is not None:
                         cell_counts.append(int(n))
             if whole_cohort is not None:

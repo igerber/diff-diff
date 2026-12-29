@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from diff_diff import CallawaySantAnna, DMLDiD, SurveyDesign
+from diff_diff import CallawaySantAnna, ContinuousDiD, DMLDiD, SurveyDesign
 from diff_diff.visualization._staggered import _extract_staircase_data
 
 
@@ -39,3 +39,16 @@ def test_units_without_an_outcome_do_not_count_under_a_survey_design(estimator, 
 
     counts = _extract_staircase_data(results, None, None, None, None)
     assert [int(c) for _, c in counts] == [50, 100]
+
+
+def test_the_lowest_dose_comparison_group_is_not_counted_as_treated():
+    unit, time = np.repeat(np.arange(90), 3), np.tile([1, 2, 3], 90)
+    dose = np.array([1.0, 2.0, 4.0])[unit % 3]
+    y = np.random.default_rng(0).normal(size=270) + dose * (time >= 2)
+    data = pd.DataFrame({"unit": unit, "time": time, "g": 2, "dose": dose, "y": y})
+
+    results = ContinuousDiD(control_group="lowest_dose", treatment_type="discrete").fit(
+        data, outcome="y", unit="unit", time="time", first_treat="g", dose="dose"
+    )
+
+    assert _extract_staircase_data(results, None, None, None, None) == [(2, 60)]

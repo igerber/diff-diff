@@ -147,8 +147,9 @@ class GroupTimeEffect:
     skip_reason : str or None
         ``None`` for an estimable cell; otherwise a machine-readable reason the
         cell is non-estimable (``"missing_period"``, ``"zero_treated_control"``,
-        ``"zero_weight_mass"``, ``"non_finite_regression"``, or — DMLDiD
-        cells only — ``"cross_fit_degenerate"``, ``"non_finite_score"``) and
+        ``"zero_weight_mass"``, ``"non_finite_regression"``,
+        ``"uncovered_covariates"``, or — DMLDiD cells only —
+        ``"cross_fit_degenerate"``, ``"non_finite_score"``) and
         ``effect``/``se`` are NaN. Non-estimable cells are excluded from all
         aggregation.
     """
