@@ -2744,6 +2744,7 @@ def _compose_verdict_event_study(
     qug: QUGTestResults,
     pretrends_joint: Optional[StuteJointResult],
     homogeneity_joint: Optional[StuteJointResult],
+    trends_lin: bool = False,
 ) -> str:
     """Build the event-study :class:`HADPretestReport` verdict.
 
@@ -2774,6 +2775,10 @@ def _compose_verdict_event_study(
        ``"inconclusive - ..."``.
     3. All required steps conclusive and none reject → admissible
        fail-to-reject string (Section 4 coverage).
+
+    With ``trends_lin=True`` the joint tests check trend-adjusted outcomes,
+    so the verdict speaks about TWFE with unit-specific linear trends
+    (paper Eq. 17), never about TWFE without them.
     """
     qug_ok = bool(np.isfinite(qug.p_value))
     pretrends_ok = pretrends_joint is not None and bool(np.isfinite(pretrends_joint.p_value))
@@ -2785,13 +2790,19 @@ def _compose_verdict_event_study(
         homogeneity_joint is not None and homogeneity_ok and bool(homogeneity_joint.reject)
     )
 
+    net_of_trends = " net of unit-specific linear trends" if trends_lin else ""
+
     reasons = []
     if qug_rej:
         reasons.append("support infimum rejected - continuous_at_zero design invalid (QUG)")
     if pretrends_rej:
-        reasons.append("joint pre-trends rejected - assumption 7 violated (joint Stute)")
+        reasons.append(
+            f"joint pre-trends rejected - assumption 7{net_of_trends} violated (joint Stute)"
+        )
     if homogeneity_rej:
-        reasons.append("joint linearity rejected - heterogeneity bias (joint Stute)")
+        reasons.append(
+            f"joint linearity rejected - heterogeneity bias{net_of_trends} (joint Stute)"
+        )
 
     unresolved = []
     if not qug_ok:
@@ -2814,6 +2825,12 @@ def _compose_verdict_event_study(
     if unresolved:
         return "inconclusive - " + "; ".join(unresolved)
 
+    if trends_lin:
+        return (
+            "QUG, joint pre-trends, and joint linearity diagnostics "
+            "fail-to-reject (only TWFE with unit-specific linear trends admissible "
+            "under Section 4 assumptions)"
+        )
     return (
         "QUG, joint pre-trends, and joint linearity diagnostics "
         "fail-to-reject (TWFE admissible under Section 4 assumptions)"
@@ -4495,8 +4512,9 @@ def did_had_pretest_workflow(
         4-period panel with ``F=3`` where ``base_period=2`` and the
         only earlier placebo at ``t=1`` is the consumed one), step 2
         is skipped (``pretrends_joint=None``) and the workflow
-        proceeds to step 3 (homogeneity). Default ``False`` applies no
-        detrending.
+        proceeds to step 3 (homogeneity). The verdict then speaks about
+        TWFE with unit-specific linear trends, not about TWFE without them.
+        Default ``False`` applies no detrending.
 
     Returns
     -------
@@ -4778,7 +4796,9 @@ def did_had_pretest_workflow(
                 and not homogeneity_joint.reject
                 and not qug_res.reject
             )
-            verdict = _compose_verdict_event_study(qug_res, pretrends_joint, homogeneity_joint)
+            verdict = _compose_verdict_event_study(
+                qug_res, pretrends_joint, homogeneity_joint, trends_lin
+            )
 
         return HADPretestReport(
             qug=qug_res,
