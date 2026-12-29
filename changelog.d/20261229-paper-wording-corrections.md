@@ -6,7 +6,8 @@
     They also say that parallel trends in levels "can be unrealistic" for such outcomes, as the
     paper does, and not that it is implausible or invalid.
   - `WooldridgeDiD` with a single cohort keeps one effect per post-treatment period. The
-    unweighted OLS fit equals the 2x2 DiD on a balanced two-period panel without covariates.
+    ATT of the unweighted OLS fit equals the 2x2 DiD on a balanced panel with a never-treated
+    group, one pre-treatment and one post-treatment period, and no covariates.
   - `ImputationDiD`: in the unweighted fit, under the model of the pre-trend test and spherical
     errors, the test's coefficients are uncorrelated with the effect estimate, and independent of
     it if the errors are also normal.

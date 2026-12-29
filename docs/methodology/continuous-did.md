@@ -172,8 +172,8 @@ For all d in D:
 E[Y_{t=2}(d) - Y_{t=1}(0) | D > 0] = E[Y_{t=2}(d) - Y_{t=1}(0) | D = d]
 ```
 
-No selection into dose groups on the basis of treatment effects. Given PT, SPT is
-equivalent to ATT(d|d) = ATT(d) for all d (pp. 12-13). SPT alone does not imply it, because
+Given PT, SPT is equivalent to ATT(d|d) = ATT(d) for all d (pp. 12-13): no selection into
+dose groups on the basis of the average effect of the dose. SPT alone does not imply it, because
 SPT does not require PT for every dose group.
 
 **Additionally identifies**: ATT(d), ACRT(d), ACRT^{glob}, and cross-dose

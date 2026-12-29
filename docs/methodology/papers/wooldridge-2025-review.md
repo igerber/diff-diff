@@ -573,7 +573,7 @@ On survey fits, `weights="cell"` uses the survey-weight total of each cell inste
 
 ### Edge Cases
 
-- **Single cohort (no staggered adoption):** The common-timing equation (Eq. 5.10, p. 2562) needs one cohort dummy, but keeps a separate effect `τ_s` for each post-treatment period. With two periods, a balanced panel and no covariates, this linear equation gives the standard 2×2 DiD.
+- **Single cohort (no staggered adoption):** The common-timing equation (Eq. 5.10, p. 2562) needs one cohort dummy, but keeps a separate effect `τ_s` for each post-treatment period. With a never-treated group, one pre-treatment and one post-treatment period, a balanced panel and no covariates, this linear equation gives the standard 2×2 DiD.
 - **Missing cohorts:** Only cohorts observed in the data are included in interactions.
 - **Anticipation:** When the paper's NA is violated, the relaxed-PT model (Eq. 6.7) can absorb pre-treatment effects; the shipped library exposes this via `anticipation > 0`.
 - **Never-treated control only:** Pre-treatment placebo ATTs remain estimable; ATT for the last cohort under all-treated remains unidentified.
