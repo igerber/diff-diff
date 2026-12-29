@@ -16,7 +16,8 @@ from diff_diff.results_base import (
     _coverage_pct,
     _require_fit_alpha,
 )
-from diff_diff.utils import safe_inference
+from diff_diff.staggered_results import drop_withheld_horizons
+from diff_diff.utils import RoundingScreen, safe_inference
 
 # Excluded-pair reasons that only record an unobserved pair; fit warnings and the summary
 # count every other reason as a rejection.
@@ -199,12 +200,21 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             [] for _ in range(9)
         )
         references = self._aggregation_kit.bookkeeping["references"]
+        # None for results pickled before the scale was stored: nothing is withheld.
+        screen = RoundingScreen(self._aggregation_kit.bookkeeping.get("outcome_scale"))
         for e in horizons:
             keys = self._event_keys(e)
             estimate, q, _ = self._combine(keys)
             reference = all(t == references[g] for g, t in keys)
             se = float(np.sqrt(self._covariance(q)[0, 0]))
-            statistic, pvalue, interval = safe_inference(estimate, se, self.alpha)
+            row = dict(
+                zip(
+                    ("se", "t_stat", "p_value", "conf_int"),
+                    (se, *safe_inference(estimate, se, self.alpha)),
+                )
+            )
+            screen.rows({e: row}, "event")
+            se, statistic, pvalue, interval = row.values()
             effects.append(estimate)
             ses.append(se)
             statistics.append(statistic)
@@ -214,6 +224,12 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             refs.append(reference)
             counts.append(sum(self.group_time_effects[k]["n_treated"] for k in keys))
             contributions.append(q)
+        screen.warn("ChainedDiD", ("event",))
+        vcov, vcov_index = drop_withheld_horizons(
+            self._covariance(np.column_stack(contributions)),
+            horizons,
+            [e for _, e in screen.withheld],
+        )
         return EventStudyResults(
             event_time=np.array(horizons),
             att=np.array(effects),
@@ -226,8 +242,8 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
             n=np.array(counts),
             n_kind="units",
             alpha=self.alpha,
-            vcov=self._covariance(np.column_stack(contributions)),
-            vcov_index=np.array(horizons),
+            vcov=vcov,
+            vcov_index=None if vcov_index is None else np.array(vcov_index),
             source="ChainedDiD",
             base_period="universal",
             anticipation=0,

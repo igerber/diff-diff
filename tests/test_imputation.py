@@ -1812,7 +1812,7 @@ class TestImputationEdgeCases:
 
         est = ImputationDiD()
         omega_0 = pd.Series(True, index=df.index)
-        _, _, _, delta_hat, _ = est._fit_untreated_model(
+        _, _, _, delta_hat, _, _ = est._fit_untreated_model(
             df, "outcome", "unit", "time", ["x1", "x2"], omega_0
         )
 

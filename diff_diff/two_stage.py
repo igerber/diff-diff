@@ -32,6 +32,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import leave_out_uncovered
 from diff_diff._lone_clusters import imputed_sides, sampling_levels
 from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR, EventSupport
 from diff_diff._working_names import _unused_names
@@ -1286,16 +1287,19 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         - "silent": Drop columns silently
 
         This includes a covariate that unit and time effects fully explain among
-        the untreated observations, such as a fixed unit trait. The estimate is
-        then not adjusted for any change in it after treatment.
+        the untreated observations, such as a fixed unit trait. Treated
+        observations for which it changes after treatment have no estimated
+        effect (see ``covariates`` in ``fit``); "silent" does not turn off
+        that warning.
 
         It also governs treated observations that cannot be imputed because
         untreated observations do not link their unit to their period. Their
         effects are NaN and aggregates average the others; "warn" names them,
         "error" raises. This check covers the full sample. Units treated by the
         panel's first period are dropped before it, always with a warning. A
-        replicate-weight refit that loses treated observations never raises; it
-        warns unless the setting is "silent".
+        replicate-weight refit that loses treated observations never raises. It
+        warns; "silent" turns that off unless the refit loses them because of
+        covariates.
     horizon_max : int, optional
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max.
@@ -1427,7 +1431,11 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             Use 0 (or np.inf) for never-treated units.
         covariates : list of str, optional
             List of covariate column names. Omit the unit and time columns,
-            which the fixed effects already account for.
+            which the fixed effects already account for. Their coefficients
+            come from untreated observations. A treated observation whose
+            covariates these do not help to predict, for example because a
+            covariate moves only after treatment, gets a NaN effect and is
+            left out of all averages, with a warning.
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference. Supports
             pweight only (aweight/fweight raise ValueError). Supports strata,
@@ -1720,8 +1728,10 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         )
 
         # ---- Stage 1: OLS on untreated observations ----
-        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask = self._fit_untreated_model(
-            df, outcome, unit, time, covariates, omega_0_mask, weights=survey_weights
+        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask, coverage = (
+            self._fit_untreated_model(
+                df, outcome, unit, time, covariates, omega_0_mask, weights=survey_weights
+            )
         )
 
         # ---- Rank condition checks ----
@@ -1776,7 +1786,18 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             elif self.rank_deficient_action == "warn":
                 warnings.warn(msg, UserWarning, stacklevel=2)
 
-        # ---- Residualize every linked observation ----
+        # Check: untreated rows must also cover the covariates of the treated ones
+        linked = leave_out_uncovered(
+            coverage,
+            linked,
+            omega_1_mask.values,
+            survey_weights,
+            covariates,
+            type(self).__name__,
+            self.rank_deficient_action,
+        )
+
+        # ---- Residualize every linked and covered observation ----
         y_tilde = self._residualize(
             df,
             outcome,

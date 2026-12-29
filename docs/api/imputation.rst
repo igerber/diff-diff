@@ -15,6 +15,14 @@ The estimator:
 
 Inference uses the conservative clustered variance estimator from Theorem 3.
 
+With ``covariates``, their coefficients also come from untreated observations. A treated
+observation whose covariates these do not help to predict, for example because a covariate
+moves only after treatment, gets a NaN effect and is left out of all averages, with a
+warning.
+The model for the untreated outcome is linear in the
+covariates, which must be unrelated to the outcome's shocks in every period and not
+affected by treatment.
+
 **When to use ImputationDiD:**
 
 - Staggered adoption settings where parallel trends is credible in **every**

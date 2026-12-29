@@ -59,6 +59,8 @@ from diff_diff._covariate_support import uncovered_covariates, uncovered_message
 from diff_diff.bootstrap_utils import warn_bootstrap_failure_rate
 from diff_diff.changes_in_changes_results import ChangesInChangesResults
 from diff_diff.utils import (
+    RoundingScreen,
+    outcome_scale,
     safe_inference,
     safe_inference_batch,
     validate_binary,
@@ -800,41 +802,54 @@ def _bootstrap_inference(
     qte_hat: np.ndarray,
     n_bootstrap: int,
     context: str,
-) -> Tuple[float, np.ndarray, float, int]:
+    screen: RoundingScreen,
+) -> Tuple[float, np.ndarray, float, int, np.ndarray]:
     """SEs and the sup-t critical value from the replicate matrix (qte conventions).
 
-    Returns ``(att_se, qte_ses, sup_t_crit, n_valid)``. SEs are SDs over finite
+    Returns ``(att_se, qte_ses, sup_t_crit, n_valid, band_scale)``; the uniform band is
+    ``qte +/- sup_t_crit * band_scale``. SEs are SDs over finite
     replicate rows (R ``sd``, ddof=1); if fewer than half the rows are finite,
     all SEs and the critical value are NaN (bootstrap_utils gate). The sup-t
     critical value ports qte's computeSE: an IQR-based scale ``sigmahalf`` per
     quantile column (type-1 quantiles; SD floored at 1e-9 as fallback when any
     column IQR is zero) and the hard-coded 0.95 type-1 quantile of the sup
     statistics - independent of ``alpha`` by construction (qte parity).
+
+    ``screen`` withholds SEs at the rounding level of the outcome, labelled by
+    column. Such a quantile takes no part in the critical value, but its IQR still
+    decides between the two scales, so withholding it does not change the others'.
     """
     finite_rows = np.all(np.isfinite(replicates), axis=1)
     n_valid = int(np.count_nonzero(finite_rows))
     warn_bootstrap_failure_rate(n_valid, n_bootstrap, context)
     if n_valid < max(2, _MIN_VALID_REPLICATE_SHARE * n_bootstrap):
         k = replicates.shape[1] - 1
-        return np.nan, np.full(k, np.nan), np.nan, n_valid
+        return np.nan, np.full(k, np.nan), np.nan, n_valid, np.full(k, np.nan)
 
     good = replicates[finite_rows]
     with np.errstate(divide="ignore", invalid="ignore"):
-        ses = np.std(good, axis=0, ddof=1)
+        computed = np.std(good, axis=0, ddof=1)
+        ses = screen.se(
+            computed, [("overall", None)] + [("quantile", j) for j in range(qte_hat.size)]
+        )
         att_se = float(ses[0])
         qte_ses = ses[1:]
 
+        kept = ~np.isnan(qte_ses)
+        if not kept.any():
+            return att_se, qte_ses, np.nan, n_valid, np.full(qte_hat.size, np.nan)
         qte_cols = good[:, 1:]
         z_iqr = stats.norm.ppf(0.75) - stats.norm.ppf(0.25)
         q75 = np.array([_quantile_type1(np.sort(col), np.array([0.75]))[0] for col in qte_cols.T])
         q25 = np.array([_quantile_type1(np.sort(col), np.array([0.25]))[0] for col in qte_cols.T])
         sigmahalf = (q75 - q25) / z_iqr
         if np.any(sigmahalf == 0):
-            sigmahalf = np.maximum(qte_ses, 1e-9)
-        sup_stats = np.max(np.abs(qte_cols - qte_hat[None, :]) / sigmahalf[None, :], axis=1)
+            sigmahalf = np.maximum(computed[1:], 1e-9)
+        sup_stats = np.abs(qte_cols - qte_hat[None, :]) / sigmahalf[None, :]
+        sup_stats = np.max(sup_stats[:, kept], axis=1)
         sup_t_crit = float(_quantile_type1(np.sort(sup_stats), np.array([0.95]))[0])
 
-    return att_se, qte_ses, sup_t_crit, n_valid
+    return att_se, qte_ses, sup_t_crit, n_valid, sigmahalf
 
 
 # =============================================================================
@@ -1087,6 +1102,7 @@ def _fit_distributional(
 
     # ---- bootstrap ----------------------------------------------------------
     n_valid = 0
+    screen = RoundingScreen(outcome_scale([y]))
     if est.n_bootstrap > 0 and uncovered is None:
         rng = np.random.default_rng(est.seed)
         replicates = _bootstrap_replicates(
@@ -1095,13 +1111,14 @@ def _fit_distributional(
         # sup_t_crit is computed over ALL grid columns BEFORE the interior-range
         # NaN overwrite below (qte has no interior guard; excluding guarded
         # columns from the sup statistic would silently change c).
-        att_se, qte_ses, sup_t_crit, n_valid = _bootstrap_inference(
-            replicates, qte, est.n_bootstrap, context
+        att_se, qte_ses, sup_t_crit, n_valid, band_scale = _bootstrap_inference(
+            replicates, qte, est.n_bootstrap, context, screen
         )
     else:
         att_se = np.nan
         qte_ses = np.full(quantiles.shape[0], np.nan)
         sup_t_crit = np.nan
+        band_scale = qte_ses
 
     # ---- inference assembly ---------------------------------------------------
     # Joint-NaN contract: an invalid SE (non-finite or <= 0, e.g. a degenerate
@@ -1117,6 +1134,7 @@ def _fit_distributional(
     # q_lower = q_upper = NaN and the exterior mask below would evaluate
     # ALL-TRUE (NaN comparisons are False), silently NaN-ing every quantile's
     # inference. qte applies no interior guard on the covariate path.
+    exterior = np.zeros(quantiles.shape[0], dtype=bool)
     if kind == "cic" and covariates is None:
         exterior = ~((quantiles > q_lower) & (quantiles < q_upper))
         if np.any(exterior):
@@ -1135,6 +1153,13 @@ def _fit_distributional(
             p_values[exterior] = np.nan
             ci_lo[exterior] = np.nan
             ci_hi[exterior] = np.nan
+
+    screen.withheld = [  # an exterior quantile has its own warning
+        (what, None if what == "overall" else round(float(quantiles[j]), 4))
+        for what, j in screen.withheld
+        if what == "overall" or not exterior[j]
+    ]
+    screen.warn(estimator_name, ("overall", "quantile"))
 
     quantile_effects = pd.DataFrame(
         {
@@ -1158,6 +1183,7 @@ def _fit_distributional(
         q_lower=q_lower,
         q_upper=q_upper,
         sup_t_crit=sup_t_crit,
+        _band_scale=band_scale,
         n_obs=len(frame),
         cell_sizes={
             "control_pre": int(cells["y00"].size),
@@ -1173,6 +1199,7 @@ def _fit_distributional(
         alpha=est.alpha,
         covariates=list(covariates) if covariates is not None else None,
     )
+    results._headline_se_withheld = ("overall", None) in screen.withheld
     est.results_ = results
     est.is_fitted_ = True
     return results
