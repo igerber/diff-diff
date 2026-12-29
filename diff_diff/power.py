@@ -20,7 +20,6 @@ Djimeu, E. W., & Houndolo, D.-G. (2016). "Power Calculation for Causal Inference
     Journal of Development Effectiveness, 8(4), 508-527.
 """
 
-import sys
 import warnings
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -32,6 +31,7 @@ from scipy import stats
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
+    stacklevel_outside_package,
     staggered_ddd_ctor_offenders,
 )
 
@@ -1443,7 +1443,7 @@ class PowerAnalysis:
             warnings.warn(
                 f"deff={deff:.4f} < 1.0 implies net variance reduction "
                 f"(e.g., from stratification). This is valid but unusual.",
-                stacklevel=3,
+                stacklevel=stacklevel_outside_package(),
             )
 
     def _warn_if_wrong_direction(self, effect_size: float) -> None:
@@ -1452,17 +1452,13 @@ class PowerAnalysis:
             self.alternative == "greater" and effect_size < 0
         ):
             expected = "negative" if self.alternative == "less" else "positive"
-            # Point at the user's line, also through sample_size_curve() and compute_power()
-            level, frame = 1, sys._getframe()
-            while frame.f_back is not None and frame.f_globals.get("__name__") == __name__:
-                level, frame = level + 1, frame.f_back
             warnings.warn(
                 f"effect_size={effect_size} is against the direction of the test "
-                f"(alternative='{self.alternative}'), so no sample size gives the target "
-                f"power for it. The required sample size is for a {expected} effect of "
+                f"(alternative='{self.alternative}'), so at every sample size its power "
+                f"stays below alpha={self.alpha}. The required sample size is for a {expected} effect of "
                 f"the same size.",
                 UserWarning,
-                stacklevel=level,
+                stacklevel=stacklevel_outside_package(),
             )
 
     @staticmethod
