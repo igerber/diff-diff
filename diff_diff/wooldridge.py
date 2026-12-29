@@ -3851,7 +3851,7 @@ class WooldridgeDiD(BaseEstimator):
         )
 
         # 9. Optional multiplier bootstrap (overrides analytic SE for overall ATT).
-        # Clusters at ``self.cluster if self.cluster else unit`` (via the
+        # Clusters at ``self.cluster``, or at unit when it is None (via the
         # ``cluster_ids_bootstrap`` variable set just below the cluster-
         # handling block at the top of _fit_ols) — i.e., the bootstrap
         # honors the user's explicit ``cluster=X`` and falls back to unit
