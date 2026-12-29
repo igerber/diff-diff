@@ -3096,6 +3096,9 @@ class CallawaySantAnna(
             n_treated_units = int((_counted[first_treat] > 0).sum())
             n_control_units = int(_counted[nt_col].sum())
         _observed_groups = [g for g in _counted[first_treat].unique() if g > 0]
+        _cohort_sizes = (
+            (unit_info if self.panel else _counted)[first_treat].value_counts().to_dict()
+        )
 
         if n_control_units == 0 and self.control_group == "never_treated":
             raise ValueError(
@@ -3893,6 +3896,8 @@ class CallawaySantAnna(
         )
         if self.results_._aggregation_kit is not None:
             self.results_._aggregation_kit.bookkeeping["outcome_scale"] = _scale
+            # Units (or rows) per cohort with an observed outcome, for plot_staircase.
+            self.results_._aggregation_kit.bookkeeping["cohort_sizes"] = _cohort_sizes
         self.results_._headline_se_withheld = ("overall", None) in _screen.withheld
 
         self.is_fitted_ = True

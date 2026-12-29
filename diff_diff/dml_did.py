@@ -3323,6 +3323,10 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             bootstrap_results=bootstrap_results,
             covariates=covariates,
         )
+        if results._aggregation_kit is not None:
+            # Units (or rows) per cohort with an observed outcome, for plot_staircase.
+            _labels, _sizes = np.unique(unit_cohorts[_observed_unit], return_counts=True)
+            results._aggregation_kit.bookkeeping["cohort_sizes"] = dict(zip(_labels, _sizes))
         self.results_ = results
         self.is_fitted_ = True
         return results
