@@ -4537,7 +4537,8 @@ def did_had_pretest_workflow(
     conditional-mean smoothness, or variance regularity), Assumption 7
     (joint Stute pre-trends: mean-independence of placebo first-
     differences from dose), and Assumption 8 (Yatchew / joint
-    homogeneity: linearity of treatment effects in dose). The workflow
+    homogeneity: linearity of the mean outcome change in dose, which
+    speaks to the treatment effects only under parallel trends). The workflow
     does NOT and CANNOT test Assumptions 5 and 6
     from de Chaisemartin et al. (2026) Section 3.1.2, which are required
     for sign / point identification of ``WAS_{d_lower}`` on the Design 1
