@@ -1,3 +1,4 @@
 ### Fixed
-- The documentation build now fails when a tutorial section ID starts with a digit.
-  Previously, the check printed matching lines but let the build pass.
+- The tutorial convention tests now flag Markdown headings that start with a
+  digit. Tutorials 31 through 34 use unnumbered headings so their section
+  links work in documentation search.

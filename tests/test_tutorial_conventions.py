@@ -47,6 +47,7 @@ REMOVED_IDENTIFIER = "removed-identifier"
 JARGON = "jargon"
 BLANKET_WARNING_FILTER = "blanket-warning-filter"
 EM_DASH = "em-dash"
+DIGIT_HEADING = "digit-heading"
 MATPLOTLIB_GUARD = "matplotlib-guard"
 DRIFT_TEST = "drift-test"
 
@@ -58,6 +59,7 @@ ALL_RULES = (
     JARGON,
     BLANKET_WARNING_FILTER,
     EM_DASH,
+    DIGIT_HEADING,
     MATPLOTLIB_GUARD,
     DRIFT_TEST,
 )
@@ -368,6 +370,24 @@ def check_em_dash(nb: dict) -> List[str]:
     return [f"em dash in cell sources: cells {cells}"] if cells else []
 
 
+def check_digit_heading(nb: dict) -> List[str]:
+    """A numbered heading can give the docs search a digit-leading section ID."""
+    findings = []
+    for idx, cell in enumerate(nb["cells"]):
+        if cell["cell_type"] != "markdown":
+            continue
+        fence = ""
+        for number, line in enumerate(_source(cell).splitlines(), 1):
+            if fence:
+                if re.fullmatch(r" {0,3}" + fence + fence[0] + r"*[ \t]*", line):
+                    fence = ""
+            elif match := re.match(r" {0,3}(`{3,}|~{3,})", line):
+                fence = match.group(1)
+            elif re.match(r" {0,3}#{1,6}[ \t]+[0-9]", line):
+                findings.append(f"cell {idx}, line {number}: heading starts with a digit: {line}")
+    return findings
+
+
 def check_matplotlib_guard(nb: dict) -> List[str]:
     cells = [idx for idx, cell in enumerate(nb["cells"]) if "HAS_MATPLOTLIB" in _source(cell)]
     return [f"HAS_MATPLOTLIB guard: cells {cells}"] if cells else []
@@ -407,6 +427,7 @@ def violations(stem: str, all_stems: List[str]) -> Dict[str, List[str]]:
         JARGON: check_jargon(nb),
         BLANKET_WARNING_FILTER: check_blanket_warning_filter(nb),
         EM_DASH: check_em_dash(nb),
+        DIGIT_HEADING: check_digit_heading(nb),
         MATPLOTLIB_GUARD: check_matplotlib_guard(nb),
         DRIFT_TEST: check_drift_test(stem, all_stems),
     }
@@ -664,6 +685,13 @@ class TestRules:
     def test_blanket_warning_filter_ignores_prose(self):
         prose = _nb(_md("never call `warnings.filterwarnings('ignore')` globally"))
         assert check_blanket_warning_filter(prose) == []
+
+    def test_digit_heading(self):
+        nb = _nb(_code("# 1 comment"), _md(["## Fit 2\n", "### 3. Results\n"]))
+        assert check_digit_heading(nb) == [
+            "cell 1, line 2: heading starts with a digit: ### 3. Results"
+        ]
+        assert check_digit_heading(_nb(_md("```python\n# 1 comment\n```\n## Results"))) == []
 
     def test_em_dash_and_matplotlib_guard(self):
         assert check_em_dash(_nb(_md("a — b")))
