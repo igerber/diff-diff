@@ -1435,7 +1435,7 @@ def test_degrees_of_freedom_with_one_large_psu(n):
     assert _satterthwaite_df([(coef, cohorts)], unit) == pytest.approx(expected, rel=1e-6)
 
 
-@pytest.mark.parametrize("method", ["taylor", "JK1", "BRR"])
+@pytest.mark.parametrize("method", ["taylor", "JK1", "BRR", "JK1 of extreme scale"])
 def test_spread_of_errors_is_in_the_units_of_the_variance(method):
     """For a score in one PSU, ``_SurveyEffects.spread`` gives the SE."""
     from diff_diff import chaisemartin_dhaultfoeuille as module
@@ -1448,12 +1448,18 @@ def test_spread_of_errors_is_in_the_units_of_the_variance(method):
         g = data["g"].to_numpy()[:, None]
         factors = (
             np.where(g == np.arange(8), 0.0, 8 / 7)
-            if method == "JK1"
+            if method != "BRR"
             else np.random.default_rng(0).choice([0.0, 2.0], (8, 12))[g[:, 0]]
         )
         names = [f"r{k}" for k in range(factors.shape[1])]
-        data = pd.concat([data, pd.DataFrame(2.0 * factors, columns=names)], axis=1)
-        design = SurveyDesign(weights="w", replicate_weights=names, replicate_method=method)
+        size, scales = 2.0, {}
+        if "extreme" in method:  # the square of the scale overflows, the SE does not
+            size = 2.0**441
+            scales = {"replicate_scale": 2.0**80, "replicate_rscales": [2.0**80] * 8, "mse": False}
+        data = pd.concat([data, pd.DataFrame(size * factors, columns=names)], axis=1)
+        design = SurveyDesign(
+            weights="w", replicate_weights=names, replicate_method=method[:3], **scales
+        )
     info = {
         "resolved": design.resolve(data),
         "group_ids": data["g"].to_numpy(),
@@ -1464,7 +1470,7 @@ def test_spread_of_errors_is_in_the_units_of_the_variance(method):
     groups, eligible = list(range(8)), np.ones(8, dtype=bool)
     effects = module._SurveyEffects.from_design(info, groups, [0, 1, 2], eligible, False)
     cells = np.zeros((8, 3))
-    cells[5, 1] = -0.7
+    cells[5, 1] = -0.7e-50 if "extreme" in method else -0.7
     score = cells.sum(axis=1)
     se, _ = module._compute_se(score, 1, info, groups, cells)
     assert se > 0

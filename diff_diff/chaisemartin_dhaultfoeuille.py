@@ -6797,9 +6797,10 @@ class _SurveyEffects:
         unit = self.unit[eligible]
         inside = unit >= 0
         values = np.abs(values[inside]) if error else values[inside]
-        weights = self.form.scale**2 * np.maximum(self.form.weights, 0.0) if error else 1.0
         totals = np.bincount(unit[inside], weights=values, minlength=len(self.form.diagonal))
-        return float(np.sqrt((weights * totals**2).sum()))
+        if error:  # the scale last: its square can overflow
+            totals = totals * np.sqrt(np.maximum(self.form.weights, 0.0)) * self.form.scale
+        return float(np.linalg.norm(totals))
 
     def combine(self, name: Any, parts: Sequence[Any]) -> None:
         """Set the degrees of freedom of the effect ``name``, whose centered
@@ -8134,11 +8135,11 @@ def _cumulated_effect_se(
             U_centered_per_period=cells,
         )
 
-    def spread(score: np.ndarray, cells: Any) -> float:
+    def spread(score: np.ndarray, cells: Any, known: Optional[float] = None) -> float:
         if survey_effects is not None and survey_effects.bootstrap:
             return survey_effects.spread(score, cells, eligible) / divisor
         # NaN: zero variance, or none for any score of this design.
-        return float(np.nan_to_num(standard_error(score, cells)[0]))
+        return float(np.nan_to_num(standard_error(score, cells)[0] if known is None else known))
 
     def rounding_error(score: np.ndarray, cells: Any) -> float:
         size = (
@@ -8156,6 +8157,7 @@ def _cumulated_effect_se(
             else total([np.asarray(scores[k][1]) for k in horizons])[eligible]
         ),
     )
+    se, n_valid = standard_error(centered, per_period)
     cancels = False
     if len(horizons) > 1:
         largest = rounding = 0.0
@@ -8164,10 +8166,9 @@ def _cumulated_effect_se(
             part = (score[eligible], None if cells is None else cells[eligible])
             largest = max(largest, spread(*center(*part)))
             rounding += rounding_error(*part)
-        cancels = largest > 0 and spread(centered, per_period) <= max(
+        cancels = largest > 0 and spread(centered, per_period, se) <= max(
             _DELTA_CANCEL_RTOL * largest, rounding
         )
-    se, n_valid = standard_error(centered, per_period)
     if n_valid is not None and replicate_n_valid_list is not None:
         replicate_n_valid_list.append(n_valid)
     return se, cancels, centered, per_period
