@@ -664,6 +664,9 @@ sources:
   diff_diff/had.py:
     drift_risk: medium
     docs:
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "HeterogeneousAdoptionDiD paragraph: numeric periods are elapsed time (IC-14), dates and ordered categoricals count positions"
       - path: docs/methodology/REGISTRY.md
         section: "HeterogeneousAdoptionDiD"
         type: methodology
@@ -705,6 +708,9 @@ sources:
   diff_diff/had_pretests.py:
     drift_risk: medium
     docs:
+      - path: docs/input-contract.md
+        type: design_spec
+        note: "HeterogeneousAdoptionDiD paragraph: numeric periods are elapsed time (IC-14), dates and ordered categoricals count positions"
       - path: docs/methodology/REGISTRY.md
         section: "HeterogeneousAdoptionDiD"
         type: methodology
@@ -1781,6 +1787,13 @@ sources:
         section: "Inference, safe_inference NaN gating"
         type: methodology
       - path: docs/methodology/REGISTRY.md
+        section: "Pre-treatment trend checks"
+        type: methodology
+        note: "check_parallel_trends, check_parallel_trends_robust, equivalence_test_trends"
+      - path: docs/tutorials/04_parallel_trends.ipynb
+        type: tutorial
+        note: "all three trend checks; numbers pinned by tests/test_t04_parallel_trends_drift.py"
+      - path: docs/methodology/REGISTRY.md
         section: "Wild cluster bootstrap (WCR)"
         type: methodology
         note: "wild_bootstrap_se: WCR null-imposition, enumeration, test-inversion CI, fwildclusterboot parity"
@@ -1883,6 +1896,10 @@ sources:
       - path: docs/api/lwdid.rst
         type: api_reference
       - path: docs/api/efficient_did.rst
+        type: api_reference
+      - path: docs/api/imputation.rst
+        type: api_reference
+      - path: docs/api/two_stage.rst
         type: api_reference
       - path: diff_diff/guides/llms-full.txt
         type: user_guide

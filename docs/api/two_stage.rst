@@ -28,6 +28,22 @@ the key difference is the variance estimator (GMM sandwich vs. conservative).
   treatment effect heterogeneity
 - When you need an event study that is **free of TWFE contamination bias**
 
+**One cluster or unit on a side.** When the treated or the comparison side of an
+estimate is a single cluster or unit, the data do not show how that side varies, and a
+standard error would be several times too small. The estimate is kept; its standard
+error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``,
+also with a bootstrap. The overall ATT, every event time and every cohort are judged on
+their own: the standard error of a cohort with one unit is withheld. The overall ATT keeps
+its own when other cohorts add treated units, if both of its sides then rest on several
+clusters and units: one treated unit and period whose effect only a single comparison unit can
+identify is enough to withhold the averages that contain it. The same holds for the
+leads before treatment. A lead that the unit and period effects absorb is zero by
+construction and has no standard error either. A survey PSU that the
+design fixes is exempt, and fits with replicate weights are not checked. Two or three clusters
+on a side are not withheld, and their standard errors are still too small. For one treated
+unit see :class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
+variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.
+
 **Reference:** Gardner, J. (2022). Two-stage differences in differences.
 *arXiv:2207.05943*. Butts, K. & Gardner, J. (2022). did2s: Two-Stage
 Difference-in-Differences. *R Journal*, 14(3), 162-173.

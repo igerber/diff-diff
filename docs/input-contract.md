@@ -87,10 +87,24 @@ among the categories, see REGISTRY.md). Strings and unordered categoricals there
 parallel-trends checks order periods the same way. `check_parallel_trends` fits slopes, so it needs
 numeric periods or an ordered categorical, whose declared steps are the time scale.
 
+The three parallel-trends checks (`check_parallel_trends`, `check_parallel_trends_robust`,
+`equivalence_test_trends`) are diagnostics with their own rules, not those of the clauses above.
+They leave out rows with a missing outcome, group or unit, and average several rows of a unit in
+one period, each with a warning. They refuse a group column with values other than 0/1 or
+booleans and, with `unit=`, a group that changes within a unit (REGISTRY.md, "Pre-treatment trend
+checks").
+
 `LWDiD` documents its own cohort and time-label convention in REGISTRY.md (dates, ordered
 categoricals, and a missing cohort as a never-treated marker); IC-12, IC-13 and IC-15 do
 not apply to it. Its label columns of a numeric dtype follow IC-11, IC-14 and IC-19; it checks
 `object` columns itself.
+
+The event study of `HeterogeneousAdoptionDiD` (more than two periods) also accepts
+`datetime64` columns and ordered categoricals as periods and counts positions among them (REGISTRY.md); numeric periods
+follow IC-10, IC-11, IC-14 and IC-19. `joint_pretrends_test`, `joint_homogeneity_test` and
+`did_had_pretest_workflow` only order the periods. With `trends_lin=True` the fit and these three
+do arithmetic on elapsed time, so IC-10 to IC-14 and IC-19 all apply: dates and ordered
+categoricals are refused. A two-period fit does no arithmetic on its two labels.
 
 `DurationDiD` reads its time column as the clock of a spell and checks it itself
 (REGISTRY.md): an equally spaced numeric grid of any step, fractional steps and integers

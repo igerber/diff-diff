@@ -1,6 +1,7 @@
 """Tests for the practitioner guidance module."""
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from diff_diff import (
@@ -10,6 +11,7 @@ from diff_diff import (
     DifferenceInDifferences,
     HeterogeneousAdoptionDiDEventStudyResults,
     HeterogeneousAdoptionDiDResults,
+    SurveyDesign,
     generate_did_data,
     generate_staggered_data,
 )
@@ -226,6 +228,75 @@ class TestReturnSchema:
     def test_estimator_name(self, did_results):
         output = practitioner_next_steps(did_results, verbose=False)
         assert output["estimator"] == "DifferenceInDifferences"
+
+    def test_survey_fit_gets_a_weighted_trend_check(self, did_data):
+        """check_parallel_trends takes no weights, so survey fits get a placebo refit."""
+        data = did_data.assign(w=1.0 + did_data.index % 3)
+        estimator, design = DifferenceInDifferences(), SurveyDesign(weights="w")
+        args = dict(outcome="outcome", treatment="treated", post="post")
+        plain, survey = (
+            next(
+                s["code"]
+                for s in practitioner_next_steps(fit, verbose=False)["next_steps"]
+                if s["baker_step"] == 3
+            )
+            for fit in (
+                estimator.fit(data, **args),
+                estimator.fit(data, **args, survey_design=design),
+            )
+        )
+        assert "check_parallel_trends(" in plain and "survey_design" not in plain
+        assert "check_parallel_trends(" not in survey
+        steps = practitioner_next_steps(estimator.fit(data, **args, survey_design=design))
+        assert not any("run_all_placebo_tests" in s["code"] for s in steps["next_steps"])
+
+        # Two PSUs are sampled after treatment only; the design has to keep them.
+        rows = [(u, t, int(u < 12), 1.0 + u % 3, u // 3) for u in range(24) for t in range(6)]
+        panel = pd.DataFrame(rows, columns=["unit", "period", "treated", "w", "psu"])
+        panel = panel[(panel["period"] >= 4) | ~panel["psu"].isin([3, 7])]
+        # A covariate that rises by 3 for the treated at the placebo date moves the outcome by 6.
+        noise = np.random.default_rng(0).normal(scale=0.1, size=(2, len(panel)))
+        panel["x"] = 3.0 * panel["treated"] * (panel["period"] >= 2) + noise[0]
+        panel["y"] = 2.0 * panel["x"] + noise[1]
+        names = dict(data=panel, first_treated_period=4, placebo_period=2, estimator=estimator)
+        # The design may use a column called post; the snippet has to leave it alone.
+        panel["post"] = panel["psu"] % 2
+        design = names["design"] = SurveyDesign(weights="w", psu="psu", strata="post")
+        with pytest.raises(NameError, match="other_args"):  # not dropped without notice
+            exec(survey, dict(names))
+        with pytest.raises(AssertionError, match="another name"):  # nor overwrites a column
+            exec(survey, {**names, "data": panel.assign(placebo_post=0), "other_args": {}})
+        for other_args, effect in ((dict(), 6.0), (dict(unit="unit", covariates=["x"]), 0.0)):
+            exec(survey, names := {**names, "other_args": other_args})
+            placebo = names["placebo"]
+            assert placebo.att == pytest.approx(effect, abs=0.3) and np.isfinite(placebo.se)
+            assert placebo.survey_metadata.n_psu == 8 and placebo.survey_metadata.df_survey == 6
+            by_hand, before = design.subpopulation(panel, panel["period"] < 4)
+            by_hand = estimator.fit(
+                before.assign(late=(before["period"] >= 2).astype(int)),
+                **dict(outcome="y", treatment="treated", post="late", survey_design=by_hand),
+                **other_args,
+            )
+            assert (placebo.att, placebo.se) == (by_hand.att, by_hand.se)
+
+    def test_trend_check_of_a_conley_fit(self, did_data):
+        args = dict(outcome="outcome", treatment="treated", post="post")
+        fit = DifferenceInDifferences().fit(did_data, **args)
+        fit.vcov_type = "conley"
+        steps = practitioner_next_steps(fit, verbose=False)["next_steps"]
+        code = next(s["code"] for s in steps if s["baker_step"] == 3)
+        assert "Conley" in code and "cluster='region_id')" in code
+        compile(code, "snippet", "exec")
+
+    def test_trend_check_of_a_clustered_fit(self, did_data, did_results):
+        data = did_data.assign(state=did_data["unit"] // 5)
+        args = dict(outcome="outcome", treatment="treated", post="post")
+        fit = DifferenceInDifferences(cluster="state").fit(data, **args)
+        for result, clustered in ((fit, True), (did_results, False)):
+            steps = practitioner_next_steps(result, verbose=False)["next_steps"]
+            code = next(s["code"] for s in steps if s["baker_step"] == 3)
+            assert ("unit='unit_id', cluster='state')" in code) == clustered
+            compile(code, "snippet", "exec")
 
     def test_estimation_always_completed(self, did_results):
         output = practitioner_next_steps(did_results, verbose=False)

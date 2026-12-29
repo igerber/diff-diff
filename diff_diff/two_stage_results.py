@@ -17,6 +17,7 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._lone_clusters import imputed_sides
 from diff_diff._treated_support import SUPPORT_ATTR
 from diff_diff.aggregation import (
     AggregationMixin,
@@ -31,6 +32,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
+from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.two_stage_aggregation import _TS_WORKING_COLS, _TwoStageAggregationMixin
 
 
@@ -208,7 +210,9 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
     # period and Proposition-5 horizons are never Stage-2 regression columns,
     # so they appear in event_study_effects but not here; all-filtered
     # horizons (n_obs == 0) ARE columns, carrying the rank guard's NaN
-    # rows/columns (consistent with their NaN marginal SEs). Both are None
+    # rows/columns (consistent with their NaN marginal SEs). aggregate()
+    # leaves out horizons withheld because a side rests on one cluster or
+    # unit, or because the fixed effects absorb the lead. Both are None
     # under bootstrap (percentile inference, no covariance) and under
     # replicate-weight survey designs (the replicate VCV has a mixed
     # [overall, ES, groups] layout; not persisted - CS precedent).
@@ -317,6 +321,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             horizon_max=bk["horizon_max"],
             rank_deficient_action=bk["rank_deficient_action"],
         )
+        lone = imputed_sides(bk, "y_tilde", _TS_WORKING_COLS)
+        estimator = type(self).__name__.replace("Results", "")
         common: Dict[str, Any] = dict(
             df=bk["df"],
             unit=bk["unit"],
@@ -340,9 +346,13 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             cluster_ids_full=bk["cluster_ids_full"],
             # Older pickled kits predate stored names: they used the defaults.
             working_cols=bk.get("working_cols"),
+            lone=lone,
         )
         if level == "group":
             effects = agg._stage2_group(**common)
+            if lone is not None:
+                lone.withhold("group", effects)
+                lone.warn(estimator, ["group"])
             replay_df_g: Optional[int] = bk["survey_df_stage2"]
             if bk["uses_replicate"]:
                 # Replays [overall, groups] (see the replay docstring).
@@ -373,6 +383,12 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         es, es_vcov, es_vcov_index, support = agg._stage2_event_study(
             ref_period=bk["ref_period"], balance_e=balance_e, **common
         )
+        if lone is not None:
+            lone.withhold("event", es)
+            lone.warn(estimator, ["event"])
+            es_vcov, es_vcov_index = drop_withheld_horizons(
+                es_vcov, es_vcov_index, [h for h in es if ("event", h) in lone]
+            )
         replay_df: Optional[int] = None
         if bk["uses_replicate"]:
             _, _, replay_df = agg._replay_replicate_inference(

@@ -51,6 +51,7 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._working_names import _unused_name, _unused_names
 from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
+    _DELTA_CANCEL_RTOL,
     _DELTA_CANCEL_WARNING,
     ChaisemartinDHaultfoeuilleBootstrapMixin,
     _delta_horizon_ses_all_zero,
@@ -666,9 +667,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         ``results.path_cumulated_event_study[path][l]`` field
         (mirroring the global ``linear_trends_effects`` cumulation;
         inner dict keyed by horizon directly, no ``"horizons"`` wrapper).
-        SE on the cumulated layer is the sum of the per-horizon
-        component SEs (NaN-consistent), matching
-        the global ``linear_trends_effects`` SE convention. Path
+        Its SE comes from the summed scores of the path's horizons, as
+        for the global ``linear_trends_effects``. Path
         enumeration runs on the post-first-differenced ``N_mat_fd``:
         switchers with ``F_g==2`` fail the window-eligibility check
         and are dropped from path enumeration entirely, so a path
@@ -2406,6 +2406,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
         # Cohort-recentered per-group horizon IFs (keyed by horizon),
         # reused by the cost-benefit delta SE.
         _mh_centered_cache: Dict[int, np.ndarray] = {}
+        # Cumulated effects of trends_linear: SEs, and whether the components
+        # cancel, per horizon and per path; the centered scores for the
+        # bootstrap; and the effects withheld because their components cancel.
+        _cumulated_se: Dict[int, float] = {}
+        _cumulated_cancels: Dict[int, bool] = {}
+        # Components of a cumulated effect over its switchers, where these are
+        # not all switchers of the component's horizon.
+        _cumulated_parts: Dict[int, Dict[int, Dict[str, Any]]] = {}
+        _path_cumulated_se: Dict[Tuple[int, ...], Dict[int, float]] = {}
+        _path_cumulated_cancels: Dict[Tuple[int, ...], Dict[int, bool]] = {}
+        _cancelled: List[str] = []
+        _cumulated_boot_inputs: Dict[int, Tuple[np.ndarray, int, float, Optional[np.ndarray]]] = {}
         # Share of each reported effect's variance that cohort recentering
         # erases (groups alone in their cohort); read by the warning emitted
         # once the final standard errors are known.
@@ -2533,6 +2545,63 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             eligible_groups_var: List[Any] = [
                 all_groups[g] for g in range(len(all_groups)) if eligible_mask_var[g]
             ]
+
+            if _is_trends_linear:
+                assert multi_horizon_if is not None
+                # The cumulated effect at horizon l averages over the switchers
+                # of l, so each of its components is scored over them.
+                _masks = {k: multi_horizon_dids[k]["eligible_mask"] for k in range(1, L_max + 1)}
+                for l_h in range(1, L_max + 1):
+                    if multi_horizon_dids[l_h]["N_l"] == 0:
+                        continue
+                    _scores_l: Dict[int, Any] = multi_horizon_if
+                    _coef_l = _coef
+                    if any((_masks[k] != _masks[l_h]).any() for k in range(1, l_h)):
+                        _coef_l = {}
+                        _scores_l = _compute_per_group_if_multi_horizon(
+                            D_mat=D_mat,
+                            Y_mat=Y_mat,
+                            N_mat=N_mat,
+                            baselines=baselines,
+                            first_switch_idx=first_switch_idx_arr,
+                            switch_direction=switch_direction_arr,
+                            T_g=T_g_arr,
+                            L_max=l_h,
+                            set_ids=set_ids_arr,
+                            compute_per_period=_obs_survey_info is not None,
+                            switcher_subset_mask=_masks[l_h],
+                            coef_out=None if _survey_effects is None else _coef_l,
+                        )
+                    _n_l = multi_horizon_dids[l_h]["N_l"]
+                    _shared = (
+                        _cohorts,
+                        _survey_effects,
+                        _obs_survey_info,
+                        eligible_groups_var,
+                    )
+                    _cumulated_se[l_h], _cumulated_cancels[l_h], _u_cum, _u_pp_cum = (
+                        _cumulated_effect_se(
+                            _cumulated_name(l_h),
+                            range(1, l_h + 1),
+                            _scores_l,
+                            _coef_l,
+                            _n_l,
+                            *_shared,
+                            _replicate_n_valid_list,
+                        )
+                    )
+                    _cumulated_parts[l_h] = {
+                        k: {
+                            "effect": float(_scores_l[k][0].sum() / _n_l),
+                            "se": _cumulated_effect_se(
+                                _part_name(k, l_h), [k], _scores_l, _coef_l, _n_l, *_shared, None
+                            )[0],
+                        }
+                        for k in range(1, l_h)
+                        if (_masks[k] != _masks[l_h]).any()
+                    }
+                    if self.n_bootstrap > 0:
+                        _cumulated_boot_inputs[l_h] = (_u_cum, _n_l, 0.0, _u_pp_cum)
 
             multi_horizon_se = {}
             multi_horizon_inference = {}
@@ -2666,12 +2735,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 survey_effects=_survey_effects,
                 differenced=_is_trends_linear,
                 drop_larger_lower=self.drop_larger_lower,
+                cumulated_out=(
+                    (_path_cumulated_se, _path_cumulated_cancels) if _is_trends_linear else None
+                ),
             )
             # NOTE: per-path cumulated layer is computed AFTER the
             # bootstrap propagation block below (search for
-            # `path_cumulated_event_study =`) so it reads the final
-            # post-bootstrap per-horizon SEs rather than the analytical
-            # ones that path_effects was just populated with. This
+            # `path_cumulated_event_study =`). Its SEs are those of the
+            # summed scores (_path_cumulated_se, which the bootstrap
+            # replaces); the final per-horizon SEs only decide whether
+            # they are reported. This
             # mirrors the global `linear_trends_effects` cumulation
             # which also runs after the event_study bootstrap propagation.
 
@@ -3475,6 +3548,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 leavers_inputs=leavers_inputs,
                 placebo_inputs=placebo_inputs,
                 multi_horizon_inputs=mh_boot_inputs,
+                cumulated_inputs=_cumulated_boot_inputs,
+                cumulate_paths=_is_trends_linear,
                 placebo_horizon_inputs=pl_boot_inputs,
                 path_bootstrap_inputs=path_bootstrap_inputs,
                 path_placebo_bootstrap_inputs=path_placebo_bootstrap_inputs,
@@ -3495,6 +3570,8 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 ),
             )
             bootstrap_results = br
+            _cumulated_se = br.cumulated_ses or {}
+            _path_cumulated_se = br.path_cumulated_ses or {}
 
             # Replace the analytical SE with the bootstrap SE for the
             # targets that have valid bootstrap output, AND propagate
@@ -3724,14 +3801,12 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         path_effects[path_key]["horizons"][l_h]["t_stat"] = np.nan
 
         # Per-path cumulated layer (under trends_linear). Computed AFTER
-        # the bootstrap propagation block above so the cumulated SE / t /
-        # p / CI are derived from the FINAL post-bootstrap per-horizon
-        # path SEs rather than the analytical ones path_effects was
-        # initially populated with at fit-time. Mirrors the global
+        # the bootstrap propagation block above so that it uses the
+        # bootstrap SEs when there are any. Mirrors the global
         # `linear_trends_effects` placement at `:3405-3454` which also
         # runs after the event_study bootstrap propagation. Honors the
         # library-wide NaN-on-invalid bootstrap contract: any non-finite
-        # component SE in the running-sum upper bound yields a NaN
+        # component SE yields a NaN
         # cumulated SE / t / p / CI, regardless of whether the source
         # was an analytical singularity or a non-finite bootstrap draw.
         if (
@@ -3755,6 +3830,9 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 paths_of_interest=self.paths_of_interest,
                 multi_horizon_dids=multi_horizon_dids,
                 path_effects=path_effects,
+                cumulated_se=_path_cumulated_se,
+                cumulated_cancels=_path_cumulated_cancels,
+                cancelled=_cancelled,
                 alpha=self.alpha,
                 df_inference=_inference_df(_df_s_bp_cum, resolved_survey),
                 set_ids=set_ids_arr,
@@ -4098,35 +4176,39 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 # Weight by S_g (switch direction) and divide by N_l
                 S_arr = switch_direction_arr.astype(float)
                 cum_effect = float(np.sum(S_arr[eligible] * running_per_group[eligible]) / N_l)
-                # SE: sum of per-horizon SEs, an upper bound only when every
-                # component covers this horizon's switchers.
-                # NaN-consistency: if ANY component SE up to horizon l is
-                # non-finite, the cumulated SE is NaN (not 0.0).
-                if event_study_effects is not None:
-                    component_ses = [
-                        event_study_effects.get(ll, {}).get("se", np.nan)
-                        for ll in range(1, l_h + 1)
-                    ]
-                    if all(np.isfinite(s) for s in component_ses):
-                        running_se_ub = sum(component_ses)
-                    else:
-                        running_se_ub = float("nan")
-                else:
-                    running_se_ub = float("nan")
+                # SE of the summed score (``_cumulated_effect_se``).
+                cum_se = _reported_cumulated_se(
+                    l_h,
+                    _cumulated_se,
+                    _cumulated_cancels,
+                    {**(event_study_effects or {}), **_cumulated_parts[l_h]},
+                    None,
+                    _cancelled,
+                )
                 cum_t, cum_p, cum_ci = safe_inference(
                     cum_effect,
-                    running_se_ub,
+                    cum_se,
                     alpha=self.alpha,
                     df=_inference_df(_df_survey, resolved_survey),
                 )
                 cumulated[l_h] = {
                     "effect": cum_effect,
-                    "se": running_se_ub,
+                    "se": cum_se,
                     "t_stat": cum_t,
                     "p_value": cum_p,
                     "conf_int": cum_ci,
                 }
             linear_trends_effects = cumulated if cumulated else None
+
+        if _cancelled:
+            warnings.warn(
+                f"The components of {', '.join(_cancelled)} cancel up to rounding, so "
+                f"the variance is not identified on this sample: the standard error, "
+                f"t-statistic, p-value and confidence interval are NaN. The estimates "
+                f"and the per-horizon results are reported as computed.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         # When trends_linear=True and L_max>=2, suppress cost_benefit_delta
         # and NaN out the overall_* surface. R's did_multiplegt_dyn with
@@ -4392,8 +4474,21 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 if not np.isfinite(_row["denominator"]):
                     continue
                 _infer(_row, _l_r)
+
+            def _infer_cumulated(
+                row: Dict[str, Any], horizon: int, parts: Any, path: Any = None
+            ) -> None:
+                # A component without a standard error leaves none here either;
+                # the warning then names that component.
+                names: List[Any] = [_cumulated_name(horizon)]
+                if not _finite_ses(parts, horizon):
+                    row["se"], names = np.nan, list(range(1, horizon + 1))
+                _infer(row, *(names if path is None else [(path, n) for n in names]))
+
             for _l_r, _row in (linear_trends_effects or {}).items():
-                _infer(_row, *range(1, _l_r + 1))
+                for _k, _part in _cumulated_parts[_l_r].items():
+                    _infer(_part, _part_name(_k, _l_r))
+                _infer_cumulated(_row, _l_r, {**event_study_effects, **_cumulated_parts[_l_r]})
             for _path, _data in (path_effects or {}).items():
                 for _l_r, _row in _data["horizons"].items():
                     _infer(_row, (_path, _l_r))
@@ -4402,7 +4497,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     _infer(_row, (_path, _l_r))
             for _path, _rows in (path_cumulated_event_study or {}).items():
                 for _l_r, _row in _rows.items():
-                    _infer(_row, *((_path, k) for k in range(1, _l_r + 1)))
+                    _infer_cumulated(_row, _l_r, (path_effects or {})[_path]["horizons"], _path)
             # The heterogeneity regressions use the design's df.
             for _rows in (heterogeneity_effects, *(path_heterogeneity_effects or {}).values()):
                 for _row in (_rows or {}).values():
@@ -4426,6 +4521,16 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     },
                     _final_inf_df,
                 )
+
+        if bootstrap_results is not None and _is_trends_linear:
+            # Report no standard error that a result row withholds.
+            bootstrap_results.cumulated_ses = {
+                k: row["se"] for k, row in (linear_trends_effects or {}).items()
+            }
+            bootstrap_results.path_cumulated_ses = path_cumulated_event_study and {
+                path: {k: row["se"] for k, row in rows.items()}
+                for path, rows in path_cumulated_event_study.items()
+            }
 
         # Persist the final effective df_survey into survey_metadata so
         # downstream consumers — HonestDiD bounds (honest_did.py:973
@@ -4609,25 +4714,18 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     "The cost-benefit delta's also omits the covariance between "
                     "horizons carried through their shared baseline period. "
                     if _delta_split
-                    else ""
+                    else (
+                        "Those of the cumulated trends_linear effects also omit "
+                        "that covariance between horizons. "
+                        if _is_trends_linear and (L_max or 0) >= 2
+                        else ""
+                    )
                 )
                 + "See the survey IF expansion Note in the Methodology Registry, "
                 "ChaisemartinDHaultfoeuille section.",
                 UserWarning,
                 stacklevel=2,
             )
-        if _is_trends_linear and linear_trends_effects and multi_horizon_dids is not None:
-            _n_first = multi_horizon_dids[1]["N_l"]
-            _fewer = [k for k in linear_trends_effects if multi_horizon_dids[k]["N_l"] < _n_first]
-            if _fewer:
-                warnings.warn(
-                    f"linear_trends_effects at horizon(s) {_fewer} cover fewer "
-                    f"switchers than horizon 1, but their standard errors add up "
-                    f"those of the earlier horizons, which include switchers "
-                    f"these effects leave out. They can be too small.",
-                    UserWarning,
-                    stacklevel=2,
-                )
         if _het_unidentified and self.rank_deficient_action != "silent":
             _het_message = (
                 f"heterogeneity: the covariate does not vary within switching "
@@ -5583,7 +5681,7 @@ def _replicate_group_psus(
         return codes
     present, cell = np.unique(group[rows], return_inverse=True)
     # Columns with scale zero are not in the variance and cannot tell PSUs apart
-    unit, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
+    unit, _, _ = _replicate_units(resolved, rows, cell, weights[rows], compare=columns)
     of_group = np.bincount(cell, weights=weights[rows])
 
     def factor(r: int) -> np.ndarray:
@@ -6526,11 +6624,13 @@ class _VarianceForm(NamedTuple):
     """The reported variance as a quadratic form in the totals of the survey
     units: the matrix ``diag(diagonal) + left @ right.T``. With replicate
     weights ``left`` and ``right`` are the same dense array and ``diagonal``
-    is zero, else they are sparse."""
+    is zero, else they are sparse. The matrix times ``scale ** 2`` is in the
+    units of the variance."""
 
     diagonal: np.ndarray
     left: Any
     right: Any
+    scale: float = 1.0
 
     @property
     def weights(self) -> np.ndarray:
@@ -6599,6 +6699,7 @@ class _SurveyEffects:
         cell_psu: np.ndarray,
         eligible: np.ndarray,
         form: _VarianceForm,
+        bootstrap: bool = False,
     ) -> None:
         # Unit of each group's score: one column when no group changes its
         # PSU, else one per period.
@@ -6606,7 +6707,7 @@ class _SurveyEffects:
         high = cell_psu.max(axis=1)
         self.by_period = not (low >= high)[eligible].all()
         self.unit = cell_psu if self.by_period else high[:, None]
-        self.form = form
+        self.form, self.bootstrap = form, bootstrap
         self.df: Dict[Any, float] = {}
         self.omitted: Dict[Any, float] = {}
         # Labels of the withheld effects, in the order of the result rows: those
@@ -6644,13 +6745,13 @@ class _SurveyEffects:
             )
         elif _variance_replicate_columns(resolved) is not None:
             cell = pd.factorize(g[rows] * len(all_periods) + t[rows])[0]
-            unit, deviations = _replicate_units(resolved, rows, cell, weights[rows])
+            unit, deviations, scale = _replicate_units(resolved, rows, cell, weights[rows])
             codes = unit[cell]
-            form = _VarianceForm(np.zeros(deviations.shape[0]), deviations, deviations)
+            form = _VarianceForm(np.zeros(deviations.shape[0]), deviations, deviations, scale)
         else:
             return None
         cell_psu[g[rows], t[rows]] = codes
-        return cls(cell_psu, eligible, form)
+        return cls(cell_psu, eligible, form, bootstrap)
 
     def cohorts(
         self,
@@ -6683,6 +6784,24 @@ class _SurveyEffects:
             self._parts[name] = (level, result)
         self._set_df(name, [(level, result)])
         return result
+
+    def spread(
+        self, score: np.ndarray, cells: np.ndarray, eligible: np.ndarray, error: bool = False
+    ) -> float:
+        """The root sum of squares of the PSU totals of a score, given per
+        group and per cell for the ``eligible`` groups: the spread of its
+        multiplier bootstrap. With ``error``, the standard error that
+        independent errors as large as the score itself have in the reported
+        variance."""
+        values = cells if self.by_period else score[:, None]
+        unit = self.unit[eligible]
+        inside = unit >= 0
+        values = np.abs(values[inside]) if error else values[inside]
+        totals = np.bincount(unit[inside], weights=values, minlength=len(self.form.diagonal))
+        if not error:
+            return float(np.linalg.norm(totals))
+        size = np.linalg.norm(totals * np.sqrt(np.maximum(self.form.weights, 0.0)))
+        return float(size) * self.form.scale  # last, because its square can overflow
 
     def combine(self, name: Any, parts: Sequence[Any]) -> None:
         """Set the degrees of freedom of the effect ``name``, whose centered
@@ -7108,12 +7227,12 @@ def _replicate_units(
     cell: np.ndarray,
     weights: np.ndarray,
     compare: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, Any]:
+) -> Tuple[np.ndarray, Any, float]:
     """Survey units of a replicate design, for the cells ``cell`` of its
-    ``rows``. Returns the unit of each cell and, per unit and replicate, what
-    one unit of score adds to the root of the replicate's term in the variance,
+    ``rows``. Returns the unit of each cell; per unit and replicate, what one
+    unit of score adds to the root of the replicate's term in the variance,
     up to a common constant: the largest is between 1/2 and 1, so that powers
-    of these terms neither overflow nor underflow.
+    of these terms neither overflow nor underflow; and that constant.
 
     A cell enters a replicate with its weight-averaged factor. Two cells agree
     when their factors differ by at most ``_SAME_FACTOR`` of the larger one in
@@ -7139,9 +7258,10 @@ def _replicate_units(
         return np.bincount(cell, weights=factor) / w_cell
 
     columns = active[np.asarray((all_weights > 0).any(axis=0))[active]]
-    scale = np.ones(len(columns))
+    scale, constant = np.ones(len(columns)), 1.0
     for f in _replicate_term_factors(resolved, np.ones(n_rep, dtype=bool), n_rep):
-        scale = scale * np.sqrt(f[columns] / (f[columns].max(initial=0.0) or 1.0))
+        largest = float(f[columns].max(initial=0.0)) or 1.0
+        scale, constant = scale * np.sqrt(f[columns] / largest), constant * np.sqrt(largest)
     # First split at gaps between neighbours, one replicate at a time: cells that
     # agree are never separated here.
     unit = np.zeros(n_cells, dtype=np.int64)
@@ -7186,7 +7306,7 @@ def _replicate_units(
     deviations = (deviations - center[:, None]) * scale
     # A power of two, which leaves the digits as they are.
     exponent = int(np.frexp(np.abs(deviations).max(initial=0.0))[1])
-    return unit, np.ldexp(deviations, -exponent)
+    return unit, np.ldexp(deviations, -exponent), float(np.ldexp(constant, exponent))
 
 
 def _warns_few_controls(few: Tuple[int, int], total: int, any_share: bool = False) -> bool:
@@ -7915,6 +8035,146 @@ def _enumerate_treatment_paths(
     return selected_paths, path_to_group_mask, path_to_count
 
 
+def _cumulated_name(horizon: int) -> str:
+    """Name of a cumulated effect in ``_SurveyEffects`` and its warnings."""
+    return f"the cumulated effect at horizon {horizon}"
+
+
+def _part_name(horizon: int, last: int) -> str:
+    """Name of a component of a cumulated effect over the switchers of ``last``."""
+    return f"horizon {horizon} over the switchers of horizon {last}"
+
+
+def _finite_ses(rows: Optional[Dict[int, Dict[str, Any]]], horizon: int) -> bool:
+    """Whether the horizons ``1..horizon`` all have a standard error."""
+    ses = [(rows or {}).get(k, {}).get("se", np.nan) for k in range(1, horizon + 1)]
+    return bool(np.isfinite(ses).all())
+
+
+def _reported_cumulated_se(
+    horizon: int,
+    ses: Dict[int, float],
+    cancels: Dict[int, bool],
+    rows: Optional[Dict[int, Dict[str, Any]]],
+    path: Optional[Tuple[int, ...]],
+    cancelled: List[str],
+) -> float:
+    """Final SE of a cumulated effect, analytical or bootstrap.
+
+    ``rows`` holds its components, the effects at horizons ``1..horizon``
+    over its switchers. NaN when one of them has no SE, and when
+    ``cancels`` says that the components' scores cancel, which leaves zero or
+    rounding residue. ``cancelled`` collects the names of these effects. SEs
+    that are zero for every component (a survey census) are no cancellation.
+    """
+    if rows is None or not _finite_ses(rows, horizon):
+        return float("nan")
+    varies = any(rows[k]["se"] > 0 for k in range(1, horizon + 1))
+    if varies and cancels.get(horizon, False):
+        name = _cumulated_name(horizon)
+        cancelled.append(name if path is None else _effect_label((path, name)))
+        return float("nan")
+    return ses.get(horizon, float("nan"))
+
+
+def _cumulated_effect_se(
+    name: Any,
+    horizons: Sequence[int],
+    scores: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]],
+    coef: Dict[int, Tuple[np.ndarray, np.ndarray]],
+    divisor: int,
+    cohorts: _VarianceCohorts,
+    survey_effects: Optional[_SurveyEffects],
+    obs_survey_info: Optional[Dict[str, Any]],
+    eligible_groups: Optional[List[Any]],
+    replicate_n_valid_list: Optional[List[int]],
+) -> Tuple[float, bool, np.ndarray, Optional[np.ndarray]]:
+    """Standard error of a cumulated effect of ``trends_linear``.
+
+    ``sum_{l' <= horizon} DID^{fd}_{horizon, l'}`` (Web Appendix Section 1.3)
+    averages every component over the same ``divisor`` switchers, those of
+    ``horizon``. Its score is the sum of the components' ``scores`` over these
+    switchers, so one standard error of the sum contains the covariance
+    between horizons. Also returns whether the components cancel in the sum,
+    and the centered score, per group and, in survey fits, per cell. They
+    cancel when the standard error of the sum is at most
+    ``_DELTA_CANCEL_RTOL`` times the largest one of a component, all with the
+    cohorts of the sum, or within the rounding error of the scores before
+    centering. The multiplier bootstrap of a survey fit ignores strata and
+    FPC, so there ``_SurveyEffects.spread`` takes the place of the standard
+    error.
+    """
+    eligible = cohorts.eligible
+
+    def total(parts: List[np.ndarray]) -> np.ndarray:
+        out = parts[0].astype(float)
+        for part in parts[1:]:
+            out += part
+        return out
+
+    if survey_effects is not None:
+        cohorts = survey_effects.cohorts(
+            name,
+            (total([coef[k][0] for k in horizons]), total([coef[k][1] for k in horizons])),
+            cohorts,
+            True,
+        )
+    cohorts = cohorts.select(eligible)
+
+    def center(score: np.ndarray, cells: Optional[np.ndarray]) -> Any:
+        return (
+            _cohort_recenter(score, cohorts),
+            None if cells is None else _cohort_recenter_per_period(cells, cohorts),
+        )
+
+    def standard_error(score: np.ndarray, cells: Optional[np.ndarray]) -> Any:
+        return _compute_se(
+            U_centered=score,
+            divisor=divisor,
+            obs_survey_info=obs_survey_info,
+            eligible_groups=eligible_groups,
+            U_centered_per_period=cells,
+        )
+
+    def spread(score: np.ndarray, cells: Any, known: Optional[float] = None) -> float:
+        if survey_effects is not None and survey_effects.bootstrap:
+            return survey_effects.spread(score, cells, eligible) / divisor
+        # NaN: zero variance, or none for any score of this design.
+        return float(np.nan_to_num(standard_error(score, cells)[0] if known is None else known))
+
+    def rounding_error(score: np.ndarray, cells: Any) -> float:
+        size = (
+            float(np.linalg.norm(score))
+            if survey_effects is None
+            else survey_effects.spread(score, cells, eligible, error=True)
+        )
+        return 8 * np.finfo(float).eps * size / divisor
+
+    centered, per_period = center(
+        total([scores[k][0] for k in horizons])[eligible],
+        (
+            None
+            if obs_survey_info is None
+            else total([np.asarray(scores[k][1]) for k in horizons])[eligible]
+        ),
+    )
+    se, n_valid = standard_error(centered, per_period)
+    cancels = False
+    if len(horizons) > 1:
+        largest = rounding = 0.0
+        for k in horizons:
+            score, cells = scores[k]
+            part = (score[eligible], None if cells is None else cells[eligible])
+            largest = max(largest, spread(*center(*part)))
+            rounding += rounding_error(*part)
+        cancels = largest > 0 and spread(centered, per_period, se) <= max(
+            _DELTA_CANCEL_RTOL * largest, rounding
+        )
+    if n_valid is not None and replicate_n_valid_list is not None:
+        replicate_n_valid_list.append(n_valid)
+    return se, cancels, centered, per_period
+
+
 def _compute_path_effects(
     D_mat: np.ndarray,
     Y_mat: np.ndarray,
@@ -7938,6 +8198,7 @@ def _compute_path_effects(
     survey_effects: Optional[_SurveyEffects] = None,
     differenced: bool = False,
     drop_larger_lower: bool = True,
+    cumulated_out: Optional[Tuple[Dict[Any, Dict[int, float]], Dict[Any, Dict[int, bool]]]] = None,
 ) -> Optional[Dict[Tuple[int, ...], Dict[str, Any]]]:
     """
     Compute per-path event-study effects using the joiners/leavers IF pattern.
@@ -7965,6 +8226,9 @@ def _compute_path_effects(
         ``replicate_n_valid_list`` so the final ``df_survey`` reflects
         all per-path fits. ``fit()`` recomputes the inference of every
         entry at the end (``_SurveyEffects.infer``).
+
+    ``cumulated_out`` receives, per path and horizon, the SE of the cumulated
+    effect and whether its components cancel (``_cumulated_effect_se``).
 
     Returns an empty dict ``{}`` when ``by_path`` was requested but no
     switcher group has a complete ``[F_g - 1, F_g - 1 + L_max]`` window
@@ -8151,6 +8415,26 @@ def _compute_path_effects(
                 "n_obs": n_l_path,
             }
 
+        if cumulated_out is not None:
+            # Every horizon of a path covers the same switchers.
+            cumulated = {
+                l_h: _cumulated_effect_se(
+                    (path, _cumulated_name(l_h)),
+                    range(1, l_h + 1),
+                    per_path_if,
+                    coef,
+                    horizons[l_h]["n_obs"],
+                    cohorts,
+                    survey_effects,
+                    obs_survey_info,
+                    eligible_groups,
+                    replicate_n_valid_list,
+                )
+                for l_h in range(1, L_max + 1)
+            }
+            cumulated_out[0][path] = {l_h: entry[0] for l_h, entry in cumulated.items()}
+            cumulated_out[1][path] = {l_h: entry[1] for l_h, entry in cumulated.items()}
+
         path_effects[path] = {
             "n_groups": n_path_groups,
             "frequency_rank": path_to_freq_rank[path],
@@ -8170,6 +8454,9 @@ def _compute_path_cumulated_event_study(
     by_path: Optional[int],
     multi_horizon_dids: Dict[int, Dict[str, Any]],
     path_effects: Dict[Tuple[int, ...], Dict[str, Any]],
+    cumulated_se: Dict[Tuple[int, ...], Dict[int, float]],
+    cumulated_cancels: Dict[Tuple[int, ...], Dict[int, bool]],
+    cancelled: List[str],
     alpha: float,
     df_inference: Optional[int] = None,
     paths_of_interest: Optional[List[Tuple[int, ...]]] = None,
@@ -8182,11 +8469,10 @@ def _compute_path_cumulated_event_study(
     (``chaisemartin_dhaultfoeuille.py:3340-3398``): for each enumerated
     path, accumulate per-group running sums of ``DID^{fd}_{g, l'}`` over
     ``l' = 1..l``, then average over the path's switchers eligible at
-    horizon ``l``. SE is the sum of the per-horizon
-    component SEs (an upper bound: every horizon of a path covers the
-    same switchers) from ``path_effects[path]["horizons"][l']["se"]``,
-    NaN-consistent: if any component SE is non-finite the cumulated SE is
-    NaN). Inference (t-stat, p-value, CI) via ``safe_inference``.
+    horizon ``l``. ``cumulated_se`` holds the SEs (``_cumulated_effect_se``
+    or the bootstrap); ``_reported_cumulated_se`` says when they are
+    withheld. Inference (t-stat, p-value, CI) via
+    ``safe_inference``.
 
     Returns ``{path: {horizon: {effect, se, t_stat, p_value, conf_int,
     n_obs}}}`` directly (no ``horizons`` wrapper), aligned with the
@@ -8223,7 +8509,7 @@ def _compute_path_cumulated_event_study(
         switcher_mask = path_to_group_mask[path]
         # Per-group running sum of DID^{fd}_{g, l'} for path switchers
         running_per_group = np.zeros(n_groups_total)
-        path_horizons_anal = path_effects[path].get("horizons", {})
+        path_horizons = path_effects[path].get("horizons", {})
         cumulated_path: Dict[int, Dict[str, Any]] = {}
 
         for l_h in range(1, L_max + 1):
@@ -8262,15 +8548,14 @@ def _compute_path_cumulated_event_study(
             cum_effect = float(
                 np.sum(S_arr[eligible_path] * running_per_group[eligible_path]) / n_l_path
             )
-            # SE: sum of per-horizon component SEs from path_effects (matches global formula at :3402-3413).
-            # NaN-consistency: any non-finite component SE -> cumulated NaN.
-            component_ses = [
-                path_horizons_anal.get(ll, {}).get("se", float("nan")) for ll in range(1, l_h + 1)
-            ]
-            if all(np.isfinite(s) for s in component_ses):
-                cum_se = float(sum(component_ses))
-            else:
-                cum_se = float("nan")
+            cum_se = _reported_cumulated_se(
+                l_h,
+                cumulated_se.get(path, {}),
+                cumulated_cancels.get(path, {}),
+                path_horizons,
+                path,
+                cancelled,
+            )
             cum_t, cum_p, cum_ci = safe_inference(
                 cum_effect,
                 cum_se,

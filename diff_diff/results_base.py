@@ -1694,7 +1694,7 @@ def _from_dcdh(results: Any) -> EventStudyResults:
 def _from_had(results: Any) -> EventStudyResults:
     """Adapter for HAD's columnar event-study container (near-passthrough).
 
-    The anchor horizon e = -1 is excluded from the native surface by
+    The anchor (the last pre-period) is excluded from the native surface by
     design (trivially zero, WAS not identified there), so this producer
     legitimately has no reference row.
     """

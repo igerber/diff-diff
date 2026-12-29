@@ -554,9 +554,9 @@ class TestDCDHDynRParityPhase3:
     # Controls-only: observed gap 0.15%-0.26% (from OLS residualization).
     # Trends-only: exact (0.0000%) at both horizons after cumulation fix.
     # Combined: observed gap 0.30%-0.59% (from OLS residualization only).
-    # SE: 3-5% from cell-count weighting; 12-18% for cumulated SEs.
+    # SE: 3-5%, cumulated SEs included (R's group-count factor).
     POINT_RTOL = 0.01  # 1% for controls (observed: 0.26%)
-    SE_RTOL = 0.20  # 20% for SE (cell-count weighting + cumulation)
+    SE_RTOL = 0.06
 
     def _check_phase3_scenario(
         self,
@@ -1091,11 +1091,8 @@ class TestDCDHDynRParityByPathTrendsLinear:
       (avoids the boundary-case divergence at ``F_g=3``)
 
     Per-path cumulated point estimates match R bit-exactly (rtol ~1e-9)
-    on event horizons under these conditions. Cumulated SE inherits the
-    cross-path cohort-sharing deviation amplified by summation across
-    horizons; ``CUM_SE_RTOL=0.20`` is widened from the 0.12 used for
-    non-cumulated by_path parity (per the conservative upper-bound SE
-    formula at ``_compute_path_cumulated_event_study``).
+    on event horizons under these conditions. The cumulated SEs are 3-6%
+    below R's, by the same factor at every horizon of a path.
 
     **Placebo divergence (documented):** under ``trends_linear=True`` +
     ``by_path``, the per-path placebo at lag 1 diverges between Python
@@ -1113,7 +1110,7 @@ class TestDCDHDynRParityByPathTrendsLinear:
 
     POINT_RTOL = 1e-9
     POINT_ATOL = 1e-9
-    CUM_SE_RTOL = 0.20
+    CUM_SE_RTOL = 0.06
 
     def _path_key_from_r_label(self, r_label: str):
         return tuple(int(x) for x in r_label.split(","))

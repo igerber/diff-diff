@@ -558,7 +558,11 @@ class DifferenceInDifferences(BaseEstimator):
                     raise ValueError(f"Absorb column '{ab}' not found in data")
 
         # Resolve survey design if provided
-        from diff_diff.survey import _resolve_effective_cluster, _resolve_survey_for_fit
+        from diff_diff.survey import (
+            _resolve_effective_cluster,
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, self.inference)
@@ -842,6 +846,7 @@ class DifferenceInDifferences(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+        _warn_lonely_implicit_psu(resolved_survey)
 
         # When absorb + replicate: pass survey_design=None to prevent
         # LinearRegression from computing replicate vcov on already-demeaned
@@ -1841,7 +1846,11 @@ class DifferenceInDifferences(BaseEstimator):
                     raise ValueError(f"Absorb column '{ab}' not found in data")
 
         # Resolve survey design if provided
-        from diff_diff.survey import _resolve_effective_cluster, _resolve_survey_for_fit
+        from diff_diff.survey import (
+            _resolve_effective_cluster,
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, effective_inference)
@@ -2133,6 +2142,7 @@ class DifferenceInDifferences(BaseEstimator):
                     else np.ones(len(data), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved_survey, raw_w)
+        _warn_lonely_implicit_psu(resolved_survey, stacklevel=4 + _frame_offset)
 
         # Determine if survey vcov should be used
         _use_survey_vcov = resolved_survey is not None and resolved_survey.needs_survey_vcov
