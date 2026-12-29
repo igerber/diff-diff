@@ -1492,7 +1492,7 @@ class _StaggeredTripleDiffEngineMixin:
                     context_label=context_label,
                     diagnostics_out=diag,
                 )
-                _check_propensity_diagnostics(pscore, self.pscore_trim)
+                _check_propensity_diagnostics(pscore, self.pscore_trim, weights=survey_weights)
                 # Zero-fill NaN coefficients (from rank-deficient columns)
                 # before caching, so cache reuse doesn't propagate NaN.
                 # Cache alongside EPV diagnostics for replay on cache hits.
