@@ -80,7 +80,8 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    differences between the period labels and the first treatment period: periods
    2010, 2012, 2014 and 2016 with treatment from 2014 give ``-4``, ``0`` and ``2`` (2012
    is the baseline). ``trends_lin=True`` measures each unit's trend per unit of time
-   in the same way. Unevenly spaced periods give a warning, and fractional labels
+   in the same way. Unevenly spaced periods give a warning (it looks at every period
+   in the data, also those of cohorts that are dropped), and fractional labels
    are refused; if the labels are codes (such as 20241 for a quarter), number the
    periods 1, 2, 3, ... first. The R package ``DIDHAD`` counts periods by position,
    so its ``trends_lin`` estimates differ when the spacing is uneven.

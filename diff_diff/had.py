@@ -3627,7 +3627,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # Dates and ordered categoricals count positions, but have no elapsed time for a
         # trend (docs/input-contract.md). With a survey design trends_lin is refused below.
         ordered_only = not (trends_lin and survey_design is None)
-        if _input_boundary.holds_plain_numbers(data, time):
+        if _input_boundary.needs_ic13(data, time):
             ordered_only = False
         # ---- mode selection ----
         # The panel shape is the only selector (two distinct periods ->

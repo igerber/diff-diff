@@ -406,11 +406,19 @@ def _single_column(data: pd.DataFrame, name: Any) -> Optional[pd.Series]:
     return column
 
 
-def holds_plain_numbers(data: Any, name: Hashable) -> bool:
-    """Whether ``name`` is an ``object`` column of integers and floats, which IC-13 reads."""
+def needs_ic13(data: Any, name: Hashable) -> bool:
+    """Whether a path that also takes dates and categories still needs IC-13 for ``name``.
+
+    True for an ``object`` column of integers and floats, which IC-13 reads as numbers, and
+    for Arrow decimals, which it refuses: pandas calls them numeric, and a cut to integers
+    would merge periods.
+    """
     column = _single_column(data, name) if isinstance(data, pd.DataFrame) else None
-    if column is None or column.dtype != object:
+    if column is None:
         return False
+    if column.dtype != object:
+        arrow_dtype = getattr(column.dtype, "pyarrow_dtype", None)
+        return arrow_dtype is not None and str(arrow_dtype).startswith("decimal")
     held = pd.api.types.infer_dtype(column, skipna=True)
     return held in ("integer", "floating", "mixed-integer-float")
 

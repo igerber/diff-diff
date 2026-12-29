@@ -4,7 +4,8 @@
   `trends_lin=True` left part of each unit's trend in the estimates, with small standard errors;
   the same held for `joint_pretrends_test`, `joint_homogeneity_test` and
   `did_had_pretest_workflow`, which could reject wrongly. They now use differences of numeric
-  period labels, and warn when the periods are not evenly spaced.
+  period labels, and warn when the periods in the data are not evenly spaced (counting those of
+  dropped cohorts too).
 - **The joint pretests of `HeterogeneousAdoptionDiD` with `trends_lin=True` accept periods in the
   other byte order** (`joint_pretrends_test`, `joint_homogeneity_test`,
   `did_had_pretest_workflow`), as the fit does; they raised pandas' "Big-endian buffer" error.

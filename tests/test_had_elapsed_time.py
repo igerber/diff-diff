@@ -5,6 +5,7 @@ positions in the list of periods.
 """
 
 import warnings
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -383,3 +384,15 @@ def test_run_end_encoded_periods(dtype, surface):
 
     expected = run(panel)
     assert expected and run(encoded) == expected
+
+
+@pytest.mark.parametrize("trends_lin", [False, True])
+@pytest.mark.parametrize("labels", [["1.00", "2.00", "3.25", "3.75"], ["1", "2", "3", "4"]])
+def test_arrow_decimal_periods_are_refused(labels, trends_lin):
+    """Cut to integers, 3.25 and 3.75 would share one event time (IC-13)."""
+    pa = pytest.importorskip("pyarrow")
+    panel = _panel([1, 2, 3, 4], 3)
+    decimals = panel["period"].map(dict(zip([1, 2, 3, 4], map(Decimal, labels))))
+    column = pd.array(decimals.tolist(), dtype=pd.ArrowDtype(pa.decimal128(6, 2)))
+    with pytest.raises(TypeError, match="IC-13"):
+        _fit(panel.assign(period=column), trends_lin=trends_lin)
