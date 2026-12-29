@@ -8995,9 +8995,33 @@ class TestMissingDose:
         missing = df.copy()
         missing.loc[missing["unit"].isin([25, 45]), "dose"] = np.nan
         design = SurveyDesign(weights="w")
-        res = self._fit(missing, survey_design=design)
+        with pytest.warns(UserWarning, match="Dropping 2 treated units"):
+            res = self._fit(missing, survey_design=design)
         stated = self._fit(df, survey_design=design)
         assert (res.att, res.se) == pytest.approx((stated.att, stated.se), rel=1e-12)
+
+    @pytest.mark.parametrize("weight", [0.0, 1.0])
+    def test_a_cohort_without_any_dose_does_not_stop_the_fit(self, weight):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        late = df["g"] == 3
+        df["dose"] = np.where(df["g"] > 0, 1.0 + df["unit"] % 2, 0.0)
+        missing = df.assign(dose=df["dose"].mask(late), w=df["w"].where(~late, weight))
+        est = ContinuousDiD(treatment_type="discrete")
+        names = dict(outcome="y", unit="unit", time="time", first_treat="g", dose="dose")
+        with pytest.warns(UserWarning, match="Dropping 20 treated units"):
+            res = est.fit(missing, **names, survey_design=SurveyDesign(weights="w"))
+        assert res.att == pytest.approx(est.fit(df[~late], **names).att, rel=1e-10)
+        assert np.isfinite(res.se) and res.se > 0
+
+    def test_nullable_doses_keep_wide_unit_ids(self):
+        df = self._panel()
+        wide = df.assign(unit=df["unit"] + 2**60, dose=df["dose"].astype("Float64"))
+        wide.loc[df["unit"] == 25, "dose"] = pd.NA
+        with pytest.warns(UserWarning, match="Dropping 1 treated units"):
+            res = self._fit(wide)
+        assert res.att == pytest.approx(self._fit(df[df["unit"] != 25]).att, rel=1e-12)
 
     def test_never_treated_unit_without_a_dose_still_fits(self):
         df = self._panel()
