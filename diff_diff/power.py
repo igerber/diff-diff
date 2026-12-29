@@ -2041,7 +2041,8 @@ class PowerAnalysis:
             with the unit effects removed and a positive ``rho``: that
             discounts the unit effects twice.
         sample_sizes : list of int, optional
-            Total sample sizes to evaluate. If None, uses sensible range.
+            Total sample sizes to evaluate, at least 4 each: a row for a smaller
+            total shows the power of 2 units per group. If None, uses sensible range.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
