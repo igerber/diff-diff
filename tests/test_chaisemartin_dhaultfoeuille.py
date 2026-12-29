@@ -13933,6 +13933,120 @@ class TestCumulatedTrendEffectSE:
         assert not messages
         assert np.isnan([rows[1]["p_value"], rows[2]["p_value"]]).all()
 
+    @staticmethod
+    def _survey_fit(data, route, est):
+        """``data`` has a column ``psu``; for replicates, one JK1 replicate
+        leaves out each PSU."""
+        from diff_diff import SurveyDesign
+
+        data, design = data.assign(pw=1.0), SurveyDesign(weights="pw", psu="psu")
+        if route == "replicates":
+            psus = np.unique(data["psu"])
+            n = len(psus)
+            factors = np.where(data[["psu"]].to_numpy() == psus, 0.0, n / (n - 1))
+            reps = [f"rep{k}" for k in range(n)]
+            data = pd.concat([data, pd.DataFrame(factors, columns=reps, index=data.index)], axis=1)
+            design = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
+        if route == "bootstrap":
+            est = {**est, "n_bootstrap": 199, "seed": 1}
+        return _ms_fit(data, L_max=2, est_kwargs=est, trends_linear=True, survey_design=design)
+
+    SURVEY_ROUTES = [
+        ("taylor", False),
+        ("taylor", True),
+        ("replicates", False),
+        ("replicates", True),
+        ("bootstrap", False),
+    ]
+
+    @pytest.mark.parametrize("route, path", SURVEY_ROUTES)
+    @pytest.mark.parametrize("psu", ["by_period", "same_at_both_horizons", "group", "pair"])
+    def test_cancellation_is_that_of_the_psu_scores(self, psu, route, path):
+        """The noise of period 3 cancels within each group. It stays in the
+        variance when the two horizons lie in different PSUs."""
+        data = _ms_panel({"00011": 24, "00000": 24})
+        g, t = data["group"], data["period"]
+        noise, treated = g % 2, 1.0 * (g < 24)
+        data["outcome"] = np.select([t == 3, t == 4], [noise, treated], 0.0)
+        data["psu"] = {
+            "by_period": 2 * g + t % 2,
+            "same_at_both_horizons": 2 * g + (t >= 3),
+            "group": g,
+            "pair": g % 24,
+        }[psu]
+        if psu == "pair":
+            # Each PSU has a treated and an untreated group; only the noise of
+            # single groups, at horizon 1, does not cancel in it.
+            shock = np.random.default_rng(0).normal(size=(24, 5))[g % 24, t]
+            data["outcome"] = shock + noise * (g < 24) * (t == 3) + treated * (t >= 3)
+        est = {"by_path": 1} if path else {}
+        r, messages = self._survey_fit(data, route, est)
+        surfaces = [r.linear_trends_effects]
+        if path:
+            surfaces.append(r.path_cumulated_event_study[(0, 1, 1)])
+        hits = [m for m in messages if "cancel up to rounding" in m]
+        assert len(hits) == (psu != "by_period")
+        for rows in surfaces:
+            assert rows[2]["effect"] == pytest.approx(1.0, rel=1e-9)
+            assert rows[1]["se"] > 0
+            if psu != "by_period":
+                assert_nan_inference(rows[2])
+                continue
+            # Scores +-0.5 / 24 in 48 PSUs per horizon, with the factors of 24
+            # units per cohort and of 96 PSUs.
+            expected = np.sqrt(96 * (0.5 / 24) ** 2 * 24 / 23 * 96 / 95)
+            assert rows[2]["se"] == pytest.approx(
+                expected, rel=0.2 if route == "bootstrap" else 1e-9
+            )
+            assert np.isfinite(rows[2]["conf_int"]).all()
+
+    @pytest.mark.parametrize("route, path", SURVEY_ROUTES)
+    def test_only_the_switchers_of_the_horizon_need_inference(self, route, path):
+        """The 48 late switchers, all in one PSU, take the inference of horizon
+        1. The effect at horizon 2 does not contain them."""
+        from scipy import stats
+
+        data = _ms_panel({"000111": 24, "000000": 24, "111110": 48, "111111": 48})
+        g = data["group"]
+        data["psu"] = g.where((g < 48) | (g >= 96), 1000)
+        est = {"paths_of_interest": [(0, 1, 1)]} if path else {}
+        r, messages = self._survey_fit(data, route, est)
+        rows = r.linear_trends_effects
+        assert_nan_inference(r.event_study_effects[1])
+        assert_nan_inference(rows[1])
+        assert any("No inference for horizon 1 (" in m for m in messages)
+        assert not any("over the switchers of" in m for m in messages)
+        # The same effect in a panel without the late switchers.
+        alone, _ = self._survey_fit(data[g < 48], route, {})
+        reference = alone.linear_trends_effects[2]
+        row = rows[2]
+        assert row["effect"] == pytest.approx(reference["effect"], rel=1e-9)
+
+        def critical(x):
+            return (x["conf_int"][1] - x["effect"]) / x["se"]
+
+        # t with the 46 degrees of freedom of two cohorts of 24 PSUs.
+        assert critical(row) == pytest.approx(stats.t.ppf(0.975, 46), rel=1e-6)
+        assert row["se"] == pytest.approx(
+            reference["se"], rel=0.25 if route == "bootstrap" else 0.02
+        )
+        if path:
+            other = r.path_cumulated_event_study[(0, 1, 1)][2]
+            assert row["se"] == pytest.approx(other["se"], rel=1e-9)
+            np.testing.assert_allclose(row["conf_int"], other["conf_int"], rtol=1e-9)
+
+    @pytest.mark.parametrize("route", ["taylor", "replicates", "bootstrap"])
+    def test_switchers_of_the_horizon_without_inference(self, route):
+        """Reversed: horizon 1 keeps its inference through the late switchers,
+        and the switchers of horizon 2 all lie in one PSU."""
+        data = _ms_panel({"000111": 3, "000000": 48, "111110": 96, "111111": 48})
+        g = data["group"]
+        data["psu"] = g.where(g >= 3, 1000)
+        r, messages = self._survey_fit(data, route, {})
+        assert r.event_study_effects[1]["se"] > 0
+        assert_nan_inference(r.linear_trends_effects[2])
+        assert any("horizon 1 over the switchers of horizon 2 (" in m for m in messages)
+
     @pytest.mark.slow
     def test_spread_of_the_estimates(self):
         """The sum of the horizons' SEs was 0.85 and 1.01 of the spread."""
