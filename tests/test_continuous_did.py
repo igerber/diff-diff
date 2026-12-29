@@ -9642,3 +9642,52 @@ class TestCovariateDoseCurve:
             hits.append(np.abs(est - truth) < 1.96 * se)
         cover = np.mean(hits, axis=0)
         assert ((cover > 0.915) & (cover < 0.98)).all(), cover
+
+
+class TestStepCurveSlope:
+    """degree=0 with an interior knot has no slope to report (issue #1266)."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        doses = np.concatenate(
+            [np.zeros(60), np.full(60, 2.5), np.linspace(1, 2.4, 20), np.linspace(2.6, 4, 20)]
+        )
+        rows = []
+        for u, d in enumerate(doses):
+            effect = 0.0 if d == 0 else (2.0 if d < 2.5 else 10.0)
+            for t in (1, 2):
+                y = 0.5 * t + effect * (t == 2) + rng.normal(0, 0.5)
+                rows.append((u, t, 2 if d > 0 else 0, d, y))
+        return pd.DataFrame(rows, columns=["unit", "time", "g", "dose", "y"])
+
+    def _fit(self, **kw):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(degree=0, dvals=np.array([1.5, 2.5, 3.5]), **kw).fit(
+                self._panel(), outcome="y", unit="unit", time="time", first_treat="g", dose="dose"
+            )
+        return res, [str(w.message) for w in caught]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49])
+    def test_slopes_are_withheld_and_levels_kept(self, n_bootstrap):
+        res, messages = self._fit(num_knots=1, n_bootstrap=n_bootstrap, seed=1)
+        acrt = res.dose_response_acrt
+        for values in (acrt.effects, acrt.se, acrt.conf_int_lower, acrt.conf_int_upper):
+            assert np.isnan(values).all()
+        for value in (res.overall_acrt, res.overall_acrt_se, res.overall_acrt_p_value):
+            assert np.isnan(value)
+        att = res.dose_response_att
+        assert np.isfinite(att.effects).all() and (att.se > 0).all()
+        assert att.effects[1] == pytest.approx(10.0, abs=0.5)
+        assert np.isfinite(res.att) and res.se > 0
+        cell = res.group_time_effects[(2, 2)]
+        assert np.isnan(cell["acrt_d"]).all() and np.isnan(cell["acrt_glob"])
+        assert sum("fits a step curve" in m for m in messages) == 1
+        assert not any("derivative construction failed" in m for m in messages)
+
+    def test_without_a_knot_the_slope_of_a_constant_is_zero(self):
+        res, messages = self._fit(num_knots=0)
+        assert res.overall_acrt == 0.0
+        assert (res.dose_response_acrt.effects == 0.0).all()
+        assert not any("step curve" in m for m in messages)
