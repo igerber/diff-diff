@@ -1267,8 +1267,12 @@ class TripleDifference(
                     else:
                         ps_score = None
                 else:
-                    # No covariates: unconditional probability
-                    pscore_fit = np.full(n_sub, np.mean(PA4))
+                    # No covariates: unconditional probability, which cancels in the
+                    # estimate. Weighted, so that rows of weight zero do not decide
+                    # whether the overlap looks poor.
+                    in_domain = w_sub is not None and np.any(w_sub > 0)
+                    share = np.average(PA4, weights=w_sub if in_domain else None)
+                    pscore_fit = np.full(n_sub, share)
                     pscore_sub = np.clip(pscore_fit, self.pscore_trim, 1 - self.pscore_trim)
                     # Check overlap (same logic as covariate branch)
                     frac_trimmed = _frac_at_trim_bounds(pscore_sub, self.pscore_trim, w_sub)

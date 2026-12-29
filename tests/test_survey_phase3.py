@@ -1724,6 +1724,29 @@ class TestOverlapWarningsIgnoreZeroWeights:
         _, messages = self._messages(lambda: self._fit_ddd(padded))
         assert messages == expected
 
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    @pytest.mark.parametrize("n_treated, padded, poor", [(50, False, False), (10, True, True)])
+    def test_ddd_without_covariates(self, method, n_treated, padded, poor):
+        """Rows of weight zero decide neither the warning nor the estimate."""
+        rng = np.random.default_rng(0)
+        cells = pd.DataFrame(np.indices((2, 2, 2)).reshape(3, -1).T, columns=["g", "p", "t"])
+        both = (cells["g"] == 1) & (cells["p"] == 1)
+        d = cells.loc[cells.index.repeat(np.where(both, n_treated, 1500 if poor else 50))]
+        d = d.assign(w=1.0, y=lambda x: x["g"] * x["p"] * x["t"] + rng.normal(size=len(x)))
+        # In a balanced sample pad the comparisons, in a poor one the treated subgroup
+        padding = cells.loc[cells.index.repeat(np.where(both == padded, 5000, 0))]
+        full = pd.concat([d, padding.assign(w=0.0, y=9.0)], ignore_index=True)
+
+        def fit(data):
+            return TripleDifference(estimation_method=method).fit(
+                data, "y", "g", "p", "t", survey_design=SurveyDesign(weights="w")
+            )
+
+        expected, clean = self._messages(lambda: fit(d))
+        result, messages = self._messages(lambda: fit(full))
+        assert len(clean) == poor and messages == clean
+        np.testing.assert_allclose(result.att, expected.att)
+
     @pytest.mark.parametrize("name", ["TripleDifference", "EfficientDiD", "DMLDiD", "DMLDiD-rcs"])
     def test_panel_estimators(self, name):
         d = self._panel()
