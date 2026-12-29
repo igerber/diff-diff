@@ -8471,6 +8471,14 @@ class TestInteriorKnotsAtASharedDose:
         ).fit(data, "outcome", "unit", "period", "first_treat", "dose")
         np.testing.assert_allclose(res.dose_response_acrt.effects, [2, 7, 7], atol=1e-6)
 
+        # The default grid is made of quantiles too, and holds the same dose.
+        res = ContinuousDiD(degree=1, num_knots=num_knots).fit(
+            data, "outcome", "unit", "period", "first_treat", "dose"
+        )
+        at_knot = res.dose_grid == knot
+        assert at_knot.any()
+        np.testing.assert_allclose(res.dose_response_acrt.effects[at_knot], 7, atol=1e-6)
+
     @pytest.mark.parametrize("weight", [None, 1.0])
     @pytest.mark.parametrize("num_knots", [0, 1])
     def test_an_infinite_dose_is_refused(self, num_knots, weight):

@@ -59,6 +59,24 @@ def _usable_interior_knots(interior, d_L, d_U, degree):
     return np.array(kept)
 
 
+def _dose_quantiles(dose, probs):
+    """Quantiles of ``dose``; one that is an observed dose up to rounding is that dose.
+
+    ``np.linspace(0, 1, 6)[3]`` is 0.6000000000000001, which puts the quantile meant for
+    dose 19 at 19.000000000000004. ACRT(d) at a knot is the slope to its right, so a knot
+    just above a dose, or a grid point just below one, would give the slope to its left.
+    """
+    quantiles = np.quantile(dose, probs)
+    levels = np.unique(dose)
+    if len(levels) < 2:
+        return quantiles
+    idx = np.clip(np.searchsorted(levels, quantiles), 1, len(levels) - 1)
+    left, right = levels[idx - 1], levels[idx]
+    nearest = np.where(np.abs(left - quantiles) <= np.abs(right - quantiles), left, right)
+    tol = _SAME_KNOT_TOL * (levels[-1] - levels[0])
+    return np.where(np.abs(nearest - quantiles) <= tol, nearest, quantiles)
+
+
 def build_bspline_basis(dose, degree=3, num_knots=0):
     """
     Construct B-spline knot vector from positive dose values.
@@ -92,20 +110,7 @@ def build_bspline_basis(dose, degree=3, num_knots=0):
     if num_knots > 0:
         # Interior knots at evenly-spaced quantiles of dose distribution
         probs = np.linspace(0, 1, num_knots + 2)[1:-1]
-        interior = np.quantile(dose, probs)
-        # A quantile can land a rounding error above an observed dose (e.g.
-        # np.linspace(0, 1, 6)[3] == 0.6000000000000001 places the knot meant
-        # for dose 19 at 19.000000000000004). ACRT(d) at a knot is the slope to
-        # its right, so that hair above the dose silently returns the slope to
-        # its left. Snap knots that are within the same-dose tolerance of an
-        # observed dose onto that dose before building the basis.
-        tol = _SAME_KNOT_TOL * (d_U - d_L)
-        levels = np.unique(dose)
-        if len(levels) > 1:
-            idx = np.clip(np.searchsorted(levels, interior), 1, len(levels) - 1)
-            left, right = levels[idx - 1], levels[idx]
-            nearest = np.where(np.abs(left - interior) <= np.abs(right - interior), left, right)
-            interior = np.where(np.abs(nearest - interior) <= tol, nearest, interior)
+        interior = _dose_quantiles(dose, probs)
         interior_knots = _usable_interior_knots(interior, d_L, d_U, degree)
         if len(interior_knots) < num_knots:
             warnings.warn(
@@ -282,7 +287,7 @@ def default_dose_grid(dose, lower_quantile=0.10, upper_quantile=0.99):
     if len(positive_dose) == 0:
         return np.array([])
     probs = np.arange(lower_quantile, upper_quantile + 0.005, 0.01)
-    return np.quantile(positive_dose, probs)
+    return _dose_quantiles(positive_dose, probs)
 
 
 # ----------------------------------------------------------------------
