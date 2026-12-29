@@ -2538,23 +2538,34 @@ from diff_diff import check_parallel_trends, check_parallel_trends_robust, equiv
 # Simple trend comparison
 result = check_parallel_trends(
     data, outcome='y', time='period', treatment_group='treated',
-    pre_periods=[0, 1, 2],
+    pre_periods=[0, 1, 2], unit='unit_id',  # unit=: panel data only
+    # cluster='state',  # if the main fit clusters above the unit; needs unit=
 )
 
-# Distributional comparison (Wasserstein distance + permutation inference)
+# Distributional comparison of the units' changes (labels shuffled over whole units)
 result = check_parallel_trends_robust(
     data, outcome='y', time='period', treatment_group='treated',
     unit='unit_id', pre_periods=[0, 1, 2],
     n_permutations=1000, seed=42,
 )
 
-# TOST equivalence test
+# TOST equivalence test; the margin is a trend difference per period step
 result = equivalence_test_trends(
     data, outcome='y', time='period', treatment_group='treated',
     unit='unit_id', pre_periods=[0, 1, 2],
     equivalence_margin=0.5,
 )
 ```
+
+All three return dicts and need one adoption date. Pass `unit=` for panel data: the slope and
+equivalence checks then use unit and period effects and cluster by unit (CR2). Only
+`check_parallel_trends` takes `cluster=`, a column that contains whole units, such as the state of
+a county; the reports use the cluster of the fit. Without `unit=` (repeated cross-sections) they
+regress the gap between the group means on time, assume errors that are independent across
+periods, and warn; the equivalence test then has no default margin, and
+`check_parallel_trends_robust` reports distances without p-values. `treatment_group` must hold 0/1
+or booleans, constant within a unit. A NaN p-value with `parallel_trends_plausible` or
+`equivalent` None means "not assessed"; a warning gives the reason.
 
 ### Wild Cluster Bootstrap
 
@@ -3589,6 +3600,13 @@ report = BusinessReport(
     treatment_label="the campaign",
     alpha=0.05,  # single knob: drives both CI level and phrasing threshold
     auto_diagnostics=True,  # default; auto-constructs DiagnosticReport
+)
+# Two-group fit (DiDResults): the result does not store when treatment began, so the
+# parallel-trends check needs pre_periods= (or a first_treat= column). Without either it is
+# "inconclusive".
+report = BusinessReport(
+    did_result, data=data, outcome='y', treatment='treated', unit='unit_id',
+    time='period', pre_periods=[0, 1, 2],
 )
 
 print(report.summary())       # 6-10 sentence paragraph

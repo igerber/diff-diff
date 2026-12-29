@@ -1199,6 +1199,21 @@ def _function_recipes():
         "SurveyDesign.subpopulation": FunctionRecipe(
             panel, dict(weights="w", psu="psu", mask="sub"), subpopulation
         ),
+        "check_parallel_trends": FunctionRecipe(
+            two,
+            dict(
+                outcome="outcome", time="time", treatment_group="grp", unit="unit", cluster="state"
+            ),
+            lambda d, R: dd.check_parallel_trends(
+                d,
+                outcome=R["outcome"],
+                time=R["time"],
+                treatment_group=R["treatment_group"],
+                pre_periods=[1, 2, 3],
+                unit=R["unit"],
+                cluster=R["cluster"],
+            ),
+        ),
         "check_parallel_trends_robust": FunctionRecipe(
             two,
             dict(outcome="outcome", time="time", treatment_group="grp", unit="unit"),
@@ -1718,6 +1733,11 @@ def test_efficient_did_absent_cluster_named_like_the_never_treated_column():
 
 
 _GROUP_TEST = FUNCTION_RECIPES["placebo_group_test"]
+TREND_CHECKS = [
+    "check_parallel_trends",
+    "check_parallel_trends_robust",
+    "equivalence_test_trends",
+]
 
 
 @pytest.mark.parametrize("working", ["_post", "_fake_treated"])
@@ -1728,7 +1748,7 @@ def test_placebo_group_test_absent_column_named_like_a_working_column(working, r
         _GROUP_TEST.run(_extra(_GROUP_TEST.data, working), roles)
 
 
-@pytest.mark.parametrize("name", ["check_parallel_trends_robust", "equivalence_test_trends"])
+@pytest.mark.parametrize("name", TREND_CHECKS)
 def test_trend_checks_absent_group_column_named_like_the_change_column(name):
     recipe = FUNCTION_RECIPES[name]
     roles = dict(recipe.roles, treatment_group="_outcome_change_")
@@ -1831,7 +1851,7 @@ def test_stacked_data_keeps_its_columns_when_only_the_index_has_the_name(working
 
 
 @pytest.mark.parametrize("pre_periods", [None, [1, 2, 3]])
-@pytest.mark.parametrize("name", ["check_parallel_trends_robust", "equivalence_test_trends"])
+@pytest.mark.parametrize("name", TREND_CHECKS)
 def test_trend_checks_absent_time_column_raises_a_named_error(name, pre_periods):
     """An absent time column is named, with or without explicit pre-periods (it is read
     before the outcome changes are computed)."""

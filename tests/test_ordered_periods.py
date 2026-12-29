@@ -222,18 +222,24 @@ def test_unordered_categories_sort_by_value(panel, name):
     "check", [utils.check_parallel_trends_robust, utils.equivalence_test_trends]
 )
 def test_trend_checks_without_units_leave_out_unused_months(panel, check):
-    seed = {"seed": 1} if check is utils.check_parallel_trends_robust else {}
-    got, expected = (check(panel, "y", time, "treated", **seed) for time in ("month", "t"))
+    robust = check is utils.check_parallel_trends_robust
+    kw = {"seed": 1} if robust else {"equivalence_margin": 0.5}
+    got, expected = (check(panel, "y", time, "treated", **kw) for time in ("month", "t"))
     np.testing.assert_allclose(_numbers(got), _numbers(expected), rtol=1e-9)
-    assert np.isfinite(_numbers(got)).all()
+    # Without units the robust check reports distances only (#1206).
+    withheld = {"wasserstein_p_value", "ks_p_value"} if robust else set()
+    assert {k for k, v in got.items() if np.isnan(_numbers(v)).any()} == withheld
 
 
 @pytest.mark.parametrize("time", ["month", "t"])
 def test_check_parallel_trends_without_treated_rows_before_treatment(panel, time):
     df = panel[(panel["treated"] == 0) | (panel["t"] >= 5)]
     res = utils.check_parallel_trends(df, "y", time, "treated")
-    assert np.isnan([res["treated_trend"], res["trend_difference"], res["p_value"]]).all()
-    assert np.isfinite(res["control_trend"]) and res["parallel_trends_plausible"] is None
+    # No period has both groups, so nothing is left to fit a trend on, for either group: the
+    # slopes describe the periods the groups share.
+    slopes = [res[k] for k in ("treated_trend", "control_trend", "trend_difference")]
+    assert np.isnan([*slopes, res["p_value"]]).all()
+    assert res["parallel_trends_plausible"] is None
 
 
 def test_time_column_named_self(panel):
@@ -363,10 +369,15 @@ def test_trend_checks_without_units_compare_equal_spans(check, ordered):
     few = df[(df["treated"] == 0) | df["t"].isin([0, 2])]
     with pytest.warns(UserWarning, match="6 of 8 periods"):
         res = check(few, pre_periods=periods)
-    assert "Insufficient data" in res["error"] and np.isnan(res["mean_difference"])
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    assert "Insufficient data" in res["error"]
+    if "se_difference" in res:  # the difference itself is known, its error is not
+        assert res["mean_difference"] == pytest.approx(0, abs=1e-12)
+        assert np.isnan(res["se_difference"]) and res["equivalent"] is None
+    else:
+        assert np.isnan(res["mean_difference"]) and res["parallel_trends_plausible"] is None
+    with pytest.warns(UserWarning) as caught:  # what the checks assume without units
         check(df, pre_periods=periods)
+    assert not any("only one group" in str(w.message) for w in caught)
 
 
 @pytest.mark.parametrize("check", TREND_CHECKS, ids=["robust", "equivalence"])
@@ -386,14 +397,23 @@ def test_unit_trends_compare_the_same_intervals(check):
 def test_unit_trends_skip_gaps_and_changes_without_a_comparison():
     # At t=1 the treated units switch, so neither interval touching it has a treated pair.
     df = pd.DataFrame(
-        [(0, 0, t) for t in range(4)] + [(1, 1, 0), (2, 1, 1), (1, 1, 2), (1, 1, 3)],
+        [(0, 0, t) for t in range(5)] + [(1, 1, 0), (1, 1, 2), (1, 1, 3), (2, 1, 1), (2, 1, 4)],
         columns=["unit", "treated", "t"],
     )
     df["y"] = df["t"] ** 2
-    with pytest.warns(UserWarning):
-        treated, control = utils._compute_outcome_changes(df, "y", "t", "treated", unit="unit")
-    np.testing.assert_array_equal(treated, [5])
-    np.testing.assert_array_equal(control, [5])
+    sample = utils._trend_sample(df, "y", "t", "treated", "unit", range(5), "check")
+    assert sample.labels == [0, 1, 2, 3, 4]
+    changes = utils._consecutive_changes(sample)
+    np.testing.assert_array_equal(changes.value[~changes.treated], [1, 3, 5, 7])
+    np.testing.assert_array_equal(changes.value[changes.treated], [5])
+    # Unit 2 seen only once cannot show a change: it leaves, and period 1 with it, so the
+    # changes run from 0 to 2 and from 2 to 3 in both groups.
+    once = df[df["t"] < 4]
+    with pytest.warns(UserWarning, match="fewer than two of the periods"):
+        sample = utils._trend_sample(once, "y", "t", "treated", "unit", range(4), "check")
+    changes = utils._consecutive_changes(sample)
+    np.testing.assert_array_equal(changes.value[~changes.treated], [4, 5])
+    np.testing.assert_array_equal(changes.value[changes.treated], [4, 5])
 
 
 UNDATED = {

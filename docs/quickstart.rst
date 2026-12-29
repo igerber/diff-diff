@@ -217,11 +217,16 @@ Test the key identifying assumption:
        outcome='outcome',
        time='period',
        treatment_group='treated',
-       pre_periods=[0, 1, 2, 3]
+       pre_periods=[0, 1, 2, 3],
+       unit='unit'  # panel data only
    )
 
-   if trends_result['p_value'] > 0.05:
-       print("Parallel trends assumption supported")
+   if trends_result['p_value'] < 0.05:
+       print("The trends differed before treatment")
+   elif trends_result['p_value'] >= 0.05:
+       print("No significant difference in trends (this does not prove they are parallel)")
+   else:
+       print("No test possible, see the warning")
 
 Sensitivity Analysis
 --------------------
