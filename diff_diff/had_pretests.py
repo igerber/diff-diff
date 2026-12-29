@@ -1433,7 +1433,10 @@ def _compose_verdict(
         which = ",".join(
             name for name, rejected in (("Stute", stute_rej), ("Yatchew", yatchew_rej)) if rejected
         )
-        reasons.append(f"linearity rejected - heterogeneity bias ({which})")
+        reasons.append(
+            f"linearity rejected - outcome changes are not linear in dose "
+            f"(heterogeneous effects or nonlinear trends) ({which})"
+        )
 
     # Unresolved steps: QUG is required; step 3 requires at least one
     # conclusive linearity test.
@@ -2803,7 +2806,8 @@ def _compose_verdict_event_study(
         )
     if homogeneity_rej:
         reasons.append(
-            f"joint linearity rejected - heterogeneity bias{net_of_trends} (joint Stute)"
+            f"joint linearity rejected - outcome changes{net_of_trends} are not linear in dose "
+            f"(heterogeneous effects or nonlinear trends) (joint Stute)"
         )
 
     unresolved = []
@@ -4309,9 +4313,15 @@ def _compose_verdict_overall_survey(
 
     reasons = []
     if stute_rej:
-        reasons.append("linearity rejected - heterogeneity bias (Stute)")
+        reasons.append(
+            "linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends) (Stute)"
+        )
     if yatchew_rej:
-        reasons.append("linearity rejected - heterogeneity bias (Yatchew)")
+        reasons.append(
+            "linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends) (Yatchew)"
+        )
 
     unresolved = []
     if not stute_ok:
@@ -4359,7 +4369,10 @@ def _compose_verdict_event_study_survey(
     if pretrends_rej:
         reasons.append("joint pre-trends rejected - assumption 7 violated (joint Stute)")
     if homogeneity_rej:
-        reasons.append("joint linearity rejected - heterogeneity bias (joint Stute)")
+        reasons.append(
+            "joint linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends) (joint Stute)"
+        )
 
     unresolved = []
     if pretrends_joint is None:
