@@ -4,11 +4,13 @@ Covers: StackedDiD, SunAbraham, BaconDecomposition, TripleDifference,
 ContinuousDiD, EfficientDiD.
 """
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from diff_diff import SurveyDesign
+from diff_diff import DMLDiD, EfficientDiD, SurveyDesign, TripleDifference
 
 # =============================================================================
 # Shared Fixtures
@@ -1630,3 +1632,138 @@ class TestSurveyEdgeCases:
         assert np.isfinite(result.att)
         assert np.isfinite(result.se)
         assert result.survey_metadata is not None
+
+
+# =============================================================================
+# Overlap Warnings and Rows of Weight Zero
+# =============================================================================
+
+
+class TestOverlapWarningsIgnoreZeroWeights:
+    """Rows of weight zero do not count in the propensity score warnings (#1306)."""
+
+    @staticmethod
+    def _messages(fit):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = fit()
+        text = [str(c.message) for c in caught]
+        return result, [m for m in text if "overlap" in m or "will be trimmed" in m]
+
+    @staticmethod
+    def _cross_section():
+        rng = np.random.default_rng(0)
+        n = 1500
+        g, p, t = (rng.integers(0, 2, n) for _ in range(3))
+        x = 0.3 * rng.normal(size=n)
+        y = x + g * p * t + 0.3 * rng.normal(size=n)
+        w = np.r_[np.zeros(200), np.ones(n - 200)]
+        return pd.DataFrame({"y": y, "g": g, "p": p, "t": t, "x": x, "w": w})
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        n = 400
+        unit = np.arange(n)
+        d = pd.DataFrame(
+            {
+                "unit": unit,
+                "first": np.where(unit % 2 == 1, 3, 0),
+                "part": (unit // 2) % 2,
+                "x": 0.3 * rng.normal(size=n),
+                "w": (unit >= 80).astype(float),
+            }
+        )
+        d = d.merge(pd.DataFrame({"time": [1, 2, 3]}), how="cross")
+        effect = (d["first"] == 3) & (d["time"] == 3) & (d["part"] == 1)
+        d["y"] = d["x"] * d["time"] + effect + 0.3 * rng.normal(size=len(d))
+        return d
+
+    @staticmethod
+    def _fit_ddd(d, method="ipw"):
+        return TripleDifference(estimation_method=method).fit(
+            d, "y", "g", "p", "t", covariates=["x"], survey_design=SurveyDesign(weights="w")
+        )
+
+    @classmethod
+    def _fit_panel(cls, name, d):
+        kwargs = {
+            "outcome": "y",
+            "unit": "unit",
+            "time": "time",
+            "first_treat": "first",
+            "covariates": ["x"],
+            "survey_design": SurveyDesign(weights="w"),
+        }
+        if name == "TripleDifference":
+            return TripleDifference(estimation_method="ipw").fit(d, partition="part", **kwargs)
+        if name == "EfficientDiD":
+            return EfficientDiD().fit(d, **kwargs)
+        if name == "DMLDiD-rcs":
+            d = d.assign(unit=np.arange(len(d)))
+        return DMLDiD(n_folds=2, seed=1, panel=name == "DMLDiD").fit(d, **kwargs)
+
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    def test_ddd_missing_value_code_outside_subpopulation(self, method):
+        d = self._cross_section()
+        expected, clean = self._messages(lambda: self._fit_ddd(d, method))
+        d.loc[d["w"] == 0, "x"] = -999.0
+        result, coded = self._messages(lambda: self._fit_ddd(d, method))
+        assert clean == coded == []
+        np.testing.assert_allclose([result.att, result.se], [expected.att, expected.se])
+
+    def test_ddd_zero_weight_rows_do_not_hide_poor_overlap(self):
+        """The share is taken among the rows of positive weight, denominator included."""
+        d = self._cross_section().query("w > 0")
+        both = (d["g"] == 1) & (d["p"] == 1)
+        d.loc[both & (np.arange(len(d)) % 3 == 0), "x"] += 20.0
+        _, expected = self._messages(lambda: self._fit_ddd(d))
+        assert len(expected) == 1 and "Poor propensity score overlap" in expected[0]
+        padding = pd.concat([d[~both]] * 20).assign(w=0.0, x=0.0)
+        padded = pd.concat([d, padding], ignore_index=True)
+        _, messages = self._messages(lambda: self._fit_ddd(padded))
+        assert messages == expected
+
+    @pytest.mark.parametrize("method", ["ipw", "dr"])
+    @pytest.mark.parametrize("n_treated, padded, poor", [(50, False, False), (10, True, True)])
+    def test_ddd_without_covariates(self, method, n_treated, padded, poor):
+        """Rows of weight zero decide neither the warning nor the estimate."""
+        rng = np.random.default_rng(0)
+        cells = pd.DataFrame(np.indices((2, 2, 2)).reshape(3, -1).T, columns=["g", "p", "t"])
+        both = (cells["g"] == 1) & (cells["p"] == 1)
+        d = cells.loc[cells.index.repeat(np.where(both, n_treated, 1500 if poor else 50))]
+        d = d.assign(w=1.0, y=lambda x: x["g"] * x["p"] * x["t"] + rng.normal(size=len(x)))
+        # In a balanced sample pad the comparisons, in a poor one the treated subgroup
+        padding = cells.loc[cells.index.repeat(np.where(both == padded, 5000, 0))]
+        full = pd.concat([d, padding.assign(w=0.0, y=9.0)], ignore_index=True)
+
+        def fit(data):
+            return TripleDifference(estimation_method=method).fit(
+                data, "y", "g", "p", "t", survey_design=SurveyDesign(weights="w")
+            )
+
+        expected, clean = self._messages(lambda: fit(d))
+        result, messages = self._messages(lambda: fit(full))
+        assert len(clean) == poor and messages == clean
+        np.testing.assert_allclose(result.att, expected.att)
+
+    @pytest.mark.parametrize("name", ["TripleDifference", "EfficientDiD", "DMLDiD", "DMLDiD-rcs"])
+    def test_panel_estimators(self, name):
+        d = self._panel()
+        expected, clean = self._messages(lambda: self._fit_panel(name, d))
+        d.loc[d["w"] == 0, "x"] = -999.0
+        result, coded = self._messages(lambda: self._fit_panel(name, d))
+        assert clean == coded == []
+        np.testing.assert_allclose([result.att, result.se], [expected.att, expected.se])
+        if name.startswith("DMLDiD"):
+            counts = [c["n_clipped_ps"] for c in result.cross_fit_diagnostics.values()]
+            assert counts and set(counts) == {0}
+
+    @pytest.mark.parametrize("name", ["TripleDifference", "EfficientDiD", "DMLDiD", "DMLDiD-rcs"])
+    def test_positive_weight_rows_still_warn(self, name):
+        d = self._panel()
+        extreme = (d["w"] > 0) & (d["unit"] % 8 == 7)  # treated units far from every control
+        d.loc[extreme, "x"] = 50.0
+        _, messages = self._messages(lambda: self._fit_panel(name, d))
+        assert messages
+        assert all(" of 400 " not in m for m in messages)  # the 80 units of weight 0
