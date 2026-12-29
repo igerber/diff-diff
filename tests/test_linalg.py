@@ -3186,7 +3186,7 @@ class TestCR2BMLowRankAdjustment:
 
 
 class TestCR2BMScoresBasedDOF:
-    """Frozen-oracle parity for the scores-based Satterthwaite DOF evaluation
+    """Dense-oracle parity for the scores-based Satterthwaite DOF evaluation
     (algebraic identity; PT2018 §3.1 Satterthwaite DOF):
     B = diag(||omega_g||^2) - P' M_U P must agree with
     the previous explicit-residual-maker cluster-pair contraction to float64
@@ -3194,8 +3194,7 @@ class TestCR2BMScoresBasedDOF:
 
     @staticmethod
     def _oracle_pairloop_dof(X, cluster_ids, bread_matrix, contrasts):
-        """The PREVIOUS implementation, frozen: dense M = I - H + explicit
-        cluster-pair loop (no NaN guards — raw trace ratio)."""
+        """Contract each cluster pair against dense M = I - H for both traces."""
         from diff_diff.linalg import _cr2_adjustment_matrix
 
         n, k = X.shape
@@ -3215,13 +3214,14 @@ class TestCR2BMScoresBasedDOF:
         out = np.empty(m)
         for j in range(m):
             c = contrasts[:, j]
-            q = X @ bread_inv @ c
-            tr_B = float(np.sum(q * q))
             omega = {g: A[g] @ X[idx[g]] @ bread_inv @ c for g in unique}
+            tr_B = 0.0
             tr_B2 = 0.0
             for g in unique:
                 for h in unique:
                     val = float(omega[g] @ M[np.ix_(idx[g], idx[h])] @ omega[h])
+                    if g == h:
+                        tr_B += val
                     tr_B2 += val * val
             out[j] = (tr_B * tr_B) / tr_B2 if tr_B2 > 0 else np.nan
         return out
@@ -3260,6 +3260,20 @@ class TestCR2BMScoresBasedDOF:
         dof = _compute_cr2_bm_contrast_dof(X, cl, bread, contrasts)
         oracle = self._oracle_pairloop_dof(X, cl, bread, contrasts)
         np.testing.assert_allclose(dof, oracle, rtol=1e-10)
+
+    def test_leverage_one_cluster_contributes_no_degrees_of_freedom(self):
+        from diff_diff.linalg import _compute_cr2_bm_contrast_dof
+
+        # A dummy fits cluster 0's mean exactly. Both the intercept and the
+        # grand mean draw their variance from the five remaining clusters.
+        cl = np.repeat(np.arange(6), 4)
+        X = np.column_stack([np.ones(len(cl)), cl == 0])
+        contrasts = np.array([[1.0, 1.0], [0.0, 1 / 6]])
+        bread = X.T @ X
+        oracle = self._oracle_pairloop_dof(X, cl, bread, contrasts)
+        np.testing.assert_allclose(oracle, [4.0, 4.0], rtol=1e-12)
+        dof = _compute_cr2_bm_contrast_dof(X, cl, bread, contrasts)
+        np.testing.assert_allclose(dof, oracle, rtol=1e-12)
 
     def test_unbalanced_clusters_match_oracle(self):
         from diff_diff.linalg import _compute_cr2_bm

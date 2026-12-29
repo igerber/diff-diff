@@ -182,6 +182,11 @@ output).
 
   **Effective-leverage guard:** HC2, HC3, and unweighted one-way HC2-BM return warning + all-NaN covariance/DOF when any positive-weight observation has `h_ii >= 1 - 1e-8` (all rows are effective without weights); identified point estimates remain. Zero-weight rows contribute nothing and cannot trigger the guard, preserving frequency-expansion parity even with zero counts. Weighted/clustered HC2-BM retains CR2, including the all-ones-pweight boundary; its output can differ from unweighted HC2-BM at leverage one. No over-one HC1 fallback is used in the leverage-family branch.
 
+  For clustered HC2-BM, a cluster can have a leverage-one direction even
+  when every observation has `h_ii < 1`. CR2 drops that direction. Both
+  traces in the Satterthwaite degrees of freedom use the adjusted cluster
+  scores, including for contrasts that average across adoption cohorts.
+
 - **L5 - LWDiD `reg` with treatment-covariate interactions**: `hc1`, `hc2`, `hc3` and
   CR1 add the sampling error of the treated covariate mean to the regression sandwich, so
   the standard error is not the one a hand-run regression prints. `classical` and the wild
