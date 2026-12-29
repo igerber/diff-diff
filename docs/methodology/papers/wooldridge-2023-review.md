@@ -21,7 +21,7 @@
 
 *Assumption checks / warnings:*
 - **No Anticipation (NA):** `E[Y_1(1) - Y_1(0) | D = 1] = 0` (Eq 2.2). Pre-treatment outcomes unaffected by future treatment.
-- **Linear Parallel Trends (LPT):** `E[Y_2(0)|D] - E[Y_1(0)|D] = γ_2` (Eq 2.5). Trend in untreated PO is the same across groups. Only valid for continuous/unbounded outcomes.
+- **Linear Parallel Trends (LPT):** `E[Y_2(0)|D] - E[Y_1(0)|D] = γ_2` (Eq 2.5). Trend in untreated PO is the same across groups. "Can be unrealistic" when `Y_t(0)` is limited, for example binary, a fraction or nonnegative; not ruled out for such outcomes.
 - **Index Parallel Trends (IPT):** For a known strictly increasing `G(·)`, `E[Y_t(0)|D] = G(α + βD + γ_t)` (Eq 2.6-2.7). PT holds on the index inside `G(·)`, not on levels. This is the key nonlinear extension.
 - **Conditional NA, Staggered (CNAS):** `E[Y_t(g)|D_g = 1, X] = E[Y_t(∞)|D_g = 1, X]` for `t < g` (Eq 3.3).
 - **Conditional IPT, Staggered (CIPTS):** `E[Y_t(∞)|D_q,...,D_T, X] = G(α + Σ β_g D_g + Xκ + Σ (D_g · X) η_g + γ_t + Xπ_t)` (Eq 3.4). The change in the index does not depend on cohort assignment `D`, conditional on `X`.
@@ -72,7 +72,7 @@ Interpretation depends on the link function:
         + ΣΣ δ_{gs} (W_{it} · D_{ig} · f s_t)
         + ΣΣ (W_{it} · D_{ig} · f s_t · X̂_{ig}) ξ_{gs}]                                  (3.12)
 
-where `X̂_{ig} = X_i - X̄_g` are cohort-centred covariates, `W_{it} = D_{ig} · (f q_t + ... + f T_t)` is the time-varying treatment indicator, and `f s_t` are time period dummies.
+where `X̂_{ig} = X_i - X̄_g` are cohort-centred covariates, `W_{it} = D_{iq} · (f q_t + ... + f T_t) + ... + D_{iT} · f T_t` is the time-varying treatment indicator (Eq. 3.6: each cohort switches on in its own first treated period), and `f s_t` are time period dummies.
 
     ATT estimator from pooled method:
         τ̃_{gr} = N_g⁻¹ Σ_i D_{ig} [G(α̃ + β̃_g + X_i κ̃ + X_i η̃_g + γ̃_r + X_i π̃_r + δ̃_{gr} + X̂_{ig} ξ̃_{gr})
@@ -104,8 +104,8 @@ When all units are treated at the same time `g`, the model simplifies to:
 - **Note (shipped API restriction):** in `WooldridgeDiD`, `n_bootstrap > 0` is currently OLS-only (rejected for logit/Poisson at `diff_diff/wooldridge.py:432-437`) and rejected when `survey_design` is set (`diff_diff/wooldridge.py:441-444`). Use analytical SEs for nonlinear or survey paths.
 
 *Aggregation (Section 3.1, p. C50):*
-- **Simple (static):** weighted average of immediate effects `τ̃_{sg}` across cohorts `g = q,...,T`, weights = cohort proportions among all eventually treated
-- **Dynamic (event study):** weighted average of `τ̃_{g,g+h}` for horizon `h ≥ 0` across cohorts, weights = cohort proportions
+- **Static (paper, p. C50):** weighted average of the immediate effects `τ̃_{gg}`, each cohort's first treated period only, across cohorts `g = q,...,T`, weights = cohort proportions among all eventually treated. **Not** the library's `simple` aggregation or headline `att`, which average all post-treatment cells
+- **Dynamic (event study):** weighted average of `τ̃_{g,g+h}` for horizon `h ≥ 1` across cohorts (`h = 0` is the static effect), weights = cohort proportions
 - **Calendar time:** weighted average across cohorts for each calendar period
 - **Group:** weighted average across periods for each cohort
 - SEs for all aggregations via delta method or panel bootstrap
@@ -163,7 +163,7 @@ Two approaches:
 - [ ] Unit-level cluster-robust SEs
 - [ ] Delta-method SEs for aggregated ATTs
 - [ ] Panel bootstrap (unit resampling) as alternative inference
-- [ ] Four aggregation types: simple (static), dynamic (event study), calendar, group
+- [ ] Four aggregation types: simple (all post-treatment cells; the paper's static effect is a different quantity, see "Aggregation" above), dynamic (event study), calendar, group
 - [ ] Pre-treatment testing: event-study and heterogeneous trends approaches (Section 4)
 - [ ] Support for both never-treated and all-eventually-treated designs (Section 7.1)
 - [ ] Treatment exit support (Section 7.2)
@@ -210,7 +210,7 @@ Two approaches:
 - **ImputationDiD (BJS):** In the linear case, the imputation procedure (Procedure 1) is numerically identical to BJS imputation (Section 3.2, Proposition 3.1). With canonical link in LEF, pooled and imputation are equivalent.
 - **TwoStageDiD (Gardner):** Similar two-step logic (estimate FE on controls, impute counterfactuals). ETWFE pooled approach is a single-step alternative.
 - **SunAbraham:** Both produce interaction-weighted estimates. SA uses TWFE with saturated interactions; ETWFE generalises to nonlinear.
-- **EfficientDiD:** Chen, Sant'Anna & Xie (2025) achieve the semiparametric efficiency bound. ETWFE does not claim efficiency — but the pooled QMLE is typically more efficient than CS in simulations (SEs 45-69% smaller than CS for logit; 31-57% smaller for Poisson — Section 5).
+- **EfficientDiD:** Chen, Sant'Anna & Xie (2025) achieve the semiparametric efficiency bound. ETWFE does not claim efficiency — but the pooled QMLE is typically more efficient than CS in simulations (logit with a mild trend: CS standard errors at least 69% larger, so logit's are at least 41% smaller; Poisson in the corner-solution design: CS standard deviation 1.57 times as large for `τ_46`, so Poisson's is 36% smaller — Section 5).
 - **Solvers in `linalg.py`:** `solve_logit` is reused for the logit outcome path; `solve_poisson` (`diff_diff/linalg.py`) is the Newton-Raphson solver used by the Poisson path (`WooldridgeDiD._fit_poisson` in `diff_diff/wooldridge.py`).
 - **`within_transform` in `utils.py`:** Can be used for the OLS path to absorb unit+time FE. NOT suitable for nonlinear paths — logit/Poisson require explicit cohort+time dummy columns (no within-transformation for nonlinear models due to incidental parameters).
 
@@ -220,23 +220,23 @@ Two approaches:
 
 ### Binary outcomes with common timing (Section 5.1)
 - N = 500, T = 6, q = 4 (3 pre-treatment periods), 5000 MC replications
-- **Logit PMLE essentially unbiased** for all three SATTs regardless of trend strength
-- **POLS (linear) shows large downward bias** with strong aggregate trends (biases -0.15 to -0.29 vs true SATTs of 0.06-0.16)
-- **CS (2021) also shows nontrivial negative bias** in strong-trend scenarios
-- POLS SEs at least 45% larger than logit PMLE SEs; CS SEs at least 69% larger
+- **Logit PMLE essentially unbiased** for all three SATTs regardless of trend strength when the errors are logistic (correct mean)
+- **Logistic errors, mild trend (p. C54):** POLS and CS (2021) are also essentially unbiased, but less precise: POLS SEs at least 45% larger than logit PMLE SEs, CS SEs at least 69% larger
+- **Logistic errors, strong trends (p. C55):** POLS and CS (2021) have large downward biases; their average estimates are negative for all three SATTs (true values 0.078, 0.114, 0.158). Logit PMLE is again more precise
+- **Uniform errors (p. C55), logit mean misspecified:** with a mild trend all estimators have very small biases and logit is the most precise; with strong trends logit has the larger bias (means 0.197, 0.243, 0.287 against SATTs of 0.125, 0.150, 0.174; POLS 0.111, 0.135, 0.160)
 - PT tests (event-study and heterogeneous trends) fail to detect misspecification of the linear model — rejection rates around 5% even when LPT is violated
 
 ### Nonnegative outcomes with staggered intervention (Section 5.2)
-- Poisson QMLE is clear winner when exponential mean is correct
+- Two designs, both with a correct exponential mean. Count outcome (p. C56), where Poisson QMLE is the clear winner:
 - **Poisson QMLE essentially unbiased** for all six SATTs
 - **Pooled OLS shows downward biases over 30%** in all cases, over 50% in some
 - **CS has less bias than POLS** but still very different from true SATTs
-- Poisson QMLE precision notably better than both alternatives (SDs 31-57% smaller than CS)
+- Poisson QMLE precision notably better than both alternatives (no figures in the article)
 - Event-study PT test rejects linear model 99.5% of the time; heterogeneous trends test rejects 99.9%
-- Corner solution case (`P(Y = 0) ≈ 0.37`): Poisson QMLE still essentially unbiased despite mass at zero
+- Corner solution case (`P(Y = 0) ≈ 0.37`): Poisson QMLE still essentially unbiased despite mass at zero, and POLS and CS "do just as well in terms of bias" (p. C56). Poisson is the most precise: for `τ_46`, the POLS and CS standard deviations are about 1.31 and 1.57 times as large
 
 ### Key takeaway
-The simulations demonstrate that **when the outcome is binary or count-valued, using the correct nonlinear link function produces dramatically better estimates** than linear methods. The improvement is both in bias (nonlinear: ~0; linear: up to 50% bias) and precision (nonlinear SEs 30-70% smaller).
+Where the nonlinear mean is correct (four designs), **the matching nonlinear model is essentially unbiased and more precise than the linear estimators in every design**. The linear estimators are strongly biased in two of the four (binary with strong trends, count) and essentially unbiased in the other two (binary with a mild trend, corner solution). The precision figures given in the article mean nonlinear standard errors about 31% (POLS) and 41% (CS) smaller at least in the mild-trend logit design, and standard deviations about 24% (POLS) and 36% (CS) smaller for one effect in the corner-solution design. Where the nonlinear mean is wrong, it can be the more biased one (uniform errors, strong trends).
 
 ---
 
