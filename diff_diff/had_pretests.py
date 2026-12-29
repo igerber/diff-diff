@@ -2828,8 +2828,8 @@ def _compose_verdict_event_study(
     if trends_lin:
         return (
             "QUG, joint pre-trends, and joint linearity diagnostics "
-            "fail-to-reject (only TWFE with unit-specific linear trends admissible "
-            "under Section 4 assumptions)"
+            "fail-to-reject (TWFE with unit-specific linear trends admissible under "
+            "Section 4 assumptions; TWFE without them not tested)"
         )
     return (
         "QUG, joint pre-trends, and joint linearity diagnostics "

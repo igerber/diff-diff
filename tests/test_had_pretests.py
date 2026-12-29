@@ -4947,7 +4947,8 @@ class TestJointPretestsTrendsLin:
             assert "assumption 7 net of unit-specific linear trends violated" in adjusted.verdict
             assert "heterogeneity bias net of unit-specific linear trends" in adjusted.verdict
         else:
-            assert "only TWFE with unit-specific linear trends admissible" in adjusted.verdict
+            assert "(TWFE with unit-specific linear trends admissible" in adjusted.verdict
+            assert "TWFE without them not tested" in adjusted.verdict
 
     def test_workflow_trends_lin_minimal_panel_skips_step2_gracefully(self):
         """Minimal valid trends_lin event-study panel: 4 periods, F=3
