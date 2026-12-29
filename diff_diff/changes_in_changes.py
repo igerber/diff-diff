@@ -46,7 +46,7 @@ treatment-on-the-controls (Theorem 3.2).
 """
 
 import warnings
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -226,6 +226,11 @@ _TIE_SHARE_WARN = 0.10
 # signals genuine conditional support/overlap failure (Melly-Santangelo Assumption 4).
 _ENVELOPE_SHARE_WARN = 0.10
 
+# Predicted conditional quantiles this close, relative to the terms they are the sum of,
+# are equal up to rounding. Between taus that share a fitted line they differ by up to
+# about 1e-14, between other taus by 1e-10 or more.
+_TIE_TOL = 1e-12
+
 # Minimum share of finite bootstrap replicate rows required to report SEs
 # (bootstrap_utils convention).
 _MIN_VALID_REPLICATE_SHARE = 0.5
@@ -358,7 +363,30 @@ def _design_matrix(x_cell: np.ndarray) -> np.ndarray:
     return np.column_stack([np.ones(x_cell.shape[0]), x_cell])
 
 
-def _fhat_eval(preds: np.ndarray, taus: np.ndarray, y: np.ndarray) -> np.ndarray:
+def _recentered(cells: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
+    """The cells with covariates measured from their treated pre-period mean, in units of spread.
+
+    Conditional quantiles do not depend on a covariate's level and units, but the digits the
+    solver has left for them do.
+    """
+    center = cells["x10"].mean(axis=0)
+    reach = np.abs(np.vstack([cells[k] for k in ("x00", "x01", "x10")]) - center).max(axis=0)
+    scale = np.where(reach > 0, reach, 1.0)
+    return {k: (v - center) / scale if k.startswith("x") else v for k, v in cells.items()}
+
+
+def _rounding(design: np.ndarray, coefs: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Largest difference, per row, of predictions and outcome that is put down to rounding.
+
+    It grows with the terms of ``x'b``, which can cancel.
+    """
+    terms = (np.abs(design) @ np.abs(coefs.T)).max(axis=1)
+    return _TIE_TOL * (terms + np.abs(y))
+
+
+def _fhat_eval(
+    preds: np.ndarray, taus: np.ndarray, y: np.ndarray, rounding: Union[np.ndarray, float] = 0.0
+) -> np.ndarray:
     """quantreg ``predict.rqs(type="Fhat", stepfun=TRUE)`` evaluated at ``y``.
 
     Verbatim port of the R construction (per observation): sort the 99
@@ -368,14 +396,26 @@ def _fhat_eval(preds: np.ndarray, taus: np.ndarray, y: np.ndarray) -> np.ndarray
     0), and the convention carries a deliberate one-step lag relative to the
     "natural" CDF assignment - do not "fix" it; ranks must land exactly on the
     values qte produces because the downstream Qhat lookup is knot-exact.
+
+    Neighbouring taus often share one fitted line, more so in small cells, and
+    the line passes through observations. Predictions within ``rounding`` of the
+    next one, or of the outcome, are therefore equal: equal ones are ordered by
+    tau, like ``order`` does with exact ties, and one equal to the outcome is not
+    above it.
     """
     n_obs = y.shape[0]
+    rounding = np.broadcast_to(rounding, n_obs)
     taus_ext = np.concatenate([taus[:1], taus])
     ranks = np.empty(n_obs)
     for i in range(n_obs):
         o = np.argsort(preds[i], kind="stable")
-        yvals = np.concatenate([taus_ext[:1], taus_ext[o]])
-        ranks[i] = yvals[np.searchsorted(preds[i][o], y[i], side="right")]
+        knots = preds[i][o]
+        below = np.searchsorted(knots, y[i] + rounding[i], side="right")
+        if below == 0:
+            ranks[i] = taus_ext[0]
+            continue
+        tied = np.concatenate([[0], np.cumsum(np.diff(knots) > rounding[i])])
+        ranks[i] = taus_ext[o[tied == tied[below - 1]].max()]
     return ranks
 
 
@@ -476,6 +516,7 @@ def _cic_point_cov(
     """
     if _uncovered(cells) is not None:
         return None
+    cells = _recentered(cells)
     coefs00 = _rq_fit(cells["y00"], cells["x00"], _QR_TAU_GRID)
     coefs01 = _rq_fit(cells["y01"], cells["x01"], _QR_TAU_GRID)
     if coefs00 is None or coefs01 is None:
@@ -483,12 +524,15 @@ def _cic_point_cov(
     x10_design = _design_matrix(cells["x10"])
     preds00 = x10_design @ coefs00.T
     preds01 = x10_design @ coefs01.T
-    ranks = _fhat_eval(preds00, _QR_TAU_GRID, cells["y10"])
+    rounding = _rounding(x10_design, coefs00, cells["y10"])
+    ranks = _fhat_eval(preds00, _QR_TAU_GRID, cells["y10"], rounding)
     y0t = _qhat_eval(preds01, _QR_TAU_GRID, ranks)
     att = float(np.mean(cells["y11"]) - np.mean(y0t))
     y0t_sorted = np.sort(y0t)
     qte = _quantile_type1(cells["y11"], quantiles) - _quantile_type1(y0t_sorted, quantiles)
-    envelope_flags = (cells["y10"] < preds00.min(axis=1)) | (cells["y10"] >= preds00.max(axis=1))
+    envelope_flags = (cells["y10"] < preds00.min(axis=1) - rounding) | (
+        cells["y10"] >= preds00.max(axis=1) - rounding
+    )
     return att, qte, y0t_sorted, envelope_flags
 
 
@@ -509,6 +553,7 @@ def _qdid_point_cov(
     """
     if _uncovered(cells) is not None:
         return None
+    cells = _recentered(cells)
     coefs00 = _rq_fit(cells["y00"], cells["x00"], _QR_TAU_GRID)
     coefs01 = _rq_fit(cells["y01"], cells["x01"], _QR_TAU_GRID)
     coefs10 = _rq_fit(cells["y10"], cells["x10"], _QR_TAU_GRID)
@@ -518,7 +563,8 @@ def _qdid_point_cov(
     preds10 = x10_design @ coefs10.T
     preds01 = x10_design @ coefs01.T
     preds00 = x10_design @ coefs00.T
-    ranks = _fhat_eval(preds10, _QR_TAU_GRID, cells["y10"])
+    rounding = _rounding(x10_design, coefs10, cells["y10"])
+    ranks = _fhat_eval(preds10, _QR_TAU_GRID, cells["y10"], rounding)
     y0t = (
         cells["y10"]
         + _qhat_eval(preds01, _QR_TAU_GRID, ranks)
