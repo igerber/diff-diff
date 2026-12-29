@@ -8,6 +8,8 @@
 - **The joint pretests of `HeterogeneousAdoptionDiD` with `trends_lin=True` accept periods in the
   other byte order** (`joint_pretrends_test`, `joint_homogeneity_test`,
   `did_had_pretest_workflow`), as the fit does; they raised pandas' "Big-endian buffer" error.
+- **`HeterogeneousAdoptionDiD` event studies accept whole-number periods stored as `object`** (input
+  contract IC-13); they were refused as a column without an order.
 
 ### Changed
 - **Event-time labels of `HeterogeneousAdoptionDiD` on periods more than one apart**: periods 2010,

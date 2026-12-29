@@ -3624,6 +3624,11 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         time_col = time
         unit_col = unit
         first_treat_col = first_treat
+        # Dates and ordered categoricals count positions, but have no elapsed time for a
+        # trend (docs/input-contract.md). With a survey design trends_lin is refused below.
+        ordered_only = not (trends_lin and survey_design is None)
+        if _input_boundary.holds_plain_numbers(data, time):
+            ordered_only = False
         # ---- mode selection ----
         # The panel shape is the only selector (two distinct periods ->
         # "overall"; more -> "event_study"); there is no mode keyword.
@@ -3635,9 +3640,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             unit_time=(unit, time),
             # Only the event study does arithmetic on the periods.
             labels=(time,) if _input_boundary.n_periods(data, time) > 2 else (),
-            # Dates and ordered categoricals count positions, but have no elapsed time for
-            # a trend (docs/input-contract.md). With a survey design trends_lin is refused below.
-            label_exempt=() if trends_lin and survey_design is None else ("IC-12", "IC-13"),
+            label_exempt=("IC-12", "IC-13") if ordered_only else (),
         )
 
         mode = _infer_aggregate_mode(data, time_col)

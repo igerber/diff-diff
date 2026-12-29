@@ -406,6 +406,15 @@ def _single_column(data: pd.DataFrame, name: Any) -> Optional[pd.Series]:
     return column
 
 
+def holds_plain_numbers(data: Any, name: Hashable) -> bool:
+    """Whether ``name`` is an ``object`` column of integers and floats, which IC-13 reads."""
+    column = _single_column(data, name) if isinstance(data, pd.DataFrame) else None
+    if column is None or column.dtype != object:
+        return False
+    held = pd.api.types.infer_dtype(column, skipna=True)
+    return held in ("integer", "floating", "mixed-integer-float")
+
+
 def n_periods(data: Any, time: Hashable) -> int:
     """Distinct periods in ``data``, for a fit whose label arithmetic depends on it.
 

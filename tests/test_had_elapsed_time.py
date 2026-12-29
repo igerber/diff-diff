@@ -127,6 +127,24 @@ class TestFit:
         assert result.event_times.tolist() == expected.event_times.tolist()
         np.testing.assert_array_equal(result.att, expected.att)
 
+    @pytest.mark.parametrize("trends_lin", [False, True])
+    @pytest.mark.parametrize("number", [int, float])
+    def test_whole_numbers_stored_as_objects(self, number, trends_lin):
+        """IC-13: such a column is read as a numeric one."""
+        panel = _panel([1, 2, 3, 5], 3, trend=1.0)
+        want, _ = _fit(panel, trends_lin)
+        stored = panel.assign(period=panel["period"].map(number).astype(object))
+        got, warned = _fit(stored, trends_lin)
+        assert len(warned) == 1
+        np.testing.assert_array_equal(got.event_times, want.event_times)
+        np.testing.assert_array_equal(got.att, want.att)
+        np.testing.assert_array_equal(got.se, want.se)
+
+    def test_text_periods_have_no_order(self):
+        panel = _panel([1, 2, 3, 4], 3)
+        with pytest.raises(ValueError, match="ordered time column"):
+            _fit(panel.assign(period=panel["period"].astype(str).astype(object)))
+
     def test_fractional_periods(self):
         """Refused where they would be event times; two periods are only told apart."""
         panel = _panel([1, 2, 3, 4], 3)
