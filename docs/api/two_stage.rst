@@ -11,6 +11,13 @@ differences in differences". The method:
    unit and period are linked through untreated observations
 3. Regresses residualized outcomes on treatment indicators (Stage 2)
 
+With ``covariates``, their coefficients also come from untreated observations. A treated
+observation whose covariates these do not help to predict, for example because a covariate
+moves only after treatment, is left out of Stage 2, with a warning.
+The model for the untreated outcome is linear in the
+covariates, which must be unrelated to the outcome's shocks in every period and not
+affected by treatment.
+
 Inference uses the GMM sandwich variance estimator from Butts & Gardner
 (2022) that correctly accounts for first-stage estimation uncertainty.
 Point estimates are identical to ImputationDiD (Borusyak et al. 2024);

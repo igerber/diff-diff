@@ -131,6 +131,14 @@ Bootstrap inference results for Efficient DiD.
    :undoc-members:
    :show-inheritance:
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+``fit()`` and ``aggregate()``. ``hausman_pretest()`` leaves out event times at which
+both the difference and its standard error are at that level.
+
 Example Usage
 -------------
 

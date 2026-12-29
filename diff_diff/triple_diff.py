@@ -59,6 +59,8 @@ from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
 from diff_diff.triple_diff_results import TripleDifferenceResults  # noqa: F401
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
+    outcome_scale,
     safe_inference,
     staggered_ddd_ctor_offenders,
     validate_anticipation,
@@ -759,6 +761,10 @@ class TripleDifference(
             df = max(df, 1)
 
         t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha, df=df)
+        in_fit = y if survey_weights is None else y[np.asarray(survey_weights) > 0]
+        screen = RoundingScreen(outcome_scale([in_fit]))
+        se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
+        screen.warn("TripleDifference", ("overall",))
 
         # Resolve cluster_name / n_clusters for Results metadata.
         # Under survey designs the survey block (PSU/strata/df) is the
@@ -807,6 +813,7 @@ class TripleDifference(
             # survey_metadata.df_survey, which resolve_inference_df reads first).
             df_inference=None if resolved_survey is not None else float(df),
         )
+        self.results_._headline_se_withheld = bool(screen.withheld)
 
         self.is_fitted_ = True
         return self.results_
