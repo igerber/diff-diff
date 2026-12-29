@@ -198,8 +198,8 @@ cluster=False - with
 DOF keep precedence under every value; "cluster" fails closed warn+NaN at
 G<=1 and is inert on unclustered/conley fits; "normal" is deliberate z at
 the fallback level everywhere. With one cluster or unit on the treated or comparison
-side no family and no df gives a usable SE: DiD, TWFE, StackedDiD, LPDiD and SunAbraham
-withhold it, except with replicate weights, which are not checked, and for a survey PSU
+side no family and no df gives a usable SE: DiD, TWFE, StackedDiD, LPDiD, SunAbraham,
+WooldridgeDiD, LWDiD (except the classical variance) and EfficientDiD withhold it, except with replicate weights, which are not checked, and for a survey PSU
 that the design fixes (a fully enumerated stratum, for example)
 (REGISTRY "Numerical conventions (all estimators)"). Per-surface residual-df definitions: the
 fit's `n_eff − K_full` (visible kept columns + absorbed rank where the
