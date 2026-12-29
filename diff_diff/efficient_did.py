@@ -75,7 +75,10 @@ from diff_diff.efficient_did_weights import (
     omega_zero_floor,
 )
 from diff_diff.utils import (
+    ROUNDING_SE_RTOL,
     ClusterArg,
+    outcome_scale,
+    rounding_screen_off,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -1573,6 +1576,19 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             bootstrap_results=bootstrap_results,
         )
         named = self.results_._withhold_lone_sides(warn=self._warn_lone_sides)
+        # The outcomes behind the estimated cells. PT-Post compares two periods per cell;
+        # the moments of PT-All use every period.
+        in_fit = np.zeros(outcome_wide.shape, dtype=bool)
+        estimated = [gt for gt, row in group_time_effects.items() if np.isfinite(row["effect"])]
+        if self.pt_assumption == "post":
+            for g, t in estimated:
+                periods = [period_to_col[t], period_to_col[g - 1 - self.anticipation]]
+                in_fit[np.ix_(never_treated_mask | cohort_masks[g], periods)] = True
+        else:
+            in_fit[never_treated_mask | np.isin(unit_cohorts, [g for g, _ in estimated])] = True
+        if self._unit_level_weights is not None:
+            in_fit[self._unit_level_weights <= 0] = False
+        self.results_._withhold_rounding(outcome_scale([outcome_wide[in_fit]]))
         for g in treatment_groups:
             if np.sum(cohort_masks[g]) < 2 and g not in named:
                 warnings.warn(
@@ -1743,7 +1759,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 try:
                     estimator = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs)
                     estimator._warn_lone_sides = False  # said once, below
-                    fits[assumption] = estimator.fit(**fit_kwargs, store_eif=True)
+                    with rounding_screen_off():  # the contrast is judged below
+                        fits[assumption] = estimator.fit(**fit_kwargs, store_eif=True)
                 except _NoEstimableCells:
                     fits[assumption] = None
             if fits["all"] is None or fits["post"] is None:
@@ -1983,10 +2000,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 _var_post = np.sum(eif_post_mat**2, axis=0) / (n_units**2)
             _scale = float(np.max(np.concatenate([_var_all, _var_post]))) if len(common_e) else 0.0
             _scale_arg = _scale if np.isfinite(_scale) else None
-            H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(
-                delta, cov_delta, scale=_scale_arg
-            )
-            if not finite_ok:
+            if not np.all(np.isfinite(cov_delta)):
                 warnings.warn(
                     "Hausman covariance matrix contains non-finite values. "
                     "The test is unreliable.",
@@ -2010,6 +2024,42 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     stacklevel=2,
                 )
                 return record.returned(_nan_result())
+            # What is left of a difference that is zero but for rounding, with a standard
+            # error at rounding level, is not evidence for or against either assumption.
+            level = outcome_scale(
+                r._aggregation_kit.bookkeeping["outcome_scale"] for r in (result_all, result_post)
+            )
+            cutoff = ROUNDING_SE_RTOL * (level or 0.0)
+            sd = np.sqrt(np.diag(cov_delta))
+            residue = (sd > 0) & (sd <= cutoff) & (np.abs(delta) <= cutoff)
+            if residue.any():
+                shown = ", ".join(str(e) for e, r in zip(common_e, residue) if r)
+                warnings.warn(
+                    "Hausman pretest: PT-All and PT-Post give the same estimate up to rounding, "
+                    "with a standard error of their difference at the rounding level of the "
+                    f"outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude), at event "
+                    f"time(s) {shown}. "
+                    + (
+                        "Nothing is left to test, so the result is inconclusive."
+                        if residue.all()
+                        else "The test uses the other event times."
+                    ),
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                # The result speaks only to the cohorts and event times still tested.
+                tested = {e for e, r in zip(common_e, residue) if not r}
+                cohorts_compared = tuple(
+                    float(g)
+                    for g in sorted(
+                        _post_cohorts({(g, t) for (g, t) in common_set if int(t - g) in tested})
+                    )
+                )
+                if residue.all():
+                    return record.returned(_nan_result())
+            H, effective_rank, p_value, _, _ = _hausman_quadratic_form(
+                delta[~residue], cov_delta[np.ix_(~residue, ~residue)], scale=_scale_arg
+            )
             if effective_rank == 0:
                 return record.returned(_nan_result())
             reject = p_value < alpha
@@ -2021,7 +2071,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     "es_post": [es_post[e][0] for e in common_e],
                     "delta": delta,
                 }
-            )
+            )[~residue].reset_index(drop=True)
 
             return record.returned(
                 HausmanPretestResult(

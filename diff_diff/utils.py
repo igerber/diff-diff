@@ -642,6 +642,11 @@ def outcome_scale(parts: Iterable[Any]) -> Optional[float]:
     return scale
 
 
+def _plain(key: Any) -> str:
+    """A label without the type of its numbers: ``(4, 2)``, not ``(np.int64(4), np.int64(2))``."""
+    return f"({', '.join(map(str, key))})" if isinstance(key, tuple) else str(key)
+
+
 #: What a withheld row is: (kind, key), e.g. ``("cell", (2004, 2005))``.
 ScreenLabel = Tuple[str, Any]
 
@@ -666,9 +671,14 @@ class RoundingScreen:
         "event_average": "the event-study average",
         "period": "period",
         "coefficient": "coefficient",
+        "quantile": "the effect at quantile",
+        "bad_control": "ATT_X(g,t)",
     }
 
-    def __init__(self, scale: Optional[float], always: bool = False) -> None:
+    def __init__(
+        self, scale: Optional[float], always: bool = False, column: str = "the outcome"
+    ) -> None:
+        self._column = column  # whose magnitude ``scale`` is
         self._silent = _SCREEN_OFF.get()
         self.scale = None if self._silent and not always else scale
         self.withheld: List[ScreenLabel] = []
@@ -723,7 +733,7 @@ class RoundingScreen:
         helper runs is reported at the user's call of that helper.
         """
         names = [
-            self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {key}"
+            self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {_plain(key)}"
             for kind, key in self.withheld
             if kind in kinds
         ]
@@ -737,11 +747,11 @@ class RoundingScreen:
         )
         warnings.warn(
             f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
-            f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
+            f"level of {self._column} (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
             f"{per_unit}), so SE, t-statistic, p-value and confidence interval are NaN: "
-            f"{shown}. The point estimates are unaffected. Usually the model explains the "
-            f"outcome exactly or the variance is zero by construction ({example}); if the "
-            f"outcome's level is very large relative to its variation, subtract a constant "
+            f"{shown}. The point estimates are unaffected. Usually the model explains "
+            f"{self._column} exactly or the variance is zero by construction ({example}); if "
+            f"its level is very large relative to its variation, subtract a constant "
             f"from it.",
             RuntimeWarning,
             stacklevel=stacklevel_outside_package(),

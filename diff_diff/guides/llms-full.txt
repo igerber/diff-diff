@@ -1851,7 +1851,9 @@ A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be to
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
 undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
-staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
+`EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD` (a withheld placebo SE makes its p-value NaN),
+`TROP` (`method="local"` needs `tol=1e-10` for it), `ChangesInChanges` (quantile effects included),
+`TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
 `ContinuousDiD` (dose curves included; the ACRT cutoff is in outcome units per dose)
 and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
 (with `survey_design=`, noiseless data can still give finite inference there).

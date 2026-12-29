@@ -36,6 +36,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
+from diff_diff.utils import RoundingScreen
 
 if TYPE_CHECKING:
     from diff_diff.efficient_did_bootstrap import EDiDBootstrapResults
@@ -414,6 +415,30 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             key[0] for (kind, key), s in lone.told.items() if kind == "cell" and s.side == "treated"
         }
 
+    def _withhold_rounding(self, scale: Optional[float]) -> None:
+        """Withhold standard errors at the rounding level of the outcome (called by ``fit()``).
+
+        Runs after :meth:`_withhold_lone_sides`: a row without inference is not named again.
+        """
+        assert self._aggregation_kit is not None
+        self._aggregation_kit.bookkeeping["outcome_scale"] = scale
+        screen = RoundingScreen(scale)
+        self.se, self.t_stat, self.p_value, self.conf_int = screen.scalar(
+            "overall", self.se, self.t_stat, self.p_value, self.conf_int
+        )
+        nan, boot = float("nan"), self.bootstrap_results
+        if screen.withheld:
+            self._headline_se_withheld = True
+            if boot is not None:
+                boot.overall_att_se = boot.overall_att_p_value = nan
+                boot.overall_att_ci = (nan, nan)
+                boot.bootstrap_distribution = None  # its spread is the withheld SE
+        for gt in screen.rows(self.group_time_effects, "cell"):
+            if boot is not None:
+                boot.group_time_ses[gt] = boot.group_time_p_values[gt] = nan
+                boot.group_time_cis[gt] = (nan, nan)
+        screen.warn("EfficientDiD", ("overall", "cell"))
+
     def _aggregate_compute(
         self, level: str, *, weights: Optional[str], balance_e: Optional[int]
     ) -> Any:
@@ -516,6 +541,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             unit_level_weights=bk["unit_level_weights"],
         )
         lone = self._lone_estimates()
+        screen = RoundingScreen(bk.get("outcome_scale"))  # older pickles have none
         if level == "group":
             effects = agg._aggregate_by_group(
                 bk["group_time_effects"],
@@ -535,6 +561,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             if lone is not None:
                 lone.withhold("group", effects)
                 lone.warn()
+            screen.rows(effects, "group")
+            screen.warn("EfficientDiD", ("group",))
             return self._group_effects_to_aggregation(effects, kit)
         # level == "event_study" (the mixin validated the vocabulary)
         es = agg._aggregate_event_study(
@@ -559,6 +587,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         if lone is not None:
             lone.withhold("event", es)
             lone.warn()
+        screen.rows(es, "event")
+        screen.warn("EfficientDiD", ("event",))
         # Carrier + shared builder: EDiD is a _from_relative_dict producer,
         # so the recomputed dict rides the same route as the fit-time
         # surface. The carrier's survey_metadata is a COPY whose df_survey

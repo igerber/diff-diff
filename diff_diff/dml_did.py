@@ -72,6 +72,7 @@ from diff_diff.linalg import _check_propensity_diagnostics
 from diff_diff.staggered import (
     _build_aggregation_kit,
     _cluster_robust_se_from_per_gt_if,
+    _contributing_outcomes,
     _nan_gt_entry,
     _observed_at,
 )
@@ -97,6 +98,8 @@ from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
 from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
+    outcome_scale,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -1418,6 +1421,32 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             else:
                 se = float(np.sqrt(np.mean(psi_bar**2) / n_cell))
         return se, df_survey
+
+    def _cell_scale(
+        self, precomputed: Dict[str, Any], influence: Dict[Any, Dict[str, Any]]
+    ) -> Optional[float]:
+        """The largest magnitude of the outcomes behind the estimated cells.
+
+        Controls without any influence, which the payload lists apart, count too.
+        """
+        cells = {
+            gt: {
+                **info,
+                "control_idx": np.concatenate(
+                    [info["control_idx"], info.get("no_influence_idx", info["control_idx"][:0])]
+                ),
+            }
+            for gt, info in influence.items()
+        }
+        return outcome_scale(
+            _contributing_outcomes(
+                {**precomputed, "survey_weights": precomputed.get("survey_weights")},
+                cells,
+                lambda g, t, periods: _select_base_period_impl(
+                    self.base_period, self.anticipation, g, t, periods
+                ),
+            )
+        )
 
     def _scatter_if_payload(
         self,
@@ -3148,6 +3177,23 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             if left_out:
                 _warn_reference_left_out("DMLDiD", left_out)
 
+        # Withhold inference at the rounding level of the outcome (as CallawaySantAnna):
+        # the analytical and the bootstrap inference each have their own screen.
+        _scale = self._cell_scale(precomputed, influence_func_info)
+        _screen = RoundingScreen(_scale)
+        _screen.rows(group_time_effects, "cell")
+        if bad_control_diagnostics:
+            _values = precomputed["bad_control_by_period"]
+            _matrix = np.empty_like(precomputed["outcome_matrix"], dtype=np.float64)
+            for _t, _col in precomputed["period_to_col"].items():
+                _matrix[:, _col] = _values[_t]
+            _bad = RoundingScreen(
+                self._cell_scale({**precomputed, "outcome_matrix": _matrix}, influence_func_info),
+                column="the bad control",
+            )
+            _bad.rows(bad_control_diagnostics, "bad_control")
+            _bad.warn("DMLDiD", ("bad_control",))
+
         # Overall ATT (simple aggregation over post-treatment finite cells).
         # overall_effective_df is non-None only when dropped replicates
         # strictly lower the design df (the shared _se_from_psi contract,
@@ -3176,6 +3222,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         overall_t_stat, overall_p_value, overall_conf_int = safe_inference(
             overall_att, overall_se, alpha=self.alpha, df=df_overall
         )
+        overall_se, overall_t_stat, overall_p_value, overall_conf_int = _screen.scalar(
+            "overall", overall_se, overall_t_stat, overall_p_value, overall_conf_int
+        )
 
         # Optional multiplier bootstrap (keyword form; aggregate=None is the
         # supported skip-the-event-study-prep input — post-fit aggregate()
@@ -3188,6 +3237,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # via precomputed["resolved_survey_unit"].
         bootstrap_results = None
         if self.n_bootstrap > 0:
+            _screen = RoundingScreen(_scale)
             bootstrap_results = self._run_multiplier_bootstrap(
                 group_time_effects,
                 influence_func_info,
@@ -3199,6 +3249,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 unit=unit,
                 precomputed=precomputed,
                 cband=self.cband,
+                rounding_screen=_screen,
             )
             if bootstrap_results is not None:
                 overall_se = bootstrap_results.overall_att_se
@@ -3226,6 +3277,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                                 df=None,
                             )
                             group_time_effects[gt_key]["t_stat"] = t_val
+
+        _screen.warn("DMLDiD", ("overall", "cell"))
 
         # Counts follow the units (rows) with an observed outcome (IC-03): with a
         # survey design the others stay in the design with zero weight.
@@ -3315,6 +3368,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             bootstrap_results=bootstrap_results,
             covariates=covariates,
         )
+        if results._aggregation_kit is not None:
+            results._aggregation_kit.bookkeeping["outcome_scale"] = _scale
+        results._headline_se_withheld = ("overall", None) in _screen.withheld
         self.results_ = results
         self.is_fitted_ = True
         return results

@@ -163,6 +163,14 @@ Treatment effects are **heterogeneous** per-observation residuals; ATT is their 
 Use ``method='local'`` for observation-specific weight optimization.
 Use ``method='global'`` for faster estimation with global weights.
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. With
+``method="local"`` and the default ``tol=1e-6``, the solver's own error is larger
+than that on data without noise, so inference stays finite; ``tol=1e-10`` avoids it.
+
 Non-absorbing (on/off) treatment
 --------------------------------
 

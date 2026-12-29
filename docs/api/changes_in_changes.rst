@@ -117,6 +117,14 @@ produced it).
       ~ChangesInChangesResults.to_dict
       ~ChangesInChangesResults.uniform_bands
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+the ATT and to every quantile effect; a withheld quantile takes no part in the
+critical value of ``uniform_bands()``.
+
 Example Usage
 -------------
 
