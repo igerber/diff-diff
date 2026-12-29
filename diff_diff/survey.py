@@ -1500,9 +1500,14 @@ def _warn_lonely_implicit_psu(
     in ``SurveyDesign.resolve()``, which sees neither the unit nor ``cluster=``.
     """
     # An explicit or injected PSU has been checked already
-    if design is not None and design.strata is not None and design.psu is None:
-        rows = np.arange(len(design.strata))
-        _warn_lonely_psu(design.strata, rows, design.lonely_psu, design.stratum_labels, stacklevel)
+    if design is None or design.strata is None or design.psu is not None:
+        return
+    # One count for all strata: _warn_lonely_psu scans every row once per stratum
+    strata, counts = np.unique(design.strata, return_counts=True)
+    alone = strata[counts == 1]
+    if len(alone):
+        rows = np.arange(len(alone))
+        _warn_lonely_psu(alone, rows, design.lonely_psu, design.stratum_labels, stacklevel)
 
 
 def _inject_cluster_as_psu(resolved, cluster_ids):
