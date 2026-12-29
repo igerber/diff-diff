@@ -1367,6 +1367,82 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
 # =============================================================================
 
 
+def _mask_zero_weight_doses(
+    data: pd.DataFrame,
+    dose_col: str,
+    time_col: str,
+    unit_col: str,
+    first_treat_col: Optional[str],
+    survey: Any,
+) -> pd.DataFrame:
+    """Give zero-weight units the dose path of a positive-weight unit.
+
+    A unit with weight 0 is outside the estimation domain, so its adoption
+    date and dose must not decide the panel contract. The returned copy is
+    for panel validation and aggregation only. Resolve the survey design on
+    the original data. Missing values stay missing.
+    """
+    weights_name = getattr(survey, "weights", None)
+    required = [dose_col, time_col, unit_col]
+    if first_treat_col is not None:
+        required.append(first_treat_col)
+    if not isinstance(weights_name, str) or not {weights_name, *required} <= set(data.columns):
+        return data
+    zero = data[weights_name].eq(0).groupby(data[unit_col], observed=True).transform("all")
+    zero = zero.fillna(False).astype(bool)
+    if not zero.any() or zero.all():
+        return data
+    # A donor treated in the last cohort: the masked units then look neither untreated
+    # nor like an earlier cohort, whatever the order or the index of the rows.
+    treated = data.loc[(~zero & (data[dose_col] > 0)).to_numpy(), [time_col, unit_col]]
+    if treated.empty:
+        return data
+    starts = treated.sort_values(time_col, kind="stable").drop_duplicates(unit_col)
+    periods = data[time_col].drop_duplicates().sort_values().tolist()
+    if first_treat_col is not None and len(periods) > 2:
+        # The event study's last-cohort filter drops earlier cohorts by itself, before the
+        # other checks. The two-period fit has no such filter. 0 means never treated, also
+        # when the periods start at 0.
+        earlier = [p for p in periods[: periods.index(starts[time_col].iloc[-1])] if p != 0]
+        zero &= ~data[first_treat_col].isin(earlier)
+    donor_rows = data.loc[(data[unit_col] == starts[unit_col].iloc[-1]).to_numpy()]
+    donor_dose = dict(zip(donor_rows[time_col], donor_rows[dose_col]))
+    out = data.copy(deep=False)
+    mapped = data[time_col].astype(object).map(donor_dose)
+    out[dose_col] = data[dose_col].mask(zero & data[dose_col].notna() & mapped.notna(), mapped)
+    if first_treat_col is not None:
+        out[first_treat_col] = data[first_treat_col].mask(
+            zero & data[first_treat_col].notna(), donor_rows[first_treat_col].iloc[0]
+        )
+    return out
+
+
+def _warn_periods_not_one_apart(
+    periods: List[Any], time_dtype: Any, time_col: str, trends_lin: bool, stacklevel: int
+) -> None:
+    """Warn that event times count periods where numeric labels are not one apart (#1324)."""
+    if not pd.api.types.is_numeric_dtype(time_dtype):
+        return
+    # Python numbers: a narrow dtype would round or overflow the differences.
+    periods = [np.asarray(p).item() for p in periods]
+    steps = {later - earlier for earlier, later in zip(periods, periods[1:])}
+    if steps <= {1}:
+        return
+    trend = (
+        " trends_lin=True treats every gap as equally long, so part of each unit's trend "
+        "stays in the estimates."
+        if trends_lin and len(steps) > 1
+        else ""
+    )
+    warnings.warn(
+        f"HeterogeneousAdoptionDiD: the periods in {time_col!r} are not one apart "
+        f"({', '.join(map(str, periods))}). Event times count periods, not the time between "
+        f"them: event time 1 is the next period in the data, however long the gap.{trend}",
+        UserWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
 def _is_later(time: pd.Series, a: Any, b: Any) -> bool:
     """Whether period ``a`` comes after ``b``; False for labels without an order (strings)."""
     if isinstance(time.dtype, pd.CategoricalDtype):
@@ -2306,8 +2382,10 @@ def _resolve_unit_survey_domain(
         raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
     kept_rows = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
     if kept_rows.all():
-        resolved = survey.resolve(data_filtered)
-        return _aggregate_unit_resolved_survey(data_filtered, resolved, unit_col), None
+        # On ``data``: in ``data_filtered`` the adoption dates of zero-weight units are
+        # masked, and a design column can be the adoption date.
+        resolved = survey.resolve(data)
+        return _aggregate_unit_resolved_survey(data, resolved, unit_col), None
     if survey.weights is not None and survey.weights not in data.columns:
         raise ValueError(f"Weight column '{survey.weights}' not found in data")
     # Unlike subpopulation(), take a weight name that no design, key or data
@@ -3753,8 +3831,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         cluster_arg = None if self.cluster is False else self.cluster  # False = no-op
 
         # ---- Validate panel contract ----
+        panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         t_pre, t_post = _validate_had_panel(
-            data, outcome_col, dose_col, time_col, unit_col, first_treat_col
+            panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
         # ---- Aggregate to unit-level first differences (no cluster yet) ----
@@ -3764,7 +3843,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # continuous (Phase 2a) bias_corrected_local_linear path consume the
         # extracted cluster IDs.
         d_arr, dy_arr, _, _ = _aggregate_first_difference(
-            data,
+            panel,
             outcome_col,
             dose_col,
             time_col,
@@ -3773,38 +3852,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             t_post,
             None,
         )
-
-        # ---- Extensive-margin / positive-untreated-mass warning (TODO L74) ----
-        # d_arr is the per-unit post-period dose D_{g,2} (D_{g,1}=0, so dD = D_2);
-        # exactly-zero entries are genuinely untreated units. The `== 0.0` test
-        # mirrors the qug_test `d == 0` convention (had_pretests.py). Fraction-only
-        # (no absolute floor); fires at/above the library-convention cutoff. See the
-        # _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC definition for the paper rationale.
-        # This runs on the overall path only: the event-study dispatch returns
-        # above, and the event-study path requires never-treated units (App. B.2).
-        n_zero = int((d_arr == 0.0).sum())
-        # design="mass_point" already uses the untreated units as the comparison group.
-        if (
-            design_arg != "mass_point"
-            and n_zero / d_arr.shape[0] >= _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC
-        ):
-            frac_zero = n_zero / d_arr.shape[0]
-            warnings.warn(
-                f"{n_zero}/{d_arr.shape[0]} units ({frac_zero:.0%}) have exactly-"
-                f"zero post-period dose. HeterogeneousAdoptionDiD targets a "
-                f"Weighted Average Slope under the assumption that all units "
-                f"receive a positive, heterogeneous dose with no genuine control "
-                f"group (de Chaisemartin et al. 2026, Section 2 / Assumption 3). A "
-                f"substantial untreated mass suggests a genuine extensive margin, "
-                f"where a standard DiD using the untreated units as controls, or "
-                f"design='mass_point', may be more appropriate. (The paper retains "
-                f"small untreated shares — e.g. 12/2954 in Garrett et al. — with nominal coverage; this "
-                f"warning fires only at/above a "
-                f"{_HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:.0%} library-convention "
-                f"cutoff.)",
-                UserWarning,
-                stacklevel=2,
-            )
 
         # Resolve survey/weights into per-unit weights + optional
         # ResolvedSurveyDesign (for PSU/strata/FPC composition).
@@ -3910,6 +3957,39 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 d_arr = d_arr[positive_mask]
                 dy_arr = dy_arr[positive_mask]
                 weights_unit = weights_unit[positive_mask]
+
+        # ---- Extensive-margin / positive-untreated-mass warning (TODO L74) ----
+        # d_arr is the per-unit post-period dose D_{g,2} (D_{g,1}=0, so dD = D_2);
+        # exactly-zero entries are genuinely untreated units. The `== 0.0` test
+        # mirrors the qug_test `d == 0` convention (had_pretests.py). Fraction-only
+        # (no absolute floor); fires at/above the library-convention cutoff. See the
+        # _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC definition for the paper rationale.
+        # Units with weight 0 are outside the domain and are not counted.
+        # This runs on the overall path only: the event-study dispatch returns
+        # above, and the event-study path requires never-treated units (App. B.2).
+        n_zero = int((d_arr == 0.0).sum())
+        # design="mass_point" already uses the untreated units as the comparison group.
+        if (
+            design_arg != "mass_point"
+            and n_zero / d_arr.shape[0] >= _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC
+        ):
+            frac_zero = n_zero / d_arr.shape[0]
+            warnings.warn(
+                f"{n_zero}/{d_arr.shape[0]} units ({frac_zero:.0%}) have exactly-"
+                f"zero post-period dose. HeterogeneousAdoptionDiD targets a "
+                f"Weighted Average Slope under the assumption that all units "
+                f"receive a positive, heterogeneous dose with no genuine control "
+                f"group (de Chaisemartin et al. 2026, Section 2 / Assumption 3). A "
+                f"substantial untreated mass suggests a genuine extensive margin, "
+                f"where a standard DiD using the untreated units as controls, or "
+                f"design='mass_point', may be more appropriate. (The paper retains "
+                f"small untreated shares — e.g. 12/2954 in Garrett et al. — with nominal coverage; this "
+                f"warning fires only at/above a "
+                f"{_HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:.0%} library-convention "
+                f"cutoff.)",
+                UserWarning,
+                stacklevel=2,
+            )
 
         n_obs = int(d_arr.shape[0])
         if n_obs < 3:
@@ -4639,8 +4719,12 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 )
 
         # ---- Validate multi-period panel and apply staggered filter ----
+        panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         F, t_pre_list, t_post_list, data_filtered, filter_info = _validate_had_panel_event_study(
-            data, outcome_col, dose_col, time_col, unit_col, first_treat_col
+            panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
+        )
+        _warn_periods_not_one_apart(
+            t_pre_list + t_post_list, data[time_col].dtype, time_col, trends_lin, stacklevel=3
         )
 
         # ---- Resolve the survey design. Units dropped by the staggered
@@ -4660,8 +4744,12 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             # supplied scale, not the resolver's mean=1 normalization).
             weight_col_name = getattr(survey, "weights", None)
             if isinstance(weight_col_name, str):
-                raw_row_w = np.asarray(data_filtered[weight_col_name], dtype=np.float64)
-                raw_weights_unit = _aggregate_unit_weights(data_filtered, raw_row_w, unit_col)
+                # From ``data``: the weight column can be one that is masked in ``panel``.
+                kept = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
+                raw_row_w = np.asarray(data.loc[kept, weight_col_name], dtype=np.float64)
+                raw_weights_unit = _aggregate_unit_weights(
+                    data.loc[kept, [unit_col]], raw_row_w, unit_col
+                )
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # ---- Aggregate to per-horizon first differences ----

@@ -22,6 +22,7 @@ import pandas as pd
 import diff_diff
 from diff_diff import (
     DifferenceInDifferences,
+    EfficientDiD,
     LPDiD,
     LWDiD,
     StackedDiD,
@@ -81,6 +82,10 @@ def _lwdid(df, common=False, **kw):
     return LWDiD(**kw).fit(df, "y", "unit", "t", treatment="on", **timing)
 
 
+def _edid(df, **kw):
+    return EfficientDiD(**kw).fit(df, "y", "unit", "t", "g")
+
+
 CONLEY = dict(
     vcov_type="conley", conley_coords=("lat", "lon"), conley_cutoff_km=100.0, conley_lag_cutoff=1
 )
@@ -106,6 +111,9 @@ FITS = {
     "LWDiD(classical, common, bootstrap)": lambda df: _lwdid(
         df, True, vcov_type="classical", n_bootstrap=100, seed=1
     ),
+    "EfficientDiD": lambda df: _edid(df),
+    "EfficientDiD(pt_assumption='post')": lambda df: _edid(df, pt_assumption="post"),
+    "EfficientDiD(n_bootstrap=100)": lambda df: _edid(df, n_bootstrap=100, seed=1),
 }
 
 
@@ -119,6 +127,11 @@ STAGGERED = {
     "WooldridgeDiD, overall": lambda df: _etwfe(df),
     "LWDiD(hc1), first cohort's cell": lambda df: _staggered_cell(_lwdid(df).cohort_time_effects),
     "LWDiD(hc1), overall": lambda df: _lwdid(df),
+    "EfficientDiD, overall": lambda df: _edid(df),
+    "EfficientDiD('post'), overall": lambda df: _edid(df, pt_assumption="post"),
+    "EfficientDiD('post'), first cohort's cell": lambda df: _staggered_cell(
+        _edid(df, pt_assumption="post").group_time_effects
+    ),
 }
 
 
@@ -133,7 +146,7 @@ def cell(task):
             else:
                 r = FITS[name](panel(*SIDES[sizes], seed))
             if isinstance(r, dict):
-                out.append((r["att"], r["se"], r["p_value"]))
+                out.append((r.get("att", r.get("effect")), r["se"], r["p_value"]))
             else:
                 out.append((r.att, r.se, r.p_value))
     att, se, p = np.array(out, dtype=float).T

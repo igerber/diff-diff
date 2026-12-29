@@ -366,7 +366,11 @@ Continuous Treatment DiD
 
 - **Callaway, B., Goodman-Bacon, A., & Sant'Anna, P. H. C. (2024).** "Difference-in-Differences with a Continuous Treatment." *NBER Working Paper* 32117. https://www.nber.org/papers/w32117
 
-  Primary source for ATT(d), ACRT, dose-response curves, and B-spline flexibility implemented in our ``ContinuousDiD`` class.
+  Primary source for ATT(d), ACRT, dose-response curves, and B-spline flexibility implemented in our ``ContinuousDiD`` class. Its supplementary appendix SE.3 gives the conditional assumptions behind ``covariates=``.
+
+- **Hettinger, G., Lee, Y., & Mitra, N. (2025).** "Multiply robust difference-in-differences estimation of causal effect curves for continuous exposures." *Biometrics*, 81(1), ujaf015. https://doi.org/10.1093/biomtc/ujaf015 (arXiv:2401.14355)
+
+  Averages the effect of a dose over the covariates of the treated, the target of ``ContinuousDiD``'s dose curve with ``covariates=`` (Theorem 1).
 
 Heterogeneous Adoption (No-Untreated Designs)
 ---------------------------------------------

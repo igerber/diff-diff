@@ -378,12 +378,16 @@ class SyntheticControl(BaseEstimator):
         # this the rank could depend on list presentation rather than on assignment.
         donor_ids = [u for u in Y.columns if u != treated_id]
         Z1 = Y.loc[pre_periods, treated_id].to_numpy(dtype=float)
-        Z0 = Y.loc[pre_periods, donor_ids].to_numpy(dtype=float)  # (n_pre, J)
+        Z0 = Y.loc[pre_periods, _input_boundary._labels_like(donor_ids, Y.columns)].to_numpy(
+            dtype=float
+        )  # (n_pre, J)
 
         # Fail closed on non-finite outcomes for the treated/donor panel: NaN/inf in
         # the outcome would silently propagate into the gap path / ATT (and into Z for
         # the nested objective).
-        outcome_block = Y.loc[all_periods, [treated_id] + donor_ids].to_numpy(dtype=float)
+        outcome_block = Y.loc[
+            all_periods, _input_boundary._labels_like([treated_id] + donor_ids, Y.columns)
+        ].to_numpy(dtype=float)
         if not np.all(np.isfinite(outcome_block)):
             raise ValueError(
                 f"Outcome {outcome!r} contains non-finite (NaN/inf) values for the "
@@ -1053,13 +1057,14 @@ def _build_predictor_matrix(
     for i, spec in enumerate(specs):
         pv = pivots[spec.var]
         block = pv.loc[spec.periods]  # rows: periods, cols: units
+        donors = block[_input_boundary._labels_like(donor_ids, block.columns)]
         if spec.op == "identity":
             X1[i] = float(block[treated_id].iloc[0])
-            X0[i, :] = block[donor_ids].iloc[0].to_numpy(dtype=float)
+            X0[i, :] = donors.iloc[0].to_numpy(dtype=float)
         else:
             op_func = _OP_FUNCS[spec.op]
             X1[i] = float(op_func(block[treated_id].to_numpy(dtype=float)))
-            X0[i, :] = op_func(block[donor_ids].to_numpy(dtype=float), axis=0)
+            X0[i, :] = op_func(donors.to_numpy(dtype=float), axis=0)
         labels.append(spec.label)
 
     return X1, X0, labels
@@ -1738,7 +1743,9 @@ def _compute_gap_path(
 ) -> Dict[Any, float]:
     """Period-keyed gap path ``α̂_1t = Y_1t − Σ_j w_j Y_jt`` over all periods."""
     treated_series = Y.loc[all_periods, treated_id].to_numpy(dtype=float)
-    donor_block = Y.loc[all_periods, donor_ids].to_numpy(dtype=float)  # (T, J)
+    donor_block = Y.loc[all_periods, _input_boundary._labels_like(donor_ids, Y.columns)].to_numpy(
+        dtype=float
+    )
     synthetic = donor_block @ w
     gaps = treated_series - synthetic
     return {period: float(g) for period, g in zip(all_periods, gaps)}
@@ -2220,7 +2227,9 @@ def _placebo_fit_unit(
         X1s, X0s, _ = _standardize(X1, X0, snap.standardize)
     Y = snap.pivots[snap.outcome]
     Z1 = Y.loc[snap.pre_periods, unit].to_numpy(dtype=float)
-    Z0 = Y.loc[snap.pre_periods, donor_pool].to_numpy(dtype=float)
+    Z0 = Y.loc[snap.pre_periods, _input_boundary._labels_like(donor_pool, Y.columns)].to_numpy(
+        dtype=float
+    )
     # ``outer_converged`` is trivially True when there is no outer V search (custom
     # V or a single-donor degenerate pool). ``infeasible_reason`` is set to
     # ``"infeasible"`` only by the cv path's structural sentinel (below); every other
@@ -2485,7 +2494,9 @@ def _sparse_search_size(snap: "_SyntheticControlFitSnapshot", size: int) -> Dict
     # Pre-period treated + donor OUTCOMES for ranking (uniform-outcome MSPE — the SC pre-fit
     # metric that the reported pre_rmspe uses; the pre-period gaps equal this residual).
     Z1_pre = Y.loc[pre_periods, snap.treated_id].to_numpy(dtype=float)  # (T0,)
-    Z0_pre_all = Y.loc[pre_periods, donor_ids].to_numpy(dtype=float)  # (T0, J)
+    Z0_pre_all = Y.loc[pre_periods, _input_boundary._labels_like(donor_ids, Y.columns)].to_numpy(
+        dtype=float
+    )  # (T0, J)
 
     n_eval = 0
     n_failed = 0
