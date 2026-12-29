@@ -169,7 +169,8 @@ on simulated data without noise. It is reported as NaN with its t-statistic,
 p-value and confidence interval, and one ``RuntimeWarning`` names the affected
 estimates. The point estimates are kept. With
 ``method="local"`` and the default ``tol=1e-6``, the solver's own error is larger
-than that on data without noise, so inference stays finite; ``tol=1e-10`` avoids it.
+than that on data without noise, so inference stays finite. ``tol`` is an absolute
+number in units of the outcome: about ``1e-12`` of its largest magnitude avoids it.
 
 Non-absorbing (on/off) treatment
 --------------------------------

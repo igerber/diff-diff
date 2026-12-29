@@ -301,7 +301,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   Limits:
   - `TROP(method="local")` stops at an absolute tolerance (`tol`, default `1e-6`), so on
     data without noise its standard error is about `1e-8`, above the cutoff, and inference is
-    not withheld. With `tol=1e-10` it is.
+    not withheld. `tol` is in units of the outcome: with about `1e-12` of the
+    outcome's largest magnitude it is withheld, while a fixed `1e-10` is enough for outcomes near
+    20 and not for outcomes near 2.
   - A genuine standard error below the cutoff is withheld too: a level about `1e11` times
     the noise, or less with very many observations. Subtracting a constant from the
     outcome brings it back.

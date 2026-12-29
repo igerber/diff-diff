@@ -1327,6 +1327,31 @@ class TestOneEffectDetails:
         result, found = caught(lambda: run(data, survey_design=design))
         assert not found and np.isfinite(result.p_value)
 
+    @pytest.mark.parametrize("factor", [1e-3, 0.1, 1.0, 1e3])
+    def test_trop_local_tolerance_is_in_units_of_the_outcome(self, factor):
+        """The same fit in other units needs a ``tol`` in those units."""
+        data = block_panel("no_effect")
+        data["y"] *= factor
+
+        def run(tol):
+            grids = {"lambda_unit_grid": [0.1 / factor], "lambda_nn_grid": [0.1 * factor]}
+            est = dd.TROP(n_bootstrap=20, seed=1, tol=tol, lambda_time_grid=[0.1], **grids)
+            return caught(lambda: est.fit(data, "y", "d", "unit", "period"))
+
+        result, found = run(1e-12 * data["y"].abs().max())
+        assert len(found) == 1 and np.isnan(result.p_value)
+        if factor < 1:  # a known limit: the solver's error is above the cutoff
+            result, found = run(1e-10)
+            assert not found and result.se > 0
+
+    @pytest.mark.parametrize("method", ["local", "global"])
+    def test_business_report_of_a_withheld_trop_fit(self, method):
+        result, _ = caught(lambda: trop(method)(block_panel("effect")))
+        report = dd.BusinessReport(result, alpha=0.10, auto_diagnostics=False).to_dict()
+        text = " ".join(str(c) for c in report["caveats"])
+        assert "bootstrap inference and stored no confidence interval" in text
+        assert "analytical" not in text and "95%" not in text
+
     def test_screen_off(self):
         with rounding_screen_off():
             result, found = caught(lambda: ddd("dr", cluster="cl")(two_by_two("effect")))

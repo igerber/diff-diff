@@ -122,8 +122,9 @@ outcome's largest magnitude cannot be told apart from floating-point rounding, a
 on simulated data without noise. It is reported as NaN with its t-statistic,
 p-value and confidence interval, and one ``RuntimeWarning`` names the affected
 estimates. The point estimates are kept. This applies to
-the ATT and to every quantile effect; a withheld quantile takes no part in the
-critical value of ``uniform_bands()``.
+the ATT and to every quantile effect; a withheld quantile is left out of the
+maximum behind the critical value of ``uniform_bands()``. If the interquartile range
+of its draws is 0, the other quantiles are still scaled by their standard deviations.
 
 Example Usage
 -------------
