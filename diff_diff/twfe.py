@@ -18,7 +18,7 @@ from diff_diff._lone_clusters import sampling_levels, two_by_two
 from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
-from diff_diff.linalg import LinearRegression
+from diff_diff.linalg import LinearRegression, _unidentified_effects
 from diff_diff.results import DiDResults
 from diff_diff.results_base import EventStudyResults, _from_event_study_payload
 from diff_diff.utils import (
@@ -296,7 +296,12 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             static mode without ``vcov_type="conley"``; if ``post=`` is passed in
             event-study mode; if ``spec="within"`` lacks ``unit=``; or if
             ``inference="wild_bootstrap"`` is combined with event-study mode
-            (the wild cluster bootstrap covers the static ATT only).
+            (the wild cluster bootstrap covers the static ATT only). In static
+            mode also if the treatment effect is not identified because the
+            fixed effects or a covariate duplicate it, alone or together with
+            other columns, whatever ``rank_deficient_action``. In event-study
+            mode the affected periods are NaN instead, with one ``UserWarning``
+            unless ``rank_deficient_action="silent"`` (``"error"`` raises).
         """
         # Fit-time re-check of the shared cluster contract (str | None | False,
         # [M-155]): __init__ and set_params validate eagerly, so this only
@@ -876,19 +881,21 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             ]
 
             # Determine the source of collinearity for better error message
-            if att_idx in dropped_indices:
-                # Treatment coefficient is unidentified
+            if _unidentified_effects(X, coefficients, [att_idx], survey_weights)[0]:
+                # Treatment coefficient is unidentified: its column was dropped, or
+                # the solver dropped a duplicate of it and kept the sum of both effects
                 raise ValueError(
                     f"Treatment effect cannot be identified due to collinearity. "
                     f"Dropped columns: {', '.join(dropped_names)}. "
                     "This can happen when: (1) treatment is perfectly collinear with "
                     "unit/time fixed effects, (2) all treated units are treated in all "
-                    "periods, or (3) a covariate is collinear with the treatment indicator. "
+                    "periods, or (3) a covariate is collinear with the treatment indicator, "
+                    "alone or together with other columns. "
                     "Check your data structure and model specification."
                 )
             else:
-                # Only covariates are dropped - this is a warning, not an error
-                # The ATT can still be estimated
+                # The dropped columns do not involve the treatment - this is a warning,
+                # not an error. The ATT can still be estimated
                 # Respect rank_deficient_action setting for warning
                 if self.rank_deficient_action == "warn":
                     warnings.warn(

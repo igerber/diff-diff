@@ -1200,19 +1200,22 @@ class TestSingleClusterGroup:
             assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
             assert not _variance_warnings(caught)
 
-    def test_ipw_unconditional_fallback_not_flagged(self):
-        # Two positive-weight rows per group and wave, and dummies that tell the
-        # rows apart: the pooled logit fails and pscore_fallback="unconditional"
-        # drops the covariates, so the comparison designs' leverage is
+    def test_ipw_unconditional_fallback_not_flagged(self, monkeypatch):
+        # Two positive-weight rows per group and wave, and a dummy that tells the
+        # two apart: when the pooled logit fails, pscore_fallback="unconditional"
+        # drops the covariates, so the comparison designs' leverage (1) is
         # irrelevant and the cell matches the fit without covariates.
+
+        def fail(*args, **kwargs):
+            raise np.linalg.LinAlgError("no solution")
+
+        monkeypatch.setattr("diff_diff.staggered.solve_logit", fail)
         rows = []
         uid = 0
         for t in (1, 2):
             for g in (2, 0):
                 for j in range(2):
-                    d = [0] * 7
-                    if uid < 7:
-                        d[uid] = 1
+                    d = [j] + [0] * 6
                     y = float(uid % 3) + (3.0 if g and t == 2 else 0.0) + 0.5 * j
                     rows.append(
                         dict(unit=uid, period=t, first_treat=g, w=1.0, y=y)

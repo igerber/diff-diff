@@ -44,6 +44,7 @@ from typing import Optional
 
 import numpy as np
 
+from diff_diff._covariate_support import treatment_is_combination
 from diff_diff._lone_clusters import lone_arm, warn_lone_sides
 from diff_diff.linalg import solve_ols
 from diff_diff.results_base import _coverage_pct
@@ -180,7 +181,8 @@ def wild_cluster_bootstrap(
     ------
     ValueError
         On incompatible shapes, an invalid ``weight_type``, non-finite
-        controls, or fewer than 2 clusters.
+        controls, fewer than 2 clusters, or treatment that is a combination of
+        the controls, so that its effect is not identified.
 
     Examples
     --------
@@ -301,6 +303,13 @@ def wild_cluster_bootstrap(
     # returned a finite minimum-norm treatment coefficient when a control
     # duplicated the treatment column, so an unidentified ATT was reported
     # with finite bootstrap inference).
+    if controls is not None and treatment_is_combination(treatment, controls):
+        raise ValueError(
+            "The treatment coefficient is not identified: treatment is a combination "
+            "of the controls (e.g. all treated units in a region without control "
+            "units). Merge categories or leave out the control before running the "
+            "wild cluster bootstrap."
+        )
     beta_hat, resid, _ = solve_ols(X, y)
     if not np.isfinite(beta_hat[1]):
         raise ValueError(

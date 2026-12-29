@@ -2652,38 +2652,32 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 _power_measured_limited,
                 _power_not_tiered_clause,
                 _power_tier_sentence,
+                _pt_non_rejection,
             )
 
             shape = pt.get("power_violation_type")
+            finding = f"{subject} {_pt_non_rejection(method, tier)}{jp_phrase}"
             if tier == "well_powered":
-                sentences.append(
-                    f"{subject} are consistent with parallel trends{jp_phrase}. "
-                    + _power_tier_sentence(tier, pt, shape)
-                )
+                sentences.append(f"{finding}. " + _power_tier_sentence(tier, pt, shape))
             elif tier == "moderately_powered":
                 sentences.append(
-                    f"{subject} do not reject parallel trends{jp_phrase}. "
-                    + _power_tier_sentence(tier, pt, shape)
-                    + sens_tail_see_bounded
+                    f"{finding}. " + _power_tier_sentence(tier, pt, shape) + sens_tail_see_bounded
                 )
             elif pt.get("tier_reason_code") == "zero_benchmark":
                 from diff_diff.diagnostic_report import _zero_benchmark_sentence
 
                 sentences.append(
-                    f"{subject} do not reject parallel trends{jp_phrase}. "
-                    + _zero_benchmark_sentence(pt)
-                    + sens_tail_see_reliable
+                    f"{finding}. " + _zero_benchmark_sentence(pt) + sens_tail_see_reliable
                 )
             elif pt.get("power_status") == "ran" and _power_measured_limited(tier, pt):
                 sentences.append(
-                    f"{subject} do not reject parallel trends{jp_phrase}, and a non-rejection "
-                    "does not prove the assumption. "
+                    f"{finding}, and a non-rejection does not prove the assumption. "
                     + _power_tier_sentence(tier, pt, shape)
                     + sens_tail_see_reliable
                 )
             else:
                 sentences.append(
-                    f"{subject} do not reject parallel trends{jp_phrase}, but "
+                    f"{finding}, but "
                     + _power_not_tiered_clause(pt, pt.get("power_status") == "ran")
                     + " — a non-rejection does not prove the assumption."
                     + sens_tail_see_reliable

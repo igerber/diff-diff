@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Un
 import numpy as np
 import pandas as pd
 
+from diff_diff._covariate_support import UNCOVERED_COVARIATES
 from diff_diff._working_names import _unused_name
 from diff_diff.linalg import solve_ols
 from diff_diff.twfe_weights_results import (
@@ -74,11 +75,14 @@ _TYPES = ATTGTWeightsResult.LEVELS
 
 # ``skip_reason`` values CS / DMLDiD emit for cells they structurally could not
 # form: no base period under the anticipation window (``missing_period``), no
-# comparison units (``zero_treated_control``), or zero survey mass
-# (``zero_weight_mass``). A cohort whose only gaps carry these reasons is
+# comparison units (``zero_treated_control``), zero survey mass
+# (``zero_weight_mass``), or comparison units that do not cover the covariates
+# of the treated units (``uncovered_covariates``). A cohort whose only gaps carry these reasons is
 # handled the way ``aggregate()`` handles it - dropped when it has no estimable
 # post cell, otherwise averaged over the cells it has; any other gap fails closed.
-_STRUCTURAL_REASONS = frozenset({"missing_period", "zero_treated_control", "zero_weight_mass"})
+_STRUCTURAL_REASONS = frozenset(
+    {"missing_period", "zero_treated_control", "zero_weight_mass", UNCOVERED_COVARIATES}
+)
 
 
 def _is_never(values: np.ndarray) -> np.ndarray:
@@ -687,8 +691,11 @@ def attgt_weights(
     absent* when its ``skip_reason`` is one of ``missing_period`` (no base
     period under the anticipation window - R ``did``'s first-period drop),
     ``zero_treated_control`` (no comparison units, as under
-    ``control_group="not_yet_treated"`` for the last cohorts) or
-    ``zero_weight_mass`` (zero survey mass in the cell). Then:
+    ``control_group="not_yet_treated"`` for the last cohorts),
+    ``zero_weight_mass`` (zero survey mass in the cell) or
+    ``uncovered_covariates`` (the comparison units do not cover the covariates
+    of the treated units; ``type="twfe"`` refuses it, because it marks a
+    covariate-adjusted fit). Then:
 
     * A cohort with NO estimable post-treatment cell, every missing post cell
       of which is structurally absent, is dropped from the table AND from the
@@ -815,6 +822,14 @@ def attgt_weights(
         base_period = getattr(results, "base_period", None)
         has_skip_reasons = True
 
+    if type == "twfe" and UNCOVERED_COVARIATES in skipped.values():
+        raise ValueError(
+            "type='twfe' requires an ATT(g,t) fit without covariates, but the frame "
+            f"has cells with skip_reason {UNCOVERED_COVARIATES!r}, which only a "
+            "covariate-adjusted fit has. Refit without covariates, or use "
+            "type='overall' or 'simple'."
+        )
+
     _validate_cohort_labels(cohorts, what="first_treat")
     grid = _positional_grid(periods)
     n_periods = len(grid)
@@ -910,7 +925,8 @@ def attgt_weights(
                 "post-treatment cell, and their missing post cell(s) do not all "
                 "carry a structural skip_reason (one of "
                 f"{sorted(_STRUCTURAL_REASONS)!r}: no base period under the "
-                "anticipation window, no comparison units, or zero survey mass). "
+                "anticipation window, no comparison units, zero survey mass, or "
+                "covariates the comparison units do not cover). "
                 "A cohort is only dropped when the estimator itself could not "
                 "form any of its post cells; blanking a mid cohort's effects is "
                 "not that, so it fails closed instead of silently leaving the "
@@ -992,8 +1008,8 @@ def attgt_weights(
         warnings.warn(
             f"{len(structurally_absent)} post-treatment cell(s) {structurally_absent[:6]!r} "
             f"could not be estimated (skip_reason {sorted(absent_reasons)!r}: no "
-            "comparison units, no base period under the anticipation window, or "
-            "zero survey mass) and are treated as structurally absent: "
+            "comparison units, no base period under the anticipation window, "
+            "zero survey mass, or covariates the comparison units do not cover) and are treated as structurally absent: "
             f"type={type!r} averages over each cohort's AVAILABLE post cells, as "
             "R aggte() and results.aggregate() do",
             UserWarning,

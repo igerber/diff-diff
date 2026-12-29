@@ -646,7 +646,7 @@ class BaconDecomposition(BaseEstimator):
 
         # Check for balanced panel
         periods_per_unit = df.groupby(unit)[time].count()
-        if periods_per_unit.nunique() > 1:
+        if (periods_per_unit < df[time].nunique()).any():
             warnings.warn(
                 "Unbalanced panel detected. Bacon decomposition assumes "
                 "balanced panels. Results may be inaccurate.",

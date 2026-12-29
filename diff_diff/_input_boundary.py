@@ -22,7 +22,8 @@ IC-19 (labels are whole numbers below ``2**53``, the never-treated markers are `
 and ``+inf``, and unevenly spaced periods give a warning). The unit and time columns a
 fit groups by (``unit_time=`` or ``key_columns=``) are read into storage pandas can
 group (IC-07, IC-10): ``float16`` becomes ``float64`` and a non-native byte order
-becomes native, with the values unchanged.
+becomes native, with the values unchanged. Fits that pass ``fe_covariates`` refuse
+the fixed-effect keys as covariates (IC-25).
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
@@ -61,6 +62,7 @@ def check_inputs(
     negative_cohorts: bool = False,
     key_columns: Iterable[Hashable] = (),
     unit: Optional[Hashable] = None,
+    fe_covariates: Optional[List[str]] = None,
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -116,6 +118,9 @@ def check_inputs(
         The column that identifies units, when the fit uses one and does not pass
         ``unit_time`` (whose first column is the unit). A unit column stored as a
         pandas Sparse column is refused (IC-07).
+    fe_covariates : list of str, optional
+        Covariates for a fit whose fixed effects absorb the grouping keys. Passing
+        this list refuses names from ``key_columns`` or ``unit_time`` (IC-25).
 
     Returns
     -------
@@ -135,12 +140,13 @@ def check_inputs(
         outcome holds a missing or infinite value that is not exempt (IC-03), or a
         (unit, time) pair repeats (IC-09). A label is missing, infinite, fractional,
         too large, or a cohort code the contract refuses (IC-11, IC-15, IC-19). Also
-        raised for an unknown ``missing_outcome`` or ``label_exempt`` entry.
+        raised for a fixed-effect key in the covariates (IC-25) or an unknown
+        ``missing_outcome`` or ``label_exempt`` entry.
 
     Notes
     -----
-    The order is the label clauses, IC-09, then IC-01 to IC-03, so a duplicate row whose copy
-    has a missing outcome is reported as a duplicate. An unhashable, absent or
+    The order is the label clauses, IC-09, IC-25, then IC-01 to IC-03, so a duplicate row
+    whose copy has a missing outcome is reported as a duplicate. An unhashable, absent or
     repeated column name is skipped: the estimator's own checks report it.
     """
     if missing_outcome not in ("refuse", "unobserved"):
@@ -170,6 +176,13 @@ def check_inputs(
     if unit_time is not None:
         data = _drop_unused_unit_categories(data, unit_time[0])
         _check_unique_keys(data, unit_time, owner=owner, out_of_sample=out_of_sample)
+    if fe_covariates:
+        overlap = [name for name in keys if name in fe_covariates]
+        if overlap:
+            raise ValueError(
+                f"{owner}: Remove {overlap} from covariates. Unit and time fixed effects "
+                "already account for these columns."
+            )
     if outcome is None:
         return data
     column = _single_column(data, outcome)
@@ -357,6 +370,15 @@ def _refuse_sparse_unit(data: pd.DataFrame, unit: Optional[Hashable], *, owner: 
         "Converting the Sparse column itself can change IDs: in a float16 column, "
         "for example, the fill value can round onto another unit's ID."
     )
+
+
+def _labels_like(labels: List[Any], index: pd.Index) -> pd.Index:
+    """``labels`` in the type of ``index``, for a lookup in it (IC-07).
+
+    As a plain list, small integers next to integers above ``2**63`` become ``float64``,
+    which rounds neighbouring labels to the same number.
+    """
+    return pd.Index(labels, dtype=index.dtype, tupleize_cols=False)
 
 
 def _drop_unused_unit_categories(data: pd.DataFrame, unit: Hashable) -> pd.DataFrame:

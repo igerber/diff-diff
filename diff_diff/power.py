@@ -999,11 +999,14 @@ class PowerResults(Diagnostic):
     power : float
         Statistical power (probability of rejecting H0 when effect exists).
     mde : float
-        Minimum detectable effect size.
+        Minimum detectable effect, as a size: positive also for
+        ``alternative="less"``.
     required_n : int
         Required total sample size (treated + control).
     effect_size : float
-        Effect size used in calculation.
+        Effect used in the calculation, with its sign. From
+        ``PowerAnalysis.mde()`` it is ``mde``, or ``-mde`` for
+        ``alternative="less"``.
     alpha : float
         Significance level.
     alternative : str
@@ -1354,7 +1357,9 @@ class PowerAnalysis:
     power : float, default=0.80
         Target statistical power.
     alternative : str, default='two-sided'
-        Alternative hypothesis: 'two-sided', 'greater', or 'less'.
+        Alternative hypothesis: 'two-sided', 'greater', or 'less'. 'less' is a
+        test for a decrease: effects are negative, while the minimum detectable
+        effect stays a positive size.
 
     Examples
     --------
@@ -1380,9 +1385,11 @@ class PowerAnalysis:
     The power calculations are based on the variance of the DiD estimator.
 
     Critical values use the **normal (z)** distribution following Bloom (1995):
-    ``MDE = (z_{1-alpha/2} + z_{kappa}) * SE``, with kappa the target power.
-    This is a large-sample approximation to Burlig et al.'s t-based multiplier (their Eq. 1) and is
-    mildly anti-conservative for very small numbers of units.
+    ``MDE = (z_{1-alpha/2} + z_{kappa}) * SE`` for a two-sided test, with kappa the target power
+    (``z_{1-alpha}`` replaces ``z_{1-alpha/2}`` for a one-sided test). The two-sided form leaves out
+    the chance of rejecting in the wrong direction, which is negligible at the usual target power.
+    The normal distribution is a large-sample approximation to Burlig et al.'s t-based multiplier
+    (their Eq. 1) and is mildly anti-conservative for very small numbers of units.
 
     The variance is the **within-unit equicorrelated special case of Burlig,
     Preonas & Woerman (2020), Eq. 2** (psi^B = psi^A = psi^X = rho * sigma^2), for
@@ -1581,7 +1588,7 @@ class PowerAnalysis:
         Parameters
         ----------
         effect_size : float
-            Expected treatment effect size.
+            Expected treatment effect, with its sign (negative for a decrease).
         n_treated : int
             Number of treated units.
         n_control : int
@@ -1716,7 +1723,9 @@ class PowerAnalysis:
         Returns
         -------
         PowerResults
-            Power analysis results including MDE.
+            Power analysis results including MDE. ``mde`` is a size (positive
+            for a target power above ``alpha``); ``effect_size`` adds the
+            direction: ``-mde`` for ``alternative="less"``, else ``mde``.
 
         Examples
         --------
@@ -1739,7 +1748,7 @@ class PowerAnalysis:
             power=self.target_power,
             mde=mde,
             required_n=n_treated + n_control,
-            effect_size=mde,
+            effect_size=0.0 - abs(mde) if self.alternative == "less" else mde,
             alpha=self.alpha,
             alternative=self.alternative,
             n_treated=n_treated,
@@ -1922,7 +1931,9 @@ class PowerAnalysis:
             with the unit effects removed and a positive ``rho``: that
             discounts the unit effects twice.
         effect_sizes : list of float, optional
-            Effect sizes to evaluate. If None, uses a range from 0 to 3*MDE.
+            Effects to evaluate, with their sign. If None, uses 50 values from 0
+            to 2.5 times the MDE, or to -2.5 times the MDE for
+            ``alternative="less"``.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -1949,8 +1960,8 @@ class PowerAnalysis:
         mde_result = self.mde(n_treated, n_control, sigma, n_pre, n_post, rho, deff=deff)
 
         if effect_sizes is None:
-            # Generate range from 0 to 2*MDE
-            effect_sizes = np.linspace(0, 2.5 * mde_result.mde, 50).tolist()
+            # From 0 to 2.5 times the MDE, in the direction of the alternative
+            effect_sizes = np.linspace(0, 2.5 * mde_result.effect_size, 50).tolist()
 
         powers = []
         for es in effect_sizes:

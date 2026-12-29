@@ -496,7 +496,7 @@ def warn_lone_sides(
 def lone_arm(treated: np.ndarray, cluster: Optional[Tuple[str, Any]] = None) -> Optional[LoneSide]:
     """The arm of a cross-section (one row per unit) that is one unit or cluster, if any."""
     units = np.arange(len(treated))
-    lone = LoneSides(np.asarray(treated) != 0, sampling_levels(unit=("", units), cluster=cluster))
+    lone = LoneSides(np.asarray(treated) != 0, sampling_levels(unit=(None, units), cluster=cluster))
     lone.check("it", np.ones(len(units), dtype=bool))
     return lone.withheld.get("it")
 

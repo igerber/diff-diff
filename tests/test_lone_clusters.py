@@ -15,6 +15,7 @@ from diff_diff import (
     BusinessReport,
     DiagnosticReport,
     DifferenceInDifferences,
+    EfficientDiD,
     LPDiD,
     LWDiD,
     StackedDiD,
@@ -100,6 +101,15 @@ def lwdid(df, fit=None, common=False, **kw):
     return est.fit(df, "y", "unit", "t", treatment="on", **timing, **(fit or {}))
 
 
+def edid(df, fit=None, **kw):
+    return EfficientDiD(**kw).fit(df, "y", "unit", "t", "g", **(fit or {}))
+
+
+def edid_x(df, **kw):
+    df["z"] = df.groupby("unit").x.transform("first")
+    return edid(df, dict(covariates=["z"]), **kw)
+
+
 CONLEY = dict(
     vcov_type="conley",
     conley_coords=("lat", "lon"),
@@ -149,6 +159,11 @@ FITS = {
     "lwdid-common-bootstrap": lambda df: lwdid(df, common=True, n_bootstrap=20, seed=1),
     "lwdid-bands": lambda df: lwdid(df, n_bootstrap=20, seed=1),
     "lwdid-detrend": lambda df: lwdid(df, rolling="detrend"),
+    "edid": edid,
+    "edid-pinv": lambda df: edid(df, omega_ridge=0.0),
+    "edid-fine-cluster": lambda df: edid(df, cluster="unit"),
+    "edid-bootstrap": lambda df: edid(df, n_bootstrap=20, seed=1),
+    "edid-covariate": edid_x,
 }
 
 
@@ -246,9 +261,17 @@ def test_the_estimate_is_the_one_a_fit_without_the_unit_column_gives():
     assert withheld._inference_withheld_reason == "the treated side rests on a single unit"
 
 
-def test_did_still_ignores_a_unit_name_that_is_not_in_the_data():
+@pytest.mark.parametrize("unit", ["untt", ""])
+def test_did_rejects_a_unit_name_that_is_not_in_the_data(unit):
     df = make_panel(*GROUPS["treated"])
-    assert did(df, dict(unit="nope")).se == did(df).se
+    with pytest.raises(ValueError, match=f"Unit column '{unit}' not found in data"):
+        did(df, dict(unit=unit))
+
+
+def test_did_formula_rejects_missing_unit_even_with_cluster():
+    df = make_panel(4, 12)
+    with pytest.raises(ValueError, match="Unit column 'untt' not found in data"):
+        DifferenceInDifferences(cluster="unit").fit(df, formula="y ~ d * post", unit="untt")
 
 
 def test_one_treated_cluster_of_several_units():
@@ -263,6 +286,9 @@ def test_one_treated_cluster_of_several_units():
         lambda d: etwfe(d.assign(y=np.exp(d.y)), cluster="state", method="poisson"),
         lambda d: lwdid(d, cluster="state"),
         lambda d: lwdid(d, cluster="state", common=True),
+        lambda d: edid(d, cluster="state"),
+        lambda d: edid(d, cluster="state", n_bootstrap=20, seed=1),
+        lambda d: edid_x(d, cluster="state"),
     ):
         with pytest.warns(UserWarning, match="'state'"):
             assert np.isnan(fit(df).se)
@@ -477,6 +503,8 @@ SURVEY_FITS = {
     "stacked": lambda df, s: stacked(df, dict(survey_design=s)),
     "lpdid": lambda df, s: lpdid(df, dict(survey_design=s)),
     "sunab": lambda df, s: sun_abraham(df, dict(survey_design=s)),
+    "edid": lambda df, s: edid(df, dict(survey_design=s)),
+    "edid-post": lambda df, s: edid(df, dict(survey_design=s), pt_assumption="post"),
 }
 
 
@@ -1015,16 +1043,13 @@ def test_places_that_leave_one_treated_unit_withhold_the_se(effects, switches_on
     if switches_on:
         data["tr"] *= data["post"]
     fit = DifferenceInDifferences(cluster="unit", rank_deficient_action="silent").fit
-    if switches_on and effects == "absorb":  # the effect equals the group column: no ATT
-        assert np.isnan(fit(data, "y", "tr", "post", unit="unit", absorb=["place"]).att)
+    if switches_on:  # the effect equals the group column: no ATT
+        assert np.isnan(fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]}).att)
         return
     with pytest.warns(UserWarning, match="treated side .* single .* once the fixed effects"):
         result = fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]})
-    if not switches_on:  # without the group column the levels of the places differ
-        assert result.att == pytest.approx(4.0)
+    assert result.att == pytest.approx(4.0)
     assert_nan_inference(result.__dict__)
-    if switches_on:
-        return
     # A second treated unit that stays: the data show how the treated side varies.
     data.loc[data["unit"] == 1, "place"] = "A"
     assert np.isfinite(fit(data, "y", "tr", "post", unit="unit", **{effects: ["place"]}).se)
@@ -1776,8 +1801,8 @@ def lwdid_one_unit(side):
 # --------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("fit", [etwfe, lwdid])
-def test_reports_and_serialization_of_etwfe_and_lwdid(fit):
+@pytest.mark.parametrize("fit", [etwfe, lwdid, edid])
+def test_reports_and_serialization_of_staggered_fits(fit):
     with pytest.warns(UserWarning, match="treated side"):
         result = fit(make_panel(1, 12))
     assert result._inference_withheld_reason == "the treated side rests on a single unit"
@@ -1794,8 +1819,8 @@ def test_reports_and_serialization_of_etwfe_and_lwdid(fit):
 @pytest.mark.parametrize("noise", [True, False])
 @pytest.mark.parametrize(
     "estimator",
-    [WooldridgeDiD(), LWDiD(), LWDiD(vcov_type="hc3")],
-    ids=["etwfe", "hc1", "hc3"],
+    [WooldridgeDiD(), LWDiD(), LWDiD(vcov_type="hc3"), EfficientDiD()],
+    ids=["etwfe", "hc1", "hc3", "edid"],
 )
 @pytest.mark.parametrize("common", [True, False])
 def test_simulate_power_counts_no_fit_without_inference(estimator, noise, common):
@@ -1809,7 +1834,7 @@ def test_simulate_power_counts_no_fit_without_inference(estimator, noise, common
     if isinstance(estimator, LWDiD):
         args["treatment"] = "on"
     elif common:
-        pytest.skip("WooldridgeDiD always takes first_treat")
+        pytest.skip("this estimator always takes first_treat")
     if not common:
         args["first_treat"] = "g"
     kw = dict(n_units=10, n_periods=5, n_simulations=4, seed=1, progress=False)
@@ -1872,3 +1897,315 @@ def test_lwdid_classical_multiplier_bootstrap_covers_the_event_periods_only():
         assert np.isfinite(inference(row)).all() and np.isfinite(row["cband_conf_int"]).all()
         assert row["effect"] == plain.event_study_effects[event]["effect"]
         assert row["se"] != plain.event_study_effects[event]["se"]
+
+
+# --------------------------------------------------------------------------------------
+# EfficientDiD: under PT-All every cohort with a baseline is a comparison for all estimates
+# --------------------------------------------------------------------------------------
+
+
+def edid_panel(sizes, size=1, seed=0):
+    """``sizes``: clusters per cohort (0 never treated); ``size`` units in each."""
+    rng = np.random.default_rng(seed)
+    g = np.repeat(np.repeat(list(sizes), list(sizes.values())), size)
+    unit, t = np.repeat(np.arange(len(g)), 7), np.tile(np.arange(1, 8), len(g))
+    y = rng.normal(size=len(unit)) + rng.normal(size=len(g))[unit] * (t >= 4)
+    df = pd.DataFrame(dict(unit=unit, t=t, g=g[unit], y=y, state=unit // size, w=1.0))
+    return df.assign(x=rng.normal(size=len(g))[unit])
+
+
+def edid_rows(result):
+    """Finite standard errors by estimate; the inference fields of a row are NaN together."""
+    kept = {"overall": np.isfinite(result.se)}
+    found = {"overall": (result.se, result.t_stat, result.p_value, *result.conf_int)}
+    for cell, row in result.group_time_effects.items():
+        assert np.isfinite(row["effect"])
+        found[f"cell {cell[0]:g},{cell[1]:g}"] = (
+            row["se"],
+            row["t_stat"],
+            row["p_value"],
+            *row["conf_int"],
+        )
+    survey = result.survey_metadata is not None  # no total there
+    for kind in ("event_study", "group", "simple", *(() if survey else ("total",))):
+        table = result.aggregate(kind)
+        keys = table.event_time if kind == "event_study" else table.label
+        for i, key in enumerate(keys):
+            assert np.isfinite(table.att[i])
+            low, high = table.conf_int_lower[i], table.conf_int_upper[i]
+            row = (table.se[i], table.t_stat[i], table.p_value[i], low, high)
+            found[f"{kind} {key}"] = row
+            if np.isnan(row[0]) and kind != "event_study":
+                assert np.isnan(table.df[i])
+    if result.bootstrap_results is not None:
+        boot = result.bootstrap_results
+        found["boot"] = (boot.overall_att_se, boot.overall_att_p_value, *boot.overall_att_ci)
+        for cell, se in boot.group_time_ses.items():
+            row = (se, boot.group_time_p_values[cell], *boot.group_time_cis[cell])
+            found[f"boot {cell[0]:g},{cell[1]:g}"] = row
+    for name, row in found.items():
+        assert np.isnan(row).all() or np.isfinite(row).all() or row[0] == 0, name
+        kept[name] = bool(np.isfinite(row[1]))
+    return kept
+
+
+ONE_LATE = {4: 10, 6: 1, 0: 20}  # cohort 6 is one unit
+EDID_PATHS = {
+    "analytical": lambda df, **kw: edid(df, **kw),
+    "pinv": lambda df, **kw: edid(df, omega_ridge=0.0, **kw),
+    "bootstrap": lambda df, **kw: edid(df, n_bootstrap=20, seed=1, **kw),
+    "covariate": lambda df, **kw: edid(df, dict(covariates=["x"]), **kw),
+    "weights": lambda df, **kw: edid(df, dict(survey_design=SurveyDesign(weights="w")), **kw),
+    "cluster": lambda df, **kw: edid(df, cluster="state", **kw),
+    "cluster-bootstrap": lambda df, **kw: edid(df, cluster="state", n_bootstrap=20, seed=1, **kw),
+    "psu": lambda df, **kw: edid(
+        df, dict(survey_design=SurveyDesign(weights="w", psu="state")), **kw
+    ),
+    "psu-bootstrap": lambda df, **kw: edid(
+        df,
+        dict(survey_design=SurveyDesign(weights="w", psu="state")),
+        n_bootstrap=20,
+        seed=1,
+        **kw,
+    ),
+}
+
+
+@pytest.mark.parametrize("path", EDID_PATHS)
+@pytest.mark.filterwarnings("ignore")
+def test_edid_one_comparison_cohort_withholds_everything_under_pt_all(path):
+    df = edid_panel(ONE_LATE, size=3 if path.startswith(("cluster", "psu")) else 1)
+    kept = edid_rows(EDID_PATHS[path](df))
+    assert len(kept) > 20 and not any(kept.values())
+
+
+@pytest.mark.parametrize("path", EDID_PATHS)
+@pytest.mark.filterwarnings("ignore")
+def test_edid_pt_post_withholds_only_what_the_cohort_forms_alone(path):
+    df = edid_panel(ONE_LATE, size=3 if path.startswith(("cluster", "psu")) else 1)
+    kept = edid_rows(EDID_PATHS[path](df, pt_assumption="post"))
+    alone = {key for key in kept if key.startswith(("cell 6", "boot 6"))}
+    alone |= {"group 6", "event_study -4", "event_study -3"}
+    references = {"cell 4,3", "event_study -1", "boot 4,3"} & set(kept)
+    assert {key for key, has in kept.items() if not has} == alone | references
+    assert kept["overall"] and kept["group 4"] and kept["simple overall"]
+
+
+@pytest.mark.parametrize("path", EDID_PATHS)
+def test_edid_two_units_in_every_cohort_keep_inference(path):
+    df = edid_panel({4: 2, 6: 2, 0: 2}, size=3 if path.startswith(("cluster", "psu")) else 1)
+    result, told = fit_with_warnings(EDID_PATHS[path], df)
+    _, later = fit_with_warnings(lambda _: result.aggregate("event_study"), None)
+    assert not told and not later
+    assert np.isfinite(result.se) and result._inference_withheld_reason is None
+
+
+def test_edid_warning_names_the_cohort_and_what_post_does():
+    df = edid_panel(ONE_LATE)
+    result, told = fit_with_warnings(edid, df)
+    assert len(told) == 1 and told[0].filename == __file__
+    text = str(told[0].message)
+    assert "the overall ATT" in text and "comparison cohort (cohort 6)" in text
+    assert "pt_assumption='post'" in text and "still has no inference" in text
+    assert result._headline_se_withheld
+    assert result._inference_withheld_reason == (
+        "the comparison side rests on a single unit in at least one comparison cohort (cohort 6)"
+    )
+    for kind in ("event_study", "group"):
+        _, told = fit_with_warnings(lambda _: result.aggregate(kind), None)
+        assert len(told) == 1 and told[0].filename == __file__
+    for kind in ("simple", "total"):  # the overall row again, which fit() has named
+        assert not fit_with_warnings(lambda _: result.aggregate(kind), None)[1]
+    # "post" compares with the never treated too, so it is no advice when they are one unit
+    _, told = fit_with_warnings(edid, edid_panel({4: 10, 6: 1, 0: 1}))
+    assert len(told) == 1 and "post" not in str(told[0].message)
+
+
+def test_edid_names_a_one_unit_cohort_once():
+    """The older warning about a cohort of one unit is left to fits that are not checked."""
+    df = edid_panel(ONE_LATE)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        edid(df)
+    assert not [w for w in caught if "only 1 unit" in str(w.message)]
+    for i in range(4):
+        df[f"r{i}"] = np.where(df.unit % 4 == i, 0.0, 4 / 3)
+    names = [f"r{i}" for i in range(4)]
+    design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="JK1")
+    with pytest.warns(UserWarning, match="only 1 unit"):
+        replicate = edid(df, dict(survey_design=design))
+    assert np.isfinite(replicate.se)  # replicate weights are not checked
+
+
+def test_edid_cohort_without_a_baseline_is_no_comparison():
+    """Cohort 2 has no untreated period after the first, so no moment uses it."""
+    result, told = fit_with_warnings(edid, edid_panel({2: 1, 4: 10, 0: 20}))
+    assert len(told) == 1 and "comparison" not in str(told[0].message)
+    cells = result.group_time_effects
+    assert {g for (g, t), row in cells.items() if np.isnan(row["se"])} == {2}
+    assert {g for (g, t), row in cells.items() if np.isfinite(row["se"])} == {4}
+    assert np.isfinite(result.se)
+    # with a year of anticipation cohort 3 has none either
+    result, _ = fit_with_warnings(
+        lambda d: edid(d, anticipation=1), edid_panel({3: 1, 5: 10, 0: 20})
+    )
+    assert np.isfinite(result.se)
+
+
+def test_edid_last_cohort_as_the_comparison():
+    fit = {"control_group": "last_cohort"}
+    result, _ = fit_with_warnings(lambda d: edid(d, **fit), edid_panel({4: 10, 6: 1}))
+    assert np.isnan(result.se)
+    assert result._inference_withheld_reason == "the comparison side rests on a single unit"
+    result, told = fit_with_warnings(lambda d: edid(d, **fit), edid_panel({4: 10, 6: 5}))
+    assert np.isfinite(result.se) and not told
+
+
+def test_edid_last_cohort_and_never_treated_units_form_one_comparison_side():
+    """One unit in the last cohort is no lone side next to two never-treated units."""
+    fit = {"control_group": "last_cohort"}
+    result, told = fit_with_warnings(lambda d: edid(d, **fit), edid_panel({4: 10, 6: 1, 0: 2}))
+    assert np.isfinite(result.se) and not told
+
+
+def test_edid_draws_of_a_withheld_overall_effect_are_not_kept():
+    fit = dict(n_bootstrap=199, seed=1)
+    result, _ = fit_with_warnings(lambda d: edid(d, **fit), edid_panel({4: 1, 0: 20}))
+    assert np.isfinite(result.att) and np.isnan(result.se)
+    assert result.bootstrap_results.bootstrap_distribution is None
+    again = pickle.loads(pickle.dumps(result))
+    with pytest.warns(UserWarning, match="single unit"):
+        assert np.isnan(again.aggregate("event_study").se).all()  # replays the bootstrap
+    assert isinstance(result.summary(), str) and np.isnan(result.to_dict()["se"])
+    # the overall effect of this fit rests on other cohorts too
+    result, _ = fit_with_warnings(
+        lambda d: edid(d, pt_assumption="post", **fit), edid_panel(ONE_LATE)
+    )
+    draws = result.bootstrap_results.bootstrap_distribution
+    assert np.isfinite(draws).all() and len(draws) == 199
+
+
+@pytest.mark.parametrize("as_type", [int, float])
+def test_edid_date_labels_are_written_in_full(as_type):
+    df = edid_panel(ONE_LATE)
+    df["t"] = (df.t + 20200100).astype(as_type)
+    df["g"] = np.where(df.g > 0, df.g + 20200100, 0).astype(as_type)
+    texts = [str(w.message) for w in fit_with_warnings(edid, df)[1]]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        hausman(df)
+        df["r0"], df["r1"] = 2.0 * (df.unit % 2), 2.0 * (df.unit % 2 == 0)
+        design = SurveyDesign(weights="w", replicate_weights=["r0", "r1"], replicate_method="JK1")
+        edid(df, dict(survey_design=design))
+    texts += [str(w.message) for w in caught]
+    assert "ATT(g=20200104, t=20200102)" in texts[0] and "(cohort 20200106)" in texts[0]
+    assert any("cohort 20200106 is a single unit" in text for text in texts)
+    assert any("Cohort 20200106 has only 1 unit" in text for text in texts)
+    assert not [text for text in texts if "e+07" in text]
+
+
+def test_edid_cluster_column_with_an_empty_name():
+    df = edid_panel({4: 10, 0: 20}, size=3)
+    df[""] = np.where(df.g == 4, 99, df.state)
+    result, told = fit_with_warnings(lambda d: edid(d, cluster=""), df)
+    assert np.isnan(result.se) and "single '' cluster" in str(told[0].message)
+
+
+@pytest.mark.parametrize("common", [False, True])
+def test_lwdid_cluster_column_with_an_empty_name(common):
+    df = make_panel(10, 20)
+    treated = df.groupby("unit").on.transform("max") == 1
+    df[""] = np.where(treated, 99, df.unit % 7)
+    result, told = fit_with_warnings(lambda d: lwdid(d, common=common, cluster=""), df)
+    assert np.isnan(result.se) and "single '' cluster" in str(told[0].message)
+
+
+def test_edid_units_without_weight_and_fixed_psus():
+    df = edid_panel({4: 10, 6: 5, 0: 20})
+    df.loc[(df.g == 6) & (df.unit > 10), "w"] = 0.0
+    design = SurveyDesign(weights="w")
+    result, told = fit_with_warnings(lambda d: edid(d, dict(survey_design=design)), df)
+    assert np.isnan(result.se) and "(cohort 6)" in str(told[0].message)
+    # the cohort's PSU is all of its stratum: nothing about it was sampled
+    df = edid_panel(ONE_LATE, size=3)
+    df["s"], df["n"] = (df.g == 6).astype(int), np.where(df.g == 6, 1, 1000)
+    design = SurveyDesign(weights="w", psu="state", strata="s", fpc="n", lonely_psu="certainty")
+    result, told = fit_with_warnings(lambda d: edid(d, dict(survey_design=design)), df)
+    assert not told and np.isfinite(result.se)
+
+
+@pytest.mark.parametrize("assumption", ["all", "post"])
+def test_edid_check_changes_nothing_but_the_inference(assumption, monkeypatch):
+    df = edid_panel(ONE_LATE)
+    result, _ = fit_with_warnings(
+        lambda d: edid(d, dict(store_eif=True), pt_assumption=assumption), df
+    )
+    monkeypatch.setattr("diff_diff._lone_clusters.LoneSides.check_side", lambda *a, **k: False)
+    plain, told = fit_with_warnings(
+        lambda d: edid(d, dict(store_eif=True), pt_assumption=assumption), df
+    )
+    assert not told and result.att == plain.att and np.isfinite(plain.se)
+    for cell, row in plain.group_time_effects.items():
+        assert row["effect"] == result.group_time_effects[cell]["effect"]
+        eif = result.influence_functions[cell]
+        assert np.array_equal(eif, plain.influence_functions[cell]) and np.isfinite(eif).all()
+    for kind in ("event_study", "group"):
+        assert np.array_equal(result.aggregate(kind).att, plain.aggregate(kind).att)
+
+
+def test_edid_saved_results_are_checked_when_aggregated():
+    with pytest.warns(UserWarning, match="cohort 6"):
+        result = edid(edid_panel(ONE_LATE))
+    again = pickle.loads(pickle.dumps(result))
+    with pytest.warns(UserWarning, match="cohort 6"):
+        assert np.isnan(again.aggregate("group").se).all()
+
+
+def hausman(df, **kw):
+    return EfficientDiD.hausman_pretest(df, "y", "unit", "t", "g", **kw)
+
+
+@pytest.mark.parametrize(
+    "sizes, named",
+    [
+        ({4: 1, 0: 20}, "cohort 4 is a single"),
+        ({4: 20, 0: 1}, "the comparison side rests on a single"),
+        (ONE_LATE, "cohort 6 is a single"),
+        ({4: 1, 6: 10, 0: 20}, "cohort 4 is a single"),
+        ({2: 1, 4: 10, 0: 20}, "cohort 2 is a single"),
+    ],
+)
+@pytest.mark.parametrize("cluster", [None, "state"])
+def test_edid_hausman_pretest_with_one_cluster_is_inconclusive(sizes, named, cluster):
+    df = edid_panel(sizes, size=1 if cluster is None else 3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        test = hausman(df, cluster=cluster)
+    assert np.isnan([test.statistic, test.p_value]).all()
+    assert test.recommendation == "inconclusive" and test.reject is False
+    assert np.isfinite([test.att_all, test.att_post]).all()
+    told = [str(w.message) for w in caught if "a single" in str(w.message)]
+    assert len(told) == 1 and named in told[0] and "Hausman" in told[0]
+
+
+def test_edid_hausman_pretest_with_several_units_has_a_verdict():
+    test = hausman(edid_panel({4: 10, 6: 10, 0: 20}))
+    assert np.isfinite([test.statistic, test.p_value]).all()
+    assert test.recommendation in ("pt_all", "pt_post")
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_edid_reports_do_not_read_a_withheld_fit_as_a_pass():
+    df = edid_panel(ONE_LATE)
+    result = edid(df)
+    columns = dict(data=df, outcome="y", unit="unit", time="t", first_treat="g")
+    report = DiagnosticReport(result, **columns).run_all()
+    trends = report.schema["parallel_trends"]
+    assert trends["method"] == "hausman" and trends["verdict"] == "inconclusive"
+    assert any("cohort 6 is a single unit" in text for text in trends["warnings"])
+    for text in (report.interpretation, BusinessReport(result, **columns).full_report()):
+        assert "inconclusive" in text.lower()
+        for claim in ("do not reject", "statistically significant", "consistent with parallel"):
+            assert claim not in text.lower()
+    assert result.to_dataframe()[["se", "t_stat", "p_value"]].isna().all().all()
+    assert "nan" in result.summary() and "***" not in result.summary().split("Signif")[0]

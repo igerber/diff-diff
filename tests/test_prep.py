@@ -296,6 +296,32 @@ class TestValidateDidData:
         result = validate_did_data(df, "y", "treated", "post", unit="unit", raise_on_error=False)
         assert result["valid"] is True
         assert result["summary"]["n_units"] == 2
+        assert result["warnings"] == []
+
+    @pytest.mark.parametrize(
+        "missed, n_short",
+        [([0], 1), ([0, 4, 8], 3)],  # one unit misses a period, every unit misses a different one
+    )
+    def test_unbalanced_panel_warning(self, missed, n_short):
+        """The warning counts the units that are not observed in every period."""
+        df = pd.DataFrame(
+            {
+                "y": np.arange(9.0),
+                "treated": [0, 0, 0, 1, 1, 1, 1, 1, 1],
+                "time": [1, 2, 3] * 3,
+                "unit": [1, 1, 1, 2, 2, 2, 3, 3, 3],
+            }
+        ).drop(index=missed)
+        result = validate_did_data(df, "y", "treated", "time", unit="unit", raise_on_error=False)
+        assert result["valid"] is True
+        assert len(result["warnings"]) == 1
+        assert f"{n_short} of 3 units have fewer than 3 periods" in result["warnings"][0]
+        # balance_panel() would leave nothing when no unit is complete.
+        assert ("balance_panel()" in result["warnings"][0]) == (n_short < 3)
+        # A category without rows is not a unit.
+        df["unit"] = pd.Categorical(df["unit"], categories=[1, 2, 3, 4])
+        again = validate_did_data(df, "y", "treated", "time", unit="unit", raise_on_error=False)
+        assert again["warnings"] == result["warnings"]
 
 
 class TestSummarizeDidData:

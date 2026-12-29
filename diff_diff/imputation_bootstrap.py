@@ -72,6 +72,7 @@ class ImputationDiDBootstrapMixin:
             first_treat: str,
             working_cols: Optional[Mapping[str, str]] = None,
             survey_weights: Optional[np.ndarray] = None,
+            anticipation: int = 0,
         ) -> Dict[Any, Set[int]]: ...
 
         @staticmethod
@@ -170,7 +171,9 @@ class ImputationDiDBootstrapMixin:
                     survey_weights = np.empty(len(df))
                     survey_weights[omega_0_mask.values] = survey_weights_0
                     survey_weights[omega_1_mask.values] = survey_weights_1
-                cohort_rel_times = self._build_cohort_rel_times(df, first_treat, wc, survey_weights)
+                cohort_rel_times = self._build_cohort_rel_times(
+                    df, first_treat, wc, survey_weights, self.anticipation
+                )
                 balanced_mask = self._compute_balanced_cohort_mask(
                     df_1, first_treat, all_horizons, balance_e, cohort_rel_times
                 )

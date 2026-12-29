@@ -404,8 +404,8 @@ supported / out of scope; `warn` supported but with documented caveats;
   raises `NotImplementedError` (the covariate-adjusted identification of
   paper Appendix B.1 is not implemented). Omit `covariates=` for an
   unadjusted fit, whose target follows the design: `WAS` under Design 1'
-  (dose support reaching zero) and `WAS_d_lower` under Design 1 (positive
-  lowest dose, Assumption 6), each under the paper's unconditional
+  (dose support reaching zero, or untreated units as the mass point)
+  and `WAS_d_lower` under Design 1 (positive lowest dose, Assumption 6), each under the paper's unconditional
   assumptions. Residualizing the outcome on covariates beforehand is not
   a substitute for the conditional estimator: when dose and covariates
   are correlated it can remove part of the treatment signal.
@@ -773,7 +773,11 @@ intensity of exposure differs):
   untreated group exists (paper Equation 2 / Theorem 1). The
   `target_parameter` attribute on the results object is literally
   `"WAS"` for Design 1' and `"WAS_d_lower"` for Design 1 with lower-dose
-  comparison under Assumption 6. `fit()` selects the mode from the panel
+  comparison under Assumption 6. If untreated units (dose 0) sit next to
+  doses that start well above 0, the default fit raises `ValueError` ("too
+  few distinct doses near 0") or warns about the gap; then use
+  `HeterogeneousAdoptionDiD(design="mass_point")`, which compares with the
+  untreated units and targets `"WAS"`. `fit()` selects the mode from the panel
   shape: a two-period panel returns a single scalar WAS; a
   multi-period panel returns per-event-time WAS estimates. The fit-time
   `aggregate=` was removed in 4.0 - use `results.aggregate("simple")`

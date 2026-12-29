@@ -5096,6 +5096,15 @@ def _pt_reference_clause(pt: Dict[str, Any]) -> str:
     return ""
 
 
+def _pt_non_rejection(method: Optional[str], tier: Optional[str]) -> str:
+    """Name the hypothesis tested, regardless of the fit's own assumption."""
+    if method == "hausman":
+        return "does not reject PT-All"
+    if tier == "well_powered":
+        return "are consistent with parallel trends"
+    return "do not reject parallel trends"
+
+
 def _pt_stat_label(method: Optional[str]) -> Optional[str]:
     """Label for the joint-statistic p-value in the PT prose.
 
@@ -5294,34 +5303,24 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
         elif verdict == "no_detected_violation":
             tier = pp.get("tier") if pp.get("status") == "ran" else "unknown"
             shape = pp.get("violation_type")
+            finding = f"{subject} {_pt_non_rejection(method, tier)}{jp_str}"
             if tier == "well_powered":
-                sentences.append(
-                    f"{subject} are consistent with parallel trends{jp_str}. "
-                    + _power_tier_sentence(tier, pp, shape)
-                )
+                sentences.append(f"{finding}. " + _power_tier_sentence(tier, pp, shape))
             elif tier == "moderately_powered":
                 sentences.append(
-                    f"{subject} do not reject parallel trends{jp_str}. "
-                    + _power_tier_sentence(tier, pp, shape)
-                    + sens_tail_bounded
+                    f"{finding}. " + _power_tier_sentence(tier, pp, shape) + sens_tail_bounded
                 )
             elif pp.get("status") == "ran" and pp.get("tier_reason_code") == "zero_benchmark":
-                sentences.append(
-                    f"{subject} do not reject parallel trends{jp_str}. "
-                    + _zero_benchmark_sentence(pp)
-                    + sens_tail_reliable
-                )
+                sentences.append(f"{finding}. " + _zero_benchmark_sentence(pp) + sens_tail_reliable)
             elif pp.get("status") == "ran" and _power_measured_limited(tier, pp):
                 sentences.append(
-                    f"{subject} do not reject parallel trends{jp_str}, and a "
-                    "non-rejection does not prove the assumption. "
+                    f"{finding}, and a non-rejection does not prove the assumption. "
                     + _power_tier_sentence(tier, pp, shape)
                     + sens_tail_reliable
                 )
             else:
                 sentences.append(
-                    f"{subject} do not reject parallel trends"
-                    f"{jp_str}, but "
+                    f"{finding}, but "
                     + _power_not_tiered_clause(pp, pp.get("status") == "ran")
                     + " — a non-rejection does not prove the assumption."
                     + sens_tail_reliable

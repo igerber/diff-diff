@@ -1,5 +1,5 @@
 .. meta::
-   :description: Hands-on diff-diff tutorials — 39 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
+   :description: Hands-on diff-diff tutorials — 40 Jupyter notebooks covering basic 2x2 DiD, staggered adoption, synthetic DiD, power analysis, and business applications.
    :keywords: DiD tutorial, difference-in-differences examples, causal inference notebooks
 
 Tutorials
@@ -79,6 +79,13 @@ Practitioner walkthroughs built around marketing and policy scenarios.
       See which quantiles moved when the average hides the action, with
       Changes-in-Changes.
 
+   .. grid-item-card:: Did the Change Cost Us Customers?
+      :link: 39_duration_did
+      :link-type: doc
+
+      Customer churn with DurationDiD: why standard DiD invents a win or
+      hides a loss when customers can cancel only once.
+
    .. grid-item-card:: MMM Calibration: PyMC-Marketing
       :link: 29_mmm_calibration_pymc
       :link-type: doc
@@ -107,6 +114,7 @@ Practitioner walkthroughs built around marketing and policy scenarios.
    Spillover DiD (Place-Based Policy) <23_spillover_tva>
    Composition Drift & Calibration <26_composition_drift_calibration>
    Distributional Effects (CiC) <27_cic_distributional_effects>
+   Customer Churn (DurationDiD) <39_duration_did>
    MMM Calibration: PyMC-Marketing <29_mmm_calibration_pymc>
    MMM Calibration: Meridian <30_mmm_calibration_meridian>
 

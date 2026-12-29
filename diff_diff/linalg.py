@@ -51,7 +51,7 @@ from typing import (
 import numpy as np
 import pandas as pd
 from scipy import stats
-from scipy.linalg import cho_factor, cho_solve, qr
+from scipy.linalg import cho_factor, cho_solve, qr, solve_triangular
 from scipy.linalg import lstsq as scipy_lstsq
 from scipy.linalg.lapack import dpocon
 
@@ -318,6 +318,63 @@ def _format_dropped_columns(
         else:
             shown = ", ".join(f"column {i}" for i in dropped_cols[:5])
             return f"{shown}, ... and {len(dropped_cols) - 5} more"
+
+
+def _confounded_columns(X: np.ndarray, coefficients: np.ndarray) -> np.ndarray:
+    """Mark the columns whose coefficient depends on which collinear column was left out.
+
+    Each left-out column (NaN coefficient) is a combination of the kept ones. The
+    kept columns with a share in it are not identified; the others are.
+
+    A share counts when it is above 1e-6 (of columns scaled to length 1) or clearly
+    above its own rounding error: the standard error from regressing the left-out
+    column on the kept ones, whose residual is rounding. Without a true share the
+    ratio was at most 16 in simulations. Smaller true shares can be missed on
+    unbalanced panels, where removing the fixed effects is less exact.
+    """
+    left_out = np.isnan(coefficients)
+    norms = np.linalg.norm(X, axis=0)
+    Z = X / np.where(norms > 0, norms, 1.0)
+    # QR, not an explicit inverse: that would add rounding to the residual
+    Q, R = np.linalg.qr(Z[:, ~left_out])
+    inverse = solve_triangular(R, np.eye(len(R)))
+    projection = Q.T @ Z[:, left_out]
+    # Solved directly: the inverse times the projection rounds far more than `errors` says
+    # when kept columns are nearly collinear, and rounding would then count as a share.
+    shares = solve_triangular(R, projection)
+    residual = np.linalg.norm(Z[:, left_out] - Q @ projection, axis=0)
+    noise = np.maximum(residual / np.sqrt(max(len(Z) - len(shares), 1)), np.finfo(float).eps)
+    errors = np.linalg.norm(inverse, axis=1)[:, None] * noise
+    confounded = left_out.copy()
+    confounded[~left_out] = (np.abs(shares) > np.minimum(1e-6, 100 * errors)).any(axis=1)
+    return confounded
+
+
+def _unidentified_effects(
+    X: np.ndarray,
+    coefficients: np.ndarray,
+    effect_cols: Sequence[int],
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Which of the reported effects a fit that left out columns does not identify.
+
+    ``coefficients`` is the solution of ``solve_ols``, NaN for the columns it left
+    out. An effect is not identified when its own column was left out, or when a
+    column that was left out is a combination of the kept ones in which the effect
+    has a share (:func:`_confounded_columns`): its finite coefficient is then the
+    sum of its own effect and the other one.
+    """
+    cols = list(effect_cols)
+    left_out = np.isnan(coefficients)
+    if not left_out.any() or left_out.all():
+        return left_out[cols]
+    # The solver sees weighted rows: one without weight separates nothing
+    if weights is None:
+        rows = X
+    else:
+        counted = weights > 0
+        rows = X[counted] * np.sqrt(weights[counted])[:, np.newaxis]
+    return _confounded_columns(rows, coefficients)[cols]
 
 
 def _expand_coefficients_with_nan(
@@ -3867,6 +3924,7 @@ def solve_logit(
     diagnostics_out: Optional[dict] = None,
     epv_remedy: Optional[str] = None,
     emit_fit_warnings: bool = True,
+    outcome_model: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -3903,7 +3961,8 @@ def solve_logit(
         Events Per Variable threshold. When the ratio of minority-class
         observations to predictor variables (excluding intercept) falls
         below this value, a warning is
-        emitted (or ValueError raised if ``rank_deficient_action="error"``).
+        emitted (or ValueError raised if ``rank_deficient_action="error"``,
+        unless ``outcome_model``).
         Based on Peduzzi et al. (1996).
     context_label : str, default ""
         Optional label for warning messages (e.g., "cohort g=4") to help
@@ -3920,6 +3979,11 @@ def solve_logit(
         Whether to emit the warnings about convergence and separation. With
         False they are only in ``diagnostics_out``, for a caller that decides
         later whether they apply.
+    outcome_model : bool, default False
+        Whether ``y`` is the outcome rather than the treatment. Messages then
+        speak of the outcome model, and few events per variable only warn,
+        whatever ``rank_deficient_action`` says. The events are counted only if
+        every outcome with positive weight is 0 or 1.
 
     Returns
     -------
@@ -3931,6 +3995,8 @@ def solve_logit(
     n, p = X.shape
     X_with_intercept = np.column_stack([np.ones(n), X])
     k = p + 1  # number of parameters including intercept
+    model = "outcome" if outcome_model else "propensity score"
+    estimates = "Estimates" if outcome_model else "Propensity score estimates"
 
     # Validate weights
     if weights is not None:
@@ -3987,7 +4053,7 @@ def solve_logit(
             elif rank_deficient_action == "warn":
                 warnings.warn(
                     f"Effective (positive-weight) sample is rank-deficient: "
-                    f"dropping {n_dropped_eff} column(s). Propensity estimates "
+                    f"dropping {n_dropped_eff} column(s). {estimates} "
                     f"may be unreliable on this subpopulation.",
                     UserWarning,
                     stacklevel=2,
@@ -4015,12 +4081,12 @@ def solve_logit(
         if rank_deficient_action == "error":
             raise ValueError(
                 f"Rank-deficient design matrix in logistic regression: "
-                f"dropping {col_desc}. Propensity score estimates may be unreliable."
+                f"dropping {col_desc}. {estimates} may be unreliable."
             )
         elif rank_deficient_action == "warn":
             warnings.warn(
                 f"Rank-deficient design matrix in logistic regression: "
-                f"dropping {col_desc}. Propensity score estimates may be unreliable.",
+                f"dropping {col_desc}. {estimates} may be unreliable.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -4050,29 +4116,32 @@ def solve_logit(
     # the intercept. k_solve includes the intercept column, so use k_solve - 1.
     n_predictors = k_solve - 1  # exclude intercept
     epv = n_events / n_predictors if n_predictors > 0 else float("inf")
+    # A fractional outcome (a share between 0 and 1) has no events to count.
+    has_events = not outcome_model or bool(np.all((y_eff == 0) | (y_eff == 1)))
 
-    if diagnostics_out is not None:
+    if diagnostics_out is not None and has_events:
         diagnostics_out["epv"] = epv
         diagnostics_out["n_events"] = n_events
         diagnostics_out["k"] = n_predictors
         diagnostics_out["is_low"] = epv < epv_threshold
 
-    if epv < epv_threshold:
+    if has_events and epv < epv_threshold:
         ctx = f" for {context_label}" if context_label else ""
         msg = (
-            f"Low Events Per Variable (EPV = {epv:.1f}) in propensity score "
+            f"Low Events Per Variable (EPV = {epv:.1f}) in {model} "
             f"model{ctx}. {n_events} minority-class observations for "
             f"{n_predictors} predictor variable(s). "
             f"Peduzzi et al. (1996) recommend EPV >= {epv_threshold:.0f}. "
             f"Estimates may be unreliable (overfitting, biased coefficients, "
             f"inflated standard errors). "
-            + (
-                epv_remedy
-                if epv_remedy is not None
-                else "Consider estimation_method='reg' to avoid propensity scores."
-            )
         )
-        if rank_deficient_action == "error":
+        if epv_remedy is not None:
+            msg += epv_remedy
+        elif outcome_model:
+            msg += "Consider fewer covariates, or coarser cohorts or periods."
+        else:
+            msg += "Consider estimation_method='reg' to avoid propensity scores."
+        if rank_deficient_action == "error" and not outcome_model:
             raise ValueError(msg)
         warnings.warn(msg, UserWarning, stacklevel=2)
 
@@ -4191,7 +4260,7 @@ def solve_logit(
     if not converged:
         fit_warnings.append(
             f"Logistic regression did not converge in {max_iter} iterations. "
-            f"Propensity score estimates may be unreliable."
+            f"{estimates} may be unreliable."
         )
 
     if check_separation:
@@ -4203,7 +4272,7 @@ def solve_logit(
             coef_size[0] = abs(np.mean(X_in, axis=0) @ beta_solve)
         if np.max(coef_size) > _LOGIT_SEPARATION_COEF_THRESHOLD:
             fit_warnings.append(
-                "Large coefficients detected in propensity score model "
+                f"Large coefficients detected in {model} model "
                 "(a slope per unit or per standard deviation, or the intercept at the "
                 f"covariate means, is above {_LOGIT_SEPARATION_COEF_THRESHOLD} in size), "
                 "suggesting potential separation."
@@ -4218,7 +4287,7 @@ def solve_logit(
         )
         if n_extreme > 0:
             fit_warnings.append(
-                f"Near-separation detected in propensity score model: "
+                f"Near-separation detected in {model} model: "
                 f"{n_extreme} of {len(probs_in)} observations have predicted probabilities "
                 f"within {_LOGIT_SEPARATION_PROB_THRESHOLD} of 0 or 1. ATT estimates may be sensitive to "
                 f"model specification."

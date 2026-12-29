@@ -35,6 +35,27 @@ This module implements the efficiency-bound-attaining estimator that:
    parameter on ``fit()``. The *EfficientDiD* section of the
    :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
+**One cluster or unit on a side.** When the treated or the comparison side of an
+estimate is a single cluster or unit, the data do not show how that side varies, and a
+standard error would be several times too small. The estimate is kept; its standard
+error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``, for
+the analytical and the bootstrap inference (the draws of a withheld overall ATT are not
+stored either). Under PT-All every cohort with an untreated period after the first
+serves as a comparison for all estimates, so one such cohort with a single unit
+withholds the inference of the whole fit, and the warning names it.
+``pt_assumption="post"`` compares with the never-treated units only (with
+``control_group="last_cohort"``, together with the last cohort). There a treated cohort
+with a single unit withholds just the estimates that rest on that cohort alone, while a
+comparison side with a single unit still withholds every estimate. This assumption needs
+parallel trends only from the last untreated period on. ``hausman_pretest`` is inconclusive when a compared cohort or the
+comparison side is a single cluster or unit; that supports neither assumption. A survey
+PSU that the design fixes is exempt, and replicate weights are not checked.
+
+Not withheld, with standard errors that are still too small: two or three units in a
+cohort (under PT-All also when it only serves as a comparison), one unit whose weight
+dominates its side, and a covariate value that many treated units but only one
+comparison unit hold.
+
 **When to use EfficientDiD:**
 
 - Staggered adoption design where you want **maximum efficiency** on the no-covariate path
