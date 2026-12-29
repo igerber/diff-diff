@@ -5,5 +5,6 @@
   design, the per-lead pre-trend regression of `ImputationDiD(pretrends=True)` does use CR1.
 
 ### Documentation
-- **Tutorial 11 (`ImputationDiD`)**: under normal, spherical errors the pre-trend test is
-  independent of the effect estimate, but not exactly of its standard error, interval or p-value.
+- **Tutorial 11 (`ImputationDiD`)**: in the unweighted fit, under the model of the pre-trend
+  test and normal, spherical errors, the test's coefficients are independent of the effect
+  estimate, but not exactly of its standard error, interval or p-value.
