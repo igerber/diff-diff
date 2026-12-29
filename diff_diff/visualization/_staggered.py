@@ -383,7 +383,9 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
         kit = getattr(results, "_aggregation_kit", None)
         cohort_of = None if kit is None else kit.bookkeeping.get("unit_cohorts")
         # On an unbalanced panel "unit_cohorts" has one entry per row, not per unit.
-        rows_per_unit = None if kit is None else kit.bookkeeping.get("obs_per_unit")
+        rows_per_unit = None
+        if kit is not None and getattr(results, "used_rc_on_unbalanced_panel", False):
+            rows_per_unit = kit.bookkeeping.get("obs_per_unit")
         cohort_counts = []
         for g in groups:
             # Collect n_treated across all (g, t) cells for this cohort.
