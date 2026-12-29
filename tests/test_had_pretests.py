@@ -2625,6 +2625,65 @@ class TestMultiPeriodWorkflow:
         verdict = _compose_verdict_event_study(qug, pretrends, homogeneity)
         assert "TWFE admissible under Section 4" in verdict
 
+    @pytest.mark.parametrize(
+        "pretrends_reject, homogeneity_reject, plain, adjusted",
+        [
+            (
+                False,
+                False,
+                "QUG, joint pre-trends, and joint linearity diagnostics "
+                "fail-to-reject (TWFE admissible under Section 4 assumptions)",
+                "QUG, trend-adjusted joint pre-trends, and trend-adjusted joint "
+                "linearity diagnostics fail-to-reject (TWFE with unit-specific "
+                "linear trends admissible under Section 4 assumptions; TWFE "
+                "without them not tested)",
+            ),
+            (
+                True,
+                False,
+                "joint pre-trends rejected - assumption 7 violated (joint Stute)",
+                "joint pre-trends rejected - assumption 7 with unit-specific "
+                "linear trends violated (joint Stute)",
+            ),
+            (
+                False,
+                True,
+                "joint linearity rejected - heterogeneity bias (joint Stute)",
+                "joint linearity rejected - heterogeneity bias with "
+                "unit-specific linear trends (joint Stute)",
+            ),
+        ],
+    )
+    def test_event_study_verdict_names_trend_adjusted_specification(
+        self, pretrends_reject, homogeneity_reject, plain, adjusted
+    ):
+        """With trends_lin the joint tests check trend-adjusted outcomes, so
+        the verdict must not speak about plain TWFE or assumption 7."""
+
+        def joint(reject, null_form):
+            return StuteJointResult(
+                cvm_stat_joint=0.5,
+                p_value=0.01 if reject else 0.6,
+                reject=reject,
+                alpha=0.05,
+                horizon_labels=["t"],
+                per_horizon_stats={"t": 0.5},
+                n_bootstrap=999,
+                n_obs=50,
+                n_horizons=1,
+                seed=1,
+                null_form=null_form,
+                exact_linear_short_circuited=False,
+            )
+
+        args = (
+            _mk_qug(reject=False, p=0.8),
+            joint(pretrends_reject, "mean_independence"),
+            joint(homogeneity_reject, "linearity"),
+        )
+        assert _compose_verdict_event_study(*args) == plain
+        assert _compose_verdict_event_study(*args, trends_lin=True) == adjusted
+
     def test_event_study_small_panel_after_filter_inconclusive_not_crash(self):
         """R5: staggered-panel last-cohort filter can leave fewer than
         `_MIN_G_STUTE` (10) units. The joint Stute core must warn +
@@ -4914,6 +4973,45 @@ class TestJointPretestsTrendsLin:
         assert report.homogeneity_joint is not None
         assert report.pretrends_joint.cvm_stat_joint == r_pretrends_direct.cvm_stat_joint
         assert report.homogeneity_joint.cvm_stat_joint == r_homogeneity_direct.cvm_stat_joint
+
+    def test_workflow_trends_lin_verdict_is_not_about_plain_twfe(self):
+        """Units with a larger dose follow a steeper trend: the unadjusted
+        tests reject, the trend-adjusted ones do not, and the verdict must
+        say which TWFE specification it admits (#1354)."""
+        rng = np.random.default_rng(1)
+        dose = rng.uniform(0, 1, 300)
+        df = pd.DataFrame(
+            [
+                (
+                    i,
+                    t,
+                    dose[i] * (t >= 5),
+                    t * dose[i] ** 2 + dose[i] * (t >= 5) + 0.3 * rng.normal(),
+                )
+                for i in range(300)
+                for t in range(1, 8)
+            ],
+            columns=["unit", "time", "d", "y"],
+        )
+        reports = {}
+        for trends_lin in (False, True):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                reports[trends_lin] = did_had_pretest_workflow(
+                    df,
+                    "y",
+                    "d",
+                    "time",
+                    "unit",
+                    n_bootstrap=199,
+                    seed=1,
+                    trends_lin=trends_lin,
+                )
+        assert reports[False].pretrends_joint.reject
+        assert "assumption 7 violated" in reports[False].verdict
+        assert reports[True].all_pass
+        assert "TWFE with unit-specific linear trends admissible" in reports[True].verdict
+        assert "TWFE admissible" not in reports[True].verdict
 
     def test_workflow_trends_lin_minimal_panel_skips_step2_gracefully(self):
         """Minimal valid trends_lin event-study panel: 4 periods, F=3

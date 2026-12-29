@@ -690,7 +690,9 @@ class HADPretestReport(Diagnostic):
         TWFE is admissible only if NONE of the implemented tests
         rejects. Conclusive rejections are the primary verdict;
         unresolved steps append as ``"; additional steps unresolved:
-        ..."`` rather than replacing the rejection.
+        ..."`` rather than replacing the rejection. With
+        ``trends_lin=True`` the verdict is about TWFE with unit-specific
+        linear trends, and says so; it does not cover TWFE without them.
     alpha : float
     n_obs : int
         Unit count. For overall: units after two-period first-difference
@@ -2744,6 +2746,8 @@ def _compose_verdict_event_study(
     qug: QUGTestResults,
     pretrends_joint: Optional[StuteJointResult],
     homogeneity_joint: Optional[StuteJointResult],
+    *,
+    trends_lin: bool = False,
 ) -> str:
     """Build the event-study :class:`HADPretestReport` verdict.
 
@@ -2774,6 +2778,12 @@ def _compose_verdict_event_study(
        ``"inconclusive - ..."``.
     3. All required steps conclusive and none reject → admissible
        fail-to-reject string (Section 4 coverage).
+
+    With ``trends_lin=True`` both joint tests check outcomes adjusted for
+    unit-specific linear trends (paper Eq 17 / Eq 18), so the rejection
+    reasons and the admissible string name that specification instead of
+    plain TWFE. There is no survey counterpart: the joint tests reject
+    ``trends_lin=True`` with a survey design.
     """
     qug_ok = bool(np.isfinite(qug.p_value))
     pretrends_ok = pretrends_joint is not None and bool(np.isfinite(pretrends_joint.p_value))
@@ -2788,10 +2798,13 @@ def _compose_verdict_event_study(
     reasons = []
     if qug_rej:
         reasons.append("support infimum rejected - continuous_at_zero design invalid (QUG)")
+    trend_note = " with unit-specific linear trends" if trends_lin else ""
     if pretrends_rej:
-        reasons.append("joint pre-trends rejected - assumption 7 violated (joint Stute)")
+        reasons.append(
+            f"joint pre-trends rejected - assumption 7{trend_note} violated (joint Stute)"
+        )
     if homogeneity_rej:
-        reasons.append("joint linearity rejected - heterogeneity bias (joint Stute)")
+        reasons.append(f"joint linearity rejected - heterogeneity bias{trend_note} (joint Stute)")
 
     unresolved = []
     if not qug_ok:
@@ -2814,6 +2827,13 @@ def _compose_verdict_event_study(
     if unresolved:
         return "inconclusive - " + "; ".join(unresolved)
 
+    if trends_lin:
+        return (
+            "QUG, trend-adjusted joint pre-trends, and trend-adjusted joint "
+            "linearity diagnostics fail-to-reject (TWFE with unit-specific "
+            "linear trends admissible under Section 4 assumptions; TWFE "
+            "without them not tested)"
+        )
     return (
         "QUG, joint pre-trends, and joint linearity diagnostics "
         "fail-to-reject (TWFE admissible under Section 4 assumptions)"
@@ -4495,8 +4515,11 @@ def did_had_pretest_workflow(
         4-period panel with ``F=3`` where ``base_period=2`` and the
         only earlier placebo at ``t=1`` is the consumed one), step 2
         is skipped (``pretrends_joint=None``) and the workflow
-        proceeds to step 3 (homogeneity). Default ``False`` applies no
-        detrending.
+        proceeds to step 3 (homogeneity). Both joint tests then check
+        trend-adjusted outcomes, so the verdict names TWFE with
+        unit-specific linear trends and says nothing about TWFE without
+        them; run the workflow with ``trends_lin=False`` for that.
+        Default ``False`` applies no detrending.
 
     Returns
     -------
@@ -4778,7 +4801,9 @@ def did_had_pretest_workflow(
                 and not homogeneity_joint.reject
                 and not qug_res.reject
             )
-            verdict = _compose_verdict_event_study(qug_res, pretrends_joint, homogeneity_joint)
+            verdict = _compose_verdict_event_study(
+                qug_res, pretrends_joint, homogeneity_joint, trends_lin=trends_lin
+            )
 
         return HADPretestReport(
             qug=qug_res,
