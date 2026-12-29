@@ -2486,6 +2486,28 @@ class TestEPVDiagnostics:
         with pytest.raises(ValueError, match="Low Events Per Variable"):
             solve_logit(X, y, rank_deficient_action="error", epv_threshold=10)
 
+    def test_outcome_model_messages_and_strict_mode(self):
+        """For an outcome model low EPV only warns; rank deficiency still raises."""
+        from diff_diff.linalg import solve_logit
+
+        rng = np.random.default_rng(42)
+        X = rng.standard_normal((200, 8))
+        y = np.concatenate([np.ones(30), np.zeros(170)])
+        with pytest.warns(UserWarning, match="Low Events Per Variable .* in outcome model"):
+            beta, _ = solve_logit(X, y, rank_deficient_action="error", outcome_model=True)
+        assert np.all(np.isfinite(beta))
+
+        X_dup = np.column_stack([X[:, 0], X[:, 0]])
+        with pytest.raises(ValueError, match="Rank-deficient design matrix"):
+            solve_logit(X_dup, y, rank_deficient_action="error", outcome_model=True)
+
+        # Perfectly separated: the other messages name the outcome model too.
+        info: dict = {}
+        x_sep = np.where(y == 1, 1.0, -1.0)[:, None]
+        solve_logit(x_sep, y, outcome_model=True, diagnostics_out=info, emit_fit_warnings=False)
+        assert any("in outcome model" in m for m in info["fit_warnings"])
+        assert not any("propensity" in m.lower() for m in info["fit_warnings"])
+
     def test_epv_threshold_configurable(self):
         """Custom threshold changes warning behavior."""
         from diff_diff.linalg import solve_logit
