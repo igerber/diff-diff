@@ -2940,3 +2940,17 @@ def test_a_lone_control_region_is_found_at_any_level_of_the_code(method, level):
     with pytest.warns(UserWarning, match="for some values of the covariates|covariates are taken"):
         res = LWDiD(estimation_method=method).fit(data, "y", "unit", "time", "D", covariates=["x"])
     assert np.isfinite(res.att) and np.isnan(res.se)
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_standalone_wild_bootstrap_checks_the_design_as_given(scale):
+    """The only treated unit with x = 1 is fitted exactly, however the interaction is scaled."""
+    from diff_diff.lwdid_wild_bootstrap import wild_cluster_bootstrap
+
+    treated = np.repeat([1.0, 0.0], 10)
+    x = np.r_[1.0, np.zeros(9), np.ones(5), np.zeros(5)]
+    controls = np.column_stack([x, scale * treated * (x - 0.1)])
+    y = np.random.default_rng(0).normal(size=20)
+    with pytest.warns(UserWarning, match="once the covariates are taken out"):
+        wild = wild_cluster_bootstrap(y, treated, np.arange(20), controls, n_bootstrap=19, seed=1)
+    assert np.isfinite(wild.att) and np.isnan(wild.se)

@@ -138,6 +138,7 @@ def wild_cluster_bootstrap(
     weight_type: str = "rademacher",
     alpha: float = 0.05,
     seed: Optional[int] = None,
+    _interacted_covariates: Optional[np.ndarray] = None,
 ) -> WildClusterBootstrapResult:
     """Perform wild cluster restricted bootstrap inference (CGM 2008).
 
@@ -326,18 +327,13 @@ def wild_cluster_bootstrap(
     if not exactly_fitted:
         lone = lone_arm(treatment, ("cluster_ids", cluster_ids))
         if lone is None and controls is not None:
-            # The replay of a fit with interactions passes [X, D * (X - mean of treated X)]:
-            # separate slopes, where a treated unit alone in a category is not a reason.
-            k = controls.shape[1] // 2
-            X_only, rest = controls[:, :k], controls[:, k:]
-            product = treatment[:, None] * (X_only - X_only[treatment == 1].mean(axis=0))
-            interacted = rest.shape == product.shape and bool(
-                np.all(np.abs(rest - product).max(axis=0) <= 1e-9 * np.abs(product).max(axis=0))
-            )
+            # A fit with interactions has separate slopes, where a treated unit alone in a
+            # category is not a reason. Only its replay says so; any other design is
+            # checked as it is given.
             lone = lone_for_covariates(
                 treatment,
-                X_only if interacted else controls,
-                interacted,
+                controls if _interacted_covariates is None else _interacted_covariates,
+                _interacted_covariates is not None,
                 ("cluster_ids", cluster_ids),
             )
     if lone is not None:
