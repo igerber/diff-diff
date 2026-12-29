@@ -23,6 +23,7 @@ estimators vs analytical-sandwich estimators" for the structural rationale.
 """
 
 import warnings
+from collections import Counter
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -87,6 +88,45 @@ from diff_diff.utils import (
 
 # Re-export for convenience
 __all__ = ["EfficientDiD", "EfficientDiDResults", "EDiDBootstrapResults"]
+
+
+def _warn_many_moments(
+    pairs: List[Tuple[float, float]],
+    post_cells: List[Tuple[float, float]],
+    cohort_masks: Dict[float, np.ndarray],
+    unit_weights: Optional[np.ndarray],
+) -> None:
+    """Compare each within-group covariance in Eq. 3.12 with its sample size."""
+    # Each finite cohort supplies its baseline changes. Only a cohort with
+    # a post-treatment cell also supplies its own long change.
+    moments = Counter(g for g, _ in pairs if np.isfinite(g))
+    moments.update({g for g, _ in post_cells})
+    # Take the largest number of distinct control changes across post cells.
+    # A future cohort can supply t itself as a baseline, making Y_t - Y_t zero.
+    baselines = {t for _, t in pairs}
+    moments[np.inf] = max(len(baselines) - (t in baselines) for _, t in post_cells)
+    sizes = {}
+    for g, count in moments.items():
+        if count < 2:
+            continue
+        mask = cohort_masks[g]
+        sizes[g] = np.count_nonzero(mask if unit_weights is None else unit_weights[mask] > 0)
+    if not sizes:
+        return
+
+    # Report the group with the fewest units per moment. The cutoff is a
+    # heuristic based on the coverage simulations in REGISTRY.md.
+    g = min(sizes, key=lambda group: sizes[group] / moments[group])
+    if 1 < sizes[g] <= 4 * moments[g]:
+        group_name = "the control group" if np.isinf(g) else f"cohort {_label(g)}"
+        warnings.warn(
+            f"EfficientDiD PT-All uses {moments[g]} moments with only {sizes[g]} units "
+            f"in {group_name}. The efficient weights can fit sample noise, so standard "
+            "errors may be too small even with the multiplier bootstrap. "
+            'Consider pt_assumption="post" to use one baseline per cohort.',
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _validate_and_build_cluster_mapping(
@@ -619,6 +659,12 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             inference, with a warning. Under ``pt_assumption="all"`` a comparison cohort
             of one cluster or unit does this to every estimate.
 
+            Without covariates, PT-All warns when a group has multiple moments and
+            at most four positive-weight units per moment. This check applies if the
+            overall ATT or any post-treatment cell has a finite standard error.
+            Standard errors can be too small even with the multiplier bootstrap.
+            ``pt_assumption="post"`` uses one baseline per cohort.
+
             Aggregations are a post-fit step: ``results.aggregate('event_study'
             | 'group' | 'simple' | 'total', balance_e=...)``.  On bootstrapped
             fits (``n_bootstrap > 0``) the recompute levels replay the fit-time
@@ -975,6 +1021,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         eif_by_gt: Dict[Tuple[Any, Any], np.ndarray] = {}
         stored_weights: Dict[Tuple[Any, Any], np.ndarray] = {}
         stored_cond: Dict[Tuple[Any, Any], float] = {}
+        post_pairs: List[Tuple[float, float]] = []
         # Ridge path: ill-conditioned cells consolidate into ONE fit-level
         # warning (legacy omega_ridge=0 keeps the per-cell pinv warnings).
         _ill_conditioned_cells: List[Tuple[Any, Any, float]] = []
@@ -1280,6 +1327,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     )
                     eif_by_gt[(g, t)] = eif_vals
                 else:
+                    # PT-All has the same filtered pairs in every post-treatment
+                    # cell. A placebo can be missing its own baseline.
+                    if not post_pairs and t >= g - self.anticipation:
+                        post_pairs = pairs
                     # No-covariates path (closed-form). Ridge path uses the
                     # Gram/GEMM twin of the O(H^2) _sample_cov loop
                     # (reassociation-level agreement); omega_ridge=0 keeps
@@ -1594,6 +1645,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         if self._unit_level_weights is not None:
             in_fit[self._unit_level_weights <= 0] = False
         self.results_._withhold_rounding(outcome_scale([outcome_wide[in_fit]]))
+        if self.pt_assumption == "all" and post_pairs:
+            # A withheld overall SE can leave individual post-treatment SEs intact.
+            overall_kept = np.isfinite(self.results_.se)
+            post_cells = [
+                (g, t)
+                for g, t in estimated
+                if t >= g - self.anticipation
+                and (overall_kept or np.isfinite(group_time_effects[g, t]["se"]))
+            ]
+            if post_cells:
+                _warn_many_moments(post_pairs, post_cells, cohort_masks, unit_level_weights)
         for g in treatment_groups:
             if np.sum(cohort_masks[g]) < 2 and g not in named:
                 warnings.warn(

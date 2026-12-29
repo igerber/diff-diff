@@ -1872,6 +1872,122 @@ class TestSmallCohortWarning:
         assert len(cohort_warnings) == 0
 
 
+class TestManyMomentsWarning:
+    """PT-All can fit noise in the same units used to estimate its variance."""
+
+    @pytest.mark.parametrize(
+        "treated, controls, periods, start, draws",
+        [
+            (20, 200, 30, 21, 0),
+            (50, 200, 30, 21, 0),
+            (20, 30, 30, 21, 199),
+            (20, 200, 10, 6, 0),  # exactly four units per moment
+            (200, 20, 10, 6, 0),  # small control group
+        ],
+    )
+    def test_warns_once_and_keeps_inference(self, treated, controls, periods, start, draws):
+        df = _make_simple_panel(
+            n_units=treated + controls, n_periods=periods, n_treated=treated, treat_period=start
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = EfficientDiD(n_bootstrap=draws, seed=5).fit(df, **_KW)
+            group = result.aggregate("group")
+        messages = [w for w in caught if "PT-All" in str(w.message)]
+        assert len(messages) == 1
+        assert messages[0].category is UserWarning and messages[0].filename == __file__
+        text = str(messages[0].message)
+        moments = len(result.efficient_weights[start, start])
+        assert moments == start - 1 and f"{moments} moments" in text
+        assert f"{min(treated, controls)} units" in text
+        assert (f"cohort {start}" if treated < controls else "control group") in text
+        assert "standard errors may be too small" in text and "multiplier bootstrap" in text
+        assert 'pt_assumption="post"' in text
+        assert np.isfinite(result.att) and 0 < result.se < np.inf
+        assert group.se[0] == pytest.approx(result.se)
+
+    @pytest.mark.parametrize(
+        "treated, start, options",
+        [
+            (100, 21, {}),
+            (20, 21, {"pt_assumption": "post"}),
+            (20, 6, {"anticipation": 1}),  # four remaining baselines
+            (4, 2, {}),  # one moment has a fixed weight of one
+            (1, 6, {}),  # inference already withheld
+        ],
+    )
+    def test_no_many_moments_warning(self, treated, start, options):
+        df = _make_simple_panel(
+            n_units=treated + 200, n_periods=30, n_treated=treated, treat_period=start
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            EfficientDiD(**options).fit(df, **_KW)
+        assert not any("moments" in str(w.message) and "PT-All" in str(w.message) for w in caught)
+
+    def test_counts_baselines_and_positive_weight_units_within_cohort(self):
+        df = _panel_with_cohorts([4, 6, 0], n_per_group=24)
+        # Seven moments in the stack, but at most five distinct changes per group.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            EfficientDiD().fit(df, **_KW)
+        assert not any("PT-All" in str(w.message) for w in caught)
+
+        df["w"] = np.where((df.first_treat == 6) & (df.unit >= 44), 0, 1)
+        design = SurveyDesign(weights="w", weight_type="fweight")
+        with pytest.warns(UserWarning, match=r"5 moments.*20 units.*cohort 6"):
+            result = EfficientDiD().fit(df, **_KW, survey_design=design)
+        assert len(result.efficient_weights[4, 4]) == 7
+
+    @pytest.mark.parametrize(
+        "future, controls, warned",
+        [(19, 100, None), (16, 100, "cohort 6"), (100, 19, None), (100, 16, "control group")],
+    )
+    def test_future_cohort_contributes_only_baseline_changes(self, future, controls, warned):
+        # Cohort 6 supplies periods 2-5 but has no post-treatment change of its own.
+        # For controls, one of the five baselines is always the target period itself.
+        df = _make_simple_panel(
+            n_units=100 + future + controls, n_periods=5, n_treated=100, treat_period=3
+        )
+        df.loc[df.unit.between(100, 99 + future), "first_treat"] = 6
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = EfficientDiD().fit(df, **_KW)
+        assert np.isfinite(result.se)
+        messages = [str(w.message) for w in caught if "PT-All uses" in str(w.message)]
+        if warned is None:
+            assert not messages
+        else:
+            assert len(messages) == 1 and warned in messages[0]
+            assert "4 moments with only 16 units" in messages[0]
+
+    @pytest.mark.parametrize("offset, kept", [(1e11, 2), (1.3e11, 1), (1.45e11, 0)])
+    def test_rounding_withholds_overall_but_can_leave_post_cells(self, offset, kept):
+        # Moving the outcome level raises the rounding cutoff past the overall
+        # SE (~0.095), then each post-treatment SE (~0.121 and ~0.136).
+        df = _make_simple_panel(n_units=220, n_periods=7, n_treated=20, treat_period=6)
+        df["y"] += offset
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = EfficientDiD().fit(df, **_KW)
+            events = result.aggregate("event_study")
+        assert np.isnan(result.se)
+        assert_nan_inference(vars(result))
+        post = [row for (g, t), row in result.group_time_effects.items() if t >= g]
+        assert sum(np.isfinite(row["se"]) for row in post) == kept
+        assert np.isfinite(events.conf_int_lower[events.event_time >= 0]).sum() == kept
+        assert sum("PT-All uses" in str(w.message) for w in caught) == int(kept > 0)
+
+    def test_covariate_path_uses_a_different_covariance(self):
+        df = _make_simple_panel(n_units=60, n_periods=7, n_treated=20, treat_period=6)
+        df["x"] = np.random.default_rng(42).normal(size=60)[df.unit]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = EfficientDiD().fit(df, **_KW, covariates=["x"])
+        assert result.estimation_path == "dr"
+        assert not any("PT-All" in str(w.message) for w in caught)
+
+
 class TestEdgeCases:
     """Edge cases: all treated, empty pairs."""
 

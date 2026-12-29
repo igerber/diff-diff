@@ -9,7 +9,7 @@ This module implements the efficiency-bound-attaining estimator that:
 1. **Achieves the semiparametric efficiency bound** for ATT(g,t) estimation on the no-covariate path
 2. **Optimally weights** across comparison groups and baselines via the
    inverse covariance matrix Ω*
-3. **Supports two PT assumptions**: PT-All (overidentified, tighter SEs) and
+3. **Supports two PT assumptions**: PT-All (can improve precision in large samples) and
    PT-Post (just-identified, matches CS for post-treatment effects). Under
    PT-All the never-treated comparison enters as one moment, against the first
    period; a post-treatment cell with no other moment coincides with PT-Post
@@ -34,6 +34,22 @@ This module implements the efficiency-bound-attaining estimator that:
    degree 1). Pass column names to the ``covariates``
    parameter on ``fit()``. The *EfficientDiD* section of the
    :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
+
+.. warning::
+
+   **Many pre-treatment periods and few units.** With ``pt_assumption="all"``
+   and no covariates, the same units determine the efficient weights and the
+   standard errors. The weights can fit sample noise, making confidence
+   intervals too narrow. The multiplier bootstrap reuses those weights.
+
+   For example, 20 pre-treatment periods give a single treated cohort 20
+   moments. Even with 200 controls, 50 treated units may be too few for
+   reliable standard errors. ``fit()`` warns once when a group has multiple
+   moments and at most four positive-weight units per moment. The check
+   applies whenever the overall ATT or at least one post-treatment effect
+   retains a finite standard error.
+   This is a rule of thumb. The estimates and standard errors are unchanged.
+   Consider ``pt_assumption="post"`` to use one baseline per cohort.
 
 **One cluster or unit on a side.** When the treated or the comparison side of an
 estimate is a single cluster or unit, the data do not show how that side varies, and a
