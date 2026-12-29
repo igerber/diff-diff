@@ -2201,7 +2201,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # remove, and stays in the design for the variance.
         no_dose = (unit_info[first_treat] > 0) & unit_info[dose].isna()
         if raw_unit_w_meta is not None:
-            no_dose &= raw_unit_w_meta.reindex(unit_info.index) > 0
+            no_dose &= raw_unit_w_meta.reindex(unit_info.index).astype(float) > 0
         no_dose_units = unit_info.index[no_dose]
         if len(no_dose_units) > 0:
             warnings.warn(
@@ -2264,6 +2264,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # never-treated rows had unintended nonzero doses — silent zeroing
         # here would quietly shift part of the control trajectory (axis-E
         # silent coercion, paired with the `first_treat=inf -> 0` fix above).
+        if pd.api.types.is_extension_array_dtype(df[dose].dtype):
+            df[dose] = df[dose].to_numpy(dtype=np.float64, na_value=np.nan)  # pd.NA != 0 is pd.NA
         never_treated_mask = df[first_treat] == 0
         nonzero_dose_rows = never_treated_mask & (df[dose] != 0)
         n_nonzero_dose_never_treated = int(nonzero_dose_rows.sum())

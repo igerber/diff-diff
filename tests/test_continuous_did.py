@@ -8957,6 +8957,30 @@ class TestMissingDose:
             weighted = self._fit(df, survey_design=SurveyDesign(weights="w"))
         assert weighted.att == pytest.approx(plain.att, rel=1e-10)
 
+    def test_a_late_adopter_without_a_dose_is_no_control_either(self):
+        df = self._panel()
+        gone = df["unit"].isin(range(45, 55))
+        df.loc[gone & (df["time"] == 2), "y"] += 5.0  # before its own adoption in period 3
+        missing = df.copy()
+        missing.loc[gone, "dose"] = np.nan
+        est = ContinuousDiD(degree=1, num_knots=0, control_group="not_yet_treated")
+        names = dict(outcome="y", unit="unit", time="time", first_treat="g", dose="dose")
+        with pytest.warns(UserWarning, match="Dropping 10 treated units"):
+            res = est.fit(missing, **names)
+        assert res.att == pytest.approx(est.fit(df[~gone], **names).att, rel=1e-12)
+
+    def test_nullable_doses_and_text_weights(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        df.loc[df["unit"].isin([3, 25]), "dose"] = np.nan
+        nullable = df.assign(dose=df["dose"].astype("Float64"), w=df["w"].astype(str))
+        design = SurveyDesign(weights="w")
+        with pytest.warns(UserWarning, match="Dropping 1 treated units"):
+            res = self._fit(nullable, survey_design=design)
+            plain = self._fit(df, survey_design=design)
+        assert (res.att, res.se) == pytest.approx((plain.att, plain.se), rel=1e-12)
+
     def test_dose_stated_on_one_row_is_enough(self):
         df = self._panel()
         partial = df.copy()
