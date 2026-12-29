@@ -259,14 +259,23 @@ class TestReturnSchema:
         panel["x"] = 3.0 * panel["treated"] * (panel["period"] >= 2) + noise[0]
         panel["y"] = 2.0 * panel["x"] + noise[1]
         names = dict(data=panel, first_treated_period=4, placebo_period=2, estimator=estimator)
-        names["design"] = SurveyDesign(weights="w", psu="psu")
+        # The design may use a column called post; the snippet has to leave it alone.
+        panel["post"] = panel["psu"] % 2
+        design = names["design"] = SurveyDesign(weights="w", psu="psu", strata="post")
         with pytest.raises(NameError, match="other_args"):  # not dropped without notice
             exec(survey, dict(names))
         for other_args, effect in ((dict(), 6.0), (dict(unit="unit", covariates=["x"]), 0.0)):
             exec(survey, names := {**names, "other_args": other_args})
             placebo = names["placebo"]
             assert placebo.att == pytest.approx(effect, abs=0.3) and np.isfinite(placebo.se)
-            assert placebo.survey_metadata.n_psu == 8 and placebo.survey_metadata.df_survey == 7
+            assert placebo.survey_metadata.n_psu == 8 and placebo.survey_metadata.df_survey == 6
+            by_hand, before = design.subpopulation(panel, panel["period"] < 4)
+            by_hand = estimator.fit(
+                before.assign(late=(before["period"] >= 2).astype(int)),
+                **dict(outcome="y", treatment="treated", post="late", survey_design=by_hand),
+                **other_args,
+            )
+            assert (placebo.att, placebo.se) == (by_hand.att, by_hand.se)
 
     def test_trend_check_of_a_conley_fit(self, did_data):
         args = dict(outcome="outcome", treatment="treated", post="post")
