@@ -1856,7 +1856,9 @@ A positive SE of at most `1e-12` of the outcome's largest magnitude cannot be to
 apart from rounding (typically an outcome without noise): SE, t, p and CI are NaN
 with one `RuntimeWarning`, the ATT is kept. (When inference is already NaN, as with an
 undefined survey df or `weights="cohort_share"`, the SE is left as computed.) Applies to `fit()` and `aggregate()`, and to
-staggered `TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
+`EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD` (a withheld placebo SE makes its p-value NaN),
+`TROP` (not reliably with `method="local"`: its solver error can exceed the limit on noiseless data; a smaller `tol` helps, none is guaranteed), `ChangesInChanges` (quantile effects included),
+`TripleDifference`, `DifferenceInDifferences`, `TwoWayFixedEffects`, `StackedDiD`,
 `ContinuousDiD` (dose curves included; the ACRT cutoff is in outcome units per dose)
 and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screened)
 (with `survey_design=`, noiseless data can still give finite inference there).
@@ -2239,7 +2241,7 @@ Per-horizon event-study results container for `HeterogeneousAdoptionDiD`'s event
 
 ### ChangesInChangesResults
 
-Results container for `ChangesInChanges` under both methods (the `method` field is `"cic"` or `"qdid"`; the field `estimator` and the `QDiDResults` alias were removed in 4.0 - use `method` and `ChangesInChangesResults`). Flat-native headline fields `att`, `se`, `t_stat`, `p_value`, `conf_int`; `quantile_effects` is a DataFrame with columns `quantile`, `qte`, `se`, `t_stat`, `p_value`, `conf_low`, `conf_high`. `q_lower`/`q_upper` bound the point-identified interior quantile range for unconditional CiC fits (NaN for QDiD and for covariate fits); `sup_t_crit` is the qte sup-t critical value backing `uniform_bands()` (fixed 95% level). Also carries `n_obs`, `cell_sizes`, `n_bootstrap`, `n_bootstrap_valid`, `panel`, `quantiles`, `alpha`, and `covariates` (the covariate columns of a conditional fit, else None). Methods: `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level="quantiles"|"att")`, `uniform_bands()`. All inference flows through `safe_inference`/`safe_inference_batch` (joint-NaN contract; `n_bootstrap=0` yields NaN inference everywhere).
+Results container for `ChangesInChanges` under both methods (the `method` field is `"cic"` or `"qdid"`; the field `estimator` and the `QDiDResults` alias were removed in 4.0 - use `method` and `ChangesInChangesResults`). Flat-native headline fields `att`, `se`, `t_stat`, `p_value`, `conf_int`; `quantile_effects` is a DataFrame with columns `quantile`, `qte`, `se`, `t_stat`, `p_value`, `conf_low`, `conf_high`. `q_lower`/`q_upper` bound the point-identified interior quantile range for unconditional CiC fits (NaN for QDiD and for covariate fits); `sup_t_crit` is the qte sup-t critical value backing `uniform_bands()` (fixed 95% level; the band's scale is not `se`, so do not rebuild it as `sup_t_crit * se`). Also carries `n_obs`, `cell_sizes`, `n_bootstrap`, `n_bootstrap_valid`, `panel`, `quantiles`, `alpha`, and `covariates` (the covariate columns of a conditional fit, else None). Methods: `summary()`, `print_summary()`, `to_dict()`, `to_dataframe(level="quantiles"|"att")`, `uniform_bands()`. All inference flows through `safe_inference`/`safe_inference_batch` (joint-NaN contract; `n_bootstrap=0` yields NaN inference everywhere).
 
 ### LWDiDResults
 

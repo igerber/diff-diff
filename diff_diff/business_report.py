@@ -749,6 +749,11 @@ class BusinessReport:
             and att is not None
             and se is not None
         ):
+            _ci_available = (
+                ci is not None
+                and len(ci) == 2
+                and all(b is not None and np.isfinite(b) for b in ci)
+            )
             inference_method = getattr(r, "inference_method", "analytical")
             if inference_method == "wild_bootstrap":
                 inference_label = "wild cluster bootstrap"
@@ -756,7 +761,11 @@ class BusinessReport:
                 inference_method == "bootstrap" or getattr(r, "bootstrap_results", None) is not None
             ):
                 inference_label = "bootstrap"
-            elif getattr(r, "bootstrap_distribution", None) is not None:
+            elif (
+                getattr(r, "bootstrap_distribution", None) is not None
+                # Always a bootstrap; the draws are gone when the SE was withheld.
+                or type(r).__name__ == "TROPResults"
+            ):
                 inference_label = "bootstrap"
             elif getattr(r, "variance_method", None) in {"bootstrap", "jackknife", "placebo"}:
                 variance_method = getattr(r, "variance_method", None)
@@ -767,17 +776,10 @@ class BusinessReport:
                     "df_survey",
                     getattr(getattr(r, "survey_metadata", None), "df_survey", None),
                 )
-                # Whether the fit stored an interval and a p-value, from the
-                # extracted headline (``ci`` / ``p``), and whether its
-                # variance comes from replicate weights.
+                # Whether the variance comes from replicate weights.
                 _replicate = (
                     getattr(getattr(r, "survey_metadata", None), "replicate_method", None)
                     is not None
-                )
-                _ci_available = (
-                    ci is not None
-                    and len(ci) == 2
-                    and all(b is not None and np.isfinite(b) for b in ci)
                 )
                 _zero_df = isinstance(df_survey, (int, float)) and df_survey == 0
                 # A rank-one replicate design stores ``df_survey = None``.
@@ -802,7 +804,7 @@ class BusinessReport:
                 else:
                     # Ordinary analytical fit with a finite but unexposed
                     # ``df`` (``DifferenceInDifferences`` / most staggered
-                    # estimators / TROP). We cannot
+                    # estimators). We cannot
                     # reproduce the t-quantile without the fit's ``df``.
                     inference_label = "analytical (native degrees of freedom)"
 
@@ -822,6 +824,12 @@ class BusinessReport:
                     f"confidence interval: this fit has {inference_label} "
                     "inference with zero degrees of freedom, so no confidence "
                     "interval is available at any level. " + _significance_clause
+                )
+            elif not _ci_available:
+                alpha_override_caveat = (
+                    f"Requested alpha ({phrasing_alpha:.2f}) cannot produce a "
+                    f"confidence interval: this fit uses {inference_label} inference "
+                    "and stored no confidence interval. " + _significance_clause
                 )
             else:
                 alpha_override_caveat = (

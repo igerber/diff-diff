@@ -12,7 +12,7 @@ main TROP class definition.
 
 import logging
 import warnings
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -40,6 +40,27 @@ def _drop_subnormal_weights(weights: np.ndarray) -> np.ndarray:
     connected-support check see the same cells.
     """
     return np.where(weights < np.finfo(np.float64).tiny, 0.0, weights)
+
+
+def _outcomes_in_fit(
+    Y: np.ndarray,
+    D: np.ndarray,
+    effects: Dict[Any, float],
+    idx_to_unit: Dict[int, Any],
+    idx_to_period: Dict[int, Any],
+    unit_weights: Optional[np.ndarray],
+) -> np.ndarray:
+    """The outcomes behind the ATT, whose largest sets the rounding cutoff.
+
+    All untreated cells, because the model is fitted on them whatever their survey
+    weight, and the treated cells that enter the average.
+    """
+    used = D == 0
+    for t, i in np.argwhere(D == 1):
+        weighted = unit_weights is None or unit_weights[i] > 0
+        effect = effects.get((idx_to_unit[i], idx_to_period[t]), np.nan)
+        used[t, i] = weighted and np.isfinite(effect)
+    return Y[used]
 
 
 def _treated_cell_is_estimable(
