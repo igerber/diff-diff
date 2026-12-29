@@ -6074,14 +6074,15 @@ class TestZeroWeightUnitsAndPanelContract:
             np.testing.assert_allclose(result.att, expected.att)
             np.testing.assert_allclose(result.se, expected.se)
 
-    def test_weight_column_can_be_the_adoption_date(self):
+    @pytest.mark.parametrize("column", ["first", "unit"])
+    def test_weight_column_can_have_another_role(self, column):
         df = self._panel()
         outside = df.unit >= 180
         df.loc[outside, "dose"] = 0.0
         df.loc[outside, "first"] = 0
-        df["w"] = df["first"].astype(float)
+        df["w"] = df[column].astype(float)
         metadata = []
-        for weights in ("first", "w"):
+        for weights in (column, "w"):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 result = HeterogeneousAdoptionDiD(design="mass_point", vcov_type="hc1").fit(
@@ -6089,9 +6090,11 @@ class TestZeroWeightUnitsAndPanelContract:
                     survey_design=SurveyDesign(weights=weights),
                 )
             m = result.survey_metadata
-            metadata.append((m.sum_weights, m.effective_n, m.weight_range))
+            metadata.append((m.sum_weights, m.effective_n, m.weight_range, *result.se))
         assert metadata[0] == metadata[1]
-        assert metadata[0][0] == 180 * 3 and metadata[0][2] == (0, 3)
+        unit_weights = df.groupby("unit")["w"].first()
+        assert metadata[0][0] == unit_weights.sum()
+        assert metadata[0][2] == (0, unit_weights.max())
 
     def test_filter_still_drops_an_incomplete_earlier_unit(self):
         df = self._panel()

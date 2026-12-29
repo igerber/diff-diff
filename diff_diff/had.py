@@ -4713,12 +4713,11 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             weight_col_name = getattr(survey, "weights", None)
             if isinstance(weight_col_name, str):
                 # From ``data``: the weight column can be one that is masked in ``panel``.
-                kept = data.loc[
-                    data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy(),
-                    [unit_col, weight_col_name],
-                ]
-                raw_row_w = np.asarray(kept[weight_col_name], dtype=np.float64)
-                raw_weights_unit = _aggregate_unit_weights(kept, raw_row_w, unit_col)
+                kept = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
+                raw_row_w = np.asarray(data.loc[kept, weight_col_name], dtype=np.float64)
+                raw_weights_unit = _aggregate_unit_weights(
+                    data.loc[kept, [unit_col]], raw_row_w, unit_col
+                )
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # ---- Aggregate to per-horizon first differences ----
