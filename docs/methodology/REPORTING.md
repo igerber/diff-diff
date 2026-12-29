@@ -323,6 +323,12 @@ what is reconciled.
   `conclusion` is `"fragile"` only when it is 0, and `"robust_to_M_<value>"`
   otherwise.
 
+- **Note:** HonestDiD's default target weights the post-treatment event times
+  equally, which is not the headline of most staggered fits. When the two
+  estimates differ, the sensitivity block has `target_is_headline=False`, the
+  sentences name the target and its estimate, and BR's
+  `headline["breakdown_M"]` is `None`.
+
 - **Note:** Placebo battery is opt-in (`run_placebo=False` by default).
   `run_all_placebo_tests` on a typical panel (500 permutations times one
   DiD fit per permutation) adds tens of seconds of latency, which would

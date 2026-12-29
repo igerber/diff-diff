@@ -64,6 +64,8 @@ from diff_diff.diagnostic_report import (
     DiagnosticReport,
     DiagnosticReportResults,
     _grid_end_clause,
+    _sensitivity_interval_owner,
+    _sensitivity_subject,
     _small_group_caution,
     _untiered_breakdown_sentence,
     _zero_clause,
@@ -857,11 +859,15 @@ class BusinessReport:
             and np.isfinite(p)
             and (phrasing_alpha - 0.01) < p < (phrasing_alpha + 0.001)
         )
-        # Use DR-computed breakdown_M if available for quick reference.
+        # Use DR-computed breakdown_M if available for quick reference, unless
+        # it belongs to another average than the headline.
         breakdown_M: Optional[float] = None
         if dr_schema:
             sens_section = dr_schema.get("sensitivity") or {}
-            if sens_section.get("status") == "ran":
+            if (
+                sens_section.get("status") == "ran"
+                and sens_section.get("target_is_headline") is not False
+            ):
                 breakdown_M = sens_section.get("breakdown_M")
 
         return {
@@ -1207,6 +1213,9 @@ def _lift_sensitivity(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "status": "computed",
         "method": sens.get("method"),
         "breakdown_M": sens.get("breakdown_M"),
+        "original_estimate": sens.get("original_estimate"),
+        "target_label": sens.get("target_label"),
+        "target_is_headline": sens.get("target_is_headline"),
         "conclusion": sens.get("conclusion"),
         "grid": sens.get("grid"),
     }
@@ -2072,26 +2081,33 @@ def _build_caveats(
         if sens.get("status") == "ran":
             bkd = sens.get("breakdown_M")
             untiered = _untiered_breakdown_sentence(sens) if bkd is not None else None
+            tentative = "that target" if sens.get("target_is_headline") is False else "the headline"
             if untiered is not None:
                 if bkd == 0:
                     caveats.append(
                         {
                             "severity": "warning",
                             "topic": "sensitivity_fragility",
-                            "message": f"HonestDiD: {untiered} Treat the headline as tentative.",
+                            "message": f"HonestDiD: {untiered} Treat {tentative} as tentative.",
                         }
                     )
             elif isinstance(bkd, (int, float)) and bkd < 0.5:
+                other_target = _sensitivity_interval_owner(sens)
+                owner = (
+                    f"confidence interval{other_target}"
+                    if other_target
+                    else "result's confidence interval"
+                )
                 caveats.append(
                     {
                         "severity": "warning",
                         "topic": "sensitivity_fragility",
                         "message": (
                             f"HonestDiD breakdown value is {bkd:.2g}: the "
-                            "result's confidence interval includes zero "
+                            f"{owner} includes zero "
                             "once parallel-trends violations reach less than "
                             "half the observed pre-period variation. Treat "
-                            "the headline as tentative."
+                            f"{tentative} as tentative."
                         ),
                     }
                 )
@@ -2763,6 +2779,7 @@ def _render_summary(schema: Dict[str, Any]) -> str:
     if sens.get("status") == "computed":
         bkd = sens.get("breakdown_M")
         conclusion = sens.get("conclusion")
+        subject = _sensitivity_subject(sens)
         if conclusion == "single_M_precomputed":
             grid_points = sens.get("grid") or []
             point = grid_points[0] if grid_points else {}
@@ -2772,7 +2789,8 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 if zero == "excludes zero":
                     sentences.append(
                         f"HonestDiD (single point checked): at M = {m_val:.2g}, "
-                        f"the robust confidence interval excludes zero. This is "
+                        f"the robust confidence interval{_sensitivity_interval_owner(sens)} "
+                        f"excludes zero. This is "
                         f"a point check, not a breakdown analysis — run "
                         f"HonestDiD.sensitivity_analysis() across a grid of M values "
                         f"for a full robustness claim."
@@ -2780,20 +2798,21 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 else:
                     sentences.append(
                         f"HonestDiD (single point checked): at M = {m_val:.2g}, "
-                        f"the robust confidence interval {zero}. Run "
+                        f"the robust confidence interval{_sensitivity_interval_owner(sens)} "
+                        f"{zero}. Run "
                         f"HonestDiD.sensitivity_analysis() across a grid to find the "
                         f"breakdown value."
                     )
         elif bkd is None:
             sentences.append(
-                "HonestDiD: the result remains significant across the "
+                f"HonestDiD: {subject} remains significant across the "
                 f"full grid{_grid_end_clause(sens)}; the breakdown value was not reached."
             )
         elif _untiered_breakdown_sentence(sens) is not None:
             sentences.append(f"HonestDiD: {_untiered_breakdown_sentence(sens)}")
         elif isinstance(bkd, (int, float)) and bkd >= 1.0:
             sentences.append(
-                f"HonestDiD: the result remains significant under "
+                f"HonestDiD: {subject} remains significant under "
                 f"parallel-trends violations up to {bkd:.2g}x the observed "
                 f"pre-period variation."
             )
@@ -2814,14 +2833,14 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             smallest_failed_m = _smallest_failing_grid_m(sens)
             if smallest_failed_m is not None:
                 sentences.append(
-                    "HonestDiD: the result is fragile — the confidence "
+                    f"HonestDiD: {subject} is fragile — the confidence "
                     "interval includes zero even at the smallest M "
                     f"evaluated on the sensitivity grid (M = "
                     f"{smallest_failed_m:.2g})."
                 )
             else:
                 sentences.append(
-                    f"HonestDiD: the result is fragile — the confidence "
+                    f"HonestDiD: {subject} is fragile — the confidence "
                     f"interval includes zero once violations reach {bkd:.2g}x "
                     f"the pre-period variation."
                 )
@@ -3156,6 +3175,8 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
         bkd = sens.get("breakdown_M")
         concl = sens.get("conclusion")
         lines.append(f"- Method: `{sens.get('method')}`")
+        if sens.get("target_is_headline") is False:
+            lines.append(f"- About {_sensitivity_subject(sens)}")
         if concl == "single_M_precomputed":
             grid_points = sens.get("grid") or []
             point = grid_points[0] if grid_points else {}
