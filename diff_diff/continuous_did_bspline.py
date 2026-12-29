@@ -62,8 +62,8 @@ def _usable_interior_knots(interior, d_L, d_U, degree):
 def _dose_quantiles(dose, probs):
     """Quantiles of ``dose``; one that is an observed dose up to rounding is that dose.
 
-    ``np.linspace(0, 1, 6)[3]`` is 0.6000000000000001, which puts the quantile meant for
-    dose 19 at 19.000000000000004. ACRT(d) at a knot is the slope to its right, so a knot
+    Quantiles are interpolated, so one meant for dose 19 can come out as
+    19.000000000000004. ACRT(d) at a knot is the slope to its right, so a knot
     just above a dose, or a grid point just below one, would give the slope to its left.
     """
     quantiles = np.quantile(dose, probs)
@@ -109,7 +109,7 @@ def build_bspline_basis(dose, degree=3, num_knots=0):
 
     if num_knots > 0:
         # Interior knots at evenly-spaced quantiles of dose distribution
-        probs = np.linspace(0, 1, num_knots + 2)[1:-1]
+        probs = np.linspace(1, num_knots, num_knots) / (num_knots + 1)
         interior = _dose_quantiles(dose, probs)
         interior_knots = _usable_interior_knots(interior, d_L, d_U, degree)
         if len(interior_knots) < num_knots:
@@ -286,7 +286,9 @@ def default_dose_grid(dose, lower_quantile=0.10, upper_quantile=0.99):
     positive_dose = dose[dose > 0]
     if len(positive_dose) == 0:
         return np.array([])
-    probs = np.arange(lower_quantile, upper_quantile + 0.005, 0.01)
+    # Rounded, so that a percentile that is also a knot has the knot's probability:
+    # the two quantiles are then the same dose, also between two observed doses.
+    probs = np.round(np.arange(lower_quantile, upper_quantile + 0.005, 0.01), 12)
     return _dose_quantiles(positive_dose, probs)
 
 

@@ -8479,6 +8479,13 @@ class TestInteriorKnotsAtASharedDose:
         assert at_knot.any()
         np.testing.assert_allclose(res.dose_response_acrt.effects[at_knot], 7, atol=1e-6)
 
+    @pytest.mark.parametrize("n_doses, num_knots", [(30, 4), (26, 9), (47, 3), (77, 1)])
+    def test_default_grid_holds_the_knots_between_doses(self, n_doses, num_knots):
+        doses = np.arange(n_doses) + 1.25
+        knots = build_bspline_basis(doses, degree=1, num_knots=num_knots)[0][2:-2]
+        assert len(knots) == num_knots
+        assert np.isin(knots, default_dose_grid(doses)).all()
+
     @pytest.mark.parametrize("weight", [None, 1.0])
     @pytest.mark.parametrize("num_knots", [0, 1])
     def test_an_infinite_dose_is_refused(self, num_knots, weight):
