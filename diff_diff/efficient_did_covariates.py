@@ -645,7 +645,9 @@ def estimate_inverse_propensity_sieve(
     Returns
     -------
     s_hat : ndarray, shape (n_units,)
-        Estimated ``1/p_{g'}(X_i)`` for every unit. Clipped to [1, n].
+        Estimated ``1/p_{g'}(X_i)`` for every unit. Clipped to ``[1, n_pos]``,
+        where ``n_pos`` is the positive-weight support count (``n_units`` when
+        unweighted).
     """
     n_units = len(covariate_matrix)
     n_group = int(np.sum(group_mask))
@@ -758,19 +760,21 @@ def estimate_inverse_propensity_sieve(
         )
 
     # Overlap diagnostics: warn if s_hat values require clipping
-    n_clipped = int(np.sum((best_s < 1.0) | (best_s > float(n_units))))
+    s_cap = float(n_units_pos)
+    n_clipped = int(np.sum((best_s < 1.0) | (best_s > s_cap)))
     if n_clipped > 0:
         pct = 100.0 * n_clipped / n_units
         warnings.warn(
             f"Inverse propensity estimates for {n_clipped} of {n_units} units "
-            f"({pct:.1f}%) were outside [1, {n_units}] and will be clipped. "
+            f"({pct:.1f}%) were outside [1, {n_units_pos}] and will be clipped. "
             f"This may indicate overlap assumption violations.",
             UserWarning,
             stacklevel=2,
         )
 
-    # s = 1/p must be >= 1 (since p <= 1) and bounded above
-    best_s = np.clip(best_s, 1.0, float(n_units))
+    # s = 1/p must be >= 1 (since p <= 1) and bounded above by the
+    # positive-weight support size so zero-weight rows cannot raise the cap
+    best_s = np.clip(best_s, 1.0, s_cap)
     return best_s
 
 
