@@ -465,9 +465,9 @@ def plot_event_study(
             # pattern (plot_group_effects twin). The one retention: an
             # auto-inferred reference row (effect exactly 0, se 0) keeps
             # its degenerate constraint bar per the REGISTRY Event Study
-            # Plotting contract; the effect == 0.0 conjunct stops the
-            # unconditional -1 reference fallback from retaining a
-            # genuinely estimated zero-SE row.
+            # Plotting contract; the effect == 0.0 conjunct stops a
+            # declared reference from retaining a genuinely estimated
+            # zero-SE row.
             ci_lower = effect - critical_value * std_err
             ci_upper = effect + critical_value * std_err
         else:

@@ -8779,8 +8779,8 @@ true identifying constraints, so normalization should be a deliberate user choic
   reference row (`effect` exactly 0, `se` 0) keeps its degenerate constraint bar per the
   "retained for auto-inferred" rule above (the reference is resolved from the
   `reference_period` attribute or the row's `is_reference` key - 4.0, [M-093] item 8a - never
-  from a count) - the `effect == 0` conjunct stops the `-1`
-  reference fallback from retaining a genuinely estimated zero-SE row, and an estimated row
+  from a count) - the `effect == 0` conjunct stops a declared reference
+  from retaining a genuinely estimated zero-SE row, and an estimated row
   whose stored interval is NaN never gets a bar. The dCDH route's synthesized
   reference carries `se = NaN` and keeps its hollow-marker-no-bar rendering, unchanged.
 - **Note (gaps in plotly bands):** the plotly renderers of `plot_event_study`,
