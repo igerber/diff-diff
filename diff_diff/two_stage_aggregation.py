@@ -218,6 +218,7 @@ class _TwoStageAggregationMixin:
         covariates: Optional[List[str]],
         omega_0_mask: pd.Series,
         weights: Optional[np.ndarray] = None,
+        rank_deficient_action: Optional[str] = None,
     ) -> Tuple[
         Dict[Any, float],
         Dict[Any, float],
@@ -234,6 +235,8 @@ class _TwoStageAggregationMixin:
         weights : np.ndarray, optional
             Full-panel survey weights (same length as df). The untreated subset
             is extracted internally via omega_0_mask. When None, unweighted.
+        rank_deficient_action : str, optional
+            Instead of the estimator's own.
 
         Returns
         -------
@@ -288,7 +291,7 @@ class _TwoStageAggregationMixin:
                 pre_norms,
                 absorbed_desc="unit and time fixed effects among untreated observations",
                 group_vars=[time, unit],
-                rank_deficient_action=self.rank_deficient_action,
+                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
                 weights=w_0,
             )
             y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
@@ -298,7 +301,7 @@ class _TwoStageAggregationMixin:
                 X_dm,
                 y_dm,
                 return_vcov=False,
-                rank_deficient_action=self.rank_deficient_action,
+                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
                 column_names=covariates,
                 weights=w_0,
             )
@@ -1703,7 +1706,7 @@ class _TwoStageAggregationMixin:
         _finite_full = omega_1_mask.values & np.isfinite(df[wc["y_tilde"]].values)
         # A replicate never uses a treated row that the full sample left out.
         _usable = _finite_full | ~omega_1_mask.values
-        _X_kept = df[covariates].to_numpy(dtype=np.float64) if covariates else None
+        kept_covariates = covariates
 
         covariates_cost_rows = False  # in any replicate
 
@@ -1731,11 +1734,18 @@ class _TwoStageAggregationMixin:
                 omega_0_mask,
                 weights=w_r_fit,
             )
-            if covariates is None and _X_kept is not None:
+            if covariates is None and kept_covariates:
                 # After a refit that raised: which rows would it have covered?
-                coverage_r = uncovered_after_effects(
-                    _X_kept, _unit_vals, _time_vals, omega_0_mask.values, w_r_fit
-                )
+                coverage_r = self._fit_untreated_model(
+                    df,
+                    outcome,
+                    unit,
+                    time,
+                    kept_covariates,
+                    omega_0_mask,
+                    weights=w_r_fit,
+                    rank_deficient_action="silent",
+                )[5]
             linked_r = _linked_through_untreated(
                 _unit_vals, _time_vals, omega_0_mask.values, w_r_fit
             )

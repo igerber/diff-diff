@@ -609,6 +609,48 @@ class TestTreatedRowsOutside:
         assert_nan_inference(vars(res) | {"se": res.se})
         assert any("single unit" in m for m in messages)
 
+    @pytest.mark.parametrize("action", ["warn", "silent", "error"])
+    def test_failed_replicate_is_judged_by_the_columns_it_kept(self, cls, action):
+        """Only PSU 19 tells three near-copies apart. Without it the first stage drops one
+        and cuts off a direction of the others, along which every treated row moves."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(60), 2), "time": np.tile([1, 2], 60)})
+        unit, second = df["unit"].to_numpy(), (df["time"] == 2).to_numpy()
+        df["first_treat"] = np.where(unit < 12, 2, 0)
+        apart = np.where(unit < 12, 1.0, 1.5e-7 * np.where((unit // 2) % 2, 1.0, -1.0))
+        own = np.zeros(len(df))
+        for member, z, c in ((19, 1.0, 1.0), (39, -1.0, 1.0), (59, 0.5, -2.0)):
+            apart[unit == member], own[unit == member] = z, c
+        h, z = second * np.where(unit % 2, 1.0, -1.0), second * apart
+        df["a"], df["b"], df["c"] = 1.25 * h, h + z, 1.05 * (h - z) + second * own
+        noise = np.random.default_rng(0).normal(size=len(df))
+        df["y"] = h + 2.5 * z + (second & (unit < 12)) + 0.3 * noise
+        df["w"] = 1.0
+        reps = {f"r{p}": np.where(unit % 20 == p, 0.0, 20 / 19) for p in range(20)}
+        df = df.assign(**reps)
+        design = SurveyDesign(weights="w", replicate_weights=list(reps), replicate_method="JK1")
+        res, messages = fit(cls, df, ["a", "b", "c"], design, rank_deficient_action=action)
+        assert res.treatment_effects["tau_hat"].notna().all()
+        assert np.isfinite(res.att) and np.isnan(res.se)
+        assert_nan_inference(vars(res) | {"se": res.se})
+        assert any("from which to estimate: overall ATT (1 of 20)" in m for m in messages)
+
+    def test_cluster_without_covered_rows_stays_in_the_design(self, cls):
+        """It has a score of zero, so only the finite-sample factor and the df differ."""
+        df = pd.DataFrame({"unit": np.repeat(np.arange(30), 4), "time": np.tile(range(1, 5), 30)})
+        treated = (df["unit"] < 12) & (df["time"] >= 3)
+        outside = treated & (df["unit"] < 4)
+        df["first_treat"] = np.where(df["unit"] < 12, 3, 0)
+        df["visits"] = np.where(outside, 1.0 + df["time"], 0.0)
+        df["cl"] = np.where(outside, 2, df["unit"] % 2)
+        df["y"] = np.random.default_rng(0).normal(size=len(df)) + treated
+        df["w"], df["s"] = 1.0, 0
+        design = SurveyDesign(weights="w", strata="s")
+        res, _ = fit(cls, df, ["visits"], design, cluster="cl")
+        ref, _ = fit(cls, df[~outside], ["visits"], design, cluster="cl")
+        assert res.att == pytest.approx(ref.att, rel=1e-10)
+        assert (res.survey_metadata.df_survey, ref.survey_metadata.df_survey) == (2, 1)
+        assert res.se == pytest.approx(ref.se * np.sqrt((3 / 2) / (2 / 1)), rel=1e-8)
+
     def test_balance_e_judges_cohorts_by_the_rows_in_the_data(self, cls):
         # Cohort 4 is the only one seen at event time 2, where it has no effect.
         df = visits_panel()
