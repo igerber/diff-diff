@@ -1232,6 +1232,77 @@ class TestLPDiDUnbalanced:
         assert res.n_clusters == int(post_g)
 
 
+class TestLPDiDRegressionAdjustment:
+    """Redundant dummies in the clean-control regression (#1392)."""
+
+    @staticmethod
+    def _panel(n_never=24):
+        df = make_lpdid_panel(cohorts=(1, 2), n_per_cohort=12, n_never=n_never, n_periods=5)
+        df["city"] = (df["unit"] - 1) % 24
+        df["county"] = df["city"] // 2
+        df["state"] = df["city"] // 3
+        return df
+
+    @pytest.mark.parametrize(
+        "absorb, cluster, n_never, action",
+        [
+            (["city", "state"], "state", 24, "warn"),
+            (["state", "county", "city"], False, 28, "silent"),
+        ],
+    )
+    def test_nested_effects_match_city_only(self, absorb, cluster, n_never, action):
+        # At h=3 and in the pooled post window, only the never-treated remain
+        # as controls. The 31 or 42 columns have rank 24 in both cases.
+        df = self._panel(n_never)
+        est = LPDiD(
+            post_window=3,
+            reweight=True,
+            cluster=cluster,
+            rank_deficient_action=action,
+            df_convention="residual",
+        )
+        city = est.fit(df, absorb=["city"], **_FIT_KW)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nested = est.fit(df, absorb=absorb, **_FIT_KW)
+        messages = [str(w.message) for w in caught if "Rank-deficient design" in str(w.message)]
+        if action == "warn":
+            assert any("dropping 7 of 31 columns" in message for message in messages)
+        else:
+            assert not messages
+        assert _event_row(nested, 3)["se"] > 0 and nested.se > 0
+        pd.testing.assert_frame_equal(nested.event_study, city.event_study, atol=1e-10, rtol=1e-10)
+        pd.testing.assert_frame_equal(nested.pooled, city.pooled, atol=1e-10, rtol=1e-10)
+        assert nested.event_study_df[3] == nested.pooled_df["post"] == n_never + 12 - 24 - 1
+
+    def test_explicit_dummies_match_absorb(self):
+        # The same columns supplied as covariates have the same support.
+        df = self._panel().query("time <= 1")
+        dummies = pd.get_dummies(df[["city", "county", "state"]].astype(str), drop_first=True)
+        est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="silent")
+        city = est.fit(df, absorb=["city"], only_event=True, **_FIT_KW)
+        explicit = est.fit(df.join(dummies), covariates=list(dummies), only_event=True, **_FIT_KW)
+        pd.testing.assert_frame_equal(explicit.event_study, city.event_study)
+
+    def test_nested_effects_still_raise_on_error(self):
+        # Only h=0, with 36 controls for 42 columns.
+        df = self._panel().query("time <= 1")
+        est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="error")
+        with pytest.raises(ValueError, match="rank-deficient"):
+            est.fit(df, absorb=["city", "county", "state"], only_event=True, **_FIT_KW)
+
+    def test_check_joint_support_before_dropping_dummies(self):
+        df = self._panel().query("time <= 1").copy()
+        # Controls have city 0 and state 1, but never together.
+        df.loc[df["unit"] == 1, "state"] = 1
+        est = LPDiD(pre_window=0, reweight=True)
+        with pytest.warns(UserWarning, match="do not cover the covariates"):
+            res = est.fit(df, absorb=["city", "county", "state"], only_event=True, **_FIT_KW)
+        row = _event_row(res)
+        assert np.isnan(row["coefficient"])
+        assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+
+
 class TestLPDiDInteriorGaps:
     """Interior per-unit time gaps must be handled by calendar-correct feature
     construction (reindex each unit to its interior grid), NOT by the previous-

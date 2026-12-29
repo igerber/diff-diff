@@ -14,6 +14,7 @@ from diff_diff._working_names import _unused_names
 from diff_diff.linalg import (
     _RANK_GUARD_SE_NOTE,
     InvalidClusterKAdjustment,
+    _solve_ols_numpy,
     _unidentified_effects,
     solve_ols,
 )
@@ -822,36 +823,44 @@ class LPDiD(BaseEstimator):
         control_design = np.column_stack(
             [np.ones(len(controls), dtype=float), control_features.to_numpy(dtype=float)]
         )
+        treated_design = np.column_stack(
+            [np.ones(len(treated), dtype=float), treated_features.to_numpy(dtype=float)]
+        )
         column_names = ["intercept", *control_features.columns.tolist()]
-        control_coef, _, _ = solve_ols(
+        control_y = controls[response_column].to_numpy(dtype=float)
+        # solve_ols rejects more columns than rows before it can drop redundant
+        # dummies. For finite inputs the full support check above guarantees
+        # that the predictions are identified, so we can use its rank-deficient
+        # solver directly and keep the usual NaN markers for dropped columns.
+        if (
+            len(column_names) > len(controls)
+            and np.isfinite(control_design).all()
+            and np.isfinite(treated_design).all()
+            and np.isfinite(control_y).all()
+        ):
+            solver = _solve_ols_numpy
+        else:
+            solver = solve_ols
+        control_coef, _, _ = solver(
             control_design,
-            controls[response_column].to_numpy(dtype=float),
+            control_y,
             return_vcov=False,
             rank_deficient_action=self.rank_deficient_action,
             column_names=column_names,
         )
-        # solve_ols sets DROPPED redundant-nuisance coefficients to NaN under
-        # rank_deficient_action="warn"/"silent" (a constant/duplicate covariate, a
-        # collinear absorbed level, or lag collinearity). The dropped column's
-        # contribution is absorbed by the retained collinear column(s), so it acts
-        # as 0 for prediction/residuals; without this zero-fill the NaN would
-        # propagate through every prediction and NaN an otherwise-identified ATT.
-        # ("error" still raises inside solve_ols before returning.)
-        # Kept nuisance-parameter count for the "residual" df, captured
-        # BEFORE the zero-fill below erases the dropped-column NaN markers.
+        # Both solvers mark dropped coefficients with NaN under "warn" or
+        # "silent". Record the retained columns for inference before setting
+        # the redundant contributions to zero for predictions and residuals.
         control_kept = np.isfinite(control_coef)
         k0_kept = int(np.count_nonzero(control_kept))
-        control_coef = np.where(np.isfinite(control_coef), control_coef, 0.0)
+        control_coef = np.where(control_kept, control_coef, 0.0)
 
-        treated_design = np.column_stack(
-            [np.ones(len(treated), dtype=float), treated_features.to_numpy(dtype=float)]
-        )
         untreated_prediction = treated_design @ control_coef
         treated_residual = treated[response_column].to_numpy(dtype=float) - untreated_prediction
 
         # Before the variance branch: with one cluster there is no standard error,
         # but the effect still rests on the truncated fit. Only the kept columns go
-        # in, so ``truncated`` ignores dropped ones, which solve_ols reports itself.
+        # in, so ``truncated`` ignores dropped ones, which the solver reports itself.
         truncated: List[float] = []
         control_score = first_stage_score(
             control_design[:, control_kept],

@@ -1254,6 +1254,8 @@ Local Projections DiD (Dube, Girardi, Jorda & Taylor 2025). Estimates a separate
 
 With direct-inclusion covariates (`reweight=False`), a treatment entry collinear with the other regressors on the positive-weight rows yields NaN for the affected horizon or pooled estimate and its inference, even if the OLS solver retained the treatment column. `rank_deficient_action="warn"` warns about the effect, `"silent"` suppresses that warning, and `"error"` raises on rank deficiency. A regression with more columns than rows, redundant ones included, still raises `ValueError`. Redundant nuisance columns that do not confound the treatment leave the effect identified.
 
+With `reweight=True`, regression adjustment checks coverage on the full set of covariates and fixed effects for each horizon and pooled window. If the clean controls cover the treated entries, the regression can drop redundant columns even when there are more columns than controls. For example, `absorb=["city", "state"]` gives the same result as `absorb=["city"]` when each city lies in one state. `rank_deficient_action="error"` still raises on redundant columns.
+
 ```python
 LPDiD(
     pre_window: int = 2,                     # Number of pre-treatment horizons (placebos)

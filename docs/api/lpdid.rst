@@ -65,12 +65,15 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    are ``NaN``. A redundant regressor that does not confound the treatment
    leaves the effect identified. ``rank_deficient_action="warn"`` warns about
    the unidentified effect; ``"silent"`` suppresses that warning and ``"error"``
-   raises on rank deficiency. A regression with more columns than rows,
-   redundant ones included, still raises ``ValueError``. With ``reweight=True``, a
-   horizon or pooled window whose clean controls do not cover the covariates of
-   the treated entries (for example a region without clean controls) is ``NaN``
-   with a warning, because its number would depend on how the covariates are
-   written. The ``time`` column must be
+   raises on rank deficiency. With direct inclusion, a regression with more
+   columns than rows, redundant ones included, still raises ``ValueError``.
+   With ``reweight=True``, the fit checks that the clean controls cover the
+   treated entries' covariates and absorbed effects before dropping redundant
+   columns. An uncovered horizon or pooled window is ``NaN`` with a warning.
+   When the controls provide coverage, nested effects such as city and state
+   can be absorbed even if there are more columns than controls.
+   ``rank_deficient_action="error"`` still raises on rank deficiency.
+   The ``time`` column must be
    numeric with integer-spaced periods (long differences use ``t-1`` / ``t+h``
    arithmetic on the labels); map irregular or datetime periods to consecutive
    integers first. The *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full
