@@ -2072,7 +2072,8 @@ class PowerAnalysis:
 
         powers = []
         for n in sample_sizes:
-            n_treated = max(2, int(n * treat_frac))
+            # Two units per group at least, without exceeding the labeled total
+            n_treated = max(2, min(int(n * treat_frac), n - 2))
             n_control = max(2, n - n_treated)
             result = self._power(
                 effect_size=effect_size,
