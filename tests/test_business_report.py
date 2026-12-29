@@ -1162,6 +1162,20 @@ class TestMethodAwarePTProse:
         assert "event-study coefficients" not in summary
 
 
+@pytest.mark.parametrize("report", [DiagnosticReport, BusinessReport])
+@pytest.mark.parametrize("pt_assumption, p_value", [("post", 0.6), ("all", 0.3)])
+def test_hausman_non_rejection_names_pt_all(report, pt_assumption, p_value):
+    """The pretest checks PT-All even when the fit assumes only PT-Post (#1277)."""
+    sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+    fit = dd.EfficientDiD(pt_assumption=pt_assumption).fit(
+        sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+    )
+    precomputed = {"parallel_trends": {"method": "hausman", "p_value": p_value}}
+    summary = report(fit, precomputed=precomputed).summary()
+    assert f"pretest does not reject PT-All (p = {p_value})" in summary
+    assert "a non-rejection does not prove the assumption" in summary
+
+
 class TestHausmanRejectionNamesPTAll:
     """A rejected Hausman pretest speaks against PT-All, so only a PT-All
     fit is tentative (#1150)."""

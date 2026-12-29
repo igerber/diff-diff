@@ -665,6 +665,13 @@ class LWDiDResults(BaseResults, AggregationMixin):
                 "and degenerate fits are not supported). Use the standalone "
                 "module function with explicit arrays instead."
             )
+        if spec.get("withheld"):
+            raise ValueError(
+                f"{method_name}: this fit has no ATT to test, because the control "
+                "units do not cover the covariates of the treated units (see the "
+                "warning from fit). Merge categories or leave out the covariate, "
+                "and refit."
+            )
         if self.estimation_method != "reg":
             raise ValueError(
                 f"{method_name} replays the fitted RA regression and is only "
@@ -679,8 +686,8 @@ class LWDiDResults(BaseResults, AggregationMixin):
 
     @staticmethod
     def _fit_used_interactions(treatment, controls):
-        """Mirror _estimate_reg's LW eq. 3.3 gate: interactions require
-        N_1 > K+1 and N_0 > K+1; otherwise the fit used plain (1, D, X)
+        """LW eq. 3.3 gate, shared with LWDiD._estimate_reg: interactions
+        require N_1 > K+1 and N_0 > K+1; otherwise the fit used plain (1, D, X)
         (round-7 review: the replay always interacted, so small-arm fits'
         replayed statistic mismatched .att and the coherence assert made
         their post-fit inference unusable)."""
@@ -688,9 +695,8 @@ class LWDiDResults(BaseResults, AggregationMixin):
             return False
         n_treated = int((treatment == 1).sum())
         n_control = len(treatment) - n_treated
-        # IDENTIFIED control dimension, mirroring _estimate_reg exactly
-        # (round-11 review: the nominal column count diverged from the
-        # fit's gate under collinear controls).
+        # IDENTIFIED control dimension (round-11 review: the nominal column
+        # count let a perfectly collinear control flip the gate).
         from diff_diff.linalg import _detect_rank_deficiency
 
         k = int(

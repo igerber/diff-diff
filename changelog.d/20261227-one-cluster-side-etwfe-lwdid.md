@@ -5,7 +5,7 @@
   comparison units and no effect, their standard errors were about a fifth of the true spread.
   - Every ATT(g, t), cohort, event time and the overall effect (`WooldridgeDiD`: calendar periods
     too) is judged on its own. The cells of a cohort with one unit are withheld; an average that
-    also rests on other treated units keeps its standard error. One period in which a single unit is left to compare
+    also rests on other treated units keeps its standard error (not in `LWDiD` with `"hc2"` or `"hc3"`). One period in which a single unit is left to compare
     with is enough to withhold the averages that contain it.
   - `WooldridgeDiD`: all three methods, every variance option and the bootstrap, and
     `aggregate()`. A survey PSU that the design fixes is exempt.

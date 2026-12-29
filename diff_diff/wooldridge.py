@@ -159,7 +159,7 @@ def _reject_zero_weight_groups(
         return
     w_series = pd.Series(weights, index=frame.index)
     for grp_col, grp_label in [(unit, "unit"), (time, "time period")]:
-        grp_sums = w_series.groupby(frame[grp_col]).sum()
+        grp_sums = w_series.groupby(frame[grp_col], observed=True).sum()
         zero_grps = grp_sums[grp_sums == 0].index.tolist()
         if zero_grps:
             raise ValueError(
@@ -1733,7 +1733,9 @@ class WooldridgeDiD(BaseEstimator):
     seed : int or None
         Random seed for reproducibility.
     rank_deficient_action : {"warn", "error", "silent"}
-        How to handle rank-deficient design matrices.
+        How to handle rank-deficient design matrices. It does not apply to
+        few events per variable in a logit fit of a 0/1 outcome, which always
+        only warn.
     vcov_type : {"classical", "hc1", "hc2", "hc2_bm", "conley"}, default "hc1"
         Variance-covariance family for the analytical sandwich, OLS path only.
         ``hc1`` (default) is the CR1 Liang-Zeger cluster-robust sandwich via
@@ -3986,6 +3988,7 @@ class WooldridgeDiD(BaseEstimator):
             weights=survey_weights,
             diagnostics_out=solver,
             emit_fit_warnings=False,  # see below
+            outcome_model=True,
         )
         X_with_intercept = np.column_stack([np.ones(len(y)), X_full])
         _require_cells_not_aliased(

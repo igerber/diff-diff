@@ -118,10 +118,8 @@ def _find_interval(x: np.ndarray, vec: np.ndarray) -> np.ndarray:
     ids). ``searchsorted(side='right')`` counts elements ``<= x``, which is
     findInterval's answer everywhere except ``x == vec[last]``, where
     rightmost.closed folds the point into the last interval. Values beyond
-    ``vec[last]`` keep id ``len(vec)`` exactly like R - reachable when the
-    quantile prob grid's last point lands one ulp short of 1 (the ``j/J``
-    float products decide whether R's ``pmin`` clamp engages; the identical
-    IEEE arithmetic here reproduces whichever way it falls)."""
+    ``vec[last]`` keep id ``len(vec)`` exactly like R; ``fit`` sets the last
+    edge to the end of the side, so its data has none."""
     idx = np.searchsorted(vec, x, side="right")
     idx[x == vec[-1]] = len(vec) - 1
     return idx
@@ -975,9 +973,17 @@ class RDPlot(BaseEstimator):
         if meth == "es":
             jumps_l = _r_seq_by(x_min, c, jump_l)
             jumps_r = _r_seq_by(c, x_max, jump_r)
+            # Pin the upper edge so floating-point undershoot in
+            # `from_ + J * (range / J)` does not send observations at the
+            # endpoint into an unplotted NaN overflow bin (departs from
+            # rdrobust::rdplot 4.0.0 only in those rounding cases; see #1274).
+            jumps_l[-1] = c
+            jumps_r[-1] = x_max
         else:
             probs_l = _r_seq_by(0.0, 1.0, 1 / J_star_l)
             probs_r = _r_seq_by(0.0, 1.0, 1 / J_star_r)
+            probs_l[-1] = 1.0
+            probs_r[-1] = 1.0
             # R type-7 quantile == numpy's default linear interpolation (the
             # default has been type-7 in every numpy release, so the default
             # is relied on and the type-7 convention is locked by a
@@ -1050,8 +1056,8 @@ class RDPlot(BaseEstimator):
                 sd = float(np.std(ys_sd[m], ddof=1)) if N_bin > 1 else 0.0
                 se = sd / math.sqrt(N_bin)
                 quant = -float(stats.t.ppf((1 - ci_level / 100) / 2, max(N_bin - 1, 1)))
-                # 1-based slots; out-of-range (grid undershoot overflow bin)
-                # gives NA in R and NaN here. int() mirrors R's truncating
+                # 1-based slots; out-of-range gives NA in R and NaN here.
+                # int() mirrors R's truncating
                 # numeric indexing.
                 true_slot = int(b + offset)
                 edge_slot = int(edge_slots[i])

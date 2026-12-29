@@ -49,6 +49,7 @@ class EDiDBootstrapResults:
     group_effect_ses: Optional[Dict[Any, float]] = None
     group_effect_cis: Optional[Dict[Any, Tuple[float, float]]] = None
     group_effect_p_values: Optional[Dict[Any, float]] = None
+    #: Draws of the overall ATT; None when its inference is withheld
     bootstrap_distribution: Optional[np.ndarray] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:

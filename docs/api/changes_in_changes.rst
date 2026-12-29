@@ -44,7 +44,11 @@ unconditional fits, a warning fires when they appear violated).
    (dummy-encode categoricals), and every bootstrap replicate refits the
    quantile regressions - a covariate fit at the default ``n_bootstrap=200``
    solves ~40k small linear programs (typically tens of seconds; the same cost
-   profile as ``qte::CiC``). Discrete-outcome bounds, analytical standard
+   profile as ``qte::CiC``). If the control group of either period does not
+   cover the covariates of the treated pre-period observations (for example a
+   region without controls), the ATT, the quantile effects and their inference
+   are ``NaN`` with a warning, because they would depend on how the covariates
+   are written (R's ``qte`` stops with an error). Discrete-outcome bounds, analytical standard
    errors, staggered designs, and the full Melly-Santangelo covariate
    estimator are not implemented; the :doc:`Methodology Registry </methodology/REGISTRY>` documents the scope.
 
