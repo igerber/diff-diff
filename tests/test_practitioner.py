@@ -248,6 +248,7 @@ class TestReturnSchema:
         assert "check_parallel_trends(" in plain and "survey_design" not in plain
         assert "check_parallel_trends(" not in survey
         assert "of your fit (unit=, covariates=, fixed_effects=, absorb=)" in survey
+        assert "the control variables of the formula as covariates=" in survey
         steps = practitioner_next_steps(estimator.fit(data, **args, survey_design=design))
         assert not any("run_all_placebo_tests" in s["code"] for s in steps["next_steps"])
 
