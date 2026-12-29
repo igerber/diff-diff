@@ -2066,6 +2066,8 @@ class PowerAnalysis:
         if sample_sizes is None:
             min_n = max(10, required.required_n // 4)
             max_n = required.required_n * 2
+            if max_n <= min_n:
+                min_n = 4  # a very small plan: start at 2 units per group
             sample_sizes = list(range(min_n, max_n + 1, max(1, (max_n - min_n) // 50)))
 
         powers = []
