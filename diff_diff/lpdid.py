@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import qr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -942,6 +943,32 @@ class LPDiD(BaseEstimator):
             dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
         return dummies.iloc[:, 1:]
 
+    def _without_redundant_dummies(self, design, names, start, weights):
+        """Drop dummies from column ``start`` on that repeat the columns before them.
+
+        Returns the inputs unchanged when the other columns span the treatment
+        column, so no drop can identify the treatment effect.
+        """
+        rows = design if weights is None else design[weights > 0]
+        others = np.delete(rows[:, :start], 1, axis=1)
+        dummies = rows[:, start:]
+        left = dummies - others @ np.linalg.lstsq(others, dummies, rcond=None)[0]
+        _, r, pivot = qr(left, mode="economic", pivoting=True)
+        keep = np.sort(pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))])
+        span = np.column_stack([others, dummies[:, keep]])
+        treatment = rows[:, 1]
+        fitted = span @ np.linalg.lstsq(span, treatment, rcond=None)[0]
+        if np.linalg.norm(treatment - fitted) < 1e-8:
+            return design, names
+        columns = np.r_[np.arange(start), start + keep]
+        if len(columns) < len(names) and self.rank_deficient_action == "warn":
+            warnings.warn(
+                f"LPDiD: dropped {len(names) - len(columns)} redundant absorb dummy column(s).",
+                UserWarning,
+                stacklevel=3,
+            )
+        return design[:, columns], [names[i] for i in columns]
+
     def _estimate_sample(
         self,
         sample: pd.DataFrame,
@@ -1057,6 +1084,7 @@ class LPDiD(BaseEstimator):
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())
 
+        absorb_start = len(column_names)
         for col in absorb_columns:
             dummies = self._level_dummies(sample, col, col, weight)
             if not dummies.empty:
@@ -1068,6 +1096,19 @@ class LPDiD(BaseEstimator):
         cluster_ids = sample[wn["_cluster"]].to_numpy()
         unclustered = self.cluster is False
         weights = None if weight_column is None else sample[weight_column].to_numpy(dtype=float)
+        # Nested absorbed effects repeat columns, which must not count as parameters.
+        # Only for a design with no residual row, so other fits do not change.
+        if (
+            len(column_names) > absorb_start
+            and n_obs <= design.shape[1]
+            and self.rank_deficient_action != "error"
+        ):
+            row_weights = weights
+            if survey_design is not None and weight is not None:
+                row_weights = sample[weight].to_numpy(dtype=float)
+            design, column_names = self._without_redundant_dummies(
+                design, column_names, absorb_start, row_weights
+            )
         if survey_design is not None:
             # Complex-survey path: WLS point estimate weighted by the survey design,
             # stratified-PSU Taylor-linearization (Binder TSL) sandwich variance.

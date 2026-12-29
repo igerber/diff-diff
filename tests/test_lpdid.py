@@ -2280,3 +2280,66 @@ def test_survey_subpopulation_weight_column_accepted():
     assert res_subpop.att == pytest.approx(res_renamed.att, rel=1e-12, abs=1e-12)
     assert res_subpop.se == pytest.approx(res_renamed.se, rel=1e-12, abs=1e-12)
     pd.testing.assert_frame_equal(res_subpop.event_study, res_renamed.event_study)
+
+
+def _nested_effects_panel():
+    """48 units: each city lies in one county and in one state (#1283)."""
+    rng = np.random.default_rng(2)
+    d = pd.DataFrame({"unit": np.repeat(np.arange(48), 5), "time": np.tile(np.arange(1, 6), 48)})
+    first = np.where(np.arange(48) % 2, np.where(np.arange(48) < 24, 2, 3), 0)[d["unit"]]
+    d["treated"] = ((first > 0) & (d["time"] >= first)).astype(int)
+    d["city"] = d["unit"] // 2
+    d["county"] = d["city"] // 2
+    d["state"] = d["city"] // 3
+    d["y"] = 0.1 * d["unit"] + d["time"] + d["treated"] + rng.normal(size=len(d))
+    d["w"] = 1.0 + d["unit"] % 3
+    return d
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize(
+    "init_kwargs, fit_kwargs",
+    [
+        pytest.param({"cluster": "state"}, {}, id="clustered"),
+        pytest.param({"cluster": False}, {}, id="unclustered"),
+        pytest.param({}, {"survey_design": SurveyDesign(weights="w")}, id="survey"),
+    ],
+)
+@pytest.mark.parametrize(
+    "absorb",
+    [
+        pytest.param(["city", "county", "state"], id="fewer-rows-than-columns"),
+        pytest.param(["state", "county", "city"], id="finest-effect-last"),
+    ],
+)
+def test_absorbed_nested_effects_do_not_count_as_parameters(init_kwargs, fit_kwargs, absorb):
+    d = _nested_effects_panel()
+
+    def fit(columns):
+        est = LPDiD(pre_window=2, post_window=3, **init_kwargs)
+        return est.fit(
+            d,
+            outcome="y",
+            unit="unit",
+            time="time",
+            treatment="treated",
+            absorb=columns,
+            **fit_kwargs,
+        ).event_study
+
+    finest_only = fit(["city"])
+    nested = fit(absorb)
+
+    for column in ("coefficient", "se", "n_obs"):
+        np.testing.assert_allclose(nested[column], finest_only[column], rtol=1e-8)
+
+
+def test_redundant_dummies_stay_when_they_span_the_treatment():
+    # The third column repeats the treatment column: no drop can identify the effect.
+    design = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    names = ["intercept", "treatment_entry", "city_1"]
+
+    kept, kept_names = LPDiD()._without_redundant_dummies(design, names, 2, None)
+
+    assert kept_names == names
+    np.testing.assert_array_equal(kept, design)
