@@ -302,8 +302,9 @@ def plot_staircase(
     Parameters
     ----------
     results : CallawaySantAnnaResults or DMLDiDResults, optional
-        Results from CallawaySantAnna estimator. Extracts groups and cohort
-        sizes from ``group_time_effects``.
+        Results from CallawaySantAnna estimator. Extracts groups and the
+        number of units with an observed outcome in each cohort (rows, for
+        repeated cross-sections).
     data : pd.DataFrame, optional
         Raw panel data. Must provide ``unit``, ``time``, and ``first_treat``
         column names.
@@ -381,14 +382,21 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
 
         groups = sorted(results.groups)
         kit = getattr(results, "_aggregation_kit", None)
-        cohort_of = None if kit is None else kit.bookkeeping.get("unit_cohorts")
+        bookkeeping = getattr(kit, "bookkeeping", None)
+        bookkeeping = bookkeeping if isinstance(bookkeeping, dict) else {}
+        cohort_sizes = bookkeeping.get("cohort_sizes")
+        cohort_of = bookkeeping.get("unit_cohorts")
         # On an unbalanced panel "unit_cohorts" has one entry per row, not per unit.
         rows_per_unit = None
-        if kit is not None and getattr(results, "used_rc_on_unbalanced_panel", False):
-            rows_per_unit = kit.bookkeeping.get("obs_per_unit")
+        if getattr(results, "used_rc_on_unbalanced_panel", False):
+            rows_per_unit = bookkeeping.get("obs_per_unit")
         cohort_counts = []
         for g in groups:
-            # Collect n_treated across all (g, t) cells for this cohort.
+            if cohort_sizes is not None:
+                cohort_counts.append((g, int(cohort_sizes.get(g, 0))))
+                continue
+            # Results without that record (other estimators, older saved fits):
+            # collect n_treated across all (g, t) cells for this cohort.
             # n_treated is a per-cell observation count that can vary with
             # missingness, so we use the max as the best cohort size estimate.
             cell_counts = []
