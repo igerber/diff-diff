@@ -8833,6 +8833,79 @@ class TestRoundingLevelStandardErrors:
         assert row["se"] > 0 and np.isfinite(row["p_value"])
 
 
+class TestMissingDose:
+    """Treated units without a dose leave the whole fit (issue #983)."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(60):
+            g = 0 if u < 20 else (2 if u < 40 else 3)
+            d = 0.0 if g == 0 else float(rng.uniform(1, 3))
+            for t in (1, 2, 3):
+                y = 0.2 * t + (d if g and t >= g else 0.0) + rng.normal(0, 0.1)
+                rows.append((u, t, g, d, y, 1.0))
+        return pd.DataFrame(rows, columns=["unit", "time", "g", "dose", "y", "w"])
+
+    @staticmethod
+    def _fit(df, **kw):
+        return ContinuousDiD(degree=1, num_knots=0).fit(
+            df, outcome="y", unit="unit", time="time", first_treat="g", dose="dose", **kw
+        )
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_the_fit_equals_the_one_without_their_rows(self, survey):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        gone = df["unit"].isin(range(21, 33))
+        missing = df.copy()
+        missing.loc[gone, "dose"] = np.nan
+        kw = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+        with pytest.warns(UserWarning, match="Dropping 12 treated units with a missing 'dose'"):
+            res = self._fit(missing, **kw)
+        absent = self._fit(df[~gone], **kw)
+        for name in ("att", "se", "overall_acrt", "overall_acrt_se"):
+            assert getattr(res, name) == pytest.approx(getattr(absent, name), rel=1e-12)
+
+    def test_equal_survey_weights_change_nothing(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        df.loc[df["unit"].isin(range(21, 33)), "dose"] = np.nan
+        with pytest.warns(UserWarning, match="Dropping 12 treated units"):
+            plain = self._fit(df)
+            weighted = self._fit(df, survey_design=SurveyDesign(weights="w"))
+        assert weighted.att == pytest.approx(plain.att, rel=1e-10)
+
+    def test_dose_stated_on_one_row_is_enough(self):
+        df = self._panel()
+        partial = df.copy()
+        partial.loc[(partial["unit"] == 25) & (partial["time"] > 1), "dose"] = np.nan
+        assert self._fit(partial).att == self._fit(df).att
+
+    def test_unit_of_weight_zero_stays_in_the_design(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        df.loc[df["unit"].isin([25, 45]), "w"] = 0.0
+        missing = df.copy()
+        missing.loc[missing["unit"].isin([25, 45]), "dose"] = np.nan
+        design = SurveyDesign(weights="w")
+        res = self._fit(missing, survey_design=design)
+        stated = self._fit(df, survey_design=design)
+        assert (res.att, res.se) == pytest.approx((stated.att, stated.se), rel=1e-12)
+
+    def test_never_treated_unit_without_a_dose_still_fits(self):
+        df = self._panel()
+        missing = df.copy()
+        missing.loc[missing["unit"] == 3, "dose"] = np.nan
+        with pytest.warns(UserWarning, match="zeroing the dose"):
+            res = self._fit(missing)
+        assert res.att == self._fit(df).att
+
+
 class TestCovariateDoseCurve:
     """ATT(d) with covariates averages over all treated units (issue #1307)."""
 

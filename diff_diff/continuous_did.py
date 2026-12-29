@@ -2192,6 +2192,23 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # categorical unit column adds no empty unit on pandas < 3.
             df = _input_boundary.take_rows(df, ~df[unit].isin(drop_units).to_numpy(), unit)
 
+        # Leave out treated units without a dose the same way (issue #983): the
+        # cells model finite doses only, but the weight of such a unit still
+        # counted in the survey cohort masses. ``first()`` skips missing rows, so a
+        # dose stated on any row counts. A unit of weight zero has no mass to
+        # remove, and stays in the design for the variance.
+        no_dose = (unit_info[first_treat] > 0) & unit_info[dose].isna()
+        if raw_unit_w_meta is not None:
+            no_dose &= raw_unit_w_meta.reindex(unit_info.index) > 0
+        no_dose_units = unit_info.index[no_dose]
+        if len(no_dose_units) > 0:
+            warnings.warn(
+                f"Dropping {len(no_dose_units)} treated units with a missing '{dose}'.",
+                UserWarning,
+                stacklevel=2,
+            )
+            df = _input_boundary.take_rows(df, ~df[unit].isin(no_dose_units).to_numpy(), unit)
+
         # Validate no negative doses among treated units
         treated_doses = df.loc[df[first_treat] > 0, dose]
         if (treated_doses < 0).any():
