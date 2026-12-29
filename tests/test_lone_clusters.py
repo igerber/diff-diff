@@ -2705,3 +2705,170 @@ def test_a_lead_that_a_few_units_do_not_identify():
         assert lone.check_lead("lead", ((df.g > 0) & (df.t == 1)).to_numpy()[untreated])
         assert lone.withheld["lead"].side == "treated"
     assert looked_at
+
+
+# --------------------------------------------------------------------------------------
+# LWDiD: covariate values that a single comparison unit has (#1316)
+# --------------------------------------------------------------------------------------
+
+
+def one_control_in_a_region(n_control=1, n_treated=6, seed=0, cohorts=(4,)):
+    """40 never-treated units, 40 per cohort. Region 1 has ``n_control`` of the former."""
+    region = [1] * n_control + list(np.resize([0, 2], 40 - n_control))
+    region += ([1] * n_treated + list(np.resize([0, 2], 40 - n_treated))) * len(cohorts)
+    df = make_panel(1, len(region) - 1, seed=seed)
+    df["g"] = np.repeat([0, *cohorts], 40)[df.unit]
+    df["on"] = ((df.g > 0) & (df.t >= df.g)).astype(int)
+    df["region"] = np.asarray(region)[df.unit]
+    df["y"] += 0.4 * df.t * df.region
+    return df.assign(**{f"r{k}": 1.0 * (df.region == k) for k in range(3)})
+
+
+def regions(omitted=0):
+    return dict(covariates=[f"r{k}" for k in range(3) if k != omitted])
+
+
+ONE_CONTROL = "comparison side .* a single unit for some values of the covariates"
+
+
+@pytest.mark.parametrize("common", [False, True])
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+def test_lwdid_region_with_one_control_unit(method, common):
+    df = one_control_in_a_region()
+    kw = dict(common=common, estimation_method=method)
+    kept, told = fit_with_warnings(lambda d: lwdid(d, regions(), **kw), one_control_in_a_region(2))
+    assert not told and all(np.isfinite(row).all() for row in rows_of(kept))
+    atts = []
+    for omitted in range(3):
+        with pytest.warns(UserWarning, match=ONE_CONTROL) as caught:
+            result = lwdid(df, regions(omitted), **kw)
+        (text,) = [str(w.message) for w in caught if "rests on" in str(w.message)]
+        assert "merge it with another category or leave out the covariate" in text
+        assert result._headline_se_withheld
+        for effect, *inference in rows_of(result):
+            assert np.isfinite(effect) and np.isnan(inference).all()
+        atts.append(result.att)
+    assert np.ptp(atts) < 1e-6
+
+
+def test_lwdid_estimate_moves_one_for_one_with_the_lone_control_unit():
+    """Its shock reaches the ATT, but no standard error of the other units shows it."""
+    df = one_control_in_a_region()
+    shocked = df.assign(y=df.y + 100.0 * ((df.unit == 0) & (df.t >= 4)))
+    fits = [lwdid(d, regions(), common=True, vcov_type="classical") for d in (df, shocked)]
+    assert fits[1].att - fits[0].att == pytest.approx(-100.0 * 6 / 40)
+    assert fits[1].se == pytest.approx(fits[0].se)
+
+
+def test_lwdid_classical_keeps_its_inference_with_one_control_in_a_region():
+    df = one_control_in_a_region()
+    for common in (False, True):
+        result, told = fit_with_warnings(
+            lambda d: lwdid(d, regions(), common=common, vcov_type="classical"), df
+        )
+        assert not told and all(np.isfinite(row).all() for row in rows_of(result))
+    # The unit bootstrap keeps the draws that have the lone unit: they show no variance of it.
+    with pytest.warns(UserWarning, match=ONE_CONTROL):
+        boot = lwdid(df, regions(), common=True, vcov_type="classical", n_bootstrap=20, seed=1)
+    assert np.isnan(boot.se) and boot._headline_se_withheld
+    assert all(np.isfinite(row["se"]) for row in boot.event_study_effects.values())
+    # An average over cells with other units in each: like an arm of one unit.
+    gap = df[~((df.unit == 20) & (df.t == 5))]
+    with pytest.warns(UserWarning, match="same units in all of them"):
+        result = lwdid(gap, regions(), vcov_type="classical")
+    assert np.isnan(result.se) and not withheld_keys(result.cohort_time_effects)
+
+
+def test_lwdid_lone_control_unit_that_no_treated_unit_needs():
+    """Region 1 has no treated unit, so its control unit is in no counterfactual."""
+    df = one_control_in_a_region(n_treated=0)
+    for method in ("reg", "ipw", "dr"):
+        for common in (False, True):
+            result, told = fit_with_warnings(
+                lambda d: lwdid(d, regions(), common=common, estimation_method=method), df
+            )
+            assert not told and np.isfinite(result.se)
+
+
+def test_lwdid_high_leverage_below_one_is_kept():
+    df = one_control_in_a_region(2)
+    x = np.random.default_rng(1).normal(size=80)
+    x[0] = 1e3  # one control unit far out, but the others vary too
+    df["x"] = x[df.unit]
+    result, told = fit_with_warnings(lambda d: lwdid(d, dict(covariates=["x"]), common=True), df)
+    assert not told and np.isfinite(result.se)
+
+
+@pytest.mark.parametrize("vcov_type", ["hc2", "hc3"])
+def test_lwdid_hc2_and_hc3_with_one_control_in_a_region(vcov_type):
+    """Undefined at leverage 1 already, with a reason of their own."""
+    result, told = fit_with_warnings(
+        lambda d: lwdid(d, regions(), common=True, vcov_type=vcov_type), one_control_in_a_region()
+    )
+    assert not told and np.isfinite(result.att) and np.isnan(result.se)
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 20])
+def test_lwdid_control_units_of_a_region_in_one_cluster(n_bootstrap):
+    df = one_control_in_a_region(4)
+    df["state"] = np.where(df.unit < 4, 0, df.unit // 4)
+    kw = dict(common=True, n_bootstrap=n_bootstrap, seed=1)
+    assert np.isfinite(lwdid(df, regions(), **kw).se)
+    with pytest.warns(UserWarning, match="a single 'state' cluster for some values") as caught:
+        result = lwdid(df, regions(), cluster="state", **kw)
+    assert not any("did not cover" in str(w.message) for w in caught)
+    assert np.isnan(result.se) and np.isnan(result.vcov).all()
+    df.loc[df.unit == 0, "state"] = 1
+    result, told = fit_with_warnings(lambda d: lwdid(d, regions(), cluster="state"), df)
+    assert not told and np.isfinite(result.se)
+
+
+def test_lwdid_staggered_cells_judge_their_own_treated_units():
+    """Only cohort 5 has treated units in region 1. Cohort 3 keeps its standard errors."""
+    df = one_control_in_a_region(cohorts=(3, 5))
+    df = df[~((df.g == 3) & (df.region == 1))]
+    with pytest.warns(UserWarning, match="in at least one cohort-time cell"):
+        result = lwdid(df, regions(), control_group="never_treated", n_bootstrap=20, seed=1)
+    assert np.isnan(result.se) and result._headline_se_withheld
+    assert withheld_keys(result.cohort_effects) == {5}
+    assert withheld_keys(result.cohort_time_effects) == {
+        cell for cell in result.cohort_time_effects if cell[0] == 5
+    }
+    # event times 2 and 3 are later than cohort 5 is observed after treatment
+    kept = set(result.event_study_effects) - withheld_keys(result.event_study_effects)
+    assert {2, 3} <= kept and not {0, 1} & kept
+    for row in result.event_study_effects.values():
+        assert np.isfinite(row["se"]) == ("cband_conf_int" in row)
+
+
+@pytest.mark.parametrize("side", ["treated", "comparison"])
+def test_lwdid_common_slope_that_leaves_one_unit(side):
+    """Three units on one side: one slope for both. Two dummies absorb two of them."""
+    n = (3, 12) if side == "treated" else (12, 3)
+    df = make_panel(*n)
+    first = 0 if side == "treated" else 12
+    absorbed = df.unit.isin([first + 1, first + 2])
+    df["x1"], df["x2"] = 1.0 * (df.unit == first + 1), 1.0 * (df.unit == first + 2)
+    fit = dict(covariates=["x1", "x2"])
+    kw = dict(common=True)
+    with pytest.warns(UserWarning, match=f"{side} side .* once the covariates are taken out"):
+        result = lwdid(df, fit, **kw)
+    others = df[~absorbed]
+    with pytest.warns(UserWarning, match=f"{side} side .* a single unit"):
+        alone = lwdid(others, **kw)
+    assert result.att == pytest.approx(alone.att) and np.isnan(result.se)
+    result = lwdid(df, fit, vcov_type="classical", **kw)
+    assert np.isfinite(result.se)
+
+
+def test_wild_cluster_bootstrap_with_the_controls_of_a_region_in_one_cluster():
+    df = one_control_in_a_region(4)
+    df["state"] = np.where(df.unit < 4, 0, df.unit // 4)
+    with pytest.warns(UserWarning, match="for some values of the covariates"):
+        fit = lwdid(df, regions(), common=True, cluster="state")
+    with pytest.warns(UserWarning, match="wild_cluster_bootstrap: the comparison side"):
+        wild = fit.wild_cluster_bootstrap(n_bootstrap=19, seed=1)
+    assert wild.att == pytest.approx(fit.att) and np.isnan([wild.se, wild.p_value]).all()
+    df.loc[df.unit == 0, "state"] = 1
+    fit = lwdid(df, regions(), common=True, cluster="state")
+    assert np.isfinite(fit.wild_cluster_bootstrap(n_bootstrap=19, seed=1).p_value)

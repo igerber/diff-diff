@@ -44,7 +44,7 @@ from typing import Optional
 
 import numpy as np
 
-from diff_diff._covariate_support import treatment_is_combination
+from diff_diff._covariate_support import lone_for_covariates, treatment_is_combination
 from diff_diff._lone_clusters import lone_arm, warn_lone_sides
 from diff_diff.linalg import solve_ols
 from diff_diff.results_base import _coverage_pct
@@ -322,7 +322,14 @@ def wild_cluster_bootstrap(
     scores = np.array([X[cluster_ids == cl].T @ resid[cluster_ids == cl] for cl in unique_clusters])
     score_scale = float(np.abs(X.T @ np.abs(resid)).max())
     exactly_fitted = score_scale > 0 and float(np.abs(scores).max()) <= 1e-10 * score_scale
-    lone = None if exactly_fitted else lone_arm(treatment, ("cluster_ids", cluster_ids))
+    lone = None
+    if not exactly_fitted:
+        lone = lone_arm(treatment, ("cluster_ids", cluster_ids))
+        if lone is None:
+            # ``controls`` can hold interactions with treatment. Then a treated unit alone in a
+            # category is not a reason: see REGISTRY, LWDiD, "one cluster or unit on a side".
+            lone = lone_for_covariates(treatment, controls, False, ("cluster_ids", cluster_ids))
+            lone = None if lone is not None and lone.side == "treated" else lone
     if lone is not None:
         warn_lone_sides("wild_cluster_bootstrap", {"it": lone}, {"it": "the ATT"})
     if exactly_fitted:

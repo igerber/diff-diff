@@ -31,6 +31,7 @@ class LoneSide:
     #: the kind of part ("period") in which that is so, if not overall, or "baseline"
     part: str = ""
     net_of_effects: bool = False  #: only the fixed effects of the fit make it so
+    covariates: str = ""  #: the clause that says how the covariates make it so
 
     @property
     def on(self) -> str:
@@ -39,7 +40,8 @@ class LoneSide:
         if self.part == "baseline":
             where = " in the periods before treatment"
         effects = " once the fixed effects are taken out" if self.net_of_effects else ""
-        return f"a single {self.level}{where}{effects}"
+        covariates = f" {self.covariates}" if self.covariates else ""
+        return f"a single {self.level}{covariates}{where}{effects}"
 
     @property
     def reason(self) -> str:
@@ -935,6 +937,11 @@ def warn_lone_sides(
         text += (
             " Methods built for one treated unit: SyntheticControl (placebo tests), "
             "SyntheticDiD (placebo variance) and LWDiD(vcov_type='classical', n_bootstrap=0)."
+        )
+    if any(found.covariates for found in by_reason):
+        text += (
+            " For a category with one comparison unit or cluster, merge it with another category "
+            "or leave out the covariate."
         )
     warnings.warn(text, UserWarning, stacklevel=stacklevel_outside_package())
 
