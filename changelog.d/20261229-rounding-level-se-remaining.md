@@ -11,7 +11,8 @@
   - `ChangesInChangesResults.uniform_bands()` now uses for its endpoints the scale its critical value
     was computed with, instead of the standard error. This changes the bands on ordinary data too:
     some get narrower, some wider. Before, a band could be too narrow. `sup_t_crit`, standard errors and
-    pointwise intervals are unchanged.
+    pointwise intervals are unchanged. A result saved by an earlier version lacks that scale: its
+    bands are NaN, with a warning to fit again.
   - `BusinessReport` names a `TROP` fit's inference as bootstrap also when its draws are gone, and
     says that there is no confidence interval when the fit has none.
   - `EfficientDiD.hausman_pretest()` leaves out event times at which the two fits differ by

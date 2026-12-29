@@ -1,5 +1,6 @@
 """Results container for ChangesInChanges (the CiC and QDiD methods)."""
 
+import warnings
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -87,10 +88,18 @@ class ChangesInChangesResults(BaseResults):
         quantile, the standard error (at least 1e-9). In general it is not
         ``se``, so the band cannot be rebuilt from ``se``. Rows whose ``se`` is NaN
         (no bootstrap, failed replicate gate, or outside the interior range in
-        an unconditional CiC fit) get NaN bands.
+        an unconditional CiC fit) get NaN bands. So do all rows, with a warning,
+        of a result saved before that scale was kept.
         """
         qe = self.quantile_effects
-        scale = qe["se"] if self._band_scale is None else self._band_scale
+        scale = np.nan if self._band_scale is None else self._band_scale
+        if self._band_scale is None and np.isfinite(self.sup_t_crit):
+            warnings.warn(
+                "This result does not hold the scale its uniform bands need (it was saved "
+                "by an earlier version), so they are NaN. Fit again to get them.",
+                UserWarning,
+                stacklevel=2,
+            )
         half = self.sup_t_crit * np.where(qe["se"].notna(), scale, np.nan)
         bands = pd.DataFrame(
             {

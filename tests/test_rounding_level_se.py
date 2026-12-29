@@ -6,6 +6,7 @@ field, the point estimate is kept, and one warning names the rows.
 """
 
 import inspect
+import pickle
 import warnings
 
 import numpy as np
@@ -1417,10 +1418,11 @@ class TestOneEffectDetails:
         ends = ["band_low", "band_high"]
         bands = result.uniform_bands()[ends].to_numpy()
         np.testing.assert_allclose(bands, [[-1.0, 1.0], [np.nan, np.nan]], rtol=1e-12)
-        # A result from before the scale was kept has its former band.
-        result._band_scale = None
-        former = result.uniform_bands()["band_high"][0]
-        assert former == result.sup_t_crit * effects["se"][0]
+        saved = pickle.loads(pickle.dumps(result))
+        np.testing.assert_array_equal(saved.uniform_bands()[ends], bands)
+        del saved.__dict__["_band_scale"]  # as saved before the scale was kept
+        with pytest.warns(UserWarning, match="Fit again"):
+            assert saved.uniform_bands()[ends].isna().all(axis=None)
 
 
 def mixed_cohorts():
