@@ -71,7 +71,8 @@ __all__ = ["ChaisemartinDHaultfoeuilleBootstrapMixin"]
 # rounding: an SE (analytical or bootstrap) at or below this fraction of
 # the largest weighted horizon SE ``max_l w_l * SE_l`` means the horizon
 # scores cancel, which double-precision sums cannot tell from exact
-# cancellation (a variance ratio of 1e-14).
+# cancellation (a variance ratio of 1e-14). Also used for the cumulated
+# effects of trends_linear.
 _DELTA_CANCEL_RTOL = 1e-7
 
 _DELTA_CANCEL_WARNING = (
@@ -156,6 +157,12 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         placebo_horizon_inputs: Optional[
             Dict[int, Tuple[np.ndarray, int, float, Optional[np.ndarray]]]
         ] = None,
+        # Cumulated effects of trends_linear, in the same form; each uses the
+        # draws of the horizons. ``cumulate_paths``: also those of the paths.
+        cumulated_inputs: Optional[
+            Dict[int, Tuple[np.ndarray, int, float, Optional[np.ndarray]]]
+        ] = None,
+        cumulate_paths: bool = False,
         # --- Phase 3: per-path (by_path) bootstrap inputs ---
         # Nested dict keyed by path tuple -> horizon -> 4-tuple of
         # (u_centered_path, n_l_path, effect_path, u_per_period_optional).
@@ -596,7 +603,13 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                 )
                 shared_psu_weights = None
 
-            for l_h, (u_h, n_h, eff_h, u_pp_h) in sorted(multi_horizon_inputs.items()):
+            cumulated_ses: Dict[int, float] = {}
+            targets = [
+                (cumulated, l_h, *target)
+                for cumulated, inputs in ((False, multi_horizon_inputs), (True, cumulated_inputs))
+                for l_h, target in sorted((inputs or {}).items())
+            ]
+            for cumulated, l_h, u_h, n_h, eff_h, u_pp_h in targets:
                 if u_h.size > 0 and n_h > 0:
                     # Under the current contract every horizon's IF
                     # vector uses the variance-eligible group ordering
@@ -649,12 +662,16 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         boot_dist=dist_h,
                         alpha=self.alpha,
                     )
+                    if cumulated:
+                        cumulated_ses[l_h] = se_h
+                        continue
                     es_ses[l_h] = se_h
                     es_cis[l_h] = ci_h
                     es_pvals[l_h] = p_h
                     es_dists[l_h] = dist_h
                     es_devs[l_h] = deviations
 
+            results.cumulated_ses = cumulated_ses or None
             results.event_study_ses = es_ses
             results.event_study_cis = es_cis
             results.event_study_p_values = es_pvals
@@ -979,6 +996,36 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
 
             results.path_cband_crit_values = path_cband_crits
             results.path_cband_n_valid_horizons = path_cband_n_valid
+
+        # Cumulated effects of the paths, last so that the draws of all other
+        # targets are the same with and without them.
+        if path_bootstrap_inputs is not None and cumulate_paths:
+            results.path_cumulated_ses = {}
+            for path_key, horizon_inputs in path_bootstrap_inputs.items():
+                ses = results.path_cumulated_ses[path_key] = {}
+                # Every horizon covers the same switchers, so the scores add up.
+                score = np.zeros(n_groups_for_overall)
+                for l_h, (u_h, n_h, _, _) in sorted(horizon_inputs.items()):
+                    score = score + u_h
+                    if l_h == 1:
+                        # Its score is that of the path's first horizon.
+                        ses[l_h] = (results.path_ses or {})[path_key][l_h]
+                        continue
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        ses[l_h] = _bootstrap_one_target(
+                            u_centered=score,
+                            divisor=n_h,
+                            original=0.0,
+                            n_bootstrap=self.n_bootstrap,
+                            weight_type=self.bootstrap_weights,
+                            alpha=self.alpha,
+                            rng=rng,
+                            context=f"dCDH by_path cumulated path={path_key} l={l_h} bootstrap",
+                            return_distribution=False,
+                            group_to_psu_map=_map_for_target(
+                                score.size, group_id_to_psu_code, eligible_group_ids
+                            ),
+                        )[0]
 
         return results
 
