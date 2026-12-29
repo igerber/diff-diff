@@ -1250,6 +1250,8 @@ print(grp.to_dataframe())
 
 Local Projections DiD (Dube, Girardi, Jorda & Taylor 2025). Estimates a separate OLS at each event-time horizon of a long difference (`y_{i,t+h} - y_{i,t-1}`) on the treatment-switch indicator plus calendar-time fixed effects (no unit FE), restricted to a flexible "clean control" sample of newly-treated and not-yet-treated units. Excluding already-treated units from the control group removes the negative-weighting bias of naive TWFE, so the default (variance-weighted) estimand has strictly non-negative weights. `reweight=True` yields the equally-weighted ATT (numerically equivalent to Callaway-Sant'Anna); covariates then enter via regression adjustment. Standard errors on the default/weighted path are cluster-robust at the unit level (the paper specifies no SE; matches Stata `lpdid` `vce(cluster unit)` on the Stata-anchored surfaces - non-absorbing parity is scoped because the two implementations' clean-sample conventions differ at panel boundaries and on placebo windows; see the methodology registry, LPDiD Deviation 4); the regression-adjustment covariate path (`reweight=True`) instead reports an influence-function cluster variance (ImputationDiD/BJS family). Scope: binary treatment; absorbing by default (rejects panels where treatment turns off), with non-absorbing (reversible) treatment available via `non_absorbing` - `"first_entry"` (Dube et al. Eq. 12, the effect of entering for the first time and staying treated) or `"effect_stabilization"` (Eq. 13, requires `stabilization_window=L`; lets units whose treatment has been stable for at least `L` periods act as clean controls, so estimation is feasible with few/no never-treated units). Non-absorbing modes require a gap-free panel within each unit's observed span. Complex-survey designs are supported on the variance-weighted default path via the `survey_design=` argument to `fit()` (probability weights enter the WLS point estimate; the SE is the stratified-PSU Taylor-linearization sandwich with `df = n_PSU - n_strata`, with optional FPC and lonely-PSU handling) — rejected with `reweight=True`, replicate weights, or non-pweight types.
 
+With direct-inclusion covariates (`reweight=False`), a treatment entry collinear with the other regressors on the positive-weight rows yields NaN for the affected horizon or pooled estimate and its inference, even if the OLS solver retained the treatment column. `rank_deficient_action="warn"` warns about the effect, `"silent"` suppresses that warning, and `"error"` raises on rank deficiency. A regression with more columns than rows, redundant ones included, still raises `ValueError`. Redundant nuisance columns that do not confound the treatment leave the effect identified.
+
 ```python
 LPDiD(
     pre_window: int = 2,                     # Number of pre-treatment horizons (placebos)
@@ -1667,7 +1669,8 @@ from diff_diff import WooldridgeDiD
 
 # OLS (linear outcomes). On a binary/count outcome this emits a UserWarning that
 # logit/poisson is often the more appropriate specification -- link-scale (not
-# level) parallel trends, and less biased/more precise in Wooldridge (2023) sims;
+# level) parallel trends. Where that nonlinear mean holds in the Wooldridge (2023)
+# sims it is more precise in every design and much less biased in some of them;
 # a different identifying assumption, so a recommended comparison not a free switch.
 etwfe = WooldridgeDiD(method='ols')
 results = etwfe.fit(data, outcome='y', unit='id', time='t', first_treat='first_treat')
@@ -1858,16 +1861,17 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
-study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD` (also `aggregate()`), `LWDiD` and `EfficientDiD` (also `aggregate()`) keeps the estimate and returns NaN SE, t, p and CI with one
+study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`) and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
 UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
 fully enumerated stratum, is exempt). Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
 `SyntheticDiD` (placebo variance) or `LWDiD(vcov_type="classical", n_bootstrap=0)`, the one exempt `LWDiD` option, which assumes
 normal errors with equal variance in both arms (staggered: NaN for an average over cells with different units; with
 `control_group="never_treated"`, `rolling="demean"` or `"detrend"` and no covariates the overall ATT is one regression and has a p-value if it drops no unit). With several cohorts each cell, cohort, event time and the overall effect of
-`WooldridgeDiD` and `LWDiD` is judged on its own: a one-unit cohort loses its SEs, an average over other treated units too does not.
+`WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD` and `LWDiD` is judged on its own: a one-unit cohort loses its SEs; an average over other treated units too keeps them if both of its sides then rest on several clusters and units.
 `EfficientDiD(pt_assumption="post")` does the same; under the default `"all"` every cohort with an untreated period after the first is a comparison
 for all estimates, so a one-unit cohort there withholds the inference of the whole fit, and `hausman_pretest` is `"inconclusive"` (not a pass).
+`ImputationDiDResults.pretrend_test()` returns NaN `f_stat` and `p_value` when a tested lead rests on one cluster or unit.
 The other estimators still report an SE there that is far too small.
 
 ### ChainedDiDResults
@@ -2580,7 +2584,7 @@ results = did.fit(data, outcome='y', treatment='treated', post='post')
 
 ## HAD Pretests
 
-Diagnostic pretests for the `HeterogeneousAdoptionDiD` identifying assumptions (de Chaisemartin, Ciccia, D'Haultfœuille & Knau 2026). The composite workflow `did_had_pretest_workflow` is the recommended entry point — call it before reporting WAS as causal. The workflow follows paper Section 4.2's three-step battery: **step 1** is the QUG support-infimum test (decides whether Design 1' or Design 1 applies); **step 2** is the Assumption 7 pre-trends test (joint Stute on the event-study path; explicitly NOT covered on the overall path because a single-pre-period panel cannot support the joint variant); **step 3** is the Assumption 8 linearity test (`stute_test` or `yatchew_hr_test`). On a two-period panel the workflow runs the overall battery (steps 1 + 3 only) and the returned `verdict` flags the Assumption 7 gap; a multi-period panel selects the event-study battery (the mode is panel-inferred, like `fit()`), which closes that gap **when at least one earlier placebo pre-period beyond the base `F-1` exists**. With only the base `F-1` pre-period available (minimal 3-period event-study, or 4-period under `trends_lin=True` where the consumed `F-2` placebo is dropped), the workflow still sets `pretrends_joint=None`, `all_pass=False`, and appends `joint pre-trends skipped (no earlier pre-period)` to the verdict — step 2 stays uncovered.
+Diagnostic pretests for the `HeterogeneousAdoptionDiD` identifying assumptions (de Chaisemartin, Ciccia, D'Haultfœuille & Knau 2026). The composite workflow `did_had_pretest_workflow` is the recommended entry point — call it before reporting WAS as causal. The workflow follows paper Section 4.2's three-step battery: **step 1** is the QUG support-infimum test (decides whether Design 1' or Design 1 applies); **step 2** is the Assumption 7 pre-trends test (joint Stute on the event-study path; explicitly NOT covered on the overall path because a single-pre-period panel cannot support the joint variant); **step 3** is the Assumption 8 linearity test (`stute_test` or `yatchew_hr_test`). On a two-period panel the workflow runs the overall battery (steps 1 + 3 only) and the returned `verdict` flags the Assumption 7 gap; a multi-period panel selects the event-study battery (the mode is panel-inferred, like `fit()`), which closes that gap **when at least one earlier placebo pre-period beyond the base `F-1` exists**. With only the base `F-1` pre-period available (minimal 3-period event-study, or 4-period under `trends_lin=True` where the consumed `F-2` placebo is dropped), the workflow still sets `pretrends_joint=None`, `all_pass=False`, and appends `joint pre-trends skipped (no earlier pre-period)` to the verdict — step 2 stays uncovered. Under `trends_lin=True` the verdict is about TWFE with unit-specific linear trends, not about TWFE without them.
 
 ```python
 from diff_diff import (

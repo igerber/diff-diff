@@ -3176,8 +3176,11 @@ class CallawaySantAnna(
             if resolved_survey_unit is not None:
                 from diff_diff.survey import (
                     _extract_unit_survey_weights,
+                    _warn_lonely_implicit_psu,
                     compute_survey_metadata,
                 )
+
+                _warn_lonely_implicit_psu(resolved_survey_unit)
 
                 # Raw (pre-normalization) weights for metadata provenance:
                 # compute_survey_metadata expects the ORIGINAL scale

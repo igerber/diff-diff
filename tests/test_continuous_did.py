@@ -647,7 +647,7 @@ class TestEventStudyAggregation:
         assert min(rel_periods) < 0  # Pre-treatment
         assert max(rel_periods) >= 0  # Post-treatment
         assert np.isfinite(es["att"]).all(), "effect is NaN for some bin"
-        assert np.isfinite(es["se"]).all(), "SE is NaN for some bin"
+        assert np.isfinite(es.loc[~es["is_reference"], "se"]).all(), "SE is NaN for some bin"
 
     def test_event_study_not_yet_treated_bootstrap(self, ci_params):
         """Event study with not_yet_treated control group and bootstrap SE."""
@@ -1476,7 +1476,7 @@ class TestBasePeriodOnPanelsWithGaps:
         df = _gap_panel([2010, 2012, 2014, 2016, 2018], (2014, 2016))
         es = _es(_gap_fit(df, base_period="universal")[0])
         assert list(es.index) == [-6, -4, -2, 0, 2, 4]
-        assert es.loc[-2, "se"] == 0.0 and np.isnan(es.loc[-2, "p_value"])
+        assert es.loc[-2, "is_reference"] and np.isnan(es.loc[-2, "se"])
 
     def test_base_is_before_the_anticipation_window(self):
         """Periods 1, 2, 4, 5 and cohort 5 with one anticipated period: period 4
@@ -1583,6 +1583,25 @@ class TestBasePeriodOnPanelsWithGaps:
         assert np.isfinite(_gap_fit(df)[0].att)
         with pytest.raises(ValueError, match=r"anticipation=1"):
             _gap_fit(df, anticipation=1)
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 49])
+@pytest.mark.parametrize(
+    "periods, cohorts",
+    [
+        ((1, 2, 3, 4, 5), (4,)),
+        # Gap at period 4: event time -2 pools cohort 5's base cell with an
+        # estimated placebo cell of cohort 7, so it is not a reference row.
+        ((1, 2, 3, 5, 6, 7, 8), (5, 7)),
+    ],
+)
+def test_universal_base_marks_the_reference_row(periods, cohorts, n_bootstrap):
+    """#1276: event times made only of base-period cells are reference rows."""
+    df = _gap_panel(periods, cohorts)
+    res, _ = _gap_fit(df, base_period="universal", n_bootstrap=n_bootstrap, seed=3)
+    es = res.aggregate("event_study")
+    assert list(es.event_time[es.is_reference]) == [-1]
+    assert -2 in es.event_time
 
 
 class TestUniversalBaseNotYetTreatedControls:
@@ -3814,7 +3833,7 @@ class TestControlVarianceUnidentified:
         assert "(3, 2)" not in msgs[0] and "(5, 4)" not in msgs[0]
         es = _es(res)
         _withheld(es.loc[[-3]].itertuples().__next__())
-        assert es.loc[-1, "se"] == 0.0
+        assert es.loc[-1, "is_reference"]
         self._assert_overall_acrt(res, withheld=False)
         boot, _ = _cv_fit(data, n_bootstrap=ci_params.bootstrap(99), seed=3, **kw)
         _withheld(_es(boot).loc[[-3]].itertuples().__next__())
@@ -4422,8 +4441,8 @@ class TestTreatedVarianceUnidentified:
         res, msgs = _tv_fit(_tv_panel(), _psu_design(), base_period="universal")
         assert len(msgs) == 1 and "(3, 2)" not in msgs[0]
         es = _es(res)
-        assert es.loc[-1, "se"] == 0.0
-        _all_withheld(es.drop(index=-1))
+        assert es.loc[-1, "is_reference"]
+        _all_withheld(es)
 
     def test_zero_weight_units_in_another_psu(self):
         from diff_diff import SurveyDesign
@@ -6022,13 +6041,13 @@ class TestExactFitVariance:
     def test_universal_reference_bin_gets_no_term(self, monkeypatch):
         """Universal base, a cohort with one treated unit and 30 controls (a
         qualifying pool): the post bin gets the unit's term, the reference
-        bin (e = -1) stays at SE 0 with NaN inference."""
+        bin (e = -1) is a reference row with NaN inference."""
         data = _ef_panel({3: [2.0]}, periods=(1, 2, 3), n_never=30)
         kw = dict(treatment_type="discrete", base_period="universal")
         es = _es(_ef_fit(data, **kw))
         es0 = _es(_ef_fit(data, monkeypatch, off=True, **kw))
-        assert es.loc[-1, "se"] == 0.0 and es0.loc[-1, "se"] == 0.0
-        for col in ("t_stat", "p_value", "conf_int_lower", "conf_int_upper"):
+        assert es.loc[-1, "is_reference"] and es0.loc[-1, "is_reference"]
+        for col in ("se", "t_stat", "p_value", "conf_int_lower", "conf_int_upper"):
             assert np.isnan(es.loc[-1, col]), col
         assert es.loc[0, "se"] > es0.loc[0, "se"]
 
@@ -8440,6 +8459,51 @@ class TestInteriorKnotsAtASharedDose:
         )  # fmt: skip
         slope = res.dose_response_acrt.effects
         np.testing.assert_allclose(slope, slope[1], atol=1e-5)
+
+    @pytest.mark.parametrize("num_knots, knot", [(4, 19.0), (9, 10.0)])
+    def test_a_quantile_hair_above_an_observed_dose_snaps_to_that_dose(self, num_knots, knot):
+        """np.linspace(0, 1, 6)[3] == 0.6000000000000001 put the knot for dose 19 at
+        19.000000000000004, so ACRT(19) returned the slope to its left (2)
+        instead of the right-hand slope (7) promised by REGISTRY."""
+        from diff_diff.continuous_did_bspline import build_bspline_basis
+
+        dose = np.arange(1.0, 32.0)
+        knots, _ = build_bspline_basis(dose, degree=1, num_knots=num_knots)
+        assert knot in knots[2:-2]
+        raw = np.quantile(dose, np.linspace(0, 1, num_knots + 2)[1:-1])
+        assert any(0 < q - knot < 1e-9 for q in raw)  # raw quantile was just above the dose
+
+        dose = np.r_[np.zeros(36), dose]
+        n = len(dose)
+        y2 = 3 + 2 * dose + 5 * np.maximum(dose - knot, 0)
+        data = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 2),
+                "period": np.tile([1, 2], n),
+                "dose": np.repeat(dose, 2),
+                "first_treat": np.repeat(np.where(dose > 0, 2, 0), 2),
+                "outcome": np.column_stack([np.zeros(n), y2]).ravel(),
+            }
+        )
+        res = ContinuousDiD(
+            degree=1, num_knots=num_knots, dvals=[knot - 0.01, knot, knot + 0.01]
+        ).fit(data, "outcome", "unit", "period", "first_treat", "dose")
+        np.testing.assert_allclose(res.dose_response_acrt.effects, [2, 7, 7], atol=1e-6)
+
+        # The default grid is made of quantiles too, and holds the same dose.
+        res = ContinuousDiD(degree=1, num_knots=num_knots).fit(
+            data, "outcome", "unit", "period", "first_treat", "dose"
+        )
+        at_knot = res.dose_grid == knot
+        assert at_knot.any()
+        np.testing.assert_allclose(res.dose_response_acrt.effects[at_knot], 7, atol=1e-6)
+
+    @pytest.mark.parametrize("n_doses, num_knots", [(30, 4), (26, 9), (47, 3), (77, 1)])
+    def test_default_grid_holds_the_knots_between_doses(self, n_doses, num_knots):
+        doses = np.arange(n_doses) + 1.25
+        knots = build_bspline_basis(doses, degree=1, num_knots=num_knots)[0][2:-2]
+        assert len(knots) == num_knots
+        assert np.isin(knots, default_dose_grid(doses)).all()
 
     @pytest.mark.parametrize("weight", [None, 1.0])
     @pytest.mark.parametrize("num_knots", [0, 1])

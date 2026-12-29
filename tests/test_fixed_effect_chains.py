@@ -824,11 +824,11 @@ class TestAgainstExactProjection:
             assert res.se == pytest.approx(0.5590170, abs=1e-6)
 
     def test_pretrends_with_one_cluster_per_arm(self, takeovers):
-        """The variance is zero by construction and must not come back as a finite one."""
+        """One cluster on each side: no joint test, also when the direct solve takes over."""
         f = _customers()
         f = f[f["g"].isin([0, 100])].assign(arm=lambda d: (d["g"] > 0).astype(int))
         result = ImputationDiD(cluster="arm", pretrends=True).fit(f, *CUSTOMER_COLS)
-        with pytest.warns(RuntimeWarning, match="rounding level"):
+        with pytest.warns(UserWarning, match="rests on a single 'arm' cluster"):
             test = result.pretrend_test()
         assert takeovers
         assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])

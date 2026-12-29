@@ -34,8 +34,9 @@ beta^{twfe} suffers from multiple simultaneous problems:
 - **Non-representative weighting under strong PT**: Even without selection bias,
   weights don't match the dose density, making beta^{twfe} sensitive to the untreated
   group share.
-- **Scale dependence**: Rescaling dose (0-1 to 0-100) changes beta^{twfe} proportionally,
-  while natural target parameters are invariant.
+- **Scale dependence**: Rescaling dose (0-1 to 0-100) divides beta^{twfe} by 100, while the
+  level effect ATT at the matching dose is unchanged. ACRT is an effect per unit of dose, so it
+  is divided by 100 as well.
 
 ---
 
@@ -96,8 +97,8 @@ ATT(d) = E[Y_{t=2}(d) - Y_{t=2}(0) | D > 0]
 ```
 
 Key distinction: ATT(d|d) != ATT(d) when there is selection into dose groups on
-treatment effects. Under standard PT, only ATT(d|d) is identified. Under strong PT,
-ATT(d|d) = ATT(d).
+treatment effects. Under standard PT, only ATT(d|d) is identified. When strong PT
+holds as well, ATT(d|d) = ATT(d).
 
 ### 3.2 Average causal response (ACRT)
 
@@ -171,11 +172,12 @@ For all d in D:
 E[Y_{t=2}(d) - Y_{t=1}(0) | D > 0] = E[Y_{t=2}(d) - Y_{t=1}(0) | D = d]
 ```
 
-No selection into dose groups on the basis of treatment effects. Implies
-ATT(d|d) = ATT(d) for all d.
+Given PT, SPT is equivalent to ATT(d|d) = ATT(d) for all d (pp. 12-13): no selection into
+dose groups on the basis of the average effect of the dose. SPT alone does not imply it, because
+SPT does not require PT for every dose group.
 
-**Additionally identifies**: ATT(d), ACRT(d), ACRT^{glob}, and cross-dose
-comparisons have causal interpretation.
+**Identifies**: ATT(d), ACRT(d), ACRT^{glob}, and cross-dose comparisons have causal
+interpretation. Theorem 3.3 uses SPT for this in place of PT, not on top of it.
 
 ### Other assumptions
 
@@ -267,7 +269,7 @@ dimension selection. Same regression framework as 5.2 but:
 - **Restricted to two-period settings** (no staggered adoption)
 
 Algorithm for sieve dimension selection:
-1. Define candidate set K = {2^k + 3 : k in N_+}
+1. Define candidate set K = {2^k + 3 : k in N_+ or k = 0}
 2. Compute K_max based on sample size
 3. For each K in candidate set, test stability of estimates across K values
 4. Select smallest K where estimates are stable (within bootstrap critical value)

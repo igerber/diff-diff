@@ -1084,6 +1084,174 @@ class TestIntegration:
         assert fits[0] == fits[1]
         assert len(fits[1][1]) == 1
 
+    @staticmethod
+    def _lone_stratum_panel():
+        """24 units per cohort (0, 2, 3), 4 periods.
+
+        Stratum "c" of column ``s`` holds the last unit only, stratum "c" of
+        ``row_s`` the last row only.
+        """
+        rng = np.random.default_rng(0)
+        n_units = 72
+        unit = np.repeat(np.arange(n_units), 4)
+        df = pd.DataFrame({"unit": unit, "time": np.tile(np.arange(4), n_units), "w": 1.0})
+        df["row"] = np.arange(len(df))
+        df["s"] = np.where(unit == n_units - 1, "c", np.where(unit % 2 == 0, "a", "b"))
+        df["row_s"] = np.where(df["row"] == len(df) - 1, "c", np.where(unit % 2 == 0, "a", "b"))
+        df["g"] = np.array([0, 2, 3])[unit % 3]
+        df["treat"] = (df["g"] > 0).astype(int)
+        df["post"] = (df["time"] >= 2).astype(int)
+        df["elig"] = unit // 3 % 2
+        df["x"] = rng.normal(size=n_units)[unit]
+        df["dose"] = np.where(df["g"] > 0, 1.0 + unit % 4, 0.0)
+        # One adoption date, one dose per unit, for HeterogeneousAdoptionDiD
+        df["d"] = np.where(df["time"] >= 2, np.linspace(0, 1, n_units)[unit], 0.0)
+        # Far apart, so that SpilloverDiD has comparison rows in every period
+        df["lat"], df["lon"] = rng.uniform(0, 30, size=(2, n_units))[:, unit]
+        effect = 1.0 * ((df["g"] > 0) & (df["time"] >= df["g"])) + 2.0 * df["d"]
+        df["y"] = effect + rng.normal(size=n_units)[unit] + rng.normal(size=len(df))
+        return df
+
+    _PANEL = dict(unit="unit", time="time")
+    _COHORTS = dict(unit="unit", time="time", first_treat="g")
+    # The PSU is the column that the fit takes as PSU when the design names none
+    _IMPLICIT_PSU_FITS = {
+        "CallawaySantAnna": ("unit", {}, _COHORTS),
+        "CallawaySantAnna-rows": ("row", dict(panel=False), {**_COHORTS, "unit": "row"}),
+        "CallawaySantAnna-bootstrap": ("unit", dict(n_bootstrap=20, seed=1), _COHORTS),
+        "EfficientDiD": ("unit", {}, _COHORTS),
+        "ContinuousDiD": ("unit", {}, dict(dose="dose", **_COHORTS)),
+        "TripleDifference": ("unit", {}, dict(partition="elig", **_COHORTS)),
+        "DMLDiD": ("unit", dict(seed=1), dict(covariates=["x"], **_COHORTS)),
+        "HeterogeneousAdoptionDiD": ("unit", {}, dict(dose="d", **_PANEL)),
+        "HeterogeneousAdoptionDiD-events": ("unit", {}, dict(dose="d", **_PANEL)),
+        "SunAbraham-bootstrap": ("unit", dict(cluster=False, n_bootstrap=20, seed=1), _COHORTS),
+        "SpilloverDiD-conley": (
+            "unit",
+            dict(
+                rings=[0, 100, 200],
+                conley_coords=("lat", "lon"),
+                vcov_type="conley",
+                conley_cutoff_km=200,
+                conley_lag_cutoff=0,
+            ),
+            _COHORTS,
+        ),
+        "DifferenceInDifferences": ("row", {}, dict(treatment="treat", post="post")),
+        "TripleDifference-2x2x2": ("row", {}, dict(group="treat", partition="elig", post="post")),
+        "TwoWayFixedEffects": ("row", {}, dict(treatment="treat", post="post", unit="unit")),
+        "TwoWayFixedEffects-events": (
+            "row",
+            {},
+            dict(treatment="treat", post_periods=[2, 3], event_study=True, **_PANEL),
+        ),
+        "WooldridgeDiD": ("row", {}, _COHORTS),
+    }
+    _LONE_STRATUM_MESSAGE = (
+        "Stratum c has only 1 PSU(s). It will be excluded from variance estimation "
+        "(lonely_psu='remove')."
+    )
+
+    def _fit_with_lone_stratum(self, case, name_psu=False, **design_kw):
+        """Fit ``case`` on the panel above; return the SE and the lonely-PSU warnings."""
+        import diff_diff
+
+        psu, est_kw, fit_kw = self._IMPLICIT_PSU_FITS[case]
+        df = self._lone_stratum_panel()
+        if case == "HeterogeneousAdoptionDiD":
+            df = df[df["time"].isin([1, 2])].reset_index(drop=True)
+        design = SurveyDesign(
+            weights="w",
+            strata="row_s" if psu == "row" else "s",
+            psu=psu if name_psu else None,
+            **design_kw,
+        )
+        estimator = getattr(diff_diff, case.partition("-")[0])(**est_kw)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = estimator.fit(df, outcome="y", survey_design=design, **fit_kw)
+        # An event study has no SE at the reference period
+        assert np.nanmin(res.se) > 0
+        return res.se, [x for x in w if "has only" in str(x.message)]
+
+    @pytest.mark.parametrize("case", list(_IMPLICIT_PSU_FITS))
+    def test_lonely_psu_warning_without_psu(self, case):
+        """Without psu=, a stratum with one unit or row is reported once, as with psu=."""
+        se, caught = self._fit_with_lone_stratum(case)
+        explicit_se, explicit_caught = self._fit_with_lone_stratum(case, name_psu=True)
+        assert [str(x.message) for x in caught] == [self._LONE_STRATUM_MESSAGE]
+        assert [str(x.message) for x in explicit_caught] == [self._LONE_STRATUM_MESSAGE]
+        # The warning names the line of the fit() call, not a library line
+        assert caught[0].filename == __file__
+        np.testing.assert_allclose(se, explicit_se, rtol=1e-12)
+
+    @pytest.mark.parametrize("lonely_psu", ["certainty", "adjust"])
+    @pytest.mark.parametrize("case", list(_IMPLICIT_PSU_FITS))
+    def test_no_warning_without_psu_when_the_stratum_is_kept(self, case, lonely_psu):
+        """Only lonely_psu="remove" leaves the stratum out of the variance."""
+        _, caught = self._fit_with_lone_stratum(case, lonely_psu=lonely_psu)
+        assert caught == []
+
+    @pytest.mark.parametrize("lonely_psu, warns", [("remove", True), ("adjust", False)])
+    @pytest.mark.parametrize("name", ["LPDiD", "SunAbraham"])
+    def test_lonely_psu_warning_with_cluster_false(self, name, lonely_psu, warns):
+        """cluster=False makes each row a PSU, which a panel design cannot name as psu=."""
+        import diff_diff
+
+        df = self._lone_stratum_panel()
+        lone = df["s"] == "c"
+        if name == "LPDiD":
+            # Treated from period 1 on, the lone unit has one long difference per horizon
+            df["d"] = np.where(lone, df["time"] >= 1, df["treat"] * (df["time"] >= df["g"]))
+            fit_kw = dict(treatment="d", **self._PANEL)
+        else:
+            df = df[~lone | (df["time"] == 0)].reset_index(drop=True)
+            fit_kw = self._COHORTS
+        design = SurveyDesign(weights="w", strata="s", lonely_psu=lonely_psu)
+        estimator = getattr(diff_diff, name)(cluster=False)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = estimator.fit(df, outcome="y", survey_design=design, **fit_kw)
+        assert np.isfinite(res.se) and res.se > 0
+        caught = [x for x in w if "has only" in str(x.message)]
+        # LPDiD resolves the design again for every horizon and pooled window
+        expected = {(self._LONE_STRATUM_MESSAGE, __file__)} if warns else set()
+        assert {(str(x.message), x.filename) for x in caught} == expected
+
+    def test_lonely_psu_warning_when_the_bootstrap_does_not_run(self):
+        """With frequency weights and an FPC, SunAbraham keeps only the row-level cohort SEs."""
+        from diff_diff import SunAbraham
+
+        df = self._lone_stratum_panel().assign(w=2, fpc=10_000)
+        df = df[(df["s"] != "c") | (df["time"] == 0)].reset_index(drop=True)
+        design = SurveyDesign(weights="w", weight_type="fweight", strata="s", fpc="fpc")
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = SunAbraham(cluster=False, n_bootstrap=20, seed=1).fit(
+                df, outcome="y", survey_design=design, **self._COHORTS
+            )
+        assert np.isnan(res.se)
+        assert all(np.isfinite(c["se"]) for c in res.cohort_effects.values())
+        caught = [str(x.message) for x in w if "has only" in str(x.message)]
+        assert caught == [self._LONE_STRATUM_MESSAGE]
+
+    @pytest.mark.parametrize("lonely_psu, warns", [("remove", True), ("adjust", False)])
+    def test_lonely_psu_warning_from_aggregate_survey(self, lonely_psu, warns):
+        """The cell variances take each respondent as a PSU when the design names none."""
+        from diff_diff import aggregate_survey
+
+        df = self._lone_stratum_panel()
+        cells = []
+        for psu in (None, "row"):
+            design = SurveyDesign(weights="w", strata="row_s", psu=psu, lonely_psu=lonely_psu)
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                cells.append(aggregate_survey(df, ["treat", "time"], "y", design)[0])
+            caught = [x for x in w if "has only" in str(x.message)]
+            assert [str(x.message) for x in caught] == [self._LONE_STRATUM_MESSAGE] * warns
+            assert all(x.filename == __file__ for x in caught)
+        pd.testing.assert_frame_equal(*cells)
+
     def test_aweight_type(self):
         """aweight type resolves and normalises correctly."""
         n = 40
