@@ -1929,7 +1929,7 @@ class LWDiD(BaseEstimator):
             if cluster == unit:
                 global_cluster_ids = unit_rows.index.to_numpy()
             else:
-                global_cluster_ids = unit_rows.loc[all_units, cluster].to_numpy()
+                global_cluster_ids = unit_rows[cluster].to_numpy()
 
         event_effects: Dict[int, Dict[str, Any]] = {}
         event_influence: Dict[int, np.ndarray] = {}
@@ -4363,8 +4363,13 @@ class LWDiD(BaseEstimator):
         # filters (round-5 review: the raw-panel population let a raw
         # cluster map claim G clusters when fewer contribute).
         surviving = set(cs_df[unit])
-        treated_arr = np.array([u for u in treated_units if u in surviving])
-        control_arr = np.array([u for u in control_units if u in surviving])
+        unit_index = pd.Index(df[unit])
+        treated_arr = _input_boundary._labels_like(
+            [u for u in treated_units if u in surviving], unit_index
+        ).to_numpy()
+        control_arr = _input_boundary._labels_like(
+            [u for u in control_units if u in surviving], unit_index
+        ).to_numpy()
         n_treated = len(treated_arr)
         n_control = len(control_arr)
         unit_counts = df.groupby(unit).size().to_dict()
@@ -4380,13 +4385,17 @@ class LWDiD(BaseEstimator):
         cluster_draw: Optional[Dict[Any, np.ndarray]] = None
         if cluster is not None:
             # cluster is unit-constant (validated); map cluster -> units.
-            cluster_by_unit = df.drop_duplicates(subset=[unit], keep="first").set_index(unit)[
-                cluster
-            ]
+            # drop=False: the cluster can be the unit column itself.
+            cluster_by_unit = df.drop_duplicates(subset=[unit], keep="first").set_index(
+                unit, drop=False
+            )[cluster]
             cluster_lists: Dict[Any, List[Any]] = {}
             for u in all_unit_ids:
                 cluster_lists.setdefault(cluster_by_unit[u], []).append(u)
-            cluster_draw = {cl: np.asarray(us) for cl, us in cluster_lists.items()}
+            # The type of all units: that of one cluster's labels alone can merge large ids.
+            cluster_draw = {
+                cl: np.array(us, dtype=all_unit_ids.dtype) for cl, us in cluster_lists.items()
+            }
             if len(cluster_draw) < 2:
                 # Fewer than 2 effective clusters survive the
                 # transformation: clustered bootstrap inference is not

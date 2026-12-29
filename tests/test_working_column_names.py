@@ -717,7 +717,7 @@ def _role_columns(recipe):
 
 def _lpdid_refused(recipe, names):
     hit = [n for n in names if n.startswith("_") or n == "horizon"]
-    labels = ["covariates", "absorb"] + [f"survey_design.{f}" for f in _SURVEY_FIELDS]
+    labels = ["covariates", "absorb"]
     return {(label, n) for label in labels for n in hit}
 
 

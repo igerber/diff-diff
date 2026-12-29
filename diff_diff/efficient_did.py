@@ -40,6 +40,7 @@ from diff_diff.efficient_did_aggregation import (
     _cluster_aggregate,
     _compute_se_from_eif,
     _EfficientAggregationMixin,
+    _label,
 )
 from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
@@ -431,6 +432,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
     >>> results.aggregate("event_study").summary()  # post-fit aggregation
     """
 
+    _warn_lone_sides = True  # hausman_pretest() turns it off for its two fits
+
     def __init__(
         self,
         pt_assumption: str = "all",
@@ -609,6 +612,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         Returns
         -------
         EfficientDiDResults
+            An estimate whose treated or comparison side is one cluster or unit has NaN
+            inference, with a warning. Under ``pt_assumption="all"`` a comparison cohort
+            of one cluster or unit does this to every estimate.
+
             Aggregations are a post-fit step: ``results.aggregate('event_study'
             | 'group' | 'simple' | 'total', balance_e=...)``.  On bootstrapped
             fits (``n_bootstrap > 0``) the recompute levels replay the fit-time
@@ -886,17 +893,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             cohort_fractions[np.inf] = float(np.sum(never_treated_mask)) / n_units
 
         # ----- Small cohort warnings -----
+        # A cohort of one unit is named at the end of fit()
         for g in treatment_groups:
-            n_g = int(np.sum(cohort_masks[g]))
             frac_g = cohort_fractions[g]
-            if n_g < 2:
-                warnings.warn(
-                    f"Cohort {g} has only {n_g} unit. Omega* inversion and "
-                    "EIF computation may be numerically unstable.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            elif frac_g < 0.01:
+            if np.sum(cohort_masks[g]) >= 2 and frac_g < 0.01:
                 warnings.warn(
                     f"Cohort {g} represents {frac_g:.1%} of the sample (< 1%). "
                     "Efficient weights may be imprecise.",
@@ -1572,6 +1572,15 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,
         )
+        named = self.results_._withhold_lone_sides(warn=self._warn_lone_sides)
+        for g in treatment_groups:
+            if np.sum(cohort_masks[g]) < 2 and g not in named:
+                warnings.warn(
+                    f"Cohort {_label(g)} has only 1 unit. Omega* inversion and "
+                    "EIF computation may be numerically unstable.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         self.is_fitted_ = True
         return self.results_
 
@@ -1655,7 +1664,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         estimate.  On a panel with gaps in its periods PT-Post can drop a
         cohort PT-All keeps; the pretest then leaves that cohort out of both
         sides and warns.  When one side estimates no cell at all the result
-        is ``"inconclusive"``, with a warning.
+        is ``"inconclusive"``, with a warning.  So it is when a compared cohort
+        or the comparison side is one cluster or unit: its variance is missing
+        from ``V``.
 
         Parameters
         ----------
@@ -1730,9 +1741,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             fits: Dict[str, Any] = {}
             for assumption in ("all", "post"):
                 try:
-                    fits[assumption] = cls(
-                        pt_assumption=assumption, alpha=alpha, **common_kwargs
-                    ).fit(**fit_kwargs, store_eif=True)
+                    estimator = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs)
+                    estimator._warn_lone_sides = False  # said once, below
+                    fits[assumption] = estimator.fit(**fit_kwargs, store_eif=True)
                 except _NoEstimableCells:
                     fits[assumption] = None
             if fits["all"] is None or fits["post"] is None:
@@ -1795,9 +1806,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             if only_all or only_post:
 
                 def _labels(values: List) -> str:
-                    return ", ".join(
-                        str(int(v)) if float(v).is_integer() else str(float(v)) for v in values
-                    )
+                    return ", ".join(_label(v) for v in values)
 
                 parts = []
                 if only_all:
@@ -1827,6 +1836,27 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 )
 
             if not common_gts:
+                return record.returned(_nan_result())
+
+            # A side of one cluster or unit: its variance is missing from V, and the
+            # test would reject far too often.
+            lone = result_all._lone_estimates()
+            assert lone is not None  # no survey design here
+            alone = {f"cohort {_label(g)}": lone.treated([g]) for g in cohorts_compared}
+            reasons = [f"{name} is {side.on}" for name, side in alone.items() if side is not None]
+            if lone.comparison is not None:
+                reasons.append(lone.comparison.reason)
+            if reasons:
+                shown = "; ".join(reasons[:5])
+                if len(reasons) > 5:
+                    shown += f"; and {len(reasons) - 5} more"
+                warnings.warn(
+                    f"Hausman pretest: {shown}. The data do not show how that side varies, so "
+                    "the test cannot tell PT-All from PT-Post. Returning an inconclusive "
+                    "result, which does not support either assumption.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return record.returned(_nan_result())
 
             n_units = len(next(iter(eif_all.values())))
