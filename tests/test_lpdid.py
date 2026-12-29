@@ -2103,11 +2103,15 @@ class TestLPDiDSurvey:
         with pytest.raises(ValueError):
             LPDiD(post_window=2).fit(df, survey_design=sd, **_FIT_KW)
 
-    def test_rejects_reserved_survey_column_name(self):
-        df = _survey_panel().rename(columns={"weight": "_weight"})
-        sd = SurveyDesign(weights="_weight", strata="stratum", psu="psu")
-        with pytest.raises(ValueError):
-            LPDiD(post_window=2).fit(df, survey_design=sd, **_FIT_KW)
+    def test_accepts_underscore_and_horizon_survey_column_names(self):
+        base = LPDiD(post_window=2).fit(_survey_panel(), survey_design=_full_design(), **_FIT_KW)
+        for col_name in ("_weight", "horizon"):
+            df = _survey_panel().rename(columns={"weight": col_name})
+            sd = SurveyDesign(weights=col_name, strata="stratum", psu="psu", fpc="fpc")
+            res = LPDiD(post_window=2).fit(df, survey_design=sd, **_FIT_KW)
+            assert res.att == pytest.approx(base.att, rel=1e-12, abs=1e-12)
+            assert res.se == pytest.approx(base.se, rel=1e-12, abs=1e-12)
+            pd.testing.assert_frame_equal(res.event_study, base.event_study)
 
 
 class TestLPDiDDfConvention:
@@ -2238,3 +2242,41 @@ class TestLPDiDDfConvention:
             est.set_params(df_convention="normal", nonexistent_param=1)
         assert est.get_params() == before
         assert LPDiD().get_params()["df_convention"] == "cluster"
+
+
+def test_survey_subpopulation_weight_column_accepted():
+    """LPDiD.fit accepts the _subpop_weight column created by SurveyDesign.subpopulation() (#1304)."""
+    from diff_diff.survey import SurveyDesign
+
+    rng = np.random.default_rng(0)
+    u = np.repeat(np.arange(30), 8)
+    t = np.tile(np.arange(8), 30)
+    g = np.repeat([3, 5, 0], 10)[u]
+    d = pd.DataFrame(
+        {
+            "unit": u,
+            "t": t,
+            "on": ((g > 0) & (t >= g)).astype(int),
+            "y": rng.normal(size=240),
+            "w": 1.0 + u % 2,
+            "age": u % 3,
+        }
+    )
+    design, sub = SurveyDesign(weights="w").subpopulation(d, d.age > 0)
+    assert design.weights == "_subpop_weight"
+
+    res_subpop = LPDiD(pre_window=2, post_window=1).fit(
+        sub, "y", "unit", "t", "on", survey_design=design
+    )
+    res_renamed = LPDiD(pre_window=2, post_window=1).fit(
+        sub.rename(columns={design.weights: "w_sub"}),
+        "y",
+        "unit",
+        "t",
+        "on",
+        survey_design=SurveyDesign(weights="w_sub"),
+    )
+
+    assert res_subpop.att == pytest.approx(res_renamed.att, rel=1e-12, abs=1e-12)
+    assert res_subpop.se == pytest.approx(res_renamed.se, rel=1e-12, abs=1e-12)
+    pd.testing.assert_frame_equal(res_subpop.event_study, res_renamed.event_study)

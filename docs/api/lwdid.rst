@@ -256,7 +256,8 @@ confidence interval and a ``UserWarning``: the default ``"hc1"``, ``cluster=``,
 ``"classical"``) and the wild cluster bootstrap. In staggered fits this is
 decided for each cell, cohort, event time and the overall effect: the cells of
 a cohort with one unit are withheld, an average with other treated units in it
-is not. There ``"classical"`` gives inference for every cell, but for an
+is not (with ``"hc2"`` and ``"hc3"`` it is NaN too, because their variance is
+undefined for a cell with a single treated unit). There ``"classical"`` gives inference for every cell, but for an
 average over cells only if all of them have the same units (one cohort and no
 gaps, for example): otherwise its standard error leaves out part of what the
 lone unit adds to every cell, and it is NaN with a warning. With

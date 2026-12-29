@@ -1589,8 +1589,8 @@ class TestHausmanPretest:
         times = np.tile(np.arange(1, n_periods + 1), n_units)
         ft = np.full(n_units, np.inf)
         # Two small treatment cohorts
-        ft[:8] = 3  # cluster 0 only
-        ft[8:24] = 5  # clusters 1-2
+        ft[:16] = 3  # clusters 0-1
+        ft[16:32] = 5  # clusters 2-3
 
         ft_col = np.repeat(ft, n_periods)
         unit_fe = np.repeat(rng.normal(0, 0.3, n_units), n_periods)
@@ -1832,7 +1832,7 @@ class TestSmallCohortWarning:
     """Small cohort warnings for numerical stability."""
 
     def test_single_unit_cohort_warns(self):
-        """Cohort with 1 unit triggers instability warning."""
+        """A cohort of 1 unit withholds the inference (tests/test_lone_clusters.py)."""
         # Create panel with 1-unit cohort (group 3) and normal cohort (group 5)
         df = _make_staggered_panel(n_per_group=1, n_control=80, groups=(3,), effects={3: 2.0})
         # Add a normal-sized cohort
@@ -1842,10 +1842,11 @@ class TestSmallCohortWarning:
         df2["unit"] += df["unit"].max() + 1
         combined = pd.concat([df, df2], ignore_index=True)
 
-        with pytest.warns(UserWarning, match="only 1 unit"):
+        with pytest.warns(UserWarning, match=r"single unit in .*\(cohort 3\)"):
             result = EfficientDiD().fit(combined, "y", "unit", "time", "first_treat")
         # Estimation should still succeed
         assert np.isfinite(result.att)
+        assert np.isnan(result.se)
 
     def test_small_share_cohort_warns(self):
         """Cohort with < 1% share triggers precision warning."""

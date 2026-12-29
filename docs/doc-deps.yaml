@@ -1882,6 +1882,8 @@ sources:
         type: api_reference
       - path: docs/api/lwdid.rst
         type: api_reference
+      - path: docs/api/efficient_did.rst
+        type: api_reference
       - path: diff_diff/guides/llms-full.txt
         type: user_guide
       - path: diff_diff/guides/llms-practitioner.txt

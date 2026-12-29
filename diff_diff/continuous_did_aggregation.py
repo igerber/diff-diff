@@ -266,7 +266,7 @@ class _ContinuousDiDAggregationMixin:
         unit_cohorts: Optional[np.ndarray] = None,
         anticipation: int = 0,
     ) -> Dict[int, Dict[str, Any]]:
-        """Aggregate binarized ATT_glob by relative period."""
+        """Aggregate the binarized ATT by relative period."""
         effects_by_e: Dict[int, List[Tuple[float, float, Tuple]]] = {}
 
         for (g, t), r in gt_results.items():
