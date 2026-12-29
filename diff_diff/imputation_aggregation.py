@@ -27,6 +27,7 @@ import pandas as pd
 from scipy import sparse, stats
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff._lone_clusters import ImputedSides, imputed_sides
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import solve_ols
 from diff_diff.pretrends import _wald_refusal_reason
@@ -1108,8 +1109,13 @@ class _ImputationAggregationMixin:
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
     ) -> Dict[int, Dict[str, Any]]:
-        """Aggregate treatment effects by event-study horizon."""
+        """Aggregate treatment effects by event-study horizon.
+
+        ``lone`` records the horizons that rest on one cluster or unit; the caller
+        withholds their inference (leads lose it here) and warns.
+        """
         wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
         tau_hat = df[wc["tau_hat"]].loc[omega_1_mask].values
@@ -1215,6 +1221,7 @@ class _ImputationAggregationMixin:
                         omega_0_indices=_o0_idx_pre,
                         survey_df=_survey_df_pre,
                         working_cols=wc,
+                        lone=lone,
                     )
                     event_study_effects.update(pre_effects)
 
@@ -1259,6 +1266,11 @@ class _ImputationAggregationMixin:
                     "n_obs": n_h,
                 }
                 continue
+
+            if lone is not None:
+                of_h = omega_1_mask.to_numpy(copy=True)
+                of_h[of_h] = h_mask
+                lone.check(("event", h), of_h)
 
             # Survey-weighted or simple mean for per-horizon effect
             if survey_weights is not None:
@@ -1374,8 +1386,9 @@ class _ImputationAggregationMixin:
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
     ) -> Dict[Any, Dict[str, Any]]:
-        """Aggregate treatment effects by cohort."""
+        """Aggregate treatment effects by cohort (``lone`` as in the event study)."""
         wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
         tau_hat = df[wc["tau_hat"]].loc[omega_1_mask].values
@@ -1404,6 +1417,11 @@ class _ImputationAggregationMixin:
                     "n_obs": n_g,
                 }
                 continue
+
+            if lone is not None:
+                of_g = omega_1_mask.to_numpy(copy=True)
+                of_g[of_g] = g_mask
+                lone.check(("group", g), of_g)
 
             # Survey-weighted or simple mean for per-group effect
             if survey_weights is not None:
@@ -1625,6 +1643,8 @@ class _ImputationAggregationMixin:
             _n_full_pt = len(fd["df"])
             _o0_idx_pt = np.where(omega_0_mask.values)[0]
 
+        lone = imputed_sides(fd, "tau_hat", _IMP_WORKING_COLS)
+
         # Use shared lead coefficient computation
         effects, gamma, V_gamma = self._compute_lead_coefficients(
             df_0,
@@ -1642,6 +1662,7 @@ class _ImputationAggregationMixin:
             omega_0_indices=_o0_idx_pt,
             survey_df=(resolved_survey.df_survey if resolved_survey is not None else None),
             working_cols=working_cols,
+            lone=lone,
         )
 
         n_leads_actual = len(pre_rel_times)
@@ -1656,6 +1677,8 @@ class _ImputationAggregationMixin:
             # A lead without a coefficient has had the rank warning.
             no_variance = np.isfinite(gamma) & ~np.isfinite(np.diag(V_gamma))
             missing = [h for h, m in zip(pre_rel_times, no_variance) if m]
+            rests = [] if lone is None else [h for h in missing if ("event", h) in lone]
+            missing = [h for h in missing if h not in rests]
             if df_denom <= 0 and not missing:
                 warnings.warn(
                     "pretrend_test: the survey design has no degrees of freedom (as many "
@@ -1666,6 +1689,11 @@ class _ImputationAggregationMixin:
                 )
                 raise np.linalg.LinAlgError("no degrees of freedom")
             if not np.isfinite(V_gamma).all():
+                if lone is not None and rests:
+                    advice = " The joint test is undefined: f_stat and p_value are NaN."
+                    if pre_rel_times[-1] not in rests:
+                        advice += " Test only the latest leads, without these (n_leads=)."
+                    lone.warn("ImputationDiD.pretrend_test", ["event"], advice)
                 if missing:
                     warnings.warn(
                         f"pretrend_test: no variance is available for the lead(s) {missing}, "
@@ -1763,6 +1791,7 @@ class _ImputationAggregationMixin:
         omega_0_indices: Optional[np.ndarray] = None,
         survey_df: Optional[int] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
     ) -> Tuple[Dict[int, Dict[str, Any]], np.ndarray, np.ndarray]:
         """
         Compute pre-period lead coefficients via within-transformed OLS (Test 1).
@@ -2007,6 +2036,20 @@ class _ImputationAggregationMixin:
                 "conf_int": conf_int,
                 "n_obs": n_obs,
             }
+
+        # A lead that the data do not identify without some one cluster or unit
+        if lone is not None:
+            kept = [(h, c) for h, c, b in zip(pre_rel_times, lead_cols, gamma) if np.isfinite(b)]
+            which = np.zeros(len(df_0), dtype=np.int64)
+            for number, (_, col) in enumerate(kept, start=1):
+                which[df_0[col].to_numpy() != 0] = number
+            for number, (h, _) in enumerate(kept, start=1):
+                is_h = which == number
+                lone.check_lead(("event", h), is_h, np.where(is_h, 0, which))
+            lone.withhold("event", effects)
+            rests = np.array([("event", h) in lone for h in pre_rel_times])
+            V_gamma[rests, :] = np.nan
+            V_gamma[:, rests] = np.nan
 
         # A variance at the rounding level of the outcome (one cluster per arm, or
         # an outcome the model explains exactly) carries no inference.

@@ -134,6 +134,22 @@ The joint test needs more clusters (or survey PSUs) than leads. Without
 covariance of the leads is singular, ``f_stat`` and ``p_value`` are NaN with a
 warning; test fewer leads with ``n_leads``.
 
+**One cluster or unit on a side.** When the treated or the comparison side of an
+estimate is a single cluster or unit, the data do not show how that side varies, and a
+standard error would be several times too small. The estimate is kept; its standard
+error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``,
+also with a bootstrap. The overall ATT, every event time and every cohort are judged on
+their own: the standard error of a cohort with one unit is withheld. The overall ATT keeps
+its own when other cohorts add treated units, if both of its sides then rest on several
+clusters and units: one treated unit and period whose effect only a single comparison unit can
+identify is enough to withhold the averages that contain it. The same holds for the
+leads before treatment, and ``pretrend_test()`` returns NaN for ``f_stat`` and ``p_value``
+when it includes such a lead. A survey PSU that the
+design fixes is exempt, and fits with replicate weights are not checked. Two or three clusters
+on a side are not withheld, and their standard errors are still too small. For one treated
+unit see :class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
+variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.
+
 Comparison with other estimators::
 
     from diff_diff import ImputationDiD, CallawaySantAnna, SunAbraham
