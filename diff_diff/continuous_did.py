@@ -1571,6 +1571,7 @@ def _build_continuous_aggregation_kit(
                     np.nan if cov_cell is not None and cov_cell["est"][0] else float(r["att_glob"])
                 ),
                 "n_treated": int(r["n_treated"]),
+                "_is_reference_cell": r.get("_is_reference_cell", False),
             }
             b_info = gt_bootstrap_info.get(gt, {})
             if not b_info:
@@ -5322,6 +5323,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "beta_hat": beta_hat,
             "n_treated": n_treated,
             "n_control": n_control,
+            "_is_reference_cell": bool(self.base_period == "universal" and t == base_t),
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
             "_covariate_curve": covariate_curve,

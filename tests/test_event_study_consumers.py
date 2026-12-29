@@ -2014,7 +2014,7 @@ class TestContinuousContainerRejection:
 
     Two independent grounds, both named in the clause: no joint event-study
     covariance (per-bin IF SEs only), and the binarized bins carry NO
-    reference-period normalization at all (no reference row exists). The
+    reference-period normalization unless base_period="universal". The
     match strings pin the NEW clause text, not the class name (the
     got source={...!r} interpolation would match "ContinuousDiDResults"
     even without the message edit).
