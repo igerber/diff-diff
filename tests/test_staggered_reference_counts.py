@@ -78,5 +78,7 @@ def test_staircase_plot_counts_the_whole_cohort(design):
         result = CallawaySantAnna(base_period="universal", **kwargs).fit(
             data, "y", unit="unit", time="time", first_treat="cohort", survey_design=survey
         )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the count is exact, so no advice to pass data=
         counts = _extract_staircase_data(result, None, None, None, None)
     assert counts == [(4, size), (6, size)]

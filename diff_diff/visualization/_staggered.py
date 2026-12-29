@@ -392,6 +392,7 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
             # n_treated is a per-cell observation count that can vary with
             # missingness, so we use the max as the best cohort size estimate.
             cell_counts = []
+            whole_cohort = None
             for (gg, _tt), eff in results.group_time_effects.items():
                 if gg == g:
                     n = eff.get("n_treated", eff.get("n_obs", None))
@@ -401,8 +402,12 @@ def _extract_staircase_data(results, data, unit, time, first_treat):
                             n = np.count_nonzero(members)
                         else:
                             n = round(float(np.sum(1.0 / np.asarray(rows_per_unit)[members])))
+                        whole_cohort = int(n)
                     if n is not None:
                         cell_counts.append(int(n))
+            if whole_cohort is not None:
+                cohort_counts.append((g, whole_cohort))
+                continue
             if not cell_counts:
                 cohort_counts.append((g, 0))
                 continue
