@@ -5125,11 +5125,6 @@ KNOWN_FAILURES = {
     },
     **{("SyntheticControl-tied-donors", kind): (_TIES, _ANY, None) for kind in PERMUTED},
     **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
-    **{
-        (f"ChangesInChanges-panel-{method}+cov", kind): ("#1066", _ANY, None)
-        for method in ("cic", "qdid")
-        for kind in ("plus-1e3", "times-1e6", "times-1e-6", "plus-1e7")
-    },
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
@@ -5146,7 +5141,6 @@ KNOWN_FAILURES = {
             "CallawaySantAnna-default+cov-reg",
             "CallawaySantAnna-rcs+cov-reg",
             "CallawaySantAnna-survey+cov",
-            "ChangesInChanges-columns+cov",
             "DifferenceInDifferences-columns+cov",
             "DifferenceInDifferences-formula+cov",
             "LPDiD-default+cov",
