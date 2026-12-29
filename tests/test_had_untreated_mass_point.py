@@ -373,20 +373,24 @@ class TestUntreatedMassPoint:
                 _fit(switch, design="mass_point")
 
     def test_event_study_refuses_a_small_dose_that_changes(self):
-        """The shared check allows a change of 1e-12 times the largest dose in the data."""
+        """The shared check allows a change of 1e-12 times the largest dose with positive weight."""
         rng = np.random.default_rng(0)
         dose = np.r_[np.zeros(20), rng.uniform(0.5, 1, 80)]
         change = 2 * dose + rng.normal(0, 0.1, 100)
         tiny = _panel(1e-13 * dose, change, True)
         huge = _panel(np.r_[dose, 1e12], np.r_[change, 0.0], True).assign(w=1.0)
         huge.loc[huge.unit == 100, "w"] = 0.0
-        for panel, design in ((tiny, None), (huge, SurveyDesign(weights="w"))):
+        for panel, design, message in (
+            (tiny, None, r"80 unit\(s\) differs"),
+            # The huge dose has weight 0, so the shared check already sees the change.
+            (huge, SurveyDesign(weights="w"), "requires constant dose within unit"),
+        ):
             constant, _ = _fit(panel, design="mass_point", survey_design=design)
             assert np.all(np.isfinite(constant.se))
             doubled = panel.assign(
                 dose=panel.dose.mask((panel.period == 4) & (panel.unit < 100), 2 * panel.dose)
             )
-            with pytest.raises(ValueError, match=r"80 unit\(s\) differs"):
+            with pytest.raises(ValueError, match=message):
                 _fit(doubled, design="mass_point", survey_design=design)
 
     def test_event_study_ignores_the_dose_of_a_unit_with_zero_weight(self):
