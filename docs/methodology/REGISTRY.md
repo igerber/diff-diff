@@ -8203,7 +8203,8 @@ f(1-f), maximized at f = 1/2; M = z_{1-α/2 or 1-α} + z_κ):
 n = 2 M² σ² (1 - ρ) / ( δ² f(1-f) )                  [basic 2×2, m=r=1 case]
 n = M² σ² (1/m + 1/r)(1 - ρ) / ( δ² f(1-f) )         [panel]
 ```
-where δ is the target effect.
+where δ is the target effect. `sample_size()` rounds `n`, then `n f` and `n (1-f)`, each up (at least 2
+per group), and reports the sum and the power of these group sizes.
 
 *Standard errors:*
 - Analytical formulas (no estimation uncertainty in power calculation)

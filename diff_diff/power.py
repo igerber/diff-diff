@@ -1663,22 +1663,7 @@ class PowerAnalysis:
             n_treated, n_control, n_pre, n_post, sigma, rho, deff=deff, design=design
         )
         se = np.sqrt(variance)
-
-        # Calculate power
-        if self.alternative == "two-sided":
-            z_alpha = stats.norm.ppf(1 - self.alpha / 2)
-            # Power = P(reject | effect) = P(|Z| > z_alpha | effect)
-            power_val = (
-                1
-                - stats.norm.cdf(z_alpha - effect_size / se)
-                + stats.norm.cdf(-z_alpha - effect_size / se)
-            )
-        elif self.alternative == "greater":
-            z_alpha = stats.norm.ppf(1 - self.alpha)
-            power_val = 1 - stats.norm.cdf(z_alpha - effect_size / se)
-        else:  # less
-            z_alpha = stats.norm.ppf(1 - self.alpha)
-            power_val = stats.norm.cdf(-z_alpha - effect_size / se)
+        power_val = self._power_from_se(effect_size, se)
 
         # Also compute MDE and required N for reference
         mde = self._compute_mde_from_se(se)
@@ -1709,6 +1694,21 @@ class PowerAnalysis:
             deff=deff,
             design=design,
         )
+
+    def _power_from_se(self, effect_size: float, se: float) -> float:
+        """Probability that the test rejects, given the effect and its standard error."""
+        if self.alternative == "two-sided":
+            z_alpha = stats.norm.ppf(1 - self.alpha / 2)
+            # Power = P(reject | effect) = P(|Z| > z_alpha | effect)
+            return (
+                1
+                - stats.norm.cdf(z_alpha - effect_size / se)
+                + stats.norm.cdf(-z_alpha - effect_size / se)
+            )
+        z_alpha = stats.norm.ppf(1 - self.alpha)
+        if self.alternative == "greater":
+            return 1 - stats.norm.cdf(z_alpha - effect_size / se)
+        return stats.norm.cdf(-z_alpha - effect_size / se)
 
     def _compute_mde_from_se(self, se: float) -> float:
         """Compute MDE given standard error."""
@@ -1921,7 +1921,7 @@ class PowerAnalysis:
         if n_total < MAX_SAMPLE_SIZE:
             n_control = max(2, int(np.ceil(round(n_total * (1 - treat_frac), 9))))
         else:
-            n_control = n_total - n_treated
+            n_control = max(2, n_total - n_treated)
         n_total = n_treated + n_control
 
         # Compute actual power achieved
@@ -1931,16 +1931,15 @@ class PowerAnalysis:
         se = np.sqrt(variance)
         mde = self._compute_mde_from_se(se)
 
-        achieved = self._power(
-            effect_size=effect_size,
-            n_treated=n_treated,
-            n_control=n_control,
-            sigma=sigma,
-            n_pre=n_pre,
-            n_post=n_post,
-            rho=rho,
-            deff=deff,
-        ).power
+        # The plan is for an effect of this size in the direction of the test
+        # (another sign has a warning), so its power is the one for that effect.
+        planned = effect_size
+        if self.alternative != "two-sided":
+            planned = abs(effect_size) if self.alternative == "greater" else -abs(effect_size)
+        if se > 0:
+            achieved = self._power_from_se(planned, se)
+        else:  # no noise (sigma=0): any effect is found
+            achieved = 1.0 if planned != 0 else self.alpha
 
         return PowerResults(
             power=achieved,
