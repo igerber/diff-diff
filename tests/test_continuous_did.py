@@ -8930,8 +8930,22 @@ class TestMissingDose:
         with pytest.warns(UserWarning, match="Dropping 12 treated units with a missing 'dose'"):
             res = self._fit(missing, **kw)
         absent = self._fit(df[~gone], **kw)
-        for name in ("att", "se", "overall_acrt", "overall_acrt_se"):
+        for name in ("att", "overall_acrt"):
             assert getattr(res, name) == pytest.approx(getattr(absent, name), rel=1e-12)
+        if survey:  # sampled units outside the domain: the design keeps them at weight zero
+            absent = self._fit(df.assign(w=df["w"].where(~gone, 0.0)), **kw)
+        for name in ("se", "overall_acrt_se"):
+            assert getattr(res, name) == pytest.approx(getattr(absent, name), rel=1e-12)
+
+    def test_a_census_has_no_sampling_variance(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel().assign(N=60.0)
+        df.loc[df["unit"].isin(range(21, 33)), "dose"] = np.nan
+        design = SurveyDesign(weights="w", psu="unit", fpc="N")
+        with pytest.warns(UserWarning, match="Dropping 12 treated units"):
+            res = self._fit(df, survey_design=design)
+        assert np.isfinite(res.att) and res.se == pytest.approx(0.0, abs=1e-12)
 
     def test_equal_survey_weights_change_nothing(self):
         from diff_diff.survey import SurveyDesign

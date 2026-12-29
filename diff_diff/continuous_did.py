@@ -2380,7 +2380,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
             lowest_dose = d_L
 
-        # Zero-dose drop under a survey design (REGISTRY ContinuousDiD Note
+        # Zero-dose and missing-dose drop under a survey design (REGISTRY ContinuousDiD Note
         # #13): estimation runs on the retained units, but variance keeps the
         # FULL design with the dropped units at zero weight and zero influence
         # (domain estimation, REGISTRY *Subpopulation Analysis*).
@@ -2419,7 +2419,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             else:
                 _unit_codes = data[unit].to_numpy()
                 _first_pos = pd.Series(np.arange(len(data))).groupby(_unit_codes).first()
-                _dropped_first_rows = _first_pos.reindex(list(drop_units)).to_numpy(dtype=np.int64)
+                _dropped_first_rows = _first_pos.reindex([*drop_units, *no_dose_units]).to_numpy(
+                    dtype=np.int64
+                )
 
         # 2. Precompute structures
         precomp = self._precompute_structures(
