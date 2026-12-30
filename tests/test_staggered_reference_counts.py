@@ -55,7 +55,7 @@ def test_unobserved_units_leave_the_count_but_not_the_weight(estimator):
     assert {c["agg_weight"] for c in cells.values()} == {100}
 
 
-@pytest.mark.parametrize("design", ["plain", "survey", "cluster", "cross-sections"])
+@pytest.mark.parametrize("design", ["plain", "survey", "cluster", "cross-sections", "unbalanced"])
 def test_staircase_plot_counts_the_whole_cohort(design):
     # A third of cohort 4 has no outcome at its reference period, so all its cells count 66.
     pytest.importorskip("matplotlib")
@@ -69,11 +69,16 @@ def test_staircase_plot_counts_the_whole_cohort(design):
         data.loc[lost, "y"] = np.nan
     if design == "cluster":
         kwargs["cluster"] = "unit"
+    if design == "unbalanced":
+        kwargs["allow_unbalanced_panel"] = True
+        data = data[(data["unit"] % 7 != 0) | (data["time"] != 1)]  # some units also lack a row
     survey = SurveyDesign(weights="w") if design == "survey" else None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         result = CallawaySantAnna(base_period="universal", **kwargs).fit(
             data, "y", unit="unit", time="time", first_treat="cohort", survey_design=survey
         )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # the count is exact, so no advice to pass data=
         counts = _extract_staircase_data(result, None, None, None, None)
     assert counts == [(4, size), (6, size)]

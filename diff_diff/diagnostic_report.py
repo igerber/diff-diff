@@ -424,9 +424,26 @@ class DiagnosticReport:
         (2x2 parallel-trends check on ``DiDResults``; Bacon-from-scratch when
         ``results`` is not itself a Bacon fit; the opt-in placebo battery).
     outcome, treatment, time, unit, first_treat : str, optional
-        Column names identifying the panel structure.
+        Column names identifying the panel structure. With ``unit``, the 2x2
+        parallel-trends check follows the units and clusters by them if the data are
+        a panel: the group is constant within units, and at least half of the units
+        of either group are observed in two or more of the pre-periods that both groups
+        have. A panel that is too small for this test, for example with one treated
+        unit, gives an inconclusive result with the reason. Repeated cross-sections,
+        and calls without ``unit``, test the gap between the group means; a warning in
+        the section then names the assumption this needs. If the fit is clustered by
+        another column than ``unit``, the check clusters by that column too; it is
+        inconclusive if ``data`` lack the column or it changes within a unit, and for a
+        panel fit with a Conley variance, which the check does not have.
+        ``first_treat`` is the column with each unit's first treated period (0, infinite
+        or missing for never-treated units). If ``pre_periods`` is not given, the 2x2
+        check uses the periods before the earliest first treatment of any unit. It gives
+        no verdict if a row of the treated group has no first treatment.
     pre_periods, post_periods : list, optional
-        Explicit pre- and post-treatment period labels.
+        Explicit pre- and post-treatment period labels. A ``DiDResults`` does not store
+        when treatment began, so the 2x2 parallel-trends check needs ``pre_periods`` or
+        ``first_treat``; without them it is inconclusive. ``pre_periods`` wins if both
+        are given, with a warning if it holds periods from the first treatment on.
     run_parallel_trends, run_sensitivity, run_placebo, run_bacon, run_design_effect, run_heterogeneity, run_epv, run_pretrends_power : bool
         Per-check opt-in flags. ``run_placebo`` defaults to ``False`` — the generic
         placebo battery is not implemented, so the ``placebo`` key remains
@@ -1625,7 +1642,9 @@ class DiagnosticReport:
                 return sections.get(key, {}).get("status") == "ran"
 
             completed = []
-            if _ran("parallel_trends"):
+            pt = sections.get("parallel_trends", {})
+            untested = (pt.get("method"), pt.get("verdict")) == ("slope_difference", "inconclusive")
+            if _ran("parallel_trends") and not untested:
                 completed.append("parallel_trends")
             if _ran("sensitivity"):
                 completed.append("sensitivity")
@@ -1704,9 +1723,81 @@ class DiagnosticReport:
             f"{type(self._results).__name__}.",
         }
 
+    def _periods_around_treatment(self) -> Tuple[List[Any], List[Any], str]:
+        """Periods before the first known treatment, those from it on, and why not to test.
+
+        Read from the ``first_treat`` column of all rows, with 0, infinite and missing values
+        as never treated. Both lists are empty if the column does not tell when treatment began.
+        """
+        from diff_diff._input_boundary import readable_keys
+        from diff_diff.utils import (
+            is_ordered_categorical,
+            sorted_periods,
+            without_unordered_categories,
+        )
+
+        assert self._data is not None and self._time is not None
+        time, name = self._time, self._first_treat
+        if name is None:
+            reason = (
+                "the fitted result does not store when treatment began, so the periods before "
+                "it are unknown. Pass pre_periods= (or first_treat=)."
+            )
+            return [], [], reason
+        try:
+            if name not in self._data.columns:
+                return [], [], f"the data have no first_treat column '{name}'. Pass pre_periods=."
+            data = without_unordered_categories(readable_keys(self._data, [time]), time)
+            starts = data[name].astype(object)
+            dated = starts.notna() & ~starts.isin([0, np.inf])
+            # Rows of the treated group that the test can use.
+            treated = data[self._treatment].astype(object).isin([1])
+            treated &= data[time].notna() & data[self._outcome].notna()
+            n_undated = int((treated & ~dated).sum())
+            problem = ""
+            if n_undated:
+                problem = (
+                    f"{n_undated} of {int(treated.sum())} rows of the treated group have no first "
+                    f"treatment in '{name}' (0, infinite and missing values mean never treated). "
+                    "Pass pre_periods=."
+                )
+            if not dated.any():
+                return [], [], problem or f"'{name}' has no first treatment. Pass pre_periods=."
+            column = data.loc[data[time].notna(), time]
+            periods, firsts = sorted_periods(column), starts[dated].unique()
+            if is_ordered_categorical(column):
+                order = list(column.cat.categories)
+                first = min(firsts, key=order.index)
+                n_before = sum(order.index(p) < order.index(first) for p in periods)
+            else:
+                first = min(firsts)
+                n_before = sum(bool(p < first) for p in periods)
+        except Exception:  # noqa: BLE001 - explicit pre_periods must work whatever the column holds
+            reason = (
+                f"the values of '{name}' cannot be placed among the periods of '{time}'. Pass "
+                "pre_periods=."
+            )
+            return [], [], reason
+        if not n_before:
+            problem = (
+                f"the data have no period before the first treatment ({first}, from '{name}')."
+            )
+        return periods[:n_before], periods[n_before:], problem
+
     def _pt_two_x_two(self) -> Dict[str, Any]:
-        """Simple two-period PT check via ``utils.check_parallel_trends``."""
-        from diff_diff.utils import check_parallel_trends
+        """Slope check on the pre-periods via ``utils.check_parallel_trends``."""
+        import warnings as _warnings
+
+        from diff_diff._input_boundary import readable_keys
+        from diff_diff.utils import (
+            _PASS_UNIT,
+            _PASS_UNIT_OR_PERIODS,
+            _ClusterChangesWithinUnit,
+            _require_columns,
+            _usable_trend_unit,
+            check_parallel_trends,
+            without_unordered_categories,
+        )
 
         if self._data is None or self._outcome is None or self._time is None:
             return {
@@ -1741,13 +1832,71 @@ class DiagnosticReport:
                     "to opt in."
                 ),
             }
+
+        def not_tested(reason: str) -> Dict[str, Any]:
+            return {
+                "status": "ran",
+                "method": "slope_difference",
+                "joint_p_value": None,
+                "verdict": "inconclusive",
+                "reason": reason,
+            }
+
+        columns = {
+            "outcome": self._outcome,
+            "time": self._time,
+            "treatment": treatment_group,
+            "unit": self._unit,
+        }
         try:
-            raw = check_parallel_trends(
-                self._data,
-                outcome=self._outcome,
-                time=self._time,
-                treatment_group=treatment_group,
-                pre_periods=self._pre_periods,
+            _require_columns(self._data, columns)
+        except ValueError as exc:
+            return {"status": "error", "reason": str(exc)}
+        pre_periods = self._pre_periods
+        before, treated_periods, problem = self._periods_around_treatment()
+        if pre_periods is None:
+            if problem:
+                return not_tested(problem)
+            pre_periods = before
+        call: Dict[str, Any] = {
+            "outcome": self._outcome,
+            "time": self._time,
+            "treatment_group": treatment_group,
+            "pre_periods": pre_periods,
+        }
+        try:
+            with _warnings.catch_warnings(record=True) as caught:
+                _warnings.simplefilter("always")
+                # Repeated cross-sections have no units to follow: test the group means there.
+                unit, no_panel = _usable_trend_unit(self._data, unit=self._unit, **call)
+                if no_panel:
+                    no_panel = (
+                        f" unit='{self._unit}' is not used, because the data do not look like a "
+                        f"panel: {no_panel}."
+                    )
+                if self._pre_periods is None and len(pre_periods) < (3 if unit is None else 2):
+                    return not_tested(
+                        f"'{self._first_treat}' leaves {len(pre_periods)} period(s) before the first "
+                        "treatment, and the test needs two (three if it cannot follow units)."
+                        + no_panel
+                    )
+                if unit is not None and getattr(self._results, "vcov_type", None) == "conley":
+                    return not_tested(
+                        "the fit allows for spatial dependence (Conley), and the test cannot. Pass a "
+                        "test of your own as precomputed={'parallel_trends': ...}, for example "
+                        "check_parallel_trends with cluster= set to regions that are independent."
+                    )
+                cluster = getattr(self._results, "cluster_name", None) if unit is not None else None
+                if cluster is not None and cluster not in self._data.columns:
+                    return not_tested(
+                        f"the fit is clustered by '{cluster}', and the data have no such column, so "
+                        "the test cannot use the same clusters."
+                    )
+                raw = check_parallel_trends(self._data, unit=unit, cluster=cluster, **call)
+        except _ClusterChangesWithinUnit:
+            return not_tested(
+                f"the fit is clustered by '{cluster}', which changes within a unit of '{unit}'. The "
+                "test needs clusters that contain whole units."
             )
         except Exception as exc:  # noqa: BLE001
             return {
@@ -1755,7 +1904,7 @@ class DiagnosticReport:
                 "reason": f"check_parallel_trends raised {type(exc).__name__}: {exc}",
             }
         p_value = _to_python_float(raw.get("p_value"))
-        return {
+        section: Dict[str, Any] = {
             "status": "ran",
             "method": "slope_difference",
             "joint_p_value": p_value,
@@ -1765,6 +1914,38 @@ class DiagnosticReport:
             "t_statistic": _to_python_float(raw.get("t_statistic")),
             "verdict": _pt_verdict(p_value),
         }
+        captured = list(dict.fromkeys(str(w.message) for w in caught))
+        if no_panel:
+            captured = [
+                m.replace(_PASS_UNIT, no_panel).replace(
+                    _PASS_UNIT_OR_PERIODS, f" Pass more pre-periods.{no_panel}"
+                )
+                for m in captured
+            ]
+            if not any(no_panel in m for m in captured):
+                captured.append(no_panel.strip())
+        undefined = [
+            m[len(start) :] for m in captured for start in _TREND_IS_NAN if m.startswith(start)
+        ]
+        if section["verdict"] == "inconclusive" and undefined:
+            section["reason"] = undefined[0]
+        if self._pre_periods is not None:
+            # The same selection as in the check, which can match other spellings of a period.
+            data = without_unordered_categories(readable_keys(self._data, [self._time]), self._time)
+            periods = data[self._time]
+            used = set(periods[periods.isin(pre_periods)].unique())
+            late = [str(p) for p in treated_periods if p in used]
+            if late:
+                shown = ", ".join(late[:5]) + (", ..." if len(late) > 5 else "")
+                captured.insert(
+                    0,
+                    f"{_LATE_PRE_PERIODS}, according to "
+                    f"'{self._first_treat}': {shown}. The test uses them as given, so a "
+                    "treatment effect can look like a difference in trends.",
+                )
+        if captured:
+            section["warnings"] = captured
+        return section
 
     def _pt_event_study(self) -> Dict[str, Any]:
         """Event-study joint Wald (or Bonferroni fallback) on pre-period coefficients.
@@ -1826,7 +2007,9 @@ class DiagnosticReport:
                         "inconclusive on this fit. Re-fit with a different "
                         "variance method (bootstrap / cluster) if the "
                         "affected rows are a small number of cohorts, or "
-                        "investigate why the per-period SE collapsed."
+                        "investigate why the per-period SE collapsed. No "
+                        "variance method helps when a warning says that a "
+                        "side rests on a single cluster or unit."
                     ),
                 }
             )
@@ -2493,7 +2676,28 @@ class DiagnosticReport:
             "breakdown_M": bkd,
             "original_estimate": _to_python_float(getattr(sens, "original_estimate", None)),
             "original_se": _to_python_float(getattr(sens, "original_se", None)),
+            **self._sensitivity_target(sens),
             "conclusion": conclusion,
+        }
+
+    def _sensitivity_target(self, sens: Any) -> Dict[str, Any]:
+        """Name the average HonestDiD analyzed and say whether it is the headline.
+
+        The default target weights the post-treatment event times equally; the headline
+        of a staggered fit weights cohorts by size. ``target_is_headline`` is ``None``
+        when one of the two estimates is missing. Only the estimates are compared: a
+        bootstrapped headline has another standard error for the same average.
+        """
+        estimate = _to_python_float(getattr(sens, "original_estimate", None))
+        headline = self._extract_headline_metric() or {}
+        value, se = headline.get("value"), headline.get("se")
+        is_headline = None
+        if estimate is not None and value is not None and np.isfinite([estimate, value]).all():
+            scale = max(abs(value), se if se is not None and np.isfinite(se) else 0.0)
+            is_headline = bool(abs(estimate - value) <= 1e-6 * scale)
+        return {
+            "target_label": getattr(sens, "target_label", None),
+            "target_is_headline": is_headline,
         }
 
     def _format_precomputed_sensitivity(self, obj: Any) -> Dict[str, Any]:
@@ -2531,6 +2735,7 @@ class DiagnosticReport:
             "breakdown_M": None,
             "original_estimate": _to_python_float(getattr(obj, "original_estimate", None)),
             "original_se": _to_python_float(getattr(obj, "original_se", None)),
+            **self._sensitivity_target(obj),
             "conclusion": "single_M_precomputed",
             "precomputed": True,
         }
@@ -4728,6 +4933,21 @@ def _zero_clause(point: Dict[str, Any]) -> str:
     return "excludes zero" if point.get("robust_to_zero") else "includes zero"
 
 
+def _sensitivity_subject(sens: Dict[str, Any]) -> str:
+    """What the HonestDiD sentences are about: "the result", or the other average analyzed."""
+    if sens.get("target_is_headline") is not False:
+        return "the result"
+    label = sens.get("target_label") or "another average of the effects"
+    return f"the analyzed target ({label}: {sens['original_estimate']:.3g}, not the headline)"
+
+
+def _sensitivity_interval_owner(sens: Dict[str, Any]) -> str:
+    """`` of <the other average analyzed>``, or ``""`` when it is the headline."""
+    if sens.get("target_is_headline") is not False:
+        return ""
+    return f" of {_sensitivity_subject(sens)}"
+
+
 def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
     """The breakdown value of a smoothness or combined analysis, without a verdict tier.
 
@@ -4739,14 +4959,21 @@ def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
         return None
     if sens["breakdown_M"] == 0:
         return (
-            "the result is not shown to be robust — the confidence interval includes "
+            f"{_sensitivity_subject(sens)} is not shown to be robust — the confidence interval includes "
             "zero, or is undefined, already at M = 0."
         )
     units = " in outcome units" if method == "smoothness" else ""
     return (
-        f"the result first loses the significance or sign it has at M = 0 at about "
+        f"{_sensitivity_subject(sens)} first loses the significance or sign it has at M = 0 at about "
         f"M = {sens['breakdown_M']:.3g}{units} ({method} restriction)."
     )
+
+
+# How check_parallel_trends starts the warning that gives the reason for a NaN.
+_TREND_IS_NAN = tuple(
+    f"check_parallel_trends: {what} is NaN: " for what in ("inference", "the difference in trends")
+)
+_LATE_PRE_PERIODS = "pre_periods holds periods from the first treatment on"
 
 
 def _pt_verdict(p: Optional[float]) -> str:
@@ -5363,7 +5590,12 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 sentences.append(_hausman_inconclusive_sentence(pt))
             else:
                 n_dropped = pt.get("n_dropped_undefined")
-                if isinstance(n_dropped, int) and n_dropped > 0:
+                if method == "slope_difference" and pt.get("reason"):
+                    sentences.append(
+                        f"Pre-trends is inconclusive on this fit: {pt['reason']} "
+                        "Treat parallel trends as unassessed."
+                    )
+                elif isinstance(n_dropped, int) and n_dropped > 0:
                     rows_word = "row" if n_dropped == 1 else "rows"
                     sentences.append(
                         f"Pre-trends is inconclusive on this fit: "
@@ -5373,11 +5605,16 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                         "formed. Treat parallel trends as unassessed."
                     )
                 else:
+                    test = "test" if method == "slope_difference" else "joint test"
                     sentences.append(
                         "Pre-trends is inconclusive on this fit: pre-period "
-                        "inference was undefined, so the joint test cannot "
+                        f"inference was undefined, so the {test} cannot "
                         "be formed. Treat parallel trends as unassessed."
                     )
+
+        for message in pt.get("warnings") or []:
+            if message.startswith(_LATE_PRE_PERIODS):
+                sentences.append(f"Caveat: {message}")
 
     # Sentence 3: sensitivity. The "across the entire grid" phrasing is reserved
     # for genuine SensitivityResults grids; a precomputed single-M HonestDiDResults
@@ -5386,6 +5623,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
     if sens.get("status") == "ran":
         bkd = sens.get("breakdown_M")
         conclusion = sens.get("conclusion")
+        subject = _sensitivity_subject(sens)
         if conclusion == "single_M_precomputed":
             grid = sens.get("grid") or []
             point = grid[0] if grid else {}
@@ -5395,27 +5633,30 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 if zero == "excludes zero":
                     sentences.append(
                         f"HonestDiD sensitivity (single point checked): "
-                        f"at M = {m_val:.2g}, the robust CI excludes zero. "
+                        f"at M = {m_val:.2g}, the robust CI{_sensitivity_interval_owner(sens)} "
+                        f"excludes zero. "
                         f"This is a point check, not a grid — use "
                         f"HonestDiD.sensitivity_analysis() for a breakdown value."
                     )
                 else:
                     sentences.append(
                         f"HonestDiD sensitivity (single point checked): "
-                        f"at M = {m_val:.2g}, the robust CI {zero}. "
+                        f"at M = {m_val:.2g}, the robust CI{_sensitivity_interval_owner(sens)} "
+                        f"{zero}. "
                         f"Run HonestDiD.sensitivity_analysis() across a grid to find "
                         f"the breakdown value."
                     )
         elif bkd is None:
             sentences.append(
-                "The effect remains significant across the entire HonestDiD "
+                f"{'The effect' if subject == 'the result' else 'T' + subject[1:]} "
+                "remains significant across the entire HonestDiD "
                 f"grid{_grid_end_clause(sens)}; the breakdown value was not reached."
             )
         elif _untiered_breakdown_sentence(sens) is not None:
             sentences.append(f"HonestDiD sensitivity: {_untiered_breakdown_sentence(sens)}")
         elif isinstance(bkd, (int, float)) and bkd >= 1.0:
             sentences.append(
-                f"HonestDiD sensitivity: the result remains significant under "
+                f"HonestDiD sensitivity: {subject} remains significant under "
                 f"parallel-trends violations up to {bkd:.2g}x the observed "
                 f"pre-period variation."
             )
@@ -5435,14 +5676,14 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 smallest_failed_m = _smallest_failing_grid_m_dr(sens)
                 if smallest_failed_m is not None:
                     sentences.append(
-                        "HonestDiD sensitivity: the result is fragile — "
+                        f"HonestDiD sensitivity: {subject} is fragile — "
                         "the confidence interval includes zero even at "
                         "the smallest M evaluated on the sensitivity "
                         f"grid (M = {smallest_failed_m:.2g})."
                     )
                 else:
                     sentences.append(
-                        f"HonestDiD sensitivity: the result is fragile — "
+                        f"HonestDiD sensitivity: {subject} is fragile — "
                         f"the confidence interval includes zero once "
                         f"violations reach {bkd:.2g}x the pre-period "
                         f"variation."

@@ -234,6 +234,12 @@ class DCDHBootstrapResults:
     # ``None`` on objects pickled before the field existed. Last, so
     # positional construction keeps every earlier field's position.
     overall_target: Optional[str] = None
+    # Standard errors of the cumulated effects of ``trends_linear``, per
+    # horizon and per path and horizon; also after the older fields.
+    cumulated_ses: Optional[Dict[int, float]] = field(default=None, repr=False)
+    path_cumulated_ses: Optional[Dict[Tuple[int, ...], Dict[int, float]]] = field(
+        default=None, repr=False
+    )
 
 
 @dataclass
@@ -542,7 +548,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         ``n_obs``, and ``r_squared``. Populated when ``covariates`` is set.
     linear_trends_effects : dict, optional
         Cumulated ``DID^{fd}`` level effects ``delta^{fd}_l``. Keyed by
-        horizon. Populated when ``trends_linear=True``.
+        horizon. Populated when ``trends_linear=True``. The SE is that of
+        the summed scores of horizons ``1..l`` over the switchers of ``l``
+        (NaN when one of these horizons has none); with ``n_bootstrap > 0``
+        it is the bootstrap SE, with a normal (survey fits: t) interval.
     heterogeneity_effects : dict, optional
         Per-horizon heterogeneity test results ``beta^{het}_l``.
         Populated when ``heterogeneity`` is set.
@@ -606,13 +615,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         "conf_int", "n_obs"}``. Populated when (``by_path`` is a
         positive int OR ``paths_of_interest`` is set) AND
         ``trends_linear=True`` AND ``L_max >= 1``; ``None`` otherwise. Mirrors the global ``linear_trends_effects``
-        cumulation: SE on the cumulated layer is the sum of the
-        per-horizon component SEs from
-        ``path_effects[path]["horizons"][l]["se"]`` (NaN-consistent; can be
-        too small when later horizons cover fewer switchers).
-        Built AFTER bootstrap propagation so the cumulated SE / t / p
-        / CI are derived from the FINAL post-bootstrap per-horizon
-        SEs when ``n_bootstrap > 0``. Surfaced as ``cumulated_effect``
+        cumulation, standard errors included. Surfaced as ``cumulated_effect``
         / ``cumulated_se`` columns on
         ``to_dataframe(level="by_path")`` (always-present, NaN-when-
         None) and as a per-path "Cumulated Level Effects" sub-section
@@ -775,9 +778,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     # `horizons` wrapper). `None` when not requested (`by_path is None`
     # or `trends_linear=False`); `{}` is impossible (the field follows
     # `path_effects` so a populated `path_effects` plus `trends_linear`
-    # always populates this). SE on the cumulated layer is the
-    # sum of the per-horizon component SEs (NaN-consistent), matching the global `linear_trends_effects`
-    # convention.
+    # always populates this).
     path_cumulated_event_study: Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]] = field(
         default=None, repr=False
     )

@@ -19,10 +19,11 @@ import pytest
 from scipy import stats
 
 from diff_diff.utils import (
-    _compute_outcome_changes,
+    _consecutive_changes,
     _get_critical_value,
     _iterative_fe_solve,
     _project_simplex,
+    _trend_sample,
     check_parallel_trends,
     check_parallel_trends_robust,
     compute_confidence_interval,
@@ -802,179 +803,54 @@ class TestCheckParallelTrends:
 
 
 # =============================================================================
-# Tests for _compute_outcome_changes
+# Tests for the outcome changes
 # =============================================================================
 
 
-class TestComputeOutcomeChanges:
-    """Tests for _compute_outcome_changes helper function."""
+class TestOutcomeChanges:
+    """The changes `check_parallel_trends_robust` and `equivalence_test_trends` use."""
 
-    def test_with_unit_specified(self, parallel_trends_data):
-        """Test outcome changes computation with unit identifier."""
-        pre_data = parallel_trends_data[parallel_trends_data["period"] < 3]
+    @staticmethod
+    def changes(data, unit):
+        sample = _trend_sample(data, "outcome", "period", "treated", unit, [0, 1, 2], "check")
+        return _consecutive_changes(sample)
 
-        treated_changes, control_changes = _compute_outcome_changes(
-            pre_data, outcome="outcome", time="period", treatment_group="treated", unit="unit"
-        )
-
-        # Should have changes for each unit-period transition
-        assert len(treated_changes) > 0
-        assert len(control_changes) > 0
-
-    def test_without_unit_specified(self, parallel_trends_data):
-        """Test outcome changes computation without unit identifier."""
-        pre_data = parallel_trends_data[parallel_trends_data["period"] < 3]
-
-        treated_changes, control_changes = _compute_outcome_changes(
-            pre_data, outcome="outcome", time="period", treatment_group="treated", unit=None
-        )
-
-        # Should have aggregate changes (fewer than with unit)
-        assert len(treated_changes) > 0
-        assert len(control_changes) > 0
-
-    def test_returns_float_arrays(self, parallel_trends_data):
-        """Test that function returns float arrays."""
-        pre_data = parallel_trends_data[parallel_trends_data["period"] < 3]
-
-        treated_changes, control_changes = _compute_outcome_changes(
-            pre_data, outcome="outcome", time="period", treatment_group="treated", unit="unit"
-        )
-
-        assert treated_changes.dtype == np.float64
-        assert control_changes.dtype == np.float64
+    @pytest.mark.parametrize("unit", ["unit", None])
+    def test_one_change_per_unit_or_group_and_pair(self, parallel_trends_data, unit):
+        changes = self.changes(parallel_trends_data, unit)
+        n_units = parallel_trends_data.groupby("treated")["unit"].nunique()
+        for group, treated in ((1, True), (0, False)):
+            expected = 2 * n_units[group] if unit else 2
+            assert (changes.treated == treated).sum() == expected
+        assert changes.value.dtype == np.float64
 
     def test_changes_reflect_trend(self):
-        """Test that changes reflect the underlying trend."""
-        # Create data with known trend
-        data = []
-        for unit in range(10):
-            is_treated = unit < 5
-            for period in range(3):
-                y = 10.0 + period * 2.0  # Trend of 2.0 per period
-                data.append(
-                    {
-                        "unit": unit,
-                        "period": period,
-                        "treated": int(is_treated),
-                        "outcome": y,
-                    }
-                )
+        """A common trend of 2.0 per period gives changes of 2.0."""
+        df = pd.DataFrame([(u, t) for u in range(10) for t in range(3)], columns=["unit", "period"])
+        df["treated"] = (df["unit"] < 5).astype(int)
+        df["outcome"] = 10.0 + 2.0 * df["period"]
+        for unit in ("unit", None):
+            np.testing.assert_allclose(self.changes(df, unit).value, 2.0)
 
-        df = pd.DataFrame(data)
-
-        treated_changes, control_changes = _compute_outcome_changes(
-            df, outcome="outcome", time="period", treatment_group="treated", unit="unit"
-        )
-
-        # All changes should be approximately 2.0
-        np.testing.assert_array_almost_equal(treated_changes, 2.0, decimal=5)
-        np.testing.assert_array_almost_equal(control_changes, 2.0, decimal=5)
-
-    def test_silent_on_balanced_panel(self):
-        """Balanced panel: only first-period-per-unit drops, no warning."""
-        import warnings
-
+    @pytest.mark.parametrize(
+        "check", [check_parallel_trends, check_parallel_trends_robust, equivalence_test_trends]
+    )
+    def test_missing_outcomes_warn_under_the_public_name(self, check):
+        """A balanced panel is silent; missing outcomes are counted, under the name of the
+        function the user called."""
         rng = np.random.default_rng(0)
-        rows = []
-        for unit in range(10):
-            treated = int(unit >= 5)
-            for t in range(1, 5):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "treated": treated,
-                        "outcome": rng.normal(),
-                    }
-                )
-        df = pd.DataFrame(rows)
-
-        with warnings.catch_warnings(record=True) as w:
-            warnings.simplefilter("always")
-            _compute_outcome_changes(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-            )
-
-        # Generic filter on "dropped" catches both the old and new label so a
-        # regression in the label wouldn't hide a real silent-drop warning.
-        drop_warnings = [x for x in w if "dropped" in str(x.message).lower()]
-        assert drop_warnings == []
-
-    def test_warns_on_nan_outcomes_with_excess_drop_count(self):
-        """Extra NaN-outcome rows beyond first-period drops must surface via
-        a UserWarning reporting the excess count (axis-E drop counter)."""
-        rng = np.random.default_rng(0)
-        rows = []
-        for unit in range(10):
-            treated = int(unit >= 5)
-            for t in range(1, 5):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "treated": treated,
-                        "outcome": rng.normal(),
-                    }
-                )
-        df = pd.DataFrame(rows)
-        df.loc[[5, 12, 22], "outcome"] = np.nan
-
+        df = pd.DataFrame([(u, t) for u in range(10) for t in range(8)], columns=["unit", "period"])
+        df["treated"] = (df["unit"] >= 5).astype(int)
+        df["outcome"] = rng.normal(size=len(df))
+        kw = dict(outcome="outcome", time="period", treatment_group="treated", unit="unit")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check(df, **kw)
+        df.loc[[1, 10, 18], "outcome"] = np.nan
         with pytest.warns(
-            UserWarning,
-            match=r"parallel-trend diagnostic: dropped \d+ row\(s\).*additional NaN first-differences",
+            UserWarning, match=rf"^{check.__name__}: left out 3 row\(s\) with a missing value"
         ):
-            _compute_outcome_changes(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-            )
-
-    def test_warning_label_reflects_public_caller(self):
-        """`check_parallel_trends_robust` and `equivalence_test_trends` must
-        each surface the axis-E excess-drop warning under their own name so
-        users can trace the signal back to the function they called."""
-        rng = np.random.default_rng(0)
-        rows = []
-        for unit in range(10):
-            treated = int(unit >= 5)
-            for t in range(1, 5):
-                rows.append(
-                    {
-                        "unit": unit,
-                        "period": t,
-                        "treated": treated,
-                        "outcome": rng.normal(),
-                    }
-                )
-        df = pd.DataFrame(rows)
-        df.loc[[5, 12, 22], "outcome"] = np.nan
-
-        with pytest.warns(UserWarning, match="check_parallel_trends_robust:"):
-            check_parallel_trends_robust(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-                n_permutations=100,
-                seed=0,
-            )
-
-        with pytest.warns(UserWarning, match="equivalence_test_trends:"):
-            equivalence_test_trends(
-                df,
-                outcome="outcome",
-                time="period",
-                treatment_group="treated",
-                unit="unit",
-            )
+            check(df, **kw)
 
 
 # =============================================================================
@@ -2262,6 +2138,62 @@ class TestIterativeFeSolve:
         u_sub, t_sub = self._solve_shared(y[keep], units[keep], times[keep])
         for k, v in u_sub.items():
             np.testing.assert_allclose(u_fe[k], v, rtol=0, atol=1e-12)
+
+    @staticmethod
+    def _hard_panel(kind, rng):
+        """Unit and time codes, and weights."""
+        if kind == "sparse":
+            unit, time = np.divmod(np.arange(4000), 20)
+            seen = rng.random(4000) < 0.2
+            unit, time = unit[seen], time[seen]
+        else:  # each unit is seen for four periods in a row
+            unit, step = np.repeat(np.arange(200), 4), np.tile(np.arange(4), 200)
+            time = unit % 37 + step
+        unit, time = (np.unique(c, return_inverse=True)[1] for c in (unit, time))
+        weights = np.ones(len(unit))
+        if kind == "uneven weights":
+            weights = 10 ** rng.uniform(-2, 2, len(unit))
+        return unit, time, weights
+
+    @pytest.mark.parametrize("kind", ["sparse", "chain", "uneven weights"])
+    @pytest.mark.parametrize("outcome", ["noise", "exact", "binary"])
+    def test_error_does_not_depend_on_the_units(self, kind, outcome):
+        """Against dense least squares; with a fixed 1e-10 the error at 1e-6 was up to 1e-3."""
+        rng = np.random.default_rng(1)
+        u, t, w = self._hard_panel(kind, rng)
+        n_u, n_t = u.max() + 1, t.max() + 1
+        y = 3 * rng.normal(size=n_u)[u] + rng.normal(size=n_t)[t]
+        if outcome == "noise":
+            y = y + rng.normal(size=len(u))
+        elif outcome == "binary":
+            y = (rng.random(len(u)) < 0.4).astype(float)
+        design = np.zeros((len(u), n_u + n_t))
+        design[np.arange(len(u)), u] = design[np.arange(len(u)), n_u + t] = 1
+        root = np.sqrt(w)
+        effects = np.linalg.lstsq(design * root[:, None], root * y, rcond=None)[0]
+        for level, factor in ((0, 1.0), (0, 1e-6), (0, 1e6), (1e6, 1.0)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                a, b = _iterative_fe_solve(
+                    (y + level) * factor, u, t, n_u, n_t, weights=w, method_name="m"
+                )
+            error = np.abs((a[u] + b[t]) / factor - level - design @ effects).max()
+            assert error < (5e-8 if level else 5e-10), (level, factor)
+
+    def test_zero_column_and_explicit_tolerance(self, monkeypatch):
+        refuse_fe_system(monkeypatch)
+        u, t, _ = self._hard_panel("chain", np.random.default_rng(1))
+        n = (u.max() + 1, t.max() + 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            a, b = _iterative_fe_solve(np.zeros(len(u)), u, t, *n, max_iter=1, method_name="m")
+            assert not a.any() and not b.any()
+        y = np.random.default_rng(2).normal(size=len(u))
+        for scale in (1.0, 1e-6, 1e3):  # also when a round moves the effects by less than tol
+            with pytest.warns(UserWarning, match="did not converge"):
+                _iterative_fe_solve(
+                    scale * y, u, t, *n, max_iter=200, tol=1e-2 * scale, method_name="m"
+                )
 
     def test_warns_on_nonconvergence_with_label(self, monkeypatch):
         refuse_fe_system(monkeypatch)

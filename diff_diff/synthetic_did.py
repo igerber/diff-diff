@@ -16,6 +16,7 @@ from diff_diff.linalg import solve_ols
 from diff_diff.results import SyntheticDiDResults, _SyntheticDiDFitSnapshot
 from diff_diff.results_base import _calendar_match_key
 from diff_diff.utils import (
+    RoundingScreen,
     _compute_regularization,
     _sum_normalize,
     compute_sdid_estimator,
@@ -23,6 +24,7 @@ from diff_diff.utils import (
     compute_sdid_unit_weights_survey,
     compute_time_weights,
     compute_time_weights_survey,
+    outcome_scale,
     safe_inference,
     sorted_periods,
     validate_binary,
@@ -1270,7 +1272,8 @@ class SyntheticDiD(DifferenceInDifferences):
             if len(pre_fit_placebo_rmse_n) > 0:
                 # Placebo p-value (compared on the normalized scale; Y_scale
                 # is a positive constant so the ordering is unchanged).
-                n_ge = int(np.sum(pre_fit_placebo_rmse_n >= pre_fit_rmse_n))
+                # Exact fits differ only by rounding (normalized outcomes): a tie.
+                n_ge = int(np.sum(pre_fit_placebo_rmse_n >= pre_fit_rmse_n - 1e-10))
                 pre_fit_placebo_pvalue = (1.0 + n_ge) / (1.0 + len(pre_fit_placebo_rmse_n))
                 pre_fit_placebo_rmse = pre_fit_placebo_rmse_n * Y_scale
                 pre_fit_placebo_rmse.flags.writeable = False
@@ -1295,6 +1298,17 @@ class SyntheticDiD(DifferenceInDifferences):
 
         # Compute test statistics
         t_stat, p_value_analytical, conf_int = safe_inference(att, se, alpha=self.alpha)
+        # Relative to the outcome as given: covariates are taken out of it above. A control
+        # with zero survey weight counts, because the unit weights are fitted on it too.
+        weightless = (
+            set() if w_treated is None else {u for u, w in zip(treated_units, w_treated) if w <= 0}
+        )
+        raw = data[outcome][~data[unit].isin(weightless)]
+        screen = RoundingScreen(outcome_scale([raw]))
+        se, t_stat, p_value_analytical, conf_int = screen.scalar(
+            "overall", se, t_stat, p_value_analytical, conf_int
+        )
+        screen.warn("SyntheticDiD", ("overall",))
         # Empirical p-value is valid only for placebo (Algorithm 4): control
         # permutations produce draws from the null distribution, centered on 0.
         # Bootstrap draws (Algorithm 2) are resampled units centered on τ̂
@@ -1391,6 +1405,7 @@ class SyntheticDiD(DifferenceInDifferences):
         )
         # results_ was just constructed above.
         assert self.results_ is not None
+        self.results_._headline_se_withheld = bool(screen.withheld)
         # Explicit LOO granularity flag for ``get_loo_effects_df``. The
         # non-survey and pweight-only jackknife paths run unit-level LOO
         # (one estimate per unit, matching ``control_unit_ids +

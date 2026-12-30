@@ -2280,3 +2280,110 @@ def test_survey_subpopulation_weight_column_accepted():
     assert res_subpop.att == pytest.approx(res_renamed.att, rel=1e-12, abs=1e-12)
     assert res_subpop.se == pytest.approx(res_renamed.se, rel=1e-12, abs=1e-12)
     pd.testing.assert_frame_equal(res_subpop.event_study, res_renamed.event_study)
+
+
+def _nested_effects_panel():
+    """48 units: each city lies in one county and in one state (#1283)."""
+    rng = np.random.default_rng(2)
+    d = pd.DataFrame({"unit": np.repeat(np.arange(48), 5), "time": np.tile(np.arange(1, 6), 48)})
+    first = np.where(np.arange(48) % 2, np.where(np.arange(48) < 24, 2, 3), 0)[d["unit"]]
+    d["treated"] = ((first > 0) & (d["time"] >= first)).astype(int)
+    d["city"] = d["unit"] // 2
+    d["county"] = d["city"] // 2
+    d["state"] = d["city"] // 3
+    d["y"] = 0.1 * d["unit"] + d["time"] + d["treated"] + rng.normal(size=len(d))
+    d["w"] = 1.0 + d["unit"] % 3
+    return d
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize(
+    "init_kwargs, fit_kwargs",
+    [
+        pytest.param({"cluster": "state"}, {}, id="clustered"),
+        pytest.param({"cluster": False}, {}, id="unclustered"),
+        pytest.param({}, {"survey_design": SurveyDesign(weights="w")}, id="survey"),
+    ],
+)
+@pytest.mark.parametrize(
+    "absorb",
+    [
+        pytest.param(["city", "county", "state"], id="fewer-rows-than-columns"),
+        pytest.param(["state", "county", "city"], id="finest-effect-last"),
+    ],
+)
+def test_absorbed_nested_effects_do_not_count_as_parameters(init_kwargs, fit_kwargs, absorb):
+    d = _nested_effects_panel()
+
+    def fit(columns):
+        est = LPDiD(pre_window=2, post_window=3, **init_kwargs)
+        return est.fit(
+            d,
+            outcome="y",
+            unit="unit",
+            time="time",
+            treatment="treated",
+            absorb=columns,
+            **fit_kwargs,
+        ).event_study
+
+    finest_only = fit(["city"])
+    nested = fit(absorb)
+
+    for column in ("coefficient", "se", "n_obs"):
+        np.testing.assert_allclose(nested[column], finest_only[column], rtol=1e-8)
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("absorb", [["city"], ["city", "county"]])
+@pytest.mark.parametrize("survey", [None, SurveyDesign(weights="w")])
+def test_no_residual_row_gives_no_standard_error(absorb, survey):
+    # 8 rows and rank 8: only units 0 and 1 share a city, and one of them is treated.
+    d = pd.DataFrame({"unit": np.repeat(np.arange(8), 2), "time": np.tile([1, 2], 8), "w": 1.0})
+    d["city"] = np.array([0, 0, 1, 2, 3, 4, 5, 6])[d["unit"]]
+    d["county"] = d["city"] // 2
+    d["treated"] = (d["unit"].isin([1, 5, 6, 7]) & (d["time"] == 2)).astype(int)
+    d["y"] = np.random.default_rng(0).normal(size=16) + 3 * d["treated"]
+
+    fit = LPDiD(pre_window=0, post_window=0).fit(
+        d, "y", "unit", "time", "treated", absorb=absorb, survey_design=survey, only_event=True
+    )
+
+    row = fit.event_study.set_index("horizon").loc[0]
+    assert np.isfinite(row["coefficient"])
+    assert row[["se", "t_stat", "p_value", "conf_low", "conf_high"]].isna().all()
+
+
+def test_redundant_dummies_stay_when_they_span_the_treatment():
+    # The third column repeats the treatment column: no drop can identify the effect.
+    design = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
+    names = ["intercept", "treatment_entry", "city_1"]
+
+    kept, kept_names = LPDiD()._without_redundant_dummies(design, names, 2, 0, None)
+
+    assert kept_names == names
+    np.testing.assert_array_equal(kept, design)
+
+
+def test_close_covariate_does_not_replace_an_absorbed_dummy():
+    # (x - city) / 2**-29 is the treatment column: without the dummies x would hide that.
+    d = pd.DataFrame({"unit": np.repeat(np.arange(4), 3), "time": np.tile([1, 2, 3], 4)})
+    treated = d["unit"] % 2
+    d["city"] = d["county"] = d["unit"] // 2
+    d["x"] = d["city"] + 2.0**-29 * treated
+    d["treated"] = treated * (d["time"] >= 2)
+    d["y"] = np.array([0.0, 20.0, 0.0, 22.0])[d["unit"]] * (d["time"] == 3)
+
+    with pytest.warns(UserWarning, match="Treatment effect cannot be identified"):
+        fit = LPDiD(pre_window=0, post_window=0).fit(
+            d,
+            "y",
+            "unit",
+            "time",
+            "treated",
+            absorb=["city", "county"],
+            covariates=["x"],
+            only_event=True,
+        )
+
+    assert fit.event_study[["coefficient", "se", "p_value"]].isna().all(axis=None)

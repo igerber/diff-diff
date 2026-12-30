@@ -838,6 +838,9 @@ the remaining treated observations.
 2. Untreated observations do not link a unit to a period, even indirectly. For example,
    one cohort is untreated only in period 1 and no other unit is observed in period 1,
    so nothing ties that cohort's level to the later periods
+3. "Do not cover their covariates": a covariate, or a combination of covariates, moves for
+   treated observations in a way that never occurs without treatment, for example a count
+   that is zero until treatment. Untreated observations then say nothing about its effect
 
 **Solutions:**
 
@@ -852,6 +855,12 @@ the remaining treated observations.
    # Option 2: accept an average over the remaining treated observations
    # Option 3: stop instead of averaging
    est = ImputationDiD(rank_deficient_action='error')
+
+For the third cause, leave out the covariates that the warning names; one can be enough.
+The estimate then covers the treated observations that only they excluded, but is not
+adjusted for them. If treatment itself changes a covariate, it should not be a covariate
+in the first place: the observations that remain are then a selected group, and their
+average effect can be biased.
 
 "Horizons not identified without never-treated units"
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

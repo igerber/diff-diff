@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import qr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -11,7 +12,12 @@ from diff_diff._covariate_support import uncovered_covariates, uncovered_message
 from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff._working_names import _unused_names
-from diff_diff.linalg import _RANK_GUARD_SE_NOTE, InvalidClusterKAdjustment, solve_ols
+from diff_diff.linalg import (
+    _RANK_GUARD_SE_NOTE,
+    InvalidClusterKAdjustment,
+    _unidentified_effects,
+    solve_ols,
+)
 from diff_diff.lpdid_results import LPDiDResults
 from diff_diff.utils import (
     ClusterArg,
@@ -942,6 +948,52 @@ class LPDiD(BaseEstimator):
             dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
         return dummies.iloc[:, 1:]
 
+    def _without_redundant_dummies(self, design, names, start, n_covariates, weights):
+        """Drop dummies from column ``start`` on that repeat the intercept or other dummies.
+
+        Covariates (after the intercept and treatment) do not count: sums of dummies are
+        exact, but a covariate can be close to a dummy without repeating it. Returns the
+        inputs unchanged when the other columns span the treatment column, so no drop can
+        identify the treatment effect.
+        """
+        rows = design if weights is None else design[weights > 0]
+        others = np.delete(rows, 1, axis=1)
+        indicators = np.column_stack([rows[:, 0], rows[:, 2 + n_covariates : start]])
+        dummies = rows[:, start:]
+        left = dummies - indicators @ np.linalg.lstsq(indicators, dummies, rcond=None)[0]
+        r, pivot = qr(left, mode="r", pivoting=True)
+        keep = np.sort(pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))])
+        treatment = rows[:, 1]
+        fitted = others @ np.linalg.lstsq(others, treatment, rcond=None)[0]
+        if np.linalg.norm(treatment - fitted) < 1e-8:
+            return design, names
+        columns = np.r_[np.arange(start), start + keep]
+        if len(columns) < len(names) and self.rank_deficient_action == "warn":
+            warnings.warn(
+                f"LPDiD: dropped {len(names) - len(columns)} redundant absorb dummy column(s).",
+                UserWarning,
+                stacklevel=3,
+            )
+        return design[:, columns], [names[i] for i in columns]
+
+    def _entry_effect(
+        self, design: np.ndarray, coef: np.ndarray, weights: Optional[np.ndarray]
+    ) -> float:
+        # A finite coefficient is not necessarily identified: a dropped covariate
+        # can contain the treatment entry. Check the same positive-weight rows
+        # as the solver, rather than relying on which column it left out.
+        if _unidentified_effects(design, coef, [1], weights)[0]:
+            if self.rank_deficient_action == "warn":
+                warnings.warn(
+                    "LPDiD: Treatment effect cannot be identified due to collinearity. "
+                    "The data cannot separate the treatment entry from the other columns. "
+                    "The estimate and its inference are NaN.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            return np.nan
+        return float(coef[1])
+
     def _estimate_sample(
         self,
         sample: pd.DataFrame,
@@ -1057,6 +1109,7 @@ class LPDiD(BaseEstimator):
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())
 
+        absorb_start = len(column_names)
         for col in absorb_columns:
             dummies = self._level_dummies(sample, col, col, weight)
             if not dummies.empty:
@@ -1068,6 +1121,19 @@ class LPDiD(BaseEstimator):
         cluster_ids = sample[wn["_cluster"]].to_numpy()
         unclustered = self.cluster is False
         weights = None if weight_column is None else sample[weight_column].to_numpy(dtype=float)
+        # Nested absorbed effects repeat columns, which must not count as parameters.
+        # Only for a design with no residual row, so other fits do not change.
+        if (
+            len(column_names) > absorb_start
+            and n_obs <= design.shape[1]
+            and self.rank_deficient_action != "error"
+        ):
+            row_weights = weights
+            if survey_design is not None and weight is not None:
+                row_weights = sample[weight].to_numpy(dtype=float)
+            design, column_names = self._without_redundant_dummies(
+                design, column_names, absorb_start, len(rhs_columns), row_weights
+            )
         if survey_design is not None:
             # Complex-survey path: WLS point estimate weighted by the survey design,
             # stratified-PSU Taylor-linearization (Binder TSL) sandwich variance.
@@ -1086,7 +1152,7 @@ class LPDiD(BaseEstimator):
                 weights=weights,
             )
             saturated = {
-                "coefficient": float(coef[1]),
+                "coefficient": self._entry_effect(design, coef, weights),
                 "se": np.nan,
                 "t_stat": np.nan,
                 "p_value": np.nan,
@@ -1170,9 +1236,15 @@ class LPDiD(BaseEstimator):
                 weights=weights,
             )
 
-        effect = float(coef[1])
+        effect = self._entry_effect(design, coef, weights)
         se = np.nan
-        if vcov is not None and vcov.shape[0] > 1 and np.isfinite(vcov[1, 1]) and vcov[1, 1] >= 0:
+        if (
+            np.isfinite(effect)
+            and vcov is not None
+            and vcov.shape[0] > 1
+            and np.isfinite(vcov[1, 1])
+            and vcov[1, 1] >= 0
+        ):
             se = float(np.sqrt(vcov[1, 1]))
 
         n_clusters: Optional[int] = None if unclustered else len(pd.unique(cluster_ids))
@@ -1186,7 +1258,11 @@ class LPDiD(BaseEstimator):
         # above, or G<=1) keep the literal df=None (normal theory + NaN
         # provenance) under ALL conventions and never touch the resolver.
         # "residual" = n_eff - k_kept of this per-horizon design.
-        if vcov is not None and (unclustered or (n_clusters is not None and n_clusters >= 2)):
+        if (
+            np.isfinite(effect)
+            and vcov is not None
+            and (unclustered or (n_clusters is not None and n_clusters >= 2))
+        ):
             _n_eff_lp = (
                 int(np.count_nonzero(np.asarray(weights, dtype=float) > 0))
                 if weights is not None
@@ -1230,6 +1306,7 @@ class LPDiD(BaseEstimator):
         from diff_diff.survey import (
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
+            _warn_lonely_implicit_psu,
             compute_survey_vcov,
         )
 
@@ -1254,6 +1331,8 @@ class LPDiD(BaseEstimator):
             _resolve_effective_cluster(
                 resolved, cluster_ids, cluster_name=None if unclustered else self.cluster
             )
+        # user -> fit -> _estimate_horizon/_window -> _estimate_sample -> this method
+        _warn_lonely_implicit_psu(resolved, stacklevel=7)
 
         weights = resolved.weights
         # solve_ols returns the original-scale residuals computed on the IDENTIFIED
@@ -1267,7 +1346,7 @@ class LPDiD(BaseEstimator):
             column_names=column_names,
             weights=weights,
         )
-        effect = float(coef[1])
+        effect = self._entry_effect(design, coef, weights)
         se = np.nan
         kept = np.isfinite(coef)
         # Build the Binder sandwich on the kept-column design only. A redundant
@@ -1276,11 +1355,13 @@ class LPDiD(BaseEstimator):
         # singularize the X'WX bread (or NaN the kept-coef variance) and collapse an
         # otherwise-identified treatment SE to NaN, breaking the library's
         # rank-deficient contract (solve_ols reduces its own vcov the same way). When
-        # treatment itself is dropped (unidentified), effect is NaN and the SE stays
-        # NaN. Fail closed on a genuinely under-identified sample (n_obs <= k_kept,
+        # treatment is not identified (whether dropped or part of a dropped column),
+        # effect is NaN and the SE stays NaN. Fail closed on a genuinely
+        # under-identified sample (n_obs <= k_kept,
         # singular X'WX -> compute_survey_vcov raises) or an unidentified design-based
         # variance (e.g. all strata removed by lonely_psu='remove' -> NaN meat).
-        if kept[1]:
+        # With no residual row the residuals are rounding error, and so is their variance.
+        if np.isfinite(effect) and np.count_nonzero(weights > 0) > np.count_nonzero(kept):
             try:
                 vcov = compute_survey_vcov(design[:, kept], residuals, resolved)
                 treat_pos = int(kept[:1].sum())  # treatment's index among kept columns
@@ -1293,7 +1374,7 @@ class LPDiD(BaseEstimator):
             except (ValueError, np.linalg.LinAlgError):
                 se = np.nan
 
-        df = resolved.df_survey
+        df = resolved.df_survey if np.isfinite(effect) else None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
         estimate = {
             "coefficient": effect,

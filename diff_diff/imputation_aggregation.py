@@ -27,6 +27,13 @@ import pandas as pd
 from scipy import sparse, stats
 from scipy.sparse.linalg import factorized as sparse_factorized
 
+from diff_diff._covariate_support import (
+    EffectCoverage,
+    covered_rows,
+    may_lack_directions,
+    uncovered_after_effects,
+)
+from diff_diff._lone_clusters import ImputedSides, imputed_sides
 from diff_diff._working_names import _unused_names
 from diff_diff.linalg import solve_ols
 from diff_diff.pretrends import _wald_refusal_reason
@@ -357,8 +364,14 @@ class _ImputationAggregationMixin:
         covariates: Optional[List[str]],
         omega_0_mask: pd.Series,
         weights: Optional[np.ndarray] = None,
+        rank_deficient_action: Optional[str] = None,
     ) -> Tuple[
-        Dict[Any, float], Dict[Any, float], float, Optional[np.ndarray], Optional[np.ndarray]
+        Dict[Any, float],
+        Dict[Any, float],
+        float,
+        Optional[np.ndarray],
+        Optional[np.ndarray],
+        Optional[EffectCoverage],
     ]:
         """
         Step 1: Estimate unit + time FE on untreated observations.
@@ -372,6 +385,8 @@ class _ImputationAggregationMixin:
         weights : np.ndarray, optional
             Full-panel survey weights (same length as df). The untreated subset
             is extracted internally via omega_0_mask. When None, unweighted.
+        rank_deficient_action : str, optional
+            Instead of the estimator's own.
 
         Returns
         -------
@@ -386,6 +401,9 @@ class _ImputationAggregationMixin:
         kept_cov_mask : np.ndarray or None
             Boolean mask of shape (n_covariates,) indicating which covariates
             have finite coefficients. None if no covariates.
+        coverage : EffectCoverage or None
+            Treated rows whose covariates the untreated rows do not cover. None if the
+            solve used every covariate direction, so that nothing had to be checked.
         """
         df_0 = df.loc[omega_0_mask]
         w_0 = weights[omega_0_mask.values] if weights is not None else None
@@ -401,7 +419,7 @@ class _ImputationAggregationMixin:
                 y, df_0[unit].values, df_0[time].values, df_0.index, weights=w_0
             )
             # grand_mean = 0: iterative FE absorb the intercept
-            return unit_fe, time_fe, 0.0, None, None
+            return unit_fe, time_fe, 0.0, None, None, None
 
         else:
             # With covariates: iteratively demean Y and X, OLS for delta,
@@ -440,7 +458,7 @@ class _ImputationAggregationMixin:
                 pre_norms,
                 absorbed_desc="unit and time fixed effects among untreated observations",
                 group_vars=[time, unit],
-                rank_deficient_action=self.rank_deficient_action,
+                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
                 weights=w_0,
             )
             y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
@@ -451,7 +469,7 @@ class _ImputationAggregationMixin:
                 X_dm,
                 y_dm,
                 return_vcov=False,
-                rank_deficient_action=self.rank_deficient_action,
+                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
                 column_names=covariates,
                 weights=w_0,
             )
@@ -470,7 +488,17 @@ class _ImputationAggregationMixin:
             unit_fe, time_fe = self._iterative_fe(y_adj, units, times, df_0.index, weights=w_0)
 
             # grand_mean = 0: iterative FE absorb the intercept
-            return unit_fe, time_fe, 0.0, delta_hat_clean, kept_cov_mask
+            coverage = None
+            if may_lack_directions(X_dm, kept_cov_mask, w_0):
+                coverage = uncovered_after_effects(
+                    df[covariates].to_numpy(dtype=np.float64),
+                    df[unit].values,
+                    df[time].values,
+                    omega_0_mask.values,
+                    weights,
+                    kept_cov_mask,
+                )
+            return unit_fe, time_fe, 0.0, delta_hat_clean, kept_cov_mask, coverage
 
     def _impute_treatment_effects(
         self,
@@ -1108,8 +1136,16 @@ class _ImputationAggregationMixin:
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
+        screen: Optional[RoundingScreen] = None,
     ) -> Dict[int, Dict[str, Any]]:
-        """Aggregate treatment effects by event-study horizon."""
+        """Aggregate treatment effects by event-study horizon.
+
+        ``lone`` records the horizons that rest on one cluster or unit; the caller
+        withholds their inference (leads lose it here) and warns. ``screen`` records the
+        leads withheld here because their standard error is at rounding level; the caller
+        judges the other horizons with it and warns.
+        """
         wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
         tau_hat = df[wc["tau_hat"]].loc[omega_1_mask].values
@@ -1215,6 +1251,8 @@ class _ImputationAggregationMixin:
                         omega_0_indices=_o0_idx_pre,
                         survey_df=_survey_df_pre,
                         working_cols=wc,
+                        lone=lone,
+                        screen=screen,
                     )
                     event_study_effects.update(pre_effects)
 
@@ -1259,6 +1297,11 @@ class _ImputationAggregationMixin:
                     "n_obs": n_h,
                 }
                 continue
+
+            if lone is not None:
+                of_h = omega_1_mask.to_numpy(copy=True)
+                of_h[of_h] = h_mask
+                lone.check(("event", h), of_h)
 
             # Survey-weighted or simple mean for per-horizon effect
             if survey_weights is not None:
@@ -1374,8 +1417,9 @@ class _ImputationAggregationMixin:
         resolved_survey=None,
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
     ) -> Dict[Any, Dict[str, Any]]:
-        """Aggregate treatment effects by cohort."""
+        """Aggregate treatment effects by cohort (``lone`` as in the event study)."""
         wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
         tau_hat = df[wc["tau_hat"]].loc[omega_1_mask].values
@@ -1404,6 +1448,11 @@ class _ImputationAggregationMixin:
                     "n_obs": n_g,
                 }
                 continue
+
+            if lone is not None:
+                of_g = omega_1_mask.to_numpy(copy=True)
+                of_g[of_g] = g_mask
+                lone.check(("group", g), of_g)
 
             # Survey-weighted or simple mean for per-group effect
             if survey_weights is not None:
@@ -1625,6 +1674,8 @@ class _ImputationAggregationMixin:
             _n_full_pt = len(fd["df"])
             _o0_idx_pt = np.where(omega_0_mask.values)[0]
 
+        lone = imputed_sides(fd, "tau_hat", _IMP_WORKING_COLS)
+
         # Use shared lead coefficient computation
         effects, gamma, V_gamma = self._compute_lead_coefficients(
             df_0,
@@ -1642,6 +1693,7 @@ class _ImputationAggregationMixin:
             omega_0_indices=_o0_idx_pt,
             survey_df=(resolved_survey.df_survey if resolved_survey is not None else None),
             working_cols=working_cols,
+            lone=lone,
         )
 
         n_leads_actual = len(pre_rel_times)
@@ -1656,6 +1708,8 @@ class _ImputationAggregationMixin:
             # A lead without a coefficient has had the rank warning.
             no_variance = np.isfinite(gamma) & ~np.isfinite(np.diag(V_gamma))
             missing = [h for h, m in zip(pre_rel_times, no_variance) if m]
+            rests = [] if lone is None else [h for h in missing if ("event", h) in lone]
+            missing = [h for h in missing if h not in rests]
             if df_denom <= 0 and not missing:
                 warnings.warn(
                     "pretrend_test: the survey design has no degrees of freedom (as many "
@@ -1666,6 +1720,11 @@ class _ImputationAggregationMixin:
                 )
                 raise np.linalg.LinAlgError("no degrees of freedom")
             if not np.isfinite(V_gamma).all():
+                if lone is not None and rests:
+                    advice = " The joint test is undefined: f_stat and p_value are NaN."
+                    if pre_rel_times[-1] not in rests:
+                        advice += " Test only the latest leads, without these (n_leads=)."
+                    lone.warn("ImputationDiD.pretrend_test", ["event"], advice)
                 if missing:
                     warnings.warn(
                         f"pretrend_test: no variance is available for the lead(s) {missing}, "
@@ -1763,6 +1822,8 @@ class _ImputationAggregationMixin:
         omega_0_indices: Optional[np.ndarray] = None,
         survey_df: Optional[int] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        lone: Optional[ImputedSides] = None,
+        screen: Optional[RoundingScreen] = None,
     ) -> Tuple[Dict[int, Dict[str, Any]], np.ndarray, np.ndarray]:
         """
         Compute pre-period lead coefficients via within-transformed OLS (Test 1).
@@ -2008,16 +2069,33 @@ class _ImputationAggregationMixin:
                 "n_obs": n_obs,
             }
 
+        # A lead that the data do not identify without some one cluster or unit
+        if lone is not None:
+            kept = [(h, c) for h, c, b in zip(pre_rel_times, lead_cols, gamma) if np.isfinite(b)]
+            which = np.zeros(len(df_0), dtype=np.int64)
+            for number, (_, col) in enumerate(kept, start=1):
+                which[df_0[col].to_numpy() != 0] = number
+            for number, (h, _) in enumerate(kept, start=1):
+                is_h = which == number
+                lone.check_lead(("event", h), is_h, np.where(is_h, 0, which))
+            lone.withhold("event", effects)
+            rests = np.array([("event", h) in lone for h in pre_rel_times])
+            V_gamma[rests, :] = np.nan
+            V_gamma[:, rests] = np.nan
+
         # A variance at the rounding level of the outcome (one cluster per arm, or
         # an outcome the model explains exactly) carries no inference.
         y_0 = df_0[outcome].to_numpy(dtype=float)
         if survey_weights_0 is not None:
             y_0 = y_0[survey_weights_0 > 0]
-        screen = RoundingScreen(outcome_scale([y_0]))
-        withheld = np.isin(pre_rel_times, screen.rows(effects, "event"))
+        own = RoundingScreen(outcome_scale([y_0]))
+        withheld = np.isin(pre_rel_times, own.rows(effects, "event"))
         V_gamma[withheld, :] = np.nan
         V_gamma[:, withheld] = np.nan
-        screen.warn("ImputationDiD", ["event"])
+        if screen is None:
+            own.warn("ImputationDiD", ["event"])
+        else:  # the caller warns
+            screen.withheld.extend(own.withheld)
 
         # Clean up temporary columns
         for col in lead_cols:
@@ -2145,10 +2223,17 @@ class _ImputationAggregationMixin:
 
         _unit_vals, _time_vals = df[unit].values, df[time].values
         _finite_full = np.isfinite(df.loc[omega_1_mask, wc["tau_hat"]].values)
+        # A replicate never uses a treated row that the full sample left out.
+        _usable = np.ones(len(df), dtype=bool)
+        _usable[omega_1_mask.values] = _finite_full
+        kept_covariates = covariates
+
+        covariates_cost_rows = False  # in any replicate
 
         # Single vectorized refit: [overall, es_e0..., grp_g0...]
         def _refit_imp(w_r, covariates=covariates):
-            ufe_r, tfe_r, gm_r, delta_r, _ = self._fit_untreated_model(
+            nonlocal covariates_cost_rows
+            ufe_r, tfe_r, gm_r, delta_r, _, coverage_r = self._fit_untreated_model(
                 df,
                 outcome,
                 unit,
@@ -2157,6 +2242,22 @@ class _ImputationAggregationMixin:
                 omega_0_mask,
                 weights=w_r,
             )
+            if covariates is None and kept_covariates:
+                # After a refit that raised: which rows would it have covered?
+                coverage_r = self._fit_untreated_model(
+                    df,
+                    outcome,
+                    unit,
+                    time,
+                    kept_covariates,
+                    omega_0_mask,
+                    weights=w_r,
+                    rank_deficient_action="silent",
+                )[5]
+            linked_r = _linked_through_untreated(_unit_vals, _time_vals, omega_0_mask.values, w_r)
+            covered_r = covered_rows(coverage_r, len(df))
+            lost = omega_1_mask.values & _usable & linked_r & ~covered_r & (w_r > 0)
+            covariates_cost_rows = covariates_cost_rows or bool(lost.any())
             tau_r, _ = self._impute_treatment_effects(
                 df,
                 outcome,
@@ -2168,7 +2269,7 @@ class _ImputationAggregationMixin:
                 tfe_r,
                 gm_r,
                 delta_r,
-                linked=_linked_through_untreated(_unit_vals, _time_vals, omega_0_mask.values, w_r),
+                linked=linked_r & _usable & covered_r,
             )
             fin = np.isfinite(tau_r)
             treated_w = w_r[omega_1_mask.values]
@@ -2206,7 +2307,8 @@ class _ImputationAggregationMixin:
                 support_fn=lambda w_r: _refit_imp(w_r, covariates=None),
             )
         )
-        if self.rank_deficient_action != "silent":
+        # "silent" keeps quiet about lost links, not about covariates, as at fit.
+        if self.rank_deficient_action != "silent" or covariates_cost_rows:
             _rows = [
                 "overall ATT",
                 *(f"event time {e}" for e in _sorted_rel_times),

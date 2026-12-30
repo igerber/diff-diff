@@ -323,6 +323,12 @@ what is reconciled.
   `conclusion` is `"fragile"` only when it is 0, and `"robust_to_M_<value>"`
   otherwise.
 
+- **Note:** HonestDiD's default target weights the post-treatment event times
+  equally, which is not the headline of most staggered fits. When the two
+  estimates differ, the sensitivity block has `target_is_headline=False`, the
+  sentences name the target and its estimate, and BR's
+  `headline["breakdown_M"]` is `None`.
+
 - **Note:** Placebo battery is opt-in (`run_placebo=False` by default).
   `run_all_placebo_tests` on a typical panel (500 permutations times one
   DiD fit per permutation) adds tens of seconds of latency, which would
@@ -408,7 +414,41 @@ what is reconciled.
   `DMLDiD(...)` on such fits.
 
   The simple 2x2 parallel-trends helper (`utils.check_parallel_trends`)
-  has no survey-aware variant. On a survey-backed `DiDResults` the
+  is called with `unit=` when `unit` was passed and the data are a panel:
+  the group is constant within every unit, and at least half of the units of
+  either group are observed in two or more of the pre-periods that both groups
+  have. This decides which test fits the data, not whether it can run: a
+  panel with one treated unit stays with `unit=` and is `inconclusive`.
+  If the fit is clustered by another column than `unit` (`cluster_name` of the
+  results, wild cluster bootstrap included), that column is passed as
+  `cluster=`. If `data` lack it, or it changes within a unit, the section is
+  `inconclusive` with a `reason`; the check does not fall back to clustering
+  by unit, which rejects equal trends too often when a cluster shares shocks.
+  A panel fit with a Conley variance is `inconclusive` as well: the check
+  has no spatial variance. Pass a test of your own as `precomputed`.
+  Otherwise (no `unit`, or repeated cross-sections, also when a few IDs occur
+  twice) the helper tests the gap between the group means. If `unit` was
+  passed, the section's warning says why the data do not look like a panel.
+  Its warnings go to the section's `warnings` and to the `BusinessReport`
+  caveats; a NaN p-value gives the verdict `inconclusive`.
+
+  The periods it tests come from `pre_periods`, or else from the
+  `first_treat` column: the periods before the earliest first treatment of
+  any unit, comparison units included, with 0, infinite and missing values
+  read as never treated. A row of the treated group without a first
+  treatment leaves the start open, so the reports then give no verdict and
+  state how many such rows there are. A panel must therefore state it in every
+  row of a treated unit. A `DiDResults` does not store when treatment began, and the
+  helper's own default (the first half of all periods) can include treated
+  periods, so the reports never use it. Without a usable source, or with too
+  few periods before treatment, the section has `status="ran"`,
+  `verdict="inconclusive"`, `joint_p_value=None` and a `reason`, the prose
+  gives that reason, and the parallel-trends step stays in
+  `next_steps`. An explicit `pre_periods` wins over `first_treat`; if it holds
+  periods from the earliest known first treatment of any unit on, the test uses them as given and both
+  reports state a caveat.
+
+  The helper has no survey-aware variant. On a survey-backed `DiDResults` the
   check is skipped **unconditionally**, regardless of whether
   `survey_design` is supplied, because the helper cannot consume the
   design even when it is available. Users must pass

@@ -32,6 +32,9 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import leave_out_uncovered
+from diff_diff._imputation_rounding import finish_fit, imputation_screen
+from diff_diff._lone_clusters import imputed_sides, sampling_levels
 from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR, EventSupport
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
@@ -96,6 +99,7 @@ def _compute_gmm_corrected_meat(
     survey_weights: Optional[np.ndarray] = None,
     resolved_survey: Optional["ResolvedSurveyDesign"] = None,
     score_pad_mask: Optional[np.ndarray] = None,
+    contrast: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Gardner (2022) GMM first-stage uncertainty correction — unified IF meat.
 
@@ -249,14 +253,19 @@ def _compute_gmm_corrected_meat(
         ``prep.py:1401-1432``. Fit-sample construction is critical for the
         drop-first stage-1 FE column space stability — see the in-code
         comment block at the score-pad branch below.
+    contrast : np.ndarray of shape (p_2,), optional
+        Adds the scores ``Psi @ contrast`` as a last column. A linear combination whose parts
+        cancel keeps its variance there; computed from the finished meat it would be lost to
+        rounding.
 
     Returns
     -------
-    meat : np.ndarray of shape (p_2, p_2)
+    meat : np.ndarray of shape (p_2, p_2), or (p_2 + 1, p_2 + 1) with ``contrast``
         The IF outer-product meat, including any finite-sample multiplier.
         Caller wraps with the bread for the full vcov.
     """
     n, p_2 = X_2.shape
+    n_columns = p_2 + (contrast is not None)
 
     # Validate Conley kwargs explicitly here. SpilloverDiD's Wave D path
     # bypasses solve_ols's vcov computation, so _validate_vcov_args /
@@ -345,7 +354,10 @@ def _compute_gmm_corrected_meat(
             UserWarning,
             stacklevel=2,
         )
-        return np.full((p_2, p_2), np.nan)
+        return np.full((n_columns, n_columns), np.nan)
+
+    if contrast is not None:
+        Psi = np.column_stack([Psi, Psi @ contrast])
 
     # Wave E.3 zero-pad: when caller supplies `score_pad_mask`, expand the
     # fit-sample Psi to the full panel length by placing fit-sample rows at
@@ -369,7 +381,7 @@ def _compute_gmm_corrected_meat(
                 f"score_pad_mask has {int(np.sum(score_pad_mask))} True "
                 f"entries out of {n_full})."
             )
-        Psi_padded = np.zeros((n_full, p_2), dtype=np.float64)
+        Psi_padded = np.zeros((n_full, n_columns), dtype=np.float64)
         Psi_padded[score_pad_mask] = Psi
         Psi = Psi_padded
         n = n_full  # downstream finite-sample multipliers / kernel dispatch
@@ -408,7 +420,7 @@ def _compute_gmm_corrected_meat(
                 UserWarning,
                 stacklevel=2,
             )
-            return np.full((p_2, p_2), np.nan)
+            return np.full((n_columns, n_columns), np.nan)
         meat_unscaled = Psi.T @ Psi
         multiplier = n / (n - p_2)
         meat = multiplier * meat_unscaled
@@ -439,9 +451,9 @@ def _compute_gmm_corrected_meat(
                 UserWarning,
                 stacklevel=2,
             )
-            return np.full((p_2, p_2), np.nan)
-        S_cluster = np.zeros((G, p_2))
-        for j in range(p_2):
+            return np.full((n_columns, n_columns), np.nan)
+        S_cluster = np.zeros((G, n_columns))
+        for j in range(n_columns):
             np.add.at(S_cluster[:, j], cluster_indices, Psi[:, j])
         meat_unscaled = S_cluster.T @ S_cluster
         # CR1 finite-sample multiplier: G/(G-1) * (n-1)/(n-p_2). Standard
@@ -473,6 +485,7 @@ def _compute_gmm_corrected_meat(
                 resolved_survey=resolved_survey,
                 conley_time=conley_time,  # panel-aware per-period sandwich
                 conley_lag_cutoff=conley_lag_cutoff,  # Wave E.2 follow-up serial term
+                n_coefficients=p_2,
             )
         else:
             # Wave D no-survey Conley path UNCHANGED — bit-identical fallback.
@@ -488,6 +501,7 @@ def _compute_gmm_corrected_meat(
                 unit=conley_unit,
                 lag_cutoff=conley_lag_cutoff,
                 cluster_ids=cluster_ids,
+                n_coefficients=p_2,
             )
     else:
         raise ValueError(
@@ -642,6 +656,7 @@ def _compute_stratified_conley_meat(
     resolved_survey: "ResolvedSurveyDesign",
     conley_time: Optional[np.ndarray] = None,
     conley_lag_cutoff: Optional[int] = None,
+    n_coefficients: Optional[int] = None,
 ) -> np.ndarray:
     """Wave E.2 panel-aware stratified-Conley meat on PSU-by-time scores.
 
@@ -887,6 +902,7 @@ def _compute_stratified_conley_meat(
             kernel=conley_kernel,
             fpc_per_psu=psu_fpc_t,
             lonely_psu=resolved_survey.lonely_psu,
+            n_coefficients=n_coefficients,
         )
         meat += meat_t
         _variance_computed = _variance_computed or var_t
@@ -938,8 +954,8 @@ def _compute_stratified_conley_meat(
     # R1 P2 fix.
     # ``{eigval:.2e}`` is a literal placeholder for ``_validate_meat_psd``;
     # only ``{conley_kernel!r}`` is interpolated by the f-string here.
-    _validate_meat_psd(
-        meat,
+    _validate_meat_psd(  # see _compute_conley_meat on n_coefficients
+        meat[:n_coefficients, :n_coefficients],
         error_msg=(
             "SpilloverDiD stratified-Conley meat contains non-finite "
             "values; check Psi for NaN/Inf upstream of the sandwich."
@@ -1285,16 +1301,19 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         - "silent": Drop columns silently
 
         This includes a covariate that unit and time effects fully explain among
-        the untreated observations, such as a fixed unit trait. The estimate is
-        then not adjusted for any change in it after treatment.
+        the untreated observations, such as a fixed unit trait. Treated
+        observations for which it changes after treatment have no estimated
+        effect (see ``covariates`` in ``fit``); "silent" does not turn off
+        that warning.
 
         It also governs treated observations that cannot be imputed because
         untreated observations do not link their unit to their period. Their
         effects are NaN and aggregates average the others; "warn" names them,
         "error" raises. This check covers the full sample. Units treated by the
         panel's first period are dropped before it, always with a warning. A
-        replicate-weight refit that loses treated observations never raises; it
-        warns unless the setting is "silent".
+        replicate-weight refit that loses treated observations never raises. It
+        warns; "silent" turns that off unless the refit loses them because of
+        covariates.
     horizon_max : int, optional
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max.
@@ -1315,7 +1334,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         single hat matrix on which hat-matrix leverage or Bell-McCaffrey
         Satterthwaite DOF can be defined. Use ``cluster=<col>`` to select the
         cluster level; ``cluster=None`` (the default) clusters at the unit
-        level, so the summary renders the unit-cluster CR1 label.
+        level, so the summary renders the unit-cluster CR0 label.
 
     Attributes
     ----------
@@ -1426,7 +1445,11 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             Use 0 (or np.inf) for never-treated units.
         covariates : list of str, optional
             List of covariate column names. Omit the unit and time columns,
-            which the fixed effects already account for.
+            which the fixed effects already account for. Their coefficients
+            come from untreated observations. A treated observation whose
+            covariates these do not help to predict, for example because a
+            covariate moves only after treatment, gets a NaN effect and is
+            left out of all averages, with a warning.
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference. Supports
             pweight only (aweight/fweight raise ValueError). Supports strata,
@@ -1438,6 +1461,8 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         -------
         TwoStageDiDResults
             Object containing all estimation results.
+            Estimates whose treated or comparison side rests on a single
+            cluster or unit have NaN inference, with a warning.
 
         Raises
         ------
@@ -1717,8 +1742,10 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         )
 
         # ---- Stage 1: OLS on untreated observations ----
-        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask = self._fit_untreated_model(
-            df, outcome, unit, time, covariates, omega_0_mask, weights=survey_weights
+        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask, coverage = (
+            self._fit_untreated_model(
+                df, outcome, unit, time, covariates, omega_0_mask, weights=survey_weights
+            )
         )
 
         # ---- Rank condition checks ----
@@ -1773,7 +1800,18 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             elif self.rank_deficient_action == "warn":
                 warnings.warn(msg, UserWarning, stacklevel=2)
 
-        # ---- Residualize every linked observation ----
+        # Check: untreated rows must also cover the covariates of the treated ones
+        linked = leave_out_uncovered(
+            coverage,
+            linked,
+            omega_1_mask.values,
+            survey_weights,
+            covariates,
+            type(self).__name__,
+            self.rank_deficient_action,
+        )
+
+        # ---- Residualize every linked and covered observation ----
         y_tilde = self._residualize(
             df,
             outcome,
@@ -1862,6 +1900,35 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             overall_att, overall_se, alpha=self.alpha, df=_survey_df
         )
 
+        # What counts as one cluster or unit on a side; replicate weights are not checked
+        lone_levels: Optional[Dict[str, str]] = None
+        if not _uses_replicate_ts:
+            lone_levels = sampling_levels(
+                unit=(unit, unit),
+                cluster=None if user_cluster is None else (user_cluster, user_cluster),
+                psu=(
+                    None if resolved_survey is None or resolved_survey.psu is None else cluster_var
+                ),
+                survey=resolved_survey is not None,
+            )
+        fit_data = {
+            "df": df,
+            "outcome": outcome,
+            "unit": unit,
+            "time": time,
+            "first_treat": first_treat,
+            "omega_0_mask": omega_0_mask,
+            "survey_weights": survey_weights,
+            "resolved_survey": resolved_survey,
+            "keep_mask": keep_mask,
+            "working_cols": working_cols,
+            "lone_levels": lone_levels,
+        }
+        lone = imputed_sides(fit_data, "y_tilde", working_cols)
+        screen = imputation_screen(fit_data, "y_tilde", working_cols)
+        if lone is not None:
+            lone.check(("overall", None), omega_1_mask.to_numpy())
+
         # Event study and group aggregation (full-sample, for point estimates).
         # Materialized at fit ONLY where the post-fit route cannot recompute
         # it: a bootstrapped fit (n_bootstrap > 0) needs the ES + group
@@ -1907,6 +1974,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                         score_pad_mask=score_pad_mask_arg,
                         cluster_ids_full=cluster_ids_full_arg,
                         working_cols=working_cols,
+                        lone=lone,
                     )
                 )
                 group_effects = self._stage2_group(
@@ -1931,6 +1999,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     score_pad_mask=score_pad_mask_arg,
                     cluster_ids_full=cluster_ids_full_arg,
                     working_cols=working_cols,
+                    lone=lone,
                 )
             except Exception as e:  # noqa: BLE001 - fail-soft by design
                 _surface_failure = e
@@ -2162,7 +2231,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         #     cannot make the metadata undercount.
         # `cluster_var` is `user_cluster`, or the `unit` column when
         # `cluster=None` (the Gardner sandwich always clusters at unit by
-        # default), so the summary renders the unit-cluster CR1 label, not HC1.
+        # default), so the summary renders the unit-cluster CR0 label, not HC1.
         if resolved_survey is not None:
             _cluster_name_for_results: Optional[str] = None
             _n_clusters_for_results: Optional[int] = None
@@ -2280,9 +2349,14 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             anticipation=self.anticipation,
             working_cols=working_cols,
             survey_cluster_col=sc_col,
+            lone_levels=lone_levels,
         )
         if self.results_.event_study_effects is not None:
             setattr(self.results_, SUPPORT_ATTR, _es_support)
+
+        if lone is not None:
+            lone.finish_fit(self.results_, type(self).__name__)
+        finish_fit(screen, self.results_, type(self).__name__)
 
         self.is_fitted_ = True
         return self.results_
@@ -2417,6 +2491,7 @@ def _build_twostage_aggregation_kit(
     anticipation: int,
     working_cols: Dict[str, str],
     survey_cluster_col: str,
+    lone_levels: Optional[Dict[str, str]],
 ) -> AggregationKit:
     """Build the PANEL-BACKED post-fit aggregation kit (rows M-022/M-119).
 
@@ -2498,6 +2573,7 @@ def _build_twostage_aggregation_kit(
         "horizon_max": horizon_max,
         "rank_deficient_action": rank_deficient_action,
         "working_cols": dict(working_cols),
+        "lone_levels": lone_levels,
     }
     return AggregationKit(
         bookkeeping=bookkeeping,

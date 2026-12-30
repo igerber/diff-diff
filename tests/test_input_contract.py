@@ -2097,6 +2097,7 @@ UNIT_TIME = {
     ("DurationDiD", "default"): ("unit", "time"),
     ("EfficientDiD", "default"): ("unit", "time"),
     ("HeterogeneousAdoptionDiD", "default"): ("unit", "period"),
+    ("HeterogeneousAdoptionDiD", "event_study"): ("unit", "period"),
     ("LPDiD", "default"): ("unit", "time"),
     ("LWDiD", "default"): ("unit", "time"),
     ("LWDiD", "first_treat"): ("unit", "time"),
@@ -2122,6 +2123,7 @@ LABELS = {
     ("DMLDiD", "rcs"): _TF,
     ("DurationDiD", "default"): ("time",),
     ("EfficientDiD", "default"): _TF,
+    ("HeterogeneousAdoptionDiD", "event_study"): ("period",),
     ("ImputationDiD", "default"): _TF,
     ("LPDiD", "default"): ("time",),
     ("LWDiD", "default"): ("time",),
@@ -2142,6 +2144,7 @@ LABELS = {
 LABEL_EXEMPT = {
     "BaconDecomposition": ("IC-14",),
     "DurationDiD": ("IC-11", "IC-12", "IC-13", "IC-14", "IC-19"),
+    "HeterogeneousAdoptionDiD": ("IC-12", "IC-13"),
     "LPDiD": ("IC-14",),
     "LWDiD": ("IC-12", "IC-13", "IC-15"),
 }
@@ -2173,9 +2176,15 @@ def _variants():
     sp_ft["first_treat"] = "first_treat"
     _, dml_ctor, _, dml_kw = RECIPES["DMLDiD"][0]
     sa_kw = RECIPES["CallawaySantAnna"][0][3]
+    _, had_ctor, had_two, had_kw = RECIPES["HeterogeneousAdoptionDiD"][0]
+    # Periods 3 and 4 repeat 1 and 2 with other outcomes: pre 1, 3; post 2, 4 renumbered.
+    had_es = pd.concat([had_two, had_two.assign(period=had_two["period"] + 2)], ignore_index=True)
+    had_es["period"] = had_es["period"].map({1: 1, 3: 2, 2: 3, 4: 4})
+    had_es["outcome"] = had_es["outcome"] + had_es["unit"] * had_es["period"] % 7
     return [
         ("CallawaySantAnna", "rcs", dict(panel=False), rcs, sa_kw),
         ("DMLDiD", "rcs", dict(dml_ctor, panel=False), rcs, dml_kw),
+        ("HeterogeneousAdoptionDiD", "event_study", had_ctor, had_es, had_kw),
         ("LWDiD", "first_treat", lw_ctor, block, lw_ft),
         ("LWDiD", "first_treat-UInt8-NA", lw_ctor, na_cohort, lw_ft),
         ("SpilloverDiD", "first_treat", sp_ctor, sp_data, sp_ft),
@@ -5116,11 +5125,6 @@ KNOWN_FAILURES = {
     },
     **{("SyntheticControl-tied-donors", kind): (_TIES, _ANY, None) for kind in PERMUTED},
     **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
-    **{
-        (f"ChangesInChanges-panel-{method}+cov", kind): ("#1066", _ANY, None)
-        for method in ("cic", "qdid")
-        for kind in ("plus-1e3", "times-1e6", "times-1e-6", "plus-1e7")
-    },
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
@@ -5137,7 +5141,6 @@ KNOWN_FAILURES = {
             "CallawaySantAnna-default+cov-reg",
             "CallawaySantAnna-rcs+cov-reg",
             "CallawaySantAnna-survey+cov",
-            "ChangesInChanges-columns+cov",
             "DifferenceInDifferences-columns+cov",
             "DifferenceInDifferences-formula+cov",
             "LPDiD-default+cov",

@@ -15,7 +15,13 @@ from diff_diff._base import BaseEstimator
 from diff_diff.aggregation import AggregationKit
 from diff_diff.chained_did_results import _NO_OBSERVATION_REASONS, ChainedDiDResults
 from diff_diff.linalg import solve_logit
-from diff_diff.utils import ClusterArg, safe_inference, validate_cluster
+from diff_diff.utils import (
+    ClusterArg,
+    RoundingScreen,
+    outcome_scale,
+    safe_inference,
+    validate_cluster,
+)
 
 _MIN_PAIR_COUNT = 20
 _MIN_CONTROL_ESS = 20
@@ -316,6 +322,7 @@ class ChainedDiD(BaseEstimator):
         excluded_links = []
         epv_diagnostics = {}
         controls = memberships == 0
+        in_pair = np.zeros(y.shape, dtype=bool)  # the outcomes behind the estimates
         for g in cohorts:
             base = times.index(g) - 1
             columns = [j for j in range(len(times)) if j != base]
@@ -387,6 +394,7 @@ class ChainedDiD(BaseEstimator):
                         }
                     )
                     continue
+                in_pair[mask, s] = in_pair[mask, t] = True
                 row = np.zeros(len(columns))
                 if s != base:
                     row[columns.index(s)] = -1
@@ -534,6 +542,16 @@ class ChainedDiD(BaseEstimator):
             cell["t_stat"], cell["p_value"], cell["conf_int"] = safe_inference(
                 cell["effect"], cell["se"], self.alpha
             )
-        result.att, result.se, result.t_stat, result.p_value, result.conf_int = result._overall()
+        result.att, *overall = result._overall()
+        scale = kit.bookkeeping["outcome_scale"] = outcome_scale([y[in_pair]])
+        screen = RoundingScreen(scale)
+        result.se, result.t_stat, result.p_value, result.conf_int = screen.scalar(
+            "overall", *overall
+        )
+        result._headline_se_withheld = bool(screen.withheld)
+        withheld = set(screen.rows(cells, "cell"))
+        positions = [k for k, key in enumerate(cells) if key in withheld]
+        covariance[positions, :] = covariance[:, positions] = np.nan
+        screen.warn("ChainedDiD", ("overall", "cell"))
         self.results_, self.is_fitted_ = result, True
         return result

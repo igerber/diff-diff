@@ -62,6 +62,7 @@ from diff_diff.staggered import select_base_period
 from diff_diff.survey import (
     _resolve_survey_for_fit,
     _validate_unit_constant_survey,
+    _warn_lonely_implicit_psu,
     build_unit_first_row_index,
     compute_survey_if_variance,
 )
@@ -1239,6 +1240,16 @@ def _enough_df(df: float) -> bool:
     return bool(df >= _MIN_ERROR_DF * (1.0 - 1e-9))
 
 
+def _step_curve_message(num_knots: int) -> str:
+    """Why a degree-0 spline with interior knots reports no slope."""
+    return (
+        f"ContinuousDiD: degree=0 with {num_knots} interior knot(s) fits a step curve, one "
+        "average effect per dose bin. It jumps at the knots, so it has no slope there: "
+        "ACRT(d) and the overall ACRT are NaN. ATT(d) and the overall ATT are not affected. "
+        "Use degree=1 or higher to estimate ACRT (REGISTRY ContinuousDiD, Edge Cases)."
+    )
+
+
 def _new_withhold(n_grid: int) -> Dict[str, Any]:
     """Empty accumulator of the targets whose inference is withheld."""
     return {
@@ -1571,6 +1582,7 @@ def _build_continuous_aggregation_kit(
                     np.nan if cov_cell is not None and cov_cell["est"][0] else float(r["att_glob"])
                 ),
                 "n_treated": int(r["n_treated"]),
+                "_is_reference_cell": r.get("_is_reference_cell", False),
             }
             b_info = gt_bootstrap_info.get(gt, {})
             if not b_info:
@@ -1673,7 +1685,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         Under both options post-treatment cells are measured from the last
         observed period before ``g - anticipation``. ``"universal"`` uses that
         period for pre-treatment cells too; ``"varying"`` uses the last
-        observed period before ``t``.
+        observed period before ``t``. In a bootstrapped event study, an event
+        time containing only reference cells has effect zero and NaN inference.
     alpha : float, default=0.05
         Significance level for confidence intervals.
     n_bootstrap : int, default=0
@@ -2192,6 +2205,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # categorical unit column adds no empty unit on pandas < 3.
             df = _input_boundary.take_rows(df, ~df[unit].isin(drop_units).to_numpy(), unit)
 
+        # Leave out treated units without a dose the same way (issue #983): the
+        # cells model finite doses only, but the weight of such a unit still
+        # counted in the survey cohort masses. ``first()`` skips missing rows, so a
+        # dose stated on any row counts.
+        no_dose = (unit_info[first_treat] > 0) & unit_info[dose].isna()
+        no_dose_units = unit_info.index[no_dose]
+        if len(no_dose_units) > 0:
+            warnings.warn(
+                f"Dropping {len(no_dose_units)} treated units with a missing '{dose}'.",
+                UserWarning,
+                stacklevel=2,
+            )
+            df = _input_boundary.take_rows(df, ~df[unit].isin(no_dose_units).to_numpy(), unit)
+
         # Validate no negative doses among treated units
         treated_doses = df.loc[df[first_treat] > 0, dose]
         if (treated_doses < 0).any():
@@ -2246,12 +2273,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # here would quietly shift part of the control trajectory (axis-E
         # silent coercion, paired with the `first_treat=inf -> 0` fix above).
         never_treated_mask = df[first_treat] == 0
-        nonzero_dose_rows = never_treated_mask & (df[dose] != 0)
+        nonzero_dose_rows = never_treated_mask & ((df[dose] != 0) | df[dose].isna())
         n_nonzero_dose_never_treated = int(nonzero_dose_rows.sum())
         if n_nonzero_dose_never_treated > 0:
             warnings.warn(
                 f"{n_nonzero_dose_never_treated} row(s) have '{first_treat}'=0 "
-                f"(never-treated) but nonzero '{dose}'; zeroing the dose. Pass "
+                f"(never-treated) but nonzero '{dose}' (or a missing one); zeroing the dose. Pass "
                 f"dose=0 for never-treated rows to avoid this coercion.",
                 UserWarning,
                 stacklevel=2,
@@ -2361,7 +2388,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
             lowest_dose = d_L
 
-        # Zero-dose drop under a survey design (REGISTRY ContinuousDiD Note
+        # Zero-dose and missing-dose drop under a survey design (REGISTRY ContinuousDiD Note
         # #13): estimation runs on the retained units, but variance keeps the
         # FULL design with the dropped units at zero weight and zero influence
         # (domain estimation, REGISTRY *Subpopulation Analysis*).
@@ -2400,7 +2427,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             else:
                 _unit_codes = data[unit].to_numpy()
                 _first_pos = pd.Series(np.arange(len(data))).groupby(_unit_codes).first()
-                _dropped_first_rows = _first_pos.reindex(list(drop_units)).to_numpy(dtype=np.int64)
+                _dropped_first_rows = _first_pos.reindex([*drop_units, *no_dose_units]).to_numpy(
+                    dtype=np.int64
+                )
 
         # 2. Precompute structures
         precomp = self._precompute_structures(
@@ -2549,6 +2578,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         num_knots = 0 if self.treatment_type == "discrete" else self.num_knots
         knots, degree = build_bspline_basis(modelled_doses, degree=self.degree, num_knots=num_knots)
         num_knots = len(knots) - 2 * (degree + 1)
+        # Degree 0 with an interior knot is a step curve: it has no slope at a
+        # knot, and the 0 between knots describes the basis, not the data (#1266).
+        step_curve = self.treatment_type != "discrete" and degree == 0 and num_knots > 0
 
         # Unit-level survey design, built ONCE and threaded into the cell
         # control-variance rule and the analytical/bootstrap helpers (they
@@ -2580,6 +2612,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     _design_rows,
                     unit_weights=precomp.get("unit_survey_weights"),
                 )
+            _warn_lonely_implicit_psu(_unit_resolved_shared)
         precomp["control_design"] = _control_design_info(_unit_resolved_shared)
 
         # 3. Iterate over (g,t) cells
@@ -2822,6 +2855,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # A contributing cohort with a single dose has no identified slope:
             # withhold ACRT(d) and overall ACRT (same Deviation).
             dose_unsupported: Optional[Dict[str, Any]] = None
+            if step_curve:
+                warnings.warn(_step_curve_message(num_knots), UserWarning, stacklevel=2)
             if self.treatment_type != "discrete":
                 out_mask, dose_offenders = self._dose_support(
                     precomp, cell_weights, dvals, lowest_dose
@@ -2870,9 +2905,10 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 # Report only what the range, single-dose and truncation rules
                 # do not already withhold.
                 new_att = unid_att & ~out_mask
-                new_acrt = unid_acrt & ~out_mask & (not single)
-                new_glob = unid_glob and not single
-                new_glob_inf = unid_glob_inf and not unid_glob and not single
+                slopes_kept = not single and not step_curve
+                new_acrt = unid_acrt & ~out_mask & slopes_kept
+                new_glob = unid_glob and slopes_kept
+                new_glob_inf = unid_glob_inf and not unid_glob and slopes_kept
                 if (
                     unid_cohorts
                     and not truncated_cohorts
@@ -2899,11 +2935,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     or unid_acrt.any()
                     or unid_glob
                     or unid_glob_inf
+                    or step_curve
                 ):
+                    no_slope = bool(single) or step_curve
                     dose_unsupported = {
                         "att_d": out_mask | unid_att,
-                        "acrt_d": out_mask | bool(single) | unid_acrt,
-                        "acrt_glob": bool(single) or unid_glob,
+                        "acrt_d": out_mask | no_slope | unid_acrt,
+                        "acrt_glob": no_slope or unid_glob,
                         # Overall ACRT identified, but its dose-mix influence
                         # term is not: the estimate is kept, inference withheld.
                         "acrt_glob_inf": unid_glob_inf,
@@ -3524,6 +3562,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 clean_gt[gt]["acrt_d"] = np.where(u["acrt_d"], np.nan, r["acrt_d"])
                 if u["acrt_glob"]:
                     clean_gt[gt]["acrt_glob"] = np.nan
+            if step_curve:
+                clean_gt[gt]["acrt_d"] = np.full_like(
+                    np.asarray(clean_gt[gt]["acrt_d"], dtype=float), np.nan
+                )
+                clean_gt[gt]["acrt_glob"] = np.nan
             gap = r.get("_covariate_curve")
             if gap is not None:
                 # Note #19: the treated units do not identify these.
@@ -5322,6 +5365,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "beta_hat": beta_hat,
             "n_treated": n_treated,
             "n_control": n_control,
+            "_is_reference_cell": bool(self.base_period == "universal" and t == base_t),
             "_bootstrap_info": bootstrap_info,
             "_unidentified": unidentified,
             "_covariate_curve": covariate_curve,
@@ -5771,7 +5815,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         boot_att_d = original_att_d + draws[:, 2 : 2 + n_grid]
         boot_acrt_d = original_acrt_d + draws[:, 2 + n_grid :]
 
-        es_keys = sorted(event_study_effects.keys()) if event_study_effects else []
+        # Reference-only rows keep their initial NaN inference. A reference
+        # sharing a bin with an estimated cell still enters its influence.
+        estimated_periods = {
+            t - g for (g, t), r in gt_results.items() if not r.get("_is_reference_cell", False)
+        }
+        es_keys = sorted(estimated_periods.intersection(event_study_effects or {}))
         boot_es: Dict[int, np.ndarray] = {}
         es_withheld: set = set()
         for e in es_keys:

@@ -4,10 +4,10 @@ The tutorial runs every diagnostic on two panels that differ only in a built-in
 trend difference of 1.0 per period for the treated group. Its claims:
 
 1. **Slope and distribution tests** separate the two panels: slope difference
-   about 0.007 (SE 0.19) vs about 1.0.
+   about 0.007 (SE 0.043) vs about 1.0.
 2. **Equivalence testing depends on the margin.** On the parallel panel the
-   TOST establishes equivalence at margins 0.5 and 0.25 per period but not at
-   0.1; the margin translates into a bias bound of margin x 4 periods.
+   TOST establishes equivalence at margins 0.5, 0.25 and 0.1 per period but
+   not at 0.05; the margin translates into a bias bound of margin x 4 periods.
 3. **Placebos.** The timing placebo is near zero on the parallel panel and
    about 2 on the violated one; the group placebo needs ``treatment=`` so the
    really-treated units are dropped (without it they sit in the placebo
@@ -76,18 +76,19 @@ def df_violated():
 
 class TestTrendTests:
     def test_slopes(self, df_parallel, df_violated):
-        ok = check_parallel_trends(df_parallel, **TREND)
-        bad = check_parallel_trends(df_violated, **TREND)
+        ok = check_parallel_trends(df_parallel, unit="unit", **TREND)
+        bad = check_parallel_trends(df_violated, unit="unit", **TREND)
         assert ok["trend_difference"] == pytest.approx(0.0073, abs=5e-4)
-        assert ok["trend_difference_se"] == pytest.approx(0.1905, abs=5e-4)  # "near 0.19"
-        assert ok["p_value"] > 0.9
+        # "near 0.04": the unit levels (SD 2) no longer count as noise (0.19 before #1206)
+        assert ok["trend_difference_se"] == pytest.approx(0.0432, abs=5e-5)
+        assert ok["p_value"] == pytest.approx(0.8665, abs=5e-4)
         assert bad["trend_difference"] == pytest.approx(1.0073, abs=5e-4)
         assert bad["p_value"] < 1e-4
         assert_quotes_in_rendered(
             NB,
             [
-                "parallel trends holds            1.0108            1.0035      0.0073  0.1905",
-                "parallel trends violated         2.0108            1.0035      1.0073  0.1905",
+                "parallel trends holds            1.0108            1.0035      0.0073  0.0432",
+                "parallel trends violated         2.0108            1.0035      1.0073  0.0432",
             ],
             surface="output",
         )
@@ -99,31 +100,33 @@ class TestTrendTests:
         assert ok["wasserstein_p_value"] > 0.05 and ok["ks_p_value"] > 0.05
         assert bad["wasserstein_p_value"] < 0.01 and bad["ks_p_value"] < 0.01
         assert bad["mean_difference"] == pytest.approx(0.9961, abs=5e-4)  # "shifted by about one"
-        # the caveat in the prose: unit-period changes are pooled (50 units x 3 changes)
+        assert bad["wasserstein_p_value"] == 0.001  # "the smallest possible p-value"
+        # "the three changes of one unit": 50 units x 3 changes
         assert len(ok["treated_changes"]) == 150 and ok["n_treated"] == 150
 
     def test_equivalence_depends_on_the_margin(self, df_parallel):
         periods_apart = np.mean(POST_PERIODS) - np.mean(PRE_PERIODS)
         assert periods_apart == 4.0  # "which is 4 periods here"
         verdicts = {}
-        for margin in (0.5, 0.25, 0.1):
+        for margin in (0.5, 0.25, 0.1, 0.05):
             res = equivalence_test_trends(
                 df_parallel, unit="unit", equivalence_margin=margin, **TREND
             )
             verdicts[margin] = bool(res["equivalent"])
-            assert res["mean_difference"] == pytest.approx(-0.0039, abs=5e-4)
-            assert res["se_difference"] == pytest.approx(0.0824, abs=5e-4)
-        assert verdicts == {0.5: True, 0.25: True, 0.1: False}
+            # the slope difference and SE of the slope check, no longer the mean of the changes
+            assert res["mean_difference"] == pytest.approx(0.0073, abs=5e-5)
+            assert res["se_difference"] == pytest.approx(0.0432, abs=5e-5)
+        assert verdicts == {0.5: True, 0.25: True, 0.1: True, 0.05: False}
         assert_quotes_in_rendered(
             NB,
             [
-                "0.10                 0.4                    -0.0039 0.0824        0.1222             False"
+                "0.05                 0.2                0.0073 0.0432        0.1627             False"
             ],
             surface="output",
         )
         assert_quotes_in_rendered(
             NB,
-            ["equivalence at margins of\n0.5 and 0.25 per period, but not at 0.1"],
+            ["equivalence at margins of\n0.5, 0.25 and 0.1 per period, but not at 0.05"],
             surface="markdown",
         )
 

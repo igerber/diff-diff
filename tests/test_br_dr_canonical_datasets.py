@@ -173,7 +173,9 @@ class TestMpdtaCanonicalDirection:
         ), f"mpdta canonical finding is negative ATT; got sign={h['sign']!r}"
         # HonestDiD: the result survives violations half as large as the
         # largest pre-period change, but not as large as that change.
-        bkd = h.get("breakdown_M")
+        # It is about the average over event times, not the headline ATT.
+        assert h["breakdown_M"] is None and d["sensitivity"]["target_is_headline"] is False
+        bkd = d["sensitivity"]["breakdown_M"]
         assert (
             isinstance(bkd, (int, float)) and 0.5 < bkd < 1.0
         ), f"mpdta loses significance between M = 0.5 and M = 1; got breakdown_M={bkd!r}"
@@ -286,7 +288,7 @@ class TestCastleDoctrineCanonicalDirection:
             first_treat="first_treat",
         )
         summary = br.summary()
-        bkd = br.to_dict()["headline"].get("breakdown_M")
+        bkd = br.to_dict()["sensitivity"]["breakdown_M"]
         # The effect is significant at M=0, so the value is not 0 although
         # no grid point is robust; it matches the direct search.
         assert isinstance(bkd, (int, float)) and 0 < bkd < 0.5

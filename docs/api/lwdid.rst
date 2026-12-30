@@ -159,6 +159,33 @@ the mean of covariates over treated units. The ATT is :math:`\hat{\beta}_1`.
 This is equivalent to separate regressions for treated and control groups
 (Equation 3.3, LW 2025).
 
+:math:`\bar{\mathbf{X}}_1` is an estimate, so when the effect depends on the
+covariates its sampling error is part of the uncertainty about the ATT. The
+standard errors with ``"hc1"``, ``"hc2"``, ``"hc3"`` and ``cluster=`` include it;
+the paper's printed influence function (Equation E.2) does not. ``"classical"``
+takes the covariates as fixed: its standard errors are for the ATT at the
+treated units' covariate mean in this sample, and are too small for the ATT in
+the population when the effect depends on the covariates.
+Averages over cells take their weights as given: the cohort shares and, when units
+miss periods, the share of each period within a cohort.
+
+Whether a ``"classical"`` interval has the *exact* t distribution is a separate
+question. It needs the classical error assumptions (independent units; normal
+errors with one variance, given treatment and covariates; see "Small-Sample
+Inference" below) and an estimate from a single regression:
+
+- with common timing, the overall ATT and each event period;
+- in staggered fits, each cohort-time cell, an average that consists of one
+  cell, and the overall ATT from the composite regression described below,
+  which needs a fit without covariates.
+
+An average over several cells combines their influence functions and uses the
+normal distribution, a large-sample approximation. A bootstrap replaces the
+exact inference: with ``n_bootstrap``, the overall ATT of a common-timing fit
+gets its standard error from redrawn units (which includes the
+sampling error of :math:`\bar{\mathbf{X}}_1`), and the event study, with either
+timing, from multiplier draws (which do not, with ``"classical"``).
+
 Key Assumptions
 ---------------
 
@@ -556,6 +583,14 @@ the replayed statistic equals ``.att`` before caching a p-value — so
 They are defined for common-timing ``estimation_method='reg'`` fits
 (``wild_cluster_bootstrap`` additionally requires a ``cluster=`` fit);
 use the standalone module functions above for generic arrays.
+
+The wild cluster bootstrap holds the covariates fixed. When the fit has
+treatment-covariate interactions, the method therefore warns that its p-value
+and interval leave out the sampling error of the treated covariate mean. The
+fit's own clustered standard error includes it, and so does the cluster
+bootstrap of the overall effect with common timing (``cluster=`` with
+``n_bootstrap``). The multiplier bootstrap of the event study uses the scores of ``vcov_type``, so
+with ``"classical"`` it leaves that error out.
 
 
 Empirical Applications

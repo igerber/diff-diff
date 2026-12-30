@@ -180,9 +180,10 @@ columns; it requires a prior ``aggregate('event_study')`` and raises otherwise.
    matching nonlinear model (``method="logit"`` / ``method="poisson"``) is often
    the *more appropriate* specification for such outcomes — it imposes parallel
    trends on the link/index scale rather than in levels (Wooldridge 2023 notes
-   level-PT is only valid for continuous/unbounded outcomes), and in that
-   paper's simulations the linear model is both biased and less precise where
-   the nonlinear mean holds. It rests on a *different identifying assumption*
+   level-PT can be unrealistic for limited outcomes). In that paper's
+   simulations where the nonlinear mean holds, the linear model is less precise
+   in every design and strongly biased in some of them; in the others it is
+   essentially unbiased. It rests on a *different identifying assumption*
    than linear OLS, so treat it as a recommended comparison, not an automatic
    switch. OLS remains a valid QMLE for *any* response (Wooldridge 2023);
    suppress the hint via ``warnings.filterwarnings``. The check is heuristic:

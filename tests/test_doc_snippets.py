@@ -459,6 +459,10 @@ def test_doc_snippet(test_id: str, code: str, skip_reason: Optional[str], tmp_pa
 
     monkeypatch.chdir(tmp_path)
     ns = _build_namespace()
+    if "check_parallel_trends" in code or "equivalence_test_trends" in code:
+        # These take two groups: "treated" is the group, not the status in a period.
+        two_groups = ns["generate_did_data"](n_units=20, n_periods=10, treatment_period=7, seed=42)
+        ns["data"] = two_groups.assign(y=two_groups["outcome"])
     env_snapshot = os.environ.copy()
     if "project_o" in code or "from_project" in code:
         # The suite turns project recording off; these snippets need it.

@@ -84,7 +84,8 @@ class CSBootstrapResults:
     group_effect_p_values : Optional[Dict[Any, float]]
         Bootstrap p-values for group effects.
     bootstrap_distribution : Optional[np.ndarray]
-        Full bootstrap distribution of overall ATT (if requested).
+        Full bootstrap distribution of overall ATT (if requested). None when its standard
+        error is withheld because it is at the rounding level of the outcome.
     overall_att_es_se : Optional[float]
         Bootstrap standard error for the paper Eq. 4.14 overall (event-study average).
     overall_att_es_ci : Optional[Tuple[float, float]]
@@ -213,6 +214,9 @@ class CallawaySantAnnaBootstrapMixin:
     ) -> CSBootstrapResults:
         """
         Run multiplier bootstrap for inference on all parameters.
+
+        Universal base cells enter event-study averages at zero. They and
+        event times made up only of such cells have NaN inference by design.
 
         ``_replay_bitgen_state`` (keyword-only, package-internal): a
         bit-generator state captured by a previous run. When given, the RNG
@@ -652,9 +656,13 @@ class CallawaySantAnnaBootstrapMixin:
                         for g in group_list
                     }
 
-        # Batch compute bootstrap statistics for ATT(g,t)
+        # References contribute zero to aggregates, but have no inference.
+        # Mask them only for the statistics helper, which skips NaN estimates.
+        gt_reference = np.array(
+            [group_time_effects[gt].get("is_reference", False) for gt in gt_pairs]
+        )
         batch_ses, batch_ci_lo, batch_ci_hi, batch_pv = _compute_effect_bootstrap_stats_batch_func(
-            original_atts,
+            np.where(gt_reference, np.nan, original_atts),
             bootstrap_atts_gt,
             alpha=self.alpha,
             screen=rounding_screen,
@@ -702,7 +710,13 @@ class CallawaySantAnnaBootstrapMixin:
         # concatenate". event_study_ses stays None and the Eq. 4.14 overall bootstrap
         # stays NaN (the analytical fit path emits the requested-but-undefined warning).
         if bootstrap_event_study is not None and event_study_info is not None and rel_periods:
+            # On a gapped grid a reference can share an event time with an
+            # estimated cell. Check the contributors retained after balancing.
             es_effects = np.array([event_study_info[e]["effect"] for e in rel_periods])
+            if gt_reference.any():
+                for i, e in enumerate(rel_periods):
+                    if gt_reference[event_study_info[e]["gt_indices"]].all():
+                        es_effects[i] = np.nan
             es_boot_matrix = np.column_stack([bootstrap_event_study[e] for e in rel_periods])
             es_ses, es_ci_lo, es_ci_hi, es_pv = _compute_effect_bootstrap_stats_batch_func(
                 es_effects,
@@ -855,6 +869,9 @@ class CallawaySantAnnaBootstrapMixin:
                 group_effect_cis = {k: (np.nan, np.nan) for k in group_effect_cis}
                 group_effect_p_values = {k: np.nan for k in group_effect_p_values}
             cband_crit_value = None
+
+        if rounding_screen is not None and ("overall", None) in rounding_screen.withheld:
+            bootstrap_overall = None  # its spread is the withheld SE
 
         result = CSBootstrapResults(
             n_bootstrap=self.n_bootstrap,

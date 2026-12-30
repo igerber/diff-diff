@@ -554,9 +554,10 @@ impute counterfactual Y(0) for treated observations, then aggregate.
    Callaway-Sant'Anna with never-treated controls, which restricts trends only from
    the period before each cohort's treatment.
 
-   On a patchy panel, estimates average the treated observations whose unit and
-   period are linked through untreated observations. Effects of the others are NaN,
-   with a warning.
+   Estimates average the treated observations whose unit and period are linked
+   through untreated observations and whose covariates these cover. Effects of the
+   others are NaN, with a warning. This happens on patchy panels, and with a
+   covariate that moves only after treatment.
 
 Two-Stage DiD
 ~~~~~~~~~~~~~
@@ -584,7 +585,7 @@ then regresses residuals on treatment indicators (stage 2).
 
    Point estimates are identical to ImputationDiD; the key difference is the
    variance estimator (GMM sandwich vs. conservative clustered). The same treated
-   observations are left out on a patchy panel.
+   observations are left out.
 
 Stacked DiD
 ~~~~~~~~~~~
@@ -853,7 +854,8 @@ Common Pitfalls
    The parallel trends assumption is untestable in the post-period but can
    be assessed using pre-treatment data.
 
-   *Solution*: Use :func:`~diff_diff.check_parallel_trends` and
+   *Solution*: Use :func:`~diff_diff.check_parallel_trends` (with ``unit`` for
+   panel data) and
    :class:`~diff_diff.HonestDiD` for sensitivity analysis.
 
 4. **Inappropriate clustering**
@@ -935,7 +937,7 @@ differences helps interpret results and choose appropriate inference.
 - **One cluster or unit on the treated or comparison side**: no clustered, robust or bootstrap
   standard error measures how that side varies. ``DifferenceInDifferences`` (with ``unit=`` or
   ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD``,
-  ``EfficientDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
+  ``ImputationDiD``, ``TwoStageDiD``, ``EfficientDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
   estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
   that the design fixes is exempt); several other estimators still report a standard
   error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),

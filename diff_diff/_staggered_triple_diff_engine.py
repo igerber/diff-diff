@@ -302,7 +302,12 @@ class _StaggeredTripleDiffEngineMixin:
             if resolved_survey is not None and survey_metadata is not None:
                 resolved_survey_unit = precomputed.get("resolved_survey_unit")
                 if resolved_survey_unit is not None:
-                    from diff_diff.survey import _extract_unit_survey_weights
+                    from diff_diff.survey import (
+                        _extract_unit_survey_weights,
+                        _warn_lonely_implicit_psu,
+                    )
+
+                    _warn_lonely_implicit_psu(resolved_survey_unit, stacklevel=4 + _frame_offset)
 
                     # Raw (pre-normalization) unit weights for metadata
                     # provenance: compute_survey_metadata expects the ORIGINAL
@@ -1487,7 +1492,7 @@ class _StaggeredTripleDiffEngineMixin:
                     context_label=context_label,
                     diagnostics_out=diag,
                 )
-                _check_propensity_diagnostics(pscore, self.pscore_trim)
+                _check_propensity_diagnostics(pscore, self.pscore_trim, weights=survey_weights)
                 # Zero-fill NaN coefficients (from rank-deficient columns)
                 # before caching, so cache reuse doesn't propagate NaN.
                 # Cache alongside EPV diagnostics for replay on cache hits.

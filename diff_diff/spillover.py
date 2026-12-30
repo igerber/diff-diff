@@ -48,8 +48,10 @@ from diff_diff.results import SpilloverDiDResults
 from diff_diff.two_stage import _compute_gmm_corrected_meat, _LSMRUnconvergedError
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
     _iterative_fe_solve,
     last_pre_event_time,
+    outcome_scale,
     resolve_tail_df,
     safe_inference,
     validate_anticipation,
@@ -845,6 +847,17 @@ def _build_event_study_design(
     return X_2, kept_col_names, kept_col_meta, rectangular_grid, n_obs_per_col
 
 
+def _average_weights(
+    kept_col_meta: List[Tuple[str, Optional[str], int]], share_source: np.ndarray
+) -> np.ndarray:
+    """Weights of the stage-2 columns in the headline: the shares of the treated units'
+    event times after treatment (NaN if they hold no observations), 0 for the others."""
+    post = np.array([s == "direct" and k >= 0 for s, _, k in kept_col_meta], dtype=bool)
+    shares = np.where(post, np.asarray(share_source, dtype=np.float64), 0.0)
+    total = shares.sum()
+    return shares / total if total > 0 else np.where(post, np.nan, 0.0)
+
+
 def _extract_event_study_results(
     *,
     coef: np.ndarray,
@@ -857,6 +870,8 @@ def _extract_event_study_results(
     df_resid: Optional[float],
     alpha: float,
     ring_labels: List[str],
+    screen: RoundingScreen,
+    average_variance: float,
     weight_sum_per_col: Optional[np.ndarray] = None,
 ) -> Tuple[
     float,
@@ -885,11 +900,13 @@ def _extract_event_study_results(
       reference period as ``(0.0, 0.0)``).
 
     Scalar ``att`` uses share-weighted aggregation on post-treatment
-    ``tau_k`` with SE from linear-combination inference on the
-    corresponding vcov submatrix. When ``weight_sum_per_col`` is supplied
+    ``tau_k``; ``average_variance`` is its variance. When ``weight_sum_per_col`` is supplied
     (Wave E.1 survey path), the per-horizon shares are SURVEY-WEIGHT
     TOTALS (consistent with the WLS horizon coefficients); otherwise
     shares are raw observation counts (Wave C sample-share rule).
+
+    ``screen`` withholds standard errors at the rounding level of the outcome. The
+    average is judged on its own.
     """
     # Per-coefficient inference dict keyed by (series, ring_label, k).
     per_coef: Dict[Tuple[str, Optional[str], int], Dict[str, Any]] = {}
@@ -900,6 +917,11 @@ def _extract_event_study_results(
         else:
             se_i = float("nan")
         t_i, p_i, ci_i = safe_inference(coef_i, se_i, alpha=alpha, df=df_resid)
+        se_i, t_i, p_i, ci_i = (
+            screen.scalar("event", se_i, t_i, p_i, ci_i, key=k)
+            if series == "direct"
+            else screen.scalar("ring", se_i, t_i, p_i, ci_i, key=f"{ring_label} at event time {k}")
+        )
         per_coef[(series, ring_label, k)] = {
             "coef": coef_i,
             "se": se_i,
@@ -1046,8 +1068,7 @@ def _extract_event_study_results(
             }
 
     # Scalar att via share-weighted average over post-treatment treated-unit
-    # coefficients (k >= 0), the total effects on treated units. SE via linear-combination on the vcov submatrix
-    # of those kept columns.
+    # coefficients (k >= 0), the total effects on treated units.
     #
     # Wave E.1: when `weight_sum_per_col` is provided (survey-design path),
     # the per-horizon share weights are SURVEY-WEIGHT TOTALS rather than
@@ -1069,8 +1090,7 @@ def _extract_event_study_results(
     ]
     if post_direct_indices and vcov is not None:
         share_source = weight_sum_per_col if weight_sum_per_col is not None else n_obs_per_col
-        n_obs_post = np.array([share_source[i] for i in post_direct_indices], dtype=np.float64)
-        total_post_obs = n_obs_post.sum()
+        weights = _average_weights(kept_col_meta, share_source)[post_direct_indices]
         coefs_post = np.array([coef[i] for i in post_direct_indices], dtype=np.float64)
         has_nan_post = bool(np.any(~np.isfinite(coefs_post)))
         if has_nan_post:
@@ -1086,12 +1106,9 @@ def _extract_event_study_results(
             )
             att = float("nan")
             att_se = float("nan")
-        elif total_post_obs > 0:
-            weights = n_obs_post / total_post_obs
+        elif np.isfinite(weights).all():
             att = float(np.sum(weights * coefs_post))
-            vcov_subset = vcov[np.ix_(post_direct_indices, post_direct_indices)]
-            var_att = float(weights @ vcov_subset @ weights)
-            att_se = float(np.sqrt(max(var_att, 0.0))) if np.isfinite(var_att) else float("nan")
+            att_se = float(np.sqrt(max(average_variance, 0.0)))
         else:
             att = float("nan")
             att_se = float("nan")
@@ -1099,6 +1116,7 @@ def _extract_event_study_results(
         att = float("nan")
         att_se = float("nan")
     att_t, att_p, att_ci = safe_inference(att, att_se, alpha=alpha, df=df_resid)
+    att_se, att_t, att_p, att_ci = screen.scalar("overall", att_se, att_t, att_p, att_ci)
 
     # Coefficients dict — name → value for every kept stage-2 coefficient.
     coefficients_full: Dict[str, float] = {}
@@ -1445,7 +1463,7 @@ def _convert_treatment_to_first_treat(
 # max_iter aligned to the shared 10,000 convention (the R fixest/pyfixest
 # budget; historical local cap was 100 - see the SpilloverDiD REGISTRY note).
 _FE_ITER_MAX = 10_000
-_FE_ITER_TOL = 1e-10
+_FE_ITER_TOL = 1e-10  # the solver stops later where the outcome is small
 
 
 def _check_omega_0_connectivity(
@@ -1572,8 +1590,8 @@ def _iterative_fe_subset(
     extraction — and delegates the iteration, the zero-weight NaN-FE
     convention, and the ``warn_if_not_converged`` non-convergence signal
     to the shared engine. Per sweep the shared engine computes the
-    identical group means and convergence metric as the historical local
-    loop (converged fits are bit-identical); the iteration budget is the
+    identical group means as the historical local loop, with a stricter
+    stop; the iteration budget is the
     shared ``max_iter=10_000`` convention (see the SpilloverDiD REGISTRY
     note), superseding the historical local cap of 100.
 
@@ -2566,6 +2584,7 @@ class SpilloverDiD(BaseEstimator):
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
             _validate_unit_constant_survey,
+            _warn_lonely_implicit_psu,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -3531,6 +3550,11 @@ class SpilloverDiD(BaseEstimator):
                 "PSU), or use `conley_lag_cutoff=0` (cross-sectional "
                 "spatial HAC)."
             )
+        if resolved_survey_fit is not None and self.vcov_type == "conley":
+            # Without a PSU, the sandwich of each period takes that period's
+            # rows, one per unit, as PSUs.
+            _first_rows = np.flatnonzero(~data[unit].duplicated())
+            _warn_lonely_implicit_psu(resolved_survey_fit.subset_to_units_by_row_idx(_first_rows))
 
         # Derive the Wave D variance mode from the PUBLIC contract:
         #   - vcov_type="conley"          → "conley" (Conley spatial-HAC + GMM)
@@ -3598,6 +3622,44 @@ class SpilloverDiD(BaseEstimator):
             conley_unit_for_meat = _conley_unit_arg
             score_pad_mask_arg = None
 
+        # Bread sandwich: A_22^{-1} = (X_2' W X_2)^{-1} via the shared rank-guarded
+        # generalized inverse `_rank_guarded_inv` (column-drop on a near-singular
+        # Gram + UserWarning; dropped coordinates are NaN'd in the vcov below).
+        # Wave E.1 adds the W diagonal under the survey path so the bread aligns
+        # with the WLS gamma / weighted Psi construction in the meat helper.
+        if survey_weights_fit is not None:
+            A_22_kept = X_2_kept.T @ (X_2_kept * survey_weights_fit[:, None])
+        else:
+            A_22_kept = X_2_kept.T @ X_2_kept
+        # np.linalg.solve only raises on an *exactly* singular Gram; a *near*-
+        # singular A_22 would otherwise flow a garbage inverse (~1e13) into the
+        # SE. `_rank_guarded_inv` truncates redundant directions on the
+        # equilibrated Gram -> finite SE on the identified subspace (NaN at
+        # rank 0). A_22_kept is already
+        # column-dropped upstream; this is the within-kept near-singular guard
+        # (its rank-0 all-NaN return composes with the (k,k) re-inflation below).
+        bread_kept, n_dropped, _, dropped = _rank_guarded_inv(A_22_kept, return_dropped=True)
+        if n_dropped:
+            warnings.warn(
+                "SpilloverDiD GMM bread: A_22 = X_2' W X_2 is rank-deficient; "
+                "rank-reducing to a finite SE on the identified subspace "
+                f"({n_dropped} redundant direction(s) dropped, NaN if rank 0).",
+                UserWarning,
+                stacklevel=2,
+            )
+        # The headline of an event study is a combination of the coefficients. Its variance
+        # comes from its own scores, because in `vcov` event times that cancel leave rounding.
+        average_contrast: Optional[np.ndarray] = None
+        if event_study_meta is not None:
+            share_source = event_study_meta["weight_sum_per_col"]
+            if share_source is None:
+                share_source = event_study_meta["n_obs_per_col"]
+            average = _average_weights(event_study_meta["kept_col_meta"], share_source)
+            unidentified = ~kept_col_mask
+            unidentified[np.flatnonzero(kept_col_mask)[dropped]] = True
+            if np.isfinite(average).all() and not average[unidentified].any():
+                average_contrast = bread_kept @ average[kept_col_mask]
+
         # Compute the GMM-corrected meat (Psi' K Psi). Caller-side bread
         # sandwich below mirrors `TwoStageDiD._compute_gmm_variance`
         # at `two_stage.py:1763-1791`. Wave E.1 passes survey_weights +
@@ -3630,35 +3692,16 @@ class SpilloverDiD(BaseEstimator):
                 survey_weights=survey_weights_fit_gamma,
                 resolved_survey=resolved_survey_fit,
                 score_pad_mask=score_pad_mask_arg,
+                contrast=average_contrast,
             )
         except _LSMRUnconvergedError:
             meat_kept = np.full((X_2_kept_gamma.shape[1], X_2_kept_gamma.shape[1]), np.nan)
+            average_contrast = None
+        average_variance = float("nan")
+        if average_contrast is not None:
+            average_variance = float(meat_kept[-1, -1])
+            meat_kept = meat_kept[:-1, :-1]
 
-        # Bread sandwich: A_22^{-1} = (X_2' W X_2)^{-1} via the shared rank-guarded
-        # generalized inverse `_rank_guarded_inv` (column-drop on a near-singular
-        # Gram + UserWarning; dropped coordinates are NaN'd in the vcov below).
-        # Wave E.1 adds the W diagonal under the survey path so the bread aligns
-        # with the WLS gamma / weighted Psi construction in the meat helper.
-        if survey_weights_fit is not None:
-            A_22_kept = X_2_kept.T @ (X_2_kept * survey_weights_fit[:, None])
-        else:
-            A_22_kept = X_2_kept.T @ X_2_kept
-        # np.linalg.solve only raises on an *exactly* singular Gram; a *near*-
-        # singular A_22 would otherwise flow a garbage inverse (~1e13) into the
-        # SE. `_rank_guarded_inv` truncates redundant directions on the
-        # equilibrated Gram -> finite SE on the identified subspace (NaN at
-        # rank 0). A_22_kept is already
-        # column-dropped upstream; this is the within-kept near-singular guard
-        # (its rank-0 all-NaN return composes with the (k,k) re-inflation below).
-        bread_kept, n_dropped, _, dropped = _rank_guarded_inv(A_22_kept, return_dropped=True)
-        if n_dropped:
-            warnings.warn(
-                "SpilloverDiD GMM bread: A_22 = X_2' W X_2 is rank-deficient; "
-                "rank-reducing to a finite SE on the identified subspace "
-                f"({n_dropped} redundant direction(s) dropped, NaN if rank 0).",
-                UserWarning,
-                stacklevel=2,
-            )
         vcov_kept = bread_kept @ meat_kept @ bread_kept
         # A within-kept dropped (unidentified) coefficient is zero-filled in
         # bread_kept, which would report se=0; NaN its row/col so per-coef SE is
@@ -3736,6 +3779,8 @@ class SpilloverDiD(BaseEstimator):
             else None
         )
 
+        screen = RoundingScreen(outcome_scale([y_full[survey_finite_mask]]))
+
         # Step 16b: branch on event_study mode for result extraction.
         att_dynamic_df: Optional[pd.DataFrame] = None
         event_study_effects_dict: Optional[Dict[int, Dict[str, Any]]] = None
@@ -3764,6 +3809,8 @@ class SpilloverDiD(BaseEstimator):
                 df_resid=df_for_inference,
                 alpha=self.alpha,
                 ring_labels=ring_labels,
+                screen=screen,
+                average_variance=average_variance,
                 weight_sum_per_col=event_study_meta.get("weight_sum_per_col"),
             )
             reference_period_used = event_study_meta["ref_period"]
@@ -3783,6 +3830,7 @@ class SpilloverDiD(BaseEstimator):
             tau_t, tau_p, tau_ci = safe_inference(
                 tau_total, tau_se, alpha=self.alpha, df=df_for_inference
             )
+            tau_se, tau_t, tau_p, tau_ci = screen.scalar("overall", tau_se, tau_t, tau_p, tau_ci)
 
             # Per-ring inference.
             ring_rows = []
@@ -3795,6 +3843,9 @@ class SpilloverDiD(BaseEstimator):
                     else float("nan")
                 )
                 t_j, p_j, ci_j = safe_inference(coef_j, se_j, alpha=self.alpha, df=df_for_inference)
+                se_j, t_j, p_j, ci_j = screen.scalar(
+                    "ring", se_j, t_j, p_j, ci_j, key=ring_labels[j]
+                )
                 ring_rows.append(
                     {
                         "ring": ring_labels[j],
@@ -3923,6 +3974,8 @@ class SpilloverDiD(BaseEstimator):
             ),
             n_strata=resolved_survey_fit.n_strata if resolved_survey_fit is not None else None,
         )
+        result._headline_se_withheld = ("overall", None) in screen.withheld
+        screen.warn("SpilloverDiD", ["overall", "event", "ring"])
         self.results_ = result
         self.is_fitted_ = True
         return result

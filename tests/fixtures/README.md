@@ -188,6 +188,16 @@ their inference leaves after its `--check` had reproduced every arm on the
 pre-fix source under both backends. The group rows, the point estimates and the
 analytic section did not move.
 
+**ImputationDiD and TwoStageDiD first-stage re-baseline
+(`provenance.rebaselines["first_stage_stop"]`).** The first stage of both estimators
+now iterates further, which moves point estimates by up to about 2e-11, towards the
+exact least-squares solution, and the standard errors computed from them (replicate
+weights, bootstrap, ImputationDiD's variance) by as little.
+`tests/_recapture_v4_imputation_oracles.py` rewrote those leaves and their t-statistics
+after its `--check` had reproduced the estimates and inference of every arm on the
+pre-change source under both backends. Counts, degrees of freedom and the event-study
+covariance did not change; the contract tests compare them. It refuses a move above 1e-10 and any change of a label or null. The `replicate_cohort_zero` arms, which no test reads, are untouched.
+
 ## `v4_twfe_event_study_oracles.json` - TWFE event-study decoupling oracles (4.0 PR 4c-i)
 
 Numeric reference for `tests/test_twfe_event_study_decoupling.py`, captured by

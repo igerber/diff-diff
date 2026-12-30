@@ -266,7 +266,9 @@ def _parallel_trends_step(staggered: bool = False) -> Dict[str, Any]:
         code=(
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(data, outcome='y', time='period',\n"
-            "                           treatment_group='treated')"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
+            "                           unit='unit_id')  # unit=: panel data only"
         ),
         step_name="parallel_trends",
     )
@@ -353,6 +355,41 @@ def _covariates_step() -> Dict[str, Any]:
 # Per-type handlers — each returns (steps, warnings)
 # ---------------------------------------------------------------------------
 def _handle_did(results: Any):
+    is_survey = getattr(results, "survey_metadata", None) is not None
+    if is_survey:
+        trends_code = (
+            "# check_parallel_trends cannot use survey weights. Refit on the periods before\n"
+            "# treatment, as if treatment had begun at one of them; the effect should be near 0:\n"
+            "# subpopulation() keeps the PSUs that have no rows before treatment\n"
+            "design_before, before = design.subpopulation(\n"
+            "    data, data['period'] < first_treated_period)  # the design of your fit\n"
+            "assert 'placebo_post' not in data, 'use another name in the lines below'\n"
+            "before = before.assign(placebo_post=(before['period'] >= placebo_period).astype(int))\n"
+            "# other_args holds every other argument of your fit, or the placebo is a different model:\n"
+            "# dict(unit=..., covariates=[...], fixed_effects=[...], absorb=[...]), or dict() if none.\n"
+            "# If it used formula=, leave that out and list its control variables under covariates.\n"
+            "placebo = estimator.fit(before, outcome='y', treatment='treated',\n"
+            "                        post='placebo_post', survey_design=design_before, **other_args)\n"
+            "print(placebo.att, placebo.conf_int)"
+        )
+    else:
+        # As in the reports: the check allows for the same dependence as the fit.
+        name = getattr(results, "cluster_name", None)
+        cluster = "" if name is None else f", cluster={name!r}"
+        note = ""
+        if getattr(results, "vcov_type", None) == "conley":
+            cluster = ", cluster='region_id'"
+            note = (
+                "# The check has no spatial (Conley) variance. Cluster by regions that are\n"
+                "# large enough to be independent of each other:\n"
+            )
+        trends_code = note + (
+            "from diff_diff import check_parallel_trends\n"
+            "pt = check_parallel_trends(data, outcome='y', time='period',\n"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2],  # your periods before treatment\n"
+            f"                           unit='unit_id'{cluster})  # unit=: panel data only"
+        )
     steps = [
         _step(
             baker_step=3,
@@ -361,14 +398,12 @@ def _handle_did(results: Any):
                 "Parallel trends is the core identifying assumption. "
                 "Insignificant pre-trends do NOT prove it holds."
             ),
-            code=(
-                "from diff_diff import check_parallel_trends\n"
-                "pt = check_parallel_trends(data, outcome='y', time='period',\n"
-                "                           treatment_group='treated')"
-            ),
+            code=trends_code,
             step_name="parallel_trends",
         ),
-        _placebo_step(),  # valid: basic 2x2 DiD with binary time
+        # Valid: basic 2x2 DiD with binary time. The battery takes no survey design; the
+        # placebo refit of step 3 stands in for it.
+        *([] if is_survey else [_placebo_step()]),
         _step(
             baker_step=4,
             label="Check if data is actually staggered",
@@ -1720,7 +1755,7 @@ def _handle_had_event_study(results: Any):
                 "Pre-period placebo horizons (event_times <= -2) should be "
                 "near zero - large pre-period coefficients flag a "
                 "parallel-trends or anticipation problem. The anchor "
-                "horizon e = -1 is excluded by construction."
+                "(the last pre-period) is excluded by construction."
             ),
             code=(
                 "import numpy as np\n"
@@ -1925,7 +1960,8 @@ def _handle_cic(results: Any):
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(source_panel, outcome='y',\n"
             "                           time='period',\n"
-            "                           treatment_group='treated')"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2])  # your periods before treatment"
         )
     else:
         s3_why = (
@@ -1954,7 +1990,8 @@ def _handle_cic(results: Any):
             "from diff_diff import check_parallel_trends\n"
             "pt = check_parallel_trends(source_panel, outcome='y',\n"
             "                           time='period',\n"
-            "                           treatment_group='treated')\n"
+            "                           treatment_group='treated',\n"
+            "                           pre_periods=[0, 1, 2])  # your periods before treatment\n"
             "# a mean-trend break here is NOT by itself evidence against CiC"
         )
 

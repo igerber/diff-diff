@@ -482,6 +482,11 @@ class LWDiD(BaseEstimator):
         over cells only if they all have the same units.
         'hc2': leverage-corrected (u_i^2 / (1-h_ii))
         'hc3': jackknife-style leverage correction (u_i^2 / (1-h_ii)^2)
+        With covariates, every option but 'classical' counts the sampling error
+        of the treated units' covariate mean, at which the ATT is evaluated.
+        'classical' takes the covariates as fixed: its interval is for the ATT at
+        the mean of this sample, and is too narrow for the population ATT when
+        the effect depends on the covariates.
         The full set applies to ``estimation_method='reg'`` only:
         'ipw'/'dr'/'psm' accept 'hc1' alone (the influence-function
         variance on ipw/dr; psm reports NaN inference - see below).
@@ -3137,6 +3142,7 @@ class LWDiD(BaseEstimator):
         n_params: int,
         cluster_ids: Optional[np.ndarray],
         coef_index: int = 1,
+        adjustment: Optional[Tuple[float, Any]] = None,
     ) -> np.ndarray:
         r"""Influence contributions for the OLS treatment coefficient.
 
@@ -3145,6 +3151,8 @@ class LWDiD(BaseEstimator):
         remaps it when solve_ols dropped columns (fix-wave WS8: computing
         the bread/leverage on the full-width design while only the df
         moved left the influence function describing a min-norm fit).
+        ``adjustment`` is the result of :meth:`_score_adjustment` for this
+        design, for callers that need several coefficients.
 
         The asymptotically linear representation of :math:`\hat\tau` is
         :math:`\psi_i = e_2' (X'X)^{-1} x_i \varepsilon_i`. Each variance
@@ -3158,46 +3166,60 @@ class LWDiD(BaseEstimator):
         covariance between staggered cells that merely share control units.
         """
         basis = X @ xtx_inv[:, coef_index]
-        dof = max(n_obs - n_params, 1)
         psi = basis * residuals
 
-        if cluster_ids is not None:
-            n_clusters = len(np.unique(cluster_ids))
-            if n_clusters > 1:
-                cr1 = (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / dof)
-                return psi * float(np.sqrt(cr1))
-            # Degenerate single-cluster fallback that solve_ols resolves
-            # to hc1.
-            return psi * float(np.sqrt(n_obs / dof))
-
-        if self.vcov_type == "classical":
+        if cluster_ids is None and self.vcov_type == "classical":
             # Homoskedastic magnitude: sum_i sigma^2 (x_i' a)^2 = sigma^2
             # (X'X)^{-1}_22, the textbook OLS variance. The contributions are
             # the residual-based psi rescaled to that magnitude, so a single
             # cell reproduces the classical SE exactly while cross-cell
             # products retain the unit-level residual dependence.
-            sigma = float(np.sqrt(float(residuals @ residuals) / dof))
+            sigma = float(np.sqrt(float(residuals @ residuals) / max(n_obs - n_params, 1)))
             target = sigma * float(np.sqrt(float(basis @ basis)))
             norm = float(np.sqrt(float(psi @ psi)))
             if norm > 0.0 and np.isfinite(norm):
                 return psi * (target / norm)
             return psi
 
+        if adjustment is None:
+            adjustment = self._score_adjustment(X, xtx_inv, n_obs, n_params, cluster_ids)
+        factor, divisor = adjustment
+        return psi * factor / divisor
+
+    def _score_adjustment(
+        self,
+        X: np.ndarray,
+        xtx_inv: np.ndarray,
+        n_obs: int,
+        n_params: int,
+        cluster_ids: Optional[np.ndarray],
+    ) -> Tuple[float, Any]:
+        """Factor and row divisor of the robust variances, the same for every coefficient."""
+        dof = max(n_obs - n_params, 1)
+        if cluster_ids is not None:
+            n_clusters = len(np.unique(cluster_ids))
+            if n_clusters > 1:
+                cr1 = (n_clusters / (n_clusters - 1)) * ((n_obs - 1) / dof)
+                return float(np.sqrt(cr1)), 1.0
+            # Degenerate single-cluster fallback that solve_ols resolves
+            # to hc1.
+            return float(np.sqrt(n_obs / dof)), 1.0
+
         if self.vcov_type in ("hc2", "hc3"):
             raw_leverage = np.sum((X @ xtx_inv) * X, axis=1)
-            if self.vcov_type in ("hc2", "hc3") and np.any(raw_leverage >= 1.0 - 1e-8):
+            if np.any(raw_leverage >= 1.0 - 1e-8):
                 # Match the shared HC2/HC3 covariance guard. Keep this
                 # safeguard when reconstructing influence contributions so
                 # aggregate inference cannot reuse a finite vector from a
                 # design whose covariance is unavailable.
-                return np.full_like(psi, np.nan)
+                return 1.0, np.nan
             leverage = np.clip(raw_leverage, 0.0, 1.0 - 1e-10)
             if self.vcov_type == "hc2":
-                return psi / np.sqrt(1.0 - leverage)
-            return psi / (1.0 - leverage)
+                return 1.0, np.sqrt(1.0 - leverage)
+            return 1.0, 1.0 - leverage
 
         # hc1
-        return psi * float(np.sqrt(n_obs / dof))
+        return float(np.sqrt(n_obs / dof)), 1.0
 
     def _moment_influence(
         self,
@@ -3242,6 +3264,10 @@ class LWDiD(BaseEstimator):
         both N_treated > K+1 and N_control > K+1, unless ``separate_slopes``
         says whether to include it.
 
+        With the interaction, the ATT depends on X_bar_1, which is estimated
+        too. The variance includes that (:meth:`_add_covariate_mean`), except
+        with ``vcov_type="classical"``, which takes the covariates as fixed.
+
         Parameters
         ----------
         y : ndarray of shape (n,)
@@ -3270,6 +3296,7 @@ class LWDiD(BaseEstimator):
         """
         # Build design matrix: [intercept, treatment, controls, interaction]
         parts = [np.ones((n_obs, 1)), treatment.reshape(-1, 1)]
+        interaction = None
         if controls_matrix is not None:
             parts.append(controls_matrix)
             # Add D*(X - X_bar_1) interaction term when sample sizes permit
@@ -3360,19 +3387,66 @@ class LWDiD(BaseEstimator):
         used_scales[used_scales == 0] = 1.0
         X_scaled = X_used / used_scales
         xtx_inv = np.linalg.pinv(X_scaled.T @ X_scaled) / np.outer(used_scales, used_scales)
-        influence = self._finalize_influence(
-            self._ols_treatment_influence(
+
+        adjustment = self._score_adjustment(X_used, xtx_inv, n_obs, n_params_effective, cluster_ids)
+
+        def score(index: int) -> np.ndarray:
+            return self._ols_treatment_influence(
                 X_used,
                 xtx_inv,
                 residuals,
                 n_obs,
                 n_params_effective,
                 cluster_ids,
-                coef_index=coef_index,
-            ),
-            se,
-        )
+                coef_index=index,
+                adjustment=adjustment,
+            )
+
+        treatment_score = score(coef_index)
+        if interaction is not None and self.vcov_type != "classical" and np.isfinite(se):
+            slopes = np.nan_to_num(coefs[-interaction.shape[1] :])  # a dropped column is NaN
+            scores = np.column_stack([score(j) for j in range(X_used.shape[1])])
+            treatment_score, se, vcov = self._add_covariate_mean(
+                interaction @ slopes, treatment, scores, coef_index, ~nan_mask, vcov, cluster_ids
+            )
+        influence = self._finalize_influence(treatment_score, se)
         return att, se, coefs, vcov, n_params_effective, influence
+
+    @staticmethod
+    def _add_covariate_mean(
+        deviation: np.ndarray,
+        treatment: np.ndarray,
+        scores: np.ndarray,
+        coef_index: int,
+        kept: np.ndarray,
+        vcov: np.ndarray,
+        cluster_ids: Optional[np.ndarray],
+    ) -> Tuple[np.ndarray, float, np.ndarray]:
+        r"""Add the sampling error of the treated covariate mean to the ATT variance.
+
+        The ATT coefficient is the difference between the two fitted lines at
+        :math:`\bar X_1`, so treated unit i also moves it by
+        :math:`(X_i - \bar X_1)'\hat\delta / N_1` (``deviation / N_1``), with
+        :math:`\hat\delta` the interaction slopes. This is scaled as the variance of
+        a mean, by N_1/(N_1-1), or by G/(G-1) with clusters.
+
+        ``scores`` holds the influence contributions of the kept coefficients
+        (columns ``kept`` of the full design). Returns the ATT's contributions, its
+        standard error, and ``vcov`` with the ATT row and column recomputed; the
+        other coefficients do not depend on :math:`\bar X_1`.
+        """
+        from diff_diff.lwdid_staggered import _effective_influence
+
+        n_treated = int(treatment.sum())
+        n_draws = n_treated if cluster_ids is None else len(np.unique(cluster_ids))
+        scores = scores.copy()
+        scores[:, coef_index] += deviation / n_treated * np.sqrt(n_draws / (n_draws - 1))
+        summed = _effective_influence(scores, cluster_ids)
+        row = summed.T @ summed[:, coef_index]
+        vcov = vcov.copy()
+        vcov[1, kept] = row
+        vcov[kept, 1] = row
+        return scores[:, coef_index], float(np.sqrt(row[coef_index])), vcov
 
     @staticmethod
     def _draw_att(X: np.ndarray, y: np.ndarray) -> float:

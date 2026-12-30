@@ -59,6 +59,24 @@ def _usable_interior_knots(interior, d_L, d_U, degree):
     return np.array(kept)
 
 
+def _dose_quantiles(dose, probs):
+    """Quantiles of ``dose``; one that is an observed dose up to rounding is that dose.
+
+    Quantiles are interpolated, so one meant for dose 19 can come out as
+    19.000000000000004. ACRT(d) at a knot is the slope to its right, so a knot
+    just above a dose, or a grid point just below one, would give the slope to its left.
+    """
+    quantiles = np.quantile(dose, probs)
+    levels = np.unique(dose)
+    if len(levels) < 2:
+        return quantiles
+    idx = np.clip(np.searchsorted(levels, quantiles), 1, len(levels) - 1)
+    left, right = levels[idx - 1], levels[idx]
+    nearest = np.where(np.abs(left - quantiles) <= np.abs(right - quantiles), left, right)
+    tol = _SAME_KNOT_TOL * (levels[-1] - levels[0])
+    return np.where(np.abs(nearest - quantiles) <= tol, nearest, quantiles)
+
+
 def build_bspline_basis(dose, degree=3, num_knots=0):
     """
     Construct B-spline knot vector from positive dose values.
@@ -91,8 +109,9 @@ def build_bspline_basis(dose, degree=3, num_knots=0):
 
     if num_knots > 0:
         # Interior knots at evenly-spaced quantiles of dose distribution
-        probs = np.linspace(0, 1, num_knots + 2)[1:-1]
-        interior_knots = _usable_interior_knots(np.quantile(dose, probs), d_L, d_U, degree)
+        probs = np.linspace(1, num_knots, num_knots) / (num_knots + 1)
+        interior = _dose_quantiles(dose, probs)
+        interior_knots = _usable_interior_knots(interior, d_L, d_U, degree)
         if len(interior_knots) < num_knots:
             warnings.warn(
                 f"ContinuousDiD: only {len(interior_knots)} of {num_knots} interior knot(s) "
@@ -201,6 +220,11 @@ def bspline_derivative_design_matrix(x, knots, degree, include_intercept=True):
         # mathematically well-defined degenerate case (single dose value
         # means no dose variation to differentiate), handled silently.
         pass
+    elif degree == 0:
+        # A step function: its derivative is 0 between the knots and does not
+        # exist at one. ``ContinuousDiD`` withholds the slopes of such a curve
+        # and says why, so there is nothing to report here.
+        pass
     else:
         failed_basis_indices = []
         for j in range(n_basis):
@@ -267,8 +291,10 @@ def default_dose_grid(dose, lower_quantile=0.10, upper_quantile=0.99):
     positive_dose = dose[dose > 0]
     if len(positive_dose) == 0:
         return np.array([])
-    probs = np.arange(lower_quantile, upper_quantile + 0.005, 0.01)
-    return np.quantile(positive_dose, probs)
+    # Rounded, so that a percentile that is also a knot has the knot's probability:
+    # the two quantiles are then the same dose, also between two observed doses.
+    probs = np.round(np.arange(lower_quantile, upper_quantile + 0.005, 0.01), 12)
+    return _dose_quantiles(positive_dose, probs)
 
 
 # ----------------------------------------------------------------------

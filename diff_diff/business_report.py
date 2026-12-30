@@ -64,6 +64,8 @@ from diff_diff.diagnostic_report import (
     DiagnosticReport,
     DiagnosticReportResults,
     _grid_end_clause,
+    _sensitivity_interval_owner,
+    _sensitivity_subject,
     _small_group_caution,
     _untiered_breakdown_sentence,
     _zero_clause,
@@ -158,6 +160,8 @@ class BusinessReport:
         Raw panel + column names forwarded to the auto-constructed
         ``DiagnosticReport`` so data-dependent checks (2x2 PT on simple
         DiD, Bacon-from-scratch, EfficientDiD Hausman pretest) can run.
+        With panel data pass ``unit``, so that the 2x2 PT check clusters by it
+        (or by the cluster column of the fit).
     survey_design : SurveyDesign, optional
         The ``SurveyDesign`` object used to fit a survey-weighted
         estimator. Forwarded to the auto-constructed ``DiagnosticReport``
@@ -194,6 +198,13 @@ class BusinessReport:
         ``diagnostics=`` object; if that object carries one and this
         keyword is passed too, the two must describe the same
         reconciliation (``ValueError`` otherwise).
+    pre_periods : list, optional
+        The periods before treatment, forwarded to the auto-constructed
+        ``DiagnosticReport`` for the 2x2 PT check of a ``DiDResults``. That
+        result does not store when treatment began, so without ``pre_periods``
+        or ``first_treat`` the check is inconclusive. ``pre_periods`` wins if
+        both are given. Like the column names, it has no effect when
+        ``diagnostics=`` is given.
     """
 
     def __init__(
@@ -219,6 +230,7 @@ class BusinessReport:
         survey_design: Optional[Any] = None,
         precomputed: Optional[Dict[str, Any]] = None,
         design_reconciliation: Optional[Any] = None,
+        pre_periods: Optional[List[Any]] = None,
     ):
         # The unified event-study container (row M-092) is rejected
         # explicitly: BusinessReport's headline schema is SCALAR
@@ -391,6 +403,7 @@ class BusinessReport:
         self._dr_unit = unit
         self._dr_time = time
         self._dr_first_treat = first_treat
+        self._dr_pre_periods = pre_periods
         # Round-40 P1 CI review on PR #318: survey-backed fits need
         # the ``SurveyDesign`` threaded through to the auto-constructed
         # DR so Bacon decomposition is fit-faithful and the 2x2 PT
@@ -546,6 +559,7 @@ class BusinessReport:
             unit=self._dr_unit,
             time=self._dr_time,
             first_treat=self._dr_first_treat,
+            pre_periods=self._dr_pre_periods,
             survey_design=self._dr_survey_design,
             design_reconciliation=self._design_reconciliation_arg,
         )
@@ -737,6 +751,11 @@ class BusinessReport:
             and att is not None
             and se is not None
         ):
+            _ci_available = (
+                ci is not None
+                and len(ci) == 2
+                and all(b is not None and np.isfinite(b) for b in ci)
+            )
             inference_method = getattr(r, "inference_method", "analytical")
             if inference_method == "wild_bootstrap":
                 inference_label = "wild cluster bootstrap"
@@ -744,7 +763,11 @@ class BusinessReport:
                 inference_method == "bootstrap" or getattr(r, "bootstrap_results", None) is not None
             ):
                 inference_label = "bootstrap"
-            elif getattr(r, "bootstrap_distribution", None) is not None:
+            elif (
+                getattr(r, "bootstrap_distribution", None) is not None
+                # Always a bootstrap; the draws are gone when the SE was withheld.
+                or type(r).__name__ == "TROPResults"
+            ):
                 inference_label = "bootstrap"
             elif getattr(r, "variance_method", None) in {"bootstrap", "jackknife", "placebo"}:
                 variance_method = getattr(r, "variance_method", None)
@@ -755,17 +778,10 @@ class BusinessReport:
                     "df_survey",
                     getattr(getattr(r, "survey_metadata", None), "df_survey", None),
                 )
-                # Whether the fit stored an interval and a p-value, from the
-                # extracted headline (``ci`` / ``p``), and whether its
-                # variance comes from replicate weights.
+                # Whether the variance comes from replicate weights.
                 _replicate = (
                     getattr(getattr(r, "survey_metadata", None), "replicate_method", None)
                     is not None
-                )
-                _ci_available = (
-                    ci is not None
-                    and len(ci) == 2
-                    and all(b is not None and np.isfinite(b) for b in ci)
                 )
                 _zero_df = isinstance(df_survey, (int, float)) and df_survey == 0
                 # A rank-one replicate design stores ``df_survey = None``.
@@ -790,7 +806,7 @@ class BusinessReport:
                 else:
                     # Ordinary analytical fit with a finite but unexposed
                     # ``df`` (``DifferenceInDifferences`` / most staggered
-                    # estimators / TROP). We cannot
+                    # estimators). We cannot
                     # reproduce the t-quantile without the fit's ``df``.
                     inference_label = "analytical (native degrees of freedom)"
 
@@ -810,6 +826,12 @@ class BusinessReport:
                     f"confidence interval: this fit has {inference_label} "
                     "inference with zero degrees of freedom, so no confidence "
                     "interval is available at any level. " + _significance_clause
+                )
+            elif not _ci_available:
+                alpha_override_caveat = (
+                    f"Requested alpha ({phrasing_alpha:.2f}) cannot produce a "
+                    f"confidence interval: this fit uses {inference_label} inference "
+                    "and stored no confidence interval. " + _significance_clause
                 )
             else:
                 alpha_override_caveat = (
@@ -845,11 +867,15 @@ class BusinessReport:
             and np.isfinite(p)
             and (phrasing_alpha - 0.01) < p < (phrasing_alpha + 0.001)
         )
-        # Use DR-computed breakdown_M if available for quick reference.
+        # Use DR-computed breakdown_M if available for quick reference, unless
+        # it belongs to another average than the headline.
         breakdown_M: Optional[float] = None
         if dr_schema:
             sens_section = dr_schema.get("sensitivity") or {}
-            if sens_section.get("status") == "ran":
+            if (
+                sens_section.get("status") == "ran"
+                and sens_section.get("target_is_headline") is not False
+            ):
                 breakdown_M = sens_section.get("breakdown_M")
 
         return {
@@ -1195,6 +1221,9 @@ def _lift_sensitivity(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "status": "computed",
         "method": sens.get("method"),
         "breakdown_M": sens.get("breakdown_M"),
+        "original_estimate": sens.get("original_estimate"),
+        "target_label": sens.get("target_label"),
+        "target_is_headline": sens.get("target_is_headline"),
         "conclusion": sens.get("conclusion"),
         "grid": sens.get("grid"),
     }
@@ -2060,26 +2089,33 @@ def _build_caveats(
         if sens.get("status") == "ran":
             bkd = sens.get("breakdown_M")
             untiered = _untiered_breakdown_sentence(sens) if bkd is not None else None
+            tentative = "that target" if sens.get("target_is_headline") is False else "the headline"
             if untiered is not None:
                 if bkd == 0:
                     caveats.append(
                         {
                             "severity": "warning",
                             "topic": "sensitivity_fragility",
-                            "message": f"HonestDiD: {untiered} Treat the headline as tentative.",
+                            "message": f"HonestDiD: {untiered} Treat {tentative} as tentative.",
                         }
                     )
             elif isinstance(bkd, (int, float)) and bkd < 0.5:
+                other_target = _sensitivity_interval_owner(sens)
+                owner = (
+                    f"confidence interval{other_target}"
+                    if other_target
+                    else "result's confidence interval"
+                )
                 caveats.append(
                     {
                         "severity": "warning",
                         "topic": "sensitivity_fragility",
                         "message": (
                             f"HonestDiD breakdown value is {bkd:.2g}: the "
-                            "result's confidence interval includes zero "
+                            f"{owner} includes zero "
                             "once parallel-trends violations reach less than "
                             "half the observed pre-period variation. Treat "
-                            "the headline as tentative."
+                            f"{tentative} as tentative."
                         ),
                     }
                 )
@@ -2129,17 +2165,24 @@ def _build_caveats(
         # ``schema["warnings"]``; mirror the methodology-critical ones
         # into BR's caveat list so summary/full-report prose can surface
         # them without readers having to inspect the DR schema.
+        from diff_diff.diagnostic_report import _LATE_PRE_PERIODS
+
         for msg in dr_schema.get("warnings", []) or []:
             if not isinstance(msg, str) or not msg:
                 continue
             # Skip alpha-override and design-effect messages already
             # covered by dedicated caveats above.
             lower = msg.lower()
-            if "sensitivity:" in lower or "pretrends_power:" in lower:
+            if (
+                "sensitivity:" in lower
+                or "pretrends_power:" in lower
+                or lower.startswith("parallel_trends:")
+            ):
+                late = _LATE_PRE_PERIODS in msg
                 caveats.append(
                     {
-                        "severity": "info",
-                        "topic": "diagnostic_warning",
+                        "severity": "warning" if late else "info",
+                        "topic": "treated_pre_periods" if late else "diagnostic_warning",
                         "message": msg,
                     }
                 )
@@ -2712,7 +2755,13 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 sentences.append(_hausman_inconclusive_sentence(pt))
             else:
                 n_dropped = pt.get("n_dropped_undefined")
-                if isinstance(n_dropped, int) and n_dropped > 0:
+                if method == "slope_difference" and pt.get("reason"):
+                    sentences.append(
+                        f"The pre-trends test is inconclusive on this fit: {pt['reason']} "
+                        "Treat parallel trends as "
+                        "unassessed rather than supported."
+                    )
+                elif isinstance(n_dropped, int) and n_dropped > 0:
                     rows_word = "row" if n_dropped == 1 else "rows"
                     sentences.append(
                         f"The pre-trends test is inconclusive on this fit: "
@@ -2723,10 +2772,11 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                         "than supported."
                     )
                 else:
+                    test = "test" if method == "slope_difference" else "joint test"
                     sentences.append(
                         "The pre-trends test is inconclusive on this fit: "
-                        "pre-period inference was undefined, so the joint "
-                        "test cannot be formed. Treat parallel trends as "
+                        f"pre-period inference was undefined, so the {test} "
+                        "cannot be formed. Treat parallel trends as "
                         "unassessed rather than supported."
                     )
 
@@ -2737,6 +2787,7 @@ def _render_summary(schema: Dict[str, Any]) -> str:
     if sens.get("status") == "computed":
         bkd = sens.get("breakdown_M")
         conclusion = sens.get("conclusion")
+        subject = _sensitivity_subject(sens)
         if conclusion == "single_M_precomputed":
             grid_points = sens.get("grid") or []
             point = grid_points[0] if grid_points else {}
@@ -2746,7 +2797,8 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 if zero == "excludes zero":
                     sentences.append(
                         f"HonestDiD (single point checked): at M = {m_val:.2g}, "
-                        f"the robust confidence interval excludes zero. This is "
+                        f"the robust confidence interval{_sensitivity_interval_owner(sens)} "
+                        f"excludes zero. This is "
                         f"a point check, not a breakdown analysis — run "
                         f"HonestDiD.sensitivity_analysis() across a grid of M values "
                         f"for a full robustness claim."
@@ -2754,20 +2806,21 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                 else:
                     sentences.append(
                         f"HonestDiD (single point checked): at M = {m_val:.2g}, "
-                        f"the robust confidence interval {zero}. Run "
+                        f"the robust confidence interval{_sensitivity_interval_owner(sens)} "
+                        f"{zero}. Run "
                         f"HonestDiD.sensitivity_analysis() across a grid to find the "
                         f"breakdown value."
                     )
         elif bkd is None:
             sentences.append(
-                "HonestDiD: the result remains significant across the "
+                f"HonestDiD: {subject} remains significant across the "
                 f"full grid{_grid_end_clause(sens)}; the breakdown value was not reached."
             )
         elif _untiered_breakdown_sentence(sens) is not None:
             sentences.append(f"HonestDiD: {_untiered_breakdown_sentence(sens)}")
         elif isinstance(bkd, (int, float)) and bkd >= 1.0:
             sentences.append(
-                f"HonestDiD: the result remains significant under "
+                f"HonestDiD: {subject} remains significant under "
                 f"parallel-trends violations up to {bkd:.2g}x the observed "
                 f"pre-period variation."
             )
@@ -2788,14 +2841,14 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             smallest_failed_m = _smallest_failing_grid_m(sens)
             if smallest_failed_m is not None:
                 sentences.append(
-                    "HonestDiD: the result is fragile — the confidence "
+                    f"HonestDiD: {subject} is fragile — the confidence "
                     "interval includes zero even at the smallest M "
                     f"evaluated on the sensitivity grid (M = "
                     f"{smallest_failed_m:.2g})."
                 )
             else:
                 sentences.append(
-                    f"HonestDiD: the result is fragile — the confidence "
+                    f"HonestDiD: {subject} is fragile — the confidence "
                     f"interval includes zero once violations reach {bkd:.2g}x "
                     f"the pre-period variation."
                 )
@@ -2908,17 +2961,21 @@ def _render_summary(schema: Dict[str, Any]) -> str:
 
     # Highest-severity caveat (if any).
     caveats = schema.get("caveats", [])
-    # A design deviation already has its own sentence above; the small-sample
-    # caution qualifies the pre-trend verdict above, so it always shows, beside
-    # the first other warning.
+    # A design deviation already has its own sentence above. The small-sample
+    # caution and treated periods in the test qualify the pre-trend verdict
+    # above, so they always show, beside the first other warning.
     warning_caveats = [
         c
         for c in caveats
         if c.get("severity") == "warning" and c.get("topic") != "design_deviation"
     ]
-    small_sample = [c for c in warning_caveats if c.get("topic") == "pretrends_small_sample"]
-    others = [c for c in warning_caveats if c not in small_sample]
-    for caveat in small_sample + others[:1]:
+    on_verdict = [
+        c
+        for c in warning_caveats
+        if c.get("topic") in ("treated_pre_periods", "pretrends_small_sample")
+    ]
+    others = [c for c in warning_caveats if c not in on_verdict]
+    for caveat in on_verdict + others[:1]:
         sentences.append(f"Caveat: {caveat.get('message')}")
 
     return " ".join(s for s in sentences if s)
@@ -3007,6 +3064,8 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
             lines.append(f"- Verdict: `{verdict}` ({stat_label} unavailable{ref})")
         else:
             lines.append(f"- Verdict: `{verdict}`")
+        if method == "slope_difference" and pt.get("reason"):
+            lines.append(f"- Reason: {pt['reason']}")
         if method == "hausman":
             from diff_diff.diagnostic_report import (
                 _format_cohort_labels,
@@ -3124,6 +3183,8 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
         bkd = sens.get("breakdown_M")
         concl = sens.get("conclusion")
         lines.append(f"- Method: `{sens.get('method')}`")
+        if sens.get("target_is_headline") is False:
+            lines.append(f"- About {_sensitivity_subject(sens)}")
         if concl == "single_M_precomputed":
             grid_points = sens.get("grid") or []
             point = grid_points[0] if grid_points else {}

@@ -14,7 +14,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from diff_diff import ChangesInChanges, ChangesInChangesResults
+from diff_diff import ChangesInChanges, ChangesInChangesResults, generate_did_data
+from diff_diff.changes_in_changes import _fhat_eval
 from tests.conftest import assert_nan_inference
 
 
@@ -612,6 +613,27 @@ class TestCovariates:
         r_unc = fit_quiet(cls(n_bootstrap=0), df)
         assert r_cov.att != r_unc.att
 
+    @pytest.mark.parametrize("n_units, n_bootstrap", [(40, 0), (24, 10)])
+    @pytest.mark.parametrize("binary", [False, True])
+    def test_level_and_units_of_a_covariate_do_not_matter(self, cls, n_units, n_bootstrap, binary):
+        # Cells far below 99 observations: many taus share one fitted line (#1066).
+        df = generate_did_data(n_units=n_units, n_periods=4, seed=4)
+        df = df[df.period.isin([1, 3])].rename(columns={"outcome": "y"})
+        draw = np.random.default_rng(5).normal(size=n_units)
+        x = pd.Series((np.where(draw > 0, 1.0, 0.0) if binary else draw)[df.unit], df.index)
+        changed = [x, x + 1, 10 * x, 1e-5 * x, 3 - x, 1e6 + x]
+        est = cls(panel=True, n_bootstrap=n_bootstrap, seed=1)
+        fits = [
+            fit_quiet(est, df.assign(x=column), covariates=["x"], unit="unit")
+            for column in (changed[::5] if n_bootstrap else changed)
+        ]
+        assert np.isfinite(fits[0].se) == (n_bootstrap > 0)
+        for fit in fits[1:]:
+            np.testing.assert_allclose([fit.att, fit.se], [fits[0].att, fits[0].se], atol=1e-7)
+            np.testing.assert_allclose(
+                fit.quantile_effects["qte"], fits[0].quantile_effects["qte"], atol=1e-7
+            )
+
     def test_empty_list_behaves_as_none(self, cls):
         df = make_cov_2x2(seed=9)
         r_empty = fit_quiet(cls(n_bootstrap=0), df, covariates=[])
@@ -963,3 +985,24 @@ def test_qdid_results_alias_is_gone():
 
     assert not hasattr(diff_diff, "QDiDResults")
     assert type(fit_quiet(QDiD(n_bootstrap=0), make_2x2())) is ChangesInChangesResults
+
+
+def test_conditional_ranks_of_predictions_that_are_equal_up_to_rounding():
+    taus = np.array([0.1, 0.2, 0.3, 0.4, 0.5])
+    e = 1e-15
+    preds = np.array(
+        [
+            [1.0, 2.0 + e, 2.0, 2.0 - e, 3.0],  # tied taus in the wrong order
+            [1.0, 2.0, 2.0, 2.0, 3.0 + e],  # an outcome on the last line
+            [1.0, 2.0, 2.1, 2.2, 3.0],  # no ties
+            [1.0, 2.5, 2.2, 2.4, 3.0],  # quantiles that really cross
+            [1.0 + e, 2.0, 2.1, 2.2, 3.0],  # an outcome on the first line
+            [1.0, 2.0, 2.1, 2.2, 3.0],  # an outcome below all
+        ]
+    )
+    y = np.array([2.5, 3.0, 2.15, 2.45, 1.0, 0.5])
+    ranks = _fhat_eval(preds, taus, y, np.full(6, 1e-12))
+    # The step function lags one tau behind (see its docstring).
+    np.testing.assert_array_equal(ranks, [0.3, 0.4, 0.2, 0.3, 0.1, 0.1])
+    exact = _fhat_eval(np.round(preds, 12), taus, y)
+    np.testing.assert_array_equal(ranks, exact)

@@ -31,6 +31,7 @@ from scipy import stats
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
+    stacklevel_outside_package,
     staggered_ddd_ctor_offenders,
 )
 
@@ -1442,7 +1443,22 @@ class PowerAnalysis:
             warnings.warn(
                 f"deff={deff:.4f} < 1.0 implies net variance reduction "
                 f"(e.g., from stratification). This is valid but unusual.",
-                stacklevel=3,
+                stacklevel=stacklevel_outside_package(),
+            )
+
+    def _warn_if_wrong_direction(self, effect_size: float) -> None:
+        """Warn if a one-sided test cannot detect an effect of this sign."""
+        if (self.alternative == "less" and effect_size > 0) or (
+            self.alternative == "greater" and effect_size < 0
+        ):
+            expected = "negative" if self.alternative == "less" else "positive"
+            warnings.warn(
+                f"effect_size={effect_size} is against the direction of the test "
+                f"(alternative='{self.alternative}'), so at every sample size its power "
+                f"stays below alpha={self.alpha}. The required sample size is for a {expected} effect of "
+                f"the same size.",
+                UserWarning,
+                stacklevel=stacklevel_outside_package(),
             )
 
     @staticmethod
@@ -1589,6 +1605,8 @@ class PowerAnalysis:
         ----------
         effect_size : float
             Expected treatment effect, with its sign (negative for a decrease).
+            Against the direction of a one-sided test it gives a warning, as
+            ``required_n`` is then for an effect in that direction.
         n_treated : int
             Number of treated units.
         n_control : int
@@ -1622,6 +1640,21 @@ class PowerAnalysis:
         >>> results = pa.power(effect_size=2.0, n_treated=50, n_control=50, sigma=5.0)
         >>> print(f"Power: {results.power:.1%}")
         """
+        self._warn_if_wrong_direction(effect_size)
+        return self._power(effect_size, n_treated, n_control, sigma, n_pre, n_post, rho, deff=deff)
+
+    def _power(
+        self,
+        effect_size: float,
+        n_treated: int,
+        n_control: int,
+        sigma: float,
+        n_pre: int = 1,
+        n_post: int = 1,
+        rho: float = 0.0,
+        deff: float = 1.0,
+    ) -> PowerResults:
+        """``power()`` without the warning on ``required_n``, which the curves do not show."""
         self._validate_deff(deff)
         T = n_pre + n_post
         design = "panel" if T > 2 else "basic_did"
@@ -1630,25 +1663,11 @@ class PowerAnalysis:
             n_treated, n_control, n_pre, n_post, sigma, rho, deff=deff, design=design
         )
         se = np.sqrt(variance)
-
-        # Calculate power
-        if self.alternative == "two-sided":
-            z_alpha = stats.norm.ppf(1 - self.alpha / 2)
-            # Power = P(reject | effect) = P(|Z| > z_alpha | effect)
-            power_val = (
-                1
-                - stats.norm.cdf(z_alpha - effect_size / se)
-                + stats.norm.cdf(-z_alpha - effect_size / se)
-            )
-        elif self.alternative == "greater":
-            z_alpha = stats.norm.ppf(1 - self.alpha)
-            power_val = 1 - stats.norm.cdf(z_alpha - effect_size / se)
-        else:  # less
-            z_alpha = stats.norm.ppf(1 - self.alpha)
-            power_val = stats.norm.cdf(-z_alpha - effect_size / se)
+        power_val = self._power_from_se(effect_size, se)
 
         # Also compute MDE and required N for reference
         mde = self._compute_mde_from_se(se)
+        treat_frac = n_treated / (n_treated + n_control)
         required_n = self._compute_required_n(
             effect_size,
             sigma,
@@ -1656,9 +1675,10 @@ class PowerAnalysis:
             n_post,
             rho,
             design,
-            n_treated / (n_treated + n_control),
+            treat_frac,
             deff=deff,
         )
+        required_n = sum(self._group_sizes(required_n, treat_frac))  # as sample_size() plans
 
         return PowerResults(
             power=power_val,
@@ -1676,6 +1696,41 @@ class PowerAnalysis:
             deff=deff,
             design=design,
         )
+
+    @staticmethod
+    def _group_sizes(n_total: int, treat_frac: float) -> Tuple[int, int]:
+        """Treated and control units of a plan, each rounded up, at least 2 per group."""
+        if n_total >= MAX_SAMPLE_SIZE:  # no finite plan: keep the total
+            n_treated = min(max(2, int(np.ceil(n_total * treat_frac))), n_total - 2)
+            return n_treated, n_total - n_treated
+        # round() absorbs float noise in the products (25 * 0.28 is 7.000000000000001).
+        n_treated, n_control = (
+            max(2, int(np.ceil(round(n_total * share, 9))))
+            for share in (treat_frac, 1 - treat_frac)
+        )
+        return n_treated, n_control
+
+    def _power_from_se(self, effect_size: float, se: float) -> float:
+        """Probability that the test rejects, given the effect and its standard error."""
+        if se == 0:  # no noise (sigma=0): an effect in the direction of the test is found
+            if effect_size == 0:
+                return self.alpha
+            return float(
+                self.alternative == "two-sided"
+                or (effect_size > 0) == (self.alternative == "greater")
+            )
+        if self.alternative == "two-sided":
+            z_alpha = stats.norm.ppf(1 - self.alpha / 2)
+            # Power = P(reject | effect) = P(|Z| > z_alpha | effect)
+            return (
+                1
+                - stats.norm.cdf(z_alpha - effect_size / se)
+                + stats.norm.cdf(-z_alpha - effect_size / se)
+            )
+        z_alpha = stats.norm.ppf(1 - self.alpha)
+        if self.alternative == "greater":
+            return 1 - stats.norm.cdf(z_alpha - effect_size / se)
+        return stats.norm.cdf(-z_alpha - effect_size / se)
 
     def _compute_mde_from_se(self, se: float) -> float:
         """Compute MDE given standard error."""
@@ -1840,6 +1895,10 @@ class PowerAnalysis:
         ----------
         effect_size : float
             Treatment effect to detect.
+            For a one-sided test, give it the sign of the test: negative for
+            ``alternative="less"``, positive for ``"greater"``. The other sign
+            gives a warning, and ``required_n`` and ``power`` of the result are
+            for an effect of the same size in the direction of the test.
         sigma : float
             Standard deviation of the outcome around its group-by-period mean,
             stable differences between units included. Do not combine an SD
@@ -1870,6 +1929,7 @@ class PowerAnalysis:
         >>> print(f"Required N: {results.required_n}")
         """
         self._validate_deff(deff)
+        self._warn_if_wrong_direction(effect_size)
         T = n_pre + n_post
         design = "panel" if T > 2 else "basic_did"
 
@@ -1877,8 +1937,7 @@ class PowerAnalysis:
             effect_size, sigma, n_pre, n_post, rho, design, treat_frac, deff=deff
         )
 
-        n_treated = max(2, int(np.ceil(n_total * treat_frac)))
-        n_control = max(2, n_total - n_treated)
+        n_treated, n_control = self._group_sizes(n_total, treat_frac)
         n_total = n_treated + n_control
 
         # Compute actual power achieved
@@ -1888,8 +1947,15 @@ class PowerAnalysis:
         se = np.sqrt(variance)
         mde = self._compute_mde_from_se(se)
 
+        # The plan is for an effect of this size in the direction of the test
+        # (another sign has a warning), so its power is the one for that effect.
+        planned = effect_size
+        if self.alternative != "two-sided":
+            planned = abs(effect_size) if self.alternative == "greater" else -abs(effect_size)
+        achieved = self._power_from_se(planned, se)
+
         return PowerResults(
-            power=self.target_power,
+            power=achieved,
             mde=mde,
             required_n=n_total,
             effect_size=effect_size,
@@ -1965,7 +2031,7 @@ class PowerAnalysis:
 
         powers = []
         for es in effect_sizes:
-            result = self.power(
+            result = self._power(
                 effect_size=es,
                 n_treated=n_treated,
                 n_control=n_control,
@@ -2003,7 +2069,8 @@ class PowerAnalysis:
             with the unit effects removed and a positive ``rho``: that
             discounts the unit effects twice.
         sample_sizes : list of int, optional
-            Total sample sizes to evaluate. If None, uses sensible range.
+            Total sample sizes to evaluate, at least 4 each: a row for a smaller
+            total shows the power of 2 units per group. If None, uses sensible range.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -2028,13 +2095,16 @@ class PowerAnalysis:
         if sample_sizes is None:
             min_n = max(10, required.required_n // 4)
             max_n = required.required_n * 2
+            if max_n <= min_n:
+                min_n = 4  # a very small plan: start at 2 units per group
             sample_sizes = list(range(min_n, max_n + 1, max(1, (max_n - min_n) // 50)))
 
         powers = []
         for n in sample_sizes:
-            n_treated = max(2, int(n * treat_frac))
+            # Two units per group at least, without exceeding the labeled total
+            n_treated = max(2, min(int(n * treat_frac), n - 2))
             n_control = max(2, n - n_treated)
-            result = self.power(
+            result = self._power(
                 effect_size=effect_size,
                 n_treated=n_treated,
                 n_control=n_control,

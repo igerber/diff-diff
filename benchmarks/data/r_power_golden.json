@@ -1,6 +1,6 @@
 {
   "meta": {
-    "generated_at": "2026-05-31",
+    "generated_at": "2026-12-29",
     "r_version": "R version 4.5.2 (2025-10-31)",
     "description": "Bloom (1995) + Burlig, Preonas & Woerman (2020) parity goldens for diff-diff PowerAnalysis (analytical path). Normal-based (qnorm) MDE multiplier (D1, NOT pwr.t.test); panel variance = Burlig Eq. 2 equicorrelated case sigma^2 (1/n_T+1/n_C)(1/m+1/r)(1-rho) (D4); the 2x2 path is the m=r=1 case 2 sigma^2 (1/n_T+1/n_C)(1-rho), = Bloom at rho=0. atol=1e-9 on variance/se/mde/power; exact on required_n. Stata pcpanel cross-check intentionally omitted (no Stata); the equicorrelated DiD variance is validated empirically by the Monte-Carlo test in tests/test_methodology_power.py."
   },
@@ -63,7 +63,7 @@
         "se": 0.219089023002066,
         "mde": 0.613796568293401,
         "power": 0.626365529695951,
-        "required_n": 151
+        "required_n": 152
       }
     },
     {
@@ -107,7 +107,7 @@
         "se": 0.474341649025257,
         "mde": 1.38811586472466,
         "power": 0.35199402581685,
-        "required_n": 429
+        "required_n": 430
       }
     },
     {
@@ -129,7 +129,7 @@
         "se": 0.163299316185545,
         "mde": 0.457496950353379,
         "power": 0.451187460344997,
-        "required_n": 233
+        "required_n": 234
       }
     },
     {
@@ -151,7 +151,7 @@
         "se": 0.136626010212795,
         "mde": 0.382769410621917,
         "power": 0.593226615523771,
-        "required_n": 163
+        "required_n": 164
       }
     },
     {
@@ -173,7 +173,7 @@
         "se": 0.144913767461894,
         "mde": 0.405988268822303,
         "power": 0.788232170346087,
-        "required_n": 104
+        "required_n": 105
       }
     },
     {
@@ -195,7 +195,7 @@
         "se": 0.2,
         "mde": 0.51262062621784,
         "power": 0.888473195519659,
-        "required_n": 169
+        "required_n": 170
       }
     },
     {

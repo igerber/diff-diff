@@ -38,6 +38,7 @@ from diff_diff.survey import (
     _compute_if_variance_fast,
     _precompute_psu_scaffolding,
     _PsuScaffolding,
+    _warn_lonely_implicit_psu,
     compute_replicate_if_variance,
     compute_survey_if_variance,
 )
@@ -1716,6 +1717,7 @@ def aggregate_survey(
         replace(survey_design, lonely_psu=lonely_psu) if lonely_psu else survey_design
     )
     full_resolved = effective_design.resolve(data)
+    _warn_lonely_implicit_psu(full_resolved)
 
     # Precompute stratum/PSU scaffolding once per design.  Amortizes
     # per-cell pandas groupby + np.unique + stratum FPC lookup that
