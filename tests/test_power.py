@@ -3263,3 +3263,23 @@ def test_custom_result_extractor_warns_about_truth_based_fields():
         warnings.simplefilter("always")
         simulate_power(DifferenceInDifferences(), n_simulations=3, seed=1, progress=False)
     assert not [w for w in caught if "bias, rmse and coverage" in str(w.message)]
+
+
+@pytest.mark.parametrize("search", [simulate_mde, simulate_sample_size])
+def test_searches_do_not_repeat_the_extractor_warning(search):
+    """They return no bias, rmse or coverage, and run simulate_power many times."""
+
+    def extractor(result):
+        return (result.att, result.se, result.p_value, result.conf_int)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        search(
+            DifferenceInDifferences(),
+            result_extractor=extractor,
+            n_simulations=5,
+            max_steps=2,
+            seed=1,
+            progress=False,
+        )
+    assert not [w for w in caught if "bias, rmse and coverage" in str(w.message)]

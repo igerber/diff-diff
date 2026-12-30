@@ -2137,6 +2137,8 @@ def simulate_power(
     result_extractor: Optional[Callable] = None,
     progress: bool = True,
     survey_config: Optional[SurveyPowerConfig] = None,
+    *,
+    _search_step: bool = False,
 ) -> SimulationPowerResults:
     """
     Estimate power using Monte Carlo simulation.
@@ -2340,7 +2342,8 @@ def simulate_power(
                 "which would make bias/coverage/RMSE metrics misleading."
             )
 
-    if result_extractor is not None:
+    # simulate_mde and simulate_sample_size read only the power of each step.
+    if result_extractor is not None and not _search_step:
         warnings.warn(
             "bias, rmse and coverage compare the output of result_extractor with "
             "treatment_effect. Ignore them if it returns a statistic that does not "
@@ -3115,7 +3118,9 @@ def simulate_mde(
 
     def _power_at(effect: float) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
-        res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
+        res = simulate_power(
+            treatment_effect=effect, seed=step_seed, _search_step=True, **common_kwargs
+        )
         pwr = float(res.power)
         search_path.append({"effect_size": effect, "power": pwr})
         if progress:
@@ -3394,7 +3399,9 @@ def simulate_sample_size(
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
-            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
+            pwr = float(
+                simulate_power(n_units=n, seed=step_seed, _search_step=True, **common_kwargs).power
+            )
         except _AllLoneSidesError:
             # One unit on a side: no p-value at this n, so look at larger samples.
             if largest:
