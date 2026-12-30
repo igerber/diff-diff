@@ -2605,8 +2605,21 @@ def _compute_cr2_bm_vcov_and_dof(
     if contrasts.ndim != 2 or contrasts.shape[0] != k:
         raise ValueError(f"contrasts must have shape (k={k}, m); got {contrasts.shape}")
 
+    # Column-equilibrate the design before solving bread_matrix and taking
+    # eigendecompositions so covariates in extreme units (e.g., GDP in dollars)
+    # do not drop out of per-cluster leverages under float64 rounding (#1390).
+    diag_bread = np.diag(bread_matrix)
+    col_scales = np.where(
+        np.isfinite(diag_bread) & (diag_bread > 0),
+        np.sqrt(np.where(diag_bread > 0, diag_bread, 1.0)),
+        1.0,
+    )
+    X_s = X / col_scales[np.newaxis, :]
+    bread_s = bread_matrix / np.outer(col_scales, col_scales)
+    contrasts_s = contrasts / col_scales[:, np.newaxis]
+
     try:
-        bread_inv = np.linalg.solve(bread_matrix, np.eye(k))
+        bread_inv = np.linalg.solve(bread_s, np.eye(k))
     except np.linalg.LinAlgError as e:
         if "Singular" in str(e):
             raise ValueError(
@@ -2668,7 +2681,7 @@ def _compute_cr2_bm_vcov_and_dof(
         A_g_Xbi: Dict[Any, np.ndarray] = {}
         for gi, g in enumerate(unique_clusters):
             idx_g = cluster_idx[g]
-            X_g = X[idx_g]
+            X_g = X_s[idx_g]
             U_g = X_g @ M_U_half
             B_g = X_g @ bread_inv
             n_g = len(idx_g)
@@ -2704,10 +2717,10 @@ def _compute_cr2_bm_vcov_and_dof(
             assert cluster_scores is not None
             # Each cluster's influence first, then the square (see the CR1 kernel).
             influence = cluster_scores @ M_U
-            vcov = influence.T @ influence
+            vcov = (influence.T @ influence) / np.outer(col_scales, col_scales)
         else:
             vcov = None
-        dof_vec = _cr2_bm_dof_inner(X, A_g_Xbi, cluster_idx, M_U, contrasts)
+        dof_vec = _cr2_bm_dof_inner(X_s, A_g_Xbi, cluster_idx, M_U, contrasts_s)
         return vcov, dof_vec
 
     # --- WEIGHTED PATH (clubSandwich WLS-CR2; dense per-cluster A_g) ---
@@ -2715,7 +2728,7 @@ def _compute_cr2_bm_vcov_and_dof(
     S_W = np.zeros((k, k))
     for g in unique_clusters:
         idx_g = cluster_idx[g]
-        X_g = X[idx_g]
+        X_g = X_s[idx_g]
         S_W += X_g.T @ (X_g * (W_norm[idx_g] ** 2)[:, np.newaxis])
     MUWTWUM = M_U @ S_W @ M_U
 
@@ -2723,7 +2736,7 @@ def _compute_cr2_bm_vcov_and_dof(
     A_g_matrices: Dict[Any, np.ndarray] = {}
     for g in unique_clusters:
         idx_g = cluster_idx[g]
-        X_g = X[idx_g]
+        X_g = X_s[idx_g]
         # Asymmetric weighted hat block.
         H_gg = (X_g @ M_U @ X_g.T) * W_norm[idx_g][np.newaxis, :]
         I_g = np.eye(len(idx_g))
@@ -2741,22 +2754,22 @@ def _compute_cr2_bm_vcov_and_dof(
             u_g = residuals[idx_g]
             A_g = A_g_matrices[g]
             adjusted = A_g @ u_g
-            cluster_scores[gi] = X[idx_g].T @ (W_norm[idx_g] * adjusted)
+            cluster_scores[gi] = X_s[idx_g].T @ (W_norm[idx_g] * adjusted)
         influence = cluster_scores @ M_U
-        vcov = influence.T @ influence
+        vcov = (influence.T @ influence) / np.outer(col_scales, col_scales)
     else:
         vcov = None
 
     # --- Per-contrast Bell-McCaffrey cluster DOF (weighted: the full
     # clubSandwich P_array construction) ---
     dof_vec = _cr2_bm_dof_inner_weighted(
-        X,
+        X_s,
         A_g_matrices,
         cluster_idx,
         M_U,
         MUWTWUM,
         W_norm,
-        contrasts,
+        contrasts_s,
         w_scale=w_scale,
     )
 
@@ -3001,11 +3014,11 @@ def _cr2_bm_dof_inner(
     n_obs, k_X = X.shape
     bread_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
     abs_noise_floor = (_EPS * n_obs * k_X * max(bread_scale, 1.0)) ** 2
-    abs_degenerate = max_abs_B_arr < abs_noise_floor
+    contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
+    contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
+    scaled_max_B = max_abs_B_arr / contrast_sq_norm
+    abs_degenerate = scaled_max_B < abs_noise_floor
     if m > 1:
-        contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
-        contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
-        scaled_max_B = max_abs_B_arr / contrast_sq_norm
         max_scaled_overall = float(np.max(scaled_max_B))
         rel_degenerate = (
             scaled_max_B < 1e-10 * max_scaled_overall
@@ -3207,14 +3220,17 @@ def _cr2_bm_dof_inner_weighted(
     n_obs, k_X = X.shape
     bread_inv_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
     abs_noise_floor = (_EPS * n_obs * k_X * max(bread_inv_scale, 1.0)) ** 2
+    contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
+    contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
+    scaled_max_P = max_abs_P_arr / contrast_sq_norm
 
     if m > 1:
-        max_P_overall = float(np.max(max_abs_P_arr))
+        max_P_overall = float(np.max(scaled_max_P))
         relative_floor = 1e-10 * max_P_overall if max_P_overall > 0 else 0.0
     else:
         relative_floor = 0.0
     noise_floor = max(relative_floor, abs_noise_floor)
-    degenerate = max_abs_P_arr < noise_floor
+    degenerate = scaled_max_P < noise_floor
     n_degenerate = int(np.sum(degenerate))
     if n_degenerate > 0:
         dof_vec[degenerate] = np.nan

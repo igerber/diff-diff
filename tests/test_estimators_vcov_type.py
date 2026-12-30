@@ -2823,3 +2823,77 @@ class TestHC3SharedSurfaceHardening:
                 ), f"{name} rejected hc3 without naming it: {exc_info.value}"
         # The guard must actually be exercising a meaningful roster.
         assert len(checked) >= 8, f"roster unexpectedly small: {checked}"
+
+
+class TestCR2BMColumnScaleInvariance:
+    """Regression tests for #1390: CR2-BM SE/p-value must not depend on covariate units."""
+
+    def test_twfe_hc2_bm_invariant_to_covariate_units(self):
+        rng = np.random.default_rng(16)
+        n = 40
+        d = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 10),
+                "time": np.tile(np.arange(1, 11), n),
+            }
+        )
+        d["treated"] = (rng.permutation(n) < 20).astype(int)[d["unit"]]
+        d["post"] = (d["time"] > 5).astype(int)
+        gdp = 5e11 * np.exp(
+            rng.normal(size=n)[d["unit"]] + 0.02 * d["time"] + rng.normal(0, 0.05, 400)
+        )
+        d["y"] = rng.normal(size=n)[d["unit"]] + d["treated"] * d["post"] + gdp / 1e12 + rng.normal(size=400)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            base = TwoWayFixedEffects(vcov_type="hc2_bm").fit(
+                d.assign(gdp=gdp / 1e12),
+                "y",
+                "treated",
+                "post",
+                "unit",
+                covariates=["gdp"],
+            )
+            for divisor in (1.0, 1e24):
+                scaled = TwoWayFixedEffects(vcov_type="hc2_bm").fit(
+                    d.assign(gdp=gdp / divisor),
+                    "y",
+                    "treated",
+                    "post",
+                    "unit",
+                    covariates=["gdp"],
+                )
+                assert scaled.att == pytest.approx(base.att, rel=1e-12)
+                assert scaled.se == pytest.approx(base.se, rel=1e-12)
+                assert scaled.p_value == pytest.approx(base.p_value, rel=1e-11)
+
+    def test_weighted_cr2_bm_invariant_to_covariate_units(self):
+        from diff_diff.linalg import _compute_cr2_bm
+
+        rng = np.random.default_rng(7)
+        n_obs = 200
+        cluster = np.repeat(np.arange(20), 10)
+        X_base = np.column_stack(
+            [
+                np.ones(n_obs),
+                rng.integers(0, 2, n_obs).astype(float),
+                rng.normal(5.0, 1.0, n_obs),
+            ]
+        )
+        w = rng.uniform(0.5, 3.0, n_obs)
+        resid = rng.normal(size=n_obs)
+
+        bread_base = X_base.T @ (X_base * w[:, None])
+        vcov_base, dof_base = _compute_cr2_bm(X_base, resid, cluster, bread_base, weights=w)
+        se_base = np.sqrt(np.diag(vcov_base))
+
+        for scale in (1e-6, 1e12):
+            X_s = X_base.copy()
+            X_s[:, 2] *= scale
+            bread_s = X_s.T @ (X_s * w[:, None])
+            vcov_s, dof_s = _compute_cr2_bm(X_s, resid, cluster, bread_s, weights=w)
+            se_s = np.sqrt(np.diag(vcov_s))
+            assert se_s[1] == pytest.approx(se_base[1], rel=1e-12)
+            assert se_s[2] * scale == pytest.approx(se_base[2], rel=1e-12)
+            assert dof_s[1] == pytest.approx(dof_base[1], rel=1e-11)
+            assert dof_s[2] == pytest.approx(dof_base[2], rel=1e-11)
