@@ -2069,7 +2069,8 @@ class PowerAnalysis:
             with the unit effects removed and a positive ``rho``: that
             discounts the unit effects twice.
         sample_sizes : list of int, optional
-            Total sample sizes to evaluate. If None, uses sensible range.
+            Total sample sizes to evaluate, at least 4 each: a row for a smaller
+            total shows the power of 2 units per group. If None, uses sensible range.
         n_pre : int, default=1
             Number of pre-treatment periods.
         n_post : int, default=1
@@ -2094,11 +2095,14 @@ class PowerAnalysis:
         if sample_sizes is None:
             min_n = max(10, required.required_n // 4)
             max_n = required.required_n * 2
+            if max_n <= min_n:
+                min_n = 4  # a very small plan: start at 2 units per group
             sample_sizes = list(range(min_n, max_n + 1, max(1, (max_n - min_n) // 50)))
 
         powers = []
         for n in sample_sizes:
-            n_treated = max(2, int(n * treat_frac))
+            # Two units per group at least, without exceeding the labeled total
+            n_treated = max(2, min(int(n * treat_frac), n - 2))
             n_control = max(2, n - n_treated)
             result = self._power(
                 effect_size=effect_size,
