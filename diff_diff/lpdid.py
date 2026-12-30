@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import qr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -947,6 +948,34 @@ class LPDiD(BaseEstimator):
             dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
         return dummies.iloc[:, 1:]
 
+    def _without_redundant_dummies(self, design, names, start, n_covariates, weights):
+        """Drop dummies from column ``start`` on that repeat the intercept or other dummies.
+
+        Covariates (after the intercept and treatment) do not count: sums of dummies are
+        exact, but a covariate can be close to a dummy without repeating it. Returns the
+        inputs unchanged when the other columns span the treatment column, so no drop can
+        identify the treatment effect.
+        """
+        rows = design if weights is None else design[weights > 0]
+        others = np.delete(rows, 1, axis=1)
+        indicators = np.column_stack([rows[:, 0], rows[:, 2 + n_covariates : start]])
+        dummies = rows[:, start:]
+        left = dummies - indicators @ np.linalg.lstsq(indicators, dummies, rcond=None)[0]
+        r, pivot = qr(left, mode="r", pivoting=True)
+        keep = np.sort(pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))])
+        treatment = rows[:, 1]
+        fitted = others @ np.linalg.lstsq(others, treatment, rcond=None)[0]
+        if np.linalg.norm(treatment - fitted) < 1e-8:
+            return design, names
+        columns = np.r_[np.arange(start), start + keep]
+        if len(columns) < len(names) and self.rank_deficient_action == "warn":
+            warnings.warn(
+                f"LPDiD: dropped {len(names) - len(columns)} redundant absorb dummy column(s).",
+                UserWarning,
+                stacklevel=3,
+            )
+        return design[:, columns], [names[i] for i in columns]
+
     def _entry_effect(
         self, design: np.ndarray, coef: np.ndarray, weights: Optional[np.ndarray]
     ) -> float:
@@ -1080,6 +1109,7 @@ class LPDiD(BaseEstimator):
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())
 
+        absorb_start = len(column_names)
         for col in absorb_columns:
             dummies = self._level_dummies(sample, col, col, weight)
             if not dummies.empty:
@@ -1091,6 +1121,19 @@ class LPDiD(BaseEstimator):
         cluster_ids = sample[wn["_cluster"]].to_numpy()
         unclustered = self.cluster is False
         weights = None if weight_column is None else sample[weight_column].to_numpy(dtype=float)
+        # Nested absorbed effects repeat columns, which must not count as parameters.
+        # Only for a design with no residual row, so other fits do not change.
+        if (
+            len(column_names) > absorb_start
+            and n_obs <= design.shape[1]
+            and self.rank_deficient_action != "error"
+        ):
+            row_weights = weights
+            if survey_design is not None and weight is not None:
+                row_weights = sample[weight].to_numpy(dtype=float)
+            design, column_names = self._without_redundant_dummies(
+                design, column_names, absorb_start, len(rhs_columns), row_weights
+            )
         if survey_design is not None:
             # Complex-survey path: WLS point estimate weighted by the survey design,
             # stratified-PSU Taylor-linearization (Binder TSL) sandwich variance.
@@ -1317,7 +1360,8 @@ class LPDiD(BaseEstimator):
         # under-identified sample (n_obs <= k_kept,
         # singular X'WX -> compute_survey_vcov raises) or an unidentified design-based
         # variance (e.g. all strata removed by lonely_psu='remove' -> NaN meat).
-        if np.isfinite(effect):
+        # With no residual row the residuals are rounding error, and so is their variance.
+        if np.isfinite(effect) and np.count_nonzero(weights > 0) > np.count_nonzero(kept):
             try:
                 vcov = compute_survey_vcov(design[:, kept], residuals, resolved)
                 treat_pos = int(kept[:1].sum())  # treatment's index among kept columns
