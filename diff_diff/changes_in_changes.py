@@ -230,8 +230,9 @@ _ENVELOPE_SHARE_WARN = 0.10
 
 # Predicted conditional quantiles this close, relative to the terms they are the sum of,
 # are equal up to rounding. Between taus that share a fitted line they differ by up to
-# about 1e-14, between other taus by 1e-10 or more.
-_TIE_TOL = 1e-12
+# about 2e-16 (see ``_rq_fit``). Real differences can be close to that, because one far
+# covariate value makes the terms large.
+_TIE_TOL = 2e-15
 
 # Minimum share of finite bootstrap replicate rows required to report SEs
 # (bootstrap_utils convention).
@@ -339,7 +340,9 @@ def _rq_fit(y: np.ndarray, X: np.ndarray, taus: np.ndarray) -> Optional[np.ndarr
     continuous outcome the optimum is generically unique, so coefficients
     agree to ~1e-13. Primal formulation: variables ``[beta (free), u+ >= 0,
     u- >= 0]`` with ``X_design @ beta + u+ - u- = y`` and objective
-    ``tau * sum(u+) + (1 - tau) * sum(u-)``, solved by HiGHS.
+    ``tau * sum(u+) + (1 - tau) * sum(u-)``, solved by HiGHS. The solver leaves an error of
+    up to about 1e-12 in the coefficients, so they are corrected to pass through the
+    observations its vertex puts on the line.
 
     Returns the ``(len(taus), k+1)`` coefficient matrix (intercept first,
     matching R's ``(Intercept)`` row), or ``None`` if any tau's LP fails -
@@ -350,6 +353,7 @@ def _rq_fit(y: np.ndarray, X: np.ndarray, taus: np.ndarray) -> Optional[np.ndarr
     p = X_design.shape[1]
     A_eq = np.hstack([X_design, np.eye(n), -np.eye(n)])
     bounds = [(None, None)] * p + [(0.0, None)] * (2 * n)
+    size = np.abs(X_design).max(axis=1)
     coefs = np.empty((taus.shape[0], p))
     for j, tau in enumerate(taus):
         c = np.concatenate([np.zeros(p), np.full(n, tau), np.full(n, 1.0 - tau)])
@@ -357,6 +361,11 @@ def _rq_fit(y: np.ndarray, X: np.ndarray, taus: np.ndarray) -> Optional[np.ndarr
         if res.status != 0 or res.x is None or not np.all(np.isfinite(res.x[:p])):
             return None
         coefs[j] = res.x[:p]
+        on_line = (res.x[p : p + n] == 0) & (res.x[p + n :] == 0)
+        # Each row in its own units: one far covariate value would drown the others.
+        rows = X_design[on_line] / size[on_line, None]
+        misses = (y[on_line] - X_design[on_line] @ coefs[j]) / size[on_line]
+        coefs[j] += np.linalg.lstsq(rows, misses, rcond=None)[0]
     return coefs
 
 
@@ -366,14 +375,18 @@ def _design_matrix(x_cell: np.ndarray) -> np.ndarray:
 
 
 def _recentered(cells: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
-    """The cells with covariates measured from their treated pre-period mean, in units of spread.
+    """The cells with covariates measured from their treated pre-period median, in typical units.
 
-    Conditional quantiles do not depend on a covariate's level and units, but the digits the
-    solver has left for them do.
+    Conditional quantiles do not depend on a covariate's level and units, but the solver's
+    tolerances are absolute and its digits limited. The unit is the median distance from the
+    center, among the rows that are not at it. A maximum or a standard deviation would follow a
+    few far values and push the others below the tolerance; a median over all rows is zero for a
+    mostly constant column.
     """
-    center = cells["x10"].mean(axis=0)
-    reach = np.abs(np.vstack([cells[k] for k in ("x00", "x01", "x10")]) - center).max(axis=0)
-    scale = np.where(reach > 0, reach, 1.0)
+    center = np.median(cells["x10"], axis=0)
+    distance = np.abs(np.vstack([cells[k] for k in ("x00", "x01", "x10")]) - center)
+    away = np.ma.masked_less_equal(distance, _TIE_TOL * np.abs(center))
+    scale = np.ma.filled(np.ma.median(away, axis=0), 1.0)
     return {k: (v - center) / scale if k.startswith("x") else v for k, v in cells.items()}
 
 

@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import ChangesInChanges, ChangesInChangesResults, generate_did_data
-from diff_diff.changes_in_changes import _fhat_eval
+from diff_diff.changes_in_changes import _QR_TAU_GRID, _design_matrix, _fhat_eval, _rq_fit
 from tests.conftest import assert_nan_inference
 
 
@@ -634,6 +634,41 @@ class TestCovariates:
                 fit.quantile_effects["qte"], fits[0].quantile_effects["qte"], atol=1e-7
             )
 
+    @staticmethod
+    def _shift_model(n=40):
+        """Four cells of ``n``, an effect of 7 and a covariate; one row of ``x`` per outcome."""
+        rng = np.random.default_rng(0)
+        cells = [(d, t) for d in (0, 1) for t in (0, 1)]
+        x = rng.normal(size=(4, n)) + [[2.0 * d] for d, _ in cells]
+        y = x + [[2.0 * t + 7.0 * d * t] for d, t in cells] + rng.normal(size=(4, n))
+        d, t = np.repeat(cells, n, axis=0).T
+        return pd.DataFrame({"y": y.ravel(), "x": x.ravel(), "treated": d, "post": t})
+
+    @pytest.mark.parametrize("cell", [(0, 0), (0, 1)])
+    def test_how_far_one_covariate_value_lies_does_not_matter(self, cls, cell):
+        # The line cannot bend towards one far point, so 1e6 and 1e12 are the same outlier.
+        # Units of the largest deviation squeezed the other values below the solver's tolerance.
+        df = self._shift_model()
+        first = df.index[(df.treated == cell[0]) & (df.post == cell[1])][0]
+        far = [df.assign(x=df.x.where(df.index != first, value)) for value in (1e6, 1e9, 1e12)]
+        fits = [fit_quiet(cls(n_bootstrap=0), frame, covariates=["x"]) for frame in far]
+        for fit in fits[1:]:
+            np.testing.assert_allclose(fit.att, fits[0].att, atol=1e-4)
+            np.testing.assert_allclose(
+                fit.quantile_effects["qte"], fits[0].quantile_effects["qte"], atol=1e-3
+            )
+
+    def test_large_predictions_are_told_apart(self, cls):
+        # A multiple of a covariate with the same values in every cell cancels in the ATT, but
+        # makes the predictions so large that their differences are 1e-12 of them.
+        df = self._shift_model()
+        df["x"] = np.tile([0.0, 1.0], len(df) // 2)
+        plain, large = (
+            fit_quiet(cls(n_bootstrap=0), df.assign(y=df.y + slope * df.x), covariates=["x"])
+            for slope in (0.0, 1e10)
+        )
+        np.testing.assert_allclose(large.att, plain.att, atol=1e-4)
+
     def test_empty_list_behaves_as_none(self, cls):
         df = make_cov_2x2(seed=9)
         r_empty = fit_quiet(cls(n_bootstrap=0), df, covariates=[])
@@ -1006,3 +1041,17 @@ def test_conditional_ranks_of_predictions_that_are_equal_up_to_rounding():
     np.testing.assert_array_equal(ranks, [0.3, 0.4, 0.2, 0.3, 0.1, 0.1])
     exact = _fhat_eval(np.round(preds, 12), taus, y)
     np.testing.assert_array_equal(ranks, exact)
+
+
+def test_quantile_regressions_pass_through_their_observations():
+    # The solver alone misses them by up to 1e-12, which is more than _TIE_TOL.
+    rng = np.random.default_rng(1)
+    for n in (20, 40, 80):
+        x = rng.normal(size=(n, 3))
+        x[0, 0] = 1e9
+        y = x[:, 1] + rng.normal(size=n)
+        design = _design_matrix(x)
+        coefs = _rq_fit(y, x, _QR_TAU_GRID)
+        terms = np.abs(design) @ np.abs(coefs.T) + np.abs(y)[:, None]
+        misses = np.sort(np.abs(design @ coefs.T - y[:, None]) / terms, axis=0)
+        assert misses[:4].max() < 1e-15
