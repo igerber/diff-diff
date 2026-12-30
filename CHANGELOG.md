@@ -345,7 +345,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   effect on the units that received the dose, and `ACRT(d)` and the overall ACRT were slopes of the wrong
   curve, with no warning. The curve now comes from a regression among the treated units with a separate
   covariate slope for each dose level or spline term, averaged over the covariates of all treated units,
-  under parallel trends and strong parallel trends given the covariates. In a simulation with 300 units the
+  under parallel trends and strong parallel trends given the covariates, and overlap: the covariate values
+  of the treated units have to occur among the comparison units and at every dose. Where they do not, the
+  curve rests on the linear covariate model. In a simulation with 300 units the
   overall ACRT's bias goes from +0.315 to +0.003 and the coverage of its 95% interval from 0.09 to 0.96 (discrete
   doses), and from +1.449 to +0.011 and 0.12 to 0.96 (spline). Fixes #1307.
   - **What changes:** `ATT(d)`, `ACRT(d)` and the overall ACRT, with their standard errors, of every fit with
@@ -361,8 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     out. `rank_deficient_action="error"` raises.
   - **New warning** with discrete doses: when the average treated covariate lies outside the values found
     among a dose's units, `ATT(d)` there extends the linear covariate model beyond the data. The estimates
-    are kept. Only that average is checked: covariate values that some treated units have and a dose's
-    units do not (no overlap) also make the curve rest on the linear model, without a warning.
+    are kept. Only that average is compared with each dose's range, so other gaps in the overlap give no
+    warning. Spline fits have no such check.
   - **Label:** `summary()` and the printed results call the overall ATT `ATT_loc` instead of `ATT_glob`, for
     every fit. It averages the effects of the doses units received; with covariates that can differ from the
     average of the dose curve. `results.att`, the `att_glob` column of the group-time table and the numbers
