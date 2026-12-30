@@ -658,6 +658,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             outcome=outcome,
             unit_time=(unit, time),
             labels=(time, first_treat),
+            covariates=covariates,
+            survey_design=survey_design,
         )
 
         from diff_diff.survey import (
@@ -1760,11 +1762,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # to compare: that is an inconclusive pretest, not an error. Any other
             # failure of a fit propagates.
             fits: Dict[str, Any] = {}
+            level_warned: List[Any] = []
             for assumption in ("all", "post"):
                 try:
                     estimator = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs)
                     estimator._warn_lone_sides = False  # said once, below
-                    with rounding_screen_off():  # the contrast is judged below
+                    once = _input_boundary.covariate_level_once(level_warned)
+                    with rounding_screen_off(), once:  # the contrast is judged below
                         fits[assumption] = estimator.fit(**fit_kwargs, store_eif=True)
                 except _NoEstimableCells:
                     fits[assumption] = None

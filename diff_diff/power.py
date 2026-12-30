@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from diff_diff import _input_boundary
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
@@ -2526,6 +2527,7 @@ def simulate_power(
     if use_survey_dgp:
         from diff_diff.prep import generate_survey_did_data as _generate_survey_did_data
 
+    level_warned: List[Any] = []
     for effect_idx, effect in enumerate(effect_sizes):
         is_primary = effect_idx == primary_idx
 
@@ -2639,7 +2641,9 @@ def simulate_power(
                     else:
                         fit_kwargs = dict(est_kwargs)
 
-                result = estimator.fit(data, **fit_kwargs)
+                # One IC-27 warning per call, from the first data set that calls for it.
+                with _input_boundary.covariate_level_once(level_warned):
+                    result = estimator.fit(data, **fit_kwargs)
                 # The flag describes the headline ATT; a custom extractor may
                 # score another statistic and decides for itself.
                 if result_extractor is None and getattr(result, "_headline_se_withheld", False):
@@ -3070,6 +3074,7 @@ def simulate_mde(
     master_rng = np.random.default_rng(seed)
     estimator_name = type(estimator).__name__
     search_path: List[Dict[str, float]] = []
+    level_warned: List[Any] = []
 
     # Row M-013: reject a staggered-configured TripleDifference here rather than
     # letting it surface from inside a simulation replicate. This runs BEFORE the
@@ -3104,7 +3109,8 @@ def simulate_mde(
 
     def _power_at(effect: float) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
-        res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
+        with _input_boundary.covariate_level_once(level_warned):
+            res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
         pwr = float(res.power)
         search_path.append({"effect_size": effect, "power": pwr})
         if progress:
@@ -3311,6 +3317,7 @@ def simulate_sample_size(
     master_rng = np.random.default_rng(seed)
     estimator_name = type(estimator).__name__
     search_path: List[Dict[str, float]] = []
+    level_warned: List[Any] = []
 
     # Row M-013: reject a staggered-configured TripleDifference here rather than
     # letting it surface from inside a simulation replicate. This runs BEFORE the
@@ -3383,7 +3390,8 @@ def simulate_sample_size(
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
-            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
+            with _input_boundary.covariate_level_once(level_warned):
+                pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
         except _AllLoneSidesError:
             # One unit on a side: no p-value at this n, so look at larger samples.
             if largest:

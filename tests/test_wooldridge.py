@@ -5419,6 +5419,8 @@ class TestCovariateLeavesCellUnidentified:
             warnings.simplefilter("error")  # in particular no non-convergence
             # The model explains the outcome exactly, so there is no standard error
             warnings.filterwarnings("ignore", message=".*at the rounding level of the outcome")
+            if level == 1e7:  # the level itself is reported (input contract IC-27)
+                warnings.filterwarnings("ignore", message=".*standard deviations from zero")
             res = WooldridgeDiD(method=method, demean_covariates=demean).fit(
                 d.assign(x=d["x"] * scale + level), "y", "unit", "t", "g", **{kind: ["x"]}
             )
@@ -5820,6 +5822,8 @@ class TestPoissonUnitsAndZeroCounts:
         df["y"] = np.random.default_rng(6).poisson(mean)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
+            # The largest shift is just above the limit of the input contract's IC-27
+            warnings.filterwarnings("ignore", message=".*about 1e.05 standard deviations from zero")
             res = WooldridgeDiD(method="poisson").fit(
                 df.assign(x=change(df["x"])), exovar=["x"], **self.KW
             )
