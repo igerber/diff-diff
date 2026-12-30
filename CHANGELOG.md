@@ -9,6 +9,713 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- entries live in changelog.d/*.md; compiled at release by .claude/scripts/changelog_compile.py -->
 
+## [4.5.0] - 2026-12-30
+
+### Behavioral Changes
+
+- **`DifferenceInDifferences.fit` raises `ValueError` if `unit=` names a missing column.**
+  A misspelling could silently skip the check for a single treated or comparison unit
+  and produce a standard error based on repeated observations of that unit. Check the
+  column name before refitting (#1287).
+- **`WooldridgeDiD` and `LWDiD` give no standard error when one side is a single cluster or unit**
+  (#1133): the estimate is kept; its standard error, t-statistic, p-value and confidence interval
+  are NaN, with a warning that names the estimates and the side. With one treated and 20
+  comparison units and no effect, their standard errors were about a fifth of the true spread.
+  - Every ATT(g, t), cohort, event time and the overall effect (`WooldridgeDiD`: calendar periods
+    too) is judged on its own. The cells of a cohort with one unit are withheld; an average that
+    also rests on other treated units keeps its standard error (not in `LWDiD` with `"hc2"` or `"hc3"`). One period in which a single unit is left to compare
+    with is enough to withhold the averages that contain it.
+  - `WooldridgeDiD`: all three methods, every variance option and the bootstrap, and
+    `aggregate()`. A survey PSU that the design fixes is exempt. With `cohort_trends=True`, a single
+    unit that alone gives a cohort's trend its comparison is not noticed: the standard error is then
+    still reported without a warning, and can be too small.
+  - `LWDiD`: `hc1`, `cluster=`, `ipw` and `dr`, the unit bootstrap of a common-timing fit (also
+    with `vcov_type="classical"`) and `wild_cluster_bootstrap()`. `vcov_type="classical"` without
+    a bootstrap keeps its inference, which assumes normal errors with equal variance on both sides,
+    and `randomization_test()` is unchanged. In staggered fits it keeps the inference of every
+    cell, but of an average over cells only if they all have the same units: with 30% of the
+    comparison rows after treatment missing, 1 treated and 20 comparison units had p < 0.05 in 11%
+    of panels without an effect. `control_group="never_treated"` gets the overall effect from one
+    regression (`rolling="demean"` or `"detrend"`, no covariates), which is not affected if it drops no unit. The default is `hc1`, so a fit with one treated unit
+    now needs `vcov_type="classical"` for a p-value.
+- **`LWDiD(estimation_method="reg")` with covariates: standard errors include the uncertainty of the
+  treated units' covariate mean** (#1202): the ATT is evaluated at the covariate mean of the treated units, and the standard
+  error treated that mean as known, which is usually too small when the effect depends on the
+  covariates. In a simulation with 200 units and an effect that rises by 1 per
+  standard deviation of the covariate, the 95% interval covered the true ATT in 75% of samples; it now
+  does in 96%. This holds for `"hc1"` (the default), `"hc2"`, `"hc3"` and `cluster=`, with common and
+  staggered timing, for every cell, event time, cohort, the overall effect and the simultaneous
+  bands, and for the treatment row and column of `vcov`. Estimates do not change, and neither do fits
+  without covariates or with too few units per side for treatment-covariate interactions.
+  - A panel without noise whose effect depends on the covariates now has a standard error for the
+    affected effects; it was NaN. Staggered averages stay NaN when one of their cells has no variance.
+  - `vcov_type="classical"` is unchanged: it takes the covariates of the sample as fixed. The
+    documentation now says so, and which of its intervals are exact.
+  - `LWDiDResults.wild_cluster_bootstrap()` holds the covariates fixed too. Its result is unchanged, and
+    it now warns when the fit has treatment-covariate interactions. The cluster bootstrap of a
+    common-timing fit (`cluster=` with `n_bootstrap`) includes the variation.
+- **`EfficientDiD` gives no standard error when one side is a single cluster or unit** (#1133): the
+  estimate is kept; its standard error, t-statistic, p-value and confidence interval are NaN, with a
+  warning that names the estimates and the side. This holds for the analytical and bootstrap
+  inference, with covariates, `cluster=` and survey designs, for ATT(g, t), the overall effect and
+  `aggregate()`. With one treated and 20 never-treated units and no effect, the mean standard error
+  was 0.25 against a true spread of 1.40.
+  - With `pt_assumption="all"` (the default), every cohort with an untreated period after the first is a comparison
+    for all estimates, and the efficient weights favour a cohort of one unit. One such cohort
+    therefore withholds the inference of the whole fit; the warning names it.
+    `pt_assumption="post"` withholds only the estimates that rest on that cohort alone.
+  - `EfficientDiD.hausman_pretest()` is `"inconclusive"` when a compared cohort or the comparison
+    side is a single cluster or unit. With one treated unit it rejected in 92% of panels without
+    an effect.
+  - Two or three units on a side, one unit with a dominating weight, and a covariate value that only
+    one comparison unit holds still give standard errors that are too small. Replicate-weight fits
+    are not checked.
+- **`ImputationDiD` and `TwoStageDiD` give no standard error when one side is a single cluster or
+  unit** (#1133): the estimate is kept; its standard error, t-statistic, p-value and confidence
+  interval are NaN, with a warning that names the estimates and the side. With one treated and 20
+  comparison units and no effect, their standard errors were about a fifth of the true spread.
+  - The overall ATT, every event time and every cohort are judged on their own, in `fit()` and in
+    `aggregate()`, with and without a bootstrap. The standard errors of a cohort with one unit are
+    withheld; an average that also rests on other treated units keeps its own, if both of its
+    sides then rest on several clusters and units. One treated unit and period that only a single comparison unit can be
+    compared with is enough to withhold the averages that contain it. A survey PSU that the design fixes is exempt, and fits with replicate weights
+    are not checked.
+  - Leads before treatment are judged in the same way. `ImputationDiDResults.pretrend_test()` returns
+    NaN for `f_stat` and `p_value` when it includes such a lead; with one treated or one comparison
+    unit it rejected in about 90% of panels without a pre-trend. With one PSU on a side and a survey
+    design without degrees of freedom, the lead's standard error is now NaN too.
+  - `TwoStageDiD` leads that the unit and period effects absorb are zero by construction. They were
+    reported with a p-value of 0 and now have no inference.
+- **`check_parallel_trends`, `check_parallel_trends_robust` and `equivalence_test_trends` give other
+  standard errors, p-values and verdicts** (#1206, #1323). Shocks that hit both groups and level
+  differences between units no longer count as noise, so real trend differences are found more
+  often and equivalence within a margin can be shown.
+  - `check_parallel_trends` has a new parameter `unit` (panel data only). With it, the trend
+    difference comes from a regression with unit and period effects, clustered by unit (CR2).
+    Without it, the gap between the group means is regressed on time, and a warning names the
+    assumption this needs. The result has a new key `degrees_of_freedom`. A second new
+    parameter, `cluster`, clusters by a coarser level than the unit, such as the state of a county.
+  - `equivalence_test_trends`: `mean_difference` is now the difference between the linear trends per
+    period step. Without `unit=` there is no default margin, and `equivalent` is None until you
+    pass `equivalence_margin`. The default margin with `unit=` is taken within group and pair of
+    periods, so it is smaller than before when the groups share shocks.
+  - `check_parallel_trends_robust` shuffles the group labels over whole units observed in the same
+    periods. The two groups get the same weight among such units, so an uneven exit of units does
+    not count as a difference. Without `unit=` it reports the distances but no p-values.
+  - The p-values are NaN, with a warning that gives the reason, when a group has fewer than two
+    units. Those of `check_parallel_trends` and `equivalence_test_trends` are also NaN when the
+    outcome does not vary around the trends; `se_difference` is then NaN, no longer 0.0. Those of
+    `check_parallel_trends_robust` are also NaN with fewer than 19 shuffles or 40 distinct ways to
+    assign the labels, and when the changes do not vary once the mean change of each pair of periods
+    is subtracted.
+  - `ValueError` for a group column with values other than 0/1 or booleans (such rows were ignored),
+    a group that changes within a unit, a margin that is not finite and positive, and an
+    `n_permutations` that is not an integer of at least 1.
+- **`DiagnosticReport` and `BusinessReport`** follow the units in the parallel-trends check of
+  two-group designs when `unit` is passed and the data are a panel, and show the warnings of the
+  check. If the fit is clustered by another column (`cluster="state"`), the check clusters by it too.
+- **`DiagnosticReport` and `BusinessReport` give no parallel-trends verdict for a two-group fit
+  until you pass `pre_periods=` or `first_treat=`.** They used the first half of all periods, so a
+  treatment that began earlier was reported as a violation of parallel trends. The fit does not
+  store when treatment began. Without that information the check is now `inconclusive` and the
+  report gives the reason. `BusinessReport` has a new parameter `pre_periods` for this.
+- **`ImputationDiD`, `TwoStageDiD` and `SpilloverDiD` report no standard error that is only
+  rounding residue** (#1080): a positive standard error of at most `1e-12` of the outcome's largest
+  magnitude is NaN with its t-statistic, p-value and confidence interval, and one warning names the
+  estimates. The estimates are kept. This covers the headline, event times and cohorts of the first
+  two, with and without a bootstrap and in `aggregate()`, and the headline, rings and event times of
+  `SpilloverDiD`. On an outcome without noise these fits reported
+  p-values near 0. On panels where units overlap in a long chain of short histories, the error of the
+  first stage can stay above the limit, and inference then stays finite. So can a Conley variance
+  whose spatial and serial parts cancel or almost cancel (#1078). An estimate whose inference is NaN
+  for another reason, such as undefined survey degrees of freedom, keeps its standard error. `bootstrap_results.bootstrap_distribution` of the first two is None when the
+  overall standard error is withheld as rounding residue.
+- **`EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD`, `TROP`, `ChangesInChanges` and
+  `TripleDifference` without `first_treat=` report no standard error that is only rounding
+  residue** (#1080): a positive standard error of at most `1e-12` of the outcome's largest
+  magnitude is NaN with its t-statistic, p-value and confidence interval, and one warning names
+  the estimates. The estimates are kept. On an outcome without noise these fits reported
+  p-values near 0 for effects of the size of a rounding error. An estimate whose inference is NaN
+  for another reason, such as undefined survey degrees of freedom, keeps its standard error.
+  - `EfficientDiD`, `DMLDiD` and `ChainedDiD` apply this to every group-time effect and in
+    `aggregate()`; `ChangesInChanges` to every quantile effect, and a withheld one leaves the
+    maximum behind the critical value of `uniform_bands()`.
+  - `ChangesInChangesResults.uniform_bands()` now uses for its endpoints the scale its critical value
+    was computed with, instead of the standard error. This changes the bands on ordinary data too:
+    some get narrower, some wider. Before, a band could be too narrow. `sup_t_crit`, standard errors and
+    pointwise intervals are unchanged. A result saved by an earlier version lacks that scale: its
+    bands are NaN, with a warning to fit again.
+  - `BusinessReport` names a `TROP` fit's inference as bootstrap also when its draws are gone, and
+    says that there is no confidence interval when the fit has none.
+  - `EfficientDiD.hausman_pretest()` leaves out event times at which the two fits differ by
+    rounding only. It could reject parallel trends on data without noise.
+  - `bootstrap_results.bootstrap_distribution` of `EfficientDiD`, `CallawaySantAnna`, `DMLDiD` and
+    staggered `TripleDifference`, and `TROPResults.bootstrap_distribution`, are None when the
+    overall standard error is withheld for this reason.
+  - `DMLDiD.bad_control_summary()` judges the effects on the bad control by that column's own size.
+  - `TROP(method="local")` is not reliably covered: on data without noise its solver error can be
+    larger than the limit, and inference then stays finite. A smaller `tol` helps, but no value is
+    guaranteed to be enough.
+
+### Added
+- **`FitLedger.report(lock=...)`** and `python -m diff_diff ledger report --lock FILE` compare the recorded
+  fits with a `DesignLock`: which fit is the locked analysis, which have its settings but were made outside
+  the lock, how many others were recorded before and after the lock, and in which settings a presented fit
+  differs. The order of the records does not prove when the design was fixed, and the section says so.
+- `diagnose_design()` and `DesignDiagnosisResults.lock()` leave one entry each while a `FitLedger` records,
+  listed under "Design steps". The recorder does not read the panel. The entry of `DesignLock.fit` names its
+  lock and the status. The ledger schema is 1.3; older ledgers load unchanged.
+- `DesignDiagnosisResults.lock(estimand="...")` stores one sentence on the effect to estimate. It is printed
+  as stated and not checked. The lock file schema is 1.4; files of 1.0 to 1.3 load unchanged.
+- **`HeterogeneousAdoptionDiD(design="mass_point")` accepts untreated units as the
+  mass point (`d_lower=0`)**: the estimate is the mean outcome change minus that of the
+  untreated units, divided by the mean dose, and it targets the WAS. This extends the
+  paper's Section 3.2.4. It was refused before; `design="auto"` never selects it.
+  `vcov_type` defaults to `"hc1"` there and stays `"classical"` for `d_lower > 0`. With one
+  untreated (or one treated) unit or cluster, or a standard error at rounding level, the
+  inference is NaN with a warning.
+
+### Changed
+- **Event-time labels of `HeterogeneousAdoptionDiD` on periods more than one apart**: periods 2010,
+  2012, 2014, 2016 with treatment from 2014 are labeled `-4, 0, 2` instead of `-2, 0, 1`. The
+  estimates do not change when the spacing is even. Code that selects a horizon by its number
+  needs the new labels.
+- **`HeterogeneousAdoptionDiD` event studies refuse fractional and very large period labels**
+  (`2**53` or more in magnitude; input contract IC-11 and IC-19), and so do the joint pretests with
+  `trends_lin=True`: number half-year or quarterly periods with whole numbers, for example
+  `4 * year + quarter`, and `first_treat` the same way. Two-period fits are not
+  affected.
+- **`trends_lin=True` refuses dates and ordered categoricals as periods** in
+  `HeterogeneousAdoptionDiD.fit()`, `joint_pretrends_test`, `joint_homogeneity_test` and
+  `did_had_pretest_workflow` (`TypeError`; input contract IC-12 and IC-13). They have no
+  elapsed time, and periods were taken as evenly spaced without a warning. Fits on evenly
+  spaced dates or categories worked before: number the periods, and the treatment dates in
+  `first_treat`, the same way. Without `trends_lin` nothing changes for them.
+- **`HeterogeneousAdoptionDiD` warns about doses that make a continuous-design fit
+  unreliable**: at most one `UserWarning` per fit, when the gap from 0 to the lowest
+  positive dose is wider than the span of the lowest 21 distinct positive doses (the
+  baseline depends on the fit across the gap), or when a local polynomial fit has fewer distinct doses than
+  coefficients (coarsely rounded doses). Estimates do not change.
+
+### Fixed
+- The tutorial convention tests now flag Markdown headings that start with a
+  digit. Tutorials 31 through 34 use unnumbered headings so their section
+  links work in documentation search.
+- **Staggered `TripleDifference` keeps cohorts on panels with gaps**: the base period is now the last
+  observed period before `g - anticipation`, as in `CallawaySantAnna`. It was the label
+  `g - 1 - anticipation`, so with a skipped year the cohort treated right after the gap was missing
+  from the ATT, and two-yearly data stopped with "No valid group-time effects could be computed".
+  Results from panels with gaps should be recomputed. Estimates on panels without gaps are
+  unchanged, except under `base_period="universal"` when the panel ends before
+  `g - 1 - anticipation` for some cohort. That cohort now has pre-treatment effects and a reference
+  period, which are averaged with the effects of other cohorts at the same event times. The ATT
+  stays the same.
+  A cohort with no observed period before `g - anticipation` is still left out, now with
+  one warning that names it and says so, instead of one warning per cell. The warning about the
+  first observed period under `base_period="varying"` is gone: no earlier period exists there.
+  Fixes #1215.
+- **Staggered `TripleDifference(base_period="universal")` lists its reference period again**: each
+  cohort's base period is a zero reference cell (`is_reference`, no standard error) in
+  `group_time_effects` and in the event study, and `reference_event_times` is filled, as in
+  `CallawaySantAnna`. On panels without gaps this only adds
+  rows, except with a late cohort as described above.
+- **`LPDiD` could report an effect when all clean controls had zero survey
+  weight.** The fit now names the event periods whose treated entries have no
+  clean control of positive weight, leaves those entries out, and returns `NaN`
+  if none remain. Fixes #1252.
+- **`plot_event_study` omitted reference periods when passed an `LWDiD` fit
+  directly.** It now marks the same reference periods at zero as the
+  event-study table, including both references for detrending. Fixes #1198.
+- **Absorbed fixed effects on panels where units overlap in a long chain** (for example customers
+  joining daily, each seen for a few days): the iteration that removes the effects gave up after
+  10,000 rounds, and the fit warned but still reported an estimate, standard error and p-value that
+  could be far off (ATT -0.354 instead of -0.096 in one panel of 2,020 units). Another solver now
+  finishes such fits. The warning stays where that one is not used or gives up as well: with
+  extremely uneven weights, with values of one column more than a factor of 1e9 apart, or in some
+  designs with three or more partly redundant effects. REGISTRY.md ("Absorbed Fixed Effects with
+  Survey Weights") lists its limits. This changes `DifferenceInDifferences(absorb=)`, static `TwoWayFixedEffects`, `SunAbraham`,
+  `WooldridgeDiD` (OLS), `BaconDecomposition`, `ImputationDiD`, `TwoStageDiD`, `SpilloverDiD` and
+  their replicate-weight and bootstrap refits, only where they warned that the fixed effects did
+  not converge. All other results stay the same (#1185).
+- `ImputationDiD` and `TwoStageDiD`: `aggregate("event_study", balance_e=...)`
+  no longer returns only the reference row when periods are two apart. A cohort
+  has to be observed at the event times that occur in the data, not at every
+  integer. Results do not change where some cohort is observed at every integer
+  event time in the window.
+- **`aggregate_survey` no longer stops with `OverflowError` on very large weights**: `cell_n_eff`
+  was formed from `sum(w)**2` on the cell's weights, which frequency and replicate-weight designs
+  keep on the raw scale. It is now formed from weights relative to the cell's largest one.
+- **`DMLDiD` survey fits could skip an estimate depending on the seed** (#1236).
+  A primary sampling unit (PSU) with weight only in another cohort could take a fold
+  in the current comparison and leave no weight for training. Panel and repeated
+  cross-section fits now count PSUs with positive weight in each comparison and
+  reduce the fold count when needed. A cell with only one such PSU still skips.
+  The full survey design remains in the variance calculation.
+- **`CallawaySantAnna` and `TripleDifference` standard errors with `"ipw"` or `"dr"` where `pscore_trim`
+  clips fitted propensities**: the influence functions treated the clipped propensities as the fitted
+  ones. The standard error was too small in some data and too large in other data. The propensity part of
+  the influence function now follows the clipped weights, also for repeated cross-sections (#1265).
+  - The change is usually a few percent. It is large where many units are clipped: with 20 of 4,000
+    units treated at one covariate value, 0.032 became 0.056 (bootstrap: 0.057).
+  - Effects do not change, except in the staggered `TripleDifference` design where a cell has several
+    comparison groups: their weights are built from the influence functions. The standard error of
+    such a cell still holds these weights fixed, as in R.
+  - Fits in which nothing is clipped are not affected (for a `pscore_trim` of at least `1e-10`).
+- **`ContinuousDiD`: standard errors of the dose curve no longer ignore leverage.** Where a few units
+  determine the curve (the highest of skewed doses, an isolated dose, a dose level with few units),
+  the standard errors of ATT(d), ACRT(d) and the overall ACRT were too small: at the largest of 75
+  lognormal doses the 95% interval of ATT(d) covered the true value 61% of the time, now 96%. These
+  standard errors change in fits without a survey design or with weights only, a little in the middle of
+  the dose range and more at its ends, with and without the bootstrap. Point estimates, the overall ATT and
+  the event study do not change. The correction assumes the same noise at all doses. With strata, a
+  finite-population correction, PSUs or replicate weights nothing changes, and intervals at such doses
+  remain too narrow (#1290). (#1211)
+- **`ContinuousDiD` marks the universal base period as reference**: with `base_period="universal"`,
+  `aggregate("event_study")` now sets `is_reference` on each event time made only of base-period
+  cells, so the normalized 0 no longer reads as a placebo estimate of exactly 0. As on other
+  reference rows, `se` is now NaN there (it was 0 on analytical fits). Estimates and inference on
+  the other rows are unchanged. With `anticipation` above 0 the event study still starts after the
+  base period, so it has no reference row (#1326). Results saved by an earlier version keep their rows unmarked until
+  re-fit. Fixes #1276.
+- **`CallawaySantAnna` and `DMLDiD` with `base_period="universal"`:** reference rows
+  report the treated observations at the reference period in `n_treated`, not the cohort
+  total over all waves or the sum of survey weights. Estimates are unchanged.
+- **`DifferenceInDifferences` and `TwoWayFixedEffects` no longer report a treatment effect that a
+  covariate duplicates**: with a covariate equal to treated x post, or to a combination that contains
+  it, the fit dropped the covariate and reported the sum of both effects as the treatment effect, with
+  a standard error and p-value. `TwoWayFixedEffects` even warned that "the treatment effect is still
+  identified", and `rank_deficient_action="silent"` said nothing. `DifferenceInDifferences` now returns
+  NaN for the effect and its inference, with a warning that says so (none under `"silent"`), and
+  `TwoWayFixedEffects` raises `ValueError`, as both already did when the solver happened to drop the
+  treatment column instead. In event-study mode the affected periods are NaN. This includes replicate
+  weights, the wild cluster bootstrap and, in an event study, a linear trend of the treated group as a
+  covariate. Results change from numbers to NaN or an error on such data only: a dropped covariate
+  that does not involve the treatment leaves the results as they were. Remove the covariate that
+  duplicates the treatment to get the earlier number, which is the sum of both effects. Fixes #1241.
+- **ImputationDiD and TwoStageDiD** now raise a `ValueError` that names any
+  unit or time column listed in `covariates` and explains why to omit it.
+- **`ImputationDiD` and `TwoStageDiD`: `balance_e` no longer balances on a cohort without an untreated
+  period**, which made every event-study effect NaN. For `ImputationDiD` that is a cohort treated from the
+  first period on. `TwoStageDiD` drops those before the fit, but was affected with `anticipation`, when the
+  units enter the data at adoption, and in survey fits whose first period has only rows of weight zero.
+  Fixes #1224.
+- Survey-weighted propensity fits (`solve_logit`): a zero-weight row with a very
+  large covariate value no longer makes a column look dependent and change the
+  ATT and standard error.
+- **`LWDiD(estimation_method="ipw")`: standard errors with clipped propensities** (#1199): the
+  influence function divided the comparison units' terms by the number of treated units, while the
+  estimate divides by the sum of their clipped odds. When `pscore_trim` clipped comparison units,
+  the standard error was too small on average (0.133 instead of 0.145 in a simulation with
+  `pscore_trim=0.25`, where the estimates had a standard deviation of 0.142). It now follows
+  from the derivatives of the estimate in the unit weights. Standard errors without clipping, or with the
+  default `pscore_trim`, can change too, in either direction: by 1-2% in the median of simulations with 100 to
+  400 units, and by more than 10% in some samples. The ATT and `estimation_method="dr"` are unchanged.
+- `SpilloverDiD(event_study=True)` and `LWDiD` event studies now mark the last
+  pre-treatment event time that occurs in the data as the reference. With
+  periods two apart, `SpilloverDiD` added an empty reference row at -1 and
+  `LWDiD` marked no reference. Yearly panels are unchanged.
+- Survey design warnings and errors name a stratum by its label instead of an internal
+  number, also with `cluster=`, in the bootstrap and in `SyntheticDiD`. The warning about
+  a single certainty PSU without strata no longer says that it contributes zero variance:
+  the design-based standard error is `NaN`. Fixes #1250.
+- **Survey fits without `psu=`: a stratum with a single unit or row is now reported** (#1243). When
+  the `SurveyDesign` has `strata` but no `psu`, each unit or each row is its own PSU, and with the
+  default `lonely_psu="remove"` a stratum with one of them is left out of the standard error. The
+  fit now warns about it, as it already did when the design named that column as `psu`. Estimates
+  and standard errors do not change.
+  - One unit in the stratum: `CallawaySantAnna`, `EfficientDiD`, `ContinuousDiD`, `DMLDiD`,
+    `HeterogeneousAdoptionDiD`, the staggered mode of `TripleDifference`, `SpilloverDiD` with
+    `vcov_type="conley"`, and the bootstrap of `SunAbraham(cluster=False)`.
+  - One row in the stratum: `DifferenceInDifferences`, `TwoWayFixedEffects`, `WooldridgeDiD`, the
+    2x2x2 mode of `TripleDifference`, `aggregate_survey`, `LPDiD` and `SunAbraham` with
+    `cluster=False`, and `CallawaySantAnna` and `DMLDiD` with `panel=False`.
+- **`check_parallel_trends_robust` and `equivalence_test_trends` with `unit=`** could compare
+  two-year changes in one group with annual changes in the other (#1200). Both now use only the
+  periods that the groups share, and a warning names the others. They also rejected equal trends when
+  units left the panel unevenly or had their own trends (#1323), and rarely confirmed equal trends
+  when both groups shared period shocks (#1206). "Behavioral Changes" describes the new checks.
+- **`WooldridgeDiD` on a very small panel with redundant covariates**: with dummies for every level of a
+  category, the default fit could stop with "Fewer observations than parameters". The redundant covariate
+  columns are now left out with a warning, as the `classical`, `hc2` and `hc2_bm` fits already do.
+- **`WooldridgeDiD` with survey weights and a categorical unit column**: on pandas 2, a fit with at
+  least one zero-weight row was refused with "Survey weights sum to zero for unit(s)" when the
+  column still listed units that had been filtered out. Those units are now ignored, as with
+  integer ids. No estimate changes. Fixes #1291.
+- **`ContinuousDiD` with `covariates=` reports `ATT(d)` for all treated units, not `ATT(d|d)`**: the
+  covariates adjusted only the control trend, and the curve then averaged the units at each dose with that
+  dose's own covariates. When the effect varies with a covariate that is related to the dose, that is the
+  effect on the units that received the dose, and `ACRT(d)` and the overall ACRT were slopes of the wrong
+  curve, with no warning. The curve now comes from a regression among the treated units with a separate
+  covariate slope for each dose level or spline term, averaged over the covariates of all treated units,
+  under parallel trends and strong parallel trends given the covariates. Like any regression adjustment
+  it also needs overlap in the covariates and a right model, on the treated and on the comparison side: a
+  quadratic relationship, for example, needs the squared term as a covariate too. The full assumptions are in
+  `docs/methodology/REGISTRY.md` (ContinuousDiD, Key Equations and Note 19). In a simulation with 300 units the
+  overall ACRT's bias goes from +0.315 to +0.003 and the coverage of its 95% interval from 0.09 to 0.96 (discrete
+  doses), and from +1.449 to +0.011 and 0.12 to 0.96 (spline). Fixes #1307.
+  - **What changes:** `ATT(d)`, `ACRT(d)` and the overall ACRT, with their standard errors, of every fit with
+    covariates. The overall ATT, the event study and fits without covariates do not change
+    (a seeded bootstrap interval of the overall ATT or the event study can move within simulation noise
+    when some cohort has a single treated unit). One exception: where the controls' outcome changes are
+    fitted without error (such as controls that never change), they no longer supply the error variance of
+    a cohort's single treated unit, and inference that needs it is NaN, with a warning.
+  - **More is withheld:** the curve needs every covariate's slope at each dose. A cohort with too few treated
+    units for its covariates (about 20 for the default cubic with 4), a category missing at a dose level, or
+    treated covariates that are nearly collinear give NaN there, also in the average over cohorts, with a
+    warning that says why. Merge rare categories, drop a covariate, use `degree=1`, or leave a small cohort
+    out. `rank_deficient_action="error"` raises.
+  - **New warning** with discrete doses: when the average treated covariate lies outside the values found
+    among a dose's units, `ATT(d)` there extends the linear covariate model beyond the data. The estimates
+    are kept. Only that average is compared with each dose's range, so other gaps in the overlap give no
+    warning. Spline fits have no such check.
+  - **Label:** `summary()` and the printed results call the overall ATT `ATT_loc` instead of `ATT_glob`, for
+    every fit. It averages the effects of the doses units received; with covariates that can differ from the
+    average of the dose curve. `results.att`, the `att_glob` column of the group-time table and the numbers
+    keep their names and values.
+  - **Less precision** when the effect does not vary with the covariates: at 300 units the overall ACRT's
+    sampling SD is 10% to 12% larger with discrete doses and 37% to 47% with the default spline.
+  - **Less is withheld on the control side:** where the controls do not identify the counterfactual (REGISTRY
+    ContinuousDiD Notes 11 and 17), slopes that use no control are now kept, under `reg` and `dr`.
+- **No estimate when comparison units do not cover the covariates of treated units**
+  (#1269). With covariates, `CallawaySantAnna`, `TripleDifference`, `LWDiD`,
+  `LPDiD(reweight=True)` and `ChangesInChanges` predict the outcome of treated units
+  from comparison units. If some treated unit has values that no comparison unit helps
+  to predict, for example a region without never-treated units, the effect depended on
+  which region was the omitted one. The estimate is now `NaN` with a warning that names
+  the cells and covariates.
+  - The overall ATT and other averages over cells use the remaining cells, so they can
+    change. The overall ATT of common-timing `LWDiD` and of `LPDiD` is a fit of its own
+    and is checked separately.
+  - `CallawaySantAnna` and staggered `LWDiD` cells carry
+    `skip_reason="uncovered_covariates"`. Staggered `TripleDifference` leaves out the
+    comparison cohort concerned, and the cell if it has no other. Common-timing `LWDiD`
+    leaves such periods out of the event study.
+  - `ipw` follows the same rule: its number did not depend on the coding but was biased.
+    `LWDiD` matching (`psm`) is unchanged.
+  - `CallawaySantAnna`, `TripleDifference` and `LPDiD` raise an error instead under
+    `rank_deficient_action="error"`. Jackknife refits of `CallawaySantAnna` leave out the
+    cell instead.
+  - `LWDiD` fits with one common slope (small samples) are withheld only if treatment is
+    itself a combination of the covariates, for example when all treated units are in a
+    region without control units. The standalone `randomization_inference()` and
+    `wild_cluster_bootstrap()` functions refuse data without an identified effect.
+  - `LWDiD` and `ChangesInChanges` bootstrap draws, and permutations of
+    `LWDiDResults.randomization_test()`, that lose coverage count as failed, so these
+    standard errors and p-values can change for fits with a rare category.
+  - Limits (a tolerance of `1e-7`, cells with fewer rows than parameters in repeated
+    cross-sections) are in `docs/methodology/REGISTRY.md`.
+- **`LWDiD` bootstrap draws estimate the model of the fit.** With covariates,
+  `estimation_method="reg"` fits one slope for both groups in small samples and separate
+  slopes otherwise. Each bootstrap draw made that choice again from its own size, so draws
+  of few or uneven clusters could mix the two models in one standard error. Draws with
+  fewer units than regression columns are no longer discarded when the columns are
+  redundant (dummies of regions that were not drawn).
+- **`ChaisemartinDHaultfoeuille(...).fit(trends_linear=True)` gave wrong standard errors for the
+  cumulated effects**: `linear_trends_effects[l]` and `path_cumulated_event_study[path][l]` added up
+  the standard errors of horizons 1 to `l`. They now come from one influence function over the
+  switchers of horizon `l`, as in R `DIDmultiplegtDYN`, for analytical, survey and bootstrap
+  standard errors. Estimates and `l = 1` do not change; for `l >= 2` the standard errors, p-values and
+  intervals change in both directions. They become larger where many switchers of the early horizons
+  are not observed at `l`: with 10 switchers left of 210, the 95% interval at horizon 2 covered 78% of
+  the time, now 89%. They become smaller, by about 15-20%, where all horizons have the same
+  switchers. When the horizons cancel up to rounding, the standard error is NaN, with a
+  warning. The warning about cumulated effects that cover fewer switchers is gone. When a survey
+  design splits a group's rows across PSUs, the new standard errors can be too small, as those of
+  the other effects; the fit warns.
+- **`ChaisemartinDHaultfoeuille(...).fit(heterogeneity=...)` with replicate weights gives no
+  standard error when one PSU alone identifies the coefficient** (#1187): the coefficient is
+  kept; its standard error, t-statistic, p-value and confidence interval are NaN, with the
+  warning that `SurveyDesign(psu=...)` already gave. This happens, for example, when only
+  switchers of one PSU have the covariate. The standard error was then about a fourth of the true
+  spread of the coefficient, for JK1, JKn, BRR, Fay and SDR weights. Groups with the same
+  replicate factors, up to rounding of the weights, count as one PSU. Replicate weights that are
+  post-stratified or raked within a PSU are not recognized. Other results do not change.
+- **EfficientDiD: the two cutoffs in the efficient weights are now relative to the size of the
+  outcome** (part of #1218). They were fixed numbers, so an outcome in small units, such as a
+  rare-event rate per person, or in very large ones (noise with a standard deviation below about
+  1e-4 or above about 1e7) got uniform instead of efficient weights, without a warning when
+  covariates were used. In one example the ATT was 0.640 (SE 0.109) per person and 0.618
+  (SE 0.093) per 100,000, both in the latter unit; it is now 0.618 (SE 0.093) in both. The
+  Hausman pretest changed with the units for the same reason.
+  - Moments whose covariance matrix is zero up to rounding, as on an outcome without noise, still get
+    uniform weights; fits without covariates warn when this combines several moments. A standard error at rounding level is
+    withheld there (see "Behavioral Changes").
+  - With `omega_ridge=0`, moments that cancel get uniform weights. Rounding could give
+    weights in the thousands and a standard error far too large, without a warning when
+    covariates were used.
+  - With `covariates=`, a unit far from the comparison units in covariate space can get
+    slightly different weights than before; with `omega_ridge=0` its kernel weights could make up
+    a covariance.
+- **`HeterogeneousAdoptionDiD` event studies measure elapsed time** (#1324): event times and the
+  `trends_lin=True` adjustment counted periods by position. On unevenly spaced periods,
+  `trends_lin=True` left part of each unit's trend in the estimates, with small standard errors;
+  the same held for `joint_pretrends_test`, `joint_homogeneity_test` and
+  `did_had_pretest_workflow`, which could reject wrongly. They now use differences of numeric
+  period labels, and warn when the periods in the data are not evenly spaced (counting those of
+  dropped cohorts too).
+- **The joint pretests of `HeterogeneousAdoptionDiD` with `trends_lin=True` accept periods in the
+  other byte order** (`joint_pretrends_test`, `joint_homogeneity_test`,
+  `did_had_pretest_workflow`), as the fit does; they raised pandas' "Big-endian buffer" error.
+- **`HeterogeneousAdoptionDiD` event studies accept whole-number periods stored as `object`** (input
+  contract IC-13); they were refused as a column without an order.
+- **`HeterogeneousAdoptionDiD` event studies accept run-end-encoded Arrow periods**, and so do the joint
+  pretests and `did_had_pretest_workflow` with `trends_lin=True` (input contract IC-10); counting the periods raised `ArrowNotImplementedError`.
+- **`HeterogeneousAdoptionDiD` names the cause when too few distinct doses lie near the
+  lowest one** (#1271): untreated units next to doses that start well above 0, or coarsely
+  rounded doses, ended in a Cholesky or `float()` error, and fewer than 21 units in one that
+  advised a bandwidth setting the estimator does not have. The `ValueError` now gives the
+  counts and the alternatives, for two-period and event-study fits. Some of these samples
+  returned NaN without a message.
+- **`HeterogeneousAdoptionDiD` refuses a two-period panel in which treatment ends**: with
+  positive doses in the first period and none in the second, it took the later period as the
+  baseline and reported the effect with the wrong sign. Time labels without an order (strings)
+  are not checked.
+- **`HeterogeneousAdoptionDiD.fit(survey_design=...)` with units at weight 0**: a unit outside the
+  subpopulation could stop a valid fit. A later adoption date gave "Staggered-timing panel
+  detected" or "All weights are zero". A dose that changed after adoption, or a dose in the first
+  period, was also rejected. Weight-0 units no longer decide dates or doses. They stay in the
+  survey design. The warning about a large share of units with zero dose counts only units with
+  positive weight.
+- **`DiagnosticReport` and `BusinessReport` now name PT-All when the Hausman
+  pretest does not reject it.** This clarifies what the test checks when an
+  `EfficientDiD` fit assumes only PT-Post. The p-value and verdict are unchanged.
+- **`ImputationDiD` and `TwoStageDiD` leave out treated observations whose covariates the
+  untreated observations do not cover** (#1313). Both estimate covariate effects on
+  untreated observations. If a covariate, or a combination of covariates, moves only after
+  treatment (for example a count that is zero until treatment), these say nothing about its
+  effect. It was counted as zero, and the ATT depended on how the covariates were written.
+  Such observations now have a `NaN` effect, all averages use the remaining ones, and a
+  warning gives their number and the covariates.
+  - Some fits lose their number: if the covariate moves for every treated observation, the
+    ATT is now `NaN`. Leaving out that covariate gives the earlier number, which is not
+    adjusted for it.
+  - The warning is also given under `rank_deficient_action="silent"`, and so is the one for
+    replicates that lose observations because of covariates; `"error"` raises.
+  - Replicate weights: each replicate follows the same rule, so an estimate that some
+    replicate cannot support has a `NaN` standard error, also under
+    `rank_deficient_action="error"`.
+  - Fits whose covariates are covered do not change. The limits (relative tolerances of
+    `1e-7`) are in `docs/methodology/REGISTRY.md`.
+- **`LPDiD` no longer reports a treatment effect that a covariate duplicates**: the direct-inclusion
+  regressions returned a finite coefficient and inference when the rank handler kept the treatment
+  entry and dropped a covariate containing it. The affected horizons and pooled windows now report
+  NaN for the effect and its inference, including under survey weights when the columns are collinear
+  only on observations of positive weight. Warn mode explains why the effect is unidentified;
+  silent and error modes keep their rank-deficiency behavior. Redundant nuisance columns that do not
+  confound the treatment leave the identified effect unchanged. Fixes #1305.
+- **LPDiD with `SurveyDesign.subpopulation()`**: removed the `_`-prefix and
+  `horizon` name refusal on `survey_design` columns in `LPDiD.fit`, since
+  internal working columns already avoid all `data` columns via
+  `_working_names`, so `_subpop_weight` from `SurveyDesign.subpopulation()`
+  is accepted directly (#1304).
+- **`LWDiD` checks a cluster column whose name is an empty string** like any other: treated units in a
+  single cluster withhold the standard error there too.
+- **`PowerAnalysis(alternative="less")`: effects have the sign of the test**: the default grid of
+  `power_curve()` contained only increases, so power for a test of a decrease fell from 5% to 0% as
+  the effect grew. The grid now runs from 0 to -2.5 times the MDE. `mde()` reports `effect_size` as
+  `-mde`, the value to pass to `power()`; `mde` itself stays a positive size.
+  For the marker in `plot_power_curve`, pass `mde=result.effect_size`. The dot on the curve is
+  now also right when the effects on the curve are decreasing.
+  Effects you pass yourself, `"two-sided"` and `"greater"` are unchanged. Fixes #1319.
+- **`PowerAnalysis.sample_size()` warns when the effect is against the direction of a one-sided test**:
+  it reported a sample size and the target power, although the power for such an effect stays below `alpha`
+  at every sample size. The warning names the direction of the test. `sample_size_curve()` warns too, and so does
+  `power()`, whose result also holds a required sample size. The sample size stays the one for an effect of the same size in the tested
+  direction (#1335).
+- **`RDPlot` no longer leaves out units at the maximum of the running variable** (#1274). For some
+  numbers of bins, such as 49 on a range of 1, the last bin edge rounded to just below the
+  maximum. Units at the maximum then went to an extra bin without a position, which the plot
+  does not show. The last bin now ends at the maximum. This differs from R's `rdplot` only
+  where the rounding occurs.
+- **`practitioner_next_steps()`** recommends a placebo refit with the survey design for a survey fit of
+  `DifferenceInDifferences`. It recommended `check_parallel_trends` and the placebo
+  battery, which cannot use the weights. The refit keeps the sampling units without rows before
+  treatment, and the call takes the other arguments of the fit.
+- **`BaconDecomposition`, `LWDiD` and `validate_did_data()` warn about an unbalanced panel also when
+  every unit misses the same number of periods**, as in a rotating panel. They compared the units
+  only with each other, so such a panel passed for balanced, and the weighted sum of the Bacon
+  components could differ from the two-way fixed effects estimate without a warning. The warning of
+  `validate_did_data()` now gives the number of units with missing periods. No estimate changes.
+- With `base_period="universal"`, `CallawaySantAnna`, `DMLDiD`, staggered
+  `TripleDifference` and `ContinuousDiD` no longer warn about zero bootstrap
+  standard errors for reference rows. Estimated effects still trigger the
+  warning when their bootstrap standard error is zero or non-finite.
+- `WooldridgeDiD(method="logit", rank_deficient_action="error")` no longer refuses a
+  full-rank fit because events are few: few events per variable only warn, whatever
+  `rank_deficient_action` says. The warnings of this fit speak of the outcome model instead
+  of a propensity score model, and no longer advise `estimation_method='reg'`, which
+  `WooldridgeDiD` does not have. Fractional outcomes no longer get the warning: they have no
+  events to count. Fixes #1308.
+- **`ContinuousDiD` B-spline knots and the default dose grid snap onto an observed dose when a
+  quantile lands within 1e-9 of the dose range of it.** `np.linspace(0, 1, 6)[3]` is `0.6000000000000001`, so a knot
+  meant for dose 19 landed at `19.000000000000004` and `ACRT(19)` returned the slope to its left
+  instead of the right-hand slope documented in REGISTRY. A point of the default grid just below a
+  knot had the same effect, also at a knot between two doses.
+- **`ChangesInChanges` with covariates no longer depends on a covariate's level and units** (#1066).
+  With `method="cic"` and `"qdid"`, neighbouring quantiles often share one fitted line, above all in
+  cells of fewer than about 100 observations. Rounding then decided the conditional rank of an
+  observation, and adding a constant to a covariate or changing its units moved the ATT and the
+  quantile effects without a warning (in an example with 40 units from 5.14 to 4.93). Predictions
+  that differ by rounding only are now treated as equal and ordered by quantile, like R's `quantreg`
+  orders equal ones, and the covariates are centred and rescaled inside the fit, which also removes
+  the dependence on a level of `1e7` standard deviations with repeated cross-sections. Estimates,
+  standard errors and the support warning of fits with covariates can change, mostly in small cells.
+  Fits without covariates are unchanged.
+- **`ContinuousDiD` leaves treated units with a missing dose out of the whole
+  fit, with a warning.** They were left out of their (g, t) cells silently, while
+  under a `survey_design` their weight still counted in the cohort masses, so the
+  same panel gave different aggregates with no survey design and with equal
+  survey weights. Under a survey design they stay in the variance design at zero
+  weight. Without one, the estimates change only with
+  `control_group="not_yet_treated"`, where such units also served as controls for
+  earlier cohorts (input contract IC-26). Fixes #983.
+- **`ContinuousDiD(degree=0)` with an interior knot no longer reports a slope of
+  0 with a standard error of 0.** The fit is a step curve, which has no slope
+  where it jumps, so `ACRT(d)` and the overall ACRT are now NaN and a warning
+  says why. `ATT(d)` and the overall ATT do not change. Fixes #1266.
+- **`EfficientDiD` inverse propensity cap and overlap warning ignore zero-weight units.** In
+  `estimate_inverse_propensity_sieve`, the upper clipping bound and overlap warning threshold now
+  use the positive-weight unit count (`n_units_pos`) instead of the total row count (`n_units`),
+  preventing zero-weight survey rows from raising the cap and changing the ATT or SE under poor
+  overlap. Fixes #1374.
+- **HAD pretest linearity rejection verdicts now state what was tested.** All five linearity
+  rejection verdict messages in `diff_diff/had_pretests.py` previously reported
+  `"heterogeneity bias"`, even when the rejection was caused by nonlinear untreated trends with
+  zero treatment effect. They now report that outcome changes (or outcome changes net of
+  unit-specific linear trends when `trends_lin=True`) are not linear in dose (heterogeneous
+  effects or nonlinear trends). Test statistics, p-values, and rejections are unchanged.
+  Fixes #1372.
+- **`did_had_pretest_workflow(trends_lin=True)` verdict names the trend adjustment.** The joint tests
+  then check outcomes net of unit-specific linear trends, but the verdict read "TWFE admissible under
+  Section 4 assumptions", as without the adjustment. It now says that TWFE with unit-specific
+  linear trends is admissible and TWFE without them was not tested, and a rejection names the trend-adjusted assumption. Test statistics,
+  p-values and `all_pass` are unchanged. Fixes #1354.
+- **`ImputationDiD` and `TwoStageDiD`: `summary()` labels the clustered variance "CR0"**, not "CR1".
+  Neither variance has the small-sample factor `G/(G-1)` that CR1 stands for. Only the label
+  changes: standard errors, p-values and `vcov_type="hc1"` stay as they were. Without a survey
+  design, the per-lead pre-trend regression of `ImputationDiD(pretrends=True)` does use CR1.
+- **`SyntheticControl`, `SyntheticDiD` and `LWDiD` keep large integer unit ids apart**: with a
+  `uint64` unit column that holds both small ids and ids above `2**63`, the units were looked up
+  with a plain list, which numpy reads as `float64`. Neighbouring large ids were rounded to the same
+  number, so a unit could be given another unit's outcomes, or its cluster in `LWDiD` with a
+  `cluster` column other than the unit, without an error. The conformal tests and intervals of
+  `SyntheticControl` read the donors in the same way and are fixed too, and the bootstrap of `LWDiD`
+  with one treatment date no longer stops with an error on such ids. Results from such ids should
+  be recomputed. So should clustered bootstrap results of `LWDiD` when the unit column stores negative
+  ids and ids above `2**63` as Python integers. Results with other unit ids are unchanged. Fixes #1310.
+- **`LWDiD(cluster=...)` with the unit column as the cluster**: the bootstrap with one treatment
+  date no longer stops with a `KeyError`.
+- **`SyntheticControlResults.leave_one_out()` names the right donor when integer unit ids are above
+  2^53** (#1345). The column `dropped_unit` was stored as floats, so neighbouring ids became the same
+  number and the table could name the wrong donor, or the same donor twice. The column now has dtype
+  `object` and keeps the ids as they are, so small integer ids are no longer shown as `3.0`. The
+  effects do not change.
+- **`LPDiD(absorb=)` failed on nested effects in a small panel.** Redundant dummy
+  columns counted as parameters, so a horizon with few rows raised "Fewer
+  observations than parameters" or had no standard error. The fit now drops them,
+  with a `UserWarning`, when a horizon has no more rows than design columns. The
+  regression adjustment (`reweight=True`) still raises there. With a survey design,
+  a horizon without a residual row now has no standard error instead of one near zero.
+  `rank_deficient_action="error"` keeps the previous behavior. Fixes #1283.
+- **Propensity score overlap warnings no longer count rows of weight zero**: with a survey design,
+  `TripleDifference` (both designs), `DMLDiD` and `EfficientDiD` counted every row, so covariate
+  values outside the subpopulation (a missing-value code of `-999`, for example) could set off the
+  warning although the overlap was good, and many ordinary rows of weight zero could hide a poor
+  one in the 2x2x2 `TripleDifference`. The counts, and `n_clipped_ps` in the `DMLDiD` diagnostics,
+  now use the rows of positive weight, as `CallawaySantAnna` does. Estimates and standard errors
+  are unchanged (#1306).
+- `PowerAnalysis.sample_size()` rounds each group up, so the returned sizes reach the target power also with unequal groups (for an effect in the direction of the test), and reports the power of those sizes instead of the target. With equal groups, an odd total becomes the next even one (337 is now 338). `required_n` in the results of `power()` follows the same rule.
+- **`PreTrendsPower` refuses an event study whose survey degrees of freedom are
+  undefined and whose p-values are all NaN.** With replicate weights of rank one
+  every p-value of the event study is NaN, but its standard errors were still read
+  and gave a finite, meaningless minimum detectable violation. It now raises a
+  `ValueError` that names the reason, for `CallawaySantAnna`, `DMLDiD`,
+  `SunAbraham` and `TwoWayFixedEffects` event studies. Fits with finite p-values
+  are still read: bootstrap fits, and `SunAbraham` and `TwoWayFixedEffects` fits
+  with one PSU per stratum, whose p-values come from a t(1) or normal
+  distribution. Fixes #1086.
+- **`plot_event_study(results=...)` no longer invents a reference period at `-1` on raw results**:
+  on the raw `event_study_effects` route, results without a `reference_period` attribute or an
+  `is_reference` row (such as a bootstrapped `ContinuousDiD(base_period="varying")` fit) no longer
+  style event time `-1` as the reference period. A declared `reference_period` is kept without
+  `int()` truncation (so `-0.5` is not turned into `0`), and plotting keeps exact period labels
+  in an `object` column with row-index positions so mixed integer and float horizons beyond
+  `2**53` do not collapse onto one position. Fixes #1139.
+- **`BusinessReport` and `DiagnosticReport` name the average that HonestDiD analyzed** when it is not
+  the headline. By default HonestDiD weights the post-treatment event times equally, while the headline
+  of a staggered fit weights cohorts by size, so "the result is fragile" could be about another number.
+  In that case `headline["breakdown_M"]` of the `BusinessReport` schema is now `None`, and the value
+  stays in the `sensitivity` block. New keys there: `target_label` and `target_is_headline` in both
+  schemas, `original_estimate` in that of `BusinessReport`. `SensitivityResults` has a new
+  `target_label`.
+- **`ImputationDiD`, `TwoStageDiD` and `SpilloverDiD` iterate long enough for outcomes in small
+  units** (#1218, #1083): on unbalanced panels, and for `SpilloverDiD` on balanced ones too, the first stage
+  stopped too early when the outcome was recorded in small units. With an outcome
+  multiplied by `1e-6`, the ATT was off by up to 4e-4 of the outcome's standard deviation and
+  p-values by up to 0.08, without a warning. Estimates in ordinary units change by less than 1e-9
+  of the outcome's standard deviation; fits on sparse panels can take somewhat longer.
+  A first stage that neither solver finishes now always warns; some of these fits were silent,
+  and their estimates can be far off. Where survey weights differ by a factor of millions and an
+  outcome in small units has a high level, the first stage can still stop early without a warning.
+- `PowerAnalysis.sample_size_curve()` no longer returns an empty table when the required sample is very small, and the power in a row is that of its own total, from 4 units on: with a very unequal `treat_frac` a small total counted one unit too many.
+- `SyntheticDiD` no longer reports an arbitrary `pre_fit_placebo_pvalue` (or a poor-fit warning) when the pre-treatment fit is exact.
+- **`plot_staircase(results=...)` counts each unit once on unbalanced panels**: with
+  `CallawaySantAnna(base_period="universal", allow_unbalanced_panel=True)` and missing outcomes, the
+  plot counted the rows of a cohort, so 100 units over 7 periods were drawn as 700. For
+  `CallawaySantAnna` and `DMLDiD` it now draws the full cohort size also when the units are observed
+  in different periods, and under a survey design leaves out units without any outcome. The
+  estimates were not affected. Fixes #1317.
+- **`WooldridgeDiD` uses the `cluster=` column also when its name is empty** (`cluster=""`). The logit
+  and Poisson fits and the bootstrap took the empty name for no cluster and clustered by unit, and
+  fits with a survey design did not cluster by the column, without a warning. Estimates do not
+  change, only their standard errors, p-values and intervals.
+
+### Performance
+- **`check_parallel_trends_robust`** computes its shuffles together: 0.25 s instead of 7 s for 5,000
+  units, 10 periods and 1,000 shuffles.
+
+### Documentation
+- **New tutorial 38, "Planning a Campaign in Markets You Already Picked"**: checks a list of
+  states that somebody already chose, on real weekly unemployment claims that the notebook
+  downloads (a simulated panel stands in, and says so, when the download fails). It shows
+  what naming the weakest states can cost in weeks without a campaign, how to read the two
+  checks and `recent_gap` of `diagnose_design(treated_units=...)`, how to plan the
+  pre-trend check and the sensitivity analysis, the lock and the final fit, and why five
+  treated states need corrected standard errors.
+- **New tutorial 39, "Did the Change Cost Us Customers?"**: `DurationDiD` on simulated customer
+  churn. It shows how standard DiD invents a win for a loyalty perk that does nothing and hides
+  the customers lost to a price rise, explains the hazard assumptions with a little math and
+  the choice between `cd` and `ph`, repeats the estimates for a method and start month fixed in
+  advance on 100 simulated samples per scenario, and shows what a wrong assumption or a wrong
+  start month does.
+- Tutorial 06 and the `PowerAnalysis` docstring now say that `sigma` is measured around
+  group-by-period means (tutorial) and that the MDE formula is for a two-sided test (both).
+- **Tutorial 11 (`ImputationDiD`)**: in the unweighted fit, under the model of the pre-trend
+  test and normal, spherical errors, the test's coefficients are independent of the effect
+  estimate, but not exactly of its standard error, interval or p-value.
+- **Descriptions of the source papers corrected** (no estimate changes):
+  - `WooldridgeDiD(method="ols")` on a binary or count outcome: the `UserWarning` and the docs no
+    longer say that the linear model is biased in all of the Wooldridge (2023) simulations with a
+    correct nonlinear mean. It is less precise in all four designs and strongly biased in two.
+    They also say that parallel trends in levels "can be unrealistic" for such outcomes, as the
+    paper does, and not that it is implausible or invalid.
+  - `WooldridgeDiD` with a single cohort keeps one effect per post-treatment period. The
+    ATT of the unweighted OLS fit equals the 2x2 DiD on a balanced panel with a never-treated
+    group, one pre-treatment and one post-treatment period, and no covariates.
+  - `ImputationDiD`: in the unweighted fit, under the model of the pre-trend test and spherical
+    errors, the test's coefficients are uncorrelated with the effect estimate, and independent of
+    it if the errors are also normal.
+  - `ContinuousDiD`: strong parallel trends gives `ATT(d|d) = ATT(d)` only together with parallel
+    trends, and `ACRT` changes with the unit of the dose.
+  - Paper reviews of Wooldridge (2023, 2025) and Borusyak, Jaravel and Spiess (2024): precision
+    figures, aggregation definitions and the scope of several cited results.
+
+### Internal
+- **CI: an uneven split of the pure Python fallback warns instead of failing the nightly**: the
+  two halves run on different machines, and GitHub's differ in speed by a factor of 2 or more, so
+  an even split could exceed the 65% limit and turn the nightly red. Missing or unreadable timings
+  still fail it.
+
 ## [4.4.0] - 2026-12-28
 
 ### Behavioral Changes
@@ -10932,6 +11639,7 @@ for the full feature history leading to this release.
 [2.1.2]: https://github.com/igerber/diff-diff/compare/v2.1.1...v2.1.2
 [2.1.1]: https://github.com/igerber/diff-diff/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/igerber/diff-diff/compare/v2.0.3...v2.1.0
+[4.5.0]: https://github.com/igerber/diff-diff/compare/v4.4.0...v4.5.0
 [4.4.0]: https://github.com/igerber/diff-diff/compare/v4.3.0...v4.4.0
 [4.3.0]: https://github.com/igerber/diff-diff/compare/v4.2.1...v4.3.0
 [4.2.1]: https://github.com/igerber/diff-diff/compare/v4.2.0...v4.2.1
