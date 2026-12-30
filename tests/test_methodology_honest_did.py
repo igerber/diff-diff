@@ -778,6 +778,17 @@ class TestRelativeMagnitudesConfidenceSet:
             rng.normal(size=num_post),
         )
 
+    def test_type_and_size_of_the_target_weights_do_not_matter(self):
+        surface = _one_pre_one_post(1.5, 2.0)
+        intervals = [
+            np.array([fit.ci_lb, fit.ci_ub]) / float(weights[0])
+            for weights in (np.array([1.0]), np.array([1], dtype=np.uint8), np.array([1e9]))
+            for fit in [HonestDiD(method="relative_magnitude", l_vec=weights).fit(surface, M=1.0)]
+        ]
+        assert intervals[0][1] - intervals[0][0] > 1
+        for interval in intervals[1:]:
+            np.testing.assert_allclose(interval, intervals[0], rtol=1e-6)
+
     @pytest.mark.parametrize(
         "num_pre, num_post, l_vec, change",
         [(1, 1, [1.0], 3.0), (3, 3, [1 / 3] * 3, 5.0), (2, 2, [0.0, 1.0], 5.0)],

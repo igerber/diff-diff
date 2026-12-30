@@ -2974,6 +2974,7 @@ def _rm_confidence_set(
         sigma = sigma * inflation**2
 
     kappa = alpha / 10.0
+    sd_floor = float(np.sqrt(np.max(np.diag(sigma))))
     step_weights = np.cumsum(l_vec[::-1])[::-1]
     up_weights = np.maximum(step_weights, 0.0)
     down_weights = np.maximum(-step_weights, 0.0)
@@ -2988,8 +2989,9 @@ def _rm_confidence_set(
 
     def moment_sd(loadings: np.ndarray) -> np.ndarray:
         sd = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", loadings, sigma, loadings), 0.0))
-        # A moment without sampling error keeps a tiny positive scale
-        return np.maximum(sd, 1e-8 * se)
+        # A moment without sampling error keeps a tiny positive scale. It must not depend
+        # on the size of l_vec, which these moments do not contain.
+        return np.maximum(sd, 1e-8 * sd_floor)
 
     # A component with a large u covers those with a small one in most cases, so
     # starting there lets the first-stage bounds rule the others out
@@ -3203,7 +3205,7 @@ class HonestDiD(BaseEstimator):
             l_vec = np.ones(num_post) / num_post  # Uniform weights
             target_label = "Equal-weight avg over post horizons"
         else:
-            l_vec = np.asarray(self.l_vec)
+            l_vec = np.asarray(self.l_vec, dtype=float)
             if len(l_vec) != num_post:
                 raise ValueError(f"l_vec must have length {num_post}, got {len(l_vec)}")
             # Detect common patterns for a human-readable label
