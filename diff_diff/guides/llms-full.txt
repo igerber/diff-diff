@@ -3894,8 +3894,10 @@ error messages.
   the `grid` column of `to_dataframe()`). A test that failed in `run_all_placebo_tests` keeps only
   its `error_type`. A helper that library code calls is not recorded.
 - `LinearRegression.fit()` is recorded with its arrays as digests and its
-  result as the number of coefficients plus the estimate and SE of the first
-  200 (keyed by position); its p-values and intervals are not recorded.
+  result as the number of coefficients plus the estimate, SE, p-value and
+  confidence interval of the first 200 (keyed by position), using the fit's
+  `alpha` and the same degrees-of-freedom rules as `get_inference()` without
+  extra warnings.
 - Not recorded: bootstrap/jackknife refits, `diagnose_design` and
   `simulate_power` replicates, the fits inside a robustness helper,
   `DiagnosticReport` / `BusinessReport` checks, fits in a
