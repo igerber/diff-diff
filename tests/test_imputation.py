@@ -15,6 +15,7 @@ from diff_diff.imputation import (
     ImputationDiDResults,
 )
 from diff_diff.survey import SurveyDesign
+from diff_diff.two_stage import TwoStageDiD
 from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
@@ -1045,8 +1046,8 @@ class TestImputationBootstrap:
         # Strong effect should be significant
         assert results.p_value < 0.05
 
-    def test_bootstrap_zero_noise_near_zero_se(self, ci_params):
-        """Bootstrap SE ~ 0 when influence function is zero (constant effect, no noise)."""
+    def test_bootstrap_zero_noise_is_withheld(self, ci_params):
+        """Without noise the bootstrap SE is rounding residue, which is withheld."""
         n_units, n_periods = 40, 8
         true_effect = 3.0
         rows = []
@@ -1068,8 +1069,13 @@ class TestImputationBootstrap:
 
         assert abs(results.att - true_effect) < 1e-8
         assert results.bootstrap_results is not None
-        # With zero noise, influence function sums are ~0, so SE should be ~0
-        assert results.bootstrap_results.overall_att_se < 0.01
+        from tests.conftest import assert_nan_inference
+
+        assert_nan_inference(vars(results))
+        assert np.isnan(results.bootstrap_results.overall_att_se)
+        draws = results.bootstrap_results.bootstrap_distribution
+        # Draws that are all the same have no SE to begin with and are kept.
+        assert draws is None or np.ptp(draws) == 0
 
     def test_bootstrap_percentile_ci(self, ci_params):
         """Test that bootstrap CIs use percentile method, not normal approx."""
@@ -2702,7 +2708,7 @@ class TestImputationDiDVcovType:
     def test_summary_includes_vcov_type_label_default(self):
         # cluster=None still routes the Theorem 3 variance through
         # cluster_var=unit at imputation.py:418, so summary should render
-        # the unit-clustered CR1 label rather than generic HC1.
+        # the unit-clustered CR0 label rather than generic HC1.
         data = generate_test_data(seed=11)
         r = ImputationDiD().fit(
             data,
@@ -2713,10 +2719,23 @@ class TestImputationDiDVcovType:
         )
         text = r.summary()
         assert "Variance estimator:" in text
-        assert "CR1 cluster-robust" in text
+        assert "CR0 cluster-robust" in text
         assert "unit" in text
         assert r.cluster_name == "unit"
         assert r.n_clusters == data["unit"].nunique()
+
+    @pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+    def test_cr0_label_matches_the_variance(self, estimator):
+        # Doubling every cluster scales a variance without G/(G-1) by exactly
+        # 1/2. With the CR1 factor the ratio would differ, so the label is CR0.
+        data = generate_test_data(seed=11)
+        copy = data.assign(unit=data["unit"] + data["unit"].max() + 1)
+        columns = dict(outcome="outcome", unit="unit", time="time", first_treat="first_treat")
+        once = estimator().fit(data, **columns)
+        twice = estimator().fit(pd.concat([data, copy], ignore_index=True), **columns)
+        assert twice.n_clusters == 2 * once.n_clusters
+        assert twice.se / once.se == pytest.approx(np.sqrt(0.5), rel=1e-9)
+        assert f"CR0 cluster-robust at unit, G={once.n_clusters}" in once.summary()
 
     def test_summary_suppresses_variance_label_under_bootstrap(self, ci_params):
         # Under bootstrap fits, fit() overwrites the reported SE/CI/p-value
@@ -2737,7 +2756,7 @@ class TestImputationDiDVcovType:
         assert "bootstrap" in text
         # Analytical variance-family label must be suppressed.
         assert "Variance estimator:" not in text
-        assert "CR1 cluster-robust" not in text
+        assert "cluster-robust" not in text
         assert "HC1 heteroskedasticity-robust" not in text
 
     def test_summary_includes_vcov_type_label_cluster(self):
@@ -2751,8 +2770,8 @@ class TestImputationDiDVcovType:
         )
         text = r.summary()
         assert "Variance estimator:" in text
-        # Cluster path renders the CR1 cluster-robust label per _format_vcov_label.
-        assert "CR1 cluster-robust" in text
+        # Cluster path renders the CR0 cluster-robust label per _format_vcov_label.
+        assert "CR0 cluster-robust" in text
         assert "state" in text
         assert r.cluster_name == "state"
         assert r.n_clusters is not None and r.n_clusters > 1
@@ -2786,7 +2805,7 @@ class TestImputationDiDVcovType:
         # ignores PSU/cluster entirely, so populating cluster_name="unit"
         # and n_clusters=n_units would misreport the inference source.
         # Summary must also omit the "Number of clusters:" line and the
-        # CR1 cluster-robust label.
+        # cluster-robust label.
         data, rep_cols = _imputation_replicate_panel()
         design = SurveyDesign(
             weights="weight",
@@ -2806,7 +2825,7 @@ class TestImputationDiDVcovType:
         assert r.n_clusters is None
         text = r.summary()
         assert "Number of clusters:" not in text
-        assert "CR1 cluster-robust" not in text
+        assert "cluster-robust" not in text
 
     def test_fit_clone_idempotent_on_vcov_type(self):
         data = generate_test_data(seed=11)

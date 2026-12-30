@@ -1882,6 +1882,18 @@ sources:
         section: "HonestDiD (smoothness at M = 0 on small samples)"
         type: methodology
 
+  diff_diff/_imputation_rounding.py:
+    drift_risk: medium
+    docs:
+      - path: docs/methodology/REGISTRY.md
+        section: "Numerical conventions (all estimators)"
+        type: methodology
+        note: "Note 'standard errors at rounding level': ImputationDiD and TwoStageDiD"
+      - path: docs/api/imputation.rst
+        type: api_reference
+      - path: docs/api/two_stage.rst
+        type: api_reference
+
   diff_diff/_lone_clusters.py:
     drift_risk: high
     docs:

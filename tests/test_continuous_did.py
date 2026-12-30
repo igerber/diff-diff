@@ -8897,6 +8897,141 @@ class TestRoundingLevelStandardErrors:
         assert row["se"] > 0 and np.isfinite(row["p_value"])
 
 
+class TestMissingDose:
+    """Treated units without a dose leave the whole fit (issue #983)."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        rows = []
+        for u in range(60):
+            g = 0 if u < 20 else (2 if u < 40 else 3)
+            d = 0.0 if g == 0 else float(rng.uniform(1, 3))
+            for t in (1, 2, 3):
+                y = 0.2 * t + (d if g and t >= g else 0.0) + rng.normal(0, 0.1)
+                rows.append((u, t, g, d, y, 1.0))
+        return pd.DataFrame(rows, columns=["unit", "time", "g", "dose", "y", "w"])
+
+    @staticmethod
+    def _fit(df, **kw):
+        return ContinuousDiD(degree=1, num_knots=0).fit(
+            df, outcome="y", unit="unit", time="time", first_treat="g", dose="dose", **kw
+        )
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_the_fit_equals_the_one_without_their_rows(self, survey):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        gone = df["unit"].isin(range(21, 33))
+        missing = df.copy()
+        missing.loc[gone, "dose"] = np.nan
+        kw = {"survey_design": SurveyDesign(weights="w")} if survey else {}
+        with pytest.warns(UserWarning, match="Dropping 12 treated units with a missing 'dose'"):
+            res = self._fit(missing, **kw)
+        absent = self._fit(df[~gone], **kw)
+        for name in ("att", "overall_acrt"):
+            assert getattr(res, name) == pytest.approx(getattr(absent, name), rel=1e-12)
+        if survey:  # sampled units outside the domain: the design keeps them at weight zero
+            absent = self._fit(df.assign(w=df["w"].where(~gone, 0.0)), **kw)
+        for name in ("se", "overall_acrt_se"):
+            assert getattr(res, name) == pytest.approx(getattr(absent, name), rel=1e-12)
+
+    def test_a_census_has_no_sampling_variance(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel().assign(N=60.0)
+        df.loc[df["unit"].isin(range(21, 33)), "dose"] = np.nan
+        design = SurveyDesign(weights="w", psu="unit", fpc="N")
+        with pytest.warns(UserWarning, match="Dropping 12 treated units"):
+            res = self._fit(df, survey_design=design)
+        assert np.isfinite(res.att) and res.se == pytest.approx(0.0, abs=1e-12)
+
+    def test_equal_survey_weights_change_nothing(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        df.loc[df["unit"].isin(range(21, 33)), "dose"] = np.nan
+        with pytest.warns(UserWarning, match="Dropping 12 treated units"):
+            plain = self._fit(df)
+            weighted = self._fit(df, survey_design=SurveyDesign(weights="w"))
+        assert weighted.att == pytest.approx(plain.att, rel=1e-10)
+
+    def test_a_late_adopter_without_a_dose_is_no_control_either(self):
+        df = self._panel()
+        gone = df["unit"].isin(range(45, 55))
+        df.loc[gone & (df["time"] == 2), "y"] += 5.0  # before its own adoption in period 3
+        missing = df.copy()
+        missing.loc[gone, "dose"] = np.nan
+        est = ContinuousDiD(degree=1, num_knots=0, control_group="not_yet_treated")
+        names = dict(outcome="y", unit="unit", time="time", first_treat="g", dose="dose")
+        with pytest.warns(UserWarning, match="Dropping 10 treated units"):
+            res = est.fit(missing, **names)
+        assert res.att == pytest.approx(est.fit(df[~gone], **names).att, rel=1e-12)
+
+    def test_nullable_doses_and_text_weights(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        df.loc[df["unit"].isin([3, 25]), "dose"] = np.nan
+        nullable = df.assign(dose=df["dose"].astype("Float64"), w=df["w"].astype(str))
+        design = SurveyDesign(weights="w")
+        with pytest.warns(UserWarning, match="Dropping 1 treated units"):
+            res = self._fit(nullable, survey_design=design)
+            plain = self._fit(df, survey_design=design)
+        assert (res.att, res.se) == pytest.approx((plain.att, plain.se), rel=1e-12)
+
+    def test_dose_stated_on_one_row_is_enough(self):
+        df = self._panel()
+        partial = df.copy()
+        partial.loc[(partial["unit"] == 25) & (partial["time"] > 1), "dose"] = np.nan
+        assert self._fit(partial).att == self._fit(df).att
+
+    def test_unit_of_weight_zero_stays_in_the_design(self):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        df.loc[df["unit"].isin([25, 45]), "w"] = 0.0
+        missing = df.copy()
+        missing.loc[missing["unit"].isin([25, 45]), "dose"] = np.nan
+        design = SurveyDesign(weights="w")
+        with pytest.warns(UserWarning, match="Dropping 2 treated units"):
+            res = self._fit(missing, survey_design=design)
+        stated = self._fit(df, survey_design=design)
+        assert (res.att, res.se) == pytest.approx((stated.att, stated.se), rel=1e-12)
+
+    @pytest.mark.parametrize("weight", [0.0, 1.0])
+    def test_a_cohort_without_any_dose_does_not_stop_the_fit(self, weight):
+        from diff_diff.survey import SurveyDesign
+
+        df = self._panel()
+        late = df["g"] == 3
+        df["dose"] = np.where(df["g"] > 0, 1.0 + df["unit"] % 2, 0.0)
+        missing = df.assign(dose=df["dose"].mask(late), w=df["w"].where(~late, weight))
+        est = ContinuousDiD(treatment_type="discrete")
+        names = dict(outcome="y", unit="unit", time="time", first_treat="g", dose="dose")
+        with pytest.warns(UserWarning, match="Dropping 20 treated units"):
+            res = est.fit(missing, **names, survey_design=SurveyDesign(weights="w"))
+        assert res.att == pytest.approx(est.fit(df[~late], **names).att, rel=1e-10)
+        assert np.isfinite(res.se) and res.se > 0
+
+    def test_nullable_doses_keep_wide_unit_ids(self):
+        df = self._panel()
+        wide = df.assign(unit=df["unit"] + 2**60, dose=df["dose"].astype("Float64"))
+        wide.loc[df["unit"] == 25, "dose"] = pd.NA
+        with pytest.warns(UserWarning, match="Dropping 1 treated units"):
+            res = self._fit(wide)
+        assert res.att == pytest.approx(self._fit(df[df["unit"] != 25]).att, rel=1e-12)
+
+    def test_never_treated_unit_without_a_dose_still_fits(self):
+        df = self._panel()
+        missing = df.copy()
+        missing.loc[missing["unit"] == 3, "dose"] = np.nan
+        with pytest.warns(UserWarning, match="zeroing the dose"):
+            res = self._fit(missing)
+        assert res.att == self._fit(df).att
+
+
 class TestCovariateDoseCurve:
     """ATT(d) with covariates averages over all treated units (issue #1307)."""
 
@@ -9706,3 +9841,52 @@ class TestCovariateDoseCurve:
             hits.append(np.abs(est - truth) < 1.96 * se)
         cover = np.mean(hits, axis=0)
         assert ((cover > 0.915) & (cover < 0.98)).all(), cover
+
+
+class TestStepCurveSlope:
+    """degree=0 with an interior knot has no slope to report (issue #1266)."""
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(0)
+        doses = np.concatenate(
+            [np.zeros(60), np.full(60, 2.5), np.linspace(1, 2.4, 20), np.linspace(2.6, 4, 20)]
+        )
+        rows = []
+        for u, d in enumerate(doses):
+            effect = 0.0 if d == 0 else (2.0 if d < 2.5 else 10.0)
+            for t in (1, 2):
+                y = 0.5 * t + effect * (t == 2) + rng.normal(0, 0.5)
+                rows.append((u, t, 2 if d > 0 else 0, d, y))
+        return pd.DataFrame(rows, columns=["unit", "time", "g", "dose", "y"])
+
+    def _fit(self, **kw):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = ContinuousDiD(degree=0, dvals=np.array([1.5, 2.5, 3.5]), **kw).fit(
+                self._panel(), outcome="y", unit="unit", time="time", first_treat="g", dose="dose"
+            )
+        return res, [str(w.message) for w in caught]
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 49])
+    def test_slopes_are_withheld_and_levels_kept(self, n_bootstrap):
+        res, messages = self._fit(num_knots=1, n_bootstrap=n_bootstrap, seed=1)
+        acrt = res.dose_response_acrt
+        for values in (acrt.effects, acrt.se, acrt.conf_int_lower, acrt.conf_int_upper):
+            assert np.isnan(values).all()
+        for value in (res.overall_acrt, res.overall_acrt_se, res.overall_acrt_p_value):
+            assert np.isnan(value)
+        att = res.dose_response_att
+        assert np.isfinite(att.effects).all() and (att.se > 0).all()
+        assert att.effects[1] == pytest.approx(10.0, abs=0.5)
+        assert np.isfinite(res.att) and res.se > 0
+        cell = res.group_time_effects[(2, 2)]
+        assert np.isnan(cell["acrt_d"]).all() and np.isnan(cell["acrt_glob"])
+        assert sum("fits a step curve" in m for m in messages) == 1
+        assert not any("derivative construction failed" in m for m in messages)
+
+    def test_without_a_knot_the_slope_of_a_constant_is_zero(self):
+        res, messages = self._fit(num_knots=0)
+        assert res.overall_acrt == 0.0
+        assert (res.dose_response_acrt.effects == 0.0).all()
+        assert not any("step curve" in m for m in messages)

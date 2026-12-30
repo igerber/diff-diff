@@ -51,6 +51,13 @@ on a side are not withheld, and their standard errors are still too small. For o
 unit see :class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
 variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+``fit()``, with and without a bootstrap, and to ``aggregate()``.
+
 **Reference:** Gardner, J. (2022). Two-stage differences in differences.
 *arXiv:2207.05943*. Butts, K. & Gardner, J. (2022). did2s: Two-Stage
 Difference-in-Differences. *R Journal*, 14(3), 162-173.

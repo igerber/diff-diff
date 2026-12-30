@@ -1712,3 +1712,284 @@ class TestHausmanPretest:
         with pytest.warns(UserWarning, match="cannot assess it"):
             result = dd.EfficientDiD.hausman_pretest(data, **STAG)
         assert result.recommendation == "inconclusive" and np.isnan(result.p_value)
+
+
+# --- ImputationDiD, TwoStageDiD, SpilloverDiD ---------------------------------------
+
+
+def with_design(data):
+    """A weight constant within units and two strata."""
+    weight = 1 + np.random.default_rng(5).random(data["unit"].max() + 1)
+    return data.assign(w=weight[data["unit"]], stratum=data["unit"] // 3 % 2)
+
+
+BY_WEIGHT = dd.SurveyDesign(weights="w", strata="stratum", psu="unit")
+IMPUTED = {
+    "plain": ({}, {}),
+    "leads": ({"pretrends": True}, {}),
+    "covariate": ({"pretrends": True}, {"covariates": ["x"]}),
+    "bootstrap": ({"pretrends": True, "n_bootstrap": 60, "seed": 1}, {}),
+    "survey": ({"pretrends": True}, {"survey_design": BY_WEIGHT}),
+}
+
+
+@pytest.mark.parametrize("name", IMPUTED)
+@pytest.mark.parametrize("cls", [dd.ImputationDiD, dd.TwoStageDiD])
+class TestImputationEstimators:
+    @staticmethod
+    def run(cls, name, data):
+        config, fit_kwargs = IMPUTED[name]
+        return caught(lambda: cls(**config).fit(with_design(data), **STAG, **fit_kwargs))
+
+    @pytest.mark.parametrize("kind", ["effect", "no_effect", "constant"])
+    @pytest.mark.parametrize("missing, unit", [(0.0, 1.0), (0.2, 1.0), (0.2, 1e-6)])
+    def test_noiseless(self, cls, name, kind, missing, unit):
+        data = make_panel(kind)
+        data = data[np.random.default_rng(2).random(len(data)) >= missing]
+        result, found = self.run(cls, name, data.assign(y=data["y"] * unit))
+        assert result.att == pytest.approx(2.0 * unit * (kind == "effect"), abs=1e-10 * unit)
+        assert np.isnan(result.se) or result.se == 0
+        assert np.all(np.isnan([result.t_stat, result.p_value, *result.conf_int]))
+        assert result._headline_se_withheld == np.isnan(result.se) or name == "bootstrap"
+        assert len(found) == 1 or (kind == "constant" and not found)
+        assert all(w.filename == __file__ for w in found)
+        for level in ("event_study", "group"):
+            table, again = caught(lambda: result.aggregate(level))
+            assert_table_withheld(table)
+            # A bootstrapped fit has judged its rows; the others are judged here
+            assert len(again) <= (name != "bootstrap")
+            assert again or kind == "constant" or name == "bootstrap"
+        assert not caught(lambda: result.aggregate("simple"))[1]
+        if name == "bootstrap":
+            boot = result.bootstrap_results
+            assert np.isnan(boot.overall_att_se) and boot.bootstrap_distribution is None
+            for rows in (boot.event_study_p_values, boot.group_p_values, boot.group_ses):
+                assert np.all(np.isnan(list(rows.values())))
+
+    def test_only_the_noiseless_rows_are_withheld(self, cls, name):
+        """Noise only in the treated periods of cohort 6."""
+        if name == "covariate":
+            pytest.skip("the covariate of the treated rows is part of every imputed effect")
+        data = make_panel()
+        noisy = (data["g"] == 6) & (data["period"] >= 6)
+        data.loc[noisy, "y"] += np.random.default_rng(1).normal(size=noisy.sum())
+        result, _ = self.run(cls, name, data)
+        with rounding_screen_off():
+            computed, none = self.run(cls, name, data)
+        assert not none
+        assert (result.att, result.se, result.p_value) == (
+            computed.att,
+            computed.se,
+            computed.p_value,
+        )
+        assert result.se > 0.01 and not result._headline_se_withheld
+        groups = result.aggregate("group")
+        assert np.isnan(groups.p_value[0]) and groups.se[1] > 0.01
+        events = result.aggregate("event_study")
+        at = {e: i for i, e in enumerate(events.event_time)}
+        for e in (0, 1, 2):  # both cohorts
+            assert events.se[at[e]] > 0.01
+        assert np.isnan(events.se[at[3]]) and np.isnan(events.se[at[4]])  # cohort 4 alone
+        if events.vcov is not None:
+            assert set(events.vcov_index) == {0, 1, 2}
+
+    @pytest.mark.parametrize("factor", [1e-6, 1.0, 1e6])
+    def test_small_noise_is_kept(self, cls, name, factor):
+        data = make_panel("no_effect", noise=1e-5)
+        result, found = self.run(cls, name, data)
+        scaled, more = self.run(cls, name, data.assign(y=data["y"] * factor))
+        assert not found and not more
+        assert scaled.att / factor == pytest.approx(result.att, abs=1e-6 * result.se)
+        assert scaled.p_value == pytest.approx(result.p_value, abs=1e-6)
+        for level in ("event_study", "group"):
+            table, again = caught(lambda: scaled.aggregate(level))
+            assert not again and np.isfinite(table.p_value).sum() >= 2
+
+
+class TestImputationDetails:
+    def test_leads_are_judged_by_the_untreated_outcomes(self):
+        """A huge treated outcome withholds the effects but not the leads."""
+        data = make_panel("no_effect", noise=1.0)
+        data.loc[(data["g"] == 4) & (data["period"] == 8), "y"] = 1e15
+        result, _ = fit(dd.ImputationDiD(pretrends=True), data)
+        table, found = caught(lambda: result.aggregate("event_study"))
+        p = dict(zip(table.event_time, table.p_value))
+        assert np.isfinite([p[-5], p[-4], p[-3], p[-2]]).all() and np.isnan(p[0])
+        assert len(found) == 1 and "event time 0" in str(found[0].message)
+        assert np.isfinite(result.pretrend_test()["p_value"])
+
+    @pytest.mark.parametrize("cls", [dd.ImputationDiD, dd.TwoStageDiD])
+    def test_unused_outcomes_do_not_raise_the_cutoff(self, cls):
+        """Of a unit that is always treated, and of one with weight zero."""
+        data = with_design(make_panel("no_effect", noise=1.0))
+        extra = data[data["unit"] < 2].assign(y=1e15)
+        extra["unit"] += 1000
+        extra["g"] = extra["unit"].map({1000: 1, 1001: 0})
+        extra["w"] = extra["unit"].map({1000: 1.0, 1001: 0.0})
+        both = pd.concat([data, extra], ignore_index=True)
+        design = dd.SurveyDesign(weights="w")
+        result, found = fit(cls(), both, survey_design=design)
+        assert np.isfinite(result.p_value) and not found
+
+    @pytest.mark.parametrize("cls", [dd.ImputationDiD, dd.TwoStageDiD])
+    def test_pickle_and_screen_off(self, cls):
+        result, _ = fit(cls(), make_panel())
+        again = pickle.loads(pickle.dumps(result))
+        assert again._headline_se_withheld
+        assert_table_withheld(again.aggregate("group"))
+        with rounding_screen_off():
+            computed, found = fit(cls(), make_panel())
+        assert computed.se > 0 and np.isfinite(computed.p_value) and not found
+        assert_table_withheld(computed.aggregate("group"))  # after the block
+
+    @pytest.mark.parametrize("cls", [dd.ImputationDiD, dd.TwoStageDiD])
+    def test_long_chain_of_short_histories(self, cls):
+        """Units seen for four periods each: a stop at 1e-10 leaves an SE far above the cutoff."""
+        rng = np.random.default_rng(0)
+        unit, step = np.repeat(np.arange(200), 4), np.tile(np.arange(4), 200)
+        period = unit % 27 + step
+        first = rng.choice([0, 10, 20], 200)[unit]
+        first = np.where(period - step >= first, 0, first)
+        y = rng.normal(size=200)[unit] + rng.normal(size=30)[period]
+        y = y + 2.0 * ((first > 0) & (period >= first))
+        data = pd.DataFrame({"unit": unit, "period": period, "g": first, "y": y * 1e-3})
+        result, found = fit(cls(), data)
+        assert result.att == pytest.approx(2e-3, abs=1e-12)
+        assert np.isnan(result.p_value) and found
+
+
+def spillover_panel(kind="effect", noise=0.0, n=90, periods=8):
+    """A third treated from period 4, a third within 60 km of them, a third far away."""
+    rng = np.random.default_rng(3)
+    unit, period = np.repeat(np.arange(n), periods), np.tile(np.arange(1, periods + 1), n)
+    where = unit % 3
+    treated, near = where == 0, where == 1
+    y = 10.1 + rng.normal(0, 3, n)[unit] + 0.37 * period if kind != "constant" else 7.3 + 0 * unit
+    if kind == "effect":
+        y = y + (period >= 4) * (2.0 * treated + 1.0 * near)
+    lat = 40 + 0.001 * unit + np.select([treated, near], [0, 0.2 + 0.02 * (unit % 7)], 5.0)
+    return with_design(
+        pd.DataFrame(
+            {
+                "unit": unit,
+                "period": period,
+                "g": np.where(treated, 4, 0),
+                "y": y + noise * rng.normal(size=len(unit)),
+                "lat": lat,
+                "lon": -90 + 0.001 * unit,
+            }
+        )
+    )
+
+
+SPILLOVER = {
+    "static": ({}, {}),
+    "hc1": ({"cluster": False}, {}),
+    "events": ({"event_study": True}, {}),
+    "conley": ({"vcov_type": "conley", "conley_cutoff_km": 50.0, "conley_lag_cutoff": 0}, {}),
+    "survey": ({"event_study": True}, {"survey_design": BY_WEIGHT}),
+}
+
+
+@pytest.mark.parametrize("name", SPILLOVER)
+class TestSpillover:
+    @staticmethod
+    def run(name, data):
+        config, fit_kwargs = SPILLOVER[name]
+        model = dd.SpilloverDiD(
+            rings=[0, 60], conley_coords=("lat", "lon"), conley_metric="haversine", **config
+        )
+        return caught(lambda: model.fit(data, **STAG, **fit_kwargs))
+
+    @staticmethod
+    def tables(result):
+        return [t for t in (result.spillover_effects, result.att_dynamic) if t is not None]
+
+    @pytest.mark.parametrize("kind", ["effect", "no_effect", "constant"])
+    @pytest.mark.parametrize("unit", [1.0, 1e-6])
+    def test_noiseless(self, name, kind, unit):
+        data = spillover_panel(kind)
+        result, found = self.run(name, data.assign(y=data["y"] * unit))
+        assert result.att == pytest.approx(2.0 * unit * (kind == "effect"), abs=1e-10 * unit)
+        assert np.isnan(result.se) or result.se == 0
+        assert np.all(np.isnan([result.t_stat, result.p_value, *result.conf_int]))
+        for table in self.tables(result):
+            assert table["p_value"].isna().all()
+            assert table["se"].isna().sum() + (table["se"] == 0).sum() == len(table)
+        for row in (result.event_study_effects or {}).values():
+            assert np.isnan(row["p_value"])
+        assert len(found) == 1 or (kind == "constant" and not found)
+        if kind != "constant":
+            assert result._headline_se_withheld and found[0].filename == __file__
+            if result.event_study_effects is None:  # otherwise not among the first five
+                assert "the spillover effect in ring" in str(found[0].message)
+
+    def test_only_the_noiseless_series_is_withheld(self, name):
+        """Noise only near the treated units, after treatment: the ring keeps its inference."""
+        data = spillover_panel()
+        noisy = (data["unit"] % 3 == 1) & (data["period"] >= 4)
+        data.loc[noisy, "y"] += np.random.default_rng(1).normal(size=noisy.sum())
+        result, found = self.run(name, data)
+        with rounding_screen_off():
+            computed, none = self.run(name, data)
+        assert len(found) == 1 and not none
+        assert result.att == computed.att and np.isnan(result.se) and result._headline_se_withheld
+        rings = result.spillover_effects
+        after = rings[computed.spillover_effects["se"] > 0.01]
+        assert len(after) and np.isfinite(after["p_value"]).all()
+
+    @pytest.mark.parametrize("factor", [1e-6, 1.0, 1e6])
+    def test_small_noise_is_kept(self, name, factor):
+        data = spillover_panel("no_effect", noise=1e-5)
+        result, found = self.run(name, data)
+        scaled, more = self.run(name, data.assign(y=data["y"] * factor))
+        assert not found and not more
+        assert scaled.p_value == pytest.approx(result.p_value, abs=1e-6)
+
+
+@pytest.mark.parametrize("name", ["events", "survey"])
+@pytest.mark.parametrize("unit", [1.0, 1e6])
+def test_spillover_average_whose_event_times_cancel(name, unit):
+    """Opposite shocks in the two event times: only the average has no variance. A slight
+    imbalance gives it a small one, which a sum over the covariance matrix cannot resolve."""
+    data = spillover_panel(periods=5)
+    treated = (data["unit"] % 3 == 0).to_numpy()
+    shock = np.random.default_rng(0).normal(size=90)[data["unit"]] * treated
+    later = (data["period"] == 5).to_numpy()
+
+    def fit(imbalance):
+        y = data["y"] + shock * ((data["period"] == 4) * 1.0 - later * (1 - imbalance))
+        return TestSpillover.run(name, data.assign(y=y * unit))
+
+    result, found = fit(0.0)
+    assert result.att == pytest.approx(2.0 * unit)
+    assert np.isnan([result.se, result.t_stat, result.p_value]).all()
+    assert "the overall ATT" in str(found[0].message)
+    rows = [result.event_study_effects[k] for k in (0, 1)]
+    assert all(row["se"] > 0.1 * unit and np.isfinite(row["p_value"]) for row in rows)
+
+    reference = fit(1e-2)[0].se / 1e-2
+    for imbalance in (1e-5, 2.2e-7, 1e-9):
+        result, _ = fit(imbalance)
+        assert result.se / imbalance == pytest.approx(reference, rel=1e-2 + 1e-14 / imbalance)
+        assert np.isfinite(result.p_value)
+
+
+def test_spillover_average_adds_no_conley_warning():
+    """The scores of the average are a combination of the others, so a matrix with both is
+    singular; only the coefficients' own block is checked for negative eigenvalues."""
+    data = spillover_panel(n=24, periods=5, noise=1.0)
+    model = dd.SpilloverDiD(
+        rings=[0, 60],
+        conley_coords=("lat", "lon"),
+        conley_metric="haversine",
+        vcov_type="conley",
+        conley_cutoff_km=0.001,
+        conley_lag_cutoff=0,
+        event_study=True,
+    )
+    for unit in (1.0, 1e2, 1e4, 1e6):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", message=".*negative eigenvalue")
+            result = model.fit(data.assign(y=data["y"] * unit), **STAG)
+        assert result.se > 0

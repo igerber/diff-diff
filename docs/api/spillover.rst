@@ -28,6 +28,13 @@ ring-augmented regression removes this bias. The "far-away" cutoff
 - As a robustness check on TwoStageDiD / ImputationDiD when the
   treatment has plausibly local geographic externalities
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+the total effect, every ring and every event time.
+
 **Reference:** Butts, K. (2023). Difference-in-Differences with Spatial
 Spillovers. *arXiv:2105.03737v3*. Gardner, J. (2022). Two-stage
 differences in differences. *arXiv:2207.05943*.

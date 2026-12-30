@@ -4079,3 +4079,112 @@ class TestSummaryAlphaContract:
 
     def test_summary_accepts_fit_alpha(self, alpha_fitted):
         assert alpha_fitted.summary(alpha=alpha_fitted.alpha) == alpha_fitted.summary()
+
+
+class TestInversePropensityZeroWeightCap:
+    """Regression tests for #1374: zero-weight units must not raise the inverse
+    propensity cap or suppress the overlap clipping warning."""
+
+    def test_inverse_propensity_cap_uses_positive_weight_count(self):
+        from diff_diff.efficient_did_covariates import estimate_inverse_propensity_sieve
+
+        rng = np.random.default_rng(18)
+        n = 100
+        age = rng.uniform(20, 80, n)
+        adopts = rng.uniform(size=n) < 0.9 / (1 + np.exp((age - 40) / 4)) + 0.02
+        g = np.where(adopts, np.where(rng.uniform(size=n) < 0.5, 3, 4), np.inf)
+        mask = g == 4
+        X = age[:, None]
+        w = np.ones(n)
+
+        # Pad with 400 zero-weight copies (identical covariate distribution)
+        X_pad = np.vstack([X] * 5)
+        mask_pad = np.tile(mask, 5)
+        w_pad = np.concatenate([w, np.zeros(4 * n)])
+
+        with pytest.warns(UserWarning, match=r"outside \[1, 100\]"):
+            s_base = estimate_inverse_propensity_sieve(X, mask, unit_weights=w)
+        with pytest.warns(UserWarning, match=r"outside \[1, 100\]"):
+            s_pad = estimate_inverse_propensity_sieve(X_pad, mask_pad, unit_weights=w_pad)
+
+        # Cap must bind at n_units_pos = 100, not n_units = 500
+        assert np.max(s_base) == pytest.approx(float(n))
+        assert np.max(s_pad) == pytest.approx(float(n))
+        np.testing.assert_allclose(s_pad[:n], s_base, rtol=1e-12, atol=1e-12)
+
+    def test_inverse_propensity_warning_fires_when_above_positive_weight_cap(self):
+        """An estimate strictly in (n_units_pos, n_units] must still warn and clip."""
+        from diff_diff.efficient_did_covariates import estimate_inverse_propensity_sieve
+
+        # 10 positive-weight units (1 in group with weight 0.5, 9 outside with weight 1.0)
+        # -> unconditional fallback s_hat = 9.5 / 0.5 = 19.0, strictly in (10, 50].
+        n_pos = 10
+        n_total = 50
+        X = np.arange(n_total, dtype=float)[:, None]
+        mask = np.zeros(n_total, dtype=bool)
+        mask[0] = True
+        w = np.zeros(n_total, dtype=float)
+        w[0] = 0.5
+        w[1:n_pos] = 1.0
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            s_hat = estimate_inverse_propensity_sieve(X, mask, unit_weights=w)
+
+        assert np.allclose(s_hat, float(n_pos))
+        overlap_msgs = [str(m.message) for m in caught if f"outside [1, {n_pos}]" in str(m.message)]
+        assert overlap_msgs, (
+            f"Expected overlap warning with [1, {n_pos}], "
+            f"got {[str(m.message) for m in caught]}"
+        )
+
+    def test_efficient_did_att_invariant_to_zero_weight_padding_under_poor_overlap(self):
+        from diff_diff import SurveyDesign
+
+        rng = np.random.default_rng(18)
+        n = 100
+        age = rng.uniform(20, 80, n)
+        adopts = rng.uniform(size=n) < 0.9 / (1 + np.exp((age - 40) / 4)) + 0.02
+        g = np.where(adopts, np.where(rng.uniform(size=n) < 0.5, 3, 4), np.inf)
+        d = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 5),
+                "time": np.tile(np.arange(1, 6), n),
+                "age": np.repeat(age, 5),
+                "g": np.repeat(g, 5),
+                "w": 1.0,
+            }
+        )
+        d["y"] = rng.normal(size=5 * n) + 0.3 * np.log(d["age"]) * d["time"] + (d["time"] >= d["g"])
+
+        padded = pd.concat(
+            [d] + [d.assign(unit=d["unit"] + k * n, w=0.0) for k in range(1, 5)],
+            ignore_index=True,
+        )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res_base = EfficientDiD(pt_assumption="all").fit(
+                d,
+                "y",
+                "unit",
+                "time",
+                "g",
+                covariates=["age"],
+                survey_design=SurveyDesign(weights="w"),
+            )
+            res_pad = EfficientDiD(pt_assumption="all").fit(
+                padded,
+                "y",
+                "unit",
+                "time",
+                "g",
+                covariates=["age"],
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+        assert res_pad.att == pytest.approx(res_base.att, rel=1e-12, abs=1e-12)
+        # Under TSL without explicit PSUs, each unit is a PSU, so adding 400 zero-weight
+        # units scales the finite-sample PSU correction from sqrt(100/99) to sqrt(500/499).
+        expected_se_ratio = np.sqrt((500 / 499) / (100 / 99))
+        assert res_pad.se == pytest.approx(res_base.se * expected_se_ratio, rel=1e-12, abs=1e-12)

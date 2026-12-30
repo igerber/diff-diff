@@ -2139,6 +2139,62 @@ class TestIterativeFeSolve:
         for k, v in u_sub.items():
             np.testing.assert_allclose(u_fe[k], v, rtol=0, atol=1e-12)
 
+    @staticmethod
+    def _hard_panel(kind, rng):
+        """Unit and time codes, and weights."""
+        if kind == "sparse":
+            unit, time = np.divmod(np.arange(4000), 20)
+            seen = rng.random(4000) < 0.2
+            unit, time = unit[seen], time[seen]
+        else:  # each unit is seen for four periods in a row
+            unit, step = np.repeat(np.arange(200), 4), np.tile(np.arange(4), 200)
+            time = unit % 37 + step
+        unit, time = (np.unique(c, return_inverse=True)[1] for c in (unit, time))
+        weights = np.ones(len(unit))
+        if kind == "uneven weights":
+            weights = 10 ** rng.uniform(-2, 2, len(unit))
+        return unit, time, weights
+
+    @pytest.mark.parametrize("kind", ["sparse", "chain", "uneven weights"])
+    @pytest.mark.parametrize("outcome", ["noise", "exact", "binary"])
+    def test_error_does_not_depend_on_the_units(self, kind, outcome):
+        """Against dense least squares; with a fixed 1e-10 the error at 1e-6 was up to 1e-3."""
+        rng = np.random.default_rng(1)
+        u, t, w = self._hard_panel(kind, rng)
+        n_u, n_t = u.max() + 1, t.max() + 1
+        y = 3 * rng.normal(size=n_u)[u] + rng.normal(size=n_t)[t]
+        if outcome == "noise":
+            y = y + rng.normal(size=len(u))
+        elif outcome == "binary":
+            y = (rng.random(len(u)) < 0.4).astype(float)
+        design = np.zeros((len(u), n_u + n_t))
+        design[np.arange(len(u)), u] = design[np.arange(len(u)), n_u + t] = 1
+        root = np.sqrt(w)
+        effects = np.linalg.lstsq(design * root[:, None], root * y, rcond=None)[0]
+        for level, factor in ((0, 1.0), (0, 1e-6), (0, 1e6), (1e6, 1.0)):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                a, b = _iterative_fe_solve(
+                    (y + level) * factor, u, t, n_u, n_t, weights=w, method_name="m"
+                )
+            error = np.abs((a[u] + b[t]) / factor - level - design @ effects).max()
+            assert error < (5e-8 if level else 5e-10), (level, factor)
+
+    def test_zero_column_and_explicit_tolerance(self, monkeypatch):
+        refuse_fe_system(monkeypatch)
+        u, t, _ = self._hard_panel("chain", np.random.default_rng(1))
+        n = (u.max() + 1, t.max() + 1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            a, b = _iterative_fe_solve(np.zeros(len(u)), u, t, *n, max_iter=1, method_name="m")
+            assert not a.any() and not b.any()
+        y = np.random.default_rng(2).normal(size=len(u))
+        for scale in (1.0, 1e-6, 1e3):  # also when a round moves the effects by less than tol
+            with pytest.warns(UserWarning, match="did not converge"):
+                _iterative_fe_solve(
+                    scale * y, u, t, *n, max_iter=200, tol=1e-2 * scale, method_name="m"
+                )
+
     def test_warns_on_nonconvergence_with_label(self, monkeypatch):
         refuse_fe_system(monkeypatch)
         y, units, times = self._panel("unbalanced")

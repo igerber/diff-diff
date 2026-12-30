@@ -492,7 +492,7 @@ def test_plot_extractor_never_treats_zero_count_as_reference():
         }
 
     out = _extract_plot_data(_Keyless(), None, None, None, None)
-    assert out[5] == -1 and out[6] is True  # the backward-compatibility fallback
+    assert out[5] is None and out[6] is False  # no marker, no -1 fallback (#1139)
 
 
 def test_honest_plot_anchor_from_key_and_all_undefined_guard(cs_universal_regular):

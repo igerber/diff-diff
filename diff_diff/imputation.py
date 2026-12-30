@@ -33,6 +33,7 @@ import pandas as pd
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._covariate_support import leave_out_uncovered
+from diff_diff._imputation_rounding import finish_fit, imputation_screen
 from diff_diff._lone_clusters import imputed_sides, sampling_levels
 from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR
 from diff_diff._working_names import _unused_names
@@ -838,6 +839,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         lone = imputed_sides(fit_data, "tau_hat", _IMP_WORKING_COLS)
         if lone is not None:
             lone.check(("overall", None), omega_1_mask.to_numpy())
+        screen = imputation_screen(fit_data, "tau_hat", _IMP_WORKING_COLS)
 
         # Event study and group aggregation (full-sample, for point estimates).
         # Materialized at fit ONLY where the post-fit route cannot recompute
@@ -879,6 +881,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     proj_cache=proj_cache,
                     working_cols=working_cols,
                     lone=lone,
+                    screen=screen,
                 )
                 group_effects = self._aggregate_group(
                     df=df,
@@ -1130,7 +1133,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         #   cluster=None  -> the Theorem 3 variance still clusters at the
         #                    `unit` column by default (cluster_var = unit
         #                    at L418), so the summary label must report
-        #                    unit-cluster CR1, not generic HC1.
+        #                    unit-cluster CR0, not generic HC1.
         if resolved_survey is not None:
             _cluster_name_for_results: Optional[str] = None
             _n_clusters_for_results: Optional[int] = None
@@ -1213,6 +1216,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
 
         if lone is not None:
             lone.finish_fit(self.results_, type(self).__name__)
+        finish_fit(screen, self.results_, type(self).__name__, first=-self.anticipation)
 
         self.is_fitted_ = True
         return self.results_

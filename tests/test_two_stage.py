@@ -2410,18 +2410,18 @@ class TestTwoStageDiDVcovType:
 
     # ---- summary labels ----
 
-    def test_summary_default_renders_unit_cluster_cr1(self):
+    def test_summary_default_renders_unit_cluster_cr0(self):
         data = generate_test_data(n_units=80, seed=5)
         s = _fit_ts(TwoStageDiD(), data).summary()
-        assert "CR1 cluster-robust at unit" in s
+        assert "CR0 cluster-robust at unit" in s
         assert "HC1 heteroskedasticity" not in s
 
-    def test_summary_explicit_cluster_renders_named_cr1(self):
+    def test_summary_explicit_cluster_renders_named_cr0(self):
         data = generate_test_data(n_units=80, seed=6)
         data["st"] = data["unit"] % 6
         r = _fit_ts(TwoStageDiD(cluster="st"), data)
         assert r.cluster_name == "st" and r.n_clusters == 6
-        assert "CR1 cluster-robust at st, G=6" in r.summary()
+        assert "CR0 cluster-robust at st, G=6" in r.summary()
 
     def test_summary_suppresses_variance_label_under_bootstrap(self):
         data = generate_test_data(n_units=80, seed=7)
