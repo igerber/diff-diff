@@ -485,6 +485,13 @@ def _survey_staggered_fit_kwargs(
 # -- Result extractors --------------------------------------------------------
 
 
+@dataclass
+class _SearchExtractor:
+    """A user's ``result_extractor`` in a step of a search, which reads only the power."""
+
+    extract: Callable
+
+
 def _extract_simple(result: Any) -> Tuple[float, float, float, Tuple[float, float]]:
     return (result.att, result.se, result.p_value, result.conf_int)
 
@@ -2137,8 +2144,6 @@ def simulate_power(
     result_extractor: Optional[Callable] = None,
     progress: bool = True,
     survey_config: Optional[SurveyPowerConfig] = None,
-    *,
-    _search_step: bool = False,
 ) -> SimulationPowerResults:
     """
     Estimate power using Monte Carlo simulation.
@@ -2342,16 +2347,6 @@ def simulate_power(
                 "which would make bias/coverage/RMSE metrics misleading."
             )
 
-    # simulate_mde and simulate_sample_size read only the power of each step.
-    if result_extractor is not None and not _search_step:
-        warnings.warn(
-            "bias, rmse and coverage compare the output of result_extractor with "
-            "treatment_effect. Ignore them if it returns a statistic that does not "
-            "estimate that effect.",
-            UserWarning,
-            stacklevel=2,
-        )
-
     data_gen_kwargs = data_generator_kwargs or {}
     est_kwargs = estimator_kwargs or {}
 
@@ -2521,6 +2516,17 @@ def simulate_power(
             primary_idx = len(effect_sizes) - 1
 
     primary_effect = effect_sizes[primary_idx]
+
+    if isinstance(result_extractor, _SearchExtractor):
+        result_extractor = result_extractor.extract
+    elif result_extractor is not None:
+        warnings.warn(
+            "bias, rmse and coverage compare the output of result_extractor with the "
+            f"simulated effect of {primary_effect:g} (true_effect). Ignore them if it returns "
+            "a statistic that does not estimate that effect.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Initialize so they are always bound
     primary_estimates: List[float] = []
@@ -3111,16 +3117,14 @@ def simulate_mde(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
 
     def _power_at(effect: float) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
-        res = simulate_power(
-            treatment_effect=effect, seed=step_seed, _search_step=True, **common_kwargs
-        )
+        res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
         pwr = float(res.power)
         search_path.append({"effect_size": effect, "power": pwr})
         if progress:
@@ -3391,7 +3395,7 @@ def simulate_sample_size(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
@@ -3399,9 +3403,7 @@ def simulate_sample_size(
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
-            pwr = float(
-                simulate_power(n_units=n, seed=step_seed, _search_step=True, **common_kwargs).power
-            )
+            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
         except _AllLoneSidesError:
             # One unit on a side: no p-value at this n, so look at larger samples.
             if largest:

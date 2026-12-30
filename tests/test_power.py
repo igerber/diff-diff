@@ -3283,3 +3283,22 @@ def test_searches_do_not_repeat_the_extractor_warning(search):
             progress=False,
         )
     assert not [w for w in caught if "bias, rmse and coverage" in str(w.message)]
+
+
+def test_extractor_warning_names_the_effect_of_the_comparison():
+    """Without treatment_effect among effect_sizes, the last effect size is the reference."""
+
+    def extractor(result):
+        return (result.att, result.se, result.p_value, result.conf_int)
+
+    with pytest.warns(UserWarning, match=r"simulated effect of 2 \(true_effect\)"):
+        result = simulate_power(
+            DifferenceInDifferences(),
+            result_extractor=extractor,
+            treatment_effect=5.0,
+            effect_sizes=[1.0, 2.0],
+            n_simulations=3,
+            seed=1,
+            progress=False,
+        )
+    assert result.true_effect == 2.0
