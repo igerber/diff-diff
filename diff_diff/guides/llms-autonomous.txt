@@ -1330,8 +1330,9 @@ Top-level keys (source: `diff_diff/diagnostic_report.py`):
 - `pretrends_power: dict` - power-aware pre-trends assessment when
   applicable.
 - `sensitivity: dict` - HonestDiD sensitivity summary. `conclusion` is
-  `"not_assessed"` when the robust interval is undefined at every `M`;
-  `breakdown_M` is 0 then and is not a finding.
+  `"not_assessed"` when the robust interval is undefined at every `M`
+  of the grid. Do not interpret `breakdown_M` then: it comes from a separate
+  search, and is 0 when the interval at `M = 0` is undefined too.
 - `placebo: dict` - placebo-test results.
 - `bacon: dict` - Goodman-Bacon decomposition when applicable.
 - `design_effect: dict` - survey / clustering design-effect summary.
