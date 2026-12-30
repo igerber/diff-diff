@@ -1504,11 +1504,23 @@ def rdrobust_fit(
         )
     T_l = t[ind_l] if t is not None else None
     T_r = t[ind_r] if t is not None else None
+    t_flat = 0.0  # take-up level shared by every row inside h, else 0
     if T_l is not None and T_r is not None:
         # rdrobust.R:164-185: the identification guard lives in the
         # estimation entry point too, so manual-bandwidth fuzzy fits that
         # never touch bandwidth selection still fail closed.
         _fuzzy_identification_stop(T_l, T_r)
+        # Same take-up on every row inside h: fit T minus that level, so the
+        # jump is exactly zero instead of rounding noise (R divides by it).
+        near = np.concatenate(
+            [
+                T_l[rdrobust_kweight(X_l, c, h_l, kernel) > 0],
+                T_r[rdrobust_kweight(X_r, c, h_r, kernel) > 0],
+            ]
+        )
+        if near.size and np.all(near == near[0]):
+            t_flat = float(near[0])
+            T_l, T_r = T_l - t_flat, T_r - t_flat
     Z_l = covs[ind_l] if covs is not None else None  # rdrobust.R:190-193
     Z_r = covs[ind_r] if covs is not None else None
     dups_l, dupsid_l = compute_dups_dupsid(X_l)
@@ -1633,6 +1645,9 @@ def rdrobust_fit(
         N_b_r,
         zblocks_r,
     ) = _side(X_r, Y_r, T_r, Z_r, h_r, b_r, dups_r, dupsid_r, "right")
+    if t_flat:
+        for beta in (beta_p_l, beta_p_r, beta_bc_l, beta_bc_r):
+            beta[0, 1] += t_flat  # restore the take-up intercepts
 
     # ---- Pooled covariate projection gamma (rdrobust.R:659-671) ----
     gamma_p: Optional[np.ndarray] = None

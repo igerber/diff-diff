@@ -8,6 +8,7 @@ import pytest
 
 import diff_diff
 from diff_diff import RDD, RegressionDiscontinuity, RegressionDiscontinuityResults
+from tests.conftest import assert_nan_inference
 
 
 def _df(n=200, seed=0, jump=1.0):
@@ -478,6 +479,46 @@ class TestFuzzyAPI:
         with pytest.raises(ValueError):
             rd.set_params(sharpbw="yes")
         assert rd.sharpbw is True  # transactional: unchanged after failure
+
+
+class TestFuzzyFlatTakeup:
+    @staticmethod
+    def _flat_df(level):
+        df = _fuzzy_df()
+        df.loc[df["x"].abs() < 0.375, "t"] = level
+        df["z"] = np.random.default_rng(1).standard_normal(len(df))
+        return df
+
+    @pytest.mark.parametrize(
+        "level, covariates", [(0.0, None), (1.0, None), (0.7, None), (1.0, ["z"])]
+    )
+    def test_same_takeup_near_cutoff_gives_no_ratio(self, level, covariates):
+        rd = RegressionDiscontinuity(h=0.25, b=0.35)
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero"):
+            r = rd.fit(self._flat_df(level), "y", "x", takeup="t", covariates=covariates)
+        assert r.first_stage == 0.0
+        assert r.first_stage_conventional == 0.0
+        assert r.beta_t_p_left[0] == level and r.beta_t_p_right[0] == level
+        assert not np.isfinite(r.att)
+        assert not np.isfinite(r.att_conventional)
+        for suffix in ("", "_conventional", "_bias_corrected"):
+            assert_nan_inference(
+                {
+                    "se": r.se_conventional if suffix else r.se,
+                    "t_stat": getattr(r, "t_stat" + suffix),
+                    "p_value": getattr(r, "p_value" + suffix),
+                    "conf_int": getattr(r, "conf_int" + suffix),
+                }
+            )
+
+    def test_bias_window_with_variation_keeps_its_first_stage(self):
+        # h sees only the flat take-up, b also reaches rows where it varies.
+        rd = RegressionDiscontinuity(h=0.25, b=0.8)
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero"):
+            r = rd.fit(self._flat_df(1.0), "y", "x", takeup="t")
+        assert r.first_stage_conventional == 0.0
+        assert np.isfinite(r.first_stage) and abs(r.first_stage) > 0.01
+        assert not np.isfinite(r.att)
 
 
 def _covs_df(n=600, seed=8):

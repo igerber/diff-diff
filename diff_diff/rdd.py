@@ -1124,6 +1124,14 @@ class RegressionDiscontinuity(BaseEstimator):
                 beta_t_p_left=fit.beta_t_p_l,
                 beta_t_p_right=fit.beta_t_p_r,
             )
+            if fit.tau_T_cl == 0.0:
+                warnings.warn(
+                    "Fuzzy RD: the first-stage jump is exactly zero (for example, "
+                    "everyone within the bandwidth has the same take-up), so the "
+                    "ratio is undefined and the estimates are not finite.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             # Deviation from R (verified silent): warn when the take-up
             # jump is not distinguishable from zero at the fit's own alpha
             # - the ratio is then unreliable (CCT 2014 Theorem 3 requires

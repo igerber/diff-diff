@@ -6746,8 +6746,13 @@ per-side and comb chains.
   (== 1) is reported. A DEGENERATE-ZERO first stage under manual
   bandwidths (no take-up variation inside the window despite variation
   in the sample) follows R's Inf/NaN arithmetic flow-on: the ratio rows
-  come out non-finite and joint-NaN-gate - loud, not silent. Under
-  DATA-DRIVEN bandwidths the same degeneracy hits the pilot ratio
+  come out non-finite and joint-NaN-gate, with a `UserWarning` - loud,
+  not silent. **Note (deviation from R):** this holds for any shared
+  take-up level, not only 0. When every row inside `h` (both sides) has
+  the same take-up, the port fits take-up minus that level, so the
+  conventional jump is exactly zero; R's arithmetic has no such step,
+  which leaves a rounding remainder (about `1e-16` for a level of 1) to
+  divide by. Under DATA-DRIVEN bandwidths a level of 0 hits the pilot ratio
   (`tau_T == 0` in a pilot window) and fails closed with the targeted
   "non-finite pilot bandwidth" error (documented deviation; R flows
   Inf/NaN through selection into opaque downstream errors).
