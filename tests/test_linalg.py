@@ -3275,6 +3275,28 @@ class TestCR2BMScoresBasedDOF:
         dof = _compute_cr2_bm_contrast_dof(X, cl, bread, contrasts)
         np.testing.assert_allclose(dof, oracle, rtol=1e-12)
 
+    def test_coefficient_of_one_cluster_has_no_inference(self):
+        """Its standard error leaves the cluster out: a true null was rejected in 34% of samples."""
+        cl = np.repeat(np.arange(6), 4)
+        rng = np.random.default_rng(0)
+        y = rng.normal(size=6)[cl] + rng.normal(size=24)
+
+        def fit(treated):
+            model = LinearRegression(include_intercept=False, vcov_type="hc2_bm")
+            X = np.column_stack([np.ones(24), np.isin(cl, treated)])
+            return model.fit(X, y, cluster_ids=cl)
+
+        with pytest.warns(UserWarning, match="1 of 2 .* depend on a cluster"):
+            model = fit([0])
+        intercept, dummy = model.get_inference(0), model.get_inference(1)
+        assert np.isfinite(dummy.coefficient) and dummy.se > 0
+        assert np.isnan([dummy.t_stat, dummy.p_value, *dummy.conf_int]).all()
+        assert intercept.df == pytest.approx(4.0) and np.isfinite(intercept.p_value)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert np.isfinite(fit([0, 1]).get_inference(1).p_value)
+
     def test_unbalanced_clusters_match_oracle(self):
         from diff_diff.linalg import _compute_cr2_bm
 

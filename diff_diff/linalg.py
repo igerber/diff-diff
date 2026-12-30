@@ -2955,6 +2955,7 @@ def _cr2_bm_dof_inner(
     # Retain max|B_{g,h}| per contrast so we can NaN-guard noise-floor
     # degeneracies in a second pass (mirrors `_cr2_bm_dof_inner_weighted`).
     max_abs_B_arr = np.zeros(m)
+    trace_B_arr = np.zeros(m)
     # Each contrast needs a transient omega for the largest cluster,
     # a P_all slab (G*k) and a normsq column (G).
     n_g_max = max((idx.size for idx in cluster_idx.values()), default=0)
@@ -2990,6 +2991,7 @@ def _cr2_bm_dof_inner(
                 trace_B2 += float(np.sum(B_rows * B_rows))
                 if B_rows.size:
                     max_abs_B = max(max_abs_B, float(np.max(np.abs(B_rows))))
+            trace_B_arr[j] = trace_B
             max_abs_B_arr[j] = max_abs_B
             dof_vec[j] = (trace_B * trace_B) / trace_B2 if trace_B2 > 0 else np.nan
 
@@ -3036,6 +3038,25 @@ def _cr2_bm_dof_inner(
     # DOFs on short panels). A value above G is non-physical.
     n_clusters = len(unique_clusters)
     non_physical = np.isfinite(dof_vec) & (dof_vec > n_clusters + 1e-6)
+    # Leverage-one guard. ``c' M_U c`` is the variance under independent errors, and trace_B the
+    # part of it that CR2 estimates: it drops a cluster that the fit matches exactly, such as a
+    # single treated one. The standard error is then too small. The ratio with the full variance
+    # says when to withhold: above G, which no real DOF can be.
+    variance = np.einsum("ij,ij->j", contrasts, bread_inv @ contrasts)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        full_ratio = dof_vec * (variance / trace_B_arr) ** 2
+    dropped = np.isfinite(dof_vec) & (full_ratio > n_clusters + 1e-6)
+    dropped &= ~(at_noise_floor | non_physical)
+    if dropped.any():
+        dof_vec[dropped] = np.nan
+        warnings.warn(
+            f"{int(dropped.sum())} of {m} coefficient(s) or contrast(s) depend on a cluster that "
+            "the regression fits exactly, such as a single treated cluster. The standard error "
+            "leaves out how much that cluster varies and can be far too small; the Satterthwaite "
+            "DOF, p-value and confidence interval are NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
     degenerate = at_noise_floor | non_physical
     n_degenerate = int(np.sum(degenerate))
     if n_degenerate > 0:

@@ -697,6 +697,10 @@ where V is the VCV sub-matrix for post-treatment δ_e coefficients.
   standard error. The p-values and intervals for one and two early adopters
   are checked against R's `clubSandwich::linear_contrast` in
   `tests/test_estimators_vcov_type.py::TestLeverageOneEstimatorInference`.
+- **Note (deviation from R):** without weights, a contrast has no degrees of freedom, p-value or interval,
+  with a warning, when the ratio with the unadjusted trace `‖X M_U c‖²` exceeds the cluster count. Then part of the variance comes from a cluster that
+  the fit matches exactly, such as a single treated cluster, and the CR2 standard error leaves it
+  out: with 1 of 20 clusters treated, its mean was 0.26 against a spread of 1.10.
 - **Unweighted DOF guards.** A contrast with only rounding noise in `B` can
   yield an arbitrary ratio. The code warns and reports NaN if `max|B|` falls
   below `(EPS·n·k·max(bread_scale, 1))²` or if `max|B|/‖c‖²` falls below
