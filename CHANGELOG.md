@@ -105,8 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The p-values are NaN, with a warning that gives the reason, when a group has fewer than two
     units. Those of `check_parallel_trends` and `equivalence_test_trends` are also NaN when the
     outcome does not vary around the trends; `se_difference` is then NaN, no longer 0.0. Those of
-    `check_parallel_trends_robust` are also NaN when there are too few shuffles or too few ways to
-    assign the labels for a test at the 5% level, and when the changes do not vary.
+    `check_parallel_trends_robust` are also NaN with fewer than 19 shuffles or 40 distinct ways to
+    assign the labels, and when the changes do not vary once the mean change of each pair of periods
+    is subtracted.
   - `ValueError` for a group column with values other than 0/1 or booleans (such rows were ignored),
     a group that changes within a unit, a margin that is not finite and positive, and an
     `n_permutations` that is not an integer of at least 1.
@@ -346,10 +347,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   effect on the units that received the dose, and `ACRT(d)` and the overall ACRT were slopes of the wrong
   curve, with no warning. The curve now comes from a regression among the treated units with a separate
   covariate slope for each dose level or spline term, averaged over the covariates of all treated units,
-  under parallel trends and strong parallel trends given the covariates, and overlap: the covariate values
-  of the treated units have to occur among the comparison units and at every dose. The curve also needs the
-  treated regression to be right: an effect that is curved in a covariate needs the squared term as a
-  covariate too, and where overlap fails the model is extrapolated. In a simulation with 300 units the
+  under parallel trends and strong parallel trends given the covariates. Like any regression adjustment
+  it also needs overlap in the covariates and a right model, on the treated and on the comparison side: a
+  quadratic relationship, for example, needs the squared term as a covariate too. The full assumptions are in
+  `docs/methodology/REGISTRY.md` (ContinuousDiD, Key Equations and Note 19). In a simulation with 300 units the
   overall ACRT's bias goes from +0.315 to +0.003 and the coverage of its 95% interval from 0.09 to 0.96 (discrete
   doses), and from +1.449 to +0.011 and 0.12 to 0.96 (spline). Fixes #1307.
   - **What changes:** `ATT(d)`, `ACRT(d)` and the overall ACRT, with their standard errors, of every fit with
@@ -437,7 +438,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (SE 0.093) per 100,000, both in the latter unit; it is now 0.618 (SE 0.093) in both. The
   Hausman pretest changed with the units for the same reason.
   - Moments whose covariance matrix is zero up to rounding, as on an outcome without noise, still get
-    uniform weights, with a warning in fits without covariates. A standard error at rounding level is
+    uniform weights; fits without covariates warn when this combines several moments. A standard error at rounding level is
     withheld there (see "Behavioral Changes").
   - With `omega_ridge=0`, moments that cancel get uniform weights. Rounding could give
     weights in the thousands and a standard error far too large, without a warning when
