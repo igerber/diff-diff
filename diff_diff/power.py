@@ -2197,8 +2197,10 @@ def simulate_power(
         Takes the estimator result object and returns a tuple of
         ``(att, se, p_value, conf_int)``. Replaces the built-in extraction of
         the headline ATT, for example to score one event-study horizon or an
-        unregistered estimator with a non-standard result schema. Bias and
-        coverage still compare against the simulated effect.
+        unregistered estimator with a non-standard result schema. Bias, RMSE
+        and coverage still compare against the simulated effect, so passing
+        an extractor emits a ``UserWarning``: ignore those three fields when
+        the statistic does not estimate that effect.
     progress : bool, default=True
         Whether to print progress updates.
     survey_config : SurveyPowerConfig, optional
@@ -2337,6 +2339,15 @@ def simulate_power(
                 "from the input treatment_effect under heterogeneous effects, "
                 "which would make bias/coverage/RMSE metrics misleading."
             )
+
+    if result_extractor is not None:
+        warnings.warn(
+            "bias, rmse and coverage compare the output of result_extractor with "
+            "treatment_effect. Ignore them if it returns a statistic that does not "
+            "estimate that effect.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     data_gen_kwargs = data_generator_kwargs or {}
     est_kwargs = estimator_kwargs or {}

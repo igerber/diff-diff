@@ -3243,3 +3243,23 @@ class TestSurveyPowerConfigDesignStaleness:
         assert first.strata == second.strata
         assert first.psu == second.psu
         assert first.fpc == second.fpc
+
+
+def test_custom_result_extractor_warns_about_truth_based_fields():
+    """bias, rmse and coverage assume the extracted statistic is the simulated effect (#1122)."""
+
+    def extractor(result):
+        return (result.att, result.se, result.p_value, result.conf_int)
+
+    with pytest.warns(UserWarning, match="bias, rmse and coverage"):
+        simulate_power(
+            DifferenceInDifferences(),
+            result_extractor=extractor,
+            n_simulations=3,
+            seed=1,
+            progress=False,
+        )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        simulate_power(DifferenceInDifferences(), n_simulations=3, seed=1, progress=False)
+    assert not [w for w in caught if "bias, rmse and coverage" in str(w.message)]
