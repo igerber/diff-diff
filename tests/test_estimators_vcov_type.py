@@ -2962,6 +2962,35 @@ class TestCR2BMColumnScaleInvariance:
             dof = _compute_cr2_bm_contrast_dof(x, clusters, x.T @ x, np.eye(3), weights=weights)
         assert np.isnan(dof).all()
 
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_polynomial_does_not_depend_on_its_center(self, weighted):
+        """The last coefficient of a cubic is the same for the raw and the centered year."""
+        from diff_diff.linalg import _compute_cr2_bm
+
+        rng = np.random.default_rng(0)
+        clusters, born = np.repeat(np.arange(20), 10), rng.integers(1940, 1996, 200).astype(float)
+        weights = np.exp(rng.normal(0, 0.7, 200)) if weighted else None
+        residuals = rng.normal(size=200)
+        found = []
+        for year in (born, born - 1967):
+            x = np.column_stack([np.ones(200), year, year**2, year**3])
+            bread = x.T @ (x if weights is None else x * weights[:, None])
+            vcov, dof = _compute_cr2_bm(x, residuals, clusters, bread, weights=weights)
+            found.append((np.sqrt(vcov[3, 3]), dof[3]))
+        np.testing.assert_allclose(found[0], found[1], rtol=1e-6)
+
+    @pytest.mark.parametrize("weights", [None, np.ones(64)])
+    def test_collinear_covariates_do_not_withhold_the_treatment(self, weights):
+        """Eight identical clusters give 7 degrees of freedom, alone and next to the covariates."""
+        from diff_diff.linalg import _compute_cr2_bm_contrast_dof
+
+        t, x, z = np.tile(np.array(np.meshgrid([0, 1], [-1, 1], [-1, 1])).reshape(3, 8), 8)
+        design = np.column_stack([np.ones(64), t, 1024 * x, 1024 * x + 2.0**-10 * z])
+        clusters, bread = np.repeat(np.arange(8), 8), design.T @ design
+        for contrasts in (np.eye(4), np.eye(4)[:, [1]]):
+            dof = _compute_cr2_bm_contrast_dof(design, clusters, bread, contrasts, weights=weights)
+            np.testing.assert_allclose(dof, 7.0, rtol=1e-6)
+
     def test_weight_scale_does_not_matter(self):
         from diff_diff.linalg import _compute_cr2_bm
 
