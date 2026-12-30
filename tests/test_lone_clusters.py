@@ -2054,9 +2054,11 @@ def test_edid_names_a_one_unit_cohort_once():
         df[f"r{i}"] = np.where(df.unit % 4 == i, 0.0, 4 / 3)
     names = [f"r{i}" for i in range(4)]
     design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="JK1")
-    with pytest.warns(UserWarning, match="only 1 unit"):
+    with pytest.warns(UserWarning, match="only 1 unit") as caught:
         replicate = edid(df, dict(survey_design=design))
     assert np.isfinite(replicate.se)  # replicate weights are not checked
+    # The one-unit cohort does not hide that the other groups have few units per moment
+    assert len([w for w in caught if "PT-All uses" in str(w.message)]) == 1
 
 
 def test_edid_cohort_without_a_baseline_is_no_comparison():

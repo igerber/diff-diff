@@ -110,14 +110,17 @@ def _warn_many_moments(
         if count < 2:
             continue
         mask = cohort_masks[g]
-        sizes[g] = np.count_nonzero(mask if unit_weights is None else unit_weights[mask] > 0)
+        size = np.count_nonzero(mask if unit_weights is None else unit_weights[mask] > 0)
+        # A group of one unit has a warning of its own and must not hide the others.
+        if size > 1:
+            sizes[g] = size
     if not sizes:
         return
 
     # Report the group with the fewest units per moment. The cutoff is a
     # heuristic based on the coverage simulations in REGISTRY.md.
     g = min(sizes, key=lambda group: sizes[group] / moments[group])
-    if 1 < sizes[g] <= 4 * moments[g]:
+    if sizes[g] <= 4 * moments[g]:
         group_name = "the control group" if np.isinf(g) else f"cohort {_label(g)}"
         warnings.warn(
             f"EfficientDiD PT-All uses {moments[g]} moments with only {sizes[g]} units "
