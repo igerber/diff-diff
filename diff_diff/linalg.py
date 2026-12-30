@@ -5425,10 +5425,10 @@ class LinearRegression:
         warn: bool = True,
     ) -> List[InferenceResult]:
         """Inference for several coefficients, rounding-level SEs withheld, one warning."""
-        results = [
-            self._computed_inference(index, alpha, df, stacklevel + 1, warn=warn)
-            for index in indices
-        ]
+        # A loop, because on Python 3.11 a comprehension is one more frame for `stacklevel`
+        results = []
+        for index in indices:
+            results.append(self._computed_inference(index, alpha, df, stacklevel + 1, warn=warn))
         defined = [i for i, r in enumerate(results) if np.isfinite(r.p_value)]
         if defined:
             screen = self._rounding_screen()
