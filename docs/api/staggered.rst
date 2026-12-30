@@ -203,6 +203,11 @@ cohort whose units are observed at disjoint sets of periods - is reported as NaN
 with a warning naming the cells, as is every pooled event-study row that
 contains one; ``rank_deficient_action="error"`` raises instead.
 
+With analytical inference (``n_bootstrap=0``), a Taylor-linearized design
+with zero survey degrees of freedom triggers a warning. The t-statistics,
+p-values and confidence intervals for the overall ATT and event-study
+effects are NaN. Estimates and available standard errors are unchanged.
+
 .. autoclass:: diff_diff.SunAbraham
    :no-index:
    :members:
