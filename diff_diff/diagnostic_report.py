@@ -2660,7 +2660,9 @@ class DiagnosticReport:
             )
         bkd = _to_python_float(getattr(sens, "breakdown_M", None))
         method = getattr(sens, "method", self._sensitivity_method)
-        if bkd is None:
+        if _grid_robust_cis_undefined({"grid": grid}):
+            conclusion = "not_assessed"
+        elif bkd is None:
             conclusion = "robust_over_grid"
         elif method != "relative_magnitude":
             # M is not a ratio to the pre-period variation here, so it has no tiers.
@@ -5839,8 +5841,10 @@ def _render_dr_full_report(results: "DiagnosticReportResults") -> str:
             if reason:
                 lines.append(f"- reason: {reason}")
         else:
+            # With no interval at any M, a breakdown value of 0 is not a finding.
+            no_breakdown = key == "sensitivity" and _grid_robust_cis_undefined(section)
             for k, v in section.items():
-                if k in ("status", "reason"):
+                if k in ("status", "reason") or (k == "breakdown_M" and no_breakdown):
                     continue
                 if isinstance(v, (dict, list)):
                     continue

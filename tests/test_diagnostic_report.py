@@ -2858,12 +2858,16 @@ class TestUndefinedHonestDiDBounds:
         fit, data = undefined_fit
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            text = DiagnosticReport(
+            report = DiagnosticReport(
                 fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
-            ).summary()
-        assert "could not be assessed" in text
-        assert "includes zero" not in text
-        assert "fragile" not in text
+            )
+            texts = [report.summary(), report.full_report()]
+            assert report.to_dict()["sensitivity"]["conclusion"] == "not_assessed"
+        for text in texts:
+            assert "could not be assessed" in text
+            assert "includes zero" not in text
+            assert "fragile" not in text
+            assert "breakdown_M" not in text
 
     def test_business_report_says_could_not_be_assessed(self, undefined_fit):
         from diff_diff import BusinessReport
