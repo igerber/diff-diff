@@ -2684,6 +2684,18 @@ def _compute_cr2_bm_vcov_and_dof(
             ) from e
         raise
 
+    # Scaling can leave rounding where an exactly singular design had a zero pivot, so the
+    # solve above need not fail for one. The eigenvalue is a cheap first check.
+    singular = False
+    if np.linalg.eigvalsh(0.5 * (bread_s + bread_s.T))[0] < 1e-12 * k:
+        root = np.sqrt(np.asarray(weights, dtype=np.float64)) if weights is not None else np.ones(n)
+        singular = _detect_rank_deficiency(X_s * root[:, np.newaxis])[0] < k
+    if singular and residuals is not None:
+        raise ValueError(
+            "Design matrix is rank-deficient (singular X'X matrix). "
+            "Cannot compute CR2 Bell-McCaffrey variance."
+        )
+
     # Normalize weights: w_scale = mean(w[w>0]), W_norm = w / w_scale. Following
     # clubSandwich convention, all internal algebra uses M_U = (X' W_norm X)^{-1}
     # = w_scale * bread_inv. For unweighted (w_scale=1), M_U == bread_inv and the
@@ -2828,6 +2840,14 @@ def _compute_cr2_bm_vcov_and_dof(
         contrasts_s,
         w_scale=w_scale,
     )
+    if singular and np.isfinite(dof_vec).any():
+        warnings.warn(
+            "Satterthwaite DOF is unreliable because the design matrix is rank-deficient; "
+            "reporting NaN.",
+            UserWarning,
+            stacklevel=4,
+        )
+        dof_vec = np.full_like(dof_vec, np.nan)
 
     return vcov, dof_vec
 

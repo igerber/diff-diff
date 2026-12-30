@@ -2946,6 +2946,22 @@ class TestCR2BMColumnScaleInvariance:
         assert fit.se == pytest.approx(without.se, rel=1e-6)
         assert np.isnan(fit.p_value) or fit.p_value == pytest.approx(without.p_value, rel=1e-6)
 
+    @pytest.mark.parametrize("weights", [None, np.ones(16)])
+    def test_singular_design_is_refused(self, weights):
+        """The third column is the sum of the others. Scaling leaves a pivot of -1e-16, not 0."""
+        from diff_diff.linalg import _compute_cr2_bm_contrast_dof, compute_robust_vcov
+
+        u, v = np.tile([-3.0, -3.0, 3.0, 3.0], 4), np.tile([-4.0, 4.0, -4.0, 4.0], 4)
+        x, clusters = np.column_stack([u, v, u + v]), np.repeat(np.arange(4), 4)
+        residuals = np.random.default_rng(0).normal(size=16)
+        with pytest.raises(ValueError, match="rank-deficient"):
+            compute_robust_vcov(
+                x, residuals, cluster_ids=clusters, weights=weights, vcov_type="hc2_bm"
+            )
+        with pytest.warns(UserWarning, match="Satterthwaite DOF"):
+            dof = _compute_cr2_bm_contrast_dof(x, clusters, x.T @ x, np.eye(3), weights=weights)
+        assert np.isnan(dof).all()
+
     def test_weight_scale_does_not_matter(self):
         from diff_diff.linalg import _compute_cr2_bm
 
