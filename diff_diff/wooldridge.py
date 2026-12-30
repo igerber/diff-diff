@@ -659,6 +659,13 @@ def _logit_fit_is_finite(
     return bool(np.linalg.norm(terms.sum(axis=0)) + rounding <= 0.1 * sizes[-1])
 
 
+_LOGIT_NOT_CONVERGED = (
+    "method='logit': the fit did not converge, so it has no usable estimate. Likely "
+    "causes: weights that differ by many orders of magnitude, or nearly collinear "
+    "covariates."
+)
+
+
 def _refit_logit(X: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
     """Logit coefficients on a design whose column space contains the constant.
 
@@ -684,11 +691,7 @@ def _refit_logit(X: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray]) ->
         emit_fit_warnings=False,
     )
     if not (solver["converged"] and np.all(np.isfinite(coef))):
-        raise ValueError(
-            "method='logit': the fit did not converge, so it has no usable estimate. Likely "
-            "causes: weights that differ by many orders of magnitude, or nearly collinear "
-            "covariates."
-        )
+        raise ValueError(_LOGIT_NOT_CONVERGED)
     return np.linalg.solve(R, constant * coef[0] + others @ coef[1:])
 
 
@@ -2002,8 +2005,9 @@ class WooldridgeDiD(BaseEstimator):
         Raises
         ------
         ValueError
-            On invalid input or an unidentified design. With ``method="poisson"``, also
-            when the fit does not converge, when every outcome is zero, when the data carry
+            On invalid input or an unidentified design. With ``method="logit"`` or
+            ``method="poisson"``, also when the fit does not converge. With
+            ``method="poisson"``, also when every outcome is zero, when the data carry
             almost no information about a coefficient, and when groups of observations with
             only zero outcomes leave a cell's counterfactual unidentified (the message names
             the cells) or rounding could decide whether they do. The second
@@ -4050,6 +4054,24 @@ class WooldridgeDiD(BaseEstimator):
             )
             _require_counterfactuals(lost, "logit")
             directions = directions @ determined
+        if not separated.any() and not solver["converged"]:
+            # The maximum is finite, but the full steps overshot it. Same design, so the
+            # same columns are left out; what was already warned about is not repeated.
+            beta, probs = solve_logit(
+                X_full,
+                y,
+                max_iter=100,
+                rank_deficient_action="silent",
+                weights=survey_weights,
+                epv_threshold=0.0,
+                diagnostics_out=solver,
+                emit_fit_warnings=False,
+                outcome_model=True,
+                step_halving=True,
+            )
+            if not solver["converged"]:
+                raise ValueError(_LOGIT_NOT_CONVERGED)
+            beta_clean = np.where(nan_mask, 0.0, beta)
         if not separated.any():  # otherwise the refit replaces that fit
             for message in solver["fit_warnings"]:
                 warnings.warn(message, UserWarning)

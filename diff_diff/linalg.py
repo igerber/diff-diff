@@ -3925,6 +3925,7 @@ def solve_logit(
     epv_remedy: Optional[str] = None,
     emit_fit_warnings: bool = True,
     outcome_model: bool = False,
+    step_halving: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -3984,6 +3985,10 @@ def solve_logit(
         speak of the outcome model, and few events per variable only warn,
         whatever ``rank_deficient_action`` says. The events are counted only if
         every outcome with positive weight is 0 or 1.
+    step_halving : bool, default False
+        Whether to halve a step until it no longer lowers the likelihood. Full
+        steps can overshoot for ever although the maximum is finite. For a fit
+        that did not converge without it.
 
     Returns
     -------
@@ -4173,6 +4178,13 @@ def solve_logit(
     X_eq = X_solve / irls_safe_norms
     chol_fallback_iters = 0
 
+    y_in = y[in_fit]
+    weights_in = 1.0 if weights is None else weights[in_fit]
+
+    def log_likelihood(beta: np.ndarray) -> float:
+        eta = X_in @ beta
+        return float(np.sum(weights_in * (y_in * eta - np.logaddexp(0.0, eta))))
+
     beta_solve = np.zeros(X_solve.shape[1])
     converged = False
 
@@ -4238,12 +4250,27 @@ def solve_logit(
             beta_new = beta_new / scale
             full_rank = step_rank == len(scale)
 
+        halved = False
+        if step_halving:
+            current = log_likelihood(beta_solve)
+            lowest = current - 1e-12 * abs(current)  # rounding is no overshoot
+            for _ in range(50):
+                if log_likelihood(beta_new) >= lowest:
+                    break
+                beta_new = (beta_solve + beta_new) / 2
+                halved = True
+
         # Check convergence
         last_step = beta_new - beta_solve
         beta_solve = beta_new
         # At a large covariate level, rounding in the raw intercept alone can exceed
         # `tol` in every iteration: such a fit uses all of them, and has converged.
-        converged = full_rank and bool(np.max(np.abs(X_in @ last_step)) < _LOGIT_LAST_STEP_TOL)
+        # A halved step can be small far from the maximum.
+        converged = (
+            full_rank
+            and not halved
+            and bool(np.max(np.abs(X_in @ last_step)) < _LOGIT_LAST_STEP_TOL)
+        )
         if converged and np.max(np.abs(last_step)) < tol:
             break
 
