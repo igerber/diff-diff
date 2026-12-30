@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -2875,6 +2876,38 @@ class TestUndefinedHonestDiDBounds:
             assert "includes zero" not in text
             assert "fragile" not in text
             assert "breakdown_M" not in text
+
+    @pytest.mark.parametrize("defined", [False, True])
+    def test_pre_trends_sentence_points_only_to_defined_intervals(self, undefined_fit, defined):
+        from diff_diff import BusinessReport
+        from diff_diff.diagnostic_report import _render_overall_interpretation
+
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = DiagnosticReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            ).run_all()
+            schema = dict(results.schema)
+            schema["parallel_trends"] = {
+                "status": "ran",
+                "method": "joint_wald",
+                "verdict": "no_detected_violation",
+                "joint_p_value": 0.6,
+            }
+            schema["pretrends_power"] = {"status": "ran", "tier": "moderately_powered"}
+            if defined:
+                grid = [
+                    dict(point, ci_lower=0.1, ci_upper=1.0, robust_to_zero=True)
+                    for point in schema["sensitivity"]["grid"]
+                ]
+                schema["sensitivity"] = dict(schema["sensitivity"], grid=grid)
+            texts = [
+                _render_overall_interpretation(schema, {}),
+                BusinessReport(fit, diagnostics=replace(results, schema=schema)).summary(),
+            ]
+        for text in texts:
+            assert ("for bounded-violation guarantees" in text) is defined
 
     def test_business_report_headline_has_no_breakdown_value(self, undefined_fit):
         """Also when the sensitivity analysis is about the headline itself."""

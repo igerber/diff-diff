@@ -2643,7 +2643,11 @@ def _render_summary(schema: Dict[str, Any]) -> str:
         # native diagnostics (SDiD / TROP) or fits where sensitivity was
         # skipped / not applicable, the clause would mislead (round-12
         # CI review on PR #318).
-        sens_ran = (schema.get("sensitivity", {}) or {}).get("status") == "computed"
+        # The same holds when it found no interval at any M.
+        sens_block = schema.get("sensitivity", {}) or {}
+        sens_ran = sens_block.get("status") == "computed" and not _grid_robust_cis_undefined(
+            sens_block
+        )
         sens_tail_major = " pending the sensitivity analysis below" if sens_ran else ""
         sens_tail_alongside = " alongside the sensitivity analysis below" if sens_ran else ""
         sens_tail_see_bounded = (

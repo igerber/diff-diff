@@ -5488,7 +5488,9 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
     # block actually ran. For estimators routing to native diagnostics
     # (SDiD / TROP) or fits where sensitivity was skipped / not
     # applicable, the clause would be misleading (round-12 CI review).
-    sens_ran = (schema.get("sensitivity") or {}).get("status") == "ran"
+    # The same holds when it found no interval at any M.
+    sens_block = schema.get("sensitivity") or {}
+    sens_ran = sens_block.get("status") == "ran" and not _grid_robust_cis_undefined(sens_block)
     if pt.get("status") == "ran":
         verdict = pt.get("verdict")
         jp = pt.get("joint_p_value")
