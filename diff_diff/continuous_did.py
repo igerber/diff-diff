@@ -2205,6 +2205,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # categorical unit column adds no empty unit on pandas < 3.
             df = _input_boundary.take_rows(df, ~df[unit].isin(drop_units).to_numpy(), unit)
 
+        # Leave out treated units without a dose the same way (issue #983): the
+        # cells model finite doses only, but the weight of such a unit still
+        # counted in the survey cohort masses. ``first()`` skips missing rows, so a
+        # dose stated on any row counts.
+        no_dose = (unit_info[first_treat] > 0) & unit_info[dose].isna()
+        no_dose_units = unit_info.index[no_dose]
+        if len(no_dose_units) > 0:
+            warnings.warn(
+                f"Dropping {len(no_dose_units)} treated units with a missing '{dose}'.",
+                UserWarning,
+                stacklevel=2,
+            )
+            df = _input_boundary.take_rows(df, ~df[unit].isin(no_dose_units).to_numpy(), unit)
+
         # Validate no negative doses among treated units
         treated_doses = df.loc[df[first_treat] > 0, dose]
         if (treated_doses < 0).any():
@@ -2259,12 +2273,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # here would quietly shift part of the control trajectory (axis-E
         # silent coercion, paired with the `first_treat=inf -> 0` fix above).
         never_treated_mask = df[first_treat] == 0
-        nonzero_dose_rows = never_treated_mask & (df[dose] != 0)
+        nonzero_dose_rows = never_treated_mask & ((df[dose] != 0) | df[dose].isna())
         n_nonzero_dose_never_treated = int(nonzero_dose_rows.sum())
         if n_nonzero_dose_never_treated > 0:
             warnings.warn(
                 f"{n_nonzero_dose_never_treated} row(s) have '{first_treat}'=0 "
-                f"(never-treated) but nonzero '{dose}'; zeroing the dose. Pass "
+                f"(never-treated) but nonzero '{dose}' (or a missing one); zeroing the dose. Pass "
                 f"dose=0 for never-treated rows to avoid this coercion.",
                 UserWarning,
                 stacklevel=2,
@@ -2374,7 +2388,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 )
             lowest_dose = d_L
 
-        # Zero-dose drop under a survey design (REGISTRY ContinuousDiD Note
+        # Zero-dose and missing-dose drop under a survey design (REGISTRY ContinuousDiD Note
         # #13): estimation runs on the retained units, but variance keeps the
         # FULL design with the dropped units at zero weight and zero influence
         # (domain estimation, REGISTRY *Subpopulation Analysis*).
@@ -2413,7 +2427,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             else:
                 _unit_codes = data[unit].to_numpy()
                 _first_pos = pd.Series(np.arange(len(data))).groupby(_unit_codes).first()
-                _dropped_first_rows = _first_pos.reindex(list(drop_units)).to_numpy(dtype=np.int64)
+                _dropped_first_rows = _first_pos.reindex([*drop_units, *no_dose_units]).to_numpy(
+                    dtype=np.int64
+                )
 
         # 2. Precompute structures
         precomp = self._precompute_structures(
