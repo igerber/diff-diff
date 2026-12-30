@@ -81,6 +81,7 @@ from diff_diff.utils import (
     outcome_scale,
     rounding_screen_off,
     safe_inference,
+    stacklevel_outside_package,
     validate_anticipation,
     validate_cluster,
     validate_n_bootstrap,
@@ -95,6 +96,7 @@ def _warn_many_moments(
     post_cells: List[Tuple[float, float]],
     cohort_masks: Dict[float, np.ndarray],
     unit_weights: Optional[np.ndarray],
+    lone_units_checked: bool,
 ) -> None:
     """Compare each within-group covariance in Eq. 3.12 with its sample size."""
     # Each finite cohort supplies its baseline changes. Only a cohort with
@@ -112,7 +114,9 @@ def _warn_many_moments(
         mask = cohort_masks[g]
         size = np.count_nonzero(mask if unit_weights is None else unit_weights[mask] > 0)
         # A group of one unit has a warning of its own and must not hide the others.
-        if size > 1:
+        # With replicate weights, that one only looks at treated cohorts and ignores weights.
+        unnamed = np.isinf(g) or np.count_nonzero(mask) > 1
+        if size > 1 or (size == 1 and unnamed and not lone_units_checked):
             sizes[g] = size
     if not sizes:
         return
@@ -122,13 +126,17 @@ def _warn_many_moments(
     g = min(sizes, key=lambda group: sizes[group] / moments[group])
     if sizes[g] <= 4 * moments[g]:
         group_name = "the control group" if np.isinf(g) else f"cohort {_label(g)}"
+        units = "1 unit" if sizes[g] == 1 else f"{sizes[g]} units"
+        if sizes[g] == 1:
+            advice = "One unit does not show how its group varies, whatever the assumption."
+        else:
+            advice = 'Consider pt_assumption="post" to use one baseline per cohort.'
         warnings.warn(
-            f"EfficientDiD PT-All uses {moments[g]} moments with only {sizes[g]} units "
+            f"EfficientDiD PT-All uses {moments[g]} moments with only {units} "
             f"in {group_name}. The efficient weights can fit sample noise, so standard "
-            "errors may be too small even with the multiplier bootstrap. "
-            'Consider pt_assumption="post" to use one baseline per cohort.',
+            f"errors may be too small even with the multiplier bootstrap. {advice}",
             UserWarning,
-            stacklevel=3,
+            stacklevel=stacklevel_outside_package(),
         )
 
 
@@ -1659,7 +1667,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 and (overall_kept or np.isfinite(group_time_effects[g, t]["se"]))
             ]
             if post_cells:
-                _warn_many_moments(post_pairs, post_cells, cohort_masks, unit_level_weights)
+                _warn_many_moments(
+                    post_pairs,
+                    post_cells,
+                    cohort_masks,
+                    unit_level_weights,
+                    lone_units_checked=self.results_._lone_estimates() is not None,
+                )
         for g in treatment_groups:
             if np.sum(cohort_masks[g]) < 2 and g not in named:
                 warnings.warn(
