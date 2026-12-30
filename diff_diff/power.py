@@ -486,6 +486,13 @@ def _survey_staggered_fit_kwargs(
 # -- Result extractors --------------------------------------------------------
 
 
+@dataclass
+class _SearchExtractor:
+    """A user's ``result_extractor`` in a step of a search, which reads only the power."""
+
+    extract: Callable
+
+
 def _extract_simple(result: Any) -> Tuple[float, float, float, Tuple[float, float]]:
     return (result.att, result.se, result.p_value, result.conf_int)
 
@@ -2198,8 +2205,10 @@ def simulate_power(
         Takes the estimator result object and returns a tuple of
         ``(att, se, p_value, conf_int)``. Replaces the built-in extraction of
         the headline ATT, for example to score one event-study horizon or an
-        unregistered estimator with a non-standard result schema. Bias and
-        coverage still compare against the simulated effect.
+        unregistered estimator with a non-standard result schema. Bias, RMSE
+        and coverage still compare against the simulated effect, so passing
+        an extractor emits a ``UserWarning``: ignore those three fields when
+        the statistic does not estimate that effect.
     progress : bool, default=True
         Whether to print progress updates.
     survey_config : SurveyPowerConfig, optional
@@ -2508,6 +2517,17 @@ def simulate_power(
             primary_idx = len(effect_sizes) - 1
 
     primary_effect = effect_sizes[primary_idx]
+
+    if isinstance(result_extractor, _SearchExtractor):
+        result_extractor = result_extractor.extract
+    elif result_extractor is not None:
+        warnings.warn(
+            "bias, rmse and coverage compare the output of result_extractor with the "
+            f"simulated effect of {primary_effect:g} (true_effect). Ignore them if it returns "
+            "a statistic that does not estimate that effect.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     # Initialize so they are always bound
     primary_estimates: List[float] = []
@@ -3102,7 +3122,7 @@ def simulate_mde(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
@@ -3382,7 +3402,7 @@ def simulate_sample_size(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
