@@ -24,7 +24,7 @@ Two main restriction types are supported:
 **The robust interval.** It allows for the sampling error in the pre-treatment coefficients as well
 as in the post-treatment ones. For smoothness it is the optimal fixed-length interval of the paper
 (``ci_method`` ``"FLCI"``). For relative magnitudes it is the conditional least-favorable hybrid
-interval (``"C-LF"``), the default of the R package: it is wider than the identified set plus the
+interval (``"C-LF"``), the default of the R package: it is usually wider than the identified set plus the
 usual margin when the pre-treatment coefficients are noisy, and need not be symmetric around the
 estimate. ``method="combined"`` has a simpler interval without a coverage guarantee and says so in
 a warning.
