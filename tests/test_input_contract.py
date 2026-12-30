@@ -5558,8 +5558,10 @@ def test_ic27_reads_numbers_in_any_storage(column, warns):
 @pytest.mark.parametrize("encoded", [False, True])
 def test_ic27_reads_arrow_columns(encoded):
     pa = pytest.importorskip("pyarrow")
-    kind = pa.dictionary(pa.int32(), pa.int64()) if encoded else pa.int64()
-    column = pd.Series(pd.array(pa.array(_LARGE).cast(kind), dtype=pd.ArrowDtype(kind)))
+    values = pa.array(_LARGE).cast(pa.int64())
+    if encoded:
+        values = values.dictionary_encode()
+    column = pd.Series(pd.array(values, dtype=pd.ArrowDtype(values.type)))
     assert len(_check_level(column)) == 1
 
 
