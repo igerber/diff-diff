@@ -51,6 +51,9 @@ This module implements the efficiency-bound-attaining estimator that:
    This is a rule of thumb. The estimates and standard errors are unchanged.
    Consider ``pt_assumption="post"`` to use one baseline per cohort.
 
+   Fits with ``covariates=`` have the same problem, and it can be worse there,
+   but ``fit()`` does not warn about it yet.
+
 **One cluster or unit on a side.** When the treated or the comparison side of an
 estimate is a single cluster or unit, the data do not show how that side varies, and a
 standard error would be several times too small. The estimate is kept; its standard

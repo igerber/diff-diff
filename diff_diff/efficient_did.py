@@ -663,6 +663,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             at most four positive-weight units per moment. This check applies if the
             overall ATT or any post-treatment cell has a finite standard error.
             Standard errors can be too small even with the multiplier bootstrap.
+            Fits with covariates have the same problem but do not warn.
             ``pt_assumption="post"`` uses one baseline per cohort.
 
             Aggregations are a post-fit step: ``results.aggregate('event_study'
