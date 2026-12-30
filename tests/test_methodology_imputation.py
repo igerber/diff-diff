@@ -637,9 +637,10 @@ class TestB2024Eq8AuxiliaryAggregator:
 
     @pytest.mark.parametrize("moved", [0.0, 1e9])
     def test_group_left_small_by_an_unlinked_unit(self, moved) -> None:
-        """Five unit-PSUs. Unit 2 has nearly all the weight of cohort 2, and no untreated
+        """Six unit-PSUs. Unit 2 has nearly all the weight of cohort 2, and no untreated
         row links it to period 2, so it is excluded. Units 0 and 1 (weights 1 and 3,
-        effects 0 and 2e8) are centered at (1 * 0 + 9 * 2e8) / 10 = 1.8e8."""
+        effects 0 and 2e8) are centered at (1 * 0 + 9 * 2e8) / 10 = 1.8e8, so their
+        PSU scores are -0.9 and 0.3, and the others are 0."""
         from diff_diff import SurveyDesign
 
         rows = []
@@ -649,6 +650,7 @@ class TestB2024Eq8AuxiliaryAggregator:
             (2, 2, 2e8, (0, 2), moved),
             (3, 3, 2e8, (1, 2, 3), 0.0),
             (4, 0, 2e8, (1, 2, 3), 0.0),
+            (5, 0, 2e8, (1, 2, 3), 0.0),  # a second unit to compare period 3 with
         ):
             rows += [(u, t, g, y if t == 2 else 0.0, w) for t in periods]
         data = pd.DataFrame(rows, columns=["unit", "time", "first_treat", "outcome", "w"])
@@ -663,7 +665,7 @@ class TestB2024Eq8AuxiliaryAggregator:
                 survey_design=SurveyDesign(weights="w"),
             )
         assert res.att == pytest.approx(3.0)
-        assert res.se == pytest.approx(1.01735, abs=1e-5)
+        assert res.se == pytest.approx(np.sqrt((0.9 - 0.36 / 6) * 6 / 5), abs=1e-5)
 
 
 # Pin value for test_public_se_regression_pin_cohort_partition, produced by the
@@ -741,8 +743,11 @@ class TestB2024AppendixA9LeaveOneOut:
         """Two treated units with effects (1, 1) and (0, 0), one with ``ratio`` times the
         weight. Adding +level and -level to both units' effects in the two periods changes
         no leave-one-out residual. Rescaled residuals gave horizon SEs of 0.001 and 1.544
-        for ratio 900 and level 1e10. The bootstrap uses the same scores."""
+        for ratio 900 and level 1e10. The bootstrap uses the same scores. At level 4e15 an SE
+        near 1 is below the rounding level of the outcome, so the scores are checked with that
+        rule off."""
         from diff_diff.survey import SurveyDesign
+        from diff_diff.utils import rounding_screen_off
 
         def ses(level, **kwargs):
             rows = []
@@ -765,11 +770,13 @@ class TestB2024AppendixA9LeaveOneOut:
         # PSU scores: the weight share of unit 0, minus that of unit 1, and two zeros.
         share = ratio / (ratio + 1.0)
         expected = np.sqrt(4.0 / 3.0 * (share**2 + (1 - share) ** 2 - (2 * share - 1) ** 2 / 4))
-        np.testing.assert_allclose(ses(0.0), expected, rtol=1e-10)
-        np.testing.assert_allclose(ses(level), expected, rtol=1e-10)
-        boot = dict(n_bootstrap=99, seed=1)
-        # Overall and cohort only: draws around a horizon's estimate of 4e15 are rounded.
-        np.testing.assert_allclose(ses(level, **boot)[::3], ses(0.0, **boot)[::3], rtol=1e-10)
+        assert np.isnan(ses(level)).all() == (level == 4e15)
+        with rounding_screen_off():
+            np.testing.assert_allclose(ses(0.0), expected, rtol=1e-10)
+            np.testing.assert_allclose(ses(level), expected, rtol=1e-10)
+            boot = dict(n_bootstrap=99, seed=1)
+            # Overall and cohort only: draws around a horizon's estimate of 4e15 are rounded.
+            np.testing.assert_allclose(ses(level, **boot)[::3], ses(0.0, **boot)[::3], rtol=1e-10)
 
     @pytest.mark.parametrize("leave_one_out, expected", [(False, 0.450), (True, 0.257)])
     def test_loo_se_can_be_smaller(self, leave_one_out, expected):
@@ -818,8 +825,9 @@ class TestB2024AppendixA9LeaveOneOut:
         assert se_default == se_loo_false
 
     def test_loo_single_unit_group_warns_and_returns_finite(self):
-        """A singleton treated cohort makes each cohort x horizon group a single
-        unit -> UserWarning + non-LOO fallback, finite SE."""
+        """A singleton treated cohort makes each of its cohort x horizon groups a
+        single unit -> UserWarning + non-LOO fallback, finite SE. The overall ATT also
+        averages a second cohort, so its treated side has several units."""
         rng = np.random.default_rng(_BASE_SEED_EQ8 + 13)
         rows: List[Dict[str, Any]] = []
         uid = 0
@@ -845,7 +853,10 @@ class TestB2024AppendixA9LeaveOneOut:
                     outcome=c_i + 0.5 * t + (1.0 if t >= 3 else 0.0) + 0.1 * rng.standard_normal(),
                 )
             )
-        panel = pd.DataFrame(rows)
+        late = pd.DataFrame(rows[:15]).assign(first_treat=4)  # three units of cohort 4
+        late["unit"] += 100
+        late["outcome"] += 0.1 * rng.standard_normal(len(late))
+        panel = pd.concat([pd.DataFrame(rows), late], ignore_index=True)
         with pytest.warns(UserWarning, match="single positive-weight unit"):
             res = ImputationDiD(leave_one_out=True).fit(panel, **self._COMMON)
         assert np.isfinite(res.se)

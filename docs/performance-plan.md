@@ -27,6 +27,12 @@ allocation cliffs. The remaining mitigation — reusing the factorized codes
 deliberately not done (it would save a few milliseconds per fit);
 correctness on disconnected/hierarchical panels ships first.
 
+With three or more absorbed effects that overlap without containing each other,
+the count eliminates a matrix with one row per level outside the largest effect,
+twice in integer arithmetic (#1219): about 0.3 s at 1,400 levels, once per unclustered and
+twice per clustered fit. Above 2,000 connected levels a bound from the level graphs is
+used instead. Contained effects (state besides unit) cost no more than before.
+
 ## Opt-in solve_ols normal-equations Cholesky fast path (v3.7, 2026-07)
 
 `solve_ols` is the universal OLS entry point; both backends run an equilibrated
@@ -126,6 +132,9 @@ the gap is machinery, not architecture:
   order-level random incidence 8-9; contiguous 20% lifetimes 238-279 - the
   last crosses the `max_iter=100` cap, so the fit warns and returns
   slightly-off residuals where fixest/reghdfe/pyfixest (cap 10,000) converge.
+  (Since then the cap is 10,000. Conjugate gradients then try to finish the fit, unless its
+  values or weights are too uneven (REGISTRY.md, "(long chains)", #1185): 1-2 s per
+  column on a chain of 5,000 periods, 12-21 s at 20,000.)
 - **Measured fix candidate.** A factorize-once + `np.bincount` rewrite of the
   MAP loop (pure numpy, identical convergence semantics) measured **3.4x** on
   the 5M-row two-way case and reaches full convergence on the stress case in

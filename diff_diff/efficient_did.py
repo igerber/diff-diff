@@ -40,6 +40,7 @@ from diff_diff.efficient_did_aggregation import (
     _cluster_aggregate,
     _compute_se_from_eif,
     _EfficientAggregationMixin,
+    _label,
 )
 from diff_diff.efficient_did_bootstrap import (
     EDiDBootstrapResults,
@@ -64,15 +65,20 @@ from diff_diff.efficient_did_covariates import (
 )
 from diff_diff.efficient_did_results import EfficientDiDResults, HausmanPretestResult
 from diff_diff.efficient_did_weights import (
+    OutcomeChanges,
     _omega_star_nocov_gram,
     compute_efficient_weights,
     compute_eif_nocov,
     compute_generated_outcomes_nocov,
     compute_omega_star_nocov,
     enumerate_valid_triples,
+    omega_zero_floor,
 )
 from diff_diff.utils import (
+    ROUNDING_SE_RTOL,
     ClusterArg,
+    outcome_scale,
+    rounding_screen_off,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -429,6 +435,8 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
     >>> results.aggregate("event_study").summary()  # post-fit aggregation
     """
 
+    _warn_lone_sides = True  # hausman_pretest() turns it off for its two fits
+
     def __init__(
         self,
         pt_assumption: str = "all",
@@ -607,6 +615,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         Returns
         -------
         EfficientDiDResults
+            An estimate whose treated or comparison side is one cluster or unit has NaN
+            inference, with a warning. Under ``pt_assumption="all"`` a comparison cohort
+            of one cluster or unit does this to every estimate.
+
             Aggregations are a post-fit step: ``results.aggregate('event_study'
             | 'group' | 'simple' | 'total', balance_e=...)``.  On bootstrapped
             fits (``n_bootstrap > 0``) the recompute levels replay the fit-time
@@ -648,7 +660,11 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             labels=(time, first_treat),
         )
 
-        from diff_diff.survey import _resolve_survey_for_fit, build_unit_first_row_index
+        from diff_diff.survey import (
+            _resolve_survey_for_fit,
+            _warn_lonely_implicit_psu,
+            build_unit_first_row_index,
+        )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
             _resolve_survey_for_fit(survey_design, data, "analytical")
@@ -809,6 +825,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             self._unit_resolved_survey = resolved_survey.subset_to_units_by_row_idx(
                 self._unit_first_panel_row
             )
+            _warn_lonely_implicit_psu(self._unit_resolved_survey)
             # Use unit-level df (not panel-level) for t-distribution
             self._survey_df = self._unit_resolved_survey.df_survey
             # Re-apply replicate guard: undefined df → NaN inference
@@ -884,17 +901,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             cohort_fractions[np.inf] = float(np.sum(never_treated_mask)) / n_units
 
         # ----- Small cohort warnings -----
+        # A cohort of one unit is named at the end of fit()
         for g in treatment_groups:
-            n_g = int(np.sum(cohort_masks[g]))
             frac_g = cohort_fractions[g]
-            if n_g < 2:
-                warnings.warn(
-                    f"Cohort {g} has only {n_g} unit. Omega* inversion and "
-                    "EIF computation may be numerically unstable.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            elif frac_g < 0.01:
+            if np.sum(cohort_masks[g]) >= 2 and frac_g < 0.01:
                 warnings.warn(
                     f"Cohort {g} represents {frac_g:.1%} of the sample (< 1%). "
                     "Efficient weights may be imprecise.",
@@ -996,6 +1006,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 "n_control": n_control_count,
             }
 
+        changes = OutcomeChanges(
+            outcome_wide, {**cohort_masks, np.inf: never_treated_mask}, unit_level_weights
+        )
         missing_baselines: List[Tuple[Any, Any]] = []
         for g in treatment_groups:
             # Under PT-Post, use per-group baseline Y_{g-1-anticipation}
@@ -1234,7 +1247,17 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     )
 
                     # Per-unit weights: (n_units, H)
-                    per_unit_w = compute_per_unit_weights(omega_cond, omega_ridge=self.omega_ridge)
+                    per_unit_w = compute_per_unit_weights(
+                        omega_cond,
+                        omega_ridge=self.omega_ridge,
+                        zero_floor=(
+                            omega_zero_floor(
+                                changes, g, t, pairs, period_to_col, effective_p1_col, s_hat_cache
+                            )
+                            if len(pairs) > 1  # a single moment has weight 1
+                            else 0.0
+                        ),
+                    )
 
                     # ATT = (survey-)weighted mean of per-unit DR scores
                     if per_unit_w.shape[1] > 0:
@@ -1278,7 +1301,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     )
 
                     weights, _, cond_num = compute_efficient_weights(
-                        omega, omega_ridge=self.omega_ridge
+                        omega,
+                        omega_ridge=self.omega_ridge,
+                        zero_floor=(
+                            omega_zero_floor(changes, g, t, pairs, period_to_col, effective_p1_col)
+                            if len(pairs) > 1
+                            else 0.0
+                        ),
                     )
                     stored_weights[(g, t)] = weights
                     if omega.size > 0:
@@ -1551,6 +1580,28 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             anticipation=self.anticipation,
             bootstrap_results=bootstrap_results,
         )
+        named = self.results_._withhold_lone_sides(warn=self._warn_lone_sides)
+        # The outcomes behind the estimated cells. PT-Post compares two periods per cell;
+        # the moments of PT-All use every period.
+        in_fit = np.zeros(outcome_wide.shape, dtype=bool)
+        estimated = [gt for gt, row in group_time_effects.items() if np.isfinite(row["effect"])]
+        if self.pt_assumption == "post":
+            for g, t in estimated:
+                periods = [period_to_col[t], period_to_col[g - 1 - self.anticipation]]
+                in_fit[np.ix_(never_treated_mask | cohort_masks[g], periods)] = True
+        else:
+            in_fit[never_treated_mask | np.isin(unit_cohorts, [g for g, _ in estimated])] = True
+        if self._unit_level_weights is not None:
+            in_fit[self._unit_level_weights <= 0] = False
+        self.results_._withhold_rounding(outcome_scale([outcome_wide[in_fit]]))
+        for g in treatment_groups:
+            if np.sum(cohort_masks[g]) < 2 and g not in named:
+                warnings.warn(
+                    f"Cohort {_label(g)} has only 1 unit. Omega* inversion and "
+                    "EIF computation may be numerically unstable.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         self.is_fitted_ = True
         return self.results_
 
@@ -1634,7 +1685,9 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         estimate.  On a panel with gaps in its periods PT-Post can drop a
         cohort PT-All keeps; the pretest then leaves that cohort out of both
         sides and warns.  When one side estimates no cell at all the result
-        is ``"inconclusive"``, with a warning.
+        is ``"inconclusive"``, with a warning.  So it is when a compared cohort
+        or the comparison side is one cluster or unit: its variance is missing
+        from ``V``.
 
         Parameters
         ----------
@@ -1709,9 +1762,10 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             fits: Dict[str, Any] = {}
             for assumption in ("all", "post"):
                 try:
-                    fits[assumption] = cls(
-                        pt_assumption=assumption, alpha=alpha, **common_kwargs
-                    ).fit(**fit_kwargs, store_eif=True)
+                    estimator = cls(pt_assumption=assumption, alpha=alpha, **common_kwargs)
+                    estimator._warn_lone_sides = False  # said once, below
+                    with rounding_screen_off():  # the contrast is judged below
+                        fits[assumption] = estimator.fit(**fit_kwargs, store_eif=True)
                 except _NoEstimableCells:
                     fits[assumption] = None
             if fits["all"] is None or fits["post"] is None:
@@ -1774,9 +1828,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             if only_all or only_post:
 
                 def _labels(values: List) -> str:
-                    return ", ".join(
-                        str(int(v)) if float(v).is_integer() else str(float(v)) for v in values
-                    )
+                    return ", ".join(_label(v) for v in values)
 
                 parts = []
                 if only_all:
@@ -1805,7 +1857,37 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     cohorts_compared=cohorts_compared,
                 )
 
+            def _warn_untestable() -> None:
+                warnings.warn(
+                    "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
+                    "direction with no estimated sampling variation, so the test cannot "
+                    "assess it. Returning an inconclusive result.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+
             if not common_gts:
+                return record.returned(_nan_result())
+
+            # A side of one cluster or unit: its variance is missing from V, and the
+            # test would reject far too often.
+            lone = result_all._lone_estimates()
+            assert lone is not None  # no survey design here
+            alone = {f"cohort {_label(g)}": lone.treated([g]) for g in cohorts_compared}
+            reasons = [f"{name} is {side.on}" for name, side in alone.items() if side is not None]
+            if lone.comparison is not None:
+                reasons.append(lone.comparison.reason)
+            if reasons:
+                shown = "; ".join(reasons[:5])
+                if len(reasons) > 5:
+                    shown += f"; and {len(reasons) - 5} more"
+                warnings.warn(
+                    f"Hausman pretest: {shown}. The data do not show how that side varies, so "
+                    "the test cannot tell PT-All from PT-Post. Returning an inconclusive "
+                    "result, which does not support either assumption.",
+                    UserWarning,
+                    stacklevel=2,
+                )
                 return record.returned(_nan_result())
 
             n_units = len(next(iter(eif_all.values())))
@@ -1932,10 +2014,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 _var_post = np.sum(eif_post_mat**2, axis=0) / (n_units**2)
             _scale = float(np.max(np.concatenate([_var_all, _var_post]))) if len(common_e) else 0.0
             _scale_arg = _scale if np.isfinite(_scale) else None
-            H, effective_rank, p_value, _, finite_ok = _hausman_quadratic_form(
-                delta, cov_delta, scale=_scale_arg
-            )
-            if not finite_ok:
+            if not np.all(np.isfinite(cov_delta)):
                 warnings.warn(
                     "Hausman covariance matrix contains non-finite values. "
                     "The test is unreliable.",
@@ -1951,14 +2030,52 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             # checked before the rank-zero return: with every direction discarded a
             # material contrast must still warn, while coinciding fits stay quiet
             if _hausman_untestable_contrast(delta, cov_delta, _scale_arg, _contrast_scale):
+                _warn_untestable()
+                return record.returned(_nan_result())
+            # What is left of a difference that is zero but for rounding, with a standard
+            # error at rounding level, is not evidence for or against either assumption.
+            level = outcome_scale(
+                r._aggregation_kit.bookkeeping["outcome_scale"] for r in (result_all, result_post)
+            )
+            cutoff = ROUNDING_SE_RTOL * (level or 0.0)
+            sd = np.sqrt(np.diag(cov_delta))
+            coincide = (sd <= cutoff) & (np.abs(delta) <= cutoff)
+            residue = coincide & (sd > 0)  # an exact 0 needs no warning
+            if coincide.any():
+                # The result speaks only to the cohorts and event times still tested.
+                tested = {e for e, c in zip(common_e, coincide) if not c}
+                cohorts_compared = tuple(
+                    float(g)
+                    for g in sorted(
+                        _post_cohorts({(g, t) for (g, t) in common_set if int(t - g) in tested})
+                    )
+                )
+            if residue.any():
+                shown = ", ".join(str(e) for e, r in zip(common_e, residue) if r)
                 warnings.warn(
-                    "Hausman pretest: part of the PT-Post minus PT-All contrast lies in a "
-                    "direction with no estimated sampling variation, so the test cannot "
-                    "assess it. Returning an inconclusive result.",
-                    UserWarning,
+                    "Hausman pretest: PT-All and PT-Post give the same estimate up to rounding, "
+                    "with a standard error of their difference at the rounding level of the "
+                    f"outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude), at event "
+                    f"time(s) {shown}. "
+                    + (
+                        "Nothing is left to test, so the result is inconclusive."
+                        if coincide.all()
+                        else "The test uses the other event times."
+                    ),
+                    RuntimeWarning,
                     stacklevel=2,
                 )
+            if coincide.all():
                 return record.returned(_nan_result())
+            if coincide.any():
+                # Without them the rank rule can discard a direction it kept above.
+                delta_kept, cov_kept = delta[~coincide], cov_delta[np.ix_(~coincide, ~coincide)]
+                if _hausman_untestable_contrast(delta_kept, cov_kept, _scale_arg, _contrast_scale):
+                    _warn_untestable()
+                    return record.returned(_nan_result())
+            H, effective_rank, p_value, _, _ = _hausman_quadratic_form(
+                delta[~coincide], cov_delta[np.ix_(~coincide, ~coincide)], scale=_scale_arg
+            )
             if effective_rank == 0:
                 return record.returned(_nan_result())
             reject = p_value < alpha
@@ -1970,7 +2087,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                     "es_post": [es_post[e][0] for e in common_e],
                     "delta": delta,
                 }
-            )
+            )[~coincide].reset_index(drop=True)
 
             return record.returned(
                 HausmanPretestResult(

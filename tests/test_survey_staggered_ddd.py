@@ -14,6 +14,7 @@ import pytest
 
 from diff_diff import TripleDifference
 from diff_diff.survey import SurveyDesign
+from tests.conftest import derivative_se
 
 # ---------------------------------------------------------------------------
 # Data generation
@@ -852,15 +853,18 @@ class TestReplicateCombinedWeightsFalse:
 class TestWeightedPscoreFallback:
     """Force pscore fallback and verify it uses survey-weighted treated share."""
 
-    def test_fallback_uses_weighted_mean(self, sddd_data):
-        """With a single covariate that is perfectly collinear with the
-        treatment indicator, logit will fail and fall back to the
-        unconditional propensity. The fallback should use survey-weighted
-        treated share, producing finite results."""
+    def test_fallback_uses_weighted_mean(self, sddd_data, monkeypatch):
+        """When the logit fails, the unconditional propensity is the survey-weighted
+        treated share, so the fit equals the one without covariates."""
+
+        def fail(*args, **kwargs):
+            raise np.linalg.LinAlgError("no solution")
+
+        monkeypatch.setattr("diff_diff._staggered_triple_diff_engine.solve_logit", fail)
         data = sddd_data.copy()
-        # Create a covariate perfectly collinear with eligibility to force
-        # logit failure in at least some subgroups
-        data["collinear_x"] = data["eligibility"].astype(float) * 100.0
+        data["x"] = np.random.default_rng(0).normal(size=data["unit"].nunique())[
+            pd.factorize(data["unit"])[0]
+        ]
         sd = SurveyDesign(weights="weight")
         est = TripleDifference(estimation_method="ipw", pscore_fallback="unconditional")
         import warnings
@@ -874,10 +878,20 @@ class TestWeightedPscoreFallback:
                 time="period",
                 first_treat="first_treat",
                 partition="eligibility",
-                covariates=["collinear_x"],
+                covariates=["x"],
+                survey_design=sd,
+            )
+            plain = est.fit(
+                data,
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                partition="eligibility",
                 survey_design=sd,
             )
         assert np.isfinite(res.att)
+        assert res.att == pytest.approx(plain.att, rel=1e-10)
 
 
 # ---------------------------------------------------------------------------
@@ -1093,3 +1107,106 @@ class TestSurveyOverallAttEs:
         es_warns = [m for m in msgs if "weights='event_time'))" in m]
         assert es_warns, "expected the Eq. 4.14 overall warning under single-PSU bootstrap"
         assert all("unidentified" in m for m in es_warns)
+
+
+@pytest.mark.parametrize("covariates", [None, ["x1"]])
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+def test_unequal_weights_match_derivatives(method, covariates):
+    """#1248: one cohort weighs three times as much. Overall effect and cells, each with
+    one comparison cohort, so that no GMM weights move with the survey weights."""
+    n = 60
+    data = _make_staggered_ddd_data(n_units=n, n_periods=4, seed=3)
+    units = data["unit"].to_numpy()
+    first = data.drop_duplicates("unit")
+    weights = first["weight"].to_numpy() * np.where(first["first_treat"] == 3, 3.0, 1.0)
+
+    def fit(k):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return TripleDifference(estimation_method=method, control_group="never_treated").fit(
+                data.assign(w=(weights * k)[units]),
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                partition="eligibility",
+                covariates=covariates,
+                survey_design=SurveyDesign(weights="w"),
+            )
+
+    result = fit(np.ones(n))
+    for cell in [(3, 3), (4, 2)]:
+        expected = derivative_se(lambda k: fit(k).group_time_effects[cell]["effect"], n)
+        assert result.group_time_effects[cell]["se"] == pytest.approx(expected, rel=1e-4)
+    assert result.se == pytest.approx(derivative_se(lambda k: fit(k).att, n), rel=0.01)
+
+
+def test_gmm_combination_does_not_depend_on_the_scale_of_cohort_weights():
+    """Weights that differ between cohorts only: with several comparison cohorts the
+    effect is the one without weights, because each comparison is unchanged."""
+    data = _make_staggered_ddd_data(seed=5)
+    data["w"] = np.where(data["first_treat"] == 0, 3.0, 1.0)
+    kwargs = dict(
+        outcome="outcome",
+        unit="unit",
+        time="period",
+        first_treat="first_treat",
+        partition="eligibility",
+    )
+    plain = TripleDifference().fit(data, **kwargs).group_time_effects[(3, 3)]
+    weighted = TripleDifference().fit(data, survey_design=SurveyDesign(weights="w"), **kwargs)
+    weighted = weighted.group_time_effects[(3, 3)]
+    assert weighted["effect"] == pytest.approx(plain["effect"], rel=1e-10)
+    assert weighted["se"] == pytest.approx(plain["se"], rel=1e-10)
+
+
+@pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
+def test_cells_with_units_outside_keep_their_se_at_any_outcome_scale(control_group):
+    """Cohort 1 takes part in no cell of cohort 3. Its size and weight must not move them,
+    and influence functions of a large outcome must not overflow."""
+    data = _make_staggered_ddd_data(n_units=80, seed=5)
+    first = data["unit"].max() + 1
+    extra = [data.assign(unit=data["unit"] + first * k, first_treat=1) for k in (1, 2, 3)]
+    padded = pd.concat([data.assign(w=1.0), pd.concat(extra).assign(w=2.0)], ignore_index=True)
+
+    def cell(frame, **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            fit = TripleDifference(control_group=control_group).fit(
+                frame,
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                partition="eligibility",
+                **kwargs,
+            )
+        return fit.group_time_effects[(3, 3)]
+
+    alone, inside = cell(data), cell(padded, survey_design=SurveyDesign(weights="w"))
+    assert inside["effect"] == pytest.approx(alone["effect"], rel=1e-10)
+    assert inside["se"] == pytest.approx(alone["se"], rel=0.01)  # n - 1 in the covariance
+    plain = cell(padded)
+    for scale in (1e149, 1e-148):
+        scaled = cell(padded.assign(outcome=padded["outcome"] * scale))
+        assert scaled["effect"] / scale == pytest.approx(plain["effect"], rel=1e-9)
+        assert scaled["se"] / scale == pytest.approx(plain["se"], rel=1e-9)
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e149, 1e-148])
+def test_gmm_weights_do_not_depend_on_the_outcome_scale(scale):
+    """Two nearly collinear comparisons: the covariance is small next to its entries."""
+    from diff_diff._staggered_triple_diff_engine import _StaggeredTripleDiffEngineMixin
+
+    rng = np.random.default_rng(0)
+    one = rng.normal(size=60)
+    psi = np.vstack([one, one * 1.02 + 0.01 * rng.normal(size=60)]) / 60
+    combine = _StaggeredTripleDiffEngineMixin._combine_gmm
+    att = np.array([1.0, 1.5])
+    omega_inv = np.linalg.inv(np.cov(psi))
+    expected = omega_inv.sum(axis=1) / omega_inv.sum()
+    effect, inf, weights, se = combine(None, att * scale, psi * scale, 60)
+    np.testing.assert_allclose(weights, expected, rtol=1e-9)
+    assert effect / scale == pytest.approx(expected @ att, rel=1e-9)
+    assert se / scale == pytest.approx(np.sqrt(60 / omega_inv.sum()), rel=1e-9)
+    np.testing.assert_allclose(inf / scale, expected @ psi, atol=1e-12)

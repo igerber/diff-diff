@@ -173,7 +173,9 @@ class TestMpdtaCanonicalDirection:
         # Canonical robustness: HonestDiD breakdown M > 1 means the
         # result survives violations at least as large as the observed
         # pre-period variation.
-        bkd = h.get("breakdown_M")
+        # It is about the average over event times, not the headline ATT.
+        assert h["breakdown_M"] is None and d["sensitivity"]["target_is_headline"] is False
+        bkd = d["sensitivity"]["breakdown_M"]
         assert isinstance(bkd, (int, float)) and bkd > 1.0, (
             f"mpdta canonical finding is robust sensitivity "
             f"(breakdown_M > 1.0); got breakdown_M={bkd!r}"
@@ -287,7 +289,7 @@ class TestCastleDoctrineCanonicalDirection:
             first_treat="first_treat",
         )
         summary = br.summary()
-        bkd = br.to_dict()["headline"].get("breakdown_M")
+        bkd = br.to_dict()["sensitivity"]["breakdown_M"]
         # The effect is significant at M=0, so the value is not 0 although
         # no grid point is robust; it matches the direct search.
         assert isinstance(bkd, (int, float)) and 0 < bkd < 0.5

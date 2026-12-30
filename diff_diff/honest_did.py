@@ -451,6 +451,8 @@ class SensitivityResults(Diagnostic):
         Original standard error.
     alpha : float
         Significance level.
+    target_label : str
+        The weighted average of post-treatment effects that was analyzed.
     """
 
     M_values: np.ndarray
@@ -461,6 +463,7 @@ class SensitivityResults(Diagnostic):
     original_estimate: float
     original_se: float
     alpha: float = 0.05
+    target_label: str = "Equal-weight avg over post horizons"
 
     def __repr__(self) -> str:
         breakdown_str = f"{self.breakdown_M:.4f}" if self.breakdown_M is not None else "None"
@@ -1065,8 +1068,8 @@ def _extract_container_params(
             "ContinuousDiDResults containers are rejected BY DESIGN "
             "(their surfaces carry no joint event-study covariance - "
             "per-horizon SEs only - and ContinuousDiD's binarized bins "
-            "additionally carry no reference-period normalization at "
-            "all; see the REGISTRY EfficientDiD, ImputationDiD and "
+            "additionally carry no reference-period normalization "
+            "unless base_period='universal'; see the REGISTRY EfficientDiD, ImputationDiD and "
             "ContinuousDiD Notes); TwoStageDiDResults "
             "container is not supported: no normalization is "
             "derived - analytical fits carry the joint Gardner-GMM "
@@ -3703,6 +3706,7 @@ class HonestDiD(BaseEstimator):
                     original_estimate=first_result.original_estimate,
                     original_se=first_result.original_se,
                     alpha=self.alpha,
+                    target_label=first_result.target_label,
                 )
             )
 

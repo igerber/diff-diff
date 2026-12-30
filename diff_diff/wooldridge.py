@@ -18,7 +18,18 @@ import warnings
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 import pandas as pd
@@ -29,6 +40,7 @@ from scipy.optimize import linprog, nnls
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import LoneSide, LoneSides, enough_rows, sampling_levels
 from diff_diff.linalg import (
     _absorbed_fe_vcov_scale,
     _PoissonNotConverged,
@@ -54,6 +66,9 @@ from diff_diff.utils import (
     within_transform,
 )
 from diff_diff.wooldridge_results import WooldridgeDiDResults
+
+if TYPE_CHECKING:
+    from diff_diff.survey import ResolvedSurveyDesign
 
 _VALID_METHODS = ("ols", "logit", "poisson")
 _VALID_CONTROL_GROUPS = ("never_treated", "not_yet_treated")
@@ -144,7 +159,7 @@ def _reject_zero_weight_groups(
         return
     w_series = pd.Series(weights, index=frame.index)
     for grp_col, grp_label in [(unit, "unit"), (time, "time period")]:
-        grp_sums = w_series.groupby(frame[grp_col]).sum()
+        grp_sums = w_series.groupby(frame[grp_col], observed=True).sum()
         zero_grps = grp_sums[grp_sums == 0].index.tolist()
         if zero_grps:
             raise ValueError(
@@ -828,6 +843,36 @@ def _spanned_columns(columns: np.ndarray, others: np.ndarray) -> np.ndarray:
     return np.sort(pivot[left <= 1e-12])
 
 
+def _leave_out_spanned_covariates(
+    X_design: np.ndarray,
+    raw_sizes: np.ndarray,
+    col_names: List[str],
+    n_cells: int,
+    fixed_effects: np.ndarray,
+    rank_deficient_action: str,
+) -> Tuple[np.ndarray, np.ndarray, List[str]]:
+    """Leave out the covariate columns that the fixed effects and the others already span.
+
+    ``solve_ols`` refuses more columns than rows before it reduces the rank, so a small
+    panel needs this first. No treatment cell takes part in it, so it cannot hide a tie
+    with one.
+    """
+    spare = n_cells + _spanned_columns(X_design[:, n_cells:], fixed_effects)
+    varying = ~np.isin(np.arange(X_design.shape[1]), spare)
+    if len(spare) and rank_deficient_action == "warn":
+        gone = [name for name, keep in zip(col_names, varying) if not keep]
+        warnings.warn(
+            f"Rank-deficient design matrix: leaving out {len(gone)} covariate "
+            "columns that the fixed effects and the other covariate columns "
+            f"already span ({', '.join(gone)}). "
+            "This does not change the effects.",
+            UserWarning,
+            stacklevel=4,
+        )
+    kept_names = [name for name, keep in zip(col_names, varying) if keep]
+    return X_design[:, varying], raw_sizes[varying], kept_names
+
+
 class _RemovedColumns(NamedTuple):
     """The ties behind the columns that rank reduction removed from a design.
 
@@ -1108,6 +1153,7 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
         _inject_cluster_as_psu,
         _resolve_effective_cluster,
         _resolve_survey_for_fit,
+        _warn_lonely_implicit_psu,
         compute_survey_metadata,
     )
 
@@ -1136,6 +1182,8 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
                     else np.ones(len(sample), dtype=np.float64)
                 )
                 survey_metadata = compute_survey_metadata(resolved, raw_w)
+        # user -> fit -> _fit_<method> -> this function
+        _warn_lonely_implicit_psu(resolved, stacklevel=6)
     df_inf = resolved.df_survey if resolved is not None else None
     return resolved, survey_weights, survey_weight_type, survey_metadata, df_inf
 
@@ -1150,10 +1198,10 @@ def _suggest_nonlinear_method(outcome_values) -> Optional[str]:
     OLS/Gaussian QMLE is a valid method for any response (Wooldridge 2023
     Table 1), but for binary / count outcomes a matching nonlinear model
     (logit / Poisson) is often the *more appropriate* specification: it imposes
-    parallel trends on the link/index scale rather than in levels (level-PT is
-    implausible for such limited outcomes), and where that nonlinear mean holds
-    Wooldridge's (2023) simulations show the linear model is both biased and
-    less precise. It rests on a *different identifying assumption* — which one
+    parallel trends on the link/index scale rather than in levels (level-PT can be
+    unrealistic for such limited outcomes). In Wooldridge's (2023) simulations
+    where that nonlinear mean holds, the linear model is less precise in every
+    design and strongly biased in some of them. It rests on a *different identifying assumption* — which one
     fits depends on which parallel-trends restriction holds — so this is a
     recommended comparison, not a free upgrade and not a canonical-link
     requirement.
@@ -1634,9 +1682,9 @@ class WooldridgeDiD(BaseEstimator):
         non-negative integer-count outcome, a ``UserWarning`` notes that a
         matching nonlinear model (logit / Poisson) is often the *more
         appropriate* specification — it imposes parallel trends on the link
-        scale rather than in levels, and Wooldridge's (2023) simulations show
-        the linear model both biased and less precise for such outcomes when
-        the nonlinear mean holds. It rests on a different identifying assumption
+        scale rather than in levels. In Wooldridge's (2023) simulations where
+        the nonlinear mean holds, the linear model is less precise in every
+        design and strongly biased in some of them. It rests on a different identifying assumption
         than linear OLS, so it is a recommended comparison, not an automatic
         switch; suppress via ``warnings.filterwarnings``.
     control_group : {"not_yet_treated", "never_treated"}
@@ -1688,7 +1736,9 @@ class WooldridgeDiD(BaseEstimator):
     seed : int or None
         Random seed for reproducibility.
     rank_deficient_action : {"warn", "error", "silent"}
-        How to handle rank-deficient design matrices.
+        How to handle rank-deficient design matrices. It does not apply to
+        few events per variable in a logit fit of a 0/1 outcome, which always
+        only warn.
     vcov_type : {"classical", "hc1", "hc2", "hc2_bm", "conley"}, default "hc1"
         Variance-covariance family for the analytical sandwich, OLS path only.
         ``hc1`` (default) is the CR1 Liang-Zeger cluster-robust sandwich via
@@ -2153,9 +2203,9 @@ class WooldridgeDiD(BaseEstimator):
         # non-negative-count outcome. For such outcomes a matching nonlinear
         # model (logit / Poisson) is often the MORE APPROPRIATE specification —
         # it imposes parallel trends on the link/index scale, not in levels
-        # (Wooldridge 2023: level-PT is implausible for limited outcomes), and
-        # where the nonlinear mean holds its sims show the linear model both
-        # biased and less precise. A DIFFERENT identifying assumption than
+        # (Wooldridge 2023: level-PT can be unrealistic for limited outcomes), and
+        # where the nonlinear mean holds its sims show the linear model less
+        # precise in every design and strongly biased in some. A DIFFERENT identifying assumption than
         # linear OLS (which fits depends on which PT holds), so the hint is a
         # recommended comparison, not a free upgrade (see REGISTRY.md
         # §WooldridgeDiD "Nonlinear extensions"). Detection reads the FULL
@@ -2180,9 +2230,10 @@ class WooldridgeDiD(BaseEstimator):
                     f"(method={suggested!r}) is often the more appropriate "
                     f"specification — it imposes parallel trends on the "
                     f"link/index scale, not in levels (Wooldridge 2023: "
-                    f"level-PT is implausible for limited outcomes), and where "
-                    f"that nonlinear mean holds its simulations show the linear "
-                    f"model both biased and less precise. It is a different "
+                    f"level-PT can be unrealistic for limited outcomes). In that "
+                    f"paper's simulations where the nonlinear mean holds, the "
+                    f"linear model is less precise in every design and strongly "
+                    f"biased in some of them. It is a different "
                     f"identifying assumption than linear OLS (which fits depends "
                     f"on which parallel-trends restriction holds), so treat "
                     f"method={suggested!r} as a recommended comparison, not an "
@@ -2851,7 +2902,7 @@ class WooldridgeDiD(BaseEstimator):
             )
 
         if self.method == "ols":
-            results = self._fit_ols(
+            results, survey_used = self._fit_ols(
                 sample,
                 outcome,
                 unit,
@@ -2867,7 +2918,7 @@ class WooldridgeDiD(BaseEstimator):
             )
         elif self.method == "logit":
             n_cov_interact = X_cov.shape[1] if X_cov is not None else 0
-            results = self._fit_logit(
+            results, survey_used = self._fit_logit(
                 sample,
                 outcome,
                 unit,
@@ -2884,7 +2935,7 @@ class WooldridgeDiD(BaseEstimator):
             )
         else:  # poisson
             n_cov_interact = X_cov.shape[1] if X_cov is not None else 0
-            results = self._fit_poisson(
+            results, survey_used = self._fit_poisson(
                 sample,
                 outcome,
                 unit,
@@ -2924,9 +2975,101 @@ class WooldridgeDiD(BaseEstimator):
             in_fit = in_fit[sample[survey_design.weights] > 0]
         results._outcome_scale = outcome_scale([in_fit])
         results._withhold_rounding_inference()
+        results._withhold_lone_sides(
+            self._lone_sides(sample, unit, time, cohort, results._gt_keys, survey_used)
+        )
         self._results = results
         self.is_fitted_ = True
         return results
+
+    def _lone_sides(
+        self,
+        sample: pd.DataFrame,
+        unit: str,
+        time: str,
+        cohort: str,
+        cells: Sequence[Tuple[Any, Any]],
+        design: Optional["ResolvedSurveyDesign"],
+    ) -> Dict[Tuple[str, Any], LoneSide]:
+        """The estimates of this fit, and of any later ``aggregate()``, that rest on one
+        cluster or unit on a side, keyed by (kind, key) as in ``RoundingScreen``.
+
+        A cell needs a cluster or unit if the data do not identify its effect without it. An
+        average rests on one of the treated side if all its cells need that one, and on one of
+        the comparison side, or with rows of both sides, if any of its cells does.
+        """
+        cohorts, periods = sample[cohort].to_numpy(), sample[time].to_numpy()
+        units = sample[unit].to_numpy()
+        weights = np.ones(len(sample)) if design is None else design.weights
+        named = isinstance(self.cluster, str)
+        levels = sampling_levels(
+            unit=(unit, units),
+            cluster=(str(self.cluster), sample[self.cluster].to_numpy()) if named else None,
+            psu=None if design is None else design.psu,
+            survey=design is not None,
+            conley=self.vcov_type == "conley",
+        )
+        coarser = [labels for name, labels in levels.items() if name != "unit"]
+        rows = enough_rows(units, [cohorts, periods, weights > 0, *coarser], design)
+        lone = LoneSides(
+            cohorts > 0,
+            levels,
+            weights=weights,
+            # logit and poisson have cohort effects, which absorb no single unit
+            unit_effects=units if self.method == "ols" else cohorts,
+            design=design,
+            rows=rows,
+        )
+        cohorts, periods = cohorts[rows], periods[rows]
+        cohort_names, of_cohort = np.unique(cohorts, return_inverse=True)
+        period_names, of_period = np.unique(periods, return_inverse=True)
+        row_of, column_of = (
+            {name: i for i, name in enumerate(names)} for names in (cohort_names, period_names)
+        )
+        of_both = of_cohort * len(period_names) + of_period
+
+        estimates: Dict[Tuple[str, Any], List[Tuple[Any, Any]]] = {("overall", None): []}
+        for g, t in cells:
+            estimates[("cell", (g, t))] = [(g, t)]
+            estimates.setdefault(("event", t - g), []).append((g, t))
+            if t >= g:
+                estimates[("overall", None)].append((g, t))
+                estimates.setdefault(("group", g), []).append((g, t))
+                estimates.setdefault(("period", t), []).append((g, t))
+
+        # A mean for every period and, on top, one for every cell
+        n_periods = len(period_names)
+        cell_mean = {cell: n_periods + i for i, cell in enumerate(cells)}
+        means = np.tile(np.arange(n_periods), (len(cohort_names), 1))
+        for (g, t), mean in cell_mean.items():
+            means[row_of[g], column_of[t]] = mean
+        links = lone.links(means.ravel().take(of_both), cohorts, n_periods + len(cells))
+        needed = {
+            side: {
+                (g, t): links.needed(side, cell_mean[g, t], column_of[t], g)
+                for g, t in dict.fromkeys(cells)
+            }
+            for side in ("treated", "comparison", "treated and comparison")
+        }
+
+        def side_of(members: List[Tuple[Any, Any]]) -> Optional[LoneSide]:
+            members = [
+                (g, t) for g, t in members if links.identified(cell_mean[g, t], column_of[t])
+            ]
+            if not members:
+                return None
+            in_all = set.intersection(*(needed["treated"][cell] for cell in members))
+            if in_all:
+                return LoneSide("treated", min(in_all)[0])
+            for side in ("comparison", "treated and comparison"):
+                of_cells = [needed[side][cell] for cell in members]
+                found = next((labels for labels in of_cells if labels), None)
+                if found is not None:
+                    return LoneSide(side, min(found)[0], "" if all(of_cells) else "period")
+            return None
+
+        sides = {label: side_of(members) for label, members in estimates.items()}
+        return {label: side for label, side in sides.items() if side is not None}
 
     def _count_control_units(self, sample: pd.DataFrame, unit: str, cohort: str, time: str) -> int:
         """Count control units consistent with control_group setting."""
@@ -2953,7 +3096,7 @@ class WooldridgeDiD(BaseEstimator):
         groups: List[Any],
         survey_design=None,
         raw_sizes: Optional[np.ndarray] = None,
-    ) -> WooldridgeDiDResults:
+    ) -> Tuple[WooldridgeDiDResults, Optional["ResolvedSurveyDesign"]]:
         """OLS path: within-transform FE, solve_ols, cluster SE.
 
         Branches on ``self.vcov_type``: ``hc1`` (default) and ``conley``
@@ -2968,6 +3111,9 @@ class WooldridgeDiD(BaseEstimator):
         """
         # Reset index so numpy positional indexing matches pandas groupby
         sample = sample.reset_index(drop=True)
+        # Units left out of the sample (already treated) keep their category, which would
+        # add an all-zero unit dummy and shift the trend coefficients.
+        sample = _input_boundary._drop_unused_unit_categories(sample, unit)
         # Cluster IDs: default to unit level for hc1/hc2_bm; drop the auto-
         # cluster when the user opts into one-way ``vcov_type in {"hc2",
         # "classical"}`` explicitly (one-way families don't compose with
@@ -3005,11 +3151,11 @@ class WooldridgeDiD(BaseEstimator):
         # unit only kicks in when the user explicitly set ``cluster=X``
         # (already handled above) — in that explicit-one-way + explicit-cluster
         # case the bootstrap matches the analytical cluster too.
-        bootstrap_cluster_col = user_cluster if user_cluster else unit
+        bootstrap_cluster_col = user_cluster if user_cluster is not None else unit
         cluster_ids_bootstrap = sample[bootstrap_cluster_col].values
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -3112,32 +3258,36 @@ class WooldridgeDiD(BaseEstimator):
                 and self.rank_deficient_action != "error"
                 and sum(part.shape[1] for part in design_parts) > n_obs
             ):
-                # solve_ols refuses more columns than rows before it reduces the rank.
-                # In a small panel, leave out the covariate columns that the unit and
-                # time effects and the other covariate columns already span. No
-                # treatment cell takes part in that, so it cannot hide a tie with one.
-                n_cells = len(gt_keys)
-                spare = n_cells + _spanned_columns(
-                    X_design[:, n_cells:],
+                X_design, raw_sizes, col_names = _leave_out_spanned_covariates(
+                    X_design,
+                    raw_sizes,
+                    col_names,
+                    len(gt_keys),
                     np.hstack([intercept_col, unit_dummies, time_dummies]),
+                    self.rank_deficient_action,
                 )
-                varying = ~np.isin(np.arange(X_design.shape[1]), spare)
-                X_design, raw_sizes = X_design[:, varying], raw_sizes[varying]
                 design_parts[1] = X_design
-                if len(spare) and self.rank_deficient_action == "warn":
-                    gone = [name for name, keep in zip(col_names, varying) if not keep]
-                    warnings.warn(
-                        f"Rank-deficient design matrix: leaving out {len(gone)} covariate "
-                        "columns that the fixed effects and the other covariate columns "
-                        f"already span ({', '.join(gone)}). "
-                        "This does not change the effects.",
-                        UserWarning,
-                        stacklevel=3,
-                    )
             X = np.hstack(design_parts)
             y = sample[outcome].values.astype(float)
             coef_offset = 1
         else:
+            if (
+                raw_sizes is not None
+                and self.rank_deficient_action != "error"
+                and X_design.shape[1] > len(sample)
+            ):
+                fixed_effects = [np.ones((len(sample), 1))] + [
+                    pd.get_dummies(sample[c], drop_first=True).to_numpy(dtype=float)
+                    for c in (unit, time)
+                ]
+                X_design, raw_sizes, col_names = _leave_out_spanned_covariates(
+                    X_design,
+                    raw_sizes,
+                    col_names,
+                    len(gt_keys),
+                    np.hstack(fixed_effects),
+                    self.rank_deficient_action,
+                )
             # Within-transform path (hc1 default; preserves prior bit-equal
             # behavior). 4. Within-transform: absorb unit + time FE
             # Internal names only, so that no column of the user can collide with them
@@ -3705,7 +3855,7 @@ class WooldridgeDiD(BaseEstimator):
         )
 
         # 9. Optional multiplier bootstrap (overrides analytic SE for overall ATT).
-        # Clusters at ``self.cluster if self.cluster else unit`` (via the
+        # Clusters at ``self.cluster``, or at unit when it is None (via the
         # ``cluster_ids_bootstrap`` variable set just below the cluster-
         # handling block at the top of _fit_ols) — i.e., the bootstrap
         # honors the user's explicit ``cluster=X`` and falls back to unit
@@ -3772,7 +3922,7 @@ class WooldridgeDiD(BaseEstimator):
                 results.conf_int = ci_b
                 results._bootstrap_used = True
 
-        return results
+        return results, resolved
 
     def _fit_logit(
         self,
@@ -3789,7 +3939,7 @@ class WooldridgeDiD(BaseEstimator):
         n_cov_interact: int = 0,
         survey_design=None,
         raw_sizes: Optional[np.ndarray] = None,
-    ) -> WooldridgeDiDResults:
+    ) -> Tuple[WooldridgeDiDResults, Optional["ResolvedSurveyDesign"]]:
         """Logit path: cohort + time additive FEs + solve_logit + ASF ATT.
 
         Matches Stata jwdid method(logit): logit y [treatment_interactions]
@@ -3816,13 +3966,15 @@ class WooldridgeDiD(BaseEstimator):
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
         # normal-theory (or the survey df) - only the SE moves.
-        cluster_col: Optional[str] = None if self.cluster is False else (user_cluster or unit)
+        cluster_col: Optional[str] = user_cluster if user_cluster is not None else unit
+        if self.cluster is False:
+            cluster_col = None
         cluster_ids: Optional[np.ndarray] = (
             sample[cluster_col].values if cluster_col is not None else None
         )
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -3842,6 +3994,7 @@ class WooldridgeDiD(BaseEstimator):
             weights=survey_weights,
             diagnostics_out=solver,
             emit_fit_warnings=False,  # see below
+            outcome_model=True,
         )
         X_with_intercept = np.column_stack([np.ones(len(y)), X_full])
         _require_cells_not_aliased(
@@ -4100,7 +4253,7 @@ class WooldridgeDiD(BaseEstimator):
         _require_complete_cell_set(gt_keys, gt_effects)
         _require_estimable_overall_att(overall, gt_effects, self.anticipation, self.control_group)
 
-        return WooldridgeDiDResults(
+        results = WooldridgeDiDResults(
             group_time_effects=gt_effects,
             att=overall["att"],
             se=overall["se"],
@@ -4144,6 +4297,7 @@ class WooldridgeDiD(BaseEstimator):
             _df_analytic_fallback=df_inf,
             df_convention=self.df_convention,
         )
+        return results, resolved
 
     def _fit_poisson(
         self,
@@ -4160,7 +4314,7 @@ class WooldridgeDiD(BaseEstimator):
         n_cov_interact: int = 0,
         survey_design=None,
         raw_sizes: Optional[np.ndarray] = None,
-    ) -> WooldridgeDiDResults:
+    ) -> Tuple[WooldridgeDiDResults, Optional["ResolvedSurveyDesign"]]:
         """Poisson path: cohort + time additive FEs + solve_poisson + ASF ATT.
 
         Matches Stata jwdid method(poisson): poisson y [treatment_interactions]
@@ -4190,13 +4344,15 @@ class WooldridgeDiD(BaseEstimator):
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
         # normal-theory (or the survey df) - only the SE moves.
-        cluster_col: Optional[str] = None if self.cluster is False else (user_cluster or unit)
+        cluster_col: Optional[str] = user_cluster if user_cluster is not None else unit
+        if self.cluster is False:
+            cluster_col = None
         cluster_ids: Optional[np.ndarray] = (
             sample[cluster_col].values if cluster_col is not None else None
         )
 
         # Resolve survey design, inject cluster as PSU only when user explicitly set cluster=
-        survey_cluster_ids = cluster_ids if user_cluster else None
+        survey_cluster_ids = cluster_ids if user_cluster is not None else None
         resolved, survey_weights, survey_weight_type, survey_metadata, df_inf = (
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
@@ -4425,7 +4581,7 @@ class WooldridgeDiD(BaseEstimator):
         _require_complete_cell_set(gt_keys, gt_effects)
         _require_estimable_overall_att(overall, gt_effects, self.anticipation, self.control_group)
 
-        return WooldridgeDiDResults(
+        results = WooldridgeDiDResults(
             group_time_effects=gt_effects,
             att=overall["att"],
             se=overall["se"],
@@ -4467,3 +4623,4 @@ class WooldridgeDiD(BaseEstimator):
             _df_analytic_fallback=df_inf,
             df_convention=self.df_convention,
         )
+        return results, resolved

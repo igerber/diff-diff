@@ -1,11 +1,11 @@
 """
-The diff-diff command line: ``python -m diff_diff ledger on|off|show|status``.
+The diff-diff command line: ``python -m diff_diff ledger on|off|show|report|status``.
 
 Turns the project ledger on and off and reads it from a terminal, as
-:meth:`FitLedger.project_on`, :meth:`FitLedger.project_off` and
-:meth:`FitLedger.from_project` do from Python. Results go to stdout, problems
-to stderr. Exit codes: 0 done, 1 no project ledger or a problem with it, 2
-wrong arguments.
+:meth:`FitLedger.project_on`, :meth:`FitLedger.project_off`,
+:meth:`FitLedger.from_project` and :meth:`FitLedger.report` do from Python.
+Results go to stdout, problems to stderr. Exit codes: 0 done, 1 no project
+ledger or a problem with it, 2 wrong arguments.
 """
 
 import argparse
@@ -17,7 +17,9 @@ import shlex
 import sys
 from typing import Any, List, Mapping, NoReturn, Optional
 
-from diff_diff import _ledger_files
+from diff_diff import _ledger_files, _ledger_report
+from diff_diff._deprecation import NOT_SUPPLIED
+from diff_diff.design import DesignLock
 from diff_diff.fit_ledger import FitLedger
 
 PROG = "python -m diff_diff"
@@ -100,6 +102,45 @@ def _parser() -> argparse.ArgumentParser:
     ):
         command = actions.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
         command.add_argument("path", nargs="?", metavar="PATH", help=path_help)
+    report = actions.add_parser(
+        "report",
+        help="print a Markdown section that lists every recorded fit, for a write-up",
+        description=(
+            "Print a Markdown section that lists every fit recorded in a project, with the "
+            "settings in which they differ. It says how many a filter leaves out."
+        ),
+    )
+    report.add_argument("path", nargs="?", metavar="PATH", help=path_help)
+    for name in ("label", "script"):
+        report.add_argument(
+            f"--{name}",
+            action="append",
+            metavar=name.upper(),
+            help=f"only fits with this {name}; * and ? are wildcards; can be repeated",
+        )
+    report.add_argument(
+        "--since", metavar="TIME", help="only fits from this ISO time on (UTC without an offset)"
+    )
+    report.add_argument(
+        "--presented",
+        action="append",
+        type=int,
+        metavar="ROW",
+        help="mark this row, as ledger show numbers it, as behind the headline; can be repeated",
+    )
+    report.add_argument(
+        "--derivation",
+        metavar="TEXT",
+        help="how the headline was computed from the presented rows, in one sentence",
+    )
+    report.add_argument(
+        "--lock",
+        metavar="FILE",
+        help=(
+            "the design lock of the study, as DesignLock.to_json wrote it: say which fit is the "
+            "locked analysis and how the others relate to it"
+        ),
+    )
     return parser
 
 
@@ -379,9 +420,9 @@ def _class_text(row: Mapping[Any, Any]) -> str:
 
 
 def _fit_lines(ledger: FitLedger) -> List[List[str]]:
-    rows = [["recorded (UTC)", "script", "label", "class", "status", "att", "se", "p-value"]]
+    rows = [["row", "recorded (UTC)", "script", "label", "class", "status", "att", "se", "p-value"]]
     frame = ledger.to_dataframe()
-    for row, entry in zip(frame.to_dict("records"), ledger.entries):
+    for position, (row, entry) in enumerate(zip(frame.to_dict("records"), ledger.entries)):
         when = _text(row.get("recorded_at"))[:19].replace("T", " ")
         # A field the entry does not hold prints "-"; one it holds as undefined, "nan".
         result = entry.get("result")
@@ -401,6 +442,7 @@ def _fit_lines(ledger: FitLedger) -> List[List[str]]:
                 att, se, p_value = field("att"), field("se"), field("p_value")
         rows.append(
             [
+                str(position),
                 when,
                 _text(row.get("script")),
                 _text(row.get("label")),
@@ -415,7 +457,8 @@ def _fit_lines(ledger: FitLedger) -> List[List[str]]:
 
 
 def _show(path: Optional[str]) -> int:
-    ledger = FitLedger.from_project(_require(path).root)
+    project = _require(path)
+    ledger = FitLedger.from_project(project.root)
     problem = ledger.verify()
     code = 0 if problem is None else 1
     # Problems go to stderr first, so that they are seen also when the reader of
@@ -431,7 +474,10 @@ def _show(path: Optional[str]) -> int:
     try:
         rows = _fit_lines(ledger)
     except Exception as exc:  # noqa: BLE001
-        _err(f"The fits cannot be listed ({type(exc).__name__}).")
+        _err(
+            f"The fits cannot be listed ({type(exc).__name__}). Those that can be read: "
+            f"{_next_command('report', project)}"
+        )
         rows = []
         code = 1
     if summary is not None:
@@ -442,6 +488,45 @@ def _show(path: Optional[str]) -> int:
         for row in rows:
             _out("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
     return code
+
+
+def _read_lock(path: str) -> DesignLock:
+    """The design lock in a file; ArgumentError for one that holds none."""
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8-sig") as handle:
+            return DesignLock.from_json(handle.read())
+    except OSError as exc:
+        problem = exc.strerror or type(exc).__name__
+    except (KeyError, RecursionError, TypeError, ValueError) as exc:
+        problem = str(exc) or type(exc).__name__
+    raise _ledger_report.ArgumentError(f"--lock {path}: {problem}")
+
+
+def _report(arguments: argparse.Namespace) -> int:
+    try:
+        lock = None if arguments.lock is None else _read_lock(arguments.lock)
+    except _ledger_report.ArgumentError as exc:
+        _err(str(exc))
+        return 2
+    ledger = FitLedger.from_project(_require(arguments.path).root)
+    problem = ledger.verify()
+    try:
+        text = ledger._report_text(
+            NOT_SUPPLIED if arguments.presented is None else arguments.presented,
+            arguments.derivation,
+            arguments.label,
+            arguments.script,
+            arguments.since,
+            problem,
+            lock,
+        )
+    except _ledger_report.ArgumentError as exc:
+        _err(str(exc))
+        return 2
+    if problem is not None:
+        _err(f"The records do not verify: {_safe(problem)}")
+    _out(text)
+    return 0 if problem is None else 1
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -456,6 +541,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return _off(arguments.path)
         if arguments.action == "show":
             return _show(arguments.path)
+        if arguments.action == "report":
+            return _report(arguments)
         return _status(arguments.path)
     except _Failure as exc:
         _err(str(exc))

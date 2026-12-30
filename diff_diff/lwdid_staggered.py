@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
+from diff_diff._covariate_support import (
+    UNCOVERED_COVARIATES,
+    covariate_names,
+    uncovered_message,
+)
+from diff_diff._lone_clusters import LoneSide, lone_arm, warn_lone_sides
 from diff_diff.lwdid_results import LWDiDResults
 from diff_diff.utils import safe_inference
 
@@ -42,12 +49,7 @@ def _effective_influence(
 ) -> np.ndarray:
     if cluster_ids is None:
         return influence
-    frame = pd.DataFrame({"cluster": cluster_ids})
-    columns = []
-    for index in range(influence.shape[1]):
-        frame["value"] = influence[:, index]
-        columns.append(frame.groupby("cluster", sort=False)["value"].sum().to_numpy())
-    return np.column_stack(columns)
+    return pd.DataFrame(influence).groupby(cluster_ids, sort=False).sum().to_numpy()
 
 
 def _combine_influence(
@@ -99,6 +101,31 @@ def _inference_from_influence(
         df = df_unclustered
     t_stat, p_value, conf_int = safe_inference(effect, se, alpha=alpha, df=df)
     return se, t_stat, p_value, conf_int, df
+
+
+def _lone_side(
+    keys: List[CellKey],
+    cell_members: Dict[CellKey, np.ndarray],
+    cell_lone_controls: Dict[CellKey, LoneSide],
+    treated_positions: Dict[Any, np.ndarray],
+    cluster: Optional[Tuple[str, np.ndarray]],
+) -> Optional[LoneSide]:
+    """Whether an average of these cells rests on one unit or cluster on a side.
+
+    The treated units are pooled over the cells. The comparison side is judged in every
+    cell: each cell has its own comparison, and its variance enters the average.
+    """
+    treated = np.zeros(len(next(iter(treated_positions.values()))), dtype=bool)
+    for key in keys:
+        treated |= cell_members[key] & treated_positions[key[0]]
+    labels = None if cluster is None else (cluster[0], cluster[1][treated])
+    lone = lone_arm(np.ones(int(treated.sum())), labels)
+    if lone is not None:
+        return lone
+    found = next((cell_lone_controls[key] for key in keys if key in cell_lone_controls), None)
+    if found is not None and len(keys) > 1:
+        found = replace(found, part="cohort-time cell")
+    return found
 
 
 def _empty_cell(
@@ -256,11 +283,13 @@ def fit_staggered(
     cluster: Optional[str],
     controls: List[str],
     season_col: Optional[str] = None,
+    label_maps: Optional[Dict[str, Dict[int, Any]]] = None,
 ) -> LWDiDResults:
     """Estimate all supported cohort-time cells and aggregate them jointly.
 
     ``season_col`` names the calendar-quarter column of a frame whose time
     scale was encoded as positions (``_encode_staggered_time_scale``), or is None.
+    ``label_maps`` holds the user's labels of those positions, for warnings.
     """
     varying = df.groupby(unit)[cohort].nunique(dropna=False)
     if (varying > 1).any():
@@ -298,7 +327,6 @@ def fit_staggered(
         )
 
     all_times = sorted(pd.unique(df[time]))
-    observed_time_set = set(all_times)
     # Integer event-time contract (round-9 review): aggregation stores
     # effects under int(t - g), so a fractional horizon (numeric calendar
     # with non-integer spacing relative to a cohort) would silently MERGE
@@ -317,20 +345,33 @@ def fit_staggered(
                     f"Encode the time and cohort columns as consecutive "
                     f"integer periods or as datetime/Period values."
                 )
-    reference_periods = (-1,) if estimator.rolling in ("demean", "demeanq") else (-2, -1)
+    # Anchors are the last pre-treatment event times that occur in the data
+    # (-1, or -2 and -1, on consecutive periods).
+    n_anchors = 1 if estimator.rolling in ("demean", "demeanq") else 2
+    observed_pre = {int(round(t - g)) for g in treated_cohorts for t in all_times if t < g}
+    reference_periods = tuple(sorted(observed_pre)[-n_anchors:])
     global_cluster_ids = None
     if cluster is not None:
         if cluster == unit:
             # The unit column was consumed by set_index; read it from the index.
             global_cluster_ids = unit_rows.index.to_numpy()
         else:
-            global_cluster_ids = unit_rows.loc[all_units, cluster].to_numpy()
+            global_cluster_ids = unit_rows[cluster].to_numpy()
 
     cell_effects: Dict[CellKey, Dict[str, Any]] = {}
     cell_influence: Dict[CellKey, np.ndarray] = {}
     cell_members: Dict[CellKey, np.ndarray] = {}
     single_cluster_cells: List[CellKey] = []
+    # Matching has no inference to withhold. The classical variance takes a lone unit's
+    # variance from the other arm, so every cell keeps its inference (averages: lone_side_of).
+    judge_sides = estimator.estimation_method != "psm"
+    classical = estimator.vcov_type == "classical"
+    lone_sides: Dict[Tuple[str, Any], LoneSide] = {}
+    cell_lone_controls: Dict[CellKey, LoneSide] = {}
     skipped: List[Tuple[Any, Any, str]] = []
+    # Cells whose control units do not cover the covariates of the treated ones.
+    uncovered: List[Tuple[str, Tuple[str, ...]]] = []
+    maps = label_maps or {"cohort": {}, "time": {}}
     cohort_sizes: Dict[Any, int] = {}
 
     for g in treated_cohorts:
@@ -427,6 +468,12 @@ def fit_staggered(
                     skipped.append((g, t, "insufficient_sample"))
                     continue
                 raise
+            gap_names = covariate_names(info.get("uncovered", ()), controls)
+            if gap_names is not None:
+                cell_effects[key] = _empty_cell(g, t, UNCOVERED_COVARIATES, n_treated, n_control)
+                cell_label = f"({maps['cohort'].get(g, g)}, {maps['time'].get(t, t)})"
+                uncovered.append((cell_label, gap_names))
+                continue
             # Matching leaves treated units without a match out of the ATT, so they carry
             # no weight in the aggregates either (#1131).
             contributing = info.get("contributing", np.ones(len(cell), dtype=bool))
@@ -452,6 +499,23 @@ def fit_staggered(
                 # Raw residual df: safe_inference fails the tuple closed
                 # when df <= 0 (no fabricated df=1 - review finding).
                 df_cell = len(cell) - n_params
+            has_se = np.isfinite(se)
+            if judge_sides:
+                # cluster_ids is None when the whole cell is one cluster
+                clusters = None if cluster is None else (str(cluster), cell[cluster].to_numpy())
+                control = treatment == 0
+                lone = lone_arm(
+                    np.zeros(n_control),
+                    None if clusters is None else (str(cluster), clusters[1][control]),
+                )
+                if lone is not None:
+                    cell_lone_controls[key] = lone
+                lone = lone_arm(treatment, clusters)
+                # hc2 and hc3, and a cell that is one cluster, have their own warning
+                told = not has_se and (cell_single_cluster or estimator.vcov_type != "hc1")
+                if lone is not None and not told and not classical:
+                    lone_sides[("cell", key)] = lone
+                    se = np.nan
             t_stat, p_value, conf_int = safe_inference(att, se, alpha=estimator.alpha, df=df_cell)
             cell_effects[key] = {
                 "cohort": g,
@@ -466,13 +530,19 @@ def fit_staggered(
                 "n_control": n_control,
                 "df": df_cell,
                 "skip_reason": None,
-                "inference_status": "ok" if np.isfinite(se) else "degenerate",
+                "inference_status": (
+                    "ok"
+                    if np.isfinite(se)
+                    else "one_unit_or_cluster_on_a_side" if has_se else "degenerate"
+                ),
             }
             member_mask = np.zeros(len(all_units), dtype=bool)
             for unit_value in cell.loc[contributing, unit].unique():
                 member_mask[unit_to_index[unit_value]] = True
             cell_members[key] = member_mask
-            if influence is not None and np.isfinite(se):
+            # A cell withheld for a lone unit keeps its influence function: an aggregate
+            # that also rests on other units has a standard error.
+            if influence is not None and has_se:
                 global_influence = np.zeros(len(all_units), dtype=float)
                 for local_index, unit_value in enumerate(cell[unit].to_list()):
                     global_influence[unit_to_index[unit_value]] = influence[local_index]
@@ -500,6 +570,20 @@ def fit_staggered(
             stacklevel=2,
         )
 
+    owner = type(estimator).__name__
+    if uncovered:
+        warnings.warn(
+            uncovered_message(
+                owner,
+                uncovered,
+                "They are NaN, and the overall ATT and all other averages use the "
+                "remaining cells only.",
+                "cohort-time cell(s)",
+            ),
+            UserWarning,
+            stacklevel=3,
+        )
+
     cohort_effects: Dict[Any, Dict[str, Any]] = {}
     cohort_influence: Dict[Any, np.ndarray] = {}
     # Treated-unit positions per cohort, for CONTRIBUTING-mass weighting
@@ -512,6 +596,31 @@ def fit_staggered(
         for u in cohort_by_unit.index[cohort_by_unit == g]:
             positions[unit_to_index[u]] = True
         treated_positions_by_cohort[g] = positions
+
+    def lone_side_of(keys: List[CellKey]) -> Optional[LoneSide]:
+        if not judge_sides:
+            return None
+        sample = cell_members[keys[0]]
+        if classical and all(np.array_equal(sample, cell_members[key]) for key in keys):
+            # The lone unit is in all cells, but its residual is 0 in each, so only the
+            # units of the other arm carry the covariance of the cells. With the same units
+            # in every cell it is the right one, with others it is too small.
+            return None
+        return _lone_side(
+            keys,
+            cell_members,
+            cell_lone_controls,
+            treated_positions_by_cohort,
+            None if cluster is None else (cluster, global_cluster_ids),
+        )
+
+    def withheld(label: Tuple[str, Any], keys: List[CellKey], se: float) -> bool:
+        """Whether to withhold this SE of an average of cells; notes it for the warning."""
+        lone = lone_side_of(keys) if np.isfinite(se) else None
+        if lone is not None:
+            lone_sides[label] = lone
+        return lone is not None
+
     contributing_sizes: Dict[Any, int] = {}
     for g in treated_cohorts:
         keys = [
@@ -542,6 +651,9 @@ def fit_staggered(
             df_unclustered=(cell_effects[keys[0]]["df"] if len(keys) == 1 else None),
             contributing_mask=mask,
         )
+        if withheld(("cohort", g), keys, se):
+            se = np.nan
+            t_stat, p_value, conf_int = safe_inference(effect, se, alpha=estimator.alpha)
         contributing_sizes[g] = int((mask & treated_positions_by_cohort[g]).sum())
         cohort_effects[g] = {
             "cohort": g,
@@ -559,7 +671,10 @@ def fit_staggered(
             cohort_influence[g] = influence
 
     if not cohort_effects:
-        raise ValueError("No supported post-treatment cohort-time cells were estimable.")
+        message = "No supported post-treatment cohort-time cells were estimable."
+        if uncovered:
+            message += " " + uncovered_message(owner, uncovered, what="cohort-time cell(s)")
+        raise ValueError(message)
 
     valid_cohorts = list(cohort_effects)
     overall_keys = [
@@ -627,14 +742,18 @@ def fit_staggered(
             composite_is_att = True
         else:
             att_tau_omega_complete_case = float(comp_att) if np.isfinite(comp_att) else None
+            diagnostic = (
+                "The complete-case composite is available as `att_tau_omega_complete_case`."
+                if att_tau_omega_complete_case is not None
+                else "The complete-case composite cannot be estimated."
+            )
             warnings.warn(
                 "LWDiD: the tau_omega composite required complete-case "
                 f"drops ({n_composite_treated_dropped} treated, "
                 f"{n_composite_controls_dropped} control unit(s)) on this "
                 "unbalanced panel, so `.att` reports the influence-weighted "
                 "cohort-mass point (identical under every vcov setting) "
-                "instead of tau_omega. The complete-case composite is "
-                "available as `att_tau_omega_complete_case`. See "
+                f"instead of tau_omega. {diagnostic} See "
                 "docs/methodology/REGISTRY.md (LWDiD).",
                 UserWarning,
                 stacklevel=2,
@@ -701,6 +820,9 @@ def fit_staggered(
                 UserWarning,
                 stacklevel=2,
             )
+    one_regression = inference_basis == "composite_regression"  # not an average of cells
+    if not one_regression and withheld(("overall", None), overall_keys, overall_se):
+        overall_se = np.nan
     overall_t, overall_p, overall_ci = safe_inference(
         overall_effect, overall_se, alpha=estimator.alpha, df=overall_df
     )
@@ -730,6 +852,9 @@ def fit_staggered(
             df_unclustered=(cell_effects[keys[0]]["df"] if len(keys) == 1 else None),
             contributing_mask=mask,
         )
+        if withheld(("event", int(relative_time)), keys, se):
+            se = np.nan
+            t_stat, p_value, conf_int = safe_inference(effect, se, alpha=estimator.alpha)
         event_effects[int(relative_time)] = {
             "effect": effect,
             "se": se,
@@ -827,17 +952,35 @@ def fit_staggered(
             for label, value in event_effects.items()
             if value.get("df") is not None
         },
-        # Only OBSERVED anchors are emitted (Registry: the zero-valued
-        # is_reference rows are a display convention for anchors that
-        # exist in the panel; round-4 review - a numeric time gap could
-        # otherwise synthesize a zero effect at a nonexistent event time).
-        reference_periods=tuple(
-            r
-            for r in reference_periods
-            if any((g + r) in observed_time_set for g in treated_cohorts)
-        ),
+        reference_periods=reference_periods,
         cband_method=cband_method,
         cband_crit_value=cband_crit_value,
         cband_n_bootstrap=cband_n_bootstrap,
     )
+    order = {"overall": 0, "cohort": 1, "event": 2, "cell": 3}
+    names = {"overall": "the overall ATT", "cohort": "cohort {}", "event": "event time {}"}
+    lone_sides = dict(sorted(lone_sides.items(), key=lambda item: order[item[0][0]]))
+    warn_lone_sides(
+        "LWDiD",
+        lone_sides,
+        {
+            (kind, key): (
+                f"ATT(g={key[0]}, t={key[1]})" if kind == "cell" else names[kind].format(key)
+            )
+            for kind, key in lone_sides
+        },
+        advice=(
+            " With vcov_type='classical', an average over several cohort-time cells needs the "
+            "same units in all of them. control_group='never_treated' gets the overall ATT "
+            "from one regression instead (rolling='demean' or 'detrend', no covariates), if no "
+            "unit has to be dropped from it."
+            if classical
+            else None
+        ),
+    )
+    # Also when the SE was NaN already and nothing was warned about: simulate_power() needs it
+    lone_overall = None if one_regression else lone_side_of(overall_keys)
+    if lone_overall is not None:
+        result._headline_se_withheld = True
+        result._inference_withheld_reason = lone_overall.reason
     return result

@@ -36,7 +36,11 @@ family) or the Wald-IV ratio (mass-point), then route inference through
    equals the Wald-IV ratio
    ``(Ybar_{Z=1} - Ybar_{Z=0}) / (Dbar_{Z=1} - Dbar_{Z=0})``. Standard
    error via the structural-residual 2SLS sandwich
-   (see ``_fit_mass_point_2sls``).
+   (see ``_fit_mass_point_2sls``). On request (``design="mass_point"``,
+   never ``"auto"``) the mass point can be the untreated units,
+   ``d_lower = 0``: the ratio is then
+   ``(mean(Delta Y) - mean(Delta Y of the untreated)) / mean(D)`` and its
+   target is the WAS. That case is an extension of the paper.
 
 Two modes are selected automatically from the panel shape. The "overall"
 mode (two periods) estimates the single-period WAS. The "event_study" mode
@@ -64,15 +68,17 @@ References
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass, replace
-from typing import Any, ClassVar, Dict, List, Literal, Optional, Tuple, Union, overload
+from typing import Any, ClassVar, Dict, List, Literal, Optional, Sequence, Tuple, Union, overload
 
 import numpy as np
 import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import LoneSides, sampling_levels
 from diff_diff.aggregation import AggregationMixin, AggregationResult, resolve_inference_df
 from diff_diff.bootstrap_chunking import (
     compute_block_size,
@@ -80,16 +86,26 @@ from diff_diff.bootstrap_chunking import (
     iter_weight_blocks,
 )
 from diff_diff.local_linear import (
+    _KERNEL_NAME_TO_NPROBUST,
     BandwidthResult,
     BiasCorrectedFit,
+    _validate_had_inputs,
     bias_corrected_local_linear,
 )
 from diff_diff.results_base import BaseResults, _coverage_pct, build_event_study_surface
 from diff_diff.survey import (
     SurveyMetadata,
+    _warn_lonely_implicit_psu,
     compute_survey_metadata,
 )
-from diff_diff.utils import ClusterArg, safe_inference, validate_cluster, validate_n_bootstrap
+from diff_diff.utils import (
+    ClusterArg,
+    RoundingScreen,
+    outcome_scale,
+    safe_inference,
+    validate_cluster,
+    validate_n_bootstrap,
+)
 
 __all__ = [
     "HeterogeneousAdoptionDiD",
@@ -141,8 +157,7 @@ def _infer_aggregate_mode(data: pd.DataFrame, time_col: str) -> str:
     """
     if time_col not in data.columns:
         raise ValueError(f"Missing column(s) in data: [{time_col!r}].")
-    n_periods = int(data[time_col].nunique(dropna=True))
-    return "overall" if n_periods <= 2 else "event_study"
+    return "overall" if _input_boundary.n_periods(data, time_col) <= 2 else "event_study"
 
 
 # Mass-point 2SLS supports: classical, hc1 (HC0 is an unscaled variant not
@@ -164,12 +179,290 @@ _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC = 0.10
 
 # Target-parameter label per design. Design 1' targets the WAS (Assumption 3);
 # Design 1 targets WAS_{d_lower} (Assumption 5 or 6), which also applies to
-# the mass-point path (paper Section 3.2.4).
+# the mass-point path (paper Section 3.2.4). With untreated units as the mass
+# point (d_lower = 0) that is the WAS: see _target_parameter.
 _TARGET_PARAMETER = {
     "continuous_at_zero": "WAS",
     "continuous_near_d_lower": "WAS_d_lower",
     "mass_point": "WAS_d_lower",
 }
+
+# The gap warning compares the distance from 0 to the lowest positive dose with the span of
+# this many distinct positive doses (the lowest one included). The number is the bandwidth
+# selector's own floor (``bwcheck``).
+_GAP_DOSES = 21
+
+
+def _target_parameter(design: str, d_lower: float) -> str:
+    if design == "mass_point" and d_lower == 0.0:
+        return "WAS"
+    return _TARGET_PARAMETER[design]
+
+
+def _mass_point_vcov(vcov_type: Optional[str], d_lower: float) -> str:
+    """The variance type of a ``mass_point`` fit; the default depends on ``d_lower``.
+
+    At ``d_lower = 0`` the default is ``"hc1"``: the structural residual varies more among
+    the treated units as soon as the effect per dose unit differs between them, and the
+    ``"classical"`` interval is then too narrow when many units are untreated.
+    """
+    if vcov_type is not None:
+        return vcov_type.lower()
+    return "hc1" if d_lower == 0.0 else "classical"
+
+
+def _check_zero_d_lower(design: str, d_lower: float, d: np.ndarray) -> float:
+    """Refuse ``d_lower = 0`` on a Design 1 path, except for a mass point of untreated units.
+
+    With ``d_lower = 0``, ``continuous_near_d_lower`` is Design 1' under a wrong estimand
+    label. ``mass_point`` needs units with a dose of exactly 0; their share does not matter
+    (the 2% rule tells a mass point from a continuous dose, and a dose of 0 is no sample
+    minimum of a continuous dose but the absence of treatment). Returns ``d_lower``, with a
+    value that is 0 up to rounding set to 0.
+    """
+    if abs(d_lower) > 1e-12 * max(1.0, float(np.max(np.abs(d)))):
+        return d_lower
+    if design == "continuous_near_d_lower":
+        raise ValueError(
+            f"design={design!r} requires d_lower > 0 (paper "
+            f"Section 3.2 reserves the d_lower=0 regime for Design 1' "
+            f"/ `continuous_at_zero`). Got d_lower={d_lower!r}. "
+            f"Use design='continuous_at_zero' (explicit) or "
+            f"design='auto' (auto-detect) for samples with support "
+            f"infimum at zero."
+        )
+    if design == "mass_point" and float(d.max()) == 0.0:
+        raise ValueError(
+            "design='mass_point' with d_lower=0 compares treated with untreated units, but no "
+            "unit with positive weight is treated (all their doses are 0)."
+        )
+    if design == "mass_point" and float(d.min()) != 0.0:
+        raise ValueError(
+            f"design='mass_point' with d_lower=0 uses the untreated units as the "
+            f"comparison group, but no unit has a dose of exactly 0 (the lowest dose "
+            f"is {float(d.min()):.6g}). Leave out d_lower to compare with the units at "
+            f"the lowest dose, or use design='auto'."
+        )
+    # The minimum is 0. An override that is 0 only next to a huge dose stays as it is, for the
+    # check against the minimum to refuse.
+    return d_lower if abs(d_lower) > 1e-12 else 0.0
+
+
+def _positive_weight_rows(data: pd.DataFrame, survey: Any) -> pd.DataFrame:
+    """The rows that enter the estimate; units outside a survey domain have weight 0."""
+    if survey is None or survey.weights is None:
+        return data
+    return data[data[survey.weights] > 0]
+
+
+def _screen_mass_point_se(
+    screen: RoundingScreen,
+    label: Tuple[str, Any],
+    se: float,
+    outcome: Optional[float],
+    d: np.ndarray,
+    weights: Optional[np.ndarray],
+) -> float:
+    """``se``, or NaN if it is rounding residue of ``outcome`` divided by the mean dose.
+
+    ``outcome`` is the largest magnitude of the outcomes in this estimate; ``screen`` has
+    scale 1.
+    """
+    if not np.isfinite(se) or outcome is None:
+        return se
+    treated = d > 0
+    dose = np.average(d[treated], weights=None if weights is None else weights[treated])
+    return float(screen.se([se], [label], units=outcome / float(dose))[0])
+
+
+def _check_constant_dose(
+    data: pd.DataFrame, dose_col: str, time_col: str, unit_col: str, t_post_list: List[Any]
+) -> None:
+    """Refuse units whose dose changes after adoption, relative to the unit's own dose.
+
+    The shared constant-dose check has a tolerance from the largest dose in the data, so small
+    doses can change, or end, and pass it. Here a dose of exactly 0 decides which units are
+    the comparison group.
+    """
+    dose = data.loc[data[time_col].isin(t_post_list)].groupby(unit_col, observed=True)[dose_col]
+    n_change = int((dose.max() - dose.min() > 1e-9 * dose.max()).sum())
+    if n_change:
+        raise ValueError(
+            f"design='mass_point' with d_lower=0 needs a constant dose after adoption, but the "
+            f"dose of {n_change} unit(s) differs between the post-adoption periods "
+            f"({', '.join(map(str, t_post_list))})."
+        )
+
+
+def _is_linear(d: np.ndarray, dy: np.ndarray) -> bool:
+    """Whether ``dy`` is constant or a straight line in ``d``, up to rounding."""
+    x = d - d.mean()
+    y = dy - dy.mean()
+    slope = float(x @ y) / float(x @ x) if np.any(x) else 0.0
+    return bool(np.max(np.abs(y - slope * x)) <= 1e-14 * np.max(np.abs(dy)))
+
+
+def _dose_shortage(d: np.ndarray, d_lower: float, kernel: str) -> Optional[str]:
+    """Why these doses cannot carry the local-linear fit at ``d_lower``, or ``None``.
+
+    Judged from the doses alone, so a failure that comes from the outcome is not
+    attributed to them. ``d`` holds the units with positive weight.
+    """
+    from diff_diff._nprobust_port import pilot_support
+
+    if d.shape[0] < _GAP_DOSES:
+        text = (
+            f"HeterogeneousAdoptionDiD: the continuous designs need at least {_GAP_DOSES} "
+            f"units to select a bandwidth, and this sample has {d.shape[0]}."
+        )
+        if d_lower == 0.0 and np.sum(d == 0) >= 2:
+            text += (
+                " If the units with dose 0 are untreated, design='mass_point' uses them as "
+                "the comparison group and needs no bandwidth."
+            )
+        return text
+    supported, window, n_distinct = pilot_support(
+        d - d_lower, kernel=_KERNEL_NAME_TO_NPROBUST[kernel], bwcheck=_GAP_DOSES
+    )
+    if supported:
+        return None
+    n_at = int(np.sum(d == d_lower))
+    above = d[d > d_lower]
+    text = (
+        f"HeterogeneousAdoptionDiD: too few distinct doses near {d_lower:.6g} for the "
+        f"local-linear fit of the continuous designs. {n_at} of {d.shape[0]} units "
+        f"{'has' if n_at == 1 else 'have'} dose {d_lower:.6g}"
+    )
+    if above.size:
+        text += f" and the next dose is {float(above.min()):.6g}"
+    text += (
+        f"; the pilot bandwidth is {window:.4g} and "
+        f"{n_distinct} distinct dose{'s lie' if n_distinct != 1 else ' lies'} within it. "
+    )
+    return text + _dose_advice(d, d_lower)
+
+
+def _dose_advice(d: np.ndarray, d_lower: float) -> str:
+    if d_lower == 0.0 and np.sum(d == 0) >= 2:
+        return (
+            "If the units with dose 0 are untreated, use them as the comparison group: "
+            "design='mass_point', or a DiD estimator for designs with untreated units "
+            "(e.g. ContinuousDiD). If they are not, or if the doses were rounded, use "
+            "the unrounded doses."
+        )
+    return "If the doses were rounded, use the unrounded doses."
+
+
+def _undetermined_fit(
+    d: np.ndarray, d_lower: float, kernel: str, bw: Optional[BandwidthResult]
+) -> Optional[Tuple[int, int]]:
+    """Coefficients and distinct doses of a local fit that has fewer doses than coefficients.
+
+    Such a fit can still return numbers: rounding decides whether the Cholesky factorisation
+    stops. The list has every order and bandwidth that the selector (``p=1``, ``q=2``) and the
+    bias-corrected fit use. ``None`` if all are determined.
+    """
+    if bw is None:
+        return None
+    from diff_diff._nprobust_port import kernel_W
+
+    doses = np.unique(d) - d_lower
+    for order, h in (
+        (6, float(doses[-1] - doses[0])),
+        (4, bw.c_bw),
+        (4, bw.bw_mp3),
+        (3, bw.bw_mp2),
+        (2, bw.b_mse),
+        (2, bw.h_mse),
+    ):
+        used = int(np.sum(kernel_W(doses / h, _KERNEL_NAME_TO_NPROBUST[kernel]) > 0))
+        if used <= order:
+            return order + 1, used
+    return None
+
+
+def _warn_doses(
+    d: np.ndarray,
+    d_lower: float,
+    kernel: str,
+    bandwidths: Sequence[Optional[BandwidthResult]],
+    stacklevel: int,
+) -> None:
+    """At most one warning on the doses of a continuous-design fit that returned numbers."""
+    if d_lower == 0.0 and _warn_dose_gap(d, stacklevel + 1):
+        return
+    for bw in bandwidths:
+        short = _undetermined_fit(d, d_lower, kernel, bw)
+        if short is not None:
+            warnings.warn(
+                f"HeterogeneousAdoptionDiD: too few distinct doses near {d_lower:.6g} to "
+                f"select a bandwidth reliably. One of the local polynomial fits has "
+                f"{short[0]} coefficients but only {short[1]} distinct doses, so "
+                f"rounding error can decide whether the fit runs and what bandwidth and "
+                f"standard error it gives. {_dose_advice(d, d_lower)}",
+                UserWarning,
+                stacklevel=stacklevel + 1,
+            )
+            return
+
+
+def _warn_dose_gap(d: np.ndarray, stacklevel: int) -> bool:
+    """Warn when the positive doses of a Design 1' fit do not start near 0; whether it did.
+
+    ``d`` holds the units with positive weight. The rule: the gap from 0 to the lowest
+    positive dose is wider than the span of the lowest 21 distinct positive doses.
+    """
+    positive = np.unique(d[d > 0])
+    if positive.size == 0:
+        return False
+    lowest = float(positive[0])
+    if lowest <= float(positive[:_GAP_DOSES][-1]) - lowest:
+        return False
+    n_zero = int(np.sum(d == 0))
+    advice = (
+        f" {n_zero} units have dose 0: if they are untreated, design='mass_point' "
+        f"uses their mean outcome change instead of the fitted value."
+        if n_zero >= 2
+        else ""
+    )
+    baseline = "fitted across that gap" if n_zero else "extrapolated from the doses above it"
+    warnings.warn(
+        f"HeterogeneousAdoptionDiD: the positive doses do not start near 0. The lowest is "
+        f"{lowest:.6g}, and the next {min(positive.size, _GAP_DOSES) - 1} distinct doses span "
+        f"less than that. The baseline at dose 0 is {baseline} "
+        f"and can be far off if the outcome change is not close to a straight "
+        f"line or parabola in the dose.{advice}",
+        UserWarning,
+        stacklevel=stacklevel + 1,
+    )
+    return True
+
+
+def _untreated_or_treated_alone(
+    d: np.ndarray,
+    unit_col: str,
+    weights: Optional[np.ndarray],
+    cluster: Optional[Tuple[str, np.ndarray]],
+    survey: Any,
+) -> bool:
+    """Whether either side of a ``mass_point`` fit at 0 is one unit or cluster (warns if so).
+
+    REGISTRY.md, "Numerical conventions (all estimators)", "one cluster or unit on a side".
+    """
+    lone = LoneSides(
+        d > 0,
+        sampling_levels(
+            unit=(unit_col, np.arange(d.shape[0])),
+            cluster=cluster,
+            psu=None if survey is None else survey.psu,
+            survey=survey is not None,
+        ),
+        weights=weights,
+        design=survey,
+    )
+    alone = lone.check("fit", np.ones(d.shape[0], dtype=bool))
+    lone.warn("HeterogeneousAdoptionDiD", {"fit": "design='mass_point' at d_lower=0"})
+    return alone
 
 
 # =============================================================================
@@ -272,6 +565,8 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
         - Mass-point (paper Section 3.2.4): the Wald-IV / 2SLS
           coefficient directly -
           ``(Ybar_{Z=1} - Ybar_{Z=0}) / (Dbar_{Z=1} - Dbar_{Z=0})``.
+          At ``d_lower = 0`` (untreated units) this equals
+          ``(mean(ΔY) - mean(ΔY of the untreated units)) / D_bar``.
     se : float
         Standard error on the beta-scale. For continuous designs:
 
@@ -285,9 +580,11 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
           :func:`compute_survey_if_variance` for PSU-aggregated,
           FPC/strata-adjusted variance, divided by ``|den|``.
 
-        In both cases the higher-order variance from ``mean(ΔY)`` is
+        In both cases the variance of ``mean(ΔY)`` and ``mean(D)`` is
         dominated by the nonparametric boundary estimate in large
-        samples and is not included in the leading-order formula. For
+        samples and is not included in the leading-order formula. It
+        matters when many units are untreated and the effect per dose
+        unit varies: the interval is then too narrow (REGISTRY.md). For
         mass-point, the 2SLS structural-residual sandwich SE.
     t_stat, p_value, conf_int : inference fields
         Routed through ``safe_inference``; NaN when SE is non-finite.
@@ -298,9 +595,9 @@ class HeterogeneousAdoptionDiDResults(BaseResults, AggregationMixin):
         ``"continuous_near_d_lower"``, or ``"mass_point"``. ``"auto"`` is
         resolved to one of the three concrete modes before storing.
     target_parameter : str
-        Estimand label: ``"WAS"`` for Design 1', ``"WAS_d_lower"`` for the
-        other two. Pins the estimand semantically even when two designs
-        share the same divisor.
+        Estimand label: ``"WAS"`` for Design 1' and for ``"mass_point"``
+        at ``d_lower = 0``, else ``"WAS_d_lower"``. Pins the estimand
+        semantically even when two designs share the same divisor.
     d_lower : float
         Support infimum ``d_lower``. ``0.0`` for Design 1';
         ``float(d.min())`` for the other two.
@@ -641,8 +938,8 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
     """Event-study results for :class:`HeterogeneousAdoptionDiD`.
 
     Per-horizon arrays align with ``event_times`` by index; all per-horizon
-    arrays have shape ``(n_horizons,)``. The anchor horizon ``e = -1``
-    (i.e., ``t = F - 1``) is NOT included because
+    arrays have shape ``(n_horizons,)``. The anchor (``F-1``, the last
+    pre-period: ``e = -1`` when periods are one apart) is NOT included because
     ``Y_{g, F-1} - Y_{g, F-1} = 0`` trivially and the WAS is not identified
     there.
 
@@ -661,9 +958,12 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
     Attributes
     ----------
     event_times : np.ndarray, shape (n_horizons,)
-        Integer event-time labels ``e = t - F``, sorted ascending.
-        Excludes ``e = -1`` (the anchor). Post-period horizons have
-        ``e >= 0``; pre-period placebos have ``e <= -2``.
+        Integer event-time labels ``e = t - F``, sorted ascending: the
+        difference of the period labels, so periods 2010, 2012, 2014 with
+        treatment from 2014 give ``-4, 0``. With dates or an ordered
+        categorical the difference is counted in periods. Excludes the anchor
+        (the last pre-period). Post-period horizons have ``e >= 0``;
+        pre-period placebos have ``e <= -2``.
     att : np.ndarray, shape (n_horizons,)
         Per-horizon WAS point estimate on the beta-scale (see
         :class:`HeterogeneousAdoptionDiDResults.att` for the per-design
@@ -702,8 +1002,8 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
         ``"continuous_at_zero"``, ``"continuous_near_d_lower"``, or
         ``"mass_point"``.
     target_parameter : str
-        Estimand label: ``"WAS"`` for Design 1' (continuous_at_zero),
-        ``"WAS_d_lower"`` for the other two.
+        Estimand label: ``"WAS"`` for Design 1' (continuous_at_zero) and
+        for mass_point at ``d_lower = 0``, else ``"WAS_d_lower"``.
     d_lower : float
         Support infimum used for all horizons. ``0.0`` for Design 1';
         ``float(d.min())`` otherwise.
@@ -1054,7 +1354,7 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
         ``_from_had`` adapter copies the stored per-horizon arrays -
         including the simultaneous cband fields - verbatim. Nothing is
         recomputed and no kit is retained, so results unpickled from
-        any release aggregate identically. The anchor horizon ``e = -1``
+        any release aggregate identically. The anchor (the last pre-period)
         is absent by design (its coefficient is identically zero and
         the WAS is not identified there), so the container legitimately
         has no reference row.
@@ -1066,6 +1366,69 @@ class HeterogeneousAdoptionDiDEventStudyResults(BaseResults, AggregationMixin):
 # =============================================================================
 # Panel validation and aggregation
 # =============================================================================
+
+
+def _mask_zero_weight_doses(
+    data: pd.DataFrame,
+    dose_col: str,
+    time_col: str,
+    unit_col: str,
+    first_treat_col: Optional[str],
+    survey: Any,
+) -> pd.DataFrame:
+    """Give zero-weight units the dose path of a positive-weight unit.
+
+    A unit with weight 0 is outside the estimation domain, so its adoption
+    date and dose must not decide the panel contract. The returned copy is
+    for panel validation and aggregation only. Resolve the survey design on
+    the original data. Missing values stay missing.
+    """
+    weights_name = getattr(survey, "weights", None)
+    required = [dose_col, time_col, unit_col]
+    if first_treat_col is not None:
+        required.append(first_treat_col)
+    if not isinstance(weights_name, str) or not {weights_name, *required} <= set(data.columns):
+        return data
+    zero = data[weights_name].eq(0).groupby(data[unit_col], observed=True).transform("all")
+    zero = zero.fillna(False).astype(bool)
+    if not zero.any() or zero.all():
+        return data
+    # A donor treated in the last cohort: the masked units then look neither untreated
+    # nor like an earlier cohort, whatever the order or the index of the rows.
+    treated = data.loc[(~zero & (data[dose_col] > 0)).to_numpy(), [time_col, unit_col]]
+    if treated.empty:
+        return data
+    starts = treated.sort_values(time_col, kind="stable").drop_duplicates(unit_col)
+    periods = data[time_col].drop_duplicates().sort_values().tolist()
+    if first_treat_col is not None and len(periods) > 2:
+        # The event study's last-cohort filter drops earlier cohorts by itself, before the
+        # other checks. The two-period fit has no such filter. 0 means never treated, also
+        # when the periods start at 0.
+        earlier = [p for p in periods[: periods.index(starts[time_col].iloc[-1])] if p != 0]
+        zero &= ~data[first_treat_col].isin(earlier)
+    donor_rows = data.loc[(data[unit_col] == starts[unit_col].iloc[-1]).to_numpy()]
+    donor_dose = dict(zip(donor_rows[time_col], donor_rows[dose_col]))
+    out = data.copy(deep=False)
+    mapped = data[time_col].astype(object).map(donor_dose)
+    out[dose_col] = data[dose_col].mask(zero & data[dose_col].notna() & mapped.notna(), mapped)
+    if first_treat_col is not None:
+        out[first_treat_col] = data[first_treat_col].mask(
+            zero & data[first_treat_col].notna(), donor_rows[first_treat_col].iloc[0]
+        )
+    return out
+
+
+def _is_later(time: pd.Series, a: Any, b: Any) -> bool:
+    """Whether period ``a`` comes after ``b``; False for labels without an order (strings)."""
+    if isinstance(time.dtype, pd.CategoricalDtype):
+        categories = time.cat.categories
+        return bool(time.cat.ordered and categories.get_loc(a) > categories.get_loc(b))
+    if isinstance(a, str) or isinstance(b, str):
+        return False
+    try:
+        return bool(a > b)
+    except TypeError:
+        return False
 
 
 def _validate_had_panel(
@@ -1187,6 +1550,12 @@ def _validate_had_panel(
         )
     t_pre = all_zero_periods[0]
     t_post = [p for p in periods_list if p != t_pre][0]
+    if _is_later(data[time_col], t_pre, t_post):
+        raise ValueError(
+            f"HAD requires that nobody is treated in the first period, but the doses are "
+            f"positive in period {t_post} and all 0 in the later period {t_pre}. A panel "
+            f"in which treatment ends does not identify the WAS."
+        )
 
     # Post-period nonnegative-dose check on the ORIGINAL (unshifted) dose
     # scale. Front-door rejection per paper Assumption (dose definition
@@ -1957,6 +2326,7 @@ def _aggregate_unit_resolved_survey(
         replicate_scale=None,
         replicate_rscales=None,
         mse=resolved.mse,
+        stratum_labels=resolved.stratum_labels,
     )
 
 
@@ -1987,8 +2357,10 @@ def _resolve_unit_survey_domain(
         raise NotImplementedError(_REPLICATE_WEIGHTS_MESSAGE)
     kept_rows = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
     if kept_rows.all():
-        resolved = survey.resolve(data_filtered)
-        return _aggregate_unit_resolved_survey(data_filtered, resolved, unit_col), None
+        # On ``data``: in ``data_filtered`` the adoption dates of zero-weight units are
+        # masked, and a design column can be the adoption date.
+        resolved = survey.resolve(data)
+        return _aggregate_unit_resolved_survey(data, resolved, unit_col), None
     if survey.weights is not None and survey.weights not in data.columns:
         raise ValueError(f"Weight column '{survey.weights}' not found in data")
     # Unlike subpopulation(), take a weight name that no design, key or data
@@ -2004,6 +2376,33 @@ def _resolve_unit_survey_domain(
     unit_keys = data[unit_col].reset_index(drop=True)
     in_domain = pd.Series(kept_rows).groupby(unit_keys, observed=True).first().sort_index()
     return resolved_unit, in_domain.to_numpy(dtype=bool)
+
+
+def _time_axis(periods: List[Any], time_dtype: Any) -> Dict[Any, int]:
+    """Place of each period on the time axis; differences are elapsed time.
+
+    Numeric periods are their own place (IC-14: labels are points on a time axis;
+    the entry check has refused fractional ones). Dates and ordered categories have
+    no numeric label, so they count positions in ``periods``, which must be sorted.
+    """
+    if pd.api.types.is_numeric_dtype(time_dtype):
+        return {p: int(p) for p in periods}
+    return {p: i for i, p in enumerate(periods)}
+
+
+def _remove_trend(dy: np.ndarray, change: np.ndarray, elapsed: int, pre_gap: int) -> np.ndarray:
+    """``dy - elapsed * change / pre_gap``: an outcome change without the unit's trend.
+
+    ``dy`` is the change since the last pre-period, ``elapsed`` the time between the two,
+    and ``change`` the outcome change over the ``pre_gap`` before the last pre-period.
+
+    One division, at the end: a rounded ratio such as 7 / 3 leaves a residue on outcomes
+    that are exactly linear in time. The reduced fraction keeps the numbers small, and on
+    evenly spaced periods the divisor is 1, so the result does not depend on the time unit.
+    """
+    common = math.gcd(elapsed, pre_gap)
+    p, q = elapsed // common, pre_gap // common
+    return (q * dy - p * change) / q
 
 
 def _aggregate_multi_period_first_differences(
@@ -2022,9 +2421,8 @@ def _aggregate_multi_period_first_differences(
     For each period ``t`` other than the anchor ``t_anchor = F - 1`` (the
     last pre-period), computes the unit-level first difference
     ``ΔY_{g,t} = Y_{g,t} - Y_{g, t_anchor}`` and stores it under the event
-    time ``e = rank(t) - rank(F)`` where ``rank`` is the natural ordering
-    on the period column (so ``e = 0`` at ``t = F``, ``e = 1`` at the next
-    post-period, etc., and ``e <= -2`` for pre-period placebos).
+    time ``e = t - F`` (see :func:`_time_axis`; ``e <= -2`` for pre-period
+    placebos).
 
     The single dose regressor is ``D_{g, F}`` (the dose at the first
     treatment period), reused for every horizon. Paper Appendix B.2
@@ -2052,8 +2450,7 @@ def _aggregate_multi_period_first_differences(
     dy_dict : dict[int, np.ndarray]
         Maps event time ``e`` to first-difference outcome
         ``Y_{g, t} - Y_{g, F-1}`` per unit, for every ``t`` except the
-        anchor. Keys cover all horizons EXCEPT ``e = -1`` (the anchor
-        gives ``ΔY = 0`` trivially).
+        anchor (which gives ``ΔY = 0`` trivially).
     cluster_arr : np.ndarray or None, shape (G,)
         Cluster IDs per unit when ``cluster_col`` is supplied.
     unit_ids : np.ndarray, shape (G,)
@@ -2080,9 +2477,7 @@ def _aggregate_multi_period_first_differences(
             return (x is None, x)
 
     all_periods = sorted(t_pre_list + t_post_list, key=_sort_key)
-    # Event-time mapping: natural rank of each period relative to F.
-    F_idx = all_periods.index(F)
-    period_to_event_time: Dict[Any, int] = {p: (i - F_idx) for i, p in enumerate(all_periods)}
+    axis = _time_axis(all_periods, time_dtype)
     # Anchor = F-1 in natural rank (i.e., the last pre-period). By the
     # validator's contiguity guarantee, this IS t_pre_list[-1].
     if not t_pre_list:
@@ -2108,13 +2503,8 @@ def _aggregate_multi_period_first_differences(
     for p in all_periods:
         if p == t_anchor:
             continue  # anchor gives ΔY = 0 trivially; skipped by contract
-        e = period_to_event_time[p]
-        # e = -1 corresponds to t_anchor, which we've already skipped.
-        # All other periods get a horizon. The F-1 anchor / e=-1 coincidence
-        # is preserved: event time -1 means "one period before F", which is
-        # by definition the anchor.
         y_t = wide_y[p].to_numpy(dtype=np.float64)
-        dy_dict[int(e)] = y_t - anchor_y
+        dy_dict[axis[p] - axis[F]] = y_t - anchor_y
 
     cluster_arr: Optional[np.ndarray] = None
     if cluster_col is not None:
@@ -2155,8 +2545,7 @@ def _detect_design(d_arr: np.ndarray) -> str:
     1. If ``d.min() == 0`` exactly, resolve unconditionally to
        ``continuous_at_zero``. (The modal-min check only runs when
        ``d.min() > 0`` since otherwise the "at d_lower" subset is always
-       the "zero-dose" subset and the continuous-at-zero path is the
-       paper-endorsed handling.)
+       the "zero-dose" subset. ``mass_point`` at 0 is explicit-only.)
     2. Otherwise, if ``d.min() < 0.01 * median(|d|)``, resolve to
        ``continuous_at_zero`` (small-share-of-treated samples that
        effectively satisfy Design 1').
@@ -2167,8 +2556,9 @@ def _detect_design(d_arr: np.ndarray) -> str:
     The rule is strict first-match: when both the ``<0.01 * median``
     threshold and the modal-fraction rule fire simultaneously (e.g., 3%
     of units at ``D = 0`` + 97% ``Uniform(0.5, 1)``), the resolution is
-    ``continuous_at_zero``. This matches the paper-endorsed Design 1'
-    handling of small-share-of-treated samples.
+    ``continuous_at_zero``. The paper assumes a dose density that is positive
+    near 0, which such a sample does not have: its fit stops, or runs with a
+    warning, and ``design="mass_point"`` is the alternative.
 
     Parameters
     ----------
@@ -2455,6 +2845,62 @@ def _sup_t_multiplier_bootstrap(
 # =============================================================================
 
 
+_MASS_POINT_VCOV_MESSAGE = (
+    "vcov_type={vcov_type!r} is not supported on the "
+    "HeterogeneousAdoptionDiD mass-point path. HC2 / HC2-BM "
+    "require a 2SLS-specific leverage derivation "
+    "`x_i' (Z'WX)^{{-1}}(...)(X'WZ)^{{-1}} x_i` that differs "
+    "from the OLS leverage `x_i' (X'WX)^{{-1}} x_i`, which is "
+    "not derived. Use vcov_type='hc1' (or 'classical' on an "
+    "unweighted fit; survey-weighted fits require 'hc1')."
+)
+
+
+def _untreated_mass_point_inference(
+    d: np.ndarray,
+    dy: np.ndarray,
+    w: np.ndarray,
+    beta: float,
+    dose_gap: float,
+    cluster: Optional[np.ndarray],
+    vcov_type: str,
+) -> Tuple[float, np.ndarray, float]:
+    """SE of the slope, influence function and SE of the intercept at ``d_lower = 0``.
+
+    The same 2SLS sandwich as in ``_fit_mass_point_2sls``, written with each arm's own weight
+    total. Inverting ``Z'WX`` loses the small arm when the weight totals differ by many orders
+    of magnitude. The intercept is the untreated units' mean, because their dose is 0.
+    """
+    if vcov_type in _MASS_POINT_VCOV_UNSUPPORTED:
+        raise NotImplementedError(_MASS_POINT_VCOV_MESSAGE.format(vcov_type=vcov_type))
+    n, k = d.shape[0], 2
+    treated = d > 0
+    share = np.where(treated, w / w[treated].sum(), w / w[~treated].sum())
+    u = dy - float((share * dy)[~treated].sum()) - beta * d
+    slope = np.where(treated, share, -share) / dose_gap  # (Z'WX)^-1 Z'W, second row
+    intercept = np.where(treated, 0.0, share)  # first row
+    psi = slope * u * np.sqrt((n - 1) / max(n - k, 1))
+
+    def se(row: np.ndarray) -> float:
+        if n <= k:
+            return float("nan")
+        if cluster is not None:
+            codes, labels = pd.factorize(np.asarray(cluster))
+            g = len(labels)
+            if g < 2:
+                return float("nan")
+            total = np.bincount(codes, weights=row * u, minlength=g)
+            var = (g / (g - 1)) * ((n - 1) / (n - k)) * float(total @ total)
+        elif vcov_type == "classical":
+            dof = float(w.sum()) - k
+            var = float(((w * u) ** 2).sum()) / dof * float(row @ row) if dof > 0 else np.nan
+        else:
+            var = n / (n - k) * float(((row * u) ** 2).sum())
+        return float(np.sqrt(var)) if np.isfinite(var) else float("nan")
+
+    return se(slope), psi, se(intercept)
+
+
 @overload
 def _fit_mass_point_2sls(
     d: np.ndarray,
@@ -2655,12 +3101,19 @@ def _fit_mass_point_2sls(
         dy_gap = dy[Z == 1].mean() - dy[Z == 0].mean()
         dy_bar = float(dy.mean())
 
-    if abs(dose_gap) < 1e-12 * max(1.0, abs(d_bar)):
+    # At d_lower = 0 the gap is the mean positive dose, never 0, whatever the dose unit.
+    if d_lower != 0.0 and abs(dose_gap) < 1e-12 * max(1.0, abs(d_bar)):
         # No dose variation around d_lower -> beta undefined.
         return _pack(float("nan"), float("nan"), _null_psi)
 
     # dy_gap / dy_bar were computed inside the weighted/unweighted blocks above.
     beta_hat = float(dy_gap / dose_gap)
+    if d_lower == 0.0:
+        w_used = w_arr if weighted else np.ones(n, dtype=np.float64)
+        se_b, psi_b, se_a = _untreated_mass_point_inference(
+            d, dy, w_used, beta_hat, dose_gap, cluster, vcov_type.lower()
+        )
+        return _pack(beta_hat, se_b, psi_b if return_influence else None, se_a)
     alpha_hat = float(dy_bar - beta_hat * d_bar)
 
     # STRUCTURAL residuals: u = y - alpha - beta*x. The Wald-IV /
@@ -2686,15 +3139,7 @@ def _fit_mass_point_2sls(
 
     vcov_type = vcov_type.lower()
     if vcov_type in _MASS_POINT_VCOV_UNSUPPORTED:
-        raise NotImplementedError(
-            f"vcov_type={vcov_type!r} is not supported on the "
-            f"HeterogeneousAdoptionDiD mass-point path. HC2 / HC2-BM "
-            f"require a 2SLS-specific leverage derivation "
-            f"`x_i' (Z'WX)^{{-1}}(...)(X'WZ)^{{-1}} x_i` that differs "
-            f"from the OLS leverage `x_i' (X'WX)^{{-1}} x_i`, which is "
-            f"not derived. Use vcov_type='hc1' (or 'classical' on an "
-            f"unweighted fit; survey-weighted fits require 'hc1')."
-        )
+        raise NotImplementedError(_MASS_POINT_VCOV_MESSAGE.format(vcov_type=vcov_type))
 
     k = 2  # intercept + dose
     if cluster is not None:
@@ -2831,14 +3276,20 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
           <= 2%). ``d_lower`` must equal ``float(d.min())`` within
           float tolerance; non-support-infimum thresholds are off-
           support and raise.
-        - ``"mass_point"`` (Design 1 mass-point): requires
-          ``d_lower > 0`` AND a mass-point sample (modal fraction at
-          ``d.min()`` must be > 2%). ``d_lower`` must equal
-          ``float(d.min())`` within float tolerance. Forcing this
-          design on a ``d_lower = 0`` sample or on a continuous
-          (non-mass-point) sample raises; in either case 2SLS
-          identifies a different estimand than the paper's Design 1
-          mass-point WAS.
+        - ``"mass_point"`` (Design 1 mass-point): ``d_lower`` must equal
+          ``float(d.min())`` within float tolerance. For ``d_lower > 0``
+          the modal fraction at ``d.min()`` must be > 2%; a continuous
+          sample raises, because 2SLS then identifies a different
+          estimand. If some units are untreated (dose exactly 0), they
+          are the mass point whatever their share, and the target is
+          the WAS: ``att = (mean(ΔY) - mean(ΔY of the untreated units))
+          / mean(D)``. This use is an extension of the paper, and
+          ``"auto"`` never selects it. It suits untreated units next to
+          doses that start well above 0, where the ``continuous_at_zero``
+          fit extrapolates or stops. ``vcov_type`` defaults to ``"hc1"``
+          here. With one untreated (or one treated) unit or cluster, the
+          inference fields are NaN; with few untreated units (below about
+          15), the ``"hc1"`` intervals are too narrow.
 
         Mismatched overrides raise ``ValueError`` pointing at the
         correct design rather than silently identifying a different
@@ -2848,8 +3299,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         Design 1' path and ``float(d.min())`` on the other two paths.
         On Design 1 paths (``continuous_near_d_lower`` and
         ``mass_point``), an explicit ``d_lower`` must equal
-        ``float(d.min())`` within float tolerance AND must be strictly
-        positive; zero-valued or mismatched thresholds raise.
+        ``float(d.min())`` within float tolerance; ``0`` is accepted only
+        by ``mass_point``, on samples with untreated units.
     kernel : {"epanechnikov", "triangular", "uniform"}
         Forwarded to :func:`bias_corrected_local_linear` on the continuous
         paths. Ignored on the mass-point path.
@@ -2857,7 +3308,11 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         CI level (0.05 for 95% CI).
     vcov_type : {"classical", "hc1"} or None
         Mass-point-path only. When ``None`` (the default construction),
-        the effective family is ``"classical"``. Explicit ``"hc2"`` and
+        the effective family is ``"classical"`` for ``d_lower > 0`` and
+        ``"hc1"`` for ``d_lower = 0`` (untreated units as the mass point),
+        where the classical interval is too narrow if many units are
+        untreated and the effect per dose unit varies. The results report
+        the family used in ``vcov_type``. Explicit ``"hc2"`` and
         ``"hc2_bm"`` raise ``NotImplementedError`` pending a 2SLS-specific
         leverage derivation. Ignored on the continuous paths (which use
         the CCT-2014 robust SE); passing a non-default
@@ -2905,8 +3360,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
     The fit() method emits a ``UserWarning`` whenever ``resolved_design``
     is on the Design 1 family (``continuous_near_d_lower`` or
-    ``mass_point``) so users are not silently led to interpret point
-    estimates as full point identification. The available pre-tests
+    ``mass_point``) with ``d_lower > 0``, so users are not silently led to
+    interpret point estimates as full point identification. The available pre-tests
     verify ADJACENT identifying conditions:
 
     - :func:`diff_diff.qug_test`: Theorem 4 / Design 1' support-infimum
@@ -3130,7 +3585,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             1983 TSL); weights propagate pointwise into the lprobust
             kernel. Mass-point composes the per-unit 2SLS IF on the
             HC1-scale and Binder-TSL-aggregates that — requires
-            ``vcov_type='hc1'`` (the classical default raises
+            ``vcov_type='hc1'`` (the classical default at ``d_lower > 0`` raises
             ``NotImplementedError`` on the survey path). Event-study fits
             with ``cband=True`` add a multiplier-bootstrap simultaneous
             confidence band. Only ``weight_type="pweight"`` is supported
@@ -3168,17 +3623,19 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             When ``True``, applies paper Eq 17 linear-trend detrending
             to per-event-time outcome evolutions. Mirrors R
             ``DIDHAD::did_had(..., trends_lin=TRUE)``. Per-group slope
-            is estimated as ``Y[g, F-1] - Y[g, F-2]``; each event-time
-            ``e`` evolution is replaced by ``dy_dict[e] - (e+1) ×
-            slope`` (uniform formula that absorbs both effect-side
-            detrending and placebo-side anchor swap). Requires a
-            multi-period panel (event-study mode) AND ``F >= 3`` (panel
-            must include both ``F-1`` and ``F-2``); raises
-            ``NotImplementedError`` on a two-period panel and
-            ``ValueError`` on ``F < 3``. The "consumed" placebo at
-            event time ``e=-2`` is auto-dropped (R reduces max
-            placebo lag by 1 with the same effect). Mutually
-            exclusive with survey weighting (``survey_design``);
+            is the outcome change between the last two pre-periods
+            divided by the time between them; each evolution loses the
+            slope times the time elapsed since the last pre-period
+            (uniform formula that absorbs both effect-side detrending
+            and placebo-side anchor swap). Time is the difference of
+            numeric period labels, where R counts periods; dates and
+            ordered categoricals raise ``TypeError``, so number the
+            periods first. Requires a multi-period panel (event-study mode) with
+            at least two pre-periods; raises ``NotImplementedError`` on a
+            two-period panel and ``ValueError`` with one pre-period. The
+            "consumed" placebo at the second-last pre-period is
+            auto-dropped (R reduces max placebo lag by 1 with the same
+            effect). Mutually exclusive with survey weighting (``survey_design``);
             raises ``NotImplementedError`` if combined. Default
             ``False`` applies no detrending.
         covariates : array-like or None, default None, keyword-only
@@ -3188,8 +3645,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             value raises ``NotImplementedError`` with a pointer to that
             extension. Omit ``covariates=`` for an unadjusted fit, whose
             target follows the design: ``WAS`` under Design 1' (dose
-            support reaching zero) and ``WAS_d_lower`` under Design 1
-            (positive lowest dose, Assumption 6). Residualizing the outcome on the covariates before
+            support reaching zero, or untreated units as the mass point)
+            and ``WAS_d_lower`` under Design 1 (positive lowest dose,
+            Assumption 6). Residualizing the outcome on the covariates before
             ``fit()`` is not a substitute: when dose and covariates are
             correlated it can remove part of the treatment signal.
 
@@ -3219,6 +3677,11 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         time_col = time
         unit_col = unit
         first_treat_col = first_treat
+        # Dates and ordered categoricals count positions, but have no elapsed time for a
+        # trend (docs/input-contract.md). With a survey design trends_lin is refused below.
+        ordered_only = not (trends_lin and survey_design is None)
+        if _input_boundary.needs_ic13(data, time):
+            ordered_only = False
         # ---- mode selection ----
         # The panel shape is the only selector (two distinct periods ->
         # "overall"; more -> "event_study"); there is no mode keyword.
@@ -3228,6 +3691,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             owner=type(self).__name__,
             outcome=outcome,
             unit_time=(unit, time),
+            # Only the event study does arithmetic on the periods.
+            labels=(time,) if _input_boundary.n_periods(data, time) > 2 else (),
+            label_exempt=("IC-12", "IC-13") if ordered_only else (),
         )
 
         mode = _infer_aggregate_mode(data, time_col)
@@ -3257,10 +3723,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
         # ---- trends_lin scope gates (PR #389 / Phase 4 R-parity).
         # `trends_lin=True` implements paper Eq 17 linear-trend detrending
-        # (per-group slope from Y[F-1]-Y[F-2], applied to per-event-time
-        # outcome evolutions). Requires F >= 3 (need both F-1 and F-2 in
-        # panel) and is currently event-study-only — the overall path is
-        # 2-period and cannot accommodate the F-2 row.
+        # (per-group slope from the last two pre-periods, applied to
+        # per-event-time outcome evolutions). It is currently event-study-only:
+        # the overall path has one pre-period, which gives no slope.
         if trends_lin:
             if mode != "event_study":
                 raise NotImplementedError(
@@ -3341,8 +3806,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         cluster_arg = None if self.cluster is False else self.cluster  # False = no-op
 
         # ---- Validate panel contract ----
+        panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         t_pre, t_post = _validate_had_panel(
-            data, outcome_col, dose_col, time_col, unit_col, first_treat_col
+            panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
         # ---- Aggregate to unit-level first differences (no cluster yet) ----
@@ -3352,7 +3818,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # continuous (Phase 2a) bias_corrected_local_linear path consume the
         # extracted cluster IDs.
         d_arr, dy_arr, _, _ = _aggregate_first_difference(
-            data,
+            panel,
             outcome_col,
             dose_col,
             time_col,
@@ -3361,34 +3827,6 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             t_post,
             None,
         )
-
-        # ---- Extensive-margin / positive-untreated-mass warning (TODO L74) ----
-        # d_arr is the per-unit post-period dose D_{g,2} (D_{g,1}=0, so dD = D_2);
-        # exactly-zero entries are genuinely untreated units. The `== 0.0` test
-        # mirrors the qug_test `d == 0` convention (had_pretests.py). Fraction-only
-        # (no absolute floor); fires at/above the library-convention cutoff. See the
-        # _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC definition for the paper rationale.
-        # This runs on the overall path only: the event-study dispatch returns
-        # above, and the event-study path requires never-treated units (App. B.2).
-        n_zero = int((d_arr == 0.0).sum())
-        if n_zero and n_zero / d_arr.shape[0] >= _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:
-            frac_zero = n_zero / d_arr.shape[0]
-            warnings.warn(
-                f"{n_zero}/{d_arr.shape[0]} units ({frac_zero:.0%}) have exactly-"
-                f"zero post-period dose. HeterogeneousAdoptionDiD targets a "
-                f"Weighted Average Slope under the assumption that all units "
-                f"receive a positive, heterogeneous dose with no genuine control "
-                f"group (de Chaisemartin et al. 2026, Section 2 / Assumption 3). A "
-                f"substantial untreated mass suggests a genuine extensive margin, "
-                f"where a standard DiD using the untreated units as controls may be "
-                f"more appropriate. (The paper retains small untreated shares — "
-                f"e.g. 12/2954 in Garrett et al. — with nominal coverage; this "
-                f"warning fires only at/above a "
-                f"{_HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:.0%} library-convention "
-                f"cutoff.)",
-                UserWarning,
-                stacklevel=2,
-            )
 
         # Resolve survey/weights into per-unit weights + optional
         # ResolvedSurveyDesign (for PSU/strata/FPC composition).
@@ -3452,6 +3890,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             resolved_survey_unit = _aggregate_unit_resolved_survey(
                 data, resolved_survey_row, unit_col
             )
+            _warn_lonely_implicit_psu(resolved_survey_unit)
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # Zero-weight units (e.g. SurveyDesign.subpopulation() output, or
@@ -3494,6 +3933,39 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 d_arr = d_arr[positive_mask]
                 dy_arr = dy_arr[positive_mask]
                 weights_unit = weights_unit[positive_mask]
+
+        # ---- Extensive-margin / positive-untreated-mass warning (TODO L74) ----
+        # d_arr is the per-unit post-period dose D_{g,2} (D_{g,1}=0, so dD = D_2);
+        # exactly-zero entries are genuinely untreated units. The `== 0.0` test
+        # mirrors the qug_test `d == 0` convention (had_pretests.py). Fraction-only
+        # (no absolute floor); fires at/above the library-convention cutoff. See the
+        # _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC definition for the paper rationale.
+        # Units with weight 0 are outside the domain and are not counted.
+        # This runs on the overall path only: the event-study dispatch returns
+        # above, and the event-study path requires never-treated units (App. B.2).
+        n_zero = int((d_arr == 0.0).sum())
+        # design="mass_point" already uses the untreated units as the comparison group.
+        if (
+            design_arg != "mass_point"
+            and n_zero / d_arr.shape[0] >= _HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC
+        ):
+            frac_zero = n_zero / d_arr.shape[0]
+            warnings.warn(
+                f"{n_zero}/{d_arr.shape[0]} units ({frac_zero:.0%}) have exactly-"
+                f"zero post-period dose. HeterogeneousAdoptionDiD targets a "
+                f"Weighted Average Slope under the assumption that all units "
+                f"receive a positive, heterogeneous dose with no genuine control "
+                f"group (de Chaisemartin et al. 2026, Section 2 / Assumption 3). A "
+                f"substantial untreated mass suggests a genuine extensive margin, "
+                f"where a standard DiD using the untreated units as controls, or "
+                f"design='mass_point', may be more appropriate. (The paper retains "
+                f"small untreated shares — e.g. 12/2954 in Garrett et al. — with nominal coverage; this "
+                f"warning fires only at/above a "
+                f"{_HAD_EXTENSIVE_MARGIN_ZERO_DOSE_FRAC:.0%} library-convention "
+                f"cutoff.)",
+                UserWarning,
+                stacklevel=2,
+            )
 
         n_obs = int(d_arr.shape[0])
         if n_obs < 3:
@@ -3574,27 +4046,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             d_lower_val = float(d_lower_arg)
 
         # ---- Regime partition: d_lower > 0 for Design 1 paths ----
-        # Paper Section 3.2 partitions HAD into d_lower = 0 (Design 1',
-        # continuous_at_zero) and d_lower > 0 (Design 1, continuous_near
-        # _d_lower or mass_point). The auto-detect rule already enforces
-        # this partition; explicit overrides must respect it too, otherwise
-        # `design="mass_point", d_lower=0` returns a finite but
-        # paper-incompatible 2SLS result and `design="continuous_near_d_lower"`
-        # with d_lower=0 reduces to Design 1' algebra while mislabeling the
-        # estimand as `WAS_d_lower` and emitting the wrong Assumption 5/6
-        # warning. Use the same float-tolerance family as _detect_design's
-        # d.min()==0 tie-break.
-        if resolved_design in ("mass_point", "continuous_near_d_lower"):
-            scale = max(1.0, float(np.max(np.abs(d_arr))))
-            if abs(d_lower_val) <= 1e-12 * scale:
-                raise ValueError(
-                    f"design={resolved_design!r} requires d_lower > 0 (paper "
-                    f"Section 3.2 reserves the d_lower=0 regime for Design 1' "
-                    f"/ `continuous_at_zero`). Got d_lower={d_lower_val!r}. "
-                    f"Use design='continuous_at_zero' (explicit) or "
-                    f"design='auto' (auto-detect) for samples with support "
-                    f"infimum at zero."
-                )
+        # The one exception is design="mass_point" on untreated units.
+        d_lower_val = _check_zero_d_lower(resolved_design, d_lower_val, d_arr)
 
         # ---- Original-scale modal-fraction / regime check ----
         # Paper Section 3.2 splits Design 1 into two REGIME-SPECIFIC
@@ -3685,7 +4138,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
 
         # ---- Compute cohort counts ----
         if resolved_design == "mass_point":
-            eps = 1e-12 * max(1.0, abs(d_lower_val))
+            # Untreated units have a dose of exactly 0, as in the Wald ratio.
+            eps = 1e-12 * max(1.0, abs(d_lower_val)) if d_lower_val > 0 else 0.0
             at_d_min_mask = np.abs(d_arr - d_lower_val) <= eps
             above_mask = d_arr > d_lower_val
             n_mass_point: Optional[int] = int(at_d_min_mask.sum())
@@ -3708,7 +4162,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # only sign identification. These extra assumptions are NOT
         # testable via pre-trends. Surface this to the user front-door so
         # results are not silently interpreted as full point identification.
-        if resolved_design in ("continuous_near_d_lower", "mass_point"):
+        # A mass point of untreated units (d_lower = 0) needs neither: their mean
+        # change identifies E[dY(0)] under parallel trends.
+        if resolved_design in ("continuous_near_d_lower", "mass_point") and d_lower_val > 0:
             warnings.warn(
                 f"design={resolved_design!r} (Design 1, d_lower > 0) requires "
                 f"Assumption 6 from de Chaisemartin et al. (2026) for point "
@@ -3753,6 +4209,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 resolved_survey_unit=resolved_survey_unit_full,
                 cluster_arr=cluster_arr,
             )
+            if np.isfinite(att):
+                _warn_doses(d_arr, d_lower_val, self.kernel, [bw_diag], stacklevel=2)
             inference_method = "analytical_nonparametric"
             # Cluster-robust (Phase 2a): the CCT nonparametric SE from
             # bias_corrected_local_linear is cluster-robust when cluster= is
@@ -3783,16 +4241,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     f"to cluster through the survey (Binder-TSL) path."
                 )
             # Resolve the EFFECTIVE vcov family first (vcov_type_arg, with
-            # HAD's implicit default "classical" when unset). Reject the
+            # the default of _mass_point_vcov when unset). Reject the
             # classical-on-IF-consumption combination against the
             # resolved value, NOT the raw kwarg, so the default
-            # `vcov_type=None` case (which maps to classical) hits the
+            # `vcov_type=None` case (classical at d_lower > 0) hits the
             # guard too (review R5 P1 — previous fix only fired on
             # explicit vcov_type='classical').
-            if vcov_type_arg is None:
-                vcov_requested = "classical"
-            else:
-                vcov_requested = vcov_type_arg.lower()
+            vcov_requested = _mass_point_vcov(vcov_type_arg, d_lower_val)
             # Review R3 P1 / R5 P1: the weighted mass-point path returns
             # an HC1-scaled influence function (IF scale convention
             # locks compute_survey_if_variance(psi, trivial) ≈ V_HC1[1,1]
@@ -3844,6 +4299,25 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                     se = float(np.sqrt(v_survey))
                 else:
                     se = float("nan")
+            if d_lower_val == 0.0 and _untreated_or_treated_alone(
+                d_arr_full,
+                unit_col,
+                weights_unit_full,
+                None if cluster_arr is None else (str(cluster_arg), cluster_arr),
+                resolved_survey_unit_full,
+            ):
+                se = float("nan")
+            if d_lower_val == 0.0:
+                screen = RoundingScreen(1.0)
+                se = _screen_mass_point_se(
+                    screen,
+                    ("overall", None),
+                    se,
+                    outcome_scale([_positive_weight_rows(data, survey)[outcome_col]]),
+                    d_arr_full,
+                    weights_unit_full,
+                )
+                screen.warn("HeterogeneousAdoptionDiD", ("overall",))
             bc_fit = None
             bw_diag = None
             inference_method = "analytical_2sls"
@@ -3939,7 +4413,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             conf_int=(float(conf_int[0]), float(conf_int[1])),
             alpha=float(self.alpha),
             design=resolved_design,
-            target_parameter=_TARGET_PARAMETER[resolved_design],
+            target_parameter=_target_parameter(resolved_design, d_lower_val),
             d_lower=d_lower_val,
             dose_mean=dose_mean,
             n_obs=n_obs,
@@ -4067,8 +4541,32 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 # up-front in ``fit()`` (Binder-TSL would override se_robust).
                 cluster=cluster_arr,
             )
-        except (ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError):
-            return float("nan"), float("nan"), None, None
+        except (
+            ZeroDivisionError,
+            FloatingPointError,
+            np.linalg.LinAlgError,
+            ValueError,
+            TypeError,
+        ) as exc:
+            # TypeError: rounding in a near-singular pilot fit can make its variance
+            # negative, and the bandwidth is then complex.
+            if self.kernel not in _KERNEL_NAME_TO_NPROBUST:
+                raise  # the error already names the kernel
+            used = np.ones(d_arr.shape[0], bool) if weights_arr is None else weights_arr > 0
+            _validate_had_inputs(d_reg[used], dy_arr[used], boundary)  # refused inputs: as is
+            # LinAlgError is a ValueError.
+            undefined = isinstance(
+                exc, (ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError)
+            )
+            # Such an outcome (often a pre-period without changes) has no bandwidth at any doses.
+            if undefined and _is_linear(d_arr[used], dy_arr[used]):
+                return float("nan"), float("nan"), None, None
+            shortage = _dose_shortage(d_arr[used], d_lower_val, self.kernel)
+            if shortage is not None:
+                raise ValueError(shortage) from exc
+            if undefined:
+                return float("nan"), float("nan"), None, None
+            raise
 
         # Guard against degenerate denominators: if all units are at
         # d_lower (continuous_near_d_lower) or if D_bar rounds to zero
@@ -4197,8 +4695,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 )
 
         # ---- Validate multi-period panel and apply staggered filter ----
+        panel = _mask_zero_weight_doses(data, dose_col, time_col, unit_col, first_treat_col, survey)
         F, t_pre_list, t_post_list, data_filtered, filter_info = _validate_had_panel_event_study(
-            data, outcome_col, dose_col, time_col, unit_col, first_treat_col
+            panel, outcome_col, dose_col, time_col, unit_col, first_treat_col
         )
 
         # ---- Resolve the survey design. Units dropped by the staggered
@@ -4212,14 +4711,19 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             resolved_survey_unit, in_domain = _resolve_unit_survey_domain(
                 data, data_filtered, survey, unit_col
             )
+            _warn_lonely_implicit_psu(resolved_survey_unit, stacklevel=5)
             # Capture RAW pre-normalization per-row weights for
             # compute_survey_metadata (matches PR #359 static-path
             # contract: sum_weights / weight_range surface the user-
             # supplied scale, not the resolver's mean=1 normalization).
             weight_col_name = getattr(survey, "weights", None)
             if isinstance(weight_col_name, str):
-                raw_row_w = np.asarray(data_filtered[weight_col_name], dtype=np.float64)
-                raw_weights_unit = _aggregate_unit_weights(data_filtered, raw_row_w, unit_col)
+                # From ``data``: the weight column can be one that is masked in ``panel``.
+                kept = data[unit_col].isin(data_filtered[unit_col].unique()).to_numpy()
+                raw_row_w = np.asarray(data.loc[kept, weight_col_name], dtype=np.float64)
+                raw_weights_unit = _aggregate_unit_weights(
+                    data.loc[kept, [unit_col]], raw_row_w, unit_col
+                )
             weights_unit = np.asarray(resolved_survey_unit.weights, dtype=np.float64)
 
         # ---- Aggregate to per-horizon first differences ----
@@ -4244,54 +4748,32 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             )
 
         # ---- Apply trends_lin detrending (paper Eq 17, R `did_had(trends_lin=TRUE)`).
-        # Compute the per-group linear-trend slope from the F-2 → F-1
-        # outcome change and subtract a (e+1) × slope adjustment from
-        # every event-time evolution. This is the unified formula that
-        # absorbs both R's effect-side detrending (Effect_i -= i × slope,
-        # i = e+1 for our event-time convention) AND R's placebo-side
-        # anchor shift (placebos under trends_lin re-anchor to F-2 and
-        # add i × slope; algebraically equivalent to dy_dict[e] -
-        # (e+1) × slope on the F-1 anchor convention).
-        #
-        # The shallowest placebo (e=-2) is dropped under trends_lin
-        # because the F-2 → F-1 evolution is "consumed" by the slope
-        # estimator (R reduces max placebo lag by 1; same effect).
-        #
-        # Optimization: dy_dict[-2] = Y[F-2] - Y[F-1] = -slope, so we
-        # can read slope directly from the dy_dict entry without
-        # re-pivoting the wide outcome matrix.
+        # The per-group slope is the change between the last two pre-periods
+        # over the time between them; every evolution loses the slope times the
+        # time since the anchor. This one formula absorbs R's effect-side
+        # detrending and its placebo-side anchor shift. R counts periods where
+        # this uses elapsed time (REGISTRY, "elapsed time in event studies").
+        # The second-last pre-period is consumed by the slope and dropped
+        # (R reduces max placebo lag by 1; same effect).
+        axis = _time_axis(t_pre_list + t_post_list, data_filtered[time_col].dtype)
+        period_at = {axis[p] - axis[F]: p for p in axis}
         if trends_lin:
             if len(t_pre_list) < 2:
                 raise ValueError(
-                    "HAD.fit(trends_lin=True) requires F >= 3 (at least "
-                    "two pre-treatment periods F-2 and F-1) so the per-"
-                    "group linear-trend slope Y[F-1] - Y[F-2] is "
-                    f"identified. Got F={F!r} with pre-periods "
-                    f"{t_pre_list!r} (need at least 2 entries)."
+                    "HAD.fit(trends_lin=True) requires at least two "
+                    "pre-treatment periods, so that the per-group "
+                    "linear-trend slope is identified. Got first "
+                    f"treatment period {F!r} with pre-periods "
+                    f"{t_pre_list!r}."
                 )
-            if -2 not in dy_dict:
-                # Should be unreachable given the len(t_pre_list) >= 2
-                # check above (the validator guarantees pre-periods are
-                # contiguous, so F-2 → e=-2 must be in dy_dict). Defensive
-                # belt-and-suspenders.
-                raise ValueError(
-                    "HAD.fit(trends_lin=True): expected event time -2 "
-                    "(period F-2) to be present in the panel so the "
-                    "linear-trend slope can be estimated. Got dy_dict "
-                    f"keys {sorted(dy_dict.keys())!r}."
-                )
-            # slope[g] = Y[g, F-1] - Y[g, F-2] = -dy_dict[-2][g].
-            lin_trend_slope = -dy_dict[-2]
-            # Detrend every event-time evolution. Apply BEFORE dropping
-            # e=-2 so the math is unambiguous (the e=-2 entry itself
-            # detrends to zero by construction; we drop it anyway).
-            dy_dict = {e: dy_dict[e] - (e + 1) * lin_trend_slope for e in dy_dict.keys()}
-            # Drop the consumed placebo (F-2 row used by the slope
-            # estimator). R reduces max placebo lag by 1 with the same
-            # effect (R's placebo lags shift from {1, 2, ..., F-2} to
-            # {1, 2, ..., F-3}; in our event_time convention this maps
-            # to dropping e = -2).
-            del dy_dict[-2]
+            anchor_e = axis[t_pre_list[-1]] - axis[F]
+            consumed_e = axis[t_pre_list[-2]] - axis[F]
+            change = -dy_dict[consumed_e]
+            dy_dict = {
+                e: _remove_trend(dy, change, e - anchor_e, anchor_e - consumed_e)
+                for e, dy in dy_dict.items()
+                if e != consumed_e
+            }
 
         # ---- Align the retained units with the full design. Dropped units
         # have weight 0, so the filler dose and outcome values never enter
@@ -4368,14 +4850,15 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             d_lower_val = float(d_lower_arg)
 
         # ---- Regime-partition guards (mirror Phase 2a) ----
-        if resolved_design in ("mass_point", "continuous_near_d_lower"):
-            scale = max(1.0, float(np.max(np.abs(d_arr))))
-            if abs(d_lower_val) <= 1e-12 * scale:
-                raise ValueError(
-                    f"design={resolved_design!r} requires d_lower > 0 (paper "
-                    f"Section 3.2 reserves the d_lower=0 regime for Design 1' "
-                    f"/ `continuous_at_zero`). Got d_lower={d_lower_val!r}."
-                )
+        d_lower_val = _check_zero_d_lower(resolved_design, d_lower_val, d_arr)
+        if resolved_design == "mass_point" and d_lower_val == 0.0:
+            _check_constant_dose(
+                _positive_weight_rows(data_filtered, survey),
+                dose_col,
+                time_col,
+                unit_col,
+                t_post_list,
+            )
 
         if resolved_design in ("continuous_near_d_lower", "mass_point"):
             d_min_orig = float(d_arr.min())
@@ -4452,7 +4935,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             )
 
         # ---- One-time warnings (per fit call, not per horizon) ----
-        if resolved_design in ("continuous_near_d_lower", "mass_point"):
+        # A mass point of untreated units (d_lower = 0) needs neither: their mean
+        # change identifies E[dY(0)] under parallel trends.
+        if resolved_design in ("continuous_near_d_lower", "mass_point") and d_lower_val > 0:
             warnings.warn(
                 f"design={resolved_design!r} (Design 1, d_lower > 0) requires "
                 f"Assumption 6 from de Chaisemartin et al. (2026) for point "
@@ -4481,10 +4966,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             # Resolve the EFFECTIVE vcov family first (review R5 P1 —
             # previous fix only fired on explicit vcov_type='classical'
             # and missed the default vcov_type=None → 'classical' mapping).
-            if vcov_type_arg is None:
-                vcov_requested = "classical"
-            else:
-                vcov_requested = vcov_type_arg.lower()
+            vcov_requested = _mass_point_vcov(vcov_type_arg, d_lower_val)
             # Review R3/R5 P1 (event-study arm): reject effective
             # classical when the survey_design= path will compute the IF
             # (the survey path composes Binder-TSL on the HC1-scale IF, so
@@ -4566,7 +5048,21 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # the survey band) fires even on the UNWEIGHTED path — so the
         # stacked-IF flag also switches on when cluster= is set.
         needs_per_horizon_if = resolved_survey_unit_full is not None or (weighted_es and cband)
-        needs_stacked_if_matrix = cband and (weighted_es or cluster_arg is not None)
+        # Every horizon has the same units, so one check covers the fit. No band is drawn when
+        # a side rests on one unit or cluster.
+        lone_side = (
+            resolved_design == "mass_point"
+            and d_lower_val == 0.0
+            and _untreated_or_treated_alone(
+                d_arr_full,
+                unit_col,
+                weights_unit_full,
+                None if cluster_arr is None else (str(cluster_arg), cluster_arr),
+                resolved_survey_unit_full,
+            )
+        )
+        band_requested = cband and (weighted_es or cluster_arg is not None)
+        needs_stacked_if_matrix = band_requested and not lone_side
         if needs_stacked_if_matrix:
             Psi = np.full((G_full, n_horizons), np.nan, dtype=np.float64)
         else:
@@ -4601,6 +5097,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # Track the Binder-TSL den for continuous paths so we can
         # reconstruct the per-unit IF (psi / den) for the sup-t bootstrap
         # where both numerator IF and denominator divide are needed.
+        screen = RoundingScreen(1.0)
+        period_scale: Dict[Any, float] = {}
+        if resolved_design == "mass_point" and d_lower_val == 0.0:
+            rows = _positive_weight_rows(data_filtered, survey)
+            period_scale = (
+                rows[outcome_col].astype(float).abs().groupby(rows[time_col], observed=True).max()
+            ).to_dict()
         for i, e in enumerate(event_times_sorted):
             dy_e = dy_dict_loop[e]
             if resolved_design in ("continuous_at_zero", "continuous_near_d_lower"):
@@ -4678,6 +5181,20 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             else:
                 raise ValueError(f"Internal error: unhandled design={resolved_design!r}.")
 
+            if lone_side:
+                se_e = float("nan")
+            if resolved_design == "mass_point" and d_lower_val == 0.0:
+                # The outcomes of this horizon, the reference period and the trend.
+                used = [period_at[e], t_pre_list[-1]]
+                used += t_pre_list[-2:-1] if trends_lin else []
+                se_e = _screen_mass_point_se(
+                    screen,
+                    ("event", e),
+                    se_e,
+                    max(period_scale[p] for p in used),
+                    d_arr_full,
+                    weights_unit_full,
+                )
             t_stat_e, p_value_e, conf_int_e = safe_inference(
                 att_e, se_e, alpha=float(self.alpha), df=df_infer
             )
@@ -4688,6 +5205,10 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             ci_lo_arr[i] = float(conf_int_e[0])
             ci_hi_arr[i] = float(conf_int_e[1])
 
+        screen.warn("HeterogeneousAdoptionDiD", ("event",))
+        if bw_diags is not None and np.isfinite(att_arr).any():
+            _warn_doses(d_arr, d_lower_val, self.kernel, bw_diags, stacklevel=3)
+
         # ---- Sup-t simultaneous confidence band (weighted/survey OR
         # clustered, + cband) ----
         cband_low_arr: Optional[np.ndarray] = None
@@ -4695,7 +5216,14 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         cband_crit_value: Optional[float] = None
         cband_method_label: Optional[str] = None
         cband_n_bootstrap_eff: Optional[int] = None
-        if cband and cluster_arg is not None and n_horizons >= 1:
+        if lone_side and band_requested:
+            # Undefined like the pointwise inference; no draws are made.
+            cband_crit_value = float("nan")
+            cband_method_label = (
+                "multiplier_bootstrap" if weighted_es else "cluster_multiplier_bootstrap"
+            )
+            cband_n_bootstrap_eff = 0
+        elif cband and cluster_arg is not None and n_horizons >= 1:
             # Cluster-robust simultaneous band (Phase 2b). Route cluster= as
             # cluster-level multipliers on the per-unit IF: the raw cluster
             # Rademacher variance sum_c (sum_{i in c} psi_i)^2 equals the
@@ -4816,7 +5344,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             n_obs_per_horizon=n_obs_arr,
             alpha=float(self.alpha),
             design=resolved_design,
-            target_parameter=_TARGET_PARAMETER[resolved_design],
+            target_parameter=_target_parameter(resolved_design, d_lower_val),
             d_lower=d_lower_val,
             dose_mean=dose_mean,
             F=F,

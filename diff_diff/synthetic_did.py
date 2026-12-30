@@ -14,7 +14,9 @@ from diff_diff.bootstrap_utils import generate_rao_wu_weights
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import solve_ols
 from diff_diff.results import SyntheticDiDResults, _SyntheticDiDFitSnapshot
+from diff_diff.results_base import _calendar_match_key
 from diff_diff.utils import (
+    RoundingScreen,
     _compute_regularization,
     _sum_normalize,
     compute_sdid_estimator,
@@ -22,6 +24,7 @@ from diff_diff.utils import (
     compute_sdid_unit_weights_survey,
     compute_time_weights,
     compute_time_weights_survey,
+    outcome_scale,
     safe_inference,
     sorted_periods,
     validate_binary,
@@ -307,7 +310,12 @@ class SyntheticDiD(DifferenceInDifferences):
             categorical states the order itself (names sort alphabetically).
         post_periods : list, optional
             List of time period values that are post-treatment.
-            If None, uses the last half of periods.
+            If None, uses the last half of periods. Duplicate values are
+            removed, values are sorted by the time axis, and the result must
+            be a contiguous suffix of the observed periods (block treatment).
+            Because ``treatment`` is an ever-treated indicator, a suffix
+            that starts after the true start of treatment cannot be detected
+            automatically.
         covariates : list, optional
             List of covariate column names. Covariates are residualized
             out before computing the SDID estimator.
@@ -497,18 +505,30 @@ class SyntheticDiD(DifferenceInDifferences):
             post_periods = list(all_periods[mid:])
             pre_periods = list(all_periods[:mid])
         else:
-            post_periods = list(post_periods)
-            pre_periods = [p for p in all_periods if p not in post_periods]
+            position = {_calendar_match_key(p): i for i, p in enumerate(all_periods)}
+            given = set()
+            for p in post_periods:
+                key = _calendar_match_key(p)
+                if key not in position:
+                    raise ValueError(f"Post-period '{p}' not found in time column")
+                given.add(position[key])
+            n_pre = len(all_periods) - len(given)
+            # The labels of the data: a repeated hour given as ``datetime`` would select
+            # the wrong row.
+            post_periods = [all_periods[i] for i in sorted(given)]
+            pre_periods = list(all_periods[:n_pre])
+            if sorted(given) != list(range(n_pre, len(all_periods))):
+                raise ValueError(
+                    "post_periods must be a contiguous suffix of the time axis (block "
+                    f"treatment). Got {', '.join(map(str, post_periods))}; the last "
+                    f"{len(given)} periods are {', '.join(map(str, all_periods[n_pre:]))}. "
+                    "To study only some of the treated periods, drop the others from the data."
+                )
 
         if len(post_periods) == 0:
             raise ValueError("Must have at least one post-treatment period")
         if len(pre_periods) == 0:
             raise ValueError("Must have at least one pre-treatment period")
-
-        # Validate post_periods are in data
-        for p in post_periods:
-            if p not in all_periods:
-                raise ValueError(f"Post-period '{p}' not found in time column")
 
         # Identify treated and control units
         # Treatment indicator should be constant within unit
@@ -619,7 +639,8 @@ class SyntheticDiD(DifferenceInDifferences):
                         fpc_h = float(resolved_survey_unit.fpc[mask_h][0])
                         if fpc_h < n_h_units:
                             raise ValueError(
-                                f"FPC ({fpc_h}) in stratum {h} is less than "
+                                f"FPC ({fpc_h}) in stratum "
+                                f"{resolved_survey_unit.stratum_label(h)} is less than "
                                 f"the number of units in that stratum "
                                 f"({n_h_units}). With no explicit psu= "
                                 "column, SDID Rao-Wu treats each unit as "
@@ -970,15 +991,17 @@ class SyntheticDiD(DifferenceInDifferences):
             )
             has_nondegenerate_stratum = False
             assert w_control is not None  # always set on full-design survey
+            assert resolved_survey_unit is not None
+            stratum_label = resolved_survey_unit.stratum_label
             for h, n_t_h in zip(unique_treated_strata, treated_counts):
                 n_c_h = int(np.sum(_strata_control_eff == h))
                 if n_c_h == 0:
                     raise ValueError(
                         "Stratified-permutation placebo requires at least "
                         f"one control per stratum containing treated units; "
-                        f"stratum {h} has 0 controls and {int(n_t_h)} "
+                        f"stratum {stratum_label(h)} has 0 controls and {int(n_t_h)} "
                         "treated units. Either rebalance the panel, drop "
-                        f"stratum {h} from the design, or use "
+                        f"stratum {stratum_label(h)} from the design, or use "
                         "variance_method='bootstrap' (which supports the "
                         "same full survey design via weighted-FW + Rao-Wu "
                         "without a permutation-feasibility constraint)."
@@ -988,7 +1011,7 @@ class SyntheticDiD(DifferenceInDifferences):
                         "Stratified-permutation placebo requires at least "
                         "n_treated controls per stratum containing treated "
                         "units (for exact-count within-stratum "
-                        f"permutation); stratum {h} has {n_c_h} controls "
+                        f"permutation); stratum {stratum_label(h)} has {n_c_h} controls "
                         f"but {int(n_t_h)} treated units. Either rebalance "
                         "the panel, drop the undersupplied stratum, or use "
                         "variance_method='bootstrap' (which supports the "
@@ -1012,7 +1035,7 @@ class SyntheticDiD(DifferenceInDifferences):
                         "n_treated controls with positive survey weight "
                         "per stratum containing treated units (the "
                         "pseudo-treated mean uses survey-weighted "
-                        f"averaging); stratum {h} has {n_c_h_positive} "
+                        f"averaging); stratum {stratum_label(h)} has {n_c_h_positive} "
                         f"positive-weight controls (out of {n_c_h} total) "
                         f"but {int(n_t_h)} treated units. Either rebalance "
                         "the panel, drop the undersupplied stratum, or use "
@@ -1054,7 +1077,7 @@ class SyntheticDiD(DifferenceInDifferences):
             # front rather than silently reporting a near-zero SE.
             if not has_nondegenerate_stratum:
                 detail = ", ".join(
-                    f"stratum {h}: n_c={int(np.sum(_strata_control_eff == h))}, "
+                    f"stratum {stratum_label(h)}: n_c={int(np.sum(_strata_control_eff == h))}, "
                     f"n_c_positive={int(np.sum(w_control[_strata_control_eff == h] > 0))}, "
                     f"n_t={int(n_t_h)}"
                     for h, n_t_h in zip(unique_treated_strata, treated_counts)
@@ -1159,6 +1182,11 @@ class SyntheticDiD(DifferenceInDifferences):
                     fpc_control=_fpc_control,
                     fpc_treated=_fpc_treated,
                     lonely_psu=_lonely_psu_mode,
+                    stratum_labels=(
+                        None
+                        if resolved_survey_unit is None
+                        else resolved_survey_unit.stratum_labels
+                    ),
                 )
             else:
                 # Fixed-weight jackknife (R's synthdid Algorithm 3)
@@ -1244,7 +1272,8 @@ class SyntheticDiD(DifferenceInDifferences):
             if len(pre_fit_placebo_rmse_n) > 0:
                 # Placebo p-value (compared on the normalized scale; Y_scale
                 # is a positive constant so the ordering is unchanged).
-                n_ge = int(np.sum(pre_fit_placebo_rmse_n >= pre_fit_rmse_n))
+                # Exact fits differ only by rounding (normalized outcomes): a tie.
+                n_ge = int(np.sum(pre_fit_placebo_rmse_n >= pre_fit_rmse_n - 1e-10))
                 pre_fit_placebo_pvalue = (1.0 + n_ge) / (1.0 + len(pre_fit_placebo_rmse_n))
                 pre_fit_placebo_rmse = pre_fit_placebo_rmse_n * Y_scale
                 pre_fit_placebo_rmse.flags.writeable = False
@@ -1269,6 +1298,17 @@ class SyntheticDiD(DifferenceInDifferences):
 
         # Compute test statistics
         t_stat, p_value_analytical, conf_int = safe_inference(att, se, alpha=self.alpha)
+        # Relative to the outcome as given: covariates are taken out of it above. A control
+        # with zero survey weight counts, because the unit weights are fitted on it too.
+        weightless = (
+            set() if w_treated is None else {u for u, w in zip(treated_units, w_treated) if w <= 0}
+        )
+        raw = data[outcome][~data[unit].isin(weightless)]
+        screen = RoundingScreen(outcome_scale([raw]))
+        se, t_stat, p_value_analytical, conf_int = screen.scalar(
+            "overall", se, t_stat, p_value_analytical, conf_int
+        )
+        screen.warn("SyntheticDiD", ("overall",))
         # Empirical p-value is valid only for placebo (Algorithm 4): control
         # permutations produce draws from the null distribution, centered on 0.
         # Bootstrap draws (Algorithm 2) are resampled units centered on τ̂
@@ -1365,6 +1405,7 @@ class SyntheticDiD(DifferenceInDifferences):
         )
         # results_ was just constructed above.
         assert self.results_ is not None
+        self.results_._headline_se_withheld = bool(screen.withheld)
         # Explicit LOO granularity flag for ``get_loo_effects_df``. The
         # non-survey and pweight-only jackknife paths run unit-level LOO
         # (one estimate per unit, matching ``control_unit_ids +
@@ -1420,10 +1461,12 @@ class SyntheticDiD(DifferenceInDifferences):
         pivot = data.pivot(index=time, columns=unit, values=outcome)
 
         # Extract submatrices
-        Y_pre_control = pivot.loc[pre_periods, control_units].values
-        Y_post_control = pivot.loc[post_periods, control_units].values
-        Y_pre_treated = pivot.loc[pre_periods, treated_units].values
-        Y_post_treated = pivot.loc[post_periods, treated_units].values
+        controls = _input_boundary._labels_like(control_units, pivot.columns)
+        treated = _input_boundary._labels_like(treated_units, pivot.columns)
+        Y_pre_control = pivot.loc[pre_periods, controls].values
+        Y_post_control = pivot.loc[post_periods, controls].values
+        Y_pre_treated = pivot.loc[pre_periods, treated].values
+        Y_post_treated = pivot.loc[post_periods, treated].values
 
         return (
             Y_pre_control.astype(float),
@@ -2570,6 +2613,7 @@ class SyntheticDiD(DifferenceInDifferences):
         fpc_control: Optional[np.ndarray],
         fpc_treated: Optional[np.ndarray],
         lonely_psu: str = "remove",
+        stratum_labels: Optional[Tuple[Any, ...]] = None,
     ) -> Tuple[float, np.ndarray]:
         """PSU-level leave-one-out jackknife with stratum aggregation.
 
@@ -2875,9 +2919,11 @@ class SyntheticDiD(DifferenceInDifferences):
             # the SE is undefined; returning a finite value on the
             # remaining replicates (still multiplied by (n_h-1)/n_h) would
             # systematically under-scale variance.
+            from diff_diff.survey import _stratum_label
+
             warnings.warn(
                 "Jackknife survey SE is undefined: delete-one replicate "
-                f"for stratum {undefined_replicate_stratum} PSU "
+                f"for stratum {_stratum_label(stratum_labels, undefined_replicate_stratum)} PSU "
                 f"{undefined_replicate_psu} is not computable "
                 f"({undefined_replicate_reason}). The stratified Rust & "
                 "Rao (1996) jackknife formula requires τ̂_{(h,j)} defined "

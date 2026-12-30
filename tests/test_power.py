@@ -262,6 +262,44 @@ class TestPowerAnalysis:
         assert result_greater.mde < result_two.mde
         assert result_less.mde < result_two.mde
 
+    @pytest.mark.parametrize("alternative, sign", [("two-sided", 1), ("greater", 1), ("less", -1)])
+    @pytest.mark.parametrize("periods", [(1, 1), (3, 4)])
+    def test_mde_effect_size_has_the_stated_power(self, alternative, sign, periods):
+        """``mde`` is a size; ``effect_size`` carries the direction of the test."""
+        pa = PowerAnalysis(power=0.8, alternative=alternative)
+        design = dict(n_treated=50, n_control=60, sigma=10, n_pre=periods[0], n_post=periods[1])
+        result = pa.mde(**design)
+        assert result.mde > 0
+        assert result.effect_size == sign * result.mde
+        assert result.to_dict()["effect_size"] == result.effect_size
+        assert f"{result.effect_size:>10.4f}" in result.summary()
+        again = pa.power(effect_size=result.effect_size, **design)
+        assert again.power == pytest.approx(0.8, abs=1e-4)
+        assert again.mde == result.mde
+
+    def test_default_curve_for_a_decrease_mirrors_the_one_for_an_increase(self):
+        design = dict(n_treated=50, n_control=50, sigma=10)
+        less = PowerAnalysis(alternative="less").power_curve(**design)
+        greater = PowerAnalysis(alternative="greater").power_curve(**design)
+        np.testing.assert_array_equal(less["effect_size"], -greater["effect_size"])
+        np.testing.assert_allclose(less["power"], greater["power"], rtol=1e-12)
+        assert less["power"].is_monotonic_increasing
+        assert less["power"].iloc[0] == pytest.approx(0.05)
+        assert less["power"].iloc[-1] > 0.99
+
+    def test_a_target_below_alpha_keeps_the_direction(self):
+        """No effect meets such a target already; the curve must still show decreases."""
+        pa = PowerAnalysis(alpha=0.10, power=0.08, alternative="less")
+        curve = pa.power_curve(n_treated=50, n_control=50, sigma=1)
+        assert (curve["effect_size"].iloc[1:] < 0).all()
+        assert curve["power"].is_monotonic_increasing
+
+    def test_explicit_effect_sizes_keep_their_sign(self):
+        effects = [-5.0, 0.0, 5.0]
+        curve = PowerAnalysis(alternative="less").power_curve(50, 50, 10, effect_sizes=effects)
+        assert curve["effect_size"].tolist() == effects
+        assert curve["power"].is_monotonic_decreasing
+
     def test_one_sided_power_calculation(self):
         """Test power calculation for one-sided alternatives."""
         pa_greater = PowerAnalysis(alternative="greater")
@@ -279,6 +317,39 @@ class TestPowerAnalysis:
         result_two_neg = pa_two.power(effect_size=-0.5, n_treated=50, n_control=50, sigma=1.0)
 
         assert result_less.power > result_two_neg.power
+
+    @pytest.mark.parametrize(
+        "alternative, effect_size, expected",
+        [("less", 5.0, "negative"), ("greater", -5.0, "positive")],
+    )
+    def test_sample_size_warns_against_test_direction(self, alternative, effect_size, expected):
+        """A one-sided test has no required N for an effect of the other sign (#1335)."""
+        pa = PowerAnalysis(alternative=alternative)
+        message = rf"alternative='{alternative}'.*for a {expected} effect"
+
+        with pytest.warns(UserWarning, match=message):
+            result = pa.sample_size(effect_size=effect_size, sigma=10.0)
+        for call in (
+            lambda: pa.sample_size_curve(effect_size=effect_size, sigma=10.0),
+            lambda: pa.power(effect_size, n_treated=50, n_control=50, sigma=10.0),
+        ):
+            with pytest.warns(UserWarning, match=message) as caught:
+                call()
+            assert [w.filename for w in caught] == [__file__]
+
+        # The reported N is the one for the same size in the direction of the test.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            aligned = pa.sample_size(effect_size=-effect_size, sigma=10.0)
+            pa.power_curve(50, 50, sigma=10.0, effect_sizes=[-5.0, 5.0])
+        assert result.required_n == aligned.required_n
+
+    @pytest.mark.parametrize("effect_size", [5.0, -5.0])
+    def test_two_sided_sample_size_does_not_warn(self, effect_size):
+        """Both signs are in the direction of a two-sided test."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            PowerAnalysis().sample_size(effect_size=effect_size, sigma=10.0)
 
     def test_negative_effect_size(self):
         """Test power calculation with negative effect sizes."""
@@ -741,6 +812,21 @@ class TestVisualization:
 
         ax = plot_power_curve(df, show=False)
         assert ax is not None
+
+    @pytest.mark.parametrize("alternative, sign", [("two-sided", 1), ("greater", 1), ("less", -1)])
+    def test_mde_marker_lies_on_the_default_curve(self, alternative, sign):
+        plt = pytest.importorskip("matplotlib.pyplot")
+        from diff_diff.visualization import plot_power_curve
+
+        pa = PowerAnalysis(alternative=alternative)
+        design = dict(n_treated=50, n_control=50, sigma=10)
+        mde = pa.mde(**design)
+        ax = plot_power_curve(pa.power_curve(**design), mde=mde.effect_size, show=False)
+        ((x, y),) = ax.collections[0].get_offsets()
+        assert x == pytest.approx(sign * mde.mde)
+        assert y == pytest.approx(0.8, abs=0.01)
+        assert f"MDE = {sign * mde.mde:.3f}" in ax.get_legend_handles_labels()[1]
+        plt.close(ax.figure)
 
     def test_plot_power_curve_manual_data(self):
         """Test plotting with manual effect sizes and powers."""

@@ -227,6 +227,14 @@ With ``seed`` set, fits are reproducible with the library's deterministic
 built-in learners; a user-supplied STOCHASTIC learner must additionally be
 seeded by the user (e.g. sklearn ``random_state``).
 
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+``fit()`` and ``aggregate()``. The effects on a bad control in
+``bad_control_summary()`` are judged by the largest magnitude of the bad control.
+
 API Reference
 -------------
 
@@ -267,7 +275,7 @@ Restrictions
   into the nuisance learners; two variance lanes. Full-design TSL
   (weights/strata/PSU/FPC) switches to PSU-cohesive cross-fitting folds
   when the PSU is strictly coarser than the sampling unit (at most
-  as many folds as PSUs with a positive-weight unit) and uses
+  as many folds as PSUs with positive weight in each group-time cell) and uses
   design-based variance with ``df = n_PSU - n_strata`` t-inference: PSU
   designs get the cluster-robust survey kernel per cell, strata/FPC-only
   designs use the weighted influence-function per-cell SE with the full

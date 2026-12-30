@@ -296,6 +296,32 @@ class TestValidateDidData:
         result = validate_did_data(df, "y", "treated", "post", unit="unit", raise_on_error=False)
         assert result["valid"] is True
         assert result["summary"]["n_units"] == 2
+        assert result["warnings"] == []
+
+    @pytest.mark.parametrize(
+        "missed, n_short",
+        [([0], 1), ([0, 4, 8], 3)],  # one unit misses a period, every unit misses a different one
+    )
+    def test_unbalanced_panel_warning(self, missed, n_short):
+        """The warning counts the units that are not observed in every period."""
+        df = pd.DataFrame(
+            {
+                "y": np.arange(9.0),
+                "treated": [0, 0, 0, 1, 1, 1, 1, 1, 1],
+                "time": [1, 2, 3] * 3,
+                "unit": [1, 1, 1, 2, 2, 2, 3, 3, 3],
+            }
+        ).drop(index=missed)
+        result = validate_did_data(df, "y", "treated", "time", unit="unit", raise_on_error=False)
+        assert result["valid"] is True
+        assert len(result["warnings"]) == 1
+        assert f"{n_short} of 3 units have fewer than 3 periods" in result["warnings"][0]
+        # balance_panel() would leave nothing when no unit is complete.
+        assert ("balance_panel()" in result["warnings"][0]) == (n_short < 3)
+        # A category without rows is not a unit.
+        df["unit"] = pd.Categorical(df["unit"], categories=[1, 2, 3, 4])
+        again = validate_did_data(df, "y", "treated", "time", unit="unit", raise_on_error=False)
+        assert again["warnings"] == result["warnings"]
 
 
 class TestSummarizeDidData:
@@ -3542,6 +3568,22 @@ class TestAggregateSurvey:
     def design(self):
         return SurveyDesign(weights="wt", strata="stratum", psu="cluster")
 
+    def test_cell_n_eff_very_large_frequency_weights(self):
+        """cell_n_eff is finite when the squared sum of a cell's weights overflows."""
+        n = 28000
+        data = pd.DataFrame(
+            {
+                "state": np.repeat(["CA", "TX"], n),
+                "wt": np.full(2 * n, 5e149),
+                "y": np.tile([0.0, 1.0], n),
+            }
+        )
+        design = SurveyDesign(weights="wt", weight_type="fweight")
+        panel, _ = aggregate_survey(data, by="state", outcomes="y", survey_design=design)
+
+        assert panel["cell_n_eff"].tolist() == pytest.approx([n, n])
+        assert panel["cell_sum_w"].tolist() == pytest.approx([n * 5e149] * 2)
+
     def test_basic_aggregation(self, micro_data, design):
         """Design-weighted means should differ from simple means."""
         panel, _ = aggregate_survey(
@@ -4068,8 +4110,10 @@ class TestAggregateSurvey:
 
         rng = np.random.RandomState(99)
         rows = []
-        for state in range(4):
-            treated = 1 if state < 2 else 0
+        # Three treated states: two of them still have a baseline after the drop. With one,
+        # the standard error would be withheld (#1133).
+        for state in range(6):
+            treated = 1 if state < 3 else 0
             for period in [0, 1]:
                 te = 3.0 if (treated and period == 1) else 0.0
                 n_cell = 30
@@ -4099,7 +4143,7 @@ class TestAggregateSurvey:
             )
 
         # Non-estimable cell should be dropped from panel
-        assert len(panel) == 7  # 8 cells - 1 dropped
+        assert len(panel) == 11  # 12 cells - 1 dropped
         assert not ((panel["state"] == 0) & (panel["period"] == 0)).any()
 
         # No NaN in outcome mean or weight columns

@@ -37,7 +37,12 @@ from scipy import optimize, stats
 
 from diff_diff._base import BaseEstimator
 from diff_diff.fit_ledger import _user_helper
-from diff_diff.results_base import Diagnostic, _calendar_order, _validate_vcov_subblock
+from diff_diff.results_base import (
+    Diagnostic,
+    _calendar_order,
+    _resolve_scalar_df_survey,
+    _validate_vcov_subblock,
+)
 
 # Absolute error tolerance requested from scipy.stats.multivariate_normal.cdf
 # (randomized Genz QMC integration). SciPy >= 1.16 accepts ``rng``, so the
@@ -344,6 +349,29 @@ def _are_consecutive_whole_numbers(labels: Iterable[Any]) -> bool:
     return numbers == list(range(numbers[0], numbers[0] + len(numbers)))
 
 
+def _are_calendar_codes_with_gaps(labels: Iterable[Any]) -> bool:
+    """Whether whole numbers read as calendar codes whose differences do not count periods.
+
+    True for 202312, 202401 (89 apart, one month), False for 202401, 202402. Covers the
+    codes ``HonestDiD`` reads: months, ISO weeks and quarters of 1800 to 2200, and days.
+    """
+    from diff_diff.honest_did import _code_positions
+
+    labels = list(labels)
+    try:
+        codes = [int(label) for label in labels]
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if any(label != code for label, code in zip(labels, codes)):
+        return False
+    steps = np.diff(codes).tolist()
+    readings = [np.diff(np.array(r, dtype=object)) for r in _code_positions(codes)]
+    # Days are also read as elapsed nanoseconds.
+    return bool(readings) and all(
+        steps not in (r.tolist(), (r / _NS_PER_DAY).tolist()) for r in readings
+    )
+
+
 def _coerce_relative_times_from_reference(
     estimated_pre_periods: List[Any],
     reference_period: Any,
@@ -364,7 +392,10 @@ def _coerce_relative_times_from_reference(
     Supported regimes:
 
     - Numeric (``int`` / ``float`` / ``np.int64``): direct ``float()``
-      coercion gives the correct relative offset.
+      coercion gives the correct relative offset. Calendar codes whose
+      differences do not count periods (202312, 202401) are subtracted as
+      numbers too; the caller warns about the codes that
+      ``_are_calendar_codes_with_gaps`` recognizes.
     - Strings: read as numbers only when all periods from the tested ones to
       the reference (``calendar``, in calendar order; default the labels
       given) are consecutive whole numbers, such as years. ``"202312", "202401"`` are one month
@@ -523,6 +554,27 @@ def _extract_event_study_vcov_subblock(
         ) from e
 
     return np.asarray(es_vcov)[np.ix_(indices, indices)], "full_pre_period_vcov"
+
+
+def _refuse_undefined_survey_df(df_survey: Optional[float], p_values: Any) -> None:
+    """Refuse an event study whose survey design supports no inference (#1086).
+
+    With survey degrees of freedom of 0 (also the sentinel of a replicate design
+    whose degrees of freedom are undefined) analytical p-values are all NaN. The
+    producer keeps the standard errors of such a fit, but they can be rounding
+    residue, so an MDV computed from them has no meaning. A bootstrap can still
+    give inference; then the p-values are finite and the fit is read.
+    """
+    if df_survey is None or df_survey != 0:
+        return
+    if not np.any(np.isfinite(np.asarray(p_values, dtype=float))):
+        raise ValueError(
+            "PreTrendsPower cannot use this event study: the degrees of freedom of its "
+            "survey design are zero or undefined (as many strata as PSUs, or replicate "
+            "weights of rank one or less), so its p-values are NaN and its standard errors "
+            "support no power calculation. Use a design with more PSUs than strata, or with "
+            "more independent replicates."
+        )
 
 
 def _extract_container_vcov_subblock(
@@ -1849,6 +1901,10 @@ class PreTrendsPower(BaseEstimator):
                         "(compute_pretrends_power(results.aggregate("
                         "'event_study'), ...)) instead."
                     )
+                _refuse_undefined_survey_df(
+                    _resolve_scalar_df_survey(results),
+                    [row["p_value"] for row in results.event_study_effects.values()],
+                )
 
                 # Common-reference guard, mirroring the container branch
                 # and HonestDiD: multiple distinct cohort base event
@@ -2008,6 +2064,10 @@ class PreTrendsPower(BaseEstimator):
             from diff_diff.sun_abraham import SunAbrahamResults
 
             if isinstance(results, SunAbrahamResults):
+                _refuse_undefined_survey_df(
+                    _resolve_scalar_df_survey(results),
+                    [row["p_value"] for row in results.event_study_effects.values()],
+                )
                 # Common-reference guard (mirrors the container route). A
                 # SunAbraham fit records more than one base when some cohort
                 # was not observed at e = -1 - anticipation and is normalized
@@ -2160,6 +2220,7 @@ class PreTrendsPower(BaseEstimator):
                 "exactly once."
             )
 
+        _refuse_undefined_survey_df(surface.df_survey, surface.p_value)
         ref_rows = surface.event_time[surface.is_reference].tolist()
         if len(ref_rows) != 1:
             raise ValueError(
@@ -2286,6 +2347,23 @@ class PreTrendsPower(BaseEstimator):
                     stacklevel=3,
                 )
                 relative_times = None
+        if (
+            self.violation_type == "linear"
+            and relative_times is not None
+            and _are_calendar_codes_with_gaps([*estimated_pre_periods, ref])
+        ):
+            # Naming the labels also makes Python show the warning for each set of them.
+            names = [str(p) for p in [*estimated_pre_periods, ref]]
+            shown = ", ".join(names if len(names) <= 6 else [*names[:3], "...", *names[-2:]])
+            warnings.warn(
+                f"PreTrendsPower: the period labels {shown} look like calendar codes (such "
+                "as 202312, 202401 for months), whose differences as numbers do not count "
+                "periods. The linear violation uses these differences, so its weights and "
+                "the MDV do not describe a trend per period. Fit the event study again "
+                "with pandas.Period labels, or number the periods 0, 1, 2, ...",
+                UserWarning,
+                stacklevel=2,
+            )
         return effects, ses, vcov, n_pre, relative_times, covariance_source
 
     def _extract_container_pre_period_params(
@@ -2338,7 +2416,8 @@ class PreTrendsPower(BaseEstimator):
                 "(their surfaces carry no joint event-study covariance - "
                 "per-horizon SEs only - and ContinuousDiD's binarized "
                 "bins additionally carry no reference-period "
-                "normalization at all; see the REGISTRY EfficientDiD, "
+                "normalization unless base_period='universal'; see the "
+                "REGISTRY EfficientDiD, "
                 "ImputationDiD and ContinuousDiD Notes); "
                 "TwoStageDiDResults container "
                 "is not supported: no normalization is derived "
@@ -2356,6 +2435,10 @@ class PreTrendsPower(BaseEstimator):
                 "consumer grid (see the REGISTRY "
                 "HeterogeneousAdoptionDiD Note)."
             )
+        # StackedDiD containers are admitted with the warning below (REGISTRY,
+        # row M-024).
+        if surface.source != "StackedDiDResults":
+            _refuse_undefined_survey_df(surface.df_survey, surface.p_value)
         _producer = surface.source.replace("Results", "")
         if surface.time_scale != "relative":
             raise TypeError(

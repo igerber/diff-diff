@@ -897,6 +897,7 @@ def _compute_conley_meat(
     lag_cutoff: Optional[int] = None,
     cluster_ids: Optional[np.ndarray] = None,
     _conley_sparse: Optional[bool] = None,
+    n_coefficients: Optional[int] = None,
 ) -> np.ndarray:
     """Conley (1999) spatial HAC meat — ``scores' K scores`` for the product kernel.
 
@@ -1086,8 +1087,10 @@ def _compute_conley_meat(
     # Stata `acreg`, and this implementation use. Check both kernels.
     # ``{eigval:.2e}`` is a literal placeholder for ``_validate_meat_psd``;
     # only ``{kernel!r}`` is interpolated by the f-string here.
+    # A column after the first ``n_coefficients`` is a combination of them and adds a zero
+    # eigenvalue, which rounding can make negative.
     _validate_meat_psd(
-        meat,
+        meat[:n_coefficients, :n_coefficients],
         error_msg=(
             "Conley meat contains non-finite values; check residuals and "
             "score matrix for NaN/Inf."
@@ -1170,9 +1173,8 @@ def _compute_conley_vcov(
     # singular X'WX would otherwise flow a garbage inverse (~1e13) straight into
     # the spatial-HAC variance. `_rank_guarded_inv` truncates redundant
     # directions on the equilibrated Gram -> a finite SE on the identified
-    # subspace (NaN only at rank 0), matching the covariate IF rank-guard and the
-    # other structural bread inversions (ContinuousDiD / TwoStageDiD /
-    # SpilloverDiD). Lazy import: `linalg` imports this module, so a top-level
+    # subspace (NaN only at rank 0), matching the bread inversions of TwoStageDiD
+    # and SpilloverDiD. Lazy import: `linalg` imports this module, so a top-level
     # `from diff_diff.linalg import ...` would be circular; resolving at call time
     # is safe (linalg is already loaded by the time this runs).
     from diff_diff.linalg import _rank_guarded_inv

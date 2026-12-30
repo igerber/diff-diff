@@ -46,7 +46,7 @@ treatment-on-the-controls (Theorem 3.2).
 """
 
 import warnings
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -55,9 +55,12 @@ from scipy.optimize import linprog
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import uncovered_covariates, uncovered_message
 from diff_diff.bootstrap_utils import warn_bootstrap_failure_rate
 from diff_diff.changes_in_changes_results import ChangesInChangesResults
 from diff_diff.utils import (
+    RoundingScreen,
+    outcome_scale,
     safe_inference,
     safe_inference_batch,
     validate_binary,
@@ -225,6 +228,11 @@ _TIE_SHARE_WARN = 0.10
 # signals genuine conditional support/overlap failure (Melly-Santangelo Assumption 4).
 _ENVELOPE_SHARE_WARN = 0.10
 
+# Predicted conditional quantiles this close, relative to the terms they are the sum of,
+# are equal up to rounding. Between taus that share a fitted line they differ by up to
+# about 1e-14, between other taus by 1e-10 or more.
+_TIE_TOL = 1e-12
+
 # Minimum share of finite bootstrap replicate rows required to report SEs
 # (bootstrap_utils convention).
 _MIN_VALID_REPLICATE_SHARE = 0.5
@@ -357,7 +365,30 @@ def _design_matrix(x_cell: np.ndarray) -> np.ndarray:
     return np.column_stack([np.ones(x_cell.shape[0]), x_cell])
 
 
-def _fhat_eval(preds: np.ndarray, taus: np.ndarray, y: np.ndarray) -> np.ndarray:
+def _recentered(cells: Dict[str, np.ndarray]) -> Dict[str, np.ndarray]:
+    """The cells with covariates measured from their treated pre-period mean, in units of spread.
+
+    Conditional quantiles do not depend on a covariate's level and units, but the digits the
+    solver has left for them do.
+    """
+    center = cells["x10"].mean(axis=0)
+    reach = np.abs(np.vstack([cells[k] for k in ("x00", "x01", "x10")]) - center).max(axis=0)
+    scale = np.where(reach > 0, reach, 1.0)
+    return {k: (v - center) / scale if k.startswith("x") else v for k, v in cells.items()}
+
+
+def _rounding(design: np.ndarray, coefs: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Largest difference, per row, of predictions and outcome that is put down to rounding.
+
+    It grows with the terms of ``x'b``, which can cancel.
+    """
+    terms = (np.abs(design) @ np.abs(coefs.T)).max(axis=1)
+    return _TIE_TOL * (terms + np.abs(y))
+
+
+def _fhat_eval(
+    preds: np.ndarray, taus: np.ndarray, y: np.ndarray, rounding: Union[np.ndarray, float] = 0.0
+) -> np.ndarray:
     """quantreg ``predict.rqs(type="Fhat", stepfun=TRUE)`` evaluated at ``y``.
 
     Verbatim port of the R construction (per observation): sort the 99
@@ -367,14 +398,26 @@ def _fhat_eval(preds: np.ndarray, taus: np.ndarray, y: np.ndarray) -> np.ndarray
     0), and the convention carries a deliberate one-step lag relative to the
     "natural" CDF assignment - do not "fix" it; ranks must land exactly on the
     values qte produces because the downstream Qhat lookup is knot-exact.
+
+    Neighbouring taus often share one fitted line, more so in small cells, and
+    the line passes through observations. Predictions within ``rounding`` of the
+    next one, or of the outcome, are therefore equal: equal ones are ordered by
+    tau, like ``order`` does with exact ties, and one equal to the outcome is not
+    above it.
     """
     n_obs = y.shape[0]
+    rounding = np.broadcast_to(rounding, n_obs)
     taus_ext = np.concatenate([taus[:1], taus])
     ranks = np.empty(n_obs)
     for i in range(n_obs):
         o = np.argsort(preds[i], kind="stable")
-        yvals = np.concatenate([taus_ext[:1], taus_ext[o]])
-        ranks[i] = yvals[np.searchsorted(preds[i][o], y[i], side="right")]
+        knots = preds[i][o]
+        below = np.searchsorted(knots, y[i] + rounding[i], side="right")
+        if below == 0:
+            ranks[i] = taus_ext[0]
+            continue
+        tied = np.concatenate([[0], np.cumsum(np.diff(knots) > rounding[i])])
+        ranks[i] = taus_ext[o[tied == tied[below - 1]].max()]
     return ranks
 
 
@@ -439,6 +482,20 @@ def _qdid_point(cells: Dict[str, np.ndarray], quantiles: np.ndarray) -> Tuple[fl
     return att, q1 - q0
 
 
+def _uncovered(
+    cells: Dict[str, np.ndarray], covariates: Optional[List[str]] = None
+) -> Optional[Tuple[str, ...]]:
+    """Covariates of the treated pre-period rows that a comparison cell does not cover.
+
+    Both quantile-regression fits of the comparison group are evaluated at the
+    treated pre-period rows, so each of the two cells has to cover them.
+    """
+    found: List[str] = []
+    for key in ("x00", "x01"):
+        found.extend(uncovered_covariates(cells["x10"], cells[key], covariates) or ())
+    return tuple(dict.fromkeys(found)) or None
+
+
 def _cic_point_cov(
     cells: Dict[str, np.ndarray], quantiles: np.ndarray
 ) -> Optional[Tuple[float, np.ndarray, np.ndarray, np.ndarray]]:
@@ -456,8 +513,12 @@ def _cic_point_cov(
     Returns ``(att, qte, y0t_sorted, envelope_flags)`` - the flags mark
     observations outside their conditional quantile envelope for the
     fit-level support diagnostic (ignored by the bootstrap) - or ``None``
-    when any quantile-regression LP fails.
+    when any quantile-regression LP fails or a comparison cell does not cover
+    the treated covariates.
     """
+    if _uncovered(cells) is not None:
+        return None
+    cells = _recentered(cells)
     coefs00 = _rq_fit(cells["y00"], cells["x00"], _QR_TAU_GRID)
     coefs01 = _rq_fit(cells["y01"], cells["x01"], _QR_TAU_GRID)
     if coefs00 is None or coefs01 is None:
@@ -465,12 +526,15 @@ def _cic_point_cov(
     x10_design = _design_matrix(cells["x10"])
     preds00 = x10_design @ coefs00.T
     preds01 = x10_design @ coefs01.T
-    ranks = _fhat_eval(preds00, _QR_TAU_GRID, cells["y10"])
+    rounding = _rounding(x10_design, coefs00, cells["y10"])
+    ranks = _fhat_eval(preds00, _QR_TAU_GRID, cells["y10"], rounding)
     y0t = _qhat_eval(preds01, _QR_TAU_GRID, ranks)
     att = float(np.mean(cells["y11"]) - np.mean(y0t))
     y0t_sorted = np.sort(y0t)
     qte = _quantile_type1(cells["y11"], quantiles) - _quantile_type1(y0t_sorted, quantiles)
-    envelope_flags = (cells["y10"] < preds00.min(axis=1)) | (cells["y10"] >= preds00.max(axis=1))
+    envelope_flags = (cells["y10"] < preds00.min(axis=1) - rounding) | (
+        cells["y10"] >= preds00.max(axis=1) - rounding
+    )
     return att, qte, y0t_sorted, envelope_flags
 
 
@@ -486,8 +550,12 @@ def _qdid_point_cov(
     Asymmetric quantile types, ported verbatim (qte wart, REGISTRY Note):
     ``q1`` uses R's DEFAULT type-7 on the treated post-period sample while
     ``q0`` is the type-1 quantile of the imputed sample (via ``quantile.ecdf``
-    in R, which reconstructs the sample exactly).
+    in R, which reconstructs the sample exactly). ``None`` as for
+    :func:`_cic_point_cov`.
     """
+    if _uncovered(cells) is not None:
+        return None
+    cells = _recentered(cells)
     coefs00 = _rq_fit(cells["y00"], cells["x00"], _QR_TAU_GRID)
     coefs01 = _rq_fit(cells["y01"], cells["x01"], _QR_TAU_GRID)
     coefs10 = _rq_fit(cells["y10"], cells["x10"], _QR_TAU_GRID)
@@ -497,7 +565,8 @@ def _qdid_point_cov(
     preds10 = x10_design @ coefs10.T
     preds01 = x10_design @ coefs01.T
     preds00 = x10_design @ coefs00.T
-    ranks = _fhat_eval(preds10, _QR_TAU_GRID, cells["y10"])
+    rounding = _rounding(x10_design, coefs10, cells["y10"])
+    ranks = _fhat_eval(preds10, _QR_TAU_GRID, cells["y10"], rounding)
     y0t = (
         cells["y10"]
         + _qhat_eval(preds01, _QR_TAU_GRID, ranks)
@@ -714,7 +783,8 @@ def _bootstrap_replicates(
     rows, and the covariate point functions refit every per-cell quantile
     regression inside each replicate (qte's ``bootiter`` re-runs the whole
     estimator). Replicates with an empty cell - or, on the covariate path, a
-    failed quantile-regression LP - produce a NaN row rather than an
+    failed quantile-regression LP or a comparison cell that does not cover the
+    treated covariates - produce a NaN row rather than an
     exception. The RNG draw sequence is identical with and without covariates
     (the quantile regressions consume no randomness), preserving seed
     determinism.
@@ -778,41 +848,54 @@ def _bootstrap_inference(
     qte_hat: np.ndarray,
     n_bootstrap: int,
     context: str,
-) -> Tuple[float, np.ndarray, float, int]:
+    screen: RoundingScreen,
+) -> Tuple[float, np.ndarray, float, int, np.ndarray]:
     """SEs and the sup-t critical value from the replicate matrix (qte conventions).
 
-    Returns ``(att_se, qte_ses, sup_t_crit, n_valid)``. SEs are SDs over finite
+    Returns ``(att_se, qte_ses, sup_t_crit, n_valid, band_scale)``; the uniform band is
+    ``qte +/- sup_t_crit * band_scale``. SEs are SDs over finite
     replicate rows (R ``sd``, ddof=1); if fewer than half the rows are finite,
     all SEs and the critical value are NaN (bootstrap_utils gate). The sup-t
     critical value ports qte's computeSE: an IQR-based scale ``sigmahalf`` per
     quantile column (type-1 quantiles; SD floored at 1e-9 as fallback when any
     column IQR is zero) and the hard-coded 0.95 type-1 quantile of the sup
     statistics - independent of ``alpha`` by construction (qte parity).
+
+    ``screen`` withholds SEs at the rounding level of the outcome, labelled by
+    column. Such a quantile takes no part in the critical value, but its IQR still
+    decides between the two scales, so withholding it does not change the others'.
     """
     finite_rows = np.all(np.isfinite(replicates), axis=1)
     n_valid = int(np.count_nonzero(finite_rows))
     warn_bootstrap_failure_rate(n_valid, n_bootstrap, context)
     if n_valid < max(2, _MIN_VALID_REPLICATE_SHARE * n_bootstrap):
         k = replicates.shape[1] - 1
-        return np.nan, np.full(k, np.nan), np.nan, n_valid
+        return np.nan, np.full(k, np.nan), np.nan, n_valid, np.full(k, np.nan)
 
     good = replicates[finite_rows]
     with np.errstate(divide="ignore", invalid="ignore"):
-        ses = np.std(good, axis=0, ddof=1)
+        computed = np.std(good, axis=0, ddof=1)
+        ses = screen.se(
+            computed, [("overall", None)] + [("quantile", j) for j in range(qte_hat.size)]
+        )
         att_se = float(ses[0])
         qte_ses = ses[1:]
 
+        kept = ~np.isnan(qte_ses)
+        if not kept.any():
+            return att_se, qte_ses, np.nan, n_valid, np.full(qte_hat.size, np.nan)
         qte_cols = good[:, 1:]
         z_iqr = stats.norm.ppf(0.75) - stats.norm.ppf(0.25)
         q75 = np.array([_quantile_type1(np.sort(col), np.array([0.75]))[0] for col in qte_cols.T])
         q25 = np.array([_quantile_type1(np.sort(col), np.array([0.25]))[0] for col in qte_cols.T])
         sigmahalf = (q75 - q25) / z_iqr
         if np.any(sigmahalf == 0):
-            sigmahalf = np.maximum(qte_ses, 1e-9)
-        sup_stats = np.max(np.abs(qte_cols - qte_hat[None, :]) / sigmahalf[None, :], axis=1)
+            sigmahalf = np.maximum(computed[1:], 1e-9)
+        sup_stats = np.abs(qte_cols - qte_hat[None, :]) / sigmahalf[None, :]
+        sup_stats = np.max(sup_stats[:, kept], axis=1)
         sup_t_crit = float(_quantile_type1(np.sort(sup_stats), np.array([0.95]))[0])
 
-    return att_se, qte_ses, sup_t_crit, n_valid
+    return att_se, qte_ses, sup_t_crit, n_valid, sigmahalf
 
 
 # =============================================================================
@@ -1024,10 +1107,25 @@ def _fit_distributional(
         "solver did not converge). This typically indicates degenerate or collinear "
         "covariates; check the covariate design within each 2x2 cell."
     )
-    if kind == "cic":
+    uncovered = _uncovered(cells, covariates) if covariates is not None else None
+    if uncovered is not None:
+        warnings.warn(
+            uncovered_message(
+                estimator_name,
+                [(None, uncovered)],
+                "Each comparison cell (before and after treatment) has to cover the "
+                "treated units observed before treatment.",
+            ),
+            UserWarning,
+            stacklevel=3,
+        )
+    point_fn: Callable[..., Any]
+    if uncovered is not None:
+        att, qte = np.nan, np.full(quantiles.shape[0], np.nan)
+    elif kind == "cic":
         if covariates is None:
             att, qte, _ = _cic_point(cells, quantiles)
-            point_fn: Callable[..., Any] = _cic_point
+            point_fn = _cic_point
         else:
             cic_cov = _cic_point_cov(cells, quantiles)
             if cic_cov is None:
@@ -1050,7 +1148,8 @@ def _fit_distributional(
 
     # ---- bootstrap ----------------------------------------------------------
     n_valid = 0
-    if est.n_bootstrap > 0:
+    screen = RoundingScreen(outcome_scale([y]))
+    if est.n_bootstrap > 0 and uncovered is None:
         rng = np.random.default_rng(est.seed)
         replicates = _bootstrap_replicates(
             point_fn, y, g, t, unit_ids, est.panel, est.n_bootstrap, quantiles, rng, X=X
@@ -1058,13 +1157,14 @@ def _fit_distributional(
         # sup_t_crit is computed over ALL grid columns BEFORE the interior-range
         # NaN overwrite below (qte has no interior guard; excluding guarded
         # columns from the sup statistic would silently change c).
-        att_se, qte_ses, sup_t_crit, n_valid = _bootstrap_inference(
-            replicates, qte, est.n_bootstrap, context
+        att_se, qte_ses, sup_t_crit, n_valid, band_scale = _bootstrap_inference(
+            replicates, qte, est.n_bootstrap, context, screen
         )
     else:
         att_se = np.nan
         qte_ses = np.full(quantiles.shape[0], np.nan)
         sup_t_crit = np.nan
+        band_scale = qte_ses
 
     # ---- inference assembly ---------------------------------------------------
     # Joint-NaN contract: an invalid SE (non-finite or <= 0, e.g. a degenerate
@@ -1080,6 +1180,7 @@ def _fit_distributional(
     # q_lower = q_upper = NaN and the exterior mask below would evaluate
     # ALL-TRUE (NaN comparisons are False), silently NaN-ing every quantile's
     # inference. qte applies no interior guard on the covariate path.
+    exterior = np.zeros(quantiles.shape[0], dtype=bool)
     if kind == "cic" and covariates is None:
         exterior = ~((quantiles > q_lower) & (quantiles < q_upper))
         if np.any(exterior):
@@ -1098,6 +1199,13 @@ def _fit_distributional(
             p_values[exterior] = np.nan
             ci_lo[exterior] = np.nan
             ci_hi[exterior] = np.nan
+
+    screen.withheld = [  # an exterior quantile has its own warning
+        (what, None if what == "overall" else round(float(quantiles[j]), 4))
+        for what, j in screen.withheld
+        if what == "overall" or not exterior[j]
+    ]
+    screen.warn(estimator_name, ("overall", "quantile"))
 
     quantile_effects = pd.DataFrame(
         {
@@ -1121,6 +1229,7 @@ def _fit_distributional(
         q_lower=q_lower,
         q_upper=q_upper,
         sup_t_crit=sup_t_crit,
+        _band_scale=band_scale,
         n_obs=len(frame),
         cell_sizes={
             "control_pre": int(cells["y00"].size),
@@ -1136,6 +1245,7 @@ def _fit_distributional(
         alpha=est.alpha,
         covariates=list(covariates) if covariates is not None else None,
     )
+    results._headline_se_withheld = ("overall", None) in screen.withheld
     est.results_ = results
     est.is_fitted_ = True
     return results

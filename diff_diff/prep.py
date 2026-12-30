@@ -38,6 +38,7 @@ from diff_diff.survey import (
     _compute_if_variance_fast,
     _precompute_psu_scaffolding,
     _PsuScaffolding,
+    _warn_lonely_implicit_psu,
     compute_replicate_if_variance,
     compute_survey_if_variance,
 )
@@ -561,13 +562,18 @@ def validate_did_data(
             )
 
         # Check panel balance
-        periods_per_unit = data.groupby(unit)[time].nunique()
-        if periods_per_unit.min() != periods_per_unit.max():
-            warnings.append(
-                f"Unbalanced panel detected. Units have between "
-                f"{periods_per_unit.min()} and {periods_per_unit.max()} periods. "
-                "Consider using balance_panel() to balance the data."
+        periods_per_unit = data.groupby(unit, observed=True)[time].nunique()
+        n_periods = data[time].nunique()
+        n_short = (periods_per_unit < n_periods).sum()
+        if n_short > 0:
+            message = (
+                f"Unbalanced panel detected. {n_short} of {len(periods_per_unit)} units have "
+                f"fewer than {n_periods} periods."
             )
+            # By default balance_panel() keeps the complete units only.
+            if n_short < len(periods_per_unit):
+                message += " Consider using balance_panel() to balance the data."
+            warnings.append(message)
 
     valid = len(errors) == 0
 
@@ -1711,6 +1717,7 @@ def aggregate_survey(
         replace(survey_design, lonely_psu=lonely_psu) if lonely_psu else survey_design
     )
     full_resolved = effective_design.resolve(data)
+    _warn_lonely_implicit_psu(full_resolved)
 
     # Precompute stratum/PSU scaffolding once per design.  Amortizes
     # per-cell pandas groupby + np.unique + stratum FPC lookup that
@@ -1770,8 +1777,11 @@ def aggregate_survey(
         # Cell-level statistics (Kish ESS is a property of the cell)
         cell_w = full_resolved.weights[cell_mask]
         sum_w = float(np.sum(cell_w))
-        sum_w2 = float(np.sum(cell_w**2))
-        cell_n_eff = (sum_w**2 / sum_w2) if sum_w2 > 0 else 0.0
+        # Relative to the largest weight, so that squares of extreme weights stay finite
+        w_max = float(np.max(cell_w, initial=0.0))
+        relative = cell_w / w_max if w_max > 0 else cell_w
+        sum_rel2 = float(np.sum(relative**2))
+        cell_n_eff = float(np.sum(relative)) ** 2 / sum_rel2 if sum_rel2 > 0 else 0.0
 
         # Build row dict with grouping columns
         row: Dict[str, Any] = {}

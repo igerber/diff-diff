@@ -120,6 +120,7 @@ _NEXT_RELEASE = {
     (4, 1): "4.2",
     (4, 2): "4.3",
     (4, 3): "4.4",
+    (4, 4): "4.5",
 }
 
 # Section-8 vocabulary predicate (Duty A). Every param/field rename token in
@@ -1325,6 +1326,13 @@ CONSUMER_ALLOWLIST = {
     ("estimator", "diff_diff/fit_ledger.py"): (
         'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
     ),
+    ("estimator", "diff_diff/design.py"): (
+        "the fit ledger's record of the locked fit holds the estimator INSTANCE, "
+        "not a read of CiC's results field"
+    ),
+    ("estimator", "diff_diff/_ledger_report.py"): (
+        'FitLedger entry kind value "estimator", not a read of CiC\'s results field'
+    ),
     ("estimator", "diff_diff/utils.py"): (
         "validate_covariate_names' estimator= LABEL parameter (default "
         '"estimator"), unrelated to the renamed field'
@@ -1505,9 +1513,6 @@ CONSUMER_ALLOWLIST = {
     ("group", "diff_diff/diagnostic_report.py"): (
         "getattr reads of GroupTimeEffect's SURVIVING CS-notation group field, "
         "not the dCDH unit-id kwarg"
-    ),
-    ("group", "docs/methodology/papers/borusyak-jaravel-spiess-2024-review.md"): (
-        "partition/estimand math prose, not the dCDH unit-id kwarg"
     ),
     ("group", "docs/methodology/papers/chen-santanna-xie-2025-review.md"): (
         "parallel-trends assumption math (G=g conditioning), not the dCDH kwarg"

@@ -77,6 +77,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from diff_diff import _input_boundary
 from diff_diff.bootstrap_utils import (
     _psu_strata,
     _stratified_fpc_fractions,
@@ -89,6 +90,7 @@ from diff_diff.had import (
     _aggregate_unit_weights,
     _infer_aggregate_mode,
     _json_safe_scalar,
+    _remove_trend,
     _resolve_unit_survey_domain,
     _validate_had_panel,
     _validate_had_panel_event_study,
@@ -474,7 +476,7 @@ class StuteJointResult(Diagnostic):
     design matrix ``[1, D]``). Both wrappers accept a ``trends_lin:
     bool = False`` keyword-only flag: when ``True``, applies
     paper Eq 17 / Eq 18 linear-trend detrending before the joint CvM
-    using per-group slope ``Y[g, F-1] - Y[g, F-2]``.
+    using the per-group slope between the last two pre-periods.
 
     Attributes
     ----------
@@ -1431,7 +1433,10 @@ def _compose_verdict(
         which = ",".join(
             name for name, rejected in (("Stute", stute_rej), ("Yatchew", yatchew_rej)) if rejected
         )
-        reasons.append(f"linearity rejected - heterogeneity bias ({which})")
+        reasons.append(
+            f"linearity rejected - outcome changes are not linear in dose "
+            f"(heterogeneous effects or nonlinear trends) ({which})"
+        )
 
     # Unresolved steps: QUG is required; step 3 requires at least one
     # conclusive linearity test.
@@ -2744,6 +2749,7 @@ def _compose_verdict_event_study(
     qug: QUGTestResults,
     pretrends_joint: Optional[StuteJointResult],
     homogeneity_joint: Optional[StuteJointResult],
+    trends_lin: bool = False,
 ) -> str:
     """Build the event-study :class:`HADPretestReport` verdict.
 
@@ -2774,6 +2780,10 @@ def _compose_verdict_event_study(
        ``"inconclusive - ..."``.
     3. All required steps conclusive and none reject → admissible
        fail-to-reject string (Section 4 coverage).
+
+    With ``trends_lin=True`` the joint tests check trend-adjusted outcomes,
+    so the verdict speaks about TWFE with unit-specific linear trends
+    (paper Eq. 17), never about TWFE without them.
     """
     qug_ok = bool(np.isfinite(qug.p_value))
     pretrends_ok = pretrends_joint is not None and bool(np.isfinite(pretrends_joint.p_value))
@@ -2785,13 +2795,20 @@ def _compose_verdict_event_study(
         homogeneity_joint is not None and homogeneity_ok and bool(homogeneity_joint.reject)
     )
 
+    net_of_trends = " net of unit-specific linear trends" if trends_lin else ""
+
     reasons = []
     if qug_rej:
         reasons.append("support infimum rejected - continuous_at_zero design invalid (QUG)")
     if pretrends_rej:
-        reasons.append("joint pre-trends rejected - assumption 7 violated (joint Stute)")
+        reasons.append(
+            f"joint pre-trends rejected - assumption 7{net_of_trends} violated (joint Stute)"
+        )
     if homogeneity_rej:
-        reasons.append("joint linearity rejected - heterogeneity bias (joint Stute)")
+        reasons.append(
+            f"joint linearity rejected - outcome changes{net_of_trends} are not linear in dose "
+            f"(heterogeneous effects or nonlinear trends) (joint Stute)"
+        )
 
     unresolved = []
     if not qug_ok:
@@ -2814,6 +2831,12 @@ def _compose_verdict_event_study(
     if unresolved:
         return "inconclusive - " + "; ".join(unresolved)
 
+    if trends_lin:
+        return (
+            "QUG, joint pre-trends, and joint linearity diagnostics "
+            "fail-to-reject (TWFE with unit-specific linear trends admissible under "
+            "Section 4 assumptions; TWFE without them not tested)"
+        )
     return (
         "QUG, joint pre-trends, and joint linearity diagnostics "
         "fail-to-reject (TWFE admissible under Section 4 assumptions)"
@@ -3530,20 +3553,20 @@ def joint_pretrends_test(
         of ``fpc`` and singleton strata.
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper Eq 17 / Eq 18 linear-trend
-        detrending: per-group slope estimated as ``Y[g, base] -
-        Y[g, base - 1]`` and subtracted from each pre-period horizon's
-        outcome evolution as ``(t - base) × slope``. Mirrors R
+        detrending: per-group slope estimated as the outcome change
+        between the last two pre-periods divided by the time between them,
+        and subtracted from each pre-period horizon's outcome evolution as
+        ``(t - base) × slope``. Time is the difference of numeric period
+        labels (R counts periods); dates and ordered categoricals raise
+        ``TypeError``, so number the periods first. Mirrors R
         ``DIDHAD::did_had(..., trends_lin=TRUE)`` on its joint Stute
         pre-trends surface (paper Section 5.2 Pierce-Schott
         application). **Requires** ``base_period`` to equal the last
-        validated pre-period (``t_pre_list[-1]``, i.e. the canonical
-        ``F-1`` anchor). Direct callers passing a non-terminal base
-        get a ``ValueError`` — Eq 17 / R both anchor at ``F-1`` and
-        any other anchor would compute a different slope and
-        detrending. The previous validated pre-period
-        (``t_pre_list[-2]``, ``F-2``) must also be present so the
-        slope is identified. The "consumed" placebo at ``F-2`` is
-        dropped from ``pre_periods`` explicitly (its detrended
+        validated pre-period, where Eq 17 and R both anchor. Direct
+        callers passing an earlier base get a ``ValueError``: it would
+        give a different slope and detrending. A second pre-period is
+        needed to identify the slope. The "consumed" placebo at the
+        second-last pre-period is dropped from ``pre_periods`` explicitly (its detrended
         residual is mechanically zero by construction); a
         ``UserWarning`` fires when the filter triggers. If
         ``pre_periods`` becomes empty after the drop, raises
@@ -3556,6 +3579,10 @@ def joint_pretrends_test(
     -------
     StuteJointResult with ``null_form = "mean_independence"``.
     """
+    if trends_lin and survey_design is None and _input_boundary.n_periods(data, time) > 2:
+        # The trend is label arithmetic, so the time clauses of the input contract hold.
+        # The settings left out here are refused below, with their own message.
+        data = _input_boundary.check_inputs(data, owner="joint_pretrends_test", labels=(time,))
     return _joint_pretrends_test_core(
         data,
         outcome=outcome,
@@ -3682,7 +3709,7 @@ def _joint_pretrends_test_core(
         raise ValueError(
             f"joint_pretrends_test(trends_lin=True) requires a panel "
             f"with at least 3 distinct time periods so the per-group "
-            f"slope Y[g, base] - Y[g, base - 1] is identified. Got "
+            f"slope between the last two pre-periods is identified. Got "
             f"n_periods={n_periods}."
         )
     data_filtered: pd.DataFrame = data
@@ -3709,7 +3736,7 @@ def _joint_pretrends_test_core(
                 f"pre-period set {list(t_pre_list)!r} (periods before "
                 f"first-treatment period F={F_val!r}). For the HAD "
                 f"pre-trends workflow, base_period must be a pre-period "
-                f"anchor (typically the last pre-period, F-1)."
+                f"anchor (typically the last pre-period)."
             )
         not_pre = [t for t in pre_periods if t not in t_pre_list]
         if not_pre:
@@ -3731,8 +3758,8 @@ def _joint_pretrends_test_core(
             raise ValueError(
                 f"joint_pretrends_test(trends_lin=True) requires "
                 f"base_period to equal the last validated pre-period "
-                f"({t_pre_list[-1]!r}, the canonical Eq 17 anchor "
-                f"F-1). Got base_period={base_period!r}. Anchoring at "
+                f"({t_pre_list[-1]!r}, the canonical Eq 17 "
+                f"anchor). Got base_period={base_period!r}. Anchoring at "
                 f"any other pre-period would compute a different "
                 f"slope and detrending that does not match paper "
                 f"Eq 17 / Eq 18 or R DIDHAD::did_had(trends_lin=TRUE)."
@@ -3741,10 +3768,8 @@ def _joint_pretrends_test_core(
         # (consumed-placebo drop) consolidated:
         # base_minus_1_period = t_pre_list[-2] (= F-2, the validated
         # observed pre-period immediately before F-1). Using
-        # t_pre_list ensures correctness on ordered-categorical panels
-        # with unused intermediate levels (the validator's t_pre_list
-        # is built from observed contiguous pre-periods, not from the
-        # full dtype's category list). Then drop t_pre_list[-2] from
+        # t_pre_list ensures correctness on panels with gaps between
+        # periods (it is built from observed pre-periods). Then drop t_pre_list[-2] from
         # pre_periods if present (the consumed placebo whose detrended
         # residual is mechanically zero).
         if trends_lin:
@@ -3752,7 +3777,7 @@ def _joint_pretrends_test_core(
                 raise ValueError(
                     f"joint_pretrends_test(trends_lin=True) requires "
                     f"at least 2 validated pre-periods so the per-"
-                    f"group slope Y[g, F-1] - Y[g, F-2] is identified. "
+                    f"group slope between the last two is identified. "
                     f"Got t_pre_list={list(t_pre_list)!r}."
                 )
             base_minus_1_period = t_pre_list[-2]
@@ -3760,8 +3785,8 @@ def _joint_pretrends_test_core(
                 warnings.warn(
                     f"joint_pretrends_test(trends_lin=True): dropping "
                     f"period {base_minus_1_period!r} from pre_periods "
-                    f"— it is the 'consumed' placebo (the F-2 → F-1 "
-                    f"evolution used by the per-group slope "
+                    f"- it is the 'consumed' placebo (the second-last "
+                    f"pre-period, used by the per-group slope "
                     f"estimator), so under trends_lin its detrended "
                     f"residual is mechanically zero. R's "
                     f"`did_had(trends_lin=TRUE)` reduces max placebo "
@@ -3776,7 +3801,7 @@ def _joint_pretrends_test_core(
                 raise ValueError(
                     f"joint_pretrends_test(trends_lin=True): no testable "
                     f"placebo horizons remain after dropping the consumed "
-                    f"placebo at base_period - 1 = {base_minus_1_period!r}. "
+                    f"placebo at the second-last pre-period {base_minus_1_period!r}. "
                     f"Pass at least one earlier observed pre-period when "
                     f"using trends_lin=True."
                 )
@@ -3828,36 +3853,20 @@ def _joint_pretrends_test_core(
             raise ValueError(
                 f"joint_pretrends_test(trends_lin=True): NaN value(s) "
                 f"in outcome at base_period={base_period!r} or "
-                f"base_period-1={base_minus_1_period!r}. The slope "
+                f"the second-last pre-period {base_minus_1_period!r}. The slope "
                 f"estimator requires complete observations at both "
                 f"periods for every unit."
             )
-        slope = wide_y[base_period].to_numpy(dtype=np.float64) - wide_y[
+        change = wide_y[base_period].to_numpy(dtype=np.float64) - wide_y[
             base_minus_1_period
         ].to_numpy(dtype=np.float64)
-        # PR #392 R4 P0: build the detrending rank from OBSERVED
-        # periods (on data_filtered), not from the full categorical
-        # dtype. Otherwise unused intermediate categorical levels
-        # silently change the (t - base) multiplier and corrupt the
-        # joint statistic. Mirrors HAD.fit's
-        # `_aggregate_multi_period_first_differences` convention which
-        # uses `sorted(t_pre_list + t_post_list, ...)` for the
-        # event-time rank.
-        observed_rank = {
-            p: i
-            for i, p in enumerate(
-                sorted(
-                    set(data_filtered[time_col].unique()),
-                    key=lambda p: period_rank[p],
-                )
-            )
-        }
-        base_rank_observed = observed_rank[base_period]
+        # The caller's entry check has refused labels that are not whole numbers.
+        pre_gap = int(base_period) - int(base_minus_1_period)
         # Apply detrending in place to remaining dy_by_horizon entries.
         for t in pre_periods_effective:
             label = str(t)
-            delta = observed_rank[t] - base_rank_observed  # < 0 for pre-periods
-            dy_by_horizon[label] = dy_by_horizon[label] - delta * slope
+            elapsed = int(t) - int(base_period)  # < 0 for pre-periods
+            dy_by_horizon[label] = _remove_trend(dy_by_horizon[label], change, elapsed, pre_gap)
 
     weights_unit, resolved_unit, domain = _resolve_pretest_unit_weights(
         data_filtered,
@@ -3960,18 +3969,17 @@ def joint_homogeneity_test(
         :func:`joint_pretrends_test`.
     trends_lin : bool, default False, keyword-only
         When ``True``, applies paper page-32 linear-trend detrending:
-        per-group slope estimated as ``Y[g, base] - Y[g, base - 1]``
-        and applied to each post-period horizon's outcome evolution as
+        per-group slope between the last two pre-periods, applied to
+        each post-period horizon's outcome evolution as
         ``(t - base) × slope`` (forward extrapolation into post). Same
-        slope estimator as :func:`joint_pretrends_test`. Mirrors R
+        slope estimator and time unit as :func:`joint_pretrends_test`.
+        Mirrors R
         ``DIDHAD::did_had(..., trends_lin=TRUE)`` on its joint
         homogeneity surface (paper Section 4.3, Pierce-Schott p=0.40
         anchor). **Requires** ``base_period`` to equal the last
-        validated pre-period (``t_pre_list[-1]``, the canonical
-        ``F-1`` anchor) AND ``F-2`` to be present in the panel so
-        the slope is identified. Direct callers passing a non-
-        terminal base get a ``ValueError`` — Eq 17 / R both anchor
-        at ``F-1``. Mutually exclusive with survey weighting; raises
+        validated pre-period, where Eq 17 and R both anchor, and a
+        second pre-period, so that the slope is identified. Direct
+        callers passing an earlier base get a ``ValueError``. Mutually exclusive with survey weighting; raises
         ``NotImplementedError`` if combined. Default ``False``
         applies no detrending.
 
@@ -3979,6 +3987,9 @@ def joint_homogeneity_test(
     -------
     StuteJointResult with ``null_form = "linearity"``.
     """
+    if trends_lin and survey_design is None and _input_boundary.n_periods(data, time) > 2:
+        # As in joint_pretrends_test.
+        data = _input_boundary.check_inputs(data, owner="joint_homogeneity_test", labels=(time,))
     return _joint_homogeneity_test_core(
         data,
         outcome=outcome,
@@ -4091,7 +4102,7 @@ def _joint_homogeneity_test_core(
         raise ValueError(
             f"joint_homogeneity_test(trends_lin=True) requires a "
             f"panel with at least 3 distinct time periods so the "
-            f"per-group slope Y[g, base] - Y[g, base - 1] is "
+            f"per-group slope between the last two pre-periods is "
             f"identified. Got n_periods={n_periods}."
         )
     base_minus_1_period_validated: Any = None  # set inside validator block under trends_lin
@@ -4117,7 +4128,7 @@ def _joint_homogeneity_test_core(
                 f"pre-period set {list(t_pre_list)!r} (periods before "
                 f"first-treatment period F={F_val!r}). For the HAD "
                 f"homogeneity workflow, base_period must be a pre-period "
-                f"anchor (typically the last pre-period, F-1)."
+                f"anchor (typically the last pre-period)."
             )
         not_post = [t for t in post_periods if t not in t_post_list]
         if not_post:
@@ -4134,8 +4145,8 @@ def _joint_homogeneity_test_core(
             raise ValueError(
                 f"joint_homogeneity_test(trends_lin=True) requires "
                 f"base_period to equal the last validated pre-period "
-                f"({t_pre_list[-1]!r}, the canonical Eq 17 anchor "
-                f"F-1). Got base_period={base_period!r}. Anchoring at "
+                f"({t_pre_list[-1]!r}, the canonical Eq 17 "
+                f"anchor). Got base_period={base_period!r}. Anchoring at "
                 f"any other pre-period would compute a different "
                 f"slope and detrending that does not match paper "
                 f"Eq 17 / page 32 or R DIDHAD::did_had(trends_lin=TRUE)."
@@ -4144,7 +4155,7 @@ def _joint_homogeneity_test_core(
             raise ValueError(
                 f"joint_homogeneity_test(trends_lin=True) requires "
                 f"at least 2 validated pre-periods so the per-group "
-                f"slope Y[g, F-1] - Y[g, F-2] is identified. Got "
+                f"slope between the last two is identified. Got "
                 f"t_pre_list={list(t_pre_list)!r}."
             )
         # Capture the validator's predecessor for downstream use.
@@ -4194,10 +4205,7 @@ def _joint_homogeneity_test_core(
     if trends_lin:
         # PR #392 R3 P1: use the validator's t_pre_list[-2] as the
         # predecessor (captured above as base_minus_1_period_validated).
-        # This is robust to ordered-categorical panels with unused
-        # intermediate levels because the validator builds t_pre_list
-        # from observed contiguous pre-periods, not the full dtype
-        # category list.
+        # It is an observed period also on panels with gaps between periods.
         base_minus_1_period_h = base_minus_1_period_validated
         slope_subset_h = data_filtered[
             data_filtered[time_col].isin([base_period, base_minus_1_period_h])
@@ -4208,30 +4216,19 @@ def _joint_homogeneity_test_core(
             raise ValueError(
                 f"joint_homogeneity_test(trends_lin=True): NaN value(s) "
                 f"in outcome at base_period={base_period!r} or "
-                f"base_period-1={base_minus_1_period_h!r}. The slope "
+                f"the second-last pre-period {base_minus_1_period_h!r}. The slope "
                 f"estimator requires complete observations at both "
                 f"periods for every unit."
             )
-        slope_h = wide_y_h[base_period].to_numpy(dtype=np.float64) - wide_y_h[
+        change_h = wide_y_h[base_period].to_numpy(dtype=np.float64) - wide_y_h[
             base_minus_1_period_h
         ].to_numpy(dtype=np.float64)
-        # PR #392 R4 P0: build the detrending rank from OBSERVED
-        # periods on data_filtered (matching HAD.fit). Twin of
-        # joint_pretrends_test fix.
-        observed_rank_h = {
-            p: i
-            for i, p in enumerate(
-                sorted(
-                    set(data_filtered[time_col].unique()),
-                    key=lambda p: period_rank[p],
-                )
-            )
-        }
-        base_rank_observed_h = observed_rank_h[base_period]
+        # The caller's entry check has refused labels that are not whole numbers.
+        pre_gap = int(base_period) - int(base_minus_1_period_h)
         for t in post_periods:
             label = str(t)
-            delta = observed_rank_h[t] - base_rank_observed_h  # > 0 for post-periods
-            dy_by_horizon[label] = dy_by_horizon[label] - delta * slope_h
+            elapsed = int(t) - int(base_period)  # > 0 for post-periods
+            dy_by_horizon[label] = _remove_trend(dy_by_horizon[label], change_h, elapsed, pre_gap)
 
     # Phase 4.5 C: aggregate survey design to per-unit; thread through.
     weights_unit, resolved_unit, domain = _resolve_pretest_unit_weights(
@@ -4316,9 +4313,15 @@ def _compose_verdict_overall_survey(
 
     reasons = []
     if stute_rej:
-        reasons.append("linearity rejected - heterogeneity bias (Stute)")
+        reasons.append(
+            "linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends) (Stute)"
+        )
     if yatchew_rej:
-        reasons.append("linearity rejected - heterogeneity bias (Yatchew)")
+        reasons.append(
+            "linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends) (Yatchew)"
+        )
 
     unresolved = []
     if not stute_ok:
@@ -4366,7 +4369,10 @@ def _compose_verdict_event_study_survey(
     if pretrends_rej:
         reasons.append("joint pre-trends rejected - assumption 7 violated (joint Stute)")
     if homogeneity_rej:
-        reasons.append("joint linearity rejected - heterogeneity bias (joint Stute)")
+        reasons.append(
+            "joint linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends) (joint Stute)"
+        )
 
     unresolved = []
     if pretrends_joint is None:
@@ -4435,7 +4441,7 @@ def did_had_pretest_workflow(
     the ``trends_lin`` keyword-only parameter. When ``trends_lin=True``, this workflow forwards the
     flag to both :func:`joint_pretrends_test` and
     :func:`joint_homogeneity_test`; the consumed placebo at
-    ``base_period - 1`` is auto-dropped from step 2 and the workflow
+    the second-last pre-period is auto-dropped from step 2 and the workflow
     skips step 2 (``pretrends_joint=None``) if no earlier placebo
     survives. Mirrors R ``DIDHAD::did_had(..., trends_lin=TRUE)``.
     Mutually exclusive with the two-period (overall) battery (raises
@@ -4488,15 +4494,18 @@ def did_had_pretest_workflow(
         ``NotImplementedError`` on the two-period overall path (its
         qug + stute + yatchew block has no joint-pretest surface). Mutually exclusive with survey
         weighting at the joint-pretest layer; the joint wrappers
-        raise ``NotImplementedError`` if combined. **Effective step-2
+        raise ``NotImplementedError`` if combined. Needs numeric
+        periods; dates and ordered categoricals raise ``TypeError``.
+        **Effective step-2
         rule under trends_lin**: the consumed placebo at
-        ``base_period - 1`` is dropped before step 2 is dispatched;
+        the second-last pre-period is dropped before step 2 is dispatched;
         if no earlier placebo survives the drop (e.g., a minimal
-        4-period panel with ``F=3`` where ``base_period=2`` and the
-        only earlier placebo at ``t=1`` is the consumed one), step 2
+        panel with two pre-periods, where the only earlier placebo is
+        the consumed one), step 2
         is skipped (``pretrends_joint=None``) and the workflow
-        proceeds to step 3 (homogeneity). Default ``False`` applies no
-        detrending.
+        proceeds to step 3 (homogeneity). The verdict then speaks about
+        TWFE with unit-specific linear trends, not about TWFE without them.
+        Default ``False`` applies no detrending.
 
     Returns
     -------
@@ -4528,7 +4537,8 @@ def did_had_pretest_workflow(
     conditional-mean smoothness, or variance regularity), Assumption 7
     (joint Stute pre-trends: mean-independence of placebo first-
     differences from dose), and Assumption 8 (Yatchew / joint
-    homogeneity: linearity of treatment effects in dose). The workflow
+    homogeneity: linearity of the mean outcome change in dose, which
+    speaks to the treatment effects only under parallel trends). The workflow
     does NOT and CANNOT test Assumptions 5 and 6
     from de Chaisemartin et al. (2026) Section 3.1.2, which are required
     for sign / point identification of ``WAS_{d_lower}`` on the Design 1
@@ -4609,6 +4619,12 @@ def did_had_pretest_workflow(
             "path selected for panels with more than two periods). "
             "The overall path's qug + stute + yatchew block has no "
             "per-group slope surface; pass a multi-period panel."
+        )
+    if trends_lin and survey_design is None:
+        # Checked once here: the joint tests below are called without this check.
+        # They refuse trends_lin with a survey design themselves.
+        data = _input_boundary.check_inputs(
+            data, owner="did_had_pretest_workflow", labels=(time_col,)
         )
 
     # R6 P1 fix: do NOT call _resolve_pretest_unit_weights on the FULL panel
@@ -4778,7 +4794,9 @@ def did_had_pretest_workflow(
                 and not homogeneity_joint.reject
                 and not qug_res.reject
             )
-            verdict = _compose_verdict_event_study(qug_res, pretrends_joint, homogeneity_joint)
+            verdict = _compose_verdict_event_study(
+                qug_res, pretrends_joint, homogeneity_joint, trends_lin
+            )
 
         return HADPretestReport(
             qug=qug_res,

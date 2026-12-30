@@ -420,7 +420,9 @@ the dose support:
 - **Design 1' (QUG case, ``d_lower = 0``)** identifies the **Weighted Average
   Slope (WAS)** under the Quasi-Untreated-Group assumption (units with the
   smallest dose serve as the comparison anchor). The shipped result class
-  exposes ``target_parameter == "WAS"``.
+  exposes ``target_parameter == "WAS"``. If untreated units are present and the
+  other doses start well above 0, ``design="mass_point"`` compares with
+  the untreated units directly; its target is also the WAS.
 - **Design 1 (no QUG, ``d_lower > 0``)** identifies ``WAS_{d_lower}`` under
   Assumption 6, or sign identification only under Assumption 5; neither
   additional assumption is testable via pre-trends. Result class exposes
@@ -552,9 +554,10 @@ impute counterfactual Y(0) for treated observations, then aggregate.
    Callaway-Sant'Anna with never-treated controls, which restricts trends only from
    the period before each cohort's treatment.
 
-   On a patchy panel, estimates average the treated observations whose unit and
-   period are linked through untreated observations. Effects of the others are NaN,
-   with a warning.
+   Estimates average the treated observations whose unit and period are linked
+   through untreated observations and whose covariates these cover. Effects of the
+   others are NaN, with a warning. This happens on patchy panels, and with a
+   covariate that moves only after treatment.
 
 Two-Stage DiD
 ~~~~~~~~~~~~~
@@ -582,7 +585,7 @@ then regresses residuals on treatment indicators (stage 2).
 
    Point estimates are identical to ImputationDiD; the key difference is the
    variance estimator (GMM sandwich vs. conservative clustered). The same treated
-   observations are left out on a patchy panel.
+   observations are left out.
 
 Stacked DiD
 ~~~~~~~~~~~
@@ -851,7 +854,8 @@ Common Pitfalls
    The parallel trends assumption is untestable in the post-period but can
    be assessed using pre-treatment data.
 
-   *Solution*: Use :func:`~diff_diff.check_parallel_trends` and
+   *Solution*: Use :func:`~diff_diff.check_parallel_trends` (with ``unit`` for
+   panel data) and
    :class:`~diff_diff.HonestDiD` for sensitivity analysis.
 
 4. **Inappropriate clustering**
@@ -930,6 +934,15 @@ differences helps interpret results and choose appropriate inference.
   throughout the guides)
 - **Small samples (clusters < 50)**: Use wild cluster bootstrap (``inference='wild_bootstrap'`` with ``cluster=`` — ``TwoWayFixedEffects`` auto-clusters at unit level)
 - **Very few clusters (< 10)**: Use Webb 6-point distribution (``bootstrap_weights='webb'``)
+- **One cluster or unit on the treated or comparison side**: no clustered, robust or bootstrap
+  standard error measures how that side varies. ``DifferenceInDifferences`` (with ``unit=`` or
+  ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD``,
+  ``ImputationDiD``, ``TwoStageDiD``, ``EfficientDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
+  estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
+  that the design fixes is exempt); several other estimators still report a standard
+  error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),
+  ``SyntheticDiD`` (placebo variance) or ``LWDiD(vcov_type='classical', n_bootstrap=0)``, which
+  assumes normal errors with equal variance on both sides
 
 **Common pitfall:** Forgetting to cluster when units are observed multiple times.
 For panel data, always cluster at the unit level unless you have a strong reason not to.

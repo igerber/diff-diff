@@ -3908,7 +3908,7 @@ def test_se_is_proportional_to_the_noise(vcov_type, unit_step, trend):
 class TestStackedDiDSurveyOneClusterArm:
     """An arm in one sampled PSU: estimates kept, inference withheld."""
 
-    WARNING = "belong to one sampled cluster"
+    WARNING = "side of every estimate rests on a single"
 
     @staticmethod
     def _panel(arm="treated", complete=1):
@@ -3956,9 +3956,9 @@ class TestStackedDiDSurveyOneClusterArm:
                 assert np.isnan(res.event_study_df[h])
         assert res.inference_df is None
         hits = [m for m in messages if self.WARNING in m]
-        assert len(hits) == 1 and f"all {arm} units" in hits[0]
+        assert len(hits) == 1 and f"the {arm} side" in hits[0]
 
-    @pytest.mark.parametrize("arm, name", [("treated", "treated"), ("control", "clean-control")])
+    @pytest.mark.parametrize("arm, name", [("treated", "treated"), ("control", "comparison")])
     def test_taylor(self, arm, name):
         res, messages = self._fit(self._panel(arm))
         self._assert_withheld(res, messages, name)

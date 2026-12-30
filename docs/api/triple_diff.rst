@@ -19,6 +19,14 @@ As long as these biases are additive, DDD differences them out. The key assumpti
 is that the *differential* trend between eligible and ineligible units would be
 the same across groups.
 
+**Covariates that a comparison group does not cover.** If some treated, eligible
+unit has covariate values, or a combination of them, that a comparison group does
+not help to predict (for example a region without such units), that comparison has
+no estimate. In the 2x2x2 design the ATT is then ``NaN`` with a warning. In the
+staggered design the comparison cohort is left out, the cell uses its other
+comparison cohorts, and a cell without any is missing from the results; the
+warning names them.
+
 **Reference:** Ortiz-Villavicencio, M., & Sant'Anna, P. H. C. (2025). Better Understanding
 Triple Differences Estimators. *Working Paper*. `arXiv:2505.09942 <https://arxiv.org/abs/2505.09942>`_
 
@@ -42,7 +50,7 @@ the two designs' parameters raises rather than guessing.
    ``aggregate=`` / ``balance_e=`` keywords were removed in favour of
    post-fit ``res.aggregate(...)``.
 
-In the staggered design, a standard error at the rounding level of the outcome
+A standard error at the rounding level of the outcome
 (positive, but at most ``1e-12`` of its largest magnitude, as on data without
 noise) is reported as NaN with its t-statistic, p-value and confidence interval,
 and one ``RuntimeWarning`` names the affected estimates. The point estimates are

@@ -84,6 +84,12 @@ class BaseResults:
 
     __slots__ = ()
 
+    # Set by fit() when it withheld the headline SE. This class is not a dataclass, so
+    # neither is a field of a subclass that is one.
+    _headline_se_withheld: bool = False
+    # Why, when a side of the comparison rests on one cluster or unit.
+    _inference_withheld_reason: Optional[str] = None
+
 
 # Family-wide non-staggered override for _require_fit_alpha: the staggered
 # default's rationale tail (bootstrap percentile intervals) is false for the
@@ -1688,7 +1694,7 @@ def _from_dcdh(results: Any) -> EventStudyResults:
 def _from_had(results: Any) -> EventStudyResults:
     """Adapter for HAD's columnar event-study container (near-passthrough).
 
-    The anchor horizon e = -1 is excluded from the native surface by
+    The anchor (the last pre-period) is excluded from the native surface by
     design (trivially zero, WAS not identified there), so this producer
     legitimately has no reference row.
     """

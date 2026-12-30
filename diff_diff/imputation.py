@@ -32,6 +32,9 @@ import pandas as pd
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import leave_out_uncovered
+from diff_diff._imputation_rounding import finish_fit, imputation_screen
+from diff_diff._lone_clusters import imputed_sides, sampling_levels
 from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR
 from diff_diff._working_names import _unused_names
 from diff_diff.aggregation import AggregationKit
@@ -125,15 +128,17 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         - "silent": Drop columns silently
 
         This includes a covariate that unit and time effects fully explain among
-        the untreated observations, such as a fixed unit trait. The estimate is
-        then not adjusted for any change in it after treatment.
+        the untreated observations, such as a fixed unit trait. Treated
+        observations for which it changes after treatment have no estimated
+        effect (see ``covariates`` in ``fit``); "silent" does not turn off
+        that warning.
 
         It also governs treated observations that cannot be imputed because
         untreated observations do not link their unit to their period. Their
         effects are NaN and aggregates average the others; "warn" names them,
         "error" raises. This check covers the full sample. A replicate-weight
-        refit that loses treated observations never raises; it warns unless the
-        setting is "silent".
+        refit that loses treated observations never raises. It warns; "silent"
+        turns that off unless the refit loses them because of covariates.
     horizon_max : int, optional
         Maximum event-study horizon. If set, event study effects are only
         computed for abs(h) <= horizon_max. With ``pretrends=True``, the
@@ -320,7 +325,12 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             Name of column indicating when unit was first treated.
             Use 0 (or np.inf) for never-treated units.
         covariates : list of str, optional
-            List of covariate column names.
+            List of covariate column names. Omit the unit and time columns,
+            which the fixed effects already account for. Their coefficients
+            come from untreated observations. A treated observation whose
+            covariates these do not help to predict, for example because a
+            covariate moves only after treatment, gets a NaN effect and is
+            left out of all averages, with a warning.
         survey_design : SurveyDesign, optional
             Survey design specification for design-based inference. Supports
             pweight only (aweight/fweight raise ValueError). Supports strata,
@@ -332,6 +342,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         -------
         ImputationDiDResults
             Object containing all estimation results.
+            Estimates whose treated or comparison side rests on a single
+            cluster or unit have NaN inference, with a warning.
 
         Raises
         ------
@@ -363,6 +375,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             labels=(time, first_treat),
             negative_cohorts=True,
             key_columns=(unit, time),
+            fe_covariates=covariates,
             unit=unit,
         )
 
@@ -622,8 +635,10 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         )
 
         # ---- Step 1: OLS on untreated observations ----
-        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask = self._fit_untreated_model(
-            df, outcome, unit, time, covariates, omega_0_mask, weights=survey_weights
+        unit_fe, time_fe, grand_mean, delta_hat, kept_cov_mask, coverage = (
+            self._fit_untreated_model(
+                df, outcome, unit, time, covariates, omega_0_mask, weights=survey_weights
+            )
         )
 
         # ---- Rank condition checks ----
@@ -681,6 +696,17 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             elif self.rank_deficient_action == "warn":
                 warnings.warn(msg, UserWarning, stacklevel=2)
             # "silent": continue without warning
+
+        # Check: untreated rows must also cover the covariates of the treated ones
+        linked = leave_out_uncovered(
+            coverage,
+            linked,
+            omega_1_mask.values,
+            survey_weights,
+            covariates,
+            type(self).__name__,
+            self.rank_deficient_action,
+        )
 
         # ---- Step 2: Impute treatment effects ----
         tau_hat, y_hat_0 = self._impute_treatment_effects(
@@ -775,6 +801,46 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             overall_att, overall_se, alpha=self.alpha, df=_survey_df
         )
 
+        # What counts as one cluster or unit on a side; replicate weights are not checked
+        lone_levels: Optional[Dict[str, str]] = None
+        if not _uses_replicate_imp:
+            lone_levels = sampling_levels(
+                unit=(unit, unit),
+                cluster=None if user_cluster is None else (user_cluster, user_cluster),
+                psu=(
+                    None if resolved_survey is None or resolved_survey.psu is None else cluster_var
+                ),
+                survey=resolved_survey is not None,
+            )
+
+        # The panel objects the post-fit methods of this result read (aggregate(),
+        # pretrend_test()). They go on the result, not on the estimator: a later
+        # fit or set_params() must not reach an earlier result.
+        fit_data: Dict[str, Any] = {
+            "df": df,
+            "outcome": outcome,
+            "unit": unit,
+            "time": time,
+            "first_treat": first_treat,
+            "covariates": covariates,
+            "omega_0_mask": omega_0_mask,
+            "omega_1_mask": omega_1_mask,
+            "cluster_var": cluster_var,
+            "unit_fe": unit_fe,
+            "time_fe": time_fe,
+            "grand_mean": grand_mean,
+            "delta_hat": delta_hat,
+            "kept_cov_mask": kept_cov_mask,
+            "resolved_survey": resolved_survey,
+            "survey_weights": survey_weights,
+            "working_cols": working_cols,
+            "lone_levels": lone_levels,
+        }
+        lone = imputed_sides(fit_data, "tau_hat", _IMP_WORKING_COLS)
+        if lone is not None:
+            lone.check(("overall", None), omega_1_mask.to_numpy())
+        screen = imputation_screen(fit_data, "tau_hat", _IMP_WORKING_COLS)
+
         # Event study and group aggregation (full-sample, for point estimates).
         # Materialized at fit ONLY where the post-fit route cannot recompute
         # it: a bootstrapped fit (n_bootstrap > 0) needs the ES + group
@@ -814,6 +880,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     resolved_survey=(resolved_survey if not _uses_replicate_imp else None),
                     proj_cache=proj_cache,
                     working_cols=working_cols,
+                    lone=lone,
+                    screen=screen,
                 )
                 group_effects = self._aggregate_group(
                     df=df,
@@ -836,6 +904,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                     resolved_survey=(resolved_survey if not _uses_replicate_imp else None),
                     proj_cache=proj_cache,
                     working_cols=working_cols,
+                    lone=lone,
                 )
             except Exception as e:  # noqa: BLE001 - fail-soft by design
                 _surface_failure = e
@@ -892,29 +961,6 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                 treated_df[te_w] = np.where(tau_finite, 1.0 / n_valid_te, 0.0)
         else:
             treated_df[te_w] = 0.0
-
-        # The panel objects the post-fit methods of this result read (aggregate(),
-        # pretrend_test()). They go on the result, not on the estimator: a later
-        # fit or set_params() must not reach an earlier result.
-        fit_data: Dict[str, Any] = {
-            "df": df,
-            "outcome": outcome,
-            "unit": unit,
-            "time": time,
-            "first_treat": first_treat,
-            "covariates": covariates,
-            "omega_0_mask": omega_0_mask,
-            "omega_1_mask": omega_1_mask,
-            "cluster_var": cluster_var,
-            "unit_fe": unit_fe,
-            "time_fe": time_fe,
-            "grand_mean": grand_mean,
-            "delta_hat": delta_hat,
-            "kept_cov_mask": kept_cov_mask,
-            "resolved_survey": resolved_survey,
-            "survey_weights": survey_weights,
-            "working_cols": working_cols,
-        }
 
         # Bootstrap stage: psi precompute + multiplier bootstrap. The
         # engine draws the full weight matrix from the seeded RNG BEFORE any
@@ -1087,7 +1133,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         #   cluster=None  -> the Theorem 3 variance still clusters at the
         #                    `unit` column by default (cluster_var = unit
         #                    at L418), so the summary label must report
-        #                    unit-cluster CR1, not generic HC1.
+        #                    unit-cluster CR0, not generic HC1.
         if resolved_survey is not None:
             _cluster_name_for_results: Optional[str] = None
             _n_clusters_for_results: Optional[int] = None
@@ -1167,6 +1213,10 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             alpha=self.alpha,
             anticipation=self.anticipation,
         )
+
+        if lone is not None:
+            lone.finish_fit(self.results_, type(self).__name__)
+        finish_fit(screen, self.results_, type(self).__name__, first=-self.anticipation)
 
         self.is_fitted_ = True
         return self.results_
@@ -1334,6 +1384,7 @@ def _build_imputation_aggregation_kit(
         "survey_weights": fit_data["survey_weights"],
         # The working-column names fit used (free names the data does not use).
         "working_cols": fit_data.get("working_cols"),
+        "lone_levels": fit_data["lone_levels"],
         # Value snapshots (isolation from public-field / estimator mutation)
         "treatment_groups": list(treatment_groups),
         "overall_att": float(overall_att),

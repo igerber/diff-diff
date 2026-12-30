@@ -16,7 +16,7 @@ estimator computes, including numerical conventions, is in
 feature (covariates, weights, survey designs, clustering) is supported is decided by the
 API reference and `docs/methodology/REGISTRY.md`, not here.
 
-**Status.** "Holds" means main meets the clause. IC-01 to IC-03, IC-09 to IC-15 and IC-19
+**Status.** "Holds" means main meets the clause. IC-01 to IC-03, IC-09 to IC-15, IC-19 and IC-25
 are enforced by one shared entry check, `diff_diff/_input_boundary.py`, which the `fit`
 of every exported estimator that takes an outcome column calls before it reads the data;
 `tests/test_input_contract.py` runs each clause over all of those estimators, and a new
@@ -55,6 +55,9 @@ clause changes only by editing this page in the PR that changes the behavior.
 | IC-21 | A project ledger setting that a team commits to git (`FitLedger.project_on(shared=True)`) turns recording on in every clone, by design: the team's commit is the opt-in, and whoever runs the code in the clone does not confirm it again. The safeguards are that a new setting is not shared, the records stay on the machine and out of git, each recording process says so on stderr, and `DIFF_DIFF_LEDGER=off` turns it off. | Holds |
 | IC-22 | Calling `FitLedger.project_on()` or `FitLedger.project_off()` in one thread while other threads of the process fit, start processes or call one of them, or from code that the ledger's notice runs (a `sys.stderr` of your own), is out of contract with the project ledger. Fits and child processes started while such a call runs may record to the project before or after it, or to none. A call refused because the notice is being written leaves the setting as it was. Calls from one thread are covered, unless `DIFF_DIFF_LEDGER=off` keeps the process out: after `project_on()` returns, the process records to that project, and after `project_on(path)` returns, so do the child processes it starts, except workers of a `multiprocessing` forkserver started before the call, which keep the server's environment. Other child processes choose their project as a new process would. A fit run from a callback that other code registered with `os.register_at_fork` is also out of contract: it can run before the ledger has set up the child. | n/a |
 | IC-23 | A fit is out of contract, for every estimator, when a nonzero outcome, covariate, dose, weight or survey scale, or a nonzero quantity the method forms from them, is of a magnitude outside the range in REGISTRY.md, "Convention: range of the inputs" (about `1e-150` to `1e150`). The quantities meant are those that convention lists (ratios of weights, replicate estimates and their deviations, point estimates and standard errors) and coefficients, fitted values and counterfactuals, so inputs that are each inside the range can still give a fit outside it, also when the quantity belongs only to a target the method would withhold. What counts is the value the method defines for the data, not the one the code returned: an infinite standard error is a defect when the correct one is inside the range. Not meant: unit, time and cohort labels, which have their own clauses; variances and other second moments, which the range is chosen to keep representable; p-values, which can be far smaller; and values that are zero up to rounding, such as the residuals of an exact fit. Magnitude alone is not a reason for refusal at entry today (whether it should warn or refuse is open, `TODO.md`); the checks on dtype, finiteness and each feature apply as usual. IC-01 and IC-03 say which outcomes a fit takes, not that every finite value can be computed with: a fit outside the range may stop with an error or return a missing or inaccurate result. Where the method allows it, express the outcome and covariates in other units and convert the results back; keep the weights and variance multipliers of a survey design as they are. Where REGISTRY.md documents a wider range for an estimator (`PreTrendsPower`), that range applies. | n/a |
+| IC-24 | A record of `FitLedger` that was edited after it was written (a file in `.diff-diff/records`, or an export) is out of contract, with one exception for `FitLedger.report()`. When the edit breaks a check of `verify()`, the section starts by saying that entries can be missing and gives the message of `verify()`; for a project it also names, by file and line, every line that no longer matches its own digest or is no line of a ledger. Nothing more is promised: which entries of such a record are listed, under which heading, and what the section shows for them can be wrong. An edit that also recomputes the digests cannot be detected. A last line that is cut off, as after a crash, is not an edit: the section says that it is incomplete and lists the entries before it, unless a longer copy of the file is there, which is then used. | Holds |
+| IC-25 | `ImputationDiD` and `TwoStageDiD` refuse the `unit` or `time` column in `covariates`. Omit these columns because the fixed effects already account for them. A separately named copy is subject to the usual rules for absorbed covariates. | Holds |
+| IC-26 | A treated unit whose dose is missing on every row leaves the estimation sample of `ContinuousDiD`, with a warning that counts such units, and the estimates equal those of the same fit with their rows absent. So do the standard errors, except under a survey design (`survey_design=`) without replicate weights: there the units stay in the variance design at weight zero, as sampled units outside the domain. A dose stated on any of the unit's rows is its dose. A never-treated unit needs none. | Holds |
 
 IC-10 to IC-15 and IC-19 apply to fit paths that do arithmetic on time or cohort labels
 (`t - g`, event-time horizons, an `anticipation` window). A path that only sorts labels and matches
@@ -85,10 +88,24 @@ among the categories, see REGISTRY.md). Strings and unordered categoricals there
 parallel-trends checks order periods the same way. `check_parallel_trends` fits slopes, so it needs
 numeric periods or an ordered categorical, whose declared steps are the time scale.
 
+The three parallel-trends checks (`check_parallel_trends`, `check_parallel_trends_robust`,
+`equivalence_test_trends`) are diagnostics with their own rules, not those of the clauses above.
+They leave out rows with a missing outcome, group or unit, and average several rows of a unit in
+one period, each with a warning. They refuse a group column with values other than 0/1 or
+booleans and, with `unit=`, a group that changes within a unit (REGISTRY.md, "Pre-treatment trend
+checks").
+
 `LWDiD` documents its own cohort and time-label convention in REGISTRY.md (dates, ordered
 categoricals, and a missing cohort as a never-treated marker); IC-12, IC-13 and IC-15 do
 not apply to it. Its label columns of a numeric dtype follow IC-11, IC-14 and IC-19; it checks
 `object` columns itself.
+
+The event study of `HeterogeneousAdoptionDiD` (more than two periods) also accepts
+`datetime64` columns and ordered categoricals as periods and counts positions among them (REGISTRY.md); numeric periods
+follow IC-10, IC-11, IC-14 and IC-19. `joint_pretrends_test`, `joint_homogeneity_test` and
+`did_had_pretest_workflow` only order the periods. With `trends_lin=True` the fit and these three
+do arithmetic on elapsed time, so IC-10 to IC-14 and IC-19 all apply: dates and ordered
+categoricals are refused. A two-period fit does no arithmetic on its two labels.
 
 `DurationDiD` reads its time column as the clock of a spell and checks it itself
 (REGISTRY.md): an equally spaced numeric grid of any step, fractional steps and integers

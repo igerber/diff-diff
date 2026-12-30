@@ -35,6 +35,27 @@ This module implements the efficiency-bound-attaining estimator that:
    parameter on ``fit()``. The *EfficientDiD* section of the
    :doc:`Methodology Registry </methodology/REGISTRY>` gives the full contract.
 
+**One cluster or unit on a side.** When the treated or the comparison side of an
+estimate is a single cluster or unit, the data do not show how that side varies, and a
+standard error would be several times too small. The estimate is kept; its standard
+error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``, for
+the analytical and the bootstrap inference (the draws of a withheld overall ATT are not
+stored either). Under PT-All every cohort with an untreated period after the first
+serves as a comparison for all estimates, so one such cohort with a single unit
+withholds the inference of the whole fit, and the warning names it.
+``pt_assumption="post"`` compares with the never-treated units only (with
+``control_group="last_cohort"``, together with the last cohort). There a treated cohort
+with a single unit withholds just the estimates that rest on that cohort alone, while a
+comparison side with a single unit still withholds every estimate. This assumption needs
+parallel trends only from the last untreated period on. ``hausman_pretest`` is inconclusive when a compared cohort or the
+comparison side is a single cluster or unit; that supports neither assumption. A survey
+PSU that the design fixes is exempt, and replicate weights are not checked.
+
+Not withheld, with standard errors that are still too small: two or three units in a
+cohort (under PT-All also when it only serves as a comparison), one unit whose weight
+dominates its side, and a covariate value that many treated units but only one
+comparison unit hold.
+
 **When to use EfficientDiD:**
 
 - Staggered adoption design where you want **maximum efficiency** on the no-covariate path
@@ -109,6 +130,14 @@ Bootstrap inference results for Efficient DiD.
    :members:
    :undoc-members:
    :show-inheritance:
+
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+``fit()`` and ``aggregate()``. ``hausman_pretest()`` leaves out event times at which
+both the difference and its standard error are at that level.
 
 Example Usage
 -------------

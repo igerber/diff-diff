@@ -13,14 +13,26 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    as the analytical route (NaN where a cell's control-side or treated-side variance is not
    identified, e.g. a single control unit, or a treated cohort in one survey PSU). A treated
    unit that the dose regression fits exactly (the only one at its dose level) adds a
-   model-based variance for its error, except under PSU clustering or replicate weights. Under a
+   model-based variance for its error, except under PSU clustering or replicate weights. Where a
+   few units determine the curve (the highest of skewed doses, an isolated dose), the standard
+   errors of ATT(d), ACRT(d) and the overall ACRT are corrected for their leverage, assuming
+   the same noise at all doses and, over several post-treatment periods, errors that correlate
+   over time in the same way for all units of a cohort. Under a survey design
+   with strata, a finite-population correction, PSUs or replicate weights they are not corrected
+   and are too small at such doses. Under a
    survey design, when one PSU holds most but not all of a cohort's treated weight, the
    standard errors that are reported (the overall ATT and the event-study bins in particular)
    can be understated; the fit gives no warning specific to this, and leaving the concentrated
    dose level out of the requested grid does not remove the problem.
-5. **Covariate adjustment** (``covariates=``, ``reg`` or ``dr``): targets whose counterfactual
-   the controls do not identify (a covariate collinear among the controls only) are withheld,
-   and under ``dr`` the whole cell.
+5. **Covariate adjustment** (``covariates=``, ``reg`` or ``dr``): ATT(d) averages the effect at dose
+   d over the covariates of all treated units. The curve comes from a regression among the treated
+   with a separate covariate slope for each dose level or spline term, so it needs enough treated
+   units for that: about ``K (1 + p)`` in each cohort's cells for ``K`` spline terms and ``p``
+   covariates, and every category present at every discrete dose. What the treated units do not
+   identify is NaN, with a warning. That check has a tolerance of about ``1e-6``: at a dose just
+   above a spline knot, ATT(d) can be reported although the slope beyond the knot is not
+   identified, and is wrong if that slope is about a million times the size of the effects. Targets that need a counterfactual the controls do not identify
+   (a covariate collinear among the controls only) are withheld too.
 
 .. note::
 
@@ -31,6 +43,25 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    only the binarized ATT\ :sup:`loc` (``att``) is identified; it equals
    ATT\ :sup:`glob` only when SPT holds. See Callaway, Goodman-Bacon & Sant'Anna
    (2024), Assumptions 1–2.
+
+   With ``covariates=`` both assumptions are conditional on the covariates, and SPT no
+   longer makes the two equal. ``att`` averages the effects of the doses units actually
+   received. The curve gives each dose the covariates of all treated units, so its
+   average over the doses can be another number. They agree, for example, when the doses
+   and covariates are unrelated or the effect does not vary with the covariates. ``summary()`` prints
+   ``att`` as ``ATT_loc``; the ``att_glob`` column of the group-time table is the same
+   comparison for one cohort and period.
+
+**Standard errors at rounding level.** When the model explains the outcome
+exactly (for example simulated data without noise), a standard error can be pure
+floating-point rounding. A positive standard error of at most ``1e-12`` of the outcome's
+largest magnitude (for ACRT, converted to outcome units per dose) is reported as
+NaN, with its p-value and confidence interval, and one ``RuntimeWarning`` names
+the affected estimates. The point estimates are kept. All doses share one
+outcome magnitude (each slope's cutoff converts it to its own dose units), so an extreme outcome level in one dose group (about ``1e11`` times the
+noise) withholds inference at the others too; subtracting a constant from that
+group's outcomes at every date avoids it. This applies to ``fit()``,
+with or without the bootstrap, and to ``aggregate("event_study")``.
 
 **When to use Continuous DiD:**
 
@@ -47,7 +78,7 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
 - With several adoption cohorts, the spline ATT(d) and ACRT(d) are not reported at doses outside
   a cohort's dose range (its lowest to highest modelled dose; under a survey design, among units
   with positive weight). The default grid, chosen before the cells are fitted, stops at the
-  common range of the cohorts that have a post-treatment period and its base period in the panel
+  common range of the cohorts that have a post-treatment period and a base period in the panel
   (one of them whose cells are all skipped can still narrow it; grid points are lost, values are
   not changed). When those ranges do not overlap, the pooled grid is kept, and a dose outside the
   range of a cohort that actually contributes is NaN, with a warning.

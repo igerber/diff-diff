@@ -1162,6 +1162,79 @@ class TestMethodAwarePTProse:
         assert "event-study coefficients" not in summary
 
 
+@pytest.mark.parametrize("report", [DiagnosticReport, BusinessReport])
+@pytest.mark.parametrize("pt_assumption, p_value", [("post", 0.6), ("all", 0.3)])
+def test_hausman_non_rejection_names_pt_all(report, pt_assumption, p_value):
+    """The pretest checks PT-All even when the fit assumes only PT-Post (#1277)."""
+    sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+    fit = dd.EfficientDiD(pt_assumption=pt_assumption).fit(
+        sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+    )
+    precomputed = {"parallel_trends": {"method": "hausman", "p_value": p_value}}
+    summary = report(fit, precomputed=precomputed).summary()
+    assert f"pretest does not reject PT-All (p = {p_value})" in summary
+    assert "a non-rejection does not prove the assumption" in summary
+
+
+class TestHausmanRejectionNamesPTAll:
+    """A rejected Hausman pretest speaks against PT-All, so only a PT-All
+    fit is tentative (#1150)."""
+
+    @pytest.mark.parametrize("pt_assumption", ["post", "all"])
+    @pytest.mark.parametrize("p_value", [0.01, 0.1])
+    def test_summaries(self, pt_assumption, p_value):
+        from diff_diff import DiagnosticReport, EfficientDiD
+
+        sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+        fit = EfficientDiD(pt_assumption=pt_assumption).fit(
+            sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+        )
+        precomputed = {"parallel_trends": {"method": "hausman", "p_value": p_value}}
+        summaries = [
+            DiagnosticReport(fit, precomputed=precomputed).summary(),
+            BusinessReport(fit, precomputed=precomputed).summary(),
+        ]
+
+        for summary in summaries:
+            assert "against PT-All" in summary or "rejects PT-All" in summary
+            assert "parallel trends (p" not in summary
+            if pt_assumption == "post":
+                assert "tentative" not in summary
+                assert "only PT-Post, which the test does not question" in summary
+            else:
+                assert "the assumption this fit uses" in summary
+                assert ("tentative" in summary) == (p_value < 0.05)
+
+    def test_assumption_comes_from_the_fit_behind_the_headline(self, cs_fit):
+        from diff_diff import DiagnosticReport, EfficientDiD
+
+        sdf = generate_staggered_data(n_units=100, n_periods=6, treatment_effect=1.5, seed=7)
+        post, all_ = (
+            EfficientDiD(pt_assumption=pt).fit(
+                sdf, outcome="outcome", unit="unit", time="period", first_treat="first_treat"
+            )
+            for pt in ("post", "all")
+        )
+        precomputed = {"parallel_trends": {"method": "hausman", "p_value": 0.01}}
+
+        report = BusinessReport(all_, diagnostics=DiagnosticReport(post, precomputed=precomputed))
+        assert report.to_dict()["pre_trends"]["pt_assumption"] == "all"
+        assert "tentative" in report.summary()
+        report = BusinessReport(post, diagnostics=DiagnosticReport(all_, precomputed=precomputed))
+        assert report.to_dict()["pre_trends"]["pt_assumption"] == "post"
+        assert "tentative" not in report.summary()
+        assert "- Assumption tested: PT-All" in report.full_report()
+
+        # CallawaySantAnna has no pt_assumption, so neither report names one.
+        for report, block in (
+            (DiagnosticReport(cs_fit[0], precomputed=precomputed), "parallel_trends"),
+            (BusinessReport(cs_fit[0], precomputed=precomputed), "pre_trends"),
+        ):
+            assert report.to_dict()[block]["pt_assumption"] is None
+            assert "does not show whether the assumption behind this headline" in report.summary()
+            assert "the assumption this fit uses" not in report.summary()
+
+
 class TestFullReportMethodAwarePTLabel:
     """Round-25 P2 CI review on PR #318: ``BusinessReport.full_report()``
     previously hard-coded ``joint p = ...`` in the Pre-Trends section,
@@ -5340,3 +5413,70 @@ class TestDerivedEventStudySurfaceLift:
         pt = BusinessReport(ts, outcome_label="y").to_dict()["pre_trends"]
         assert pt["status"] == "skipped"
         assert pt["pre_period_source"] == "aggregate_event_study"
+
+
+class TestSensitivityTarget:
+    """HonestDiD averages event times equally; the headline of a staggered fit does not."""
+
+    @staticmethod
+    def _staggered(small, late=60):
+        """``small`` units adopt in period 4 with a growing effect, ``late`` in period 9 without one."""
+        rng = np.random.default_rng(1)
+        first = np.repeat([4, 9, 0], [small, late, 60])
+        n = len(first)
+        df = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 10),
+                "time": np.tile(np.arange(1, 11), n),
+                "g": np.repeat(first, 10),
+            }
+        )
+        e = df.time - df.g
+        df["y"] = np.repeat(rng.normal(size=n), 10) + rng.normal(size=len(df))
+        df["y"] += np.where((df.g == 4) & (e >= 0), (e + 1) / 2, 0)
+        return dd.CallawaySantAnna(base_period="universal").fit(df, "y", "unit", "time", "g")
+
+    def test_another_average_is_named_and_kept_out_of_the_headline(self):
+        fit = self._staggered(small=6)
+        dr = dd.DiagnosticReport(fit)
+        br = BusinessReport(fit, diagnostics=dr)
+        schema = br.to_dict()
+        sens = schema["sensitivity"]
+        surface = fit.aggregate("event_study")
+        effects = [att for e, att in zip(surface.event_time, surface.att) if e >= 0]
+        assert sens["target_is_headline"] is False
+        assert sens["original_estimate"] == pytest.approx(np.mean(effects))
+        assert sens["breakdown_M"] is not None
+        assert schema["headline"]["breakdown_M"] is None
+        name = f"Equal-weight avg over post horizons: {sens['original_estimate']:.3g}, not the headline"
+        for text in (br.summary(), br.full_report(), dr.summary(), dr.full_report()):
+            assert name in text
+            assert "the result is fragile" not in text
+
+    def test_the_headline_average_reads_as_before(self):
+        # One cohort: its effects are averaged equally in the headline too.
+        fit = self._staggered(small=40, late=0)
+        dr = dd.DiagnosticReport(fit)
+        br = BusinessReport(fit, diagnostics=dr)
+        schema = br.to_dict()
+        assert schema["sensitivity"]["target_is_headline"] is True
+        assert schema["headline"]["breakdown_M"] == schema["sensitivity"]["breakdown_M"]
+        assert "HonestDiD: the result " in br.summary()
+        assert "not the headline" not in br.full_report() + dr.full_report()
+
+    @pytest.mark.parametrize("grid", [[0.0, 0.01], [0.0, 1.0, 20.0], [0.5, 1.0]])
+    @pytest.mark.parametrize("method", ["relative_magnitude", "smoothness"])
+    def test_every_sentence_names_a_custom_target(self, method, grid):
+        fit = self._staggered(small=6)
+        honest = dd.HonestDiD(method=method, l_vec=[1, 0, 0, 0, 0, 0, 0])
+        surface = fit.aggregate("event_study")
+        for sens in (honest.sensitivity_analysis(surface, M_grid=grid), honest.fit(surface, M=0.5)):
+            br = BusinessReport(fit, honest_did_results=sens)
+            dr = dd.DiagnosticReport(fit, precomputed={"sensitivity": sens})
+            for text in (br.summary(), dr.summary()):
+                assert "Effect at event time 0 (on-impact)" in text
+                assert "the result " not in text and "The effect remains" not in text
+            for caveat in br.caveats():
+                if caveat["topic"] == "sensitivity_fragility":
+                    assert "not the headline" in caveat["message"]
+                    assert "Treat that target as tentative" in caveat["message"]

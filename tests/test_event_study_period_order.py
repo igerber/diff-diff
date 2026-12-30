@@ -493,3 +493,60 @@ def test_digit_strings_are_numbers_only_when_consecutive(panel, form, ordered):
     first, fell_back = power([str(2015 + k) for k in range(6)], pre_periods=["2015"])
     assert not fell_back
     np.testing.assert_array_equal(first.violation_weights, [2])
+
+
+@pytest.mark.parametrize("ordered", [False, True], ids=["ints", "ordered"])
+@pytest.mark.parametrize(
+    "labels, warns",
+    [
+        ([202312, 202401, 202402, 202403, 202404, 202405], True),
+        ([202312.0, 202401.0, 202402.0, 202403.0, 202404.0, 202405.0], True),
+        ([202351, 202352, 202401, 202402, 202403, 202404], True),  # ISO weeks
+        ([20233, 20234, 20241, 20242, 20243, 20244], True),  # quarters
+        ([20231230, 20231231, 20240101, 20240102, 20240103, 20240104], True),  # days
+        ([202310, 202311, 202312, 202401, 202402, 202403], False),  # new year is not used
+        ([202401, 202402, 202403, 202404, 202405, 202406], False),
+        ([20240101, 20240102, 20240103, 20240104, 20240105, 20240106], False),
+        ([20240105, 20240106, 20240107, 20240108, 20240109, 20240110], False),  # weekend
+        ([20240101, 20240201, 20240301, 20240401, 20240501, 20240601], True),  # month starts
+        ([24000101, 24000102, 24000103, 24000104, 24000105, 24000106], False),
+        ([2015, 2016, 2017, 2018, 2019, 2020], False),
+        ([0, 1, 2, 3, 4, 5], False),
+    ],
+)
+def test_calendar_codes_with_gaps_warn(panel, labels, warns, ordered):
+    """Codes such as 202312, 202401 are subtracted as numbers, with a warning."""
+    values = pd.Series([labels[t] for t in panel["t"]])
+    if ordered:
+        values = pd.Categorical(values, categories=labels, ordered=True)
+    surface = TwoWayFixedEffects().fit(
+        panel.assign(when=values),
+        outcome="y",
+        treatment="treated",
+        unit="unit",
+        time="when",
+        event_study=True,
+        post_periods=labels[-3:],
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = PreTrendsPower(violation_type="linear").fit(surface)
+    assert any("calendar codes" in str(w.message) for w in caught) == warns
+    ref = labels[2]
+    np.testing.assert_array_equal(res.violation_weights, [ref - labels[0], ref - labels[1]])
+
+    if warns:
+        assert f"{labels[0]}, {labels[1]}, {ref}" in " ".join(str(w.message) for w in caught)
+
+    # Other violations do not use the differences.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        PreTrendsPower(violation_type="constant").fit(surface)
+
+
+def test_calendar_codes_are_compared_in_any_order():
+    """The reference can lie between the tested periods."""
+    from diff_diff.pretrends import _are_calendar_codes_with_gaps
+
+    assert not _are_calendar_codes_with_gaps([24000101, 24000103, 24000102])
+    assert _are_calendar_codes_with_gaps([202312, 202402, 202401])

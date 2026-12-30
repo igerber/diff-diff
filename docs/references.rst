@@ -236,7 +236,7 @@ Multi-Period and Staggered Adoption
 
   - **Efficient imputation**: OLS on untreated observations, impute counterfactuals, aggregate
   - **Conservative variance**: Theorem 3 clustered variance estimator with auxiliary model
-  - **Pre-trend test**: Independent of treatment effect estimation under spherical, normal errors (Proposition 9)
+  - **Pre-trend test**: under the model of Equation 9 and spherical errors, its estimated coefficients are uncorrelated with the treatment effect estimate, and independent of it if the errors are also normal (Proposition 9, for the unweighted fit)
   - **Efficiency**: the efficient linear unbiased estimator under spherical errors, meaning equal variance and no correlation across units or periods (Theorem 1, for the unweighted fit), with unrestricted treatment-effect heterogeneity
 
 - **Callaway, B., & Sant'Anna, P. H. C. (2021).** "Difference-in-Differences with Multiple Time Periods." *Journal of Econometrics*, 225(2), 200-230. https://doi.org/10.1016/j.jeconom.2020.12.001
@@ -366,7 +366,11 @@ Continuous Treatment DiD
 
 - **Callaway, B., Goodman-Bacon, A., & Sant'Anna, P. H. C. (2024).** "Difference-in-Differences with a Continuous Treatment." *NBER Working Paper* 32117. https://www.nber.org/papers/w32117
 
-  Primary source for ATT(d), ACRT, dose-response curves, and B-spline flexibility implemented in our ``ContinuousDiD`` class.
+  Primary source for ATT(d), ACRT, dose-response curves, and B-spline flexibility implemented in our ``ContinuousDiD`` class. Its supplementary appendix SE.3 gives the conditional assumptions behind ``covariates=``.
+
+- **Hettinger, G., Lee, Y., & Mitra, N. (2025).** "Multiply robust difference-in-differences estimation of causal effect curves for continuous exposures." *Biometrics*, 81(1), ujaf015. https://doi.org/10.1093/biomtc/ujaf015 (arXiv:2401.14355)
+
+  Averages the effect of a dose over the covariates of the treated, the target of ``ContinuousDiD``'s dose curve with ``covariates=`` (Theorem 1).
 
 Heterogeneous Adoption (No-Untreated Designs)
 ---------------------------------------------
@@ -416,6 +420,14 @@ Design Diagnosis
 - **Doudchenko, N., Gilinson, D., Taylor, S., & Wernerfelt, N. (2019).** "Designing Experiments with Synthetic Controls." Working paper.
 
   Undated working paper (2019 from citations in later work). Source of the placebo used when the treated units are declared (``diagnose_design(treated_units=...)``): a simulated launch date moved through the history of fixed units, with the false-positive rate and power counted over those dates. The size rule and the minimum detectable effect reported there are library choices; see ``docs/methodology/REGISTRY.md`` ``## DesignDiagnosis``.
+
+- **Daw, J. R., & Hatfield, L. A. (2018).** "Matching and Regression to the Mean in Difference-in-Differences Analysis." *Health Services Research*, 53(6), 4138-4156. https://doi.org/10.1111/1475-6773.12993
+
+  Shows that selecting units on pre-period outcome levels can bias difference-in-differences through regression to the mean. Motivates ``recent_gap`` of ``diagnose_design(treated_units=...)``, which is a library description and not taken from the paper.
+
+- **Ghanem, D., Sant'Anna, P. H. C., & Wüthrich, K. (2022).** "Selection and parallel trends." arXiv:2203.09001. https://arxiv.org/abs/2203.09001
+
+  Conditions under which parallel trends holds for a given way of selecting into treatment, selection on the past outcome included.
 
 MMM Calibration Interop
 -----------------------

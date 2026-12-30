@@ -11,6 +11,7 @@ from legacy_surface import es_dict_from_container, legacy_standin
 
 from diff_diff import (
     CallawaySantAnna,
+    LWDiDResults,
     TwoWayFixedEffects,
     plot_event_study,
 )
@@ -167,9 +168,9 @@ class TestPlotEventStudy:
             assert effects[e] == pytest.approx(float(es.att[i]), nan_ok=True)
             assert se[e] == pytest.approx(float(es.se[i]), nan_ok=True)
         # Varying-base CS marks no reference row on the container; the raw-field
-        # branch keeps its legacy ``-1`` fallback for that case.
-        assert ref == (es.reference_period if es.reference_period is not None else -1)
-        assert inferred is True
+        # branch matches it and leaves the reference unset (#1139).
+        assert ref == es.reference_period
+        assert inferred is (es.reference_period is not None)
 
         ax = plot_event_study(standin, show=False)
         assert ax is not None
@@ -1124,6 +1125,8 @@ class TestPlotEventStudyStoredIntervals:
         rows = dict(getattr(results, "placebo_event_study", None) or {})
         if hasattr(results, "placebo_event_study"):
             rows[0] = {"is_reference": True}
+        if isinstance(results, LWDiDResults):
+            rows.update({p: {"is_reference": True} for p in results.reference_periods})
         rows.update(results.event_study_effects)
         out = {}
         for x, period in enumerate(sorted(rows)):
@@ -1516,6 +1519,15 @@ class TestExplicitReference:
         assert [m for m in messages if "itself an estimate" in m] == messages
         assert len(messages) == (reference == 1)
 
+    @pytest.mark.parametrize("rolling, references", [("demean", [-1]), ("detrend", [-2, -1])])
+    def test_lwdid_results_object_and_table_agree(self, rolling, references):
+        results = _staggered_fit("LWDiD", rolling=rolling)
+        table = results.aggregate("event_study")
+        points, intervals, messages = _drawn(results)
+        assert (points, intervals, messages) == _drawn(table)
+        marked = [table.event_time[int(x)] for x, y, hollow in points if hollow and y == 0]
+        assert marked == references
+
     @pytest.mark.parametrize("name", ["SunAbraham", "StackedDiD", "LWDiD"])
     def test_the_reference_of_the_fit_keeps_the_stored_intervals(self, name):
         # At a plot alpha that differs from the fit's: the object and its table once chose
@@ -1698,3 +1710,122 @@ class TestEventStudyIdiomContract:
                 self_returning.append(name)
         assert no_aggregate == ["SunAbraham", "TwoWayFixedEffects"]
         assert self_returning == ["WooldridgeDiD"]
+
+
+class TestRawResultsReferencePeriod:
+    """Raw ``event_study_effects`` routes in ``plot_event_study`` (#1139)."""
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_varying_base_continuous_did_does_not_mark_minus_one(self, backend):
+        pytest.importorskip(backend)
+        import matplotlib.pyplot as plt
+
+        from diff_diff import ContinuousDiD
+        from diff_diff.prep_dgp import generate_continuous_did_data
+        from diff_diff.visualization import _extract_plot_data
+
+        df = generate_continuous_did_data(n_units=80, n_periods=6, cohort_periods=[4], seed=42)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            res = ContinuousDiD(base_period="varying", n_bootstrap=10, seed=0).fit(
+                df,
+                outcome="outcome",
+                unit="unit",
+                time="period",
+                first_treat="first_treat",
+                dose="dose",
+            )
+        assert -1 in res.event_study_effects
+        assert not res.event_study_effects[-1].get("is_reference", False)
+
+        _, _, _, _, _, ref, inferred, *_ = _extract_plot_data(res, None, None, None, None)
+        assert ref is None
+        assert inferred is False
+
+        drawn = plot_event_study(res, backend=backend, show=False)
+        if backend == "matplotlib":
+            pts = _plotted_points(drawn)
+            assert len(pts) == len(res.event_study_effects)
+            assert not any(hollow for _, _, hollow in pts)
+            assert not [ln for ln in drawn.lines if ln.get_linestyle() == ":"]
+        else:
+            assert not [t for t in drawn.data if t.name == "Reference"]
+            assert not [s for s in drawn.layout.shapes if s.line and s.line.dash == "dot"]
+        plt.close("all")
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_declared_float_reference_period_is_not_truncated(self, backend):
+        pytest.importorskip(backend)
+        from types import SimpleNamespace
+
+        import matplotlib.pyplot as plt
+
+        from diff_diff.visualization import _extract_plot_data
+
+        res = SimpleNamespace(
+            alpha=0.05,
+            reference_period=-0.5,
+            event_study_effects={
+                -1.5: {"effect": 0.1, "se": 0.1},
+                -0.5: {"effect": 0.0, "se": 0.0},
+                0.0: {"effect": 0.2, "se": 0.1},
+                0.5: {"effect": 0.5, "se": 0.1},
+            },
+        )
+        _, _, _, _, _, ref, inferred, *_ = _extract_plot_data(res, None, None, None, None)
+        assert ref == -0.5
+        assert inferred is True
+
+        drawn = plot_event_study(res, backend=backend, show=False)
+        if backend == "matplotlib":
+            pts = _plotted_points(drawn)
+            assert [p[2] for p in pts] == [False, True, False, False]
+            vlines = [ln for ln in drawn.lines if ln.get_linestyle() == ":"]
+            assert len(vlines) == 1 and float(vlines[0].get_xdata()[0]) == 1.0
+        else:
+            ref_traces = [t for t in drawn.data if t.name == "Reference"]
+            assert len(ref_traces) == 1
+            assert tuple(ref_traces[0].x) == (1,)
+            assert tuple(ref_traces[0].customdata) == ("-0.5",)
+        plt.close("all")
+
+    @pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+    def test_mixed_int_float_large_horizons_keep_distinct_positions(self, backend):
+        pytest.importorskip(backend)
+        from types import SimpleNamespace
+
+        import matplotlib.pyplot as plt
+
+        big = 2**53
+        res = SimpleNamespace(
+            alpha=0.05,
+            reference_period=big + 1,
+            event_study_effects={
+                -0.5: {"effect": 0.1, "se": 0.1},
+                big: {"effect": 1.0, "se": 0.2},
+                big + 1: {"effect": 0.0, "se": 0.0},
+            },
+        )
+        expected_labels = ["-0.5", str(big), str(big + 1)]
+        drawn = plot_event_study(res, backend=backend, show=False)
+        if backend == "matplotlib":
+            assert [t.get_text() for t in drawn.get_xticklabels()] == expected_labels
+            pts = _plotted_points(drawn)
+            assert [p[0] for p in pts] == [0.0, 1.0, 2.0]
+            assert [p[1] for p in pts] == pytest.approx([0.1, 1.0, 0.0])
+            assert [p[2] for p in pts] == [False, False, True]
+            assert sorted(_plotted_intervals(drawn).keys()) == [0, 1, 2]
+            vlines = [ln for ln in drawn.lines if ln.get_linestyle() == ":"]
+            assert len(vlines) == 1 and float(vlines[0].get_xdata()[0]) == 2.0
+        else:
+            assert list(drawn.layout.xaxis.ticktext) == expected_labels
+            assert list(drawn.layout.xaxis.tickvals) == [0, 1, 2]
+            eff_trace = next(t for t in drawn.data if t.name == "Effect")
+            ref_trace = next(t for t in drawn.data if t.name == "Reference")
+            assert list(eff_trace.x) == [0, 1]
+            assert list(eff_trace.y) == pytest.approx([0.1, 1.0])
+            assert list(ref_trace.x) == [2]
+            assert list(ref_trace.customdata) == [str(big + 1)]
+            dot_shapes = [s for s in drawn.layout.shapes if s.line and s.line.dash == "dot"]
+            assert len(dot_shapes) == 1 and dot_shapes[0].x0 == 2
+        plt.close("all")

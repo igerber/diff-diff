@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from diff_diff import DifferenceInDifferences, TwoWayFixedEffects
+from diff_diff._lone_clusters import LoneSides
 from diff_diff.utils import (
     WildBootstrapResults,
     _generate_mammen_weights,
@@ -22,6 +23,7 @@ from diff_diff.utils import (
     _generate_webb_weights,
     wild_bootstrap_se,
 )
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
 # Fixtures
@@ -577,8 +579,8 @@ class TestWildBootstrapResults:
 class TestFewClustersEdgeCases:
     """Tests for wild bootstrap behavior with very few clusters."""
 
-    def test_three_clusters_still_works(self, ci_params):
-        """Test wild bootstrap works with 3 clusters (minimum viable)."""
+    def test_three_clusters_are_too_few_and_four_work(self, ci_params):
+        """The bootstrap needs two clusters on each side; with three, one side has one."""
         np.random.seed(42)
         n_boot = ci_params.bootstrap(99)
 
@@ -620,13 +622,20 @@ class TestFewClustersEdgeCases:
             seed=42,
         )
 
-        # Should warn about few clusters but still produce valid results
-        with pytest.warns(UserWarning, match="Only 3 clusters"):
+        with pytest.warns(UserWarning, match="comparison side .* single 'cluster' cluster"):
             results = did.fit(df, outcome="outcome", treatment="treated", post="post")
+        assert np.isfinite(results.att)
+        assert np.isnan([results.se, results.p_value, *results.conf_int]).all()
 
+        fourth = df[df["cluster"] == 2].assign(cluster=3)
+        fourth["outcome"] += np.random.normal(0, 1, len(fourth))
+        with pytest.warns(UserWarning, match="Only 4 clusters"):
+            results = did.fit(
+                pd.concat([df, fourth]), outcome="outcome", treatment="treated", post="post"
+            )
         assert results.se > 0
         assert results.inference_method == "wild_bootstrap"
-        assert results.n_clusters == 3
+        assert results.n_clusters == 4
 
     def test_two_clusters_minimum(self, ci_params):
         """One cluster per arm: the ATT is returned, its variance is not identified.
@@ -677,7 +686,7 @@ class TestFewClustersEdgeCases:
 
         # Should warn about few clusters
         with pytest.warns(UserWarning, match="Only 2 clusters"):
-            with pytest.warns(RuntimeWarning, match="zero by construction"):
+            with pytest.warns(UserWarning, match="rests on a single 'cluster' cluster"):
                 results = did.fit(df, outcome="outcome", treatment="treated", post="post")
 
         assert np.isnan([results.se, results.t_stat, results.p_value, *results.conf_int]).all()
@@ -1199,13 +1208,13 @@ def test_result_follows_the_units_of_the_outcome(scale):
 
 
 def test_exactly_zero_variance_by_route(monkeypatch):
-    """One cluster per arm, solved without rounding: analytical SE 0, bootstrap SE NaN."""
+    """Every cluster's score is 0, solved without rounding: analytical SE 0, bootstrap NaN."""
     import diff_diff.linalg as linalg
 
     monkeypatch.setattr(linalg, "_SOLVE_OLS_FASTPATH", True)
-    data = pd.DataFrame({"d": np.repeat([0, 1], 4), "post": np.tile([0, 0, 1, 1], 2)})
-    data["y"] = np.tile([1.0, -1.0], 4)
-    data["unit"] = data["d"]
+    data = pd.DataFrame({"d": np.repeat([0, 1], 8), "post": np.tile([0, 0, 1, 1], 4)})
+    data["y"] = np.tile([1.0, -1.0], 8)
+    data["unit"] = np.repeat(np.arange(4), 4)
     with warnings.catch_warnings(record=True) as record:
         warnings.simplefilter("always")
         fit = {
@@ -1217,7 +1226,7 @@ def test_exactly_zero_variance_by_route(monkeypatch):
     for result in fit.values():
         assert result.att == pytest.approx(0, abs=1e-12)
         assert np.isnan([result.t_stat, result.p_value, *result.conf_int]).all()
-    X = np.column_stack([np.ones(8), data["d"], data["post"], data["d"] * data["post"]])
+    X = np.column_stack([np.ones(16), data["d"], data["post"], data["d"] * data["post"]])
     route: dict = {}
     linalg.solve_ols(
         X, data["y"].to_numpy(), cluster_ids=data["unit"].to_numpy(), diagnostics_out=route
@@ -1820,12 +1829,14 @@ class TestAbsorbedEffects:
             _quiet_fit(_wild(TwoWayFixedEffects, cluster="crossing"), f, unit="unit")
 
     @pytest.mark.parametrize("seed", [446, 1214])
-    def test_ties_on_an_unbalanced_binary_outcome(self, seed):
+    def test_ties_on_an_unbalanced_binary_outcome(self, seed, monkeypatch):
         """Exact ties must survive.
 
         The fit's own demeaning stops about 1e-10 away. With that the p-values here are
-        0.25 and 0.008 instead of 0.008 and 0.015.
+        0.25 and 0.008 instead of 0.008 and 0.015. One unit alone identifies the effect in
+        these small panels, so the fit would withhold them: that check is off here.
         """
+        monkeypatch.setattr(LoneSides, "check_effects", lambda *args: False)
         f = _absorbed_panel(seed, drop=0.4, binary=True)
         t0, t = _direct_refits(f, ["unit", "t"], "unit")
         assert np.sum(np.abs(np.abs(t) - abs(t0)) < 1e-9) >= 64
@@ -1838,6 +1849,9 @@ class TestAbsorbedEffects:
         for seed in range(2000):
             f = _absorbed_panel(seed, units=5, periods=4, binary=True, treated=2)
             if f["unit"].nunique() < 5 or len(f) < 14:
+                continue
+            both = f.groupby(["tr", "unit"])["post"].nunique() == 2
+            if both.groupby("tr").sum().min() < 2:  # one unit on a side: inference withheld
                 continue
             t0, t = _direct_refits(f, ["unit", "t"], "unit")
             if np.isfinite(t0) and np.isnan(t).any() and np.isinf(t).any():
@@ -1885,8 +1899,12 @@ class TestAbsorbedEffects:
         f = pd.DataFrame({"cl": np.repeat(np.arange(8), 10), "post": np.tile([0, 1], 40)})
         f["tr"] = rng.integers(0, 2, 80)
         f["y"] = f["tr"] * f["post"] + rng.normal(size=80)
-        res = _quiet_fit(_wild(TwoWayFixedEffects, cluster="cl"), f, unit="post")
+        f["half"] = np.repeat(np.tile([0, 1], 8), 5)
+        res = _quiet_fit(_wild(TwoWayFixedEffects, cluster="cl"), f, unit="half")
         assert np.isfinite([res.se, res.p_value, *res.conf_int]).all()
+        # Only one "unit" is then observed after treatment (#1133)
+        res = _quiet_fit(_wild(TwoWayFixedEffects, cluster="cl"), f, unit="post")
+        assert np.isfinite(res.att) and np.isnan([res.se, res.p_value, *res.conf_int]).all()
 
     def test_absorbed_treatment(self):
         """An unidentified effect keeps its outcome: an error in TWFE, NaN in DiD."""
@@ -2097,6 +2115,7 @@ class TestAbsorbedProjection:
     def test_many_levels_warn_once_without_convergence(self, monkeypatch):
         import diff_diff.utils as du
 
+        refuse_fe_system(monkeypatch)
         monkeypatch.setattr(du, "_DIRECT_PROJECTION_MAX_LEVELS", 0)
         original = du.demean_by_groups
         monkeypatch.setattr(

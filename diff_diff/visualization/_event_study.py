@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     )
     from diff_diff.honest_did import HonestDiDResults
     from diff_diff.imputation import ImputationDiDResults
+    from diff_diff.lwdid_results import LWDiDResults
     from diff_diff.results_base import EventStudyResults
     from diff_diff.stacked_did import StackedDiDResults
     from diff_diff.staggered import CallawaySantAnnaResults
@@ -25,6 +26,7 @@ PlottableResults = Union[
     "CallawaySantAnnaResults",
     "SunAbrahamResults",
     "ImputationDiDResults",
+    "LWDiDResults",
     "TwoStageDiDResults",
     "StackedDiDResults",
     "ChaisemartinDHaultfoeuilleResults",
@@ -124,7 +126,8 @@ def plot_event_study(
         any producer's ``aggregate('event_study')`` or
         ``build_event_study_surface``), a results object that carries an
         event study (for example from SunAbraham, StackedDiD or
-        ChaisemartinDHaultfoeuille), a
+        ChaisemartinDHaultfoeuille), an ``LWDiDResults`` (including the
+        reference periods from its event-study table), a
         :class:`~diff_diff.WooldridgeDiDResults` on which
         ``aggregate('event_study')`` has been called (it is converted to
         the unified container, so its stored intervals are drawn as-is;
@@ -274,11 +277,19 @@ def plot_event_study(
             results = build_event_study_surface(results)
 
     # Extract data from results if provided
+    interval_owner = results
     ci_lower_override = None
     ci_upper_override = None
     reference_marks: Optional[Set[Any]] = None
     undefined_inference: Set[Any] = set()
     if results is not None:
+        from diff_diff.lwdid_results import LWDiDResults as _LWDiDResults
+
+        if isinstance(results, _LWDiDResults) and results.event_study_effects:
+            # LWDiD stores reference periods separately from the estimates.
+            # Use its table for plotting, but name the fit in any alpha warning.
+            results = results.aggregate("event_study")
+
         (
             effects,
             se,
@@ -400,12 +411,12 @@ def plot_event_study(
     if ci_lower_override is not None and not isinstance(results, pd.DataFrame):
         from diff_diff.results_base import _coverage_pct
 
-        stored_alpha = getattr(results, "alpha", None)
+        stored_alpha = getattr(interval_owner, "alpha", None)
         if stored_alpha is not None and not np.isclose(float(stored_alpha), alpha, atol=0):
             owner, remedy = (
                 ("an EventStudyResults container", "Re-aggregate from a fit")
-                if isinstance(results, EventStudyResults)
-                else (f"a {type(results).__name__} object", "Fit the estimator")
+                if isinstance(interval_owner, EventStudyResults)
+                else (f"a {type(interval_owner).__name__} object", "Fit the estimator")
             )
             warnings.warn(
                 f"plot_event_study(alpha={alpha}) does not apply to {owner}: "
@@ -454,9 +465,9 @@ def plot_event_study(
             # pattern (plot_group_effects twin). The one retention: an
             # auto-inferred reference row (effect exactly 0, se 0) keeps
             # its degenerate constraint bar per the REGISTRY Event Study
-            # Plotting contract; the effect == 0.0 conjunct stops the
-            # unconditional -1 reference fallback from retaining a
-            # genuinely estimated zero-SE row.
+            # Plotting contract; the effect == 0.0 conjunct stops a
+            # declared reference from retaining a genuinely estimated
+            # zero-SE row.
             ci_lower = effect - critical_value * std_err
             ci_upper = effect + critical_value * std_err
         else:
@@ -484,11 +495,11 @@ def plot_event_study(
         raise ValueError("No valid data to plot")
 
     df = pd.DataFrame(plot_data)
-    if isinstance(df["period"].dtype, pd.DatetimeTZDtype):
-        # Keep the labels themselves: pandas < 2 reads the repeated hour of
-        # a daylight-saving fall-back (zoneinfo / dateutil zones) back from a
-        # timezone-aware column with the earlier hour's instant.
-        df["period"] = pd.Series([row["period"] for row in plot_data], dtype=object)
+    # Keep the labels themselves: pandas < 2 reads the repeated hour of
+    # a daylight-saving fall-back (zoneinfo / dateutil zones) back from a
+    # timezone-aware column with the earlier hour's instant, and mixed
+    # integer/float labels are coerced to float64 (merging integers > 2**53).
+    df["period"] = pd.Series([row["period"] for row in plot_data], dtype=object)
 
     if backend == "plotly":
         return _render_event_study_plotly(
@@ -581,9 +592,9 @@ def _render_event_study_mpl(
     else:
         fig = ax.get_figure()
 
-    # Convert periods to numeric for plotting
+    # Position rows by index so distinct labels always keep separate x slots.
     period_to_x = {p: i for i, p in enumerate(df["period"])}
-    x_vals = [period_to_x[p] for p in df["period"]]
+    x_vals = list(range(len(df)))
 
     # Shade pre-treatment region - one span per CONTIGUOUS run of pre
     # positions (a single min-to-max span would shade interleaved post
@@ -611,7 +622,7 @@ def _render_event_study_mpl(
     has_ci = df["ci_lower"].notna() & df["ci_upper"].notna()
     if has_ci.any():
         df_with_ci = df[has_ci]
-        x_with_ci = [period_to_x[p] for p in df_with_ci["period"]]
+        x_with_ci = [i for i, keep in enumerate(has_ci) if keep]
         ci_mid = (df_with_ci["ci_lower"] + df_with_ci["ci_upper"]) / 2.0
         ci_half = (df_with_ci["ci_upper"] - df_with_ci["ci_lower"]).abs() / 2.0
         ax.errorbar(
@@ -627,8 +638,7 @@ def _render_event_study_mpl(
         )
 
     # Plot point estimates
-    for i, row in df.iterrows():
-        x = period_to_x[row["period"]]
+    for x, (_, row) in enumerate(df.iterrows()):
         if row["is_reference"]:
             # Hollow marker for reference period
             ax.plot(
@@ -744,10 +754,10 @@ def _render_event_study_plotly(
     # Point estimates — separate reference vs non-reference.
     # Attach original period labels via customdata + hovertemplate so hover
     # shows real periods instead of ordinal positions.
-    non_ref_x = [period_to_x[p] for p, r in zip(periods, is_ref) if not r]
+    non_ref_x = [i for i, r in enumerate(is_ref) if not r]
     non_ref_e = [e for e, r in zip(effects, is_ref) if not r]
     non_ref_labels = [str(p) for p, r in zip(periods, is_ref) if not r]
-    ref_x = [period_to_x[p] for p, r in zip(periods, is_ref) if r]
+    ref_x = [i for i, r in enumerate(is_ref) if r]
     ref_e = [e for e, r in zip(effects, is_ref) if r]
     ref_labels = [str(p) for p, r in zip(periods, is_ref) if r]
 
@@ -1164,26 +1174,23 @@ def _extract_plot_data(
             reference_marks = _several_reference_marks(ref_rows, reference_period)
             reference_period = None  # each row is marked; nothing to measure anew
 
-        # Reference period is typically -1 for event study.
+        # Reference period: prefer an explicit `reference_period` attribute
+        # (Wave C ``SpilloverDiDResults`` and ``SunAbrahamResults`` set this
+        # directly), else the single row marked ``is_reference`` (the explicit
+        # normalization-row marker every materializing producer writes since
+        # 4.0, ledger row M-093 item 8a - the zero-count sentinel is retired,
+        # so a zero count is a genuine empty horizon and never a marker). Do
+        # not fall back to -1 when nothing marks a reference (e.g.
+        # ``ContinuousDiD`` with ``base_period="varying"``, where -1 is an
+        # estimated placebo).
         if reference_period is None and reference_marks is None:
-            reference_inferred = True  # We're about to infer it
-            # Prefer an explicit `reference_period` attribute on the result
-            # (Wave C ``SpilloverDiDResults`` sets this directly), else the
-            # row marked ``is_reference`` (the explicit normalization-row
-            # marker every materializing producer writes since 4.0, ledger
-            # row M-093 item 8a - the zero-count sentinel is retired, so a
-            # zero count is a genuine empty horizon and never a marker).
             explicit_ref = getattr(results, "reference_period", None)
             if explicit_ref is not None:
-                reference_period = int(explicit_ref)
-            else:
-                for period, effect_data in results.event_study_effects.items():
-                    if effect_data.get("is_reference", False):
-                        reference_period = period
-                        break
-                # Fallback to -1 if no marker found (backward compatibility).
-                if reference_period is None:
-                    reference_period = -1
+                reference_period = explicit_ref
+                reference_inferred = True
+            elif len(ref_rows) == 1:
+                reference_period = ref_rows[0]
+                reference_inferred = True
 
         # Anticipation-aware split, mirroring the container branch: with
         # anticipation=k the window [e=-k, -1] carries anticipated

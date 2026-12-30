@@ -7,7 +7,7 @@ to_dataframe(), and significance properties.
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -27,7 +27,7 @@ from diff_diff.bootstrap_utils import (
     apply_bootstrap_event_study_overrides,
     apply_bootstrap_group_overrides,
 )
-from diff_diff.efficient_did_aggregation import _EfficientAggregationMixin
+from diff_diff.efficient_did_aggregation import LoneEstimates, _EfficientAggregationMixin
 from diff_diff.efficient_did_bootstrap import EfficientDiDBootstrapMixin
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -36,6 +36,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
+from diff_diff.utils import RoundingScreen
 
 if TYPE_CHECKING:
     from diff_diff.efficient_did_bootstrap import EDiDBootstrapResults
@@ -69,7 +70,8 @@ class HausmanPretestResult:
     """Overall ATT of the PT-Post fit, over every cohort that fit estimates (see
     ``att_all``)."""
     recommendation: str
-    """``"pt_all"`` if fail to reject, ``"pt_post"`` if reject, ``"inconclusive"`` if test unavailable."""
+    """``"pt_all"`` if fail to reject, ``"pt_post"`` if reject, ``"inconclusive"`` if test unavailable
+    (which supports neither assumption)."""
     gt_details: Optional[pd.DataFrame] = None
     """Per-event-study-horizon details: relative_period, es_all, es_post, delta."""
     cohorts_compared: Optional[Tuple[float, ...]] = None
@@ -351,6 +353,92 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
         ref = -1 - int(self.anticipation)
         return ref if ref in self.event_study_effects else None
 
+    def _lone_estimates(self) -> Optional[LoneEstimates]:
+        """The check for estimates that rest on one cluster or unit, from the kit.
+
+        None with replicate weights, which do not say what a PSU is.
+        """
+        kit = self._aggregation_kit
+        if kit is None:
+            return None
+        bk = kit.bookkeeping
+        design = bk["resolved_survey_unit"]
+        if design is not None and design.uses_replicate_variance:
+            return None
+        return LoneEstimates(
+            bk["unit_cohorts"],
+            bk["treatment_groups"],
+            bk["time_periods"],
+            bk["pt_assumption"],
+            kit.anticipation,
+            cluster_name=self.cluster_name,
+            cluster_indices=bk["cluster_indices"],
+            unit_weights=bk["unit_level_weights"],
+            design=design,
+        )
+
+    def _withhold_lone_sides(self, warn: bool = True) -> Set[Any]:
+        """Withhold the inference of the overall ATT and the cells (called by ``fit()``).
+
+        Returns the cohorts with a cell withheld for its treated side.
+        """
+        lone = self._lone_estimates()
+        if lone is None:
+            return set()
+        estimated = [
+            gt for gt, row in self.group_time_effects.items() if np.isfinite(row["effect"])
+        ]
+        lone.check("overall", None, [(g, t) for g, t in estimated if t >= g - self.anticipation])
+        for gt in estimated:
+            lone.check("cell", gt, [gt])
+        nan, boot = float("nan"), self.bootstrap_results
+        if ("overall", None) in lone.withheld:
+            if np.isfinite(self.se):
+                lone.told[("overall", None)] = lone.withheld[("overall", None)]
+            self.se = self.t_stat = self.p_value = nan
+            self.conf_int = (nan, nan)
+            self._headline_se_withheld = True
+            self._inference_withheld_reason = lone.withheld[("overall", None)].reason
+            if boot is not None:
+                boot.overall_att_se = boot.overall_att_p_value = nan
+                boot.overall_att_ci = (nan, nan)
+                boot.bootstrap_distribution = None  # its spread is the withheld SE
+        lone.withhold("cell", self.group_time_effects)
+        if boot is not None:
+            for kind, gt in lone.withheld:
+                if kind == "cell":
+                    boot.group_time_ses[gt] = boot.group_time_p_values[gt] = nan
+                    boot.group_time_cis[gt] = (nan, nan)
+        if warn:
+            lone.warn()
+        return {
+            key[0] for (kind, key), s in lone.told.items() if kind == "cell" and s.side == "treated"
+        }
+
+    def _withhold_rounding(self, scale: Optional[float]) -> None:
+        """Withhold standard errors at the rounding level of the outcome (called by ``fit()``).
+
+        Runs after :meth:`_withhold_lone_sides`: a row without inference is not named again.
+        """
+        assert self._aggregation_kit is not None
+        self._aggregation_kit.bookkeeping["outcome_scale"] = scale
+        screen = RoundingScreen(scale)
+        self.se, self.t_stat, self.p_value, self.conf_int = screen.scalar(
+            "overall", self.se, self.t_stat, self.p_value, self.conf_int
+        )
+        nan, boot = float("nan"), self.bootstrap_results
+        if screen.withheld:
+            self._headline_se_withheld = True
+            if boot is not None:
+                boot.overall_att_se = boot.overall_att_p_value = nan
+                boot.overall_att_ci = (nan, nan)
+                boot.bootstrap_distribution = None  # its spread is the withheld SE
+        for gt in screen.rows(self.group_time_effects, "cell"):
+            if boot is not None:
+                boot.group_time_ses[gt] = boot.group_time_p_values[gt] = nan
+                boot.group_time_cis[gt] = (nan, nan)
+        screen.warn("EfficientDiD", ("overall", "cell"))
+
     def _aggregate_compute(
         self, level: str, *, weights: Optional[str], balance_e: Optional[int]
     ) -> Any:
@@ -452,6 +540,8 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             resolved_survey_unit=bk["resolved_survey_unit"],
             unit_level_weights=bk["unit_level_weights"],
         )
+        lone = self._lone_estimates()
+        screen = RoundingScreen(bk.get("outcome_scale"))  # older pickles have none
         if level == "group":
             effects = agg._aggregate_by_group(
                 bk["group_time_effects"],
@@ -462,11 +552,17 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
                 unit_cohorts=bk["unit_cohorts"],
                 cluster_indices=bk["cluster_indices"],
                 n_clusters=bk["n_clusters"],
+                lone=lone,
             )
             if boot_replay is not None:
                 # Same applier as fit-time (clears each row's df_used, so
                 # _group_effects_to_aggregation publishes an all-NaN df).
                 apply_bootstrap_group_overrides(effects, boot_replay, kit.alpha)
+            if lone is not None:
+                lone.withhold("group", effects)
+                lone.warn()
+            screen.rows(effects, "group")
+            screen.warn("EfficientDiD", ("group",))
             return self._group_effects_to_aggregation(effects, kit)
         # level == "event_study" (the mixin validated the vocabulary)
         es = agg._aggregate_event_study(
@@ -480,6 +576,7 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             unit_cohorts=bk["unit_cohorts"],
             cluster_indices=bk["cluster_indices"],
             n_clusters=bk["n_clusters"],
+            lone=lone,
         )
         if boot_replay is not None:
             # Same applier as fit-time. The carrier clears only
@@ -487,6 +584,11 @@ class EfficientDiDResults(BaseResults, AggregationMixin):
             # fields), and the non-None bootstrap_results it retains keeps
             # the container's inference provenance honest.
             apply_bootstrap_event_study_overrides(es, boot_replay, kit.alpha)
+        if lone is not None:
+            lone.withhold("event", es)
+            lone.warn()
+        screen.rows(es, "event")
+        screen.warn("EfficientDiD", ("event",))
         # Carrier + shared builder: EDiD is a _from_relative_dict producer,
         # so the recomputed dict rides the same route as the fit-time
         # surface. The carrier's survey_metadata is a COPY whose df_survey

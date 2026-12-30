@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from diff_diff.survey import compute_survey_if_variance
-from diff_diff.utils import safe_inference
+from diff_diff.utils import RoundingScreen, outcome_scale, safe_inference
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -226,6 +226,27 @@ def _event_study_influence(
     return psi, withheld, m_bin, units_bin
 
 
+class _DoseRoundingScreen(RoundingScreen):
+    """The shared rounding screen, with names for the dose-response estimates."""
+
+    _NAMES = {
+        **RoundingScreen._NAMES,
+        "att_d": "ATT(d) at",
+        "acrt_d": "ACRT(d) (cutoff per unit of dose) at",
+        "overall_acrt": "the overall ACRT (cutoff per unit of dose)",
+    }
+
+    def event_rows(
+        self, rows: Dict[int, Dict[str, Any]], cell_scales: Dict[Tuple, Optional[float]]
+    ) -> None:
+        """Screen event-study rows, each against the outcomes of its own cells."""
+        for e, row in rows.items():
+            own = [s for (g, t), s in cell_scales.items() if t - g == e and s is not None]
+            screen = _DoseRoundingScreen(outcome_scale([own]))
+            screen.rows({e: row}, "event")
+            self.withheld.extend(screen.withheld)
+
+
 class _ContinuousDiDAggregationMixin:
     """Binarized event-study aggregation shared by fit-time and post-fit.
 
@@ -245,7 +266,7 @@ class _ContinuousDiDAggregationMixin:
         unit_cohorts: Optional[np.ndarray] = None,
         anticipation: int = 0,
     ) -> Dict[int, Dict[str, Any]]:
-        """Aggregate binarized ATT_glob by relative period."""
+        """Aggregate the binarized ATT by relative period."""
         effects_by_e: Dict[int, List[Tuple[float, float, Tuple]]] = {}
 
         for (g, t), r in gt_results.items():
@@ -286,6 +307,8 @@ class _ContinuousDiDAggregationMixin:
                 "p_value": np.nan,
                 "conf_int": (np.nan, np.nan),
             }
+            if all(gt_results[gt].get("_is_reference_cell", False) for _, _, gt in entries):
+                result[e]["is_reference"] = True
         return result
 
     def _compute_event_study_inference(

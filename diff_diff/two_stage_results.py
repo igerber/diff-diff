@@ -17,6 +17,8 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._imputation_rounding import imputation_screen, screen_events
+from diff_diff._lone_clusters import imputed_sides
 from diff_diff._treated_support import SUPPORT_ATTR
 from diff_diff.aggregation import (
     AggregationMixin,
@@ -31,6 +33,7 @@ from diff_diff.results_base import (
     _require_fit_alpha,
     build_event_study_surface,
 )
+from diff_diff.staggered_results import drop_withheld_horizons
 from diff_diff.two_stage_aggregation import _TS_WORKING_COLS, _TwoStageAggregationMixin
 
 
@@ -196,7 +199,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
     # vcov_type is permanently narrow to {"hc1"} per the Gardner (2022) GMM
     # cluster-sandwich. cluster_name/n_clusters carry the cluster label (the
     # Gardner sandwich always clusters — default at the unit column, see
-    # two_stage.py:1547) so summary() renders the unit-cluster CR1 label rather
+    # two_stage.py:1547) so summary() renders the unit-cluster CR0 label rather
     # than generic HC1. Both are None under any survey design (the survey block
     # already reports the design's PSU/strata metadata).
     vcov_type: str = "hc1"
@@ -208,7 +211,9 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
     # period and Proposition-5 horizons are never Stage-2 regression columns,
     # so they appear in event_study_effects but not here; all-filtered
     # horizons (n_obs == 0) ARE columns, carrying the rank guard's NaN
-    # rows/columns (consistent with their NaN marginal SEs). Both are None
+    # rows/columns (consistent with their NaN marginal SEs). aggregate()
+    # leaves out horizons withheld because a side rests on one cluster or
+    # unit, or because the fixed effects absorb the lead. Both are None
     # under bootstrap (percentile inference, no covariance) and under
     # replicate-weight survey designs (the replicate VCV has a mixed
     # [overall, ES, groups] layout; not persisted - CS precedent).
@@ -317,6 +322,9 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             horizon_max=bk["horizon_max"],
             rank_deficient_action=bk["rank_deficient_action"],
         )
+        lone = imputed_sides(bk, "y_tilde", _TS_WORKING_COLS)
+        screen = imputation_screen(bk, "y_tilde", _TS_WORKING_COLS)
+        estimator = type(self).__name__.replace("Results", "")
         common: Dict[str, Any] = dict(
             df=bk["df"],
             unit=bk["unit"],
@@ -340,9 +348,13 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
             cluster_ids_full=bk["cluster_ids_full"],
             # Older pickled kits predate stored names: they used the defaults.
             working_cols=bk.get("working_cols"),
+            lone=lone,
         )
         if level == "group":
             effects = agg._stage2_group(**common)
+            if lone is not None:
+                lone.withhold("group", effects)
+                lone.warn(estimator, ["group"])
             replay_df_g: Optional[int] = bk["survey_df_stage2"]
             if bk["uses_replicate"]:
                 # Replays [overall, groups] (see the replay docstring).
@@ -368,11 +380,19 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                     survey_df_seed=bk["survey_df_stage2"],
                     working_cols=bk.get("working_cols"),
                 )
+            screen.rows(effects, "group")
+            screen.warn(estimator, ["group"])
             return self._group_effects_to_aggregation(effects, kit, group_df=replay_df_g)
         # level == "event_study" (the mixin validated the vocabulary)
         es, es_vcov, es_vcov_index, support = agg._stage2_event_study(
             ref_period=bk["ref_period"], balance_e=balance_e, **common
         )
+        if lone is not None:
+            lone.withhold("event", es)
+            lone.warn(estimator, ["event"])
+            es_vcov, es_vcov_index = drop_withheld_horizons(
+                es_vcov, es_vcov_index, [h for h in es if ("event", h) in lone]
+            )
         replay_df: Optional[int] = None
         if bk["uses_replicate"]:
             _, _, replay_df = agg._replay_replicate_inference(
@@ -397,6 +417,11 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 survey_df_seed=bk["survey_df_stage2"],
                 working_cols=bk.get("working_cols"),
             )
+        screen_events(screen, es)
+        screen.warn(estimator, ["event"])
+        es_vcov, es_vcov_index = drop_withheld_horizons(
+            es_vcov, es_vcov_index, [h for _, h in screen.withheld]
+        )
         # Carrier + shared builder, reproducing fit's M-092 mode gates
         # exactly (two_stage.py): analytical -> recomputed V + index + the
         # finite-and->0 df scalar; replicate -> vcov/index None with the
@@ -627,7 +652,8 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         #      variance line would be redundant/misleading.
         # Default cluster=None still clusters at the unit column (Gardner GMM
         # sandwich, two_stage.py:1547), so cluster_name carries the unit column
-        # and _format_vcov_label renders the unit-cluster CR1 label, not HC1.
+        # and _format_vcov_label renders the unit-cluster CR0 label (S'S has no
+        # G/(G-1) factor), not HC1.
         if self.bootstrap_results is not None:
             lines.append(f"{'Inference method:':<30} {'bootstrap':>15}")
             lines.append(
@@ -642,6 +668,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
                 cluster_name=self.cluster_name,
                 n_clusters=self.n_clusters,
                 n_obs=self.n_obs,
+                small_sample_factor=False,
             )
             if vcov_label:
                 lines.append(f"{'Variance estimator:':<30} {vcov_label:>15}")
@@ -838,7 +865,7 @@ class TwoStageDiDResults(BaseResults, AggregationMixin):
         exposed via :meth:`to_dataframe`. ``inference_method`` reports
         ``"cluster"`` for the default fit because the Gardner GMM sandwich
         clusters at the unit column (``n_clusters`` populated) — consistent with
-        the CR1-at-unit summary label.
+        the CR0-at-unit summary label.
 
         Returns
         -------

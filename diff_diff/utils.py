@@ -2,7 +2,9 @@
 Utility functions for difference-in-differences estimation.
 """
 
+import hashlib
 import inspect
+import math
 import numbers
 import os
 import sys
@@ -42,8 +44,13 @@ from diff_diff._backend import (
     _rust_sc_weight_fw_with_convergence,
     _rust_sdid_unit_weights,
 )
-from diff_diff._working_names import _require_columns, _unused_name
-from diff_diff.linalg import _coefficient_units, _validate_cluster_k_adjustment_type
+from diff_diff._working_names import _require_columns
+from diff_diff.linalg import (
+    _coefficient_units,
+    _compute_cr2_bm_vcov_and_dof,
+    _detect_rank_deficiency,
+    _validate_cluster_k_adjustment_type,
+)
 from diff_diff.linalg import compute_robust_vcov as _compute_robust_vcov_linalg
 from diff_diff.linalg import solve_ols as _solve_ols_linalg
 from diff_diff.results_base import _coverage_pct
@@ -601,6 +608,14 @@ ROUNDING_SE_RTOL = 1e-12
 _SCREEN_OFF: "ContextVar[bool]" = ContextVar("diff_diff_rounding_screen_off", default=False)
 
 
+def stacklevel_outside_package() -> int:
+    """The ``stacklevel`` with which the caller's warning names the first line outside this package."""
+    level, frame = 2, sys._getframe(2)
+    while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith("diff_diff."):
+        level, frame = level + 1, frame.f_back
+    return level
+
+
 @contextmanager
 def rounding_screen_off() -> Iterator[None]:
     """Screens created inside this block withhold nothing.
@@ -627,6 +642,11 @@ def outcome_scale(parts: Iterable[Any]) -> Optional[float]:
     return scale
 
 
+def _plain(key: Any) -> str:
+    """A label without the type of its numbers: ``(4, 2)``, not ``(np.int64(4), np.int64(2))``."""
+    return f"({', '.join(map(str, key))})" if isinstance(key, tuple) else str(key)
+
+
 #: What a withheld row is: (kind, key), e.g. ``("cell", (2004, 2005))``.
 ScreenLabel = Tuple[str, Any]
 
@@ -651,9 +671,15 @@ class RoundingScreen:
         "event_average": "the event-study average",
         "period": "period",
         "coefficient": "coefficient",
+        "quantile": "the effect at quantile",
+        "bad_control": "ATT_X(g,t)",
+        "ring": "the spillover effect in ring",
     }
 
-    def __init__(self, scale: Optional[float], always: bool = False) -> None:
+    def __init__(
+        self, scale: Optional[float], always: bool = False, column: str = "the outcome"
+    ) -> None:
+        self._column = column  # whose magnitude ``scale`` is
         self._silent = _SCREEN_OFF.get()
         self.scale = None if self._silent and not always else scale
         self.withheld: List[ScreenLabel] = []
@@ -689,7 +715,13 @@ class RoundingScreen:
         return withheld
 
     def scalar(
-        self, kind: str, se: float, t_stat: float, p_value: float, conf_int: Tuple[float, float]
+        self,
+        kind: str,
+        se: float,
+        t_stat: float,
+        p_value: float,
+        conf_int: Tuple[float, float],
+        key: Any = None,
     ) -> Tuple[float, float, float, Tuple[float, float]]:
         """:meth:`rows` for one estimate."""
         row: Dict[str, Any] = {
@@ -698,7 +730,7 @@ class RoundingScreen:
             "p_value": p_value,
             "conf_int": conf_int,
         }
-        self.rows({None: row}, kind)
+        self.rows({key: row}, kind)
         return row["se"], row["t_stat"], row["p_value"], row["conf_int"]
 
     def warn(self, estimator: str, kinds: Sequence[str]) -> None:
@@ -708,7 +740,7 @@ class RoundingScreen:
         helper runs is reported at the user's call of that helper.
         """
         names = [
-            self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {key}"
+            self._NAMES[kind] if key is None else f"{self._NAMES[kind]} {_plain(key)}"
             for kind, key in self.withheld
             if kind in kinds
         ]
@@ -720,21 +752,16 @@ class RoundingScreen:
         example = (
             "a unit dummy in a fit clustered by unit" if coefficient else "one cluster per arm"
         )
-        level, frame = 2, sys._getframe(1)
-        while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith(
-            "diff_diff."
-        ):
-            level, frame = level + 1, frame.f_back
         warnings.warn(
             f"{estimator}: the standard error of {len(names)} estimate(s) is at the rounding "
-            f"level of the outcome (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
+            f"level of {self._column} (at most {ROUNDING_SE_RTOL:g} of its largest magnitude"
             f"{per_unit}), so SE, t-statistic, p-value and confidence interval are NaN: "
-            f"{shown}. The point estimates are unaffected. Usually the model explains the "
-            f"outcome exactly or the variance is zero by construction ({example}); if the "
-            f"outcome's level is very large relative to its variation, subtract a constant "
+            f"{shown}. The point estimates are unaffected. Usually the model explains "
+            f"{self._column} exactly or the variance is zero by construction ({example}); if "
+            f"its level is very large relative to its variation, subtract a constant "
             f"from it.",
             RuntimeWarning,
-            stacklevel=level,
+            stacklevel=stacklevel_outside_package(),
         )
 
 
@@ -1262,7 +1289,8 @@ def _wild_weight_matrix(
 _WILD_PRECOMPUTE_CHUNK_BYTES = 256 * 1024 * 1024
 
 # Most levels, over all absorbed effects but the largest, that _AbsorbedProjection
-# removes directly: the cost grows with their cube (about 1 s at 2,000).
+# removes directly and _fe_rank_exact counts exactly for three or more effects: the
+# cost grows with their cube (about 1 s at 2,000 for the projection, less for the count).
 _DIRECT_PROJECTION_MAX_LEVELS = 2_000
 
 
@@ -1395,7 +1423,9 @@ class _AbsorbedProjection:
         # Its own warning lists the internal columns, once per block.
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            frame, _ = demean_by_groups(frame, names, effects, inplace=True, rescaled_pass=True)
+            frame, _ = demean_by_groups(
+                frame, names, effects, inplace=True, rescaled_pass=True, residuals=True
+            )
         # A copy: pandas 3 hands out a single column as a read-only view.
         return frame[names].to_numpy(copy=True), not caught
 
@@ -1920,101 +1950,585 @@ def _wild_bootstrap(
     )
 
 
+_PASS_UNIT = " With panel data, pass unit=."
+_PASS_UNIT_OR_PERIODS = " Pass unit= or more pre-periods."
+_NO_UNIT_ASSUMPTION = (
+    "without unit= the test assumes that the errors of the gap between the groups are "
+    "independent across periods and equally variable. If the errors of a unit persist over "
+    "time, it rejects equal trends far too often (about 1 in 3 samples in a simulation with "
+    "autocorrelation 0.7)." + _PASS_UNIT
+)
+
+
+_NO_VARIATION = (
+    "the standard error is zero or at the rounding level of the outcome (the outcome has no "
+    "variation around the trends of the groups)"
+)
+
+
+class _TrendSample(NamedTuple):
+    """The rows a trend check uses: one per unit and period, or per row without units.
+
+    With units the rows are sorted by unit and period.
+    """
+
+    y: np.ndarray
+    treated: np.ndarray  # bool
+    period: np.ndarray  # position among the shared periods
+    unit: Optional[np.ndarray]  # integer codes
+    labels: List[Any]  # the shared periods in order
+    is_panel: bool  # whether at least half of the units of either group are seen repeatedly
+    cluster: Optional[np.ndarray]  # integer codes; the units without a coarser level
+    level: str = "unit"  # what the clusters are, for the reasons
+
+    def clusters_per_group(self) -> Tuple[int, int]:
+        """Number of clusters with treated and with comparison units (one can have both)."""
+        assert self.cluster is not None
+        treated, control = (len(np.unique(self.cluster[g])) for g in (self.treated, ~self.treated))
+        return treated, control
+
+
+class _TrendFit(NamedTuple):
+    """A slope with its inference; ``problem`` says why the SE and df are NaN."""
+
+    slope: float
+    se: float
+    df: float
+    problem: Optional[str] = None
+
+
+class _GroupChangesWithinUnit(ValueError):
+    """The rows of a unit belong to both groups, so the units cannot be followed."""
+
+
+class _ClusterChangesWithinUnit(ValueError):
+    """The rows of a unit belong to several clusters."""
+
+
+def _trend_sample(
+    data: pd.DataFrame,
+    outcome: str,
+    time: str,
+    treatment_group: str,
+    unit: Optional[str],
+    pre_periods: Optional[List[Any]],
+    caller: str,
+    cluster: Optional[str] = None,
+) -> _TrendSample:
+    """Select the rows of a trend check and warn about every row, period or unit left out."""
+    columns = {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    _require_columns(data, {**columns, "cluster": cluster})
+    from diff_diff._input_boundary import _outcome_to_float64, readable_keys
+
+    if cluster == unit:
+        cluster = None
+    names = [c for c in dict.fromkeys([*columns.values(), cluster]) if c is not None]
+    data = readable_keys(data, names, owner=caller, unit=unit)[names]
+    data = without_unordered_categories(data, time)
+    if pre_periods is None:
+        all_periods = sorted_periods(data[time])
+        pre_periods = all_periods[: len(all_periods) // 2]
+    pre = data[data[time].isin(pre_periods) & data[time].notna()]
+    labels = sorted_periods(pre[time])
+    rows = pd.DataFrame(
+        {
+            "y": _outcome_to_float64(pre[outcome], owner=caller, name=outcome),
+            "group": pre[treatment_group].astype(object).to_numpy(),
+            "period": pd.Index(labels).get_indexer(pre[time]),
+            "unit": 0 if unit is None else pd.factorize(pre[unit], sort=True)[0],
+            "cluster": 0 if cluster is None else pd.factorize(pre[cluster], sort=True)[0],
+        }
+    )
+
+    def note(message: str) -> None:
+        warnings.warn(f"{caller}: {message}", UserWarning, stacklevel=stacklevel_outside_package())
+
+    def without_missing(rows: pd.DataFrame, missing: pd.Series, column: str) -> pd.DataFrame:
+        if missing.any():
+            note(f"left out {int(missing.sum())} row(s) with a missing value in '{column}'.")
+        return rows[~missing]
+
+    rows = without_missing(rows, rows["y"].isna(), outcome)
+    rows = without_missing(rows, rows["group"].isna(), treatment_group)
+    other = rows.loc[~rows["group"].isin([0, 1]), "group"].unique()
+    if len(other):
+        raise ValueError(
+            f"treatment_group column '{treatment_group}' must hold 0 and 1 (or booleans), "
+            f"found {', '.join(repr(value) for value in other[:3])}. Select the two groups first."
+        )
+    rows["group"] = rows["group"].astype(int)
+
+    if unit is not None:
+        rows = without_missing(rows, rows["unit"] < 0, unit)
+        cells = rows.groupby("unit")["group"]
+        if (cells.max() > cells.min()).any():
+            raise _GroupChangesWithinUnit(
+                f"treatment_group column '{treatment_group}' changes within a unit of '{unit}'. "
+                "It must say whether the unit belongs to the treated group, in every period."
+            )
+        if cluster is not None:
+            rows = without_missing(rows, rows["cluster"] < 0, cluster)
+        n_rows = len(rows)
+        cells = rows.groupby(["unit", "period"])
+        first, last = (cells["cluster"].agg(end).to_numpy() for end in ("min", "max"))
+        rows = cells.mean().reset_index()
+        if len(rows) < n_rows:
+            note(
+                f"averaged the outcomes of units with several rows in a period ({n_rows} rows, "
+                f"{len(rows)} units and periods)."
+            )
+
+    y, treated = rows["y"].to_numpy(), rows["group"].to_numpy() == 1
+    period, units = rows["period"].to_numpy(), rows["unit"].to_numpy()
+    n_periods, one_group, n_dropped = len(np.unique(period)), set(), 0
+    is_panel, used = None, np.arange(len(rows))
+    while True:
+        by_group = [np.bincount(period[g], minlength=len(labels)) > 0 for g in (treated, ~treated)]
+        one_group.update(np.flatnonzero(by_group[0] != by_group[1]))
+        keep = (by_group[0] & by_group[1])[period]
+        if unit is not None and len(units):
+            before = len(np.unique(units))
+            times_seen = np.bincount(units, weights=keep)
+            if is_panel is None:  # before any unit is left out
+                by_group = [times_seen[np.unique(units[g])] for g in (treated, ~treated)]
+                is_panel = any(0 < (n > 0).sum() <= 2 * (n >= 2).sum() for n in by_group)
+            keep &= times_seen[units] >= 2
+            n_dropped += before - len(np.unique(units[keep]))
+        if keep.all():
+            break
+        y, treated, period, units = y[keep], treated[keep], period[keep], units[keep]
+        used = used[keep]
+    if one_group:
+        named = [str(labels[i]) for i in sorted(one_group)]
+        shown = ", ".join(named[:5]) + (", ..." if len(named) > 5 else "")
+        note(
+            f"{len(named)} of {n_periods} periods have outcomes for only one group and are left "
+            f"out: {shown}."
+        )
+    if n_dropped:
+        note(
+            f"{n_dropped} unit(s) observed in fewer than two of the periods that both groups "
+            "share are left out."
+        )
+    shared, period = np.unique(period, return_inverse=True)
+    codes = None if unit is None else np.unique(units, return_inverse=True)[1]
+    sample = _TrendSample(
+        y, treated, period, codes, [labels[i] for i in shared], bool(is_panel), codes
+    )
+    if cluster is None:
+        return sample
+    # Rows are sorted by unit, so a unit's clusters are those of its neighbouring rows.
+    first, last = first[used], last[used]
+    same_unit = np.diff(units) == 0
+    if (first != last).any() or (np.diff(first)[same_unit] != 0).any():
+        raise _ClusterChangesWithinUnit(
+            f"cluster column '{cluster}' changes within a unit of '{unit}'. Clusters must contain "
+            "whole units."
+        )
+    return sample._replace(
+        cluster=np.unique(first, return_inverse=True)[1], level=f"'{cluster}' cluster"
+    )
+
+
+def _usable_trend_unit(
+    data: pd.DataFrame,
+    outcome: str,
+    time: str,
+    treatment_group: str,
+    unit: Optional[str],
+    pre_periods: Optional[List[Any]],
+) -> Tuple[Optional[str], str]:
+    """``unit`` if the data are a panel, otherwise None and what speaks against a panel.
+
+    They are when the group is constant within units and, in either group, at least half of the
+    units are observed in two or more of the periods that both groups have. Whether the panel
+    is large enough for a test is left to the check. Repeated cross-sections fail one of the
+    two conditions, also when a few IDs occur twice by accident.
+    """
+    if unit is None:
+        return None, ""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, "")
+    except _GroupChangesWithinUnit:
+        return None, "the group changes within units"
+    if sample.is_panel:
+        return unit, ""
+    return None, "in both groups most units are observed in fewer than two of the shared periods"
+
+
+def _no_trend(problem: str) -> _TrendFit:
+    return _TrendFit(np.nan, np.nan, np.nan, problem)
+
+
+def _screened_se(se: float, y: np.ndarray, t: np.ndarray) -> float:
+    """The SE of a slope on ``t``, or NaN if it is zero or at the rounding level of ``y``."""
+    if not se > 0:
+        return np.nan
+    span = float(t.max() - t.min())
+    screen = RoundingScreen(outcome_scale([y]))
+    return float(screen.se([se], [("coefficient", None)], units=1.0 / span)[0])
+
+
+def _checked_fit(slope: float, se: float, df: float, y: np.ndarray, t: np.ndarray) -> _TrendFit:
+    """The fit, with NaN inference and the reason if its standard error cannot be used."""
+    problem = None
+    if not np.isfinite(slope):
+        problem = "the outcome has infinite values"
+    elif not (np.isfinite(se) and np.isfinite(df)):
+        problem = "the degrees of freedom of the standard error are not defined for this design"
+    elif np.isnan(_screened_se(se, y, t)):
+        problem = _NO_VARIATION
+    return (
+        _TrendFit(slope, se, df) if problem is None else _TrendFit(slope, np.nan, np.nan, problem)
+    )
+
+
+def _clustered_slope(
+    x: np.ndarray, y: np.ndarray, cluster: np.ndarray, with_df: bool = True
+) -> Tuple[float, float, float]:
+    """First coefficient of OLS on unit-demeaned columns, its CR2 SE by cluster and its df.
+
+    The clusters contain whole units, so the unit effects need no columns of their own.
+    """
+    bread = x.T @ x
+    coefficients = np.linalg.solve(bread, x.T @ y)
+    contrast = np.eye(x.shape[1])[:, : int(with_df)]
+    if cluster.min() == cluster.max():
+        return float(coefficients[0]), np.nan, np.nan
+    with warnings.catch_warnings():
+        # Undefined degrees of freedom are reported by the caller.
+        warnings.simplefilter("ignore")
+        vcov, df = _compute_cr2_bm_vcov_and_dof(
+            x, cluster, bread, contrast, residuals=y - x @ coefficients
+        )
+    assert vcov is not None
+    return (
+        float(coefficients[0]),
+        float(np.sqrt(max(vcov[0, 0], 0.0))),
+        float(df[0]) if with_df else np.nan,
+    )
+
+
+def _within_unit(x: np.ndarray, unit: np.ndarray) -> np.ndarray:
+    """The columns of ``x`` minus their unit means."""
+    counts = np.bincount(unit)
+    columns = x.reshape(len(x), -1).astype(float)
+    means = np.column_stack([np.bincount(unit, weights=c) for c in columns.T]) / counts[:, None]
+    return (columns - means[unit]).reshape(x.shape)
+
+
+def _trend_gap_by_unit(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
+    """``y ~ unit effects + period effects + b * treated * t``, clustered (CR2).
+
+    ``steps`` is the time of each shared period.
+    """
+    assert sample.unit is not None and sample.cluster is not None
+    n_periods, unit, cluster = len(sample.labels), sample.unit, sample.cluster
+    if n_periods < 2:
+        return _no_trend(
+            "no two periods are left in which units of both groups are observed repeatedly. If "
+            "each unit is observed only once (repeated cross-sections), leave out unit="
+        )
+    # Time in units of its average step keeps the columns of similar size.
+    step = float(steps[-1] - steps[0]) / (n_periods - 1)
+    t = (steps[sample.period] - steps.mean()) / step
+    dummies = (sample.period[:, None] == np.arange(1, n_periods)).astype(float)
+    x = _within_unit(np.column_stack([sample.treated * t, dummies]), unit)
+
+    def identified(x: np.ndarray) -> bool:
+        return _detect_rank_deficiency(x)[0] > _detect_rank_deficiency(x[:, 1:])[0]
+
+    if not identified(x):
+        return _no_trend(
+            "the units of the two groups do not overlap in time in a way that links their periods, "
+            "so the difference in trends is not identified"
+        )
+    x = np.delete(x, _detect_rank_deficiency(x[:, 1:])[1] + 1, axis=1)
+    slope, se, df = _clustered_slope(x, _within_unit(sample.y, unit), cluster)
+    n_clusters, problem = cluster.max() + 1, None
+    if min(sample.clusters_per_group()) < 2:
+        problem = f"a group has fewer than two {sample.level}s"
+    elif n_clusters <= 50 and not all(identified(x[cluster != c]) for c in range(n_clusters)):
+        problem = f"the difference in trends rests on a single {sample.level}"
+    if problem is not None and np.isfinite(slope):
+        fit = _TrendFit(slope, np.nan, np.nan, problem)
+    else:
+        fit = _checked_fit(slope, se, df, sample.y, t)
+    return fit._replace(slope=fit.slope / step, se=fit.se / step)
+
+
+def _line(steps: np.ndarray, values: np.ndarray, y: np.ndarray) -> _TrendFit:
+    """Straight line through one value per period, with T - 2 df."""
+    n = len(steps)
+    if n < 2:
+        return _no_trend("fewer than two periods have outcomes for both groups")
+    t = steps - steps.mean()
+    slope = float(t @ (values - values.mean()) / (t @ t))
+    if n < 3 and np.isfinite(slope):
+        problem = "two shared periods leave no degrees of freedom." + _PASS_UNIT_OR_PERIODS
+        return _TrendFit(slope, np.nan, np.nan, problem)
+    residuals = values - values.mean() - slope * t
+    se = float(np.sqrt(residuals @ residuals / max(n - 2, 1) / (t @ t)))
+    return _checked_fit(slope, se, n - 2, y, t)
+
+
+def _period_means(sample: _TrendSample) -> Tuple[np.ndarray, np.ndarray]:
+    """Mean outcome of the treated and of the comparison group in each shared period."""
+    n = len(sample.labels)
+    treated, control = (
+        np.bincount(sample.period[g], weights=sample.y[g], minlength=n)
+        / np.bincount(sample.period[g], minlength=n)
+        for g in (sample.treated, ~sample.treated)
+    )
+    return treated, control
+
+
+def _trend_gap_by_period(sample: _TrendSample, steps: np.ndarray) -> _TrendFit:
+    """Regression of the gap between the group means on time, one observation per period."""
+    treated, control = _period_means(sample)
+    return _line(steps, treated - control, sample.y)
+
+
+def _own_trends(sample: _TrendSample, steps: np.ndarray) -> List[Tuple[float, float]]:
+    """Slope and SE of the treated and of the comparison group, each fitted on its own."""
+    if sample.unit is None or sample.cluster is None:
+        fits = [_line(steps, means, sample.y) for means in _period_means(sample)]
+        return [(fit.slope, fit.se) for fit in fits]
+    if len(steps) < 2:
+        return [(np.nan, np.nan)] * 2
+    out = []
+    for group in (sample.treated, ~sample.treated):
+        t, y = steps[sample.period[group]], sample.y[group]
+        unit, cluster = (
+            np.unique(codes[group], return_inverse=True)[1]
+            for codes in (sample.unit, sample.cluster)
+        )
+        x = _within_unit(t[:, None], unit)
+        slope, se, _ = _clustered_slope(x, _within_unit(y, unit), cluster, with_df=False)
+        out.append((slope, _screened_se(se, y, t)))
+    return out
+
+
+def _fit_trend_gap(sample: _TrendSample, steps: np.ndarray, caller: str) -> _TrendFit:
+    """The difference in trends, with one warning on what limits its inference."""
+    fit = (_trend_gap_by_period if sample.unit is None else _trend_gap_by_unit)(sample, steps)
+    message = None
+    if fit.problem is not None:
+        what = "the difference in trends" if np.isnan(fit.slope) else "inference"
+        message = f"{what} is NaN: {fit.problem.rstrip('.')}."
+    elif sample.unit is None:
+        message = _NO_UNIT_ASSUMPTION
+    if message is not None:
+        warnings.warn(f"{caller}: {message}", UserWarning, stacklevel=stacklevel_outside_package())
+    return fit
+
+
+class _Changes(NamedTuple):
+    """Changes between consecutive shared periods."""
+
+    value: np.ndarray
+    treated: np.ndarray  # bool
+    pair: np.ndarray  # position of the first of the two periods
+    unit: np.ndarray
+    level: np.ndarray  # largest absolute outcome the change is computed from
+
+
+def _consecutive_changes(sample: _TrendSample) -> _Changes:
+    """Changes of the units, or of the group means without units.
+
+    A change across a period the unit misses is left out: it would compare a longer span
+    than the changes of the other units.
+    """
+    if sample.unit is None:
+        n = max(len(sample.labels) - 1, 0)
+        value = np.concatenate([np.diff(means) for means in _period_means(sample)])
+        treated = np.repeat([True, False], n)
+        level = np.full(2 * n, outcome_scale([sample.y]) or 0.0)
+        return _Changes(value, treated, np.tile(np.arange(n), 2), np.arange(2 * n), level)
+    first = np.flatnonzero((np.diff(sample.unit) == 0) & (np.diff(sample.period) == 1))
+    value = sample.y[first + 1] - sample.y[first]
+    level = np.maximum(np.abs(sample.y[first]), np.abs(sample.y[first + 1]))
+    return _Changes(value, sample.treated[first], sample.period[first], sample.unit[first], level)
+
+
+def _less_cell_means(value: np.ndarray, cell: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """``value`` minus the weighted mean of its cell."""
+    totals = np.bincount(cell, weights=weight * value)[cell]
+    return value - totals / np.bincount(cell, weights=weight)[cell]
+
+
+def _weighted_variance(value: np.ndarray, weight: np.ndarray) -> float:
+    """Variance with weights; equal weights give the usual one with ``ddof=1``."""
+    share = weight / weight.sum()
+    return float(share @ (value - share @ value) ** 2 / (1 - share @ share))
+
+
 def check_parallel_trends(
     data: pd.DataFrame,
     outcome: str,
     time: str,
     treatment_group: str,
     pre_periods: Optional[List[Any]] = None,
+    unit: Optional[str] = None,
+    cluster: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Perform a simple check for parallel trends assumption.
+    Test whether the two groups have the same linear trend before treatment.
 
-    This computes the trend (slope) in the outcome variable for both
-    treatment and control groups during pre-treatment periods.
+    With panel data, pass ``unit``. The difference in trends then comes from a regression
+    with unit and period effects, and its standard error is clustered by unit (CR2 with
+    Bell-McCaffrey degrees of freedom). Shocks that hit both groups in a period, and level
+    differences between units, do not affect the test. If shocks or trends are common to larger
+    clusters of units, such as the counties of a state, pass ``cluster`` too: clustered by unit,
+    the test then rejects equal trends too often.
+
+    Without ``unit``, the gap between the two group means is regressed on time, with one
+    observation per period. This assumes that the errors of the gap are independent across
+    periods and equally variable; a warning says so. When the errors of a unit persist over
+    time, this test rejects equal trends far too often.
+
+    The test sees linear differences only. A large p-value does not show that the trends are
+    equal: see :func:`equivalence_test_trends`.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Panel data.
+        Panel data, or repeated cross-sections (without ``unit``).
     outcome : str
         Name of outcome variable column.
     time : str
-        Name of time period column.
+        Name of time period column: numbers, or an ordered categorical, whose declared steps
+        are then the time scale.
     treatment_group : str
-        Name of treatment group indicator column.
+        Name of treatment group indicator column (0/1 or boolean). With ``unit`` it must be
+        constant within a unit.
     pre_periods : list, optional
-        List of pre-treatment time periods. If None, infers from data.
+        List of pre-treatment time periods. If None, uses the first half of the periods.
+    unit : str, optional
+        Name of the unit identifier column. Pass it for panel data only. Several rows of a
+        unit in one period are averaged.
+    cluster : str, optional
+        Name of the column to cluster the standard errors by, instead of by unit. Use the
+        clusters of your main fit. It needs ``unit``, and every unit must belong to one cluster.
 
     Returns
     -------
     dict
-        Dictionary with trend statistics and test results.
+        Dictionary containing:
+
+        - trend_difference: Difference between the trends (treated minus comparison) per unit
+          of time
+        - trend_difference_se, t_statistic, p_value, degrees_of_freedom: Its inference
+        - treated_trend, control_trend: Slope of each group, fitted on its own. Their
+          difference is ``trend_difference`` on balanced panels and without ``unit``; it can
+          differ from it on unbalanced panels
+        - treated_trend_se, control_trend_se: Their standard errors (NaN at rounding level)
+        - parallel_trends_plausible: Whether the p-value is above 0.05, None if it is NaN
+
+    Notes
+    -----
+    Rows with a missing outcome, group, unit or cluster, periods that only one group has, and
+    units seen in fewer than two of the shared periods are left out, with a warning.
+
+    The inference is NaN, with a warning that gives the reason, when a group has fewer than
+    two units (with ``cluster``: units in fewer than two clusters), when the result rests on a
+    single unit or cluster, when the outcome has no variation around the trends, and without
+    ``unit`` when the groups share fewer than three periods.
     """
-    data = without_unordered_categories(data, time)
-    if pre_periods is None:
-        # Assume treatment happens at median time period
-        all_periods = sorted_periods(data[time])
-        mid_point = len(all_periods) // 2
-        pre_periods = all_periods[:mid_point]
-
-    pre_data = data[data[time].isin(pre_periods) & data[time].notna()]
-
-    # Compute trends for each group
-    treated_data = pre_data[pre_data[treatment_group] == 1]
-    control_data = pre_data[pre_data[treatment_group] == 0]
-
-    # Simple linear regression for trends
-    def compute_trend(group_data: pd.DataFrame) -> Tuple[float, float]:
-        if len(group_data) < 2:
-            return np.nan, np.nan
-        times = group_data[time]
-        time_values = (times.cat.codes if is_ordered_categorical(times) else times).values
-        outcome_values = group_data[outcome].values
-
-        # Normalize time to start at 0
-        time_norm = time_values - time_values.min()
-
-        # Compute slope using least squares
-        n = len(time_norm)
-
-        mean_t = np.mean(time_norm)
-        mean_y = np.mean(outcome_values)
-
-        # Check for zero variance in time (all same time period)
-        time_var = np.sum((time_norm - mean_t) ** 2)
-        if time_var == 0:
-            return np.nan, np.nan
-
-        slope = np.sum((time_norm - mean_t) * (outcome_values - mean_y)) / time_var
-
-        # Compute standard error of slope
-        y_hat = mean_y + slope * (time_norm - mean_t)
-        residuals = outcome_values - y_hat
-        mse = np.sum(residuals**2) / (n - 2)
-        se_slope = np.sqrt(mse / time_var)
-
-        return slope, se_slope
-
-    treated_slope, treated_se = compute_trend(treated_data)
-    control_slope, control_se = compute_trend(control_data)
-
-    # Test for difference in trends
-    slope_diff = treated_slope - control_slope
-    se_diff = np.sqrt(treated_se**2 + control_se**2)
-    t_stat, p_value, _ = safe_inference(slope_diff, se_diff)
-
+    caller = "check_parallel_trends"
+    if cluster is not None and unit is None:
+        raise ValueError(
+            f"{caller}: cluster= needs unit=. Without unit= the test uses one gap between the "
+            "group means per period, which leaves no clusters to follow."
+        )
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller, cluster)
+    column = data[time]
+    labels = pd.Index(sample.labels)
+    if is_ordered_categorical(column):
+        steps = column.cat.categories.get_indexer(labels).astype(float)
+    elif len(labels) == 0 or pd.api.types.is_numeric_dtype(labels):
+        # Counted from the first period: large labels (Unix seconds) would lose digits below.
+        values = labels.tolist()
+        steps = np.array([float(value - values[0]) for value in values])
+    else:
+        raise TypeError(
+            f"{caller}: time column '{time}' must be numeric or an ordered categorical, because "
+            "a slope needs a time scale. Number the periods first."
+        )
+    fit = _fit_trend_gap(sample, steps, caller)
+    (treated_slope, treated_se), (control_slope, control_se) = _own_trends(sample, steps)
+    t_stat, p_value, _ = safe_inference(fit.slope, fit.se, df=fit.df)
     return {
         "treated_trend": treated_slope,
         "treated_trend_se": treated_se,
         "control_trend": control_slope,
         "control_trend_se": control_se,
-        "trend_difference": slope_diff,
-        "trend_difference_se": se_diff,
+        "trend_difference": fit.slope,
+        "trend_difference_se": fit.se,
         "t_statistic": t_stat,
         "p_value": p_value,
-        "parallel_trends_plausible": p_value > 0.05 if not np.isnan(p_value) else None,
+        "degrees_of_freedom": fit.df,
+        "parallel_trends_plausible": bool(p_value > 0.05) if not np.isnan(p_value) else None,
     }
+
+
+def _label_distances(
+    values: np.ndarray, labels: np.ndarray, share: np.ndarray, tie: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Wasserstein and Kolmogorov-Smirnov distance for each row of group labels.
+
+    ``values`` is sorted and ``labels`` has one column per value. ``share`` is the treated
+    share in the stratum of each value, the same for every row. A treated value weighs
+    ``1 - share`` and a comparison value ``share``, so both groups have the same total weight
+    in every stratum. Neighbouring values closer than ``tie`` count as equal, unless they
+    form a chain that spans more than ``tie``; there only equal values do.
+    """
+    # The two weights of a value add up to 1, so the difference between the cumulative
+    # weights of the groups is the running sum of label - share.
+    gap = np.cumsum(labels, axis=1) - np.cumsum(share)
+    np.abs(gap, out=gap)
+    gap /= share @ (1 - share)
+    spacing = np.diff(values)
+    last_of_tie = np.append(spacing > tie, True)
+    end = np.flatnonzero(last_of_tie)
+    start = np.append(0, end[:-1] + 1)
+    in_long_chain = np.repeat(values[end] - values[start] > tie, end - start + 1)
+    last_of_tie |= in_long_chain & np.append(spacing > 0, True)
+    return gap[:, :-1] @ spacing, gap[:, last_of_tie].max(axis=1)
+
+
+def _shuffle_p_values(
+    changes: _Changes,
+    value: np.ndarray,
+    share: np.ndarray,
+    strata: List[np.ndarray],
+    n_permutations: int,
+    rng: np.random.Generator,
+    tie: float,
+) -> Tuple[float, float]:
+    """P-values of both distances from shuffling the group label over the units of a stratum.
+
+    ``value`` holds the adjusted changes, ``share`` the treated share in the stratum of each
+    change, and ``strata`` the unit codes of each stratum.
+    """
+    order = np.argsort(value, kind="stable")
+    value, unit, share = value[order], changes.unit[order], share[order]
+    treated = np.zeros(unit.max() + 1, dtype=bool)
+    treated[changes.unit[changes.treated]] = True
+    observed = _label_distances(value, treated[unit][None, :], share, tie)
+    slack = (tie + 1e-10 * np.std(value), 1e-10)
+    counts = np.zeros(2)
+    chunk = max(1, 4_000_000 // len(value))
+    for start in range(0, n_permutations, chunk):
+        labels = np.tile(treated, (min(chunk, n_permutations - start), 1))
+        for members in strata:
+            labels[:, members] = rng.permuted(labels[:, members], axis=1)
+        for i, distances in enumerate(_label_distances(value, labels[:, unit], share, tie)):
+            counts[i] += np.sum(distances >= observed[i] - slack[i])
+    wasserstein_p, ks_p = (1 + counts) / (n_permutations + 1)
+    return float(wasserstein_p), float(ks_p)
 
 
 def check_parallel_trends_robust(
@@ -2029,11 +2543,14 @@ def check_parallel_trends_robust(
     wasserstein_threshold: float = 0.2,
 ) -> Dict[str, Any]:
     """
-    Perform robust parallel trends testing using distributional comparisons.
+    Compare the distributions of the groups' outcome changes before treatment.
 
-    Uses the Wasserstein (Earth Mover's) distance to compare the full
-    distribution of outcome changes between treated and control groups,
-    with permutation-based inference.
+    With ``unit``, takes the changes of each unit between consecutive periods that both
+    groups share, subtracts the mean change of each pair of periods, and compares the two
+    groups by the Wasserstein (earth mover's) and the Kolmogorov-Smirnov distance. The
+    p-values come from shuffling the group labels over whole units, so several changes of one
+    unit are not treated as independent. Units are compared with units observed in the same
+    periods, so an uneven exit of units does not count as a difference.
 
     Parameters
     ----------
@@ -2044,14 +2561,15 @@ def check_parallel_trends_robust(
     time : str
         Name of time period column.
     treatment_group : str
-        Name of treatment group indicator column (0/1).
+        Name of treatment group indicator column (0/1 or boolean). With ``unit`` it must be
+        constant within a unit.
     unit : str, optional
-        Name of unit identifier column. If provided, computes unit-level
-        changes. Otherwise uses observation-level data.
+        Name of the unit identifier column. Without it there are no p-values: the function
+        then only describes the changes in the group means.
     pre_periods : list, optional
         List of pre-treatment time periods. If None, uses first half of periods.
     n_permutations : int, default=1000
-        Number of permutations for computing p-value.
+        Number of shuffles for the p-values, at least 19.
     seed : int, optional
         Random seed for reproducibility.
     wasserstein_threshold : float, default=0.2
@@ -2062,228 +2580,186 @@ def check_parallel_trends_robust(
     -------
     dict
         Dictionary containing:
-        - wasserstein_distance: Wasserstein distance between group distributions
-        - wasserstein_p_value: Permutation-based p-value
-        - ks_statistic: Kolmogorov-Smirnov test statistic
-        - ks_p_value: KS test p-value
-        - mean_difference: Difference in mean changes
-        - variance_ratio: Ratio of variances in changes
-        - treated_changes: Array of outcome changes for treated
-        - control_changes: Array of outcome changes for control
-        - parallel_trends_plausible: Boolean assessment
+
+        - wasserstein_distance: Wasserstein distance between the adjusted changes
+        - wasserstein_normalized: The same, divided by the standard deviation of the changes
+        - wasserstein_p_value: Permutation p-value
+        - ks_statistic: Kolmogorov-Smirnov distance
+        - ks_p_value: Permutation p-value
+        - mean_difference: Difference in the mean adjusted change
+        - variance_ratio: Ratio of the variances of the adjusted changes (NaN if those of the
+          comparison group do not vary)
+        - n_treated, n_control: Number of changes used
+        - treated_changes, control_changes: The changes used, before the adjustment
+        - parallel_trends_plausible: Boolean assessment, None without a p-value
+
+        Without ``unit``, the changes are those of the group means and are not adjusted.
 
     Examples
     --------
     >>> results = check_parallel_trends_robust(
     ...     data, outcome='sales', time='year',
-    ...     treatment_group='treated', unit='firm_id'
+    ...     treatment_group='treated', unit='firm_id',
+    ...     pre_periods=[2018, 2019, 2020]
     ... )
     >>> print(f"Wasserstein distance: {results['wasserstein_distance']:.4f}")
     >>> print(f"P-value: {results['wasserstein_p_value']:.4f}")
 
     Notes
     -----
-    The Wasserstein distance (Earth Mover's Distance) measures the minimum
-    "cost" of transforming one distribution into another. Unlike simple
-    mean comparisons, it captures differences in the entire distribution
-    shape, making it more robust to non-normal data and heterogeneous effects.
+    The null hypothesis is that the group labels are exchangeable among units observed in the
+    same periods. The test therefore also rejects when only the spread of the changes differs
+    between the groups. A large p-value does not show that trends are parallel.
 
-    A small Wasserstein distance and high p-value suggest the distributions
-    of pre-treatment changes are similar, supporting the parallel trends
-    assumption.
+    Labels are shuffled only among units observed in the same shared periods. Units whose set
+    of periods occurs in only one group are left out, with a warning that gives their number.
+    Among the units observed in the same periods, the changes of the treated and of the
+    comparison units get the same total weight: ``n_t * n_c / (n_t + n_c)`` for each pair of
+    periods, with ``n_t`` treated and ``n_c`` comparison units. The distances, the mean difference
+    and the variance ratio use these weights. If all units are observed in the same periods,
+    every change weighs the same within its group.
+
+    The p-values are NaN and ``parallel_trends_plausible`` is None, with a warning, without
+    ``unit``, with fewer than two units per group, with fewer than 19 shuffles (the 5% level
+    cannot be reached), with fewer than 40 distinct ways to assign the labels (a minimum chosen
+    here: a test at the 5% level is not reliable with fewer), and when the changes do not vary.
     """
-    # Use local RNG to avoid affecting global random state
-    rng = np.random.default_rng(seed)
+    caller = "check_parallel_trends_robust"
+    if isinstance(n_permutations, bool) or not isinstance(n_permutations, (int, np.integer)):
+        raise ValueError(f"n_permutations must be an integer of at least 1, got {n_permutations!r}")
+    if n_permutations < 1:
+        raise ValueError(f"n_permutations must be an integer of at least 1, got {n_permutations!r}")
 
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
-    )
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller)
+    changes = _consecutive_changes(sample)
+    value, strata = changes.value, []
+    # Treated share among the comparable units, per change; one stratum unless unit is given.
+    share = np.full(len(value), changes.treated.sum() / max(len(value), 1))
 
-    data = without_unordered_categories(data, time)
+    def note(message: str) -> None:
+        warnings.warn(f"{caller}: {message}", UserWarning, stacklevel=stacklevel_outside_package())
 
-    # Identify pre-treatment periods
-    if pre_periods is None:
-        all_periods = sorted_periods(data[time])
-        mid_point = len(all_periods) // 2
-        pre_periods = all_periods[:mid_point]
+    if sample.unit is not None and len(value):
+        # Units are comparable when they are observed in the same shared periods.
+        n_units = sample.unit.max() + 1
+        seen = np.zeros((n_units, len(sample.labels)), dtype=bool)
+        seen[sample.unit, sample.period] = True
+        used = np.unique(changes.unit)
+        if len(used) < n_units:
+            note(f"{n_units - len(used)} unit(s) without two consecutive periods are left out.")
+        treated = np.zeros(n_units, dtype=bool)
+        treated[sample.unit[sample.treated]] = True
+        pattern = np.unique(seen[used], axis=0, return_inverse=True)[1].ravel()
+        ends = np.cumsum(np.bincount(pattern))[:-1]
+        by_pattern = np.split(used[np.argsort(pattern, kind="stable")], ends)
+        strata = [s for s in by_pattern if treated[s].any() and not treated[s].all()]
+        n_alone = len(used) - sum(len(s) for s in strata)
+        if n_alone:
+            note(
+                f"{n_alone} of {len(used)} units are left out because the other group has no "
+                "unit observed in the same periods."
+            )
+            kept = np.isin(changes.unit, np.concatenate([*strata, []]))
+            changes = _Changes(*(part[kept] for part in changes))
+        by_unit = np.zeros(n_units)
+        for s in strata:
+            by_unit[s] = treated[s].mean()
+        share = by_unit[changes.unit]
+        # The weight a change has on average over the shuffles, so the means do not depend on
+        # the labels.
+        value = _less_cell_means(changes.value, changes.pair, share * (1 - share))
 
-    pre_data = data[data[time].isin(pre_periods) & data[time].notna()].copy()
-
-    # Compute outcome changes
-    treated_changes, control_changes = _compute_outcome_changes(
-        pre_data,
-        outcome,
-        time,
-        treatment_group,
-        unit,
-        caller_label="check_parallel_trends_robust",
-    )
-
-    if len(treated_changes) < 2 or len(control_changes) < 2:
-        return {
-            "wasserstein_distance": np.nan,
-            "wasserstein_p_value": np.nan,
-            "ks_statistic": np.nan,
-            "ks_p_value": np.nan,
-            "mean_difference": np.nan,
-            "variance_ratio": np.nan,
-            "treated_changes": treated_changes,
-            "control_changes": control_changes,
-            "parallel_trends_plausible": None,
-            "error": "Insufficient data for comparison",
-        }
-
-    # Compute Wasserstein distance
-    wasserstein_dist = stats.wasserstein_distance(treated_changes, control_changes)
-
-    # Permutation test for Wasserstein distance
-    all_changes = np.concatenate([treated_changes, control_changes])
-    n_treated = len(treated_changes)
-    n_total = len(all_changes)
-
-    permuted_distances = np.zeros(n_permutations)
-    for i in range(n_permutations):
-        perm_idx = rng.permutation(n_total)
-        perm_treated = all_changes[perm_idx[:n_treated]]
-        perm_control = all_changes[perm_idx[n_treated:]]
-        permuted_distances[i] = stats.wasserstein_distance(perm_treated, perm_control)
-
-    # P-value: proportion of permuted distances >= observed
-    wasserstein_p = np.mean(permuted_distances >= wasserstein_dist)
-
-    # Kolmogorov-Smirnov test
-    ks_stat, ks_p = stats.ks_2samp(treated_changes, control_changes)
-
-    # Additional summary statistics
-    mean_diff = np.mean(treated_changes) - np.mean(control_changes)
-    var_treated = np.var(treated_changes, ddof=1)
-    var_control = np.var(control_changes, ddof=1)
-    var_ratio = var_treated / var_control if var_control > 0 else np.nan
-
-    # Normalized Wasserstein (relative to pooled std)
-    pooled_std = np.std(all_changes, ddof=1)
-    wasserstein_normalized = wasserstein_dist / pooled_std if pooled_std > 0 else np.nan
-
-    # Assessment: parallel trends plausible if p-value > 0.05
-    # and normalized Wasserstein is small (below threshold)
-    plausible = bool(
-        wasserstein_p > 0.05
-        and (
-            wasserstein_normalized < wasserstein_threshold
-            if not np.isnan(wasserstein_normalized)
-            else True
-        )
-    )
-
-    return {
-        "wasserstein_distance": wasserstein_dist,
-        "wasserstein_normalized": wasserstein_normalized,
-        "wasserstein_p_value": wasserstein_p,
-        "ks_statistic": ks_stat,
-        "ks_p_value": ks_p,
-        "mean_difference": mean_diff,
-        "variance_ratio": var_ratio,
-        "n_treated": len(treated_changes),
-        "n_control": len(control_changes),
-        "treated_changes": treated_changes,
-        "control_changes": control_changes,
-        "parallel_trends_plausible": plausible,
+    in_treated, in_control = value[changes.treated], value[~changes.treated]
+    result = {
+        "wasserstein_distance": np.nan,
+        "wasserstein_normalized": np.nan,
+        "wasserstein_p_value": np.nan,
+        "ks_statistic": np.nan,
+        "ks_p_value": np.nan,
+        "mean_difference": np.nan,
+        "variance_ratio": np.nan,
+        "n_treated": len(in_treated),
+        "n_control": len(in_control),
+        "treated_changes": changes.value[changes.treated],
+        "control_changes": changes.value[~changes.treated],
+        "parallel_trends_plausible": None,
     }
+    finite = bool(np.isfinite(value).all())
+    tie = ROUNDING_SE_RTOL * (outcome_scale([changes.level]) or 0.0)
+    enough = min(len(in_treated), len(in_control)) >= 2
+    if enough and finite:
+        order = np.argsort(value, kind="stable")
+        distances = _label_distances(
+            value[order], changes.treated[order][None, :], share[order], tie
+        )
+        spread = np.sqrt(_weighted_variance(value, share * (1 - share)))
+        w_treated, w_control = (1 - share)[changes.treated], share[~changes.treated]
+        var_control = _weighted_variance(in_control, w_control)
+        control_varies = np.sqrt(var_control) > tie
+        result.update(
+            wasserstein_distance=float(distances[0][0]),
+            wasserstein_normalized=float(distances[0][0] / spread) if spread > tie else np.nan,
+            ks_statistic=float(distances[1][0]),
+            mean_difference=float(
+                np.average(in_treated, weights=w_treated)
+                - np.average(in_control, weights=w_control)
+            ),
+            variance_ratio=(
+                _weighted_variance(in_treated, w_treated) / var_control
+                if control_varies
+                else np.nan
+            ),
+        )
+    if not enough:
+        result["error"] = "Insufficient data for comparison"
 
+    ways = 1
+    for s in strata:
+        ways *= math.comb(len(s), int(treated[s].sum()))
+        if ways >= 40:
+            break
+    problem = None
+    if unit is None:
+        problem = (
+            "without unit= the changes of the group means are not independent, so only the "
+            "distances are reported. With panel data, pass unit="
+        )
+    elif min(sum(treated[s].sum() for s in strata), sum((~treated[s]).sum() for s in strata)) < 2:
+        problem = (
+            "fewer than two units per group have a change between consecutive shared periods and "
+            "a counterpart observed in the same periods"
+        )
+    elif n_permutations < 19:
+        problem = "the 5% level cannot be reached with fewer than 19 permutations"
+    elif ways < 40:
+        problem = (
+            f"there are only {ways} ways to assign the group labels to the units, too few for a "
+            "reliable test at the 5% level (this check requires 40)"
+        )
+    elif not finite:
+        problem = "the outcome has infinite values"
+    elif not result["wasserstein_normalized"] >= 0:
+        problem = "the changes do not vary beyond the rounding level of the outcome"
+    if problem is not None:
+        note(f"the p-values are NaN: {problem}.")
+        return result
 
-def _compute_outcome_changes(
-    data: pd.DataFrame,
-    outcome: str,
-    time: str,
-    treatment_group: str,
-    unit: Optional[str] = None,
-    caller_label: str = "parallel-trend diagnostic",
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Compute period-to-period outcome changes for treated and control groups.
-
-    Parameters
-    ----------
-    data : pd.DataFrame
-        Panel data.
-    outcome : str
-        Outcome variable column.
-    time : str
-        Time period column.
-    treatment_group : str
-        Treatment group indicator column.
-    unit : str, optional
-        Unit identifier column.
-
-    Returns
-    -------
-    tuple
-        (treated_changes, control_changes) as numpy arrays.
-    """
-    # Checked before the working change column is added: an absent column must not
-    # resolve to it.
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
+    wasserstein_p, ks_p = _shuffle_p_values(
+        changes, value, share, strata, int(n_permutations), np.random.default_rng(seed), tie
     )
-    if unit is not None:
-        # Unit-level changes: compute change for each unit across periods
-        data_sorted = data.sort_values([unit, time])
-        change_col = _unused_name("_outcome_change", data_sorted)
-        data_sorted[change_col] = data_sorted.groupby(unit)[outcome].diff()
+    plausible = wasserstein_p > 0.05 and result["wasserstein_normalized"] < wasserstein_threshold
+    result.update(
+        wasserstein_p_value=wasserstein_p,
+        ks_p_value=ks_p,
+        parallel_trends_plausible=bool(plausible),
+    )
+    return result
 
-        # Remove NaN from first period of each unit. The first period per unit
-        # has no prior observation to diff against, so n_units drops are
-        # expected. Anything beyond that is a silent side-effect of gaps or
-        # NaN outcomes — surface the excess via warning (axis-E drop counter).
-        n_units_observed = int(data_sorted[unit].nunique())
-        n_dropped = int(data_sorted[change_col].isna().sum())
-        n_unexpected_drops = max(0, n_dropped - n_units_observed)
-        if n_unexpected_drops > 0:
-            warnings.warn(
-                f"{caller_label}: dropped {n_dropped} row(s) with NaN "
-                f"first-differences; {n_units_observed} are the expected "
-                f"first-period-per-unit drops, and {n_unexpected_drops} are "
-                f"additional NaN first-differences (e.g. NaN outcomes or "
-                f"unit-period gaps upstream). Parallel-trend statistics are "
-                f"computed on the remaining rows.",
-                UserWarning,
-                stacklevel=3,
-            )
-        changes_data = data_sorted.dropna(subset=[change_col])
 
-        treated_changes = changes_data[changes_data[treatment_group] == 1][change_col].values
-
-        control_changes = changes_data[changes_data[treatment_group] == 0][change_col].values
-    else:
-        # Aggregate changes: compute mean change per period per group
-        treated_data = data[data[treatment_group] == 1]
-        control_data = data[data[treatment_group] == 0]
-
-        # Compute period means
-        treated_means = treated_data.groupby(time, observed=True)[outcome].mean()
-        control_means = control_data.groupby(time, observed=True)[outcome].mean()
-
-        # Only the periods both groups have: otherwise a two-period change of one group
-        # is compared with a one-period change of the other.
-        treated_means, control_means = treated_means.dropna(), control_means.dropna()
-        shared = treated_means.index.intersection(control_means.index)
-        n_periods = len(treated_means.index.union(control_means.index))
-        if len(shared) < n_periods:
-            warnings.warn(
-                f"{caller_label}: {n_periods - len(shared)} of {n_periods} periods have "
-                "outcomes for only one group and are left out; changes are taken between "
-                "the periods that both groups have.",
-                UserWarning,
-                stacklevel=3,
-            )
-            treated_means = treated_means[treated_means.index.isin(shared)]
-            control_means = control_means[control_means.index.isin(shared)]
-
-        # Compute changes between consecutive periods
-        treated_changes = np.diff(treated_means.values)
-        control_changes = np.diff(control_means.values)
-
-    return treated_changes.astype(float), control_changes.astype(float)
+def _greater_than_zero(estimate: float, se: float, df: float) -> Tuple[float, float]:
+    """t-statistic and one-sided p-value against ``estimate <= 0``."""
+    t_stat, p_value, _ = safe_inference(estimate, se, df=df)
+    return t_stat, p_value / 2 if t_stat > 0 else 1 - p_value / 2
 
 
 def equivalence_test_trends(
@@ -2298,163 +2774,111 @@ def equivalence_test_trends(
     """
     Perform equivalence testing (TOST) for parallel trends.
 
-    Tests whether the difference in trends is practically equivalent to zero
-    using Two One-Sided Tests (TOST) procedure.
+    Tests whether the difference between the groups' linear trends is smaller than a margin,
+    with two one-sided tests. The difference and its standard error are those of
+    :func:`check_parallel_trends`, measured per period step: the time of a period is its
+    position among the periods that both groups share.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Panel data.
+        Panel data, or repeated cross-sections (without ``unit``).
     outcome : str
         Name of outcome variable column.
     time : str
         Name of time period column.
     treatment_group : str
-        Name of treatment group indicator column.
+        Name of treatment group indicator column (0/1 or boolean). With ``unit`` it must be
+        constant within a unit.
     unit : str, optional
-        Name of unit identifier column.
+        Name of the unit identifier column. Pass it for panel data only. Without it, the test
+        assumes that the errors of the gap between the group means are independent across
+        periods and equally variable; a warning says so.
     pre_periods : list, optional
-        List of pre-treatment time periods.
+        List of pre-treatment time periods. If None, uses first half of periods.
     equivalence_margin : float, optional
-        The margin for equivalence (delta). If None, uses 0.5 * pooled SD
-        of outcome changes as a default.
+        The largest difference in trends per period step that counts as negligible. Choose it
+        from the application, before looking at the result. If None and ``unit`` is given,
+        uses 0.5 standard deviations of the units' one-step changes within group and pair of
+        periods. Without ``unit`` there is no default, and no verdict until you give one.
 
     Returns
     -------
     dict
         Dictionary containing:
-        - mean_difference: Difference in mean changes
+
+        - mean_difference: Difference in trends (treated minus comparison) per period step
+        - se_difference, degrees_of_freedom: Its standard error and degrees of freedom
         - equivalence_margin: The margin used
+        - lower_t_stat, upper_t_stat: The two one-sided test statistics
         - lower_p_value: P-value for lower bound test
         - upper_p_value: P-value for upper bound test
         - tost_p_value: Maximum of the two p-values
-        - equivalent: Boolean indicating equivalence at alpha=0.05
+        - equivalent: Boolean indicating equivalence at alpha=0.05, None without a p-value
+        - error: Why there is no test, only present when the data are insufficient
+
+    Notes
+    -----
+    See :func:`check_parallel_trends` for the rows that are left out and the cases in which
+    the inference is NaN.
     """
-    _require_columns(
-        data, {"outcome": outcome, "time": time, "treatment_group": treatment_group, "unit": unit}
-    )
-
-    data = without_unordered_categories(data, time)
-
-    # Get pre-treatment periods
-    if pre_periods is None:
-        all_periods = sorted_periods(data[time])
-        mid_point = len(all_periods) // 2
-        pre_periods = all_periods[:mid_point]
-
-    pre_data = data[data[time].isin(pre_periods) & data[time].notna()].copy()
-
-    # Compute outcome changes
-    treated_changes, control_changes = _compute_outcome_changes(
-        pre_data,
-        outcome,
-        time,
-        treatment_group,
-        unit,
-        caller_label="equivalence_test_trends",
-    )
-
-    # Need at least 2 observations per group to compute variance
-    # and at least 3 total for meaningful df calculation
-    if len(treated_changes) < 2 or len(control_changes) < 2:
-        return {
-            "mean_difference": np.nan,
-            "se_difference": np.nan,
-            "equivalence_margin": np.nan,
-            "lower_t_stat": np.nan,
-            "upper_t_stat": np.nan,
-            "lower_p_value": np.nan,
-            "upper_p_value": np.nan,
-            "tost_p_value": np.nan,
-            "degrees_of_freedom": np.nan,
-            "equivalent": None,
-            "error": "Insufficient data (need at least 2 observations per group)",
-        }
-
-    # Compute statistics
-    var_t = np.var(treated_changes, ddof=1)
-    var_c = np.var(control_changes, ddof=1)
-    n_t = len(treated_changes)
-    n_c = len(control_changes)
-
-    mean_diff = np.mean(treated_changes) - np.mean(control_changes)
-
-    # Handle zero variance case
-    if var_t == 0 and var_c == 0:
-        return {
-            "mean_difference": mean_diff,
-            "se_difference": 0.0,
-            "equivalence_margin": np.nan,
-            "lower_t_stat": np.nan,
-            "upper_t_stat": np.nan,
-            "lower_p_value": np.nan,
-            "upper_p_value": np.nan,
-            "tost_p_value": np.nan,
-            "degrees_of_freedom": np.nan,
-            "equivalent": None,
-            "error": "Zero variance in both groups - cannot perform t-test",
-        }
-
-    se_diff = np.sqrt(var_t / n_t + var_c / n_c)
-
-    # Handle zero SE case (cannot divide by zero in t-stat calculation)
-    if se_diff == 0:
-        return {
-            "mean_difference": mean_diff,
-            "se_difference": 0.0,
-            "equivalence_margin": np.nan,
-            "lower_t_stat": np.nan,
-            "upper_t_stat": np.nan,
-            "lower_p_value": np.nan,
-            "upper_p_value": np.nan,
-            "tost_p_value": np.nan,
-            "degrees_of_freedom": np.nan,
-            "equivalent": None,
-            "error": "Zero standard error - cannot perform t-test",
-        }
-
-    # Set equivalence margin if not provided
-    if equivalence_margin is None:
-        pooled_changes = np.concatenate([treated_changes, control_changes])
-        equivalence_margin = 0.5 * np.std(pooled_changes, ddof=1)
-
-    # Degrees of freedom (Welch-Satterthwaite approximation)
-    # Guard against division by zero when one group has zero variance
-    numerator = (var_t / n_t + var_c / n_c) ** 2
-    denom_t = (var_t / n_t) ** 2 / (n_t - 1) if var_t > 0 else 0
-    denom_c = (var_c / n_c) ** 2 / (n_c - 1) if var_c > 0 else 0
-    denominator = denom_t + denom_c
-
-    if denominator == 0:
-        # Fall back to minimum of n_t-1 and n_c-1 when one variance is zero
-        df = min(n_t - 1, n_c - 1)
-    else:
-        df = numerator / denominator
-
-    # TOST: Two one-sided tests
-    # Test 1: H0: diff <= -margin vs H1: diff > -margin
-    t_lower = (mean_diff - (-equivalence_margin)) / se_diff
-    p_lower = stats.t.sf(t_lower, df)
-
-    # Test 2: H0: diff >= margin vs H1: diff < margin
-    t_upper = (mean_diff - equivalence_margin) / se_diff
-    p_upper = stats.t.cdf(t_upper, df)
-
-    # TOST p-value is the maximum of the two
-    tost_p = max(p_lower, p_upper)
-
-    return {
-        "mean_difference": mean_diff,
-        "se_difference": se_diff,
-        "equivalence_margin": equivalence_margin,
-        "lower_t_stat": t_lower,
-        "upper_t_stat": t_upper,
-        "lower_p_value": p_lower,
-        "upper_p_value": p_upper,
-        "tost_p_value": tost_p,
-        "degrees_of_freedom": df,
-        "equivalent": bool(tost_p < 0.05),
+    caller = "equivalence_test_trends"
+    margin = equivalence_margin
+    if margin is not None and not (
+        isinstance(margin, numbers.Real) and np.isfinite(margin) and margin > 0
+    ):
+        raise ValueError(f"equivalence_margin must be a finite positive number, got {margin!r}")
+    sample = _trend_sample(data, outcome, time, treatment_group, unit, pre_periods, caller)
+    fit = _fit_trend_gap(sample, np.arange(len(sample.labels), dtype=float), caller)
+    changes = _consecutive_changes(sample)
+    if margin is None and unit is not None:
+        cell = 2 * changes.pair + changes.treated
+        df = len(cell) - len(np.unique(cell))
+        deviations = _less_cell_means(changes.value, cell, np.ones(len(cell)))
+        spread = np.sqrt(deviations @ deviations / df) if df > 0 else np.nan
+        if spread > ROUNDING_SE_RTOL * (outcome_scale([changes.level]) or 0.0):
+            margin = 0.5 * float(spread)
+    result = {
+        "mean_difference": fit.slope,
+        "se_difference": fit.se,
+        "equivalence_margin": np.nan if margin is None else margin,
+        "lower_t_stat": np.nan,
+        "upper_t_stat": np.nan,
+        "lower_p_value": np.nan,
+        "upper_p_value": np.nan,
+        "tost_p_value": np.nan,
+        "degrees_of_freedom": fit.df,
+        "equivalent": None,
     }
+    if fit.problem is not None:
+        if min(changes.treated.sum(), (~changes.treated).sum()) < 2:
+            result["error"] = "Insufficient data (need at least 2 observations per group)"
+        elif fit.problem == _NO_VARIATION:
+            result["error"] = "Zero variance in both groups - cannot perform t-test"
+        return result
+    if margin is None:
+        warnings.warn(
+            f"{caller}: there is no verdict without a margin, and the data give no default here. "
+            "Pass equivalence_margin= (the largest difference in trends per period that counts "
+            "as negligible).",
+            UserWarning,
+            stacklevel=stacklevel_outside_package(),
+        )
+        return result
+
+    # H0: difference <= -margin, and H0: difference >= margin
+    t_lower, p_lower = _greater_than_zero(fit.slope + margin, fit.se, fit.df)
+    t_upper, p_upper = _greater_than_zero(margin - fit.slope, fit.se, fit.df)
+    t_upper = -t_upper
+    result.update(
+        lower_t_stat=t_lower,
+        upper_t_stat=t_upper,
+        lower_p_value=p_lower,
+        upper_p_value=p_upper,
+        tost_p_value=max(p_lower, p_upper),
+        equivalent=max(p_lower, p_upper) < 0.05,
+    )
+    return result
 
 
 # compute_synthetic_weights and _compute_synthetic_weights_numpy removed in the
@@ -3984,6 +4408,330 @@ def _demean_map_rust(
 _RESCALED_TOL = 1e-12
 
 
+# Limits of _FixedEffectSystem, relative to the size of what it works on: the residual at
+# which the first solve ends, and how far a repeat solve may still move an accepted result
+# (a demeaned column, or the effects themselves).
+_FE_SYSTEM_TOL = 1e-13
+_FE_SYSTEM_COLUMN_LIMIT = 1e-9
+_FE_SYSTEM_EFFECT_LIMIT = 1e-7
+# Largest ratio of two positive weights. Beyond it, a part of the data that is almost
+# unlinked can pass the check while its effects are wrong.
+_FE_SYSTEM_WEIGHT_RATIO = 1e9
+# Largest ratio of two nonzero values of a column. Beyond it, removing the large ones can cost
+# the small ones their digits, in the solver or in what callers do with its result.
+_FE_SYSTEM_VALUE_RATIO = 1e9
+
+
+def _inverse(total: np.ndarray) -> np.ndarray:
+    """``1 / total``, and 0 for levels without weight."""
+    return np.divide(1.0, total, out=np.zeros_like(total), where=total > 0)
+
+
+def _similar_in_size(column: np.ndarray, weights: Optional[np.ndarray]) -> bool:
+    """Are the nonzero values in rows with weight within ``_FE_SYSTEM_VALUE_RATIO``?
+
+    Otherwise the fit is left to the projections and their warning. Every row counts: which
+    ones matter depends on the estimator.
+    """
+    size = np.abs(np.asarray(column, dtype=np.float64))
+    size = size[size > 0] if weights is None else size[(size > 0) & (np.asarray(weights) > 0)]
+    return size.size == 0 or bool(size.max() / _FE_SYSTEM_VALUE_RATIO <= size.min())
+
+
+class _FixedEffectSystem:
+    """Finishes the removal of fixed effects where alternating projections gave up.
+
+    One effect is eliminated by (weighted) group means and the others are solved for by
+    conjugate gradients. Where units overlap in a long chain, the projections need a number
+    of rounds that grows with the square of its length, this only with the length. The
+    matrix is never formed: its entries would be small differences of large weights.
+
+    A small residual does not show that the result is close: on a long chain it can hide a
+    large error. A result is therefore accepted only if solving again, on what is really left
+    of the data, hardly moves it. Otherwise the methods return None.
+    """
+
+    def __init__(
+        self,
+        codes: List[np.ndarray],
+        n_groups: List[int],
+        weights: Optional[np.ndarray],
+        max_iter: int,
+        *,
+        eliminate: Optional[int] = None,
+    ):
+        n = len(codes[0])
+        w = np.ones(n) if weights is None else np.asarray(weights, dtype=np.float64)
+        seen = w > 0
+        self._seen = seen
+        self.solvable = bool(seen.any())
+        if self.solvable:
+            w = w[seen]
+            self.solvable = bool(w.max() <= _FE_SYSTEM_WEIGHT_RATIO * w.min())
+        if not self.solvable:
+            return
+        self._w = w / w.max()
+        first = int(np.argmax(n_groups)) if eliminate is None else eliminate
+        rest = [d for d in range(len(codes)) if d != first]
+        self._single = len(rest) == 1
+
+        def dummies(d: int) -> Any:
+            return sparse.csr_matrix((np.ones(n), (np.arange(n), codes[d])), shape=(n, n_groups[d]))
+
+        self._codes = codes[first][seen]
+        self._n_first = n_groups[first]
+        rest_all = sparse.hstack([dummies(d) for d in rest]).tocsr()
+        self._unseen = (codes[first][~seen], rest_all[~seen])
+        self._rest: Any = rest_all[seen]
+        self._rest_t: Any = self._rest.T.tocsr()
+        # The heaviest row of every level of the first effect.
+        order = np.argsort(self._w, kind="stable")
+        self._heaviest = np.zeros(self._n_first, dtype=np.intp)
+        self._heaviest[self._codes[order]] = order
+        self._first_weight = np.bincount(self._codes, weights=self._w, minlength=self._n_first)
+        self._first_inverse = _inverse(self._first_weight)
+        present = self._first_weight > 0
+
+        # Rows of a first level that sits in one place (a unit seen in one period) say nothing
+        # about the other effects.
+        links = np.zeros(self._n_first, dtype=bool)
+        for d in rest:
+            here = codes[d][seen]
+            links[self._codes[here != here[self._heaviest[self._codes]]]] = True
+        self._link_w = self._w * links[self._codes]
+        # Diagonal of the matrix solved with: the weight that links a level to others. Without
+        # it, heavy rows that link nothing would hide the light ones that do.
+        light = self._link_w.copy()
+        light[self._heaviest[present]] = 0
+        others = np.bincount(self._codes, weights=light, minlength=self._n_first)[self._codes]
+        others += np.where(light > 0, self._w[self._heaviest[self._codes]] - light, 0)
+        link_weight = self._rest_t @ (self._link_w * others * self._first_inverse[self._codes])
+        self._root = np.sqrt(link_weight)
+        self._unit = _inverse(self._root)
+
+        self._rest_weight = self._rest_t @ self._w
+        # Shifting all levels of an effect within a part that it and the first one connect
+        # changes no fitted value. Labels of those parts, over all levels solved for.
+        parts: List[np.ndarray] = []
+        for d in rest:
+            part = _untreated_graph_components(
+                self._codes, codes[d][seen], n_groups[first], n_groups[d]
+            )[1]
+            parts.append(part + (parts[-1].max() + 1 if parts else 0))
+        self._part = np.concatenate(parts)
+        # Unconnected blocks of the data have nothing to do with each other: each is scaled,
+        # solved and checked on its own, so that large numbers in one hide nothing in another.
+        first_block, self._level_block = _untreated_graph_components(
+            np.repeat(self._codes, len(rest)), self._rest.indices, self._n_first, len(self._part)
+        )
+        self._first_block, self._block = first_block, first_block[self._codes]
+        self._n_blocks = int(max(first_block.max(), self._level_block.max())) + 1
+        self._null = self._redundant([codes[d][seen] for d in rest], [n_groups[d] for d in rest])
+        self._cap = max(max_iter, 2 * self._rest.shape[1])
+
+    def _redundant(self, codes: List[np.ndarray], n_groups: List[int]) -> Any:
+        """Directions that fit nothing when several effects are solved for, or None.
+
+        Next to the parts of each effect: what two effects have in common within a part that
+        they connect (year next to state by year). Returned as a sparse matrix and the
+        inverse of its cross products. Not looked for above 1,000 directions.
+        """
+        if len(codes) == 1:
+            return None
+        n_levels = len(self._part)
+        start = np.cumsum([0] + n_groups)
+        directions: List[Any] = []
+
+        def add(entries: np.ndarray, level: np.ndarray, part: np.ndarray) -> None:
+            block = sparse.csr_matrix((entries, (level, part)), shape=(n_levels, part.max() + 1))
+            length = np.sqrt(np.asarray(block.multiply(block).sum(axis=0)).ravel())
+            block = (block @ sparse.diags(_inverse(length))).tocsc()
+            directions.append(block[:, length > 0])
+
+        add(self._root, np.arange(n_levels), self._part)
+        for a in range(len(codes)):
+            for b in range(a + 1, len(codes)):
+                if sum(d.shape[1] for d in directions) > 1000:
+                    return None
+                parts = _untreated_graph_components(codes[a], codes[b], n_groups[a], n_groups[b])
+                levels = [start[a] + np.arange(n_groups[a]), start[b] + np.arange(n_groups[b])]
+                sign = np.repeat([1.0, -1.0], [n_groups[a], n_groups[b]])
+                level, part = np.concatenate(levels), np.concatenate(parts)
+                add(sign * self._root[level], level, part)
+        null = sparse.hstack(directions).tocsc()
+        if null.shape[1] > 1000:
+            return None
+        cross = (null.T @ null).toarray()
+        return null, np.linalg.pinv(cross, rcond=1e-10, hermitian=True)
+
+    def _split(self, z: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Means of ``z`` over the levels of the first effect, and ``z`` net of them.
+
+        Taken relative to the heaviest row: what is left there is tiny next to ``z`` when its
+        weight dominates, and would be lost in rounding.
+        """
+        # 0 for levels without a row
+        start = np.where(self._first_weight > 0, z[self._heaviest], 0.0)
+        z = z - start[self._codes]
+        total = np.bincount(self._codes, weights=self._w * z, minlength=self._n_first)
+        means = self._first_inverse * total
+        return start + means, z - means[self._codes]
+
+    def _centered(self, effects: np.ndarray, weight: np.ndarray) -> np.ndarray:
+        """``effects`` with weighted mean zero in every connected part."""
+        total = np.bincount(self._part, weights=weight)
+        mean = _inverse(total) * np.bincount(self._part, weights=weight * effects)
+        return effects - mean[self._part]
+
+    def _row_sums(self, x: np.ndarray) -> np.ndarray:
+        """Totals over the rows of every block."""
+        return np.bincount(self._block, weights=x, minlength=self._n_blocks)
+
+    def _row_max(self, x: np.ndarray) -> np.ndarray:
+        """Largest absolute value in the rows of every block."""
+        largest = np.zeros(self._n_blocks)
+        np.maximum.at(largest, self._block, np.abs(x))
+        return largest
+
+    def _solve(self, z: np.ndarray, target: Any = None) -> Tuple[np.ndarray, bool]:
+        """Conjugate gradients for the effects left in ``z``, which is net of the first one.
+
+        Every block takes its own steps, until its residual is at most ``target`` (one or one per block; None: a
+        millionth of its initial one) or its direction fits nothing, which is how redundant
+        levels show up. With several effects to solve for, unknown redundant directions grow
+        out of rounding; a block then stops at the first direction that fits next to nothing.
+        That step is still taken, so that the caller sees how far it moves the result.
+        Returns the effects and whether all blocks ended, a first solve at its target.
+        """
+
+        def level_sums(x: np.ndarray) -> np.ndarray:
+            return np.bincount(self._level_block, weights=x, minlength=self._n_blocks)
+
+        def ratio(a: np.ndarray, b: np.ndarray, where: np.ndarray) -> np.ndarray:
+            quotient = np.divide(a, b, out=np.zeros_like(a), where=where)
+            return quotient[self._level_block]
+
+        x = np.zeros(self._rest.shape[1])
+        # Rounding leaves a little in the directions that fit nothing. No step can remove it,
+        # and it would grow with every one.
+        left = self._unit**2 * (self._rest_t @ (self._link_w * z))
+        left = self._root * self._centered(left, self._root**2)
+        if self._null is not None:
+            null, cross_inverse = self._null
+            for _ in range(2):
+                left = left - null @ (cross_inverse @ (null.T @ left))
+        size = level_sums(left * left)
+        goal = 1e-12 * size if target is None else np.zeros(self._n_blocks) + target**2
+        active = size > goal
+        direction = left.copy()
+        flat = (1e-28, 1e-28) if self._single else (1e-24, 1e-15)
+        missed = False
+        for _ in range(self._cap):
+            if not active.any():
+                break
+            fitted = self._rest @ (self._unit * direction)
+            rows = self._split(fitted)[1]
+            curvature = self._row_sums(self._link_w * rows * rows)
+            whole = self._row_sums(self._link_w * fitted * fitted)
+            active &= curvature > flat[0] * whole
+            last = active & (curvature <= flat[1] * whole)
+            step = ratio(size, curvature, active)
+            x += step * direction
+            left -= step * self._unit * (self._rest_t @ (self._link_w * rows))
+            previous, size = size, np.where(active, level_sums(left * left), size)
+            active &= size > goal
+            missed |= target is not None and bool((active & last).any())
+            active &= ~last
+            direction = np.where(
+                active[self._level_block], left + ratio(size, previous, active) * direction, 0.0
+            )
+        return self._unit * x, not (missed or active.any())
+
+    def remove(self, column: np.ndarray) -> Optional[np.ndarray]:
+        """``column`` net of all effects, or None. Zero-weight rows lose the fitted effects."""
+        if not self.solvable:
+            return None
+        column = np.asarray(column, dtype=np.float64)
+        z = column[self._seen]
+        if not np.isfinite(z).all():
+            return None
+        first, left = self._split(z)
+        # In units of what each block has left in the rows that link levels. The others are
+        # done, and neither their values nor those of the raw column may set a scale.
+        size = self._row_max((self._link_w > 0) * left)
+        size[size < 1e-200] = 0  # its inverse could overflow
+        z = left * _inverse(size)[self._block]
+        norm = np.sqrt(self._row_sums(self._link_w * z * z))
+        z = z * _inverse(norm)[self._block]
+        size = size * norm
+        moved = np.zeros(self._n_first)
+        rest = np.zeros(len(self._part))
+        accepted = not size.any()
+        if not accepted:
+            effects, ended = self._solve(z, _FE_SYSTEM_TOL)
+            if not ended:
+                return None
+            for attempt in range(4):
+                if 1e-15 * np.max(np.abs(effects)) > _FE_SYSTEM_COLUMN_LIMIT:
+                    return None  # a redundant direction took over and costs the digits
+                means, shift = self._split(self._rest @ effects)
+                z = self._split(z - shift)[1]
+                rest += effects
+                moved -= means
+                movement = float(np.sqrt(np.max(self._row_sums(self._link_w * shift * shift))))
+                accepted = attempt > 0 and ended and movement <= _FE_SYSTEM_COLUMN_LIMIT
+                if accepted or attempt == 3:
+                    break
+                effects, ended = self._solve(z)
+        if not accepted:
+            return None
+        out = column.copy()
+        row_size = size[self._block]
+        out[self._seen] = np.where(row_size > 0, z * row_size, left)
+        first = first + moved * size[self._first_block]
+        rest *= size[self._level_block]
+        unseen_first, unseen_rest = self._unseen
+        out[~self._seen] -= first[unseen_first] + unseen_rest @ rest
+        return out
+
+    def effects(self, column: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """The effects themselves (two only): the eliminated one and the other, or None.
+
+        Accepted on the effects, in units of the largest value that the first one leaves in
+        each block: callers add them up for rows that are not in the data, and small errors in
+        the fitted rows accumulate along a chain. The effects of the other one have (weighted)
+        mean zero in every block and the eliminated ones carry the level, so that the level of
+        one unit costs no other one its digits.
+        """
+        column = np.asarray(column, dtype=np.float64)
+        if not self.solvable or not np.isfinite(column).all():
+            return None
+        rows = self._rest.indices
+        # Only rows that link levels: the others are fitted exactly, whatever their size.
+        links = self._link_w > 0
+        # Without the unit means, so that a constant in the column costs no digits below.
+        whole = self._split(self._split(column)[1])[1]
+        size = self._row_max(links * whole)
+        size[size < 1e-200] = 0  # its inverse could overflow
+        whole = whole * _inverse(size)[self._block]
+        norms = np.sqrt(self._row_sums(self._link_w * whole * whole))
+        found, ended = self._solve(whole, _FE_SYSTEM_TOL * norms)
+        if not ended:
+            return None
+        found = self._centered(found, self._rest_weight)
+        for _ in range(3):
+            # Twice: the rounding of a mean has the same sign in all rows of its level, and
+            # what it leaves would add up along a chain.
+            z = self._split(self._split(whole - found[rows])[1])[1]
+            step, ended = self._solve(z)
+            step = self._centered(step, self._rest_weight)
+            found = found + step
+            if ended and np.max(np.abs(step)) <= _FE_SYSTEM_EFFECT_LIMIT:
+                found = found * size[self._level_block]
+                return self._split(column - found[rows])[0], found
+        return None
+
+
 def _run_map(
     x_cols: List[np.ndarray],
     codes_list: List[np.ndarray],
@@ -4051,6 +4799,7 @@ def absorbed_fe_rank(
     *,
     has_intercept_col: bool,
     weights: Optional[np.ndarray] = None,
+    lower_bound: bool = False,
 ) -> int:
     """Degrees of freedom absorbed by a set of fixed-effect dimensions.
 
@@ -4060,26 +4809,20 @@ def absorbed_fe_rank(
 
     The rank INCLUDING an implicit intercept is::
 
-        N == 2:  sum(levels) - C     C = connected components of the bipartite
-                                     level graph (Abowd-Creecy-Kramarz)
-        else:    sum(levels) - N + 1
+        one effect:   levels
+        two effects:  sum(levels) - C     C = connected components of the bipartite
+                                          level graph (Abowd-Creecy-Kramarz)
+        more:         an effect contained in another one adds nothing and is dropped;
+                      if more than two are left, the rank of their dummies is computed
 
-    For a single connected component the two-dimensional form collapses to the
-    historical ``sum_d (n_d - 1) + 1``, so every existing caller is unchanged on
-    a connected panel. It differs — correctly — in two supported cases the old
-    count over-stated:
+    So redundant levels count once: on a disconnected panel, for nested effects
+    (``["state", "state_year"]``, or a state effect besides unit effects), and for effects
+    that overlap without containing each other (``["unit", "state_year", "industry_year"]``).
 
-    - **Disconnected panels** (``C > 1``): the FE are not jointly identified
-      across components, so the dummy space is rank ``sum(levels) - C``.
-    - **Nested / hierarchical dimensions** (e.g. ``["state", "state_year"]``):
-      each parent level forms its own component, so ``C = n_parents`` and the
-      absorbed rank is that of the finer dimension alone.
-
-    ``N >= 3`` keeps the ``sum(levels) - N + 1`` form, which is exact for
-    mutually independent, connected dimensions and over-states rank otherwise
-    (a duplicated third dimension is the simplest counterexample). Computing the
-    general N-way rank is a hypergraph problem and is deliberately not attempted
-    here (issue #1219).
+    With more than two effects left, and more than 2,000 levels in those besides the
+    largest within one connected part of the data, the result is an upper bound: ``sum(levels)`` minus the pairwise components
+    along the best tree connecting the effects. ``lower_bound=True`` gives the largest
+    rank of any two effects instead.
 
     Parameters
     ----------
@@ -4094,6 +4837,9 @@ def absorbed_fe_rank(
         Observation weights. Levels and connectivity are evaluated over
         POSITIVE-weight rows only, per the REGISTRY guarantee that zero-weight
         padding is inference-invariant on the generic HC1/classical paths.
+    lower_bound : bool, default False
+        For callers that subtract the rank: where it is not computed exactly, err on the
+        low side, so that the standard error is never too small because of it.
 
     Returns
     -------
@@ -4104,10 +4850,34 @@ def absorbed_fe_rank(
         return 0
 
     codes_list, levels, _ = _factorize_fe_codes(data, group_vars, weights)
-    rank = _fe_rank_from_codes(codes_list, levels)
+    rank = _fe_rank_from_codes(codes_list, levels, lower_bound=lower_bound)
     if rank == 0:
         return 0
     return rank - 1 if has_intercept_col else rank
+
+
+def absorbed_fe_bound_leaves_no_df(
+    data: pd.DataFrame, group_vars: List[str], weights: Optional[np.ndarray], df: int
+) -> bool:
+    """Whether a residual df is used up only as far as we know, and warn if so.
+
+    Above the level limit :func:`absorbed_fe_rank` is an upper bound, so a non-positive
+    ``df`` does not show that the fit is saturated. The normal distribution, the usual
+    fallback, would then understate the p-value: callers report NaN inference instead.
+    """
+    if df > 0 or len(group_vars) < 3:
+        return False
+    codes_list, levels, _ = _factorize_fe_codes(data, group_vars, weights)
+    if sum(levels) == 0 or _fe_rank_exact(codes_list, levels) is not None:
+        return False
+    warnings.warn(
+        f"The absorbed fixed effects {list(group_vars)} have too many levels to count their "
+        "degrees of freedom exactly, and the upper bound used instead leaves no residual degrees "
+        "of freedom. The t-statistic, p-value and confidence interval will be NaN.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return True
 
 
 def _factorize_fe_codes(
@@ -4150,36 +4920,204 @@ def _factorize_fe_codes(
     return codes_list, levels, mask
 
 
-def _fe_rank_from_codes(codes_list: List[np.ndarray], levels: List[int]) -> int:
+def _fe_components(left: np.ndarray, right: np.ndarray, n_left: int, n_right: int) -> int:
+    """Connected components of the graph that joins the levels of two effects."""
+    from scipy.sparse.csgraph import connected_components
+
+    total = n_left + n_right
+    adjacency = sparse.coo_matrix(
+        (np.ones(left.shape[0], dtype=np.int8), (left, right + n_left)), shape=(total, total)
+    )
+    # Weak connectivity of the directed one-way bipartite graph equals
+    # undirected connectivity, and skips materializing A + A.T (~2.4x).
+    return int(connected_components(adjacency, directed=True, connection="weak")[0])
+
+
+# The rank of the dummies is an exact question, which a floating-point cut-off cannot
+# answer for nearly redundant effects. Elimination modulo a prime never finds too much, and
+# too little only if the prime divides certain determinants of the design. Any one of them
+# has few prime factors of this size, against some 270,000 primes to draw from. So the larger
+# count from two primes is used, drawn with a seed from the data: the result is reproducible,
+# and no design is singular for a prime known in advance.
+# Below 2 ** 23, sums of 64 products are exact in float64, so BLAS can do the work.
+_RANK_BLOCK = 64
+
+
+def _draw_prime(rng: np.random.Generator) -> int:
+    """A random prime between ``2 ** 22`` and ``2 ** 23``."""
+    divisors = np.arange(3, 2_897, 2)  # up to the root of 2 ** 23
+    while True:
+        candidate = 2 * int(rng.integers(2**21, 2**22)) + 1
+        if (candidate % divisors).all():
+            return candidate
+
+
+def _mod_prime(a: np.ndarray, prime: int) -> np.ndarray:
+    """``a % prime``, much faster. Exact for integers up to ``64 * prime ** 2``:
+    the quotient is at least ``1 / prime`` below the next integer, more than its rounding.
+    """
+    return a - prime * np.floor(a / prime)
+
+
+def _rank_mod_prime(a: np.ndarray, prime: int) -> int:
+    """Rank of a square float64 matrix of integers in ``[0, prime)``. Overwrites it."""
+    n = a.shape[0]
+    rank = 0
+    for start in range(0, n, _RANK_BLOCK):
+        stop = min(start + _RANK_BLOCK, n)
+        active = a[rank:]
+        lower = np.zeros((n - rank, stop - start))
+        k = 0
+        for j in range(start, stop):
+            nonzero = np.flatnonzero(active[k:, j])
+            if not len(nonzero):
+                continue
+            pivot = k + nonzero[0]
+            if pivot != k:
+                active[[k, pivot], start:] = active[[pivot, k], start:]
+                lower[[k, pivot]] = lower[[pivot, k]]
+            inverse = pow(int(active[k, j]), -1, prime)
+            factor = _mod_prime(active[k + 1 :, j] * inverse, prime)
+            lower[k + 1 :, k] = factor
+            block = active[k + 1 :, j:stop]
+            block[:] = _mod_prime(block - np.outer(factor, active[k, j:stop]), prime)
+            k += 1
+        # The same row operations on the columns after the block.
+        rest = active[:, stop:]
+        for i in range(1, k):
+            rest[i] = _mod_prime(rest[i] - lower[i, :i] @ rest[:i], prime)
+        rest[k:] = _mod_prime(rest[k:] - lower[k:, :k] @ rest[:k], prime)
+        rank += k
+    return rank
+
+
+def _fe_rank_exact(codes_list: List[np.ndarray], levels: List[int]) -> Optional[int]:
+    """Rank of the FE dummy span including the shared constant.
+
+    None when three or more effects are left after dropping the contained ones and, in one
+    connected part of the data, those besides the largest have more than
+    ``_DIRECT_PROJECTION_MAX_LEVELS`` levels.
+    """
+    from scipy.sparse.csgraph import connected_components
+
+    kept: List[int] = []
+    components = 0
+    for i in sorted(range(len(levels)), key=lambda i: -levels[i]):
+        found = [_fe_components(codes_list[j], codes_list[i], levels[j], levels[i]) for j in kept]
+        # As many components as levels: every level of i is a union of levels of j.
+        if levels[i] not in found:
+            kept.append(i)
+            components = sum(found)
+    if len(kept) <= 2:
+        return sum(levels[i] for i in kept) - components
+
+    # One row per distinct combination of levels has the same rank.
+    n_effects = len(kept)
+    offsets = np.cumsum([0] + [levels[i] for i in kept])
+    cells = pd.DataFrame({e: codes_list[i] + offsets[e] for e, i in enumerate(kept)})
+    columns = cells.drop_duplicates().to_numpy()
+    # Connected parts have separate ranks. In each, the effect with the most levels there
+    # is removed by its cell counts, which leaves a matrix over the levels of the others.
+    pairs = np.repeat(columns[:, 0], n_effects - 1), columns[:, 1:].ravel()
+    graph = sparse.csr_matrix((np.ones(len(pairs[0])), pairs), shape=(offsets[-1], offsets[-1]))
+    n_parts, part = connected_components(graph, directed=False)
+    effect = np.repeat(np.arange(n_effects), np.diff(offsets))
+    counts = np.bincount(part * n_effects + effect, minlength=n_parts * n_effects)
+    counts = counts.reshape(n_parts, n_effects)
+    first = effect == counts.argmax(axis=1)[part]
+    n_first = counts.max(axis=1)
+    n_others = counts.sum(axis=1) - n_first
+    if n_others.max() > _DIRECT_PROJECTION_MAX_LEVELS:
+        return None
+    n = len(columns)
+    dummies = sparse.csr_matrix(
+        (np.ones(n * n_effects, dtype=np.int64), columns.ravel(), np.arange(n + 1) * n_effects),
+        shape=(n, offsets[-1]),
+    )
+    gram = (dummies.T @ dummies).tocsr()
+    by_part = np.argsort(part, kind="stable")
+    firsts, others = by_part[first[by_part]], by_part[~first[by_part]]
+    sizes = gram.diagonal()[firsts]
+    cross, gram = gram[others][:, firsts], gram[others][:, others]
+    ends = np.cumsum(n_first), np.cumsum(n_others)
+    rng = np.random.default_rng(list(hashlib.sha256(columns.tobytes()).digest()))
+    ranks = [_fe_rank_modular(cross, gram, sizes, ends, _draw_prime(rng)) for _ in range(2)]
+    return len(firsts) + max(ranks)
+
+
+def _fe_rank_modular(
+    cross: Any, gram: Any, sizes: np.ndarray, ends: Tuple[np.ndarray, np.ndarray], prime: int
+) -> int:
+    """What the other effects add to the rank of the removed one, modulo ``prime``.
+
+    ``ends`` holds the last removed and the last other level of each connected part.
+    """
+    end_first, end_others = ends
+    distinct, position = np.unique(sizes, return_inverse=True)
+    if not (distinct % prime).all():  # over four million cells in one level
+        return 0
+    inverse = np.array([pow(int(v), -1, prime) for v in distinct], dtype=np.int64)[position]
+    rank = p = f = o = 0
+    while p < len(end_first):
+        # As many whole parts as fit in 100 levels, at least one.
+        p = max(p + 1, int(np.searchsorted(end_others, o + 100, side="right")))
+        f_end, o_end = int(end_first[p - 1]), int(end_others[p - 1])
+        x = cross[o:o_end, f:f_end]
+        scaled = x @ sparse.diags(inverse[f:f_end], dtype=np.int64)
+        scaled.data %= prime
+        net = (gram[o:o_end, o:o_end] - scaled @ x.T).toarray() % prime
+        rank += _rank_mod_prime(net.astype(np.float64), prime)
+        f, o = f_end, o_end
+    return rank
+
+
+def _fe_rank_added(codes_list: List[np.ndarray], levels: List[int], inside: List[int]) -> int:
+    """Upper bound on the rank the other effects add to those in ``inside``.
+
+    An effect adds at most its levels minus the components it forms with any one
+    effect already there. Taking the largest such number next (Prim's algorithm for a
+    maximum spanning tree) gives the smallest total, whatever the order of the effects.
+    """
+    tree = list(inside)
+    todo = [i for i in range(len(levels)) if i not in tree]
+    best = {i: 0 for i in todo}
+    joined = tree
+    added = 0
+    while todo:
+        for i in todo:
+            for j in joined:
+                found = _fe_components(codes_list[j], codes_list[i], levels[j], levels[i])
+                best[i] = max(best[i], found)
+        nearest = max(todo, key=lambda i: best[i])
+        added += levels[nearest] - best[nearest]
+        todo.remove(nearest)
+        joined = [nearest]
+    return added
+
+
+def _fe_rank_from_codes(
+    codes_list: List[np.ndarray], levels: List[int], *, lower_bound: bool = False
+) -> int:
     """Rank of the FE dummy span INCLUDING the shared constant.
 
-    N == 2: ``sum(levels) - C`` with C the connected components of the
-    bipartite level graph (Abowd-Creecy-Kramarz); N == 1: ``levels``;
-    N >= 3: ``sum(levels) - N + 1`` (the documented approximate form).
+    Exact, except above the level limit of :func:`_fe_rank_exact`. There it is an upper
+    bound, or with ``lower_bound`` the largest rank of any two of the effects.
     """
-    total_levels = sum(levels)
-    if total_levels == 0:
+    if sum(levels) == 0:
         return 0
-
-    n_dims = len(codes_list)
-    if n_dims == 2:
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
-
-        left, right = codes_list
-        offset = levels[0]
-        adjacency = coo_matrix(
-            (
-                np.ones(left.shape[0], dtype=np.int8),
-                (left, right + offset),
-            ),
-            shape=(total_levels, total_levels),
+    rank = _fe_rank_exact(codes_list, levels)
+    if rank is not None:
+        return rank
+    if lower_bound:
+        return max(
+            levels[i]
+            + levels[j]
+            - _fe_components(codes_list[i], codes_list[j], levels[i], levels[j])
+            for i in range(len(levels))
+            for j in range(i)
         )
-        # Weak connectivity of the directed one-way bipartite graph equals
-        # undirected connectivity, and skips materializing A + A.T (~2.4x).
-        n_components = int(connected_components(adjacency, directed=True, connection="weak")[0])
-        return total_levels - n_components
-    return total_levels - n_dims + 1
+    largest = int(np.argmax(levels))
+    return levels[largest] + _fe_rank_added(codes_list, levels, [largest])
 
 
 def _factorize_cluster_codes(
@@ -4275,12 +5213,9 @@ def absorbed_fe_cr1_k_increment(
     R fixest 0.14.2 (~1e-12); see the absorbed-FE degrees-of-freedom Note in
     the Methodology Registry, *TwoWayFixedEffects* section.
 
-    Both rank terms inherit :func:`absorbed_fe_rank`'s dimensionality
-    contract: exact (component-aware) for one and two dims; for THREE or
-    more dims the documented ``sum(levels) - N + 1`` approximation
-    applies - exact for independent connected dims, an over-count for
-    duplicated/nested triples (see the same Registry Note), so the
-    increment is approximate on such designs.
+    Both ranks are exact, except above the level limit of :func:`absorbed_fe_rank`. There
+    the increment is an upper bound on what the other effects add to the nested ones; it
+    stays exactly 0 (plus the constant) when every effect is nested.
     """
     if not group_vars:
         return 0
@@ -4291,15 +5226,19 @@ def absorbed_fe_cr1_k_increment(
         return 0
     ccodes = _factorize_cluster_codes(cluster_ids, len(data), mask)
     nested_names = _nested_dims_from_codes(group_vars, codes_list, levels, ccodes)
-    full_rank = _fe_rank_from_codes(codes_list, levels)
-    if nested_names:
-        nested_idx = [i for i, g in enumerate(group_vars) if g in nested_names]
-        nested_rank = _fe_rank_from_codes(
-            [codes_list[i] for i in nested_idx], [levels[i] for i in nested_idx]
-        )
-    else:
-        nested_rank = 0
-    return (0 if has_intercept_col else 1) + full_rank - max(nested_rank, 1)
+    constant = 0 if has_intercept_col else 1
+    nested = [i for i, g in enumerate(group_vars) if g in nested_names]
+    if len(nested) == len(group_vars):
+        return constant
+    full_rank = _fe_rank_exact(codes_list, levels)
+    if full_rank is None:
+        if nested:
+            return constant + _fe_rank_added(codes_list, levels, nested)
+        largest = int(np.argmax(levels))
+        added = _fe_rank_added(codes_list, levels, [largest])
+        return constant + levels[largest] + added - 1
+    nested_rank = _fe_rank_from_codes([codes_list[i] for i in nested], [levels[i] for i in nested])
+    return constant + full_rank - max(nested_rank, 1)
 
 
 def demean_by_groups(
@@ -4313,6 +5252,7 @@ def demean_by_groups(
     tol: float = 1e-10,
     *,
     rescaled_pass: bool = False,
+    residuals: bool = False,
 ) -> Tuple[pd.DataFrame, int]:
     """N-way within transformation via the method of alternating projections (MAP).
 
@@ -4352,8 +5292,11 @@ def demean_by_groups(
         Maximum number of alternating-projection iterations per variable
         (matching the R ``fixest`` ``fixef.iter`` / ``pyfixest``
         ``fixef_maxiter`` defaults; correlated FE incidence can genuinely
-        require hundreds of iterations). Emits a single ``UserWarning`` per
-        call listing any variable that fails to converge.
+        require hundreds of iterations). If any finite column runs out of them,
+        :class:`_FixedEffectSystem` finishes all columns of the call, unless
+        nonzero values of one differ by a factor of more than 1e9. Emits a
+        single ``UserWarning`` per call listing any variable that neither
+        brings to the projection; it keeps the last iterate.
     tol : float, default 1e-10
         Convergence tolerance on the max absolute change across the iterate.
     rescaled_pass : bool, default False
@@ -4369,9 +5312,14 @@ def demean_by_groups(
         step, not the distance to the projection. Zero-weight rows enter the
         second pass as 0, so they are never divided and are demeaned with the
         group means of the positive-weight rows, as with one pass. When the
-        second pass runs, only it warns on non-convergence. Without positive
+        second pass runs, only its convergence counts, for the warning and
+        for the solver that takes over after ``max_iter``. Without positive
         weights it is skipped. A single grouping variable is exact in one pass
         and ignores this flag.
+    residuals : bool, default False
+        Keyword-only. The columns come from a fit whose own columns were
+        demeaned before: tiny values are rounding, not data, and do not keep
+        :class:`_FixedEffectSystem` from finishing them.
 
     Returns
     -------
@@ -4497,24 +5445,34 @@ def demean_by_groups(
             # second pass removed, in the column's units, for every row.
             for v, size, r, z in zip(block, scales, refined, scaled):
                 v += size * (r - z)
-        non_converged_2 = [v for v, it in zip(variables, iters_2) if it < 0]
-        if non_converged_2:
-            warn_if_not_converged(
-                False,
-                "demean_by_groups alternating projection, rescaled pass "
-                f"(variables: {non_converged_2})",
-                max_iter,
-                _RESCALED_TOL,
-            )
+        iters_last, label, tol_last = iters_2, ", rescaled pass", _RESCALED_TOL
     else:
-        non_converged_vars = [v for v, it in zip(variables, _iters) if it < 0]
-        if non_converged_vars:
-            warn_if_not_converged(
-                False,
-                f"demean_by_groups alternating projection (variables: {non_converged_vars})",
-                max_iter,
-                tol,
-            )
+        iters_last, label, tol_last = _iters, "", tol
+
+    unfinished = [it < 0 for it in iters_last]
+    gave_up = any(unfinished)
+    # Scanned only when needed: most calls converge.
+    finite = [gave_up and bool(np.isfinite(x).all()) for x in demeaned_values]
+    if any(late and ok for late, ok in zip(unfinished, finite)) and (
+        residuals or all(_similar_in_size(x0, weights) for x0, ok in zip(x_cols, finite) if ok)
+    ):
+        # All columns, not only the late ones: ``tol`` is absolute, so a column in small
+        # units can count as converged while it is as far off as they are.
+        system = _FixedEffectSystem(codes_list, n_groups_list, weights, max_iter)
+        # Weights that rule the solver out say nothing about the columns that converged.
+        for j in range(len(demeaned_values)) if system.solvable else ():
+            finished = system.remove(x_cols[j]) if finite[j] else None
+            unfinished[j] = finished is None
+            if finished is not None:
+                demeaned_values[j] = finished
+    if any(unfinished):
+        names = [v for v, late in zip(variables, unfinished) if late]
+        warn_if_not_converged(
+            False,
+            f"demean_by_groups alternating projection{label} (variables: {names})",
+            max_iter,
+            tol_last,
+        )
 
     if inplace:
         for col, vals in zip(target_cols, demeaned_values):
@@ -4641,7 +5599,9 @@ def _warn_replicates_lost_cells(
     if emptied:
         warnings.warn(
             "Some replicates have no observation from which to estimate: "
-            f"{', '.join(emptied)}. The standard error is not estimable and is NaN.",
+            f"{', '.join(emptied)}. The standard error is not estimable and is NaN. "
+            "A replicate uses a treated observation only if the untreated observations it "
+            "keeps link it and are known to cover its covariates.",
             UserWarning,
             stacklevel=3,
         )
@@ -4649,7 +5609,8 @@ def _warn_replicates_lost_cells(
         warnings.warn(
             f"{n_lost} of {resolved_survey.n_replicates} replicates could not impute some "
             "treated observations that the estimate uses, because the untreated "
-            "observations they keep do not link them. Those replicates average the "
+            "observations they keep do not link them or do not cover their covariates. "
+            "Those replicates average the "
             "remaining treated observations, so the standard error can be too small or "
             "too large.",
             UserWarning,
@@ -4700,8 +5661,13 @@ def _iterative_fe_solve(
         Number of factor levels (lengths of the factorize uniques).
     weights : ndarray of shape (n,), optional
         Survey weights; weighted group means ``sum(w*x)/sum(w)``.
-    max_iter, tol : convergence budget; warns via ``warn_if_not_converged``
-        (labelled ``method_name``) when exhausted.
+    max_iter, tol : convergence budget. The iteration ends when no effect moves by more than
+        ``tol``, or by less where the outcome is small: ``1e-13`` of its largest deviation
+        from a unit mean, but not less than what rounding of ``y`` allows. When the budget is
+        exhausted, :class:`_FixedEffectSystem` computes the effects (period effects average
+        zero), unless nonzero outcomes differ by a factor of more than 1e9. If that gives up
+        too, warns via ``warn_if_not_converged`` (labelled ``method_name``). Coming to within
+        ``tol`` is no reason to be silent: across a weak link, effects move slowly to the end.
     method_name : str
         Caller label for the non-convergence warning (keyword-only).
 
@@ -4738,6 +5704,16 @@ def _iterative_fe_solve(
     unit_safe = np.maximum(unit_denoms, 1e-300)
     time_safe = np.maximum(time_denoms, 1e-300)
 
+    # ``tol`` alone would be coarse for an outcome in small units. It can only become stricter:
+    # a bound relative to ``y`` itself would be looser at a high level.
+    wx = y_sub if w_sub is None else w_sub * y_sub
+    unit_means = np.bincount(unit_sub, weights=wx, minlength=n_units) / unit_safe
+    variation = float(np.max(np.abs(y_sub - unit_means[unit_sub]), initial=0.0))
+    strict_tol = tol
+    if np.isfinite(variation):
+        rounding = 4 * float(np.finfo(np.float64).eps) * float(np.max(np.abs(y_sub), initial=0.0))
+        strict_tol = min(tol, max(1e-13 * variation, rounding))
+
     alpha = np.zeros(n_units)
     beta = np.zeros(n_times)
     converged = False
@@ -4760,10 +5736,19 @@ def _iterative_fe_solve(
         )
         alpha = alpha_new
         beta = beta_new
-        if max_change < tol:
+        if max_change <= strict_tol:
             converged = True
             break
-    warn_if_not_converged(converged, method_name, max_iter, tol)
+    if not converged and np.isfinite(y_sub).all() and _similar_in_size(y_sub, None):
+        # Units are eliminated whatever the number of periods. Only sums of the two effects
+        # are identified: here the units carry the level, in the iteration the periods.
+        found = _FixedEffectSystem(
+            [unit_sub, time_sub], [n_units, n_times], w_sub, max_iter, eliminate=0
+        ).effects(y_sub)
+        if found is not None:
+            alpha, beta = found
+            converged = True
+    warn_if_not_converged(converged, method_name, max_iter, strict_tol)
 
     unit_fe_arr = np.where(unit_seen, alpha, np.nan)
     time_fe_arr = np.where(time_seen, beta, np.nan)
@@ -5089,7 +6074,7 @@ def within_transform(
         weighted and unweighted paths (both now iterate via the method of
         alternating projections, exact for unbalanced panels). Emits a
         ``UserWarning`` per call when any variable fails to converge within this
-        budget. Balanced panels converge in ~2 iterations; correlated FE
+        budget and the solver that then takes over gives up too. Balanced panels converge in ~2 iterations; correlated FE
         incidence (contiguous unit lifetimes) can require hundreds. The default
         matches ``fixest``'s ``fixef.iter`` / ``pyfixest``'s ``fixef_maxiter``.
     tol : float, default 1e-8
@@ -5099,9 +6084,9 @@ def within_transform(
         until the last iteration moves them by less than 1e-12. The stop is then
         relative to each column's size instead of absolute, so a column's units
         do not decide when it stops. It bounds the last step, not the distance
-        to the projection: when ``max_iter`` runs out first, a ``UserWarning``
-        is emitted and the result can be far from the projection, by an amount
-        that depends on the units. See :func:`demean_by_groups`.
+        to the projection. When ``max_iter`` runs out first, another solver
+        finishes the job; if it gives up too, a ``UserWarning`` is emitted and
+        the result can be far from the projection. See :func:`demean_by_groups`.
 
     Returns
     -------

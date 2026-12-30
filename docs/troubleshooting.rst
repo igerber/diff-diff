@@ -564,6 +564,7 @@ escape clause). Otherwise the estimator routes to Design 1, with a
 further check for mass-point structure (modal fraction at ``D_{g,F}.min()``
 exceeding 2% routes to ``mass_point``; otherwise
 ``continuous_near_d_lower``); both Design 1 paths target ``WAS_{d_lower}``.
+An explicit ``design="mass_point"`` on a sample with untreated units targets WAS.
 
 **Solutions:**
 
@@ -607,6 +608,25 @@ exceeding 2% routes to ``mass_point``; otherwise
    # If you intend Design 1' but `D_{g,F}.min()` exceeds the threshold,
    # verify the dose-variable encoding (e.g. log-transformed doses where
    # 0 was mapped to a small positive value larger than 1% of the median).
+
+"Too few distinct doses near 0"
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Problem:** ``HeterogeneousAdoptionDiD.fit()`` raises
+``ValueError: HeterogeneousAdoptionDiD: too few distinct doses near 0 ...``, or warns
+that "the positive doses do not start near 0" or of "too few distinct doses near 0 to
+select a bandwidth reliably".
+
+**Cause:** the continuous designs fit a local-linear regression to units with doses
+close to the lowest one. That fails when untreated units (dose 0) sit next to doses that
+start well above 0, when most units are untreated, or when doses are rounded to a few
+values. When it runs across a gap, the baseline at 0 depends on the fit across it and can
+be far off if the response is curved.
+
+**Solutions:** if the units at dose 0 are untreated, use them as the comparison group with
+``HeterogeneousAdoptionDiD(design="mass_point")``; the target stays the WAS.
+:class:`~diff_diff.ContinuousDiD` also uses untreated units. If the doses were rounded,
+use the unrounded values.
 
 "Mass-point design selected"
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -686,8 +706,8 @@ silently report a ``V_HC1``-targeted variance under a ``classical`` label.
 
 .. code-block:: python
 
-   # The constructor default (`vcov_type='classical'`) triggers the guard
-   # on the mass-point survey path - so plain
+   # When the lowest dose is positive, the default (classical) triggers the
+   # guard on the mass-point survey path - so plain
    # `HeterogeneousAdoptionDiD()` is NOT a workaround. Use:
    est = HeterogeneousAdoptionDiD(vcov_type='hc1')
 
@@ -818,6 +838,9 @@ the remaining treated observations.
 2. Untreated observations do not link a unit to a period, even indirectly. For example,
    one cohort is untreated only in period 1 and no other unit is observed in period 1,
    so nothing ties that cohort's level to the later periods
+3. "Do not cover their covariates": a covariate, or a combination of covariates, moves for
+   treated observations in a way that never occurs without treatment, for example a count
+   that is zero until treatment. Untreated observations then say nothing about its effect
 
 **Solutions:**
 
@@ -832,6 +855,12 @@ the remaining treated observations.
    # Option 2: accept an average over the remaining treated observations
    # Option 3: stop instead of averaging
    est = ImputationDiD(rank_deficient_action='error')
+
+For the third cause, leave out the covariates that the warning names; one can be enough.
+The estimate then covers the treated observations that only they excluded, but is not
+adjusted for them. If treatment itself changes a covariate, it should not be a covariate
+in the first place: the observations that remain are then a selected group, and their
+average effect can be biased.
 
 "Horizons not identified without never-treated units"
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

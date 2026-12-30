@@ -47,7 +47,12 @@ def test_practitioner_guide_names_the_ledger_for_agents_and_the_report():
     for needle in ("project ledger", "user's decision", "DIFF_DIFF_LEDGER_LABEL", "FitLedger()"):
         assert needle in agents, f"agent instructions lost {needle!r}"
     step8 = guide[guide.index("## Step 8") : guide.index("## Common Pitfalls")]
-    for needle in ("every specification", "FitLedger.from_project()", '"params"', "ledger show"):
+    for needle in (
+        "every specification",
+        "FitLedger.from_project()",
+        "ledger.report(",
+        "ledger show",
+    ):
         assert needle in step8, f"Step 8 lost {needle!r}"
 
 

@@ -2097,6 +2097,7 @@ UNIT_TIME = {
     ("DurationDiD", "default"): ("unit", "time"),
     ("EfficientDiD", "default"): ("unit", "time"),
     ("HeterogeneousAdoptionDiD", "default"): ("unit", "period"),
+    ("HeterogeneousAdoptionDiD", "event_study"): ("unit", "period"),
     ("LPDiD", "default"): ("unit", "time"),
     ("LWDiD", "default"): ("unit", "time"),
     ("LWDiD", "first_treat"): ("unit", "time"),
@@ -2122,6 +2123,7 @@ LABELS = {
     ("DMLDiD", "rcs"): _TF,
     ("DurationDiD", "default"): ("time",),
     ("EfficientDiD", "default"): _TF,
+    ("HeterogeneousAdoptionDiD", "event_study"): ("period",),
     ("ImputationDiD", "default"): _TF,
     ("LPDiD", "default"): ("time",),
     ("LWDiD", "default"): ("time",),
@@ -2142,6 +2144,7 @@ LABELS = {
 LABEL_EXEMPT = {
     "BaconDecomposition": ("IC-14",),
     "DurationDiD": ("IC-11", "IC-12", "IC-13", "IC-14", "IC-19"),
+    "HeterogeneousAdoptionDiD": ("IC-12", "IC-13"),
     "LPDiD": ("IC-14",),
     "LWDiD": ("IC-12", "IC-13", "IC-15"),
 }
@@ -2173,9 +2176,15 @@ def _variants():
     sp_ft["first_treat"] = "first_treat"
     _, dml_ctor, _, dml_kw = RECIPES["DMLDiD"][0]
     sa_kw = RECIPES["CallawaySantAnna"][0][3]
+    _, had_ctor, had_two, had_kw = RECIPES["HeterogeneousAdoptionDiD"][0]
+    # Periods 3 and 4 repeat 1 and 2 with other outcomes: pre 1, 3; post 2, 4 renumbered.
+    had_es = pd.concat([had_two, had_two.assign(period=had_two["period"] + 2)], ignore_index=True)
+    had_es["period"] = had_es["period"].map({1: 1, 3: 2, 2: 3, 4: 4})
+    had_es["outcome"] = had_es["outcome"] + had_es["unit"] * had_es["period"] % 7
     return [
         ("CallawaySantAnna", "rcs", dict(panel=False), rcs, sa_kw),
         ("DMLDiD", "rcs", dict(dml_ctor, panel=False), rcs, dml_kw),
+        ("HeterogeneousAdoptionDiD", "event_study", had_ctor, had_es, had_kw),
         ("LWDiD", "first_treat", lw_ctor, block, lw_ft),
         ("LWDiD", "first_treat-UInt8-NA", lw_ctor, na_cohort, lw_ft),
         ("SpilloverDiD", "first_treat", sp_ctor, sp_data, sp_ft),
@@ -2256,6 +2265,16 @@ def test_ic09_not_covered_paths_unchanged(name, label, ctor, data, kw):
     except (ValueError, TypeError) as error:
         assert name not in UNDECIDED_GRAIN, error
         assert "IC-09" not in str(error)
+
+
+def test_ic25_fixed_effect_covariates():
+    df = pd.DataFrame({"firm": [1, 2], "year": [2010, 2011], "trend": [2010, 2011]})
+    keys = ("firm", "year")
+    with pytest.raises(ValueError, match="Est: Remove .* from covariates.*fixed effects") as exc:
+        check_inputs(df, owner="Est", key_columns=keys, fe_covariates=["year", "firm", "trend"])
+    assert "firm" in str(exc.value)
+    assert "year" in str(exc.value)
+    assert "trend" not in str(exc.value)
 
 
 class TestIC09Boundary:
@@ -4881,6 +4900,17 @@ def _invariance_paths():
     add("SyntheticDiD", "bootstrap", dict(seeded, variance_method="bootstrap"), block, sdid_kw)
     cs_survey = dict(sa_kw, covariates=["cx"], survey_design=_survey())
     add("CallawaySantAnna", "survey+cov", dict(estimation_method="reg"), wide, cs_survey, "cx")
+    _, lw_ctor, _, lw_kw = RECIPES["LWDiD"][0]
+    lw_wide = _with_unit_columns(RECIPES["LWDiD"][0][2], lw_kw)
+    add("LWDiD", "coarse-cluster", dict(lw_ctor, cluster="psu"), lw_wide, lw_kw)
+    first = lw_wide["time"].where(lw_wide[lw_kw["treatment"]] == 1).groupby(lw_wide["unit"])
+    staggered = lw_wide.assign(first=first.transform("min").fillna(0).astype(int))
+    lw_kw = dict(lw_kw, first_treat="first")
+    add("LWDiD", "staggered-cluster", dict(lw_ctor, cluster="psu"), staggered, lw_kw)
+    lw_boot, lw_kw = dict(lw_ctor, n_bootstrap=20, seed=0), RECIPES["LWDiD"][0][3]
+    add("LWDiD", "bootstrap", lw_boot, lw_wide, lw_kw)
+    add("LWDiD", "cluster-bootstrap", dict(lw_boot, cluster="psu"), lw_wide, lw_kw)
+    add("LWDiD", "unit-cluster-bootstrap", dict(lw_boot, cluster="unit"), lw_wide, lw_kw)
     coarse = dict(RECIPES["DMLDiD"][0][1], cluster="psu")
     add("DMLDiD", "coarse-cluster", coarse, wide, RECIPES["DMLDiD"][0][3])
 
@@ -4941,15 +4971,20 @@ INVARIANCE_PATHS = _invariance_paths()
 def _relabel(data, unit, kind):
     """(data with new unit labels, new label -> old label)."""
     ids = np.sort(data[unit].unique())
-    rank = np.arange(len(ids)) if kind == "ordered" else _permutation(len(ids))
+    rank = _permutation(len(ids)) if kind in PERMUTED else np.arange(len(ids))
     new = {
+        # A list of small ids and ids above 2**63 is float64 in numpy, which merges them.
+        "wide-integer": lambda k: int(k) if k < len(ids) // 2 else 2**63 + int(k),
         "ordered": lambda k: f"id_{k:05d}",
         "string": lambda k: f"id_{k:05d}",
         "integer": lambda k: int(7 * k - 50),
         "float": lambda k: 0.5 * k + 0.25,
     }[kind]
     labels = {old: new(k) for old, k in zip(ids, rank)}
-    return data.assign(**{unit: data[unit].map(labels)}), {v: k for k, v in labels.items()}
+    column = data[unit].map(labels)
+    if kind == "wide-integer":
+        column = column.astype("uint64")
+    return data.assign(**{unit: column}), {v: k for k, v in labels.items()}
 
 
 _TIME_COLUMNS = ("time", "period", "post")
@@ -5054,6 +5089,9 @@ SEEDED = {
     ("DMLDiD-rcs+cov", tuple(ROW_ORDERS)): _FOLDS,
     ("DMLDiD-rcs-cluster", tuple(ROW_ORDERS)): _FOLDS,
     ("DurationDiD-bootstrap", PERMUTED): INFERENCE,
+    ("LWDiD-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
+    ("LWDiD-cluster-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
+    ("LWDiD-unit-cluster-bootstrap", (*ROW_ORDERS, *PERMUTED)): INFERENCE,
     ("SunAbraham-bootstrap", tuple(ROW_ORDERS)): INFERENCE,
     ("SyntheticDiD-bootstrap", PERMUTED): INFERENCE,
     ("TROP-default", PERMUTED): INFERENCE,
@@ -5070,14 +5108,23 @@ _ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed|pscore_trim)|.*\[(n|n_\w+|grou
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
 _ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
 _CS_METHODS = [f"CallawaySantAnna-{p}+cov-{m}" for p in ("default", "rcs") for m in ("ipw", "dr")]
+_ROUNDED = "9.223372036854776e+18"  # 2**63 as a float
 KNOWN_FAILURES = {
+    **{
+        (path, "wide-integer"): ("#1213", _ANY, _ROUNDED)
+        for path in (
+            "ContinuousDiD-default",
+            "ContinuousDiD-default+cov",
+            "ContinuousDiD-default+survey",
+            "TripleDifference-staggered",
+            "TripleDifference-staggered+cov-dr",
+            "TripleDifference-staggered+cov-ipw",
+            "TripleDifference-staggered+cov-reg",
+            "TripleDifference-staggered+survey",
+        )
+    },
     **{("SyntheticControl-tied-donors", kind): (_TIES, _ANY, None) for kind in PERMUTED},
     **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
-    **{
-        (f"ChangesInChanges-panel-{method}+cov", kind): ("#1066", _ANY, None)
-        for method in ("cic", "qdid")
-        for kind in ("plus-1e3", "times-1e6", "times-1e-6", "plus-1e7")
-    },
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
@@ -5094,7 +5141,6 @@ KNOWN_FAILURES = {
             "CallawaySantAnna-default+cov-reg",
             "CallawaySantAnna-rcs+cov-reg",
             "CallawaySantAnna-survey+cov",
-            "ChangesInChanges-columns+cov",
             "DifferenceInDifferences-columns+cov",
             "DifferenceInDifferences-formula+cov",
             "LPDiD-default+cov",
@@ -5157,7 +5203,7 @@ def _check_unchanged(path, kind, data, tol, original=None):
     _, moves, error = KNOWN_FAILURES.get((path, kind), (None, None, None))
     try:
         result = _fit(name, ctor, data, kw)
-    except ValueError as exc:
+    except (KeyError, ValueError) as exc:
         if error and error in str(exc):
             raise ResultMoved(str(exc)) from exc
         raise
@@ -5193,7 +5239,7 @@ COVARIATE_PATHS = [p for p, v in INVARIANCE_PATHS.items() if v[4]]
 
 
 def test_invariance_lists_name_real_cases():
-    kinds = set(ROW_ORDERS) | set(PERMUTED) | set(COVARIATE_CHANGES)
+    kinds = set(ROW_ORDERS) | {"wide-integer", *PERMUTED} | set(COVARIATE_CHANGES)
     listed = set(SEEDED) | set(KNOWN_FAILURES)
     assert set(RESHAPED) | PLATFORM_DEPENDENT <= set(KNOWN_FAILURES)
     assert {path for path, _ in listed} <= set(INVARIANCE_PATHS)
@@ -5276,12 +5322,69 @@ def test_ic08_row_order_of_matching(replace, timing):
     assert abs(plain - moved) <= 1e-8
 
 
-@pytest.mark.parametrize("path, kind", _cases(("ordered",) + PERMUTED, UNIT_LABEL_PATHS))
+@pytest.mark.parametrize(
+    "path, kind", _cases(("ordered", "wide-integer") + PERMUTED, UNIT_LABEL_PATHS)
+)
 def test_ic07_unit_labels(path, kind):
-    """``ordered`` keeps the order of the units, so seeded draws must not move either."""
+    """The first two keep the order of the units, so seeded draws must not move either."""
     _, _, data, kw, _ = INVARIANCE_PATHS[path]
     relabelled, original = _relabel(data, _unit_column(data, kw), kind)
     _check_unchanged(path, kind, relabelled, 1e-8, original)
+
+
+def test_ic07_lwdid_cluster_bootstrap_with_python_integers():
+    """One cluster can hold a negative id and ids above 2**63, which numpy reads as float64."""
+    _, ctor, data, kw, _ = INVARIANCE_PATHS["LWDiD-cluster-bootstrap"]
+    ids = np.sort(data["unit"].unique())
+    # In the same order as before, which the seeded draws follow.
+    labels = {u: k - len(ids) if k < len(ids) // 2 else 2**63 + k for k, u in enumerate(ids)}
+    # Each cluster gets units from both halves.
+    data = data.assign(psu=data["unit"].map({u: k % 5 for k, u in enumerate(ids)}))
+    large = data.assign(unit=data["unit"].map(labels).astype(object))
+    want, got = (_fit("LWDiD", ctor, d, kw) for d in (data, large))
+    assert np.isfinite(want.se)
+    np.testing.assert_allclose([got.att, got.se], [want.att, want.se], rtol=1e-10)
+
+
+@pytest.mark.parametrize("own_pool", [False, True], ids=["all-donors", "donor_pool"])
+def test_ic07_unit_labels_synthetic_control_diagnostics(own_pool):
+    """The checks run after the fit look the donors up again."""
+    rng = np.random.default_rng(3)
+    n_units, n_periods = 7, 12
+    paths = rng.normal(size=(n_periods, n_units)).cumsum(axis=0)
+    data = pd.DataFrame(
+        dict(
+            unit=np.tile(np.arange(n_units), n_periods),
+            period=np.repeat(np.arange(n_periods), n_units),
+            outcome=paths.ravel(),
+            x=rng.normal(size=paths.size),
+        )
+    )
+    data["treatment"] = ((data["unit"] == 1) & (data["period"] >= 8)).astype(int)
+    kw = dict(outcome="outcome", treatment="treatment", unit="unit", time="period")
+    kw["predictors"] = ["x"]
+    donors = [0, 2, 3, 5, 6]
+
+    def diagnostics(data, label):
+        pool = dict(donor_pool=[label(u) for u in donors]) if own_pool else {}
+        res = _fit("SyntheticControl", dict(seed=0, n_starts=1), data, dict(kw, **pool))
+        sparse = res.sparse_synthetic_control(sizes=[1, 2])
+        conformal = dict(scheme="iid", n_iid=500, seed=0)
+        return {
+            "conformal outcomes": res._conformal_panel()[1],
+            "conformal covariates": res._conformal_covariate_rows(["x"], [0, 1, 2])[1],
+            "conformal p-value": res.conformal_test(3.0, **conformal)["p_value"],
+            "placebo gaps": np.sort(res.in_space_placebo()["rmspe_ratio"].to_numpy(dtype=float)),
+            "leave-one-out": res.leave_one_out()["att"].to_numpy(dtype=float),
+            "sparse": sparse["att"].to_numpy(dtype=float),
+        }
+
+    relabelled, original = _relabel(data, "unit", "wide-integer")
+    new = {old: label for label, old in original.items()}
+    expected = diagnostics(data, int)
+    got = diagnostics(relabelled, new.__getitem__)
+    for key, want in expected.items():
+        np.testing.assert_allclose(got[key], want, rtol=0, atol=1e-6, err_msg=key)
 
 
 def _check_covariate(path, kind, tol):
@@ -5299,17 +5402,11 @@ def test_covariate_large_level(path, kind):
     _check_covariate(path, kind, 1e-6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ResultMoved,
-    reason="TODO.md, CallawaySantAnna: an ATT that depends on how the covariates are written",
-)
 @pytest.mark.parametrize("shift", [0.0, 2.0])
 def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support(shift):
     """Every comparison unit has one covariate value, so the effect is not identified.
 
-    The fit should refuse and say so, or give NaN in every field. Today it gives a number
-    that ``shift`` changes.
+    A number would change with ``shift``, so the fit refuses and says why.
     """
     rng = np.random.default_rng(0)
     unit, time = np.repeat(np.arange(80), 2), np.tile([1, 2], 80)
@@ -5318,23 +5415,8 @@ def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support
     y = x * time + 2.0 * (treated & (time == 2)) + rng.normal(size=160)
     data = pd.DataFrame(dict(unit=unit, time=time, outcome=y, x=x + shift, first_treat=2 * treated))
     kw = dict(RECIPES["CallawaySantAnna"][0][3], covariates=["x"])
-    try:
-        result = _fit("CallawaySantAnna", dict(estimation_method="reg"), data, kw)
-    except ValueError as exc:
-        if re.search("identif|support", str(exc)):
-            return
-        raise
-    if np.isfinite(result.att):
-        raise ResultMoved(f"an effect that is not identified: {result.att}")
-    assert np.isnan(result.att) and np.isnan(result.se)
-    assert_nan_inference(
-        dict(
-            se=result.se,
-            t_stat=result.t_stat,
-            p_value=result.p_value,
-            conf_int=result.conf_int,
-        )
-    )
+    with pytest.raises(ValueError, match="do not cover the covariates"):
+        _fit("CallawaySantAnna", dict(estimation_method="reg"), data, kw)
 
 
 def test_wooldridge_undemeaned_covariates_depend_on_the_level():

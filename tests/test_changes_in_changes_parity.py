@@ -15,15 +15,16 @@ Tolerances:
 - Covariate (xformla) end-to-end values are TIE-SELECTION-BOUNDED, not
   ~1e-10: (i) the QR check loss can have a non-trivial optimal face and the
   two exact solvers (R br simplex, scipy HiGHS) then select different
-  vertices with identical loss; (ii) R's Fhat knots are often EXACTLY tied
-  across adjacent taus (shared interpolating basis) and predict.rqs orders
-  ties by tau index, while Python's ~1e-15-different predictions break the
-  ties by value - so a share of conditional ranks legitimately lands a grid
-  step away. Both are selections among equally valid solutions. Hence:
+  vertices with identical loss; (ii) Fhat knots are often tied across
+  adjacent taus (shared interpolating basis) or with the outcome. Python
+  reads knots within 1e-12 as equal and orders them by tau index, while
+  predict.rqs does so only for exact ties and orders those that rounding
+  moved apart by value - so a share of conditional ranks legitimately lands
+  a grid step away. Both are selections among equally valid solutions. Hence:
   COV_ATT_ATOL / COV_QTE_ATOL are empirical tie-flip bounds: the committed
-  fixtures measure worst 9.3e-3 / 8.1e-2 on this platform, and a 30-dataset
+  fixtures measure worst 6.0e-3 / 3.8e-2, and a 30-dataset
   randomized decomposition audit (5 DGP families incl. binary-covariate and
-  ties-heavy cells; 2026-07-13) observed same-mechanism deviations up to
+  ties-heavy cells; 2026-07-13, before the 1e-12 tolerance) observed same-mechanism deviations up to
   3.5e-2 / 0.40 on adversarial data - the gates carry cross-platform margin
   because a different BLAS can flip DIFFERENT ties on the same fixture data,
   while a real composition bug errs at O(0.5-1). The audit's invariants:
@@ -228,7 +229,7 @@ def test_covariate_point_parity(fixture, probs, scenario_name, result_key):
     # Sharpness floor: tie-selection only perturbs the handful of quantiles
     # whose rank lookup lands in a knot-tie group / degenerate-vertex region -
     # the REST must agree with R at machine precision. Measured tight counts
-    # (this platform): CiC 17 and 15 of 19; QDiD 6 and 3 of 19 (own-cell ranks
+    # CiC 19 and 14 of 19; QDiD 8 and 7 of 19 (own-cell ranks
     # are structurally knot-exact, so QDiD flips more; the randomized audit
     # confirms QDiD flips heavily on adversarial data). Floors sit well below
     # measured so a different BLAS/HiGHS build flipping different ties cannot

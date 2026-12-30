@@ -542,8 +542,8 @@ class CiCCarouselPDF(FPDF):
 
     # -----------------------------------------------------------------
     # Uniform-bands figure (slide 6) -- sup-t bands + exclusion strip.
-    # Bands = qte +/- SUP_T_CRIT * se (the results object's uniform_bands()
-    # construction; crit value from the committed output).
+    # Bands = qte +/- SUP_T_CRIT * se, as uniform_bands() built them when the deck
+    # was made. It now uses another scale; the same quantiles exclude zero.
     # -----------------------------------------------------------------
     def _render_uniform_bands(self):
         taus = np.array([r[0] for r in QTE_ROWS])

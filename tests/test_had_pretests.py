@@ -28,6 +28,8 @@ from diff_diff import (
 from diff_diff.had_pretests import (
     _compose_verdict,
     _compose_verdict_event_study,
+    _compose_verdict_event_study_survey,
+    _compose_verdict_overall_survey,
 )
 from diff_diff.survey import make_pweight_design
 
@@ -2428,7 +2430,11 @@ class TestMultiPeriodWorkflow:
         )
         assert report.homogeneity_joint is not None
         assert report.homogeneity_joint.reject is True
-        assert "joint linearity rejected - heterogeneity bias" in report.verdict
+        assert (
+            "joint linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends)" in report.verdict
+        )
+        assert "heterogeneity bias" not in report.verdict
 
     def test_event_study_qug_violation_flagged(self):
         """Shift dose support away from 0 -> QUG rejects."""
@@ -4915,6 +4921,46 @@ class TestJointPretestsTrendsLin:
         assert report.pretrends_joint.cvm_stat_joint == r_pretrends_direct.cvm_stat_joint
         assert report.homogeneity_joint.cvm_stat_joint == r_homogeneity_direct.cvm_stat_joint
 
+    @pytest.mark.parametrize("power, rejects", [(1, False), (2, True)])
+    def test_workflow_trends_lin_verdict_names_the_adjustment(self, power, rejects):
+        """The verdict must not call TWFE without trends admissible (#1354).
+
+        Units with a larger dose follow a steeper trend. A linear trend
+        (``power=1``) is removed before testing, a quadratic one is not.
+        """
+        rng = np.random.default_rng(1)
+        dose = rng.uniform(0, 1, 300)
+        df = pd.DataFrame(
+            [
+                (i, t, dose[i] * (t >= 5), t**power * dose[i] ** 2 + 0.3 * rng.normal())
+                for i in range(300)
+                for t in range(1, 8)
+            ],
+            columns=["unit", "time", "d", "y"],
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            plain, adjusted = (
+                did_had_pretest_workflow(
+                    df, "y", "d", "time", "unit", n_bootstrap=199, seed=1, trends_lin=trends_lin
+                )
+                for trends_lin in (False, True)
+            )
+        assert "assumption 7 violated" in plain.verdict
+        assert "unit-specific linear trends" not in plain.verdict
+        assert adjusted.all_pass is not rejects
+        if rejects:
+            assert "assumption 7 net of unit-specific linear trends violated" in adjusted.verdict
+            assert (
+                "joint linearity rejected - outcome changes net of unit-specific linear trends "
+                "are not linear in dose (heterogeneous effects or nonlinear trends)"
+                in adjusted.verdict
+            )
+            assert "heterogeneity bias" not in adjusted.verdict
+        else:
+            assert "(TWFE with unit-specific linear trends admissible" in adjusted.verdict
+            assert "TWFE without them not tested" in adjusted.verdict
+
     def test_workflow_trends_lin_minimal_panel_skips_step2_gracefully(self):
         """Minimal valid trends_lin event-study panel: 4 periods, F=3
         (so t_pre_list=[1,2], base=2, base-1=1 is the only earlier
@@ -5004,165 +5050,62 @@ class TestJointPretestsTrendsLin:
                 trends_lin=True,
             )
 
-    def test_pretrends_trends_lin_unused_categorical_observed_only(self):
-        """Ordered categorical time column with an unused intermediate
-        level: trends_lin must resolve base_period - 1 to the previous
-        OBSERVED period, not to the unused level (which would KeyError
-        on the slope-pivot lookup). Regression for PR #392 R3 P1."""
-        df_int = self._panel(rng_seed=42)
-        # Convert time to ordered categorical with an unused intermediate
-        # level inserted between observed levels t3 and t4.
-        cat_levels = ["t1", "t2", "t3", "t_unused", "t4", "t5"]
-        time_map = {1: "t1", 2: "t2", 3: "t3", 4: "t4", 5: "t5"}
-        df = df_int.copy()
-        df["time"] = pd.Categorical(
-            df["time"].map(time_map),
-            categories=cat_levels,
-            ordered=True,
-        )
-        # Sanity: t_unused is in the dtype but absent from data.
-        assert "t_unused" in df["time"].cat.categories
-        assert "t_unused" not in set(df["time"].dropna().unique())
-        # F=4 → t_pre_list = [t1, t2, t3], base must equal t3 under
-        # trends_lin. Under the OLD period_rank lookup, base_minus_1
-        # by rank would resolve to t_unused (rank 2 below t3=rank 4...
-        # wait actually rank-1 = rank(t3)-1 = 3-1 = 2, which is t3
-        # itself wait no t3 = rank 2). Let me reason: cat_levels
-        # ranks t1=0, t2=1, t3=2, t_unused=3, t4=4, t5=5. For
-        # base=t3 (rank 2), base-1 by rank = rank 1 = t2 (correct).
-        # Better demonstration: pass base=t4 (post-period) — but that
-        # would be invalid by other guards. Use a setup where the
-        # unused level lies BEFORE base in chronology: place
-        # t_unused between t2 and t3, then base=t3.
-        cat_levels2 = ["t1", "t2", "t_unused", "t3", "t4", "t5"]
-        df2 = df_int.copy()
-        df2["time"] = pd.Categorical(
-            df2["time"].map(time_map),
-            categories=cat_levels2,
-            ordered=True,
-        )
-        # Now base=t3 (rank 3); base-1 by rank = t_unused (rank 2,
-        # not in data). Old code would KeyError on the slope pivot;
-        # new observed-only lookup resolves to t2 (the previous
-        # observed period). Verify the call SUCCEEDS.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            r = joint_pretrends_test(
-                df2,
-                "y",
-                "d",
-                "time",
-                "unit",
-                pre_periods=["t1"],
-                base_period="t3",
-                n_bootstrap=99,
-                seed=42,
-                trends_lin=True,
+    def test_pretrends_trends_lin_skips_a_missing_period(self):
+        """The slope uses the previous OBSERVED period, not base_period - 1
+        (PR #392 R3 P1).
+
+        This test used an ordered categorical with an unused level before the
+        base. ``trends_lin=True`` refuses categoricals since #1324, so a gap in
+        numeric labels stands in for the unused level."""
+        df = self._panel(rng_seed=42)
+        df["time"] = df["time"].map({1: 1, 2: 2, 3: 4, 4: 5, 5: 6})
+        # Trends that are linear in the labels must drop out: the slope is taken
+        # over the two units of time between periods 2 and 4.
+        steep = df.assign(y=df["y"] + 0.5 * (df["unit"] % 7) * df["time"])
+        with pytest.warns(UserWarning, match="not evenly spaced"):
+            r, r_steep = (
+                joint_pretrends_test(
+                    panel,
+                    "y",
+                    "d",
+                    "time",
+                    "unit",
+                    pre_periods=[1],
+                    base_period=4,
+                    n_bootstrap=99,
+                    seed=42,
+                    trends_lin=True,
+                )
+                for panel in (df, steep)
             )
-        assert np.isfinite(r.cvm_stat_joint)
         assert np.isfinite(r.p_value)
+        np.testing.assert_allclose(r_steep.cvm_stat_joint, r.cvm_stat_joint, rtol=1e-8)
 
-    def test_pretrends_trends_lin_unused_categorical_invariant(self):
-        """Same observed panel with vs without unused intermediate
-        categorical levels must produce IDENTICAL joint statistics on
-        the pretrends path. Reviewer-requested invariant for PR #392
-        R4 P0 — detrending delta must use observed-period rank, not
-        full-categorical rank."""
-        df_int = self._panel(rng_seed=50)
-        time_map = {1: "t1", 2: "t2", 3: "t3", 4: "t4", 5: "t5"}
-        df_a = df_int.copy()
-        df_a["time"] = pd.Categorical(
-            df_a["time"].map(time_map),
-            categories=["t1", "t2", "t3", "t4", "t5"],
-            ordered=True,
-        )
-        df_b = df_int.copy()
-        df_b["time"] = pd.Categorical(
-            df_b["time"].map(time_map),
-            categories=["t1", "t_unused1", "t2", "t3", "t_unused2", "t4", "t5"],
-            ordered=True,
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            r_a = joint_pretrends_test(
-                df_a,
-                "y",
-                "d",
-                "time",
-                "unit",
-                pre_periods=["t1"],
-                base_period="t3",
-                n_bootstrap=99,
-                seed=42,
-                trends_lin=True,
-            )
-            r_b = joint_pretrends_test(
-                df_b,
-                "y",
-                "d",
-                "time",
-                "unit",
-                pre_periods=["t1"],
-                base_period="t3",
-                n_bootstrap=99,
-                seed=42,
-                trends_lin=True,
-            )
-        assert r_a.cvm_stat_joint == r_b.cvm_stat_joint, (
-            f"unused-categorical invariance broken on pretrends: "
-            f"a={r_a.cvm_stat_joint}, b={r_b.cvm_stat_joint}"
-        )
-        assert r_a.p_value == r_b.p_value
+    @pytest.mark.parametrize("which", ["pretrends", "homogeneity"])
+    def test_unused_categories_do_not_matter(self, which):
+        """Unused categories do not change the joint tests (PR #392 R4 P0).
 
-    def test_homogeneity_trends_lin_unused_categorical_invariant(self):
-        """Twin invariant for joint_homogeneity_test."""
-        df_int = self._panel(rng_seed=51)
-        time_map = {1: "t1", 2: "t2", 3: "t3", 4: "t4", 5: "t5"}
-        df_a = df_int.copy()
-        df_a["time"] = pd.Categorical(
-            df_a["time"].map(time_map),
-            categories=["t1", "t2", "t3", "t4", "t5"],
-            ordered=True,
-        )
-        df_b = df_int.copy()
-        df_b["time"] = pd.Categorical(
-            df_b["time"].map(time_map),
-            # Insert unused level between base (t3) and post (t4) — would
-            # change the post-period delta under the buggy full-cat rank.
-            categories=["t1", "t2", "t3", "t_unused", "t4", "t5"],
-            ordered=True,
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            r_a = joint_homogeneity_test(
-                df_a,
-                "y",
-                "d",
-                "time",
-                "unit",
-                post_periods=["t4", "t5"],
-                base_period="t3",
-                n_bootstrap=99,
-                seed=42,
-                trends_lin=True,
-            )
-            r_b = joint_homogeneity_test(
-                df_b,
-                "y",
-                "d",
-                "time",
-                "unit",
-                post_periods=["t4", "t5"],
-                base_period="t3",
-                n_bootstrap=99,
-                seed=42,
-                trends_lin=True,
-            )
-        assert r_a.cvm_stat_joint == r_b.cvm_stat_joint, (
-            f"unused-categorical invariance broken on homogeneity: "
-            f"a={r_a.cvm_stat_joint}, b={r_b.cvm_stat_joint}"
-        )
-        assert r_a.p_value == r_b.p_value
+        This was checked with ``trends_lin=True``, which now refuses categoricals
+        with or without unused levels: they give no elapsed time (#1324). The
+        invariance is checked without the trend, the refusal with it."""
+        df = self._panel(rng_seed=50)
+        labels = df["time"].map({1: "t1", 2: "t2", 3: "t3", 4: "t4", 5: "t5"})
+        if which == "pretrends":
+            test, horizons = joint_pretrends_test, ["t1", "t2"]
+        else:
+            test, horizons = joint_homogeneity_test, ["t4", "t5"]
+        results = []
+        for levels in (
+            ["t1", "t2", "t3", "t4", "t5"],
+            ["t1", "u1", "t2", "t3", "u2", "t4", "t5"],
+        ):
+            panel = df.assign(time=pd.Categorical(labels, categories=levels, ordered=True))
+            args = (panel, "y", "d", "time", "unit", horizons, "t3")
+            results.append(test(*args, n_bootstrap=99, seed=42))
+            with pytest.raises(TypeError, match="Number the periods.*IC-13"):
+                test(*args, n_bootstrap=99, seed=42, trends_lin=True)
+        assert results[0].cvm_stat_joint == results[1].cvm_stat_joint
+        assert results[0].p_value == results[1].p_value
 
     def test_workflow_trends_lin_with_overall_aggregate_raises(self):
         """trends_lin=True only valid on event_study aggregate."""
@@ -5275,7 +5218,9 @@ class TestHADFitTrendsLin:
 
         # Build a 3-period panel with F=2 (treatment at t=2; only t=1 is pre).
         df = self._panel(F=2, T=3, rng_seed=24)
-        with pytest.raises(ValueError, match="F >= 3"):
+        # The message no longer says "F >= 3": F is a label, and the number of
+        # pre-periods is what matters.
+        with pytest.raises(ValueError, match="at least two pre-treatment periods"):
             HeterogeneousAdoptionDiD().fit(
                 df,
                 outcome="y",
@@ -6676,3 +6621,103 @@ class TestStuteSurveySizeStudy:
 
         rates = self._rates(draw, fpc=True)
         assert np.all((rates >= 0.01) & (rates <= 0.11)), rates
+
+
+class TestLinearityVerdictWording:
+    """Regression tests for #1372: rejected linearity verdict wording."""
+
+    def test_nonlinear_trends_without_treatment_effect_avoids_heterogeneity_bias_claim(self):
+        """Nonlinear untreated trends with zero treatment effect must not be
+        labeled as 'heterogeneity bias' in either two-period or event-study
+        verdicts (#1372)."""
+
+        def make_panel(periods: int, first: int, seed: int = 1) -> pd.DataFrame:
+            rng = np.random.default_rng(seed)
+            dose = rng.uniform(0, 1, 300)
+            return pd.DataFrame(
+                [
+                    (i, t, dose[i] * (t >= first), 2 * t * dose[i] ** 2 + 0.3 * rng.normal())
+                    for i in range(300)
+                    for t in range(1, periods + 1)
+                ],
+                columns=["unit", "time", "dose", "y"],
+            )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            r_overall = did_had_pretest_workflow(
+                make_panel(2, 2), "y", "dose", "time", "unit", n_bootstrap=199, seed=1
+            )
+            r_es = did_had_pretest_workflow(
+                make_panel(5, 4), "y", "dose", "time", "unit", n_bootstrap=199, seed=1
+            )
+
+        assert (
+            "linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends)" in r_overall.verdict
+        )
+        assert "heterogeneity bias" not in r_overall.verdict
+
+        assert (
+            "joint linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends)" in r_es.verdict
+        )
+        assert "heterogeneity bias" not in r_es.verdict
+
+    def test_all_five_verdict_paths_use_neutral_linearity_wording(self):
+        """All five linearity rejection verdict paths (two-period, event-study
+        with/without trends_lin, and both survey paths) report what was tested
+        rather than claiming 'heterogeneity bias'."""
+        qug_ok = _mk_qug(reject=False)
+        stute_rej = _mk_stute(reject=True)
+        stute_ok = _mk_stute(reject=False)
+        yatchew_rej = _mk_yatchew(reject=True)
+        yatchew_ok = _mk_yatchew(reject=False)
+
+        joint_ok = StuteJointResult(
+            cvm_stat_joint=0.1,
+            p_value=0.5,
+            reject=False,
+            alpha=0.05,
+            horizon_labels=["t"],
+            per_horizon_stats={"t": 0.1},
+            n_bootstrap=99,
+            n_obs=50,
+            n_horizons=1,
+            seed=1,
+            null_form="mean_independence",
+            exact_linear_short_circuited=False,
+        )
+        joint_rej = StuteJointResult(
+            cvm_stat_joint=5.0,
+            p_value=0.001,
+            reject=True,
+            alpha=0.05,
+            horizon_labels=["t"],
+            per_horizon_stats={"t": 5.0},
+            n_bootstrap=99,
+            n_obs=50,
+            n_horizons=1,
+            seed=1,
+            null_form="linearity",
+            exact_linear_short_circuited=False,
+        )
+
+        v_overall = _compose_verdict(qug_ok, stute_rej, yatchew_ok)
+        v_es = _compose_verdict_event_study(qug_ok, joint_ok, joint_rej, trends_lin=False)
+        v_es_lin = _compose_verdict_event_study(qug_ok, joint_ok, joint_rej, trends_lin=True)
+        v_survey_stute = _compose_verdict_overall_survey(stute_rej, yatchew_ok)
+        v_survey_yatchew = _compose_verdict_overall_survey(stute_ok, yatchew_rej)
+        v_survey_es = _compose_verdict_event_study_survey(joint_ok, joint_rej)
+
+        expected_phrase = "are not linear in dose (heterogeneous effects or nonlinear trends)"
+        for v in (v_overall, v_es, v_es_lin, v_survey_stute, v_survey_yatchew, v_survey_es):
+            assert expected_phrase in v
+            assert "heterogeneity bias" not in v
+
+        assert (
+            "outcome changes net of unit-specific linear trends are not linear in dose" in v_es_lin
+        )
+        assert "(Stute)" in v_survey_stute
+        assert "(Yatchew)" in v_survey_yatchew
+        assert "(joint Stute)" in v_survey_es

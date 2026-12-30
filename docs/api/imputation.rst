@@ -15,6 +15,14 @@ The estimator:
 
 Inference uses the conservative clustered variance estimator from Theorem 3.
 
+With ``covariates``, their coefficients also come from untreated observations. A treated
+observation whose covariates these do not help to predict, for example because a covariate
+moves only after treatment, gets a NaN effect and is left out of all averages, with a
+warning.
+The model for the untreated outcome is linear in the
+covariates, which must be unrelated to the outcome's shocks in every period and not
+affected by treatment.
+
 **When to use ImputationDiD:**
 
 - Staggered adoption settings where parallel trends is credible in **every**
@@ -133,6 +141,30 @@ The joint test needs more clusters (or survey PSUs) than leads. Without
 ``survey_design=``, a lead regression with a single cluster raises ``ValueError``. When the
 covariance of the leads is singular, ``f_stat`` and ``p_value`` are NaN with a
 warning; test fewer leads with ``n_leads``.
+
+**Standard errors at rounding level.** A positive standard error of at most ``1e-12`` of the
+outcome's largest magnitude cannot be told apart from floating-point rounding, as
+on simulated data without noise. It is reported as NaN with its t-statistic,
+p-value and confidence interval, and one ``RuntimeWarning`` names the affected
+estimates. The point estimates are kept. This applies to
+``fit()``, with and without a bootstrap, to ``aggregate()`` and to the leads. With a
+withheld lead, ``pretrend_test()`` returns NaN.
+
+**One cluster or unit on a side.** When the treated or the comparison side of an
+estimate is a single cluster or unit, the data do not show how that side varies, and a
+standard error would be several times too small. The estimate is kept; its standard
+error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``,
+also with a bootstrap. The overall ATT, every event time and every cohort are judged on
+their own: the standard error of a cohort with one unit is withheld. The overall ATT keeps
+its own when other cohorts add treated units, if both of its sides then rest on several
+clusters and units: one treated unit and period whose effect only a single comparison unit can
+identify is enough to withhold the averages that contain it. The same holds for the
+leads before treatment, and ``pretrend_test()`` returns NaN for ``f_stat`` and ``p_value``
+when it includes such a lead. A survey PSU that the
+design fixes is exempt, and fits with replicate weights are not checked. Two or three clusters
+on a side are not withheld, and their standard errors are still too small. For one treated
+unit see :class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
+variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.
 
 Comparison with other estimators::
 

@@ -41,9 +41,28 @@ A standard error at the rounding level of the outcome (positive, but at most
 ``1e-12`` of its largest magnitude, as on data without noise) is reported as NaN
 with its t-statistic, p-value and confidence interval, and one
 ``RuntimeWarning`` names the affected estimates. The point estimates are kept.
-This covers ``DifferenceInDifferences`` and ``TwoWayFixedEffects`` (static and
-event-study mode). With ``survey_design=``, data without noise can still give
+This covers ``DifferenceInDifferences``, ``TwoWayFixedEffects`` (static and
+event-study mode) and ``SyntheticDiD``, where a withheld placebo standard error also
+makes the placebo p-value NaN. With ``survey_design=``, data without noise can still give
 finite inference.
+
+**One cluster or unit on a side.** When the treated or the comparison side of an estimate,
+in its target periods or at its baseline, is a single cluster or unit, the data do not show
+how that side varies and a standard error would be several times too small. The estimate is
+kept; its standard error, t-statistic, p-value and confidence interval are NaN, and one
+``UserWarning`` names it. This holds for every variance option, the wild cluster
+bootstrap included, except replicate weights: those fits are not checked, and their standard
+error is then far too small. A survey PSU that the design fixes, such as one in a fully
+enumerated stratum, is exempt. When all data are in one cluster, a
+cluster-robust fit raises ``ValueError``.
+``DifferenceInDifferences`` knows the units only when ``unit=``,
+``cluster=`` or the PSU of a survey design names them. If you pass ``unit=`` and the column
+is absent, ``fit()`` raises ``ValueError`` naming it. For one treated unit use :class:`~diff_diff.SyntheticControl` with
+placebo tests, :class:`~diff_diff.SyntheticDiD` with the placebo variance, or
+``LWDiD(vcov_type="classical")`` without a bootstrap. Two or three clusters on a side are not withheld, and their
+standard errors are still too small. Fixed effects (``absorb=``, ``fixed_effects=``) that leave
+a single unit to identify the effect count as well: for example when all other treated units move
+to another location as treatment starts. Covariates that do so are not seen.
 
 .. autoclass:: diff_diff.DifferenceInDifferences
    :no-index:

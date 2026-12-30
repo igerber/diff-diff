@@ -22,6 +22,21 @@ NaN with its t-statistic, p-value and confidence interval, and a ``RuntimeWarnin
 names the affected estimates. The ATTs are kept. Estimates that have no p-value anyway
 (such as ``weights="cohort_share"``) keep their standard error.
 
+**One cluster or unit on a side.** When the treated or the comparison side of an
+estimate is a single cluster or unit, the data do not show how that side varies, and
+a standard error would be several times too small. The estimate is kept; its standard
+error, t-statistic, p-value and confidence interval are NaN, with a ``UserWarning``,
+for every variance option and the bootstrap. Each ATT(g,t), cohort, period, event time
+and the overall ATT is judged on its own: the cells of a cohort with one unit are
+withheld, the overall ATT is not when other cohorts have several. A survey PSU that the
+design fixes is exempt. Two or three clusters on a side are not withheld, and their
+standard errors are still too small. With ``cohort_trends=True`` the check does not
+look at the trends: when almost all comparison units enter just before treatment, one
+that is seen earlier can carry a cohort's trend alone, and the standard error is then too
+small without a warning. For one treated unit see
+:class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
+variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.
+
 **When to use WooldridgeDiD:**
 
 - Staggered adoption design with heterogeneous treatment timing
@@ -165,9 +180,10 @@ columns; it requires a prior ``aggregate('event_study')`` and raises otherwise.
    matching nonlinear model (``method="logit"`` / ``method="poisson"``) is often
    the *more appropriate* specification for such outcomes — it imposes parallel
    trends on the link/index scale rather than in levels (Wooldridge 2023 notes
-   level-PT is only valid for continuous/unbounded outcomes), and in that
-   paper's simulations the linear model is both biased and less precise where
-   the nonlinear mean holds. It rests on a *different identifying assumption*
+   level-PT can be unrealistic for limited outcomes). In that paper's
+   simulations where the nonlinear mean holds, the linear model is less precise
+   in every design and strongly biased in some of them; in the others it is
+   essentially unbiased. It rests on a *different identifying assumption*
    than linear OLS, so treat it as a recommended comparison, not an automatic
    switch. OLS remains a valid QMLE for *any* response (Wooldridge 2023);
    suppress the hint via ``warnings.filterwarnings``. The check is heuristic:

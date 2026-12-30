@@ -42,6 +42,7 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._crossfit import (
     DegenerateFoldError,
+    FoldAssignment,
     _fit_subset,
     _fold_loss,
     _predict_subset,
@@ -71,7 +72,9 @@ from diff_diff.linalg import _check_propensity_diagnostics
 from diff_diff.staggered import (
     _build_aggregation_kit,
     _cluster_robust_se_from_per_gt_if,
+    _contributing_outcomes,
     _nan_gt_entry,
+    _observed_at,
 )
 from diff_diff.staggered import (
     check_universal_bases as _check_universal_bases_impl,
@@ -95,6 +98,8 @@ from diff_diff.staggered_aggregation import CallawaySantAnnaAggregationMixin
 from diff_diff.staggered_bootstrap import CallawaySantAnnaBootstrapMixin
 from diff_diff.utils import (
     ClusterArg,
+    RoundingScreen,
+    outcome_scale,
     safe_inference,
     validate_anticipation,
     validate_cluster,
@@ -235,16 +240,22 @@ def _validate_seed(seed: Any) -> Optional[int]:
     return int(seed)
 
 
-def _fold_clusters(psu: np.ndarray, has_weight: np.ndarray) -> np.ndarray:
-    """PSU labels of a cell's units for :func:`assign_folds`.
-
-    ``has_weight`` says, per unit, whether its PSU holds a positive-weight unit
-    anywhere in the design. A PSU without one adds nothing to a training set, so
-    it must not count as a fold member: its units join another PSU's fold.
-    """
-    if has_weight.all():
-        return psu
-    return np.where(has_weight, psu, psu[has_weight][0])
+def _assign_psu_folds(
+    psu: np.ndarray,
+    weights: Optional[np.ndarray],
+    n_folds: int,
+    rng: np.random.Generator,
+) -> FoldAssignment:
+    """Draw cohesive folds using only PSUs with weight in this comparison."""
+    if weights is not None:
+        active = np.unique(psu[weights > 0])
+        if active.size < 2:
+            raise ValueError("Cross-fitting needs at least 2 PSUs with positive weight in the cell")
+        n_folds = min(n_folds, int(active.size))
+        # Keep every row for design-based inference. A PSU with no weight
+        # here joins an active PSU's fold, even if it contributes elsewhere.
+        psu = np.where(np.isin(psu, active), psu, active[0])
+    return assign_folds(len(psu), n_folds, rng=rng, cluster_ids=psu)
 
 
 class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, BaseEstimator):
@@ -281,7 +292,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         ``"linear"``, ``"ridge"``, ``"sieve"``, or ANY object with
         ``fit``/``predict`` (the regressor protocol).
     n_folds : int, default 5
-        Cross-fitting folds K (DML2; per-cell assignment).
+        Cross-fitting folds K (DML2, per-cell assignment). With a declared
+        survey design and PSU-cohesive folds, each cell uses at most as
+        many folds as PSUs with positive weight in that cell.
     control_group : str, default "never_treated"
         ``"never_treated"`` or ``"not_yet_treated"`` (CS semantics).
     anticipation : int, default 0
@@ -1228,15 +1241,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         try:
             if use_psu_folds and resolved_survey_unit is not None:
-                folds = assign_folds(
-                    n_cell,
+                folds = _assign_psu_folds(
+                    np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    w_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
-                    rng=rng,
-                    cluster_ids=_fold_clusters(
-                        np.asarray(resolved_survey_unit.psu)[cell_idx],
-                        precomputed["psu_has_weight"][cell_idx],
-                    ),
+                    rng,
                 )
+                diagnostics["n_folds"] = folds.n_folds
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell)
         except ValueError as exc:
@@ -1290,9 +1301,12 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             )
 
         ps_raw = ps_res.oof_predictions
-        _check_propensity_diagnostics(ps_raw, self.pscore_trim)
+        _check_propensity_diagnostics(ps_raw, self.pscore_trim, weights=w_cell)
         ps = np.clip(ps_raw, self.pscore_trim, 1.0 - self.pscore_trim)
-        n_clipped = int(np.sum((ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)))
+        clipped = (ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)
+        if w_cell is not None:
+            clipped &= w_cell > 0  # rows of weight zero do not enter the estimate
+        n_clipped = int(np.sum(clipped))
         m_hat = or_res.oof_predictions
 
         diagnostics["propensity"] = {
@@ -1410,6 +1424,30 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             else:
                 se = float(np.sqrt(np.mean(psi_bar**2) / n_cell))
         return se, df_survey
+
+    def _cell_scale(
+        self, precomputed: Dict[str, Any], influence: Dict[Any, Dict[str, Any]]
+    ) -> Optional[float]:
+        """The largest magnitude of the outcomes behind the estimated cells.
+
+        Controls without any influence, which the payload lists apart, count too.
+        """
+        no_influence = {
+            gt: {"treated_idx": [], "control_idx": info["no_influence_idx"]}
+            for gt, info in influence.items()
+            if "no_influence_idx" in info
+        }
+        return outcome_scale(
+            values
+            for cells in (influence, no_influence)
+            for values in _contributing_outcomes(
+                {**precomputed, "survey_weights": precomputed.get("survey_weights")},
+                cells,
+                lambda g, t, periods: _select_base_period_impl(
+                    self.base_period, self.anticipation, g, t, periods
+                ),
+            )
+        )
 
     def _scatter_if_payload(
         self,
@@ -2304,15 +2342,13 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         try:
             if use_psu_folds and resolved_survey_unit is not None:
-                folds = assign_folds(
-                    n_cell,
+                folds = _assign_psu_folds(
+                    np.asarray(resolved_survey_unit.psu)[cell_idx],
+                    w_cell,
                     int(precomputed.get("effective_n_folds", self.n_folds)),
-                    rng=rng,
-                    cluster_ids=_fold_clusters(
-                        np.asarray(resolved_survey_unit.psu)[cell_idx],
-                        precomputed["psu_has_weight"][cell_idx],
-                    ),
+                    rng,
                 )
+                diagnostics["n_folds"] = folds.n_folds
             else:
                 folds = assign_folds(n_cell, self.n_folds, rng=rng, stratify=D_cell + 2.0 * T_cell)
         except ValueError as exc:
@@ -2390,9 +2426,12 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             )
 
         ps_raw = ps_res.oof_predictions
-        _check_propensity_diagnostics(ps_raw, self.pscore_trim)
+        _check_propensity_diagnostics(ps_raw, self.pscore_trim, weights=w_cell)
         ps = np.clip(ps_raw, self.pscore_trim, 1.0 - self.pscore_trim)
-        n_clipped = int(np.sum((ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)))
+        clipped = (ps_raw < self.pscore_trim) | (ps_raw > 1.0 - self.pscore_trim)
+        if w_cell is not None:
+            clipped &= w_cell > 0  # rows of weight zero do not enter the estimate
+        n_clipped = int(np.sum(clipped))
         m2_hat = or_res.oof_predictions
 
         diagnostics["propensity"] = {
@@ -2717,6 +2756,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
             _validate_unit_constant_survey,
+            _warn_lonely_implicit_psu,
             compute_survey_metadata,
         )
 
@@ -2859,6 +2899,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # unit weights are normalized — see raw_obs_weights above).
         resolved_survey_unit = precomputed.get("resolved_survey_unit")
         if survey_metadata is not None and resolved_survey_unit is not None:
+            _warn_lonely_implicit_psu(resolved_survey_unit)
             assert raw_obs_weights is not None
             if self.panel:
                 raw_unit_weights = (
@@ -2894,7 +2935,6 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     resolved_survey_unit.psu[resolved_survey_unit.weights > 0]
                 )
                 _n_psu_weighted = int(_weighted_psus.size)
-                precomputed["psu_has_weight"] = np.isin(resolved_survey_unit.psu, _weighted_psus)
                 if _n_psu_weighted < 2:
                     raise ValueError(
                         f"DMLDiD: only one of the {_n_psu_global} PSUs of the "
@@ -2991,6 +3031,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 "Check that data has sufficient observations."
             )
 
+        n_reduced = sum(
+            diag.get("n_folds", effective_n_folds) < effective_n_folds
+            for diag in cross_fit_diagnostics.values()
+        )
+        if n_reduced:
+            warnings.warn(
+                f"DMLDiD: {n_reduced} (group, time) cell(s) used fewer than "
+                f"{effective_n_folds} folds because fewer PSUs had positive weight "
+                "in those cells. See cross_fit_diagnostics for each fold count.",
+                UserWarning,
+                stacklevel=2,
+            )
+
         # Consolidated skip warning (fires only when >= 1 cell survives).
         n_skipped = sum(len(v) for v in skipped.values())
         if n_skipped > 0:
@@ -3063,7 +3116,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
 
         # Universal base period: per-cohort zero reference cells (full
         # nine-key CS dict; the kit hard-reads effect AND n_treated, the
-        # aggregators read n_treated as the pg mass, renderers read se). A
+        # aggregators read agg_weight as the pg mass, renderers read se). A
         # cohort with no estimated cell gets none, with a warning (CS rule,
         # REGISTRY universal-mode zero reference cells). reference_event_times
         # holds the base event times of the materialized reference cells.
@@ -3104,19 +3157,19 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                     "t_stat": np.nan,
                     "p_value": np.nan,
                     "conf_int": (np.nan, np.nan),
-                    "n_treated": int(round(cohort_mass)),
+                    "n_treated": _observed_at(precomputed, unit_cohorts == g, base),
                     "n_control": 0,
                     "skip_reason": None,
                     "is_reference": True,
                 }
                 if _ref_weighted_mass is not None:
                     ref_entry["survey_weight_sum"] = _ref_weighted_mass
-                if not self.panel:
-                    # Keep the RCS pg basis uniform: reference cells carry the
-                    # same fixed cohort row mass as estimated cells.
-                    ref_entry["agg_weight"] = precomputed["rcs_cohort_masses"].get(
-                        g, int(round(cohort_mass))
-                    )
+                # The fixed cohort mass; on RCS the same basis as estimated cells.
+                ref_entry["agg_weight"] = (
+                    cohort_mass
+                    if self.panel
+                    else precomputed["rcs_cohort_masses"].get(g, int(round(cohort_mass)))
+                )
                 group_time_effects[(g, base)] = ref_entry
                 influence_func_info[(g, base)] = {
                     "treated_idx": np.array([], dtype=np.int64),
@@ -3129,6 +3182,23 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 reference_event_times = tuple(sorted(ref_event_times))
             if left_out:
                 _warn_reference_left_out("DMLDiD", left_out)
+
+        # Withhold inference at the rounding level of the outcome (as CallawaySantAnna):
+        # the analytical and the bootstrap inference each have their own screen.
+        _scale = self._cell_scale(precomputed, influence_func_info)
+        _screen = RoundingScreen(_scale)
+        _screen.rows(group_time_effects, "cell")
+        if bad_control_diagnostics:
+            _values = precomputed["bad_control_by_period"]
+            _matrix = np.empty_like(precomputed["outcome_matrix"], dtype=np.float64)
+            for _t, _col in precomputed["period_to_col"].items():
+                _matrix[:, _col] = _values[_t]
+            _bad = RoundingScreen(
+                self._cell_scale({**precomputed, "outcome_matrix": _matrix}, influence_func_info),
+                column="the bad control",
+            )
+            _bad.rows(bad_control_diagnostics, "bad_control")
+            _bad.warn("DMLDiD", ("bad_control",))
 
         # Overall ATT (simple aggregation over post-treatment finite cells).
         # overall_effective_df is non-None only when dropped replicates
@@ -3158,6 +3228,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         overall_t_stat, overall_p_value, overall_conf_int = safe_inference(
             overall_att, overall_se, alpha=self.alpha, df=df_overall
         )
+        overall_se, overall_t_stat, overall_p_value, overall_conf_int = _screen.scalar(
+            "overall", overall_se, overall_t_stat, overall_p_value, overall_conf_int
+        )
 
         # Optional multiplier bootstrap (keyword form; aggregate=None is the
         # supported skip-the-event-study-prep input — post-fit aggregate()
@@ -3170,6 +3243,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         # via precomputed["resolved_survey_unit"].
         bootstrap_results = None
         if self.n_bootstrap > 0:
+            _screen = RoundingScreen(_scale)
             bootstrap_results = self._run_multiplier_bootstrap(
                 group_time_effects,
                 influence_func_info,
@@ -3181,6 +3255,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                 unit=unit,
                 precomputed=precomputed,
                 cband=self.cband,
+                rounding_screen=_screen,
             )
             if bootstrap_results is not None:
                 overall_se = bootstrap_results.overall_att_se
@@ -3208,6 +3283,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
                                 df=None,
                             )
                             group_time_effects[gt_key]["t_stat"] = t_val
+
+        _screen.warn("DMLDiD", ("overall", "cell"))
 
         # Counts follow the units (rows) with an observed outcome (IC-03): with a
         # survey design the others stay in the design with zero weight.
@@ -3297,6 +3374,12 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             bootstrap_results=bootstrap_results,
             covariates=covariates,
         )
+        if results._aggregation_kit is not None:
+            # Units (or rows) per cohort with an observed outcome, for plot_staircase.
+            _labels, _sizes = np.unique(unit_cohorts[_observed_unit], return_counts=True)
+            results._aggregation_kit.bookkeeping["cohort_sizes"] = dict(zip(_labels, _sizes))
+            results._aggregation_kit.bookkeeping["outcome_scale"] = _scale
+        results._headline_se_withheld = ("overall", None) in _screen.withheld
         self.results_ = results
         self.is_fitted_ = True
         return results

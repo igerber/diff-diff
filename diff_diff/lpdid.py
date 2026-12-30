@@ -1,13 +1,23 @@
 import warnings
-from typing import Dict, Iterable, Optional, Union
+from dataclasses import replace
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import qr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._covariate_support import uncovered_covariates, uncovered_message
+from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
+from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff._working_names import _unused_names
-from diff_diff.linalg import InvalidClusterKAdjustment, _rank_guarded_inv, solve_ols
+from diff_diff.linalg import (
+    _RANK_GUARD_SE_NOTE,
+    InvalidClusterKAdjustment,
+    _unidentified_effects,
+    solve_ols,
+)
 from diff_diff.lpdid_results import LPDiDResults
 from diff_diff.utils import (
     ClusterArg,
@@ -114,6 +124,7 @@ class LPDiD(BaseEstimator):
         bases = [
             "_treated",
             "_cluster",
+            "_unit",
             "_observed",
             "_first_treat",
             "_entry",
@@ -135,6 +146,7 @@ class LPDiD(BaseEstimator):
             "_long_diff",
             "_pooled_diff",
             "_rw_event_weight",
+            "_domain_weight",
             "_rw_pooled_weight",
             *(f"_y_lag_{lag}" for lag in range(1, ylags + 1)),
             *(f"_dy_lag_{lag}" for lag in range(1, dylags + 1)),
@@ -553,6 +565,7 @@ class LPDiD(BaseEstimator):
         # horizons; pre-treatment placebos use whatever pre-period data exists.
         if self.no_composition and apply_no_composition and horizon >= 0:
             sample = sample.loc[sample[wn["_common_event_ok"]]].copy()
+        sample[wn["_unit"]] = sample[unit]
         sample[wn["horizon"]] = horizon
         sample[wn["_event_time"]] = sample[time]
         sample[wn["_long_diff"]] = sample[wn["_target_outcome"]] - sample[baseline_column]
@@ -565,6 +578,7 @@ class LPDiD(BaseEstimator):
                         wn["_long_diff"],
                         wn["_entry"],
                         wn["_cluster"],
+                        wn["_unit"],
                         *rhs_columns,
                         *(absorb or []),
                         *self._survey_columns(survey_design),
@@ -633,6 +647,57 @@ class LPDiD(BaseEstimator):
             return pd.DataFrame(index=sample.index)
         return pd.concat(feature_blocks, axis=1)
 
+    def _withhold_lone_side(
+        self, estimate, sample, *, weights=None, design=None, psu=None, by_period, wn
+    ):
+        """``estimate`` without inference if a side of ``sample`` is one cluster or unit.
+
+        Every row is a long difference, so it holds its own baseline. ``by_period``: the
+        treated effects are averaged with weights that do not depend on how many clean
+        controls an event time has (``reweight=True``), so one event time with a single
+        control is enough. The variance-weighted regression gives such a time little weight.
+        Event times without a treated entry, or without a clean control, of positive weight
+        identify nothing and do not count.
+        """
+        units, clusters = (sample[wn[c]].to_numpy() for c in ("_unit", "_cluster"))
+        # As codes: labels of different types can compare equal without being the same
+        same = np.array_equal(pd.factorize(units)[0], pd.factorize(clusters)[0])
+        named = isinstance(self.cluster, str) and not same
+        treated = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
+        periods = pd.factorize(sample[wn["_event_time"]])[0]
+        lone = LoneSides(
+            treated,
+            sampling_levels(
+                unit=(None, units),
+                cluster=(self.cluster, clusters) if named else None,
+                psu=psu,
+                survey=design is not None,
+            ),
+            weights=weights,
+            design=design,
+        )
+        used = np.ones(len(sample), dtype=bool) if weights is None else np.asarray(weights) > 0
+        both = np.intersect1d(periods[used & treated], periods[used & ~treated])
+        if np.isfinite(estimate["coefficient"]) and lone.check(
+            "it",
+            np.isin(periods, both),
+            periods=periods if by_period else None,
+            part="event period",
+        ):
+            t_stat, p_value, conf_int = safe_inference(
+                estimate["coefficient"], np.nan, alpha=self.alpha
+            )
+            estimate.update(
+                se=np.nan,
+                t_stat=t_stat,
+                p_value=p_value,
+                conf_low=conf_int[0],
+                conf_high=conf_int[1],
+                df=np.nan,
+                lone_side=lone.withheld["it"],
+            )
+        return estimate
+
     def _estimate_regression_adjustment_sample(
         self,
         sample: pd.DataFrame,
@@ -642,7 +707,7 @@ class LPDiD(BaseEstimator):
         rhs_columns=None,
         absorb_columns=None,
         wn,
-    ) -> Dict[str, Optional[float]]:
+    ) -> Dict[str, Any]:
         if response_column is None:
             response_column = wn["_long_diff"]
         rhs_columns = list(rhs_columns or [])
@@ -740,6 +805,21 @@ class LPDiD(BaseEstimator):
             wn=wn,
         )
 
+        # No number when the clean controls do not cover the treated rows. ``fit``
+        # turns "uncovered" into one warning.
+        uncovered = uncovered_covariates(
+            treated_features.to_numpy(dtype=float),
+            control_features.to_numpy(dtype=float),
+            control_features.columns.tolist(),
+        )
+        if uncovered is not None:
+            n_time = len(time_levels) - 1 if time_levels else 0
+            time_names = control_features.columns[len(rhs_columns) : len(rhs_columns) + n_time]
+            named = [name for name in uncovered if name not in time_names] or list(uncovered)
+            if self.rank_deficient_action == "error":
+                raise ValueError(uncovered_message(type(self).__name__, [(None, named)]))
+            return {**empty_result, "n_obs": n_obs, "uncovered": named}
+
         control_design = np.column_stack(
             [np.ones(len(controls), dtype=float), control_features.to_numpy(dtype=float)]
         )
@@ -760,7 +840,8 @@ class LPDiD(BaseEstimator):
         # ("error" still raises inside solve_ols before returning.)
         # Kept nuisance-parameter count for the "residual" df, captured
         # BEFORE the zero-fill below erases the dropped-column NaN markers.
-        k0_kept = int(np.count_nonzero(np.isfinite(control_coef)))
+        control_kept = np.isfinite(control_coef)
+        k0_kept = int(np.count_nonzero(control_kept))
         control_coef = np.where(np.isfinite(control_coef), control_coef, 0.0)
 
         treated_design = np.column_stack(
@@ -768,6 +849,25 @@ class LPDiD(BaseEstimator):
         )
         untreated_prediction = treated_design @ control_coef
         treated_residual = treated[response_column].to_numpy(dtype=float) - untreated_prediction
+
+        # Before the variance branch: with one cluster there is no standard error,
+        # but the effect still rests on the truncated fit. Only the kept columns go
+        # in, so ``truncated`` ignores dropped ones, which solve_ols reports itself.
+        truncated: List[float] = []
+        control_score = first_stage_score(
+            control_design[:, control_kept],
+            np.ones(len(controls)),
+            np.ones(k0_kept, dtype=bool),
+            _OUTCOME_SOLVE_COND,
+            truncated,
+        )
+        if truncated and self.rank_deficient_action != "silent":
+            warnings.warn(
+                "LPDiD: rank-deficient first-stage fit in the regression adjustment "
+                "(a covariate direction was dropped). " + _RANK_GUARD_SE_NOTE,
+                UserWarning,
+                stacklevel=2,
+            )
 
         effect = float(treated_residual.mean())
         se = np.nan
@@ -780,10 +880,7 @@ class LPDiD(BaseEstimator):
         n_total = len(sample)
         if (unclustered or (n_clusters is not None and n_clusters >= 2)) and np.isfinite(effect):
             n_treated = len(treated)
-            q0_inv, _, _ = _rank_guarded_inv(control_design.T @ control_design)
-            mu_treated = treated_design.mean(axis=0)
-            control_projection = control_design @ (q0_inv @ mu_treated)
-
+            control_projection = control_score @ treated_design[:, control_kept].mean(axis=0)
             phi = np.zeros(n_total, dtype=float)
             treated_mask = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
             phi[treated_mask] = (n_total / n_treated) * (treated_residual - effect)
@@ -823,7 +920,7 @@ class LPDiD(BaseEstimator):
         else:
             df = None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
-        return {
+        estimate = {
             "coefficient": effect,
             "se": se,
             "t_stat": t_stat,
@@ -836,6 +933,66 @@ class LPDiD(BaseEstimator):
             # to safe_inference above (NaN when None -> normal theory).
             "df": float(df) if df is not None else np.nan,
         }
+        return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn)
+
+    @staticmethod
+    def _level_dummies(sample, column, prefix, weight):
+        """Dummies of ``column`` without the first level.
+
+        With a ``weight`` column, levels without positive weight get none: they would be
+        zero columns in the weighted regression.
+        """
+        dummies = pd.get_dummies(sample[column], prefix=prefix, dtype=float)
+        if weight is not None:
+            in_domain = sample[weight].astype(float).gt(0).to_numpy(dtype=float)
+            dummies = dummies.loc[:, in_domain @ dummies.to_numpy() > 0]
+        return dummies.iloc[:, 1:]
+
+    def _without_redundant_dummies(self, design, names, start, n_covariates, weights):
+        """Drop dummies from column ``start`` on that repeat the intercept or other dummies.
+
+        Covariates (after the intercept and treatment) do not count: sums of dummies are
+        exact, but a covariate can be close to a dummy without repeating it. Returns the
+        inputs unchanged when the other columns span the treatment column, so no drop can
+        identify the treatment effect.
+        """
+        rows = design if weights is None else design[weights > 0]
+        others = np.delete(rows, 1, axis=1)
+        indicators = np.column_stack([rows[:, 0], rows[:, 2 + n_covariates : start]])
+        dummies = rows[:, start:]
+        left = dummies - indicators @ np.linalg.lstsq(indicators, dummies, rcond=None)[0]
+        r, pivot = qr(left, mode="r", pivoting=True)
+        keep = np.sort(pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))])
+        treatment = rows[:, 1]
+        fitted = others @ np.linalg.lstsq(others, treatment, rcond=None)[0]
+        if np.linalg.norm(treatment - fitted) < 1e-8:
+            return design, names
+        columns = np.r_[np.arange(start), start + keep]
+        if len(columns) < len(names) and self.rank_deficient_action == "warn":
+            warnings.warn(
+                f"LPDiD: dropped {len(names) - len(columns)} redundant absorb dummy column(s).",
+                UserWarning,
+                stacklevel=3,
+            )
+        return design[:, columns], [names[i] for i in columns]
+
+    def _entry_effect(
+        self, design: np.ndarray, coef: np.ndarray, weights: Optional[np.ndarray]
+    ) -> float:
+        # A finite coefficient is not necessarily identified: a dropped covariate
+        # can contain the treatment entry. Check the same positive-weight rows
+        # as the solver, rather than relying on which column it left out.
+        if _unidentified_effects(design, coef, [1], weights)[0]:
+            if self.rank_deficient_action == "warn":
+                warnings.warn(
+                    "LPDiD: Treatment effect cannot be identified due to collinearity. "
+                    "The data cannot separate the treatment entry from the other columns. "
+                    "The estimate and its inference are NaN.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            return np.nan
+        return float(coef[1])
 
     def _estimate_sample(
         self,
@@ -875,6 +1032,7 @@ class LPDiD(BaseEstimator):
         if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
             return empty_result
 
+        weight = None
         if include_time_fe:
             # Clean-control support: a treated observation at an event time with no
             # clean control has a time fixed effect collinear with the treatment
@@ -883,25 +1041,53 @@ class LPDiD(BaseEstimator):
             # comparisons, so drop those unsupported treated observations (and
             # surface the drop) rather than emit a spurious estimate. Mirrors the
             # regression-adjustment path's event-time identification check.
-            control_event_times = set(
-                sample.loc[sample[wn["_entry"]].eq(0.0), wn["_event_time"]].unique()
-            )
-            unsupported = sample[wn["_entry"]].eq(1.0) & ~sample[wn["_event_time"]].isin(
-                control_event_times
-            )
-            if bool(unsupported.any()):
-                n_drop = int(unsupported.sum())
+            event_time = sample[wn["_event_time"]]
+            treated = sample[wn["_entry"]].eq(1.0)
+            unsupported = treated & ~event_time.isin(event_time[~treated])
+            reason = "no clean control"
+            outside = unsupported & False
+            if survey_design is not None and survey_design.weights is not None:
+                # Zero-weight rows stay in the survey design, but cannot supply
+                # either side of a within-period comparison.
+                weight = survey_design.weights
+                in_domain = sample[weight].astype(float).gt(0)
+                controls = event_time[in_domain & ~treated]
+                outside = in_domain & treated & ~unsupported & ~event_time.isin(controls)
+                reason = "no clean control of positive weight"
+            left_out = unsupported | outside
+            if bool(left_out.any()):
+                n_drop = int(left_out.sum())
+                periods = sorted(event_time[left_out].unique().tolist())
                 warnings.warn(
-                    f"LPDiD: dropped {n_drop} treated observation(s) at event time(s) with no "
-                    "clean control (the treatment effect is unidentified at that event time).",
+                    f"LPDiD: dropped {n_drop} treated observation(s) with {reason} "
+                    f"at event time(s) {periods} (the treatment effect is unidentified there).",
                     UserWarning,
                     stacklevel=2,
                 )
                 sample = sample.loc[~unsupported].copy()
+                if survey_design is not None and bool(outside.any()):
+                    # Outside the estimation domain, but their PSUs were sampled. In a
+                    # column of its own: the design may use the weight column elsewhere.
+                    masked = sample[weight].astype(float)
+                    weight = wn["_domain_weight"]
+                    sample[weight] = masked.mask(outside[~unsupported].to_numpy(), 0.0)
+                    survey_design = replace(survey_design, weights=weight)
                 n_obs = int(len(sample))
                 if n_obs == 0 or sample[wn["_entry"]].nunique() < 2:
                     return {**empty_result, "n_obs": n_obs}
-
+            if weight is not None:
+                in_domain = sample[weight].astype(float).gt(0)
+                treated = sample[wn["_entry"]].eq(1.0)
+                if not bool((in_domain & treated).any()):
+                    if not bool(left_out.any()):
+                        periods = sorted(sample.loc[treated, wn["_event_time"]].unique().tolist())
+                        warnings.warn(
+                            "LPDiD: no treated observation has positive weight at event "
+                            f"time(s) {periods} (the treatment effect is unidentified).",
+                            UserWarning,
+                            stacklevel=2,
+                        )
+                    return {**empty_result, "n_obs": n_obs}
         design_columns = [
             np.ones(n_obs, dtype=float),
             sample[wn["_entry"]].to_numpy(dtype=float),
@@ -918,18 +1104,14 @@ class LPDiD(BaseEstimator):
             column_names.append(col)
 
         if include_time_fe:
-            time_dummies = pd.get_dummies(
-                sample[wn["_event_time"]],
-                prefix="time",
-                drop_first=True,
-                dtype=float,
-            )
+            time_dummies = self._level_dummies(sample, wn["_event_time"], "time", weight)
             if not time_dummies.empty:
                 design_columns.append(time_dummies.to_numpy(dtype=float))
                 column_names.extend(time_dummies.columns.tolist())
 
+        absorb_start = len(column_names)
         for col in absorb_columns:
-            dummies = pd.get_dummies(sample[col], prefix=col, drop_first=True, dtype=float)
+            dummies = self._level_dummies(sample, col, col, weight)
             if not dummies.empty:
                 design_columns.append(dummies.to_numpy(dtype=float))
                 column_names.extend(dummies.columns.tolist())
@@ -939,6 +1121,19 @@ class LPDiD(BaseEstimator):
         cluster_ids = sample[wn["_cluster"]].to_numpy()
         unclustered = self.cluster is False
         weights = None if weight_column is None else sample[weight_column].to_numpy(dtype=float)
+        # Nested absorbed effects repeat columns, which must not count as parameters.
+        # Only for a design with no residual row, so other fits do not change.
+        if (
+            len(column_names) > absorb_start
+            and n_obs <= design.shape[1]
+            and self.rank_deficient_action != "error"
+        ):
+            row_weights = weights
+            if survey_design is not None and weight is not None:
+                row_weights = sample[weight].to_numpy(dtype=float)
+            design, column_names = self._without_redundant_dummies(
+                design, column_names, absorb_start, len(rhs_columns), row_weights
+            )
         if survey_design is not None:
             # Complex-survey path: WLS point estimate weighted by the survey design,
             # stratified-PSU Taylor-linearization (Binder TSL) sandwich variance.
@@ -956,8 +1151,8 @@ class LPDiD(BaseEstimator):
                 column_names=column_names,
                 weights=weights,
             )
-            return {
-                "coefficient": float(coef[1]),
+            saturated = {
+                "coefficient": self._entry_effect(design, coef, weights),
                 "se": np.nan,
                 "t_stat": np.nan,
                 "p_value": np.nan,
@@ -967,6 +1162,7 @@ class LPDiD(BaseEstimator):
                 "n_clusters": None if unclustered else len(pd.unique(cluster_ids)),
                 "df": np.nan,
             }
+            return self._withhold_lone_side(saturated, sample, by_period=self.reweight, wn=wn)
 
         use_cluster_vcov = (not unclustered) and len(pd.unique(cluster_ids)) >= 2
         vcov = None
@@ -1000,7 +1196,11 @@ class LPDiD(BaseEstimator):
                 )
                 if _nested_lp:
                     _cr1_k_adj_lp = -absorbed_fe_rank(
-                        sample, _nested_lp, has_intercept_col=True, weights=weights
+                        sample,
+                        _nested_lp,
+                        has_intercept_col=True,
+                        weights=weights,
+                        lower_bound=True,
                     )
             try:
                 coef, _, vcov = solve_ols(
@@ -1036,9 +1236,15 @@ class LPDiD(BaseEstimator):
                 weights=weights,
             )
 
-        effect = float(coef[1])
+        effect = self._entry_effect(design, coef, weights)
         se = np.nan
-        if vcov is not None and vcov.shape[0] > 1 and np.isfinite(vcov[1, 1]) and vcov[1, 1] >= 0:
+        if (
+            np.isfinite(effect)
+            and vcov is not None
+            and vcov.shape[0] > 1
+            and np.isfinite(vcov[1, 1])
+            and vcov[1, 1] >= 0
+        ):
             se = float(np.sqrt(vcov[1, 1]))
 
         n_clusters: Optional[int] = None if unclustered else len(pd.unique(cluster_ids))
@@ -1052,7 +1258,11 @@ class LPDiD(BaseEstimator):
         # above, or G<=1) keep the literal df=None (normal theory + NaN
         # provenance) under ALL conventions and never touch the resolver.
         # "residual" = n_eff - k_kept of this per-horizon design.
-        if vcov is not None and (unclustered or (n_clusters is not None and n_clusters >= 2)):
+        if (
+            np.isfinite(effect)
+            and vcov is not None
+            and (unclustered or (n_clusters is not None and n_clusters >= 2))
+        ):
             _n_eff_lp = (
                 int(np.count_nonzero(np.asarray(weights, dtype=float) > 0))
                 if weights is not None
@@ -1066,7 +1276,7 @@ class LPDiD(BaseEstimator):
         else:
             df = None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
-        return {
+        estimate = {
             "coefficient": effect,
             "se": se,
             "t_stat": t_stat,
@@ -1079,6 +1289,7 @@ class LPDiD(BaseEstimator):
             # to safe_inference above (NaN when None -> normal theory).
             "df": float(df) if df is not None else np.nan,
         }
+        return self._withhold_lone_side(estimate, sample, by_period=self.reweight, wn=wn)
 
     def _estimate_survey_sample(
         self, sample, design, response, column_names, n_obs, survey_design, *, wn
@@ -1095,6 +1306,7 @@ class LPDiD(BaseEstimator):
         from diff_diff.survey import (
             _inject_cluster_as_psu,
             _resolve_effective_cluster,
+            _warn_lonely_implicit_psu,
             compute_survey_vcov,
         )
 
@@ -1119,6 +1331,8 @@ class LPDiD(BaseEstimator):
             _resolve_effective_cluster(
                 resolved, cluster_ids, cluster_name=None if unclustered else self.cluster
             )
+        # user -> fit -> _estimate_horizon/_window -> _estimate_sample -> this method
+        _warn_lonely_implicit_psu(resolved, stacklevel=7)
 
         weights = resolved.weights
         # solve_ols returns the original-scale residuals computed on the IDENTIFIED
@@ -1132,7 +1346,7 @@ class LPDiD(BaseEstimator):
             column_names=column_names,
             weights=weights,
         )
-        effect = float(coef[1])
+        effect = self._entry_effect(design, coef, weights)
         se = np.nan
         kept = np.isfinite(coef)
         # Build the Binder sandwich on the kept-column design only. A redundant
@@ -1141,11 +1355,13 @@ class LPDiD(BaseEstimator):
         # singularize the X'WX bread (or NaN the kept-coef variance) and collapse an
         # otherwise-identified treatment SE to NaN, breaking the library's
         # rank-deficient contract (solve_ols reduces its own vcov the same way). When
-        # treatment itself is dropped (unidentified), effect is NaN and the SE stays
-        # NaN. Fail closed on a genuinely under-identified sample (n_obs <= k_kept,
+        # treatment is not identified (whether dropped or part of a dropped column),
+        # effect is NaN and the SE stays NaN. Fail closed on a genuinely
+        # under-identified sample (n_obs <= k_kept,
         # singular X'WX -> compute_survey_vcov raises) or an unidentified design-based
         # variance (e.g. all strata removed by lonely_psu='remove' -> NaN meat).
-        if kept[1]:
+        # With no residual row the residuals are rounding error, and so is their variance.
+        if np.isfinite(effect) and np.count_nonzero(weights > 0) > np.count_nonzero(kept):
             try:
                 vcov = compute_survey_vcov(design[:, kept], residuals, resolved)
                 treat_pos = int(kept[:1].sum())  # treatment's index among kept columns
@@ -1158,9 +1374,9 @@ class LPDiD(BaseEstimator):
             except (ValueError, np.linalg.LinAlgError):
                 se = np.nan
 
-        df = resolved.df_survey
+        df = resolved.df_survey if np.isfinite(effect) else None
         t_stat, p_value, conf_int = safe_inference(effect, se, alpha=self.alpha, df=df)
-        return {
+        estimate = {
             "coefficient": effect,
             "se": se,
             "t_stat": t_stat,
@@ -1174,6 +1390,20 @@ class LPDiD(BaseEstimator):
             # None both yield non-t inference).
             "df": (float(df) if df is not None and np.isfinite(df) and df > 0 else np.nan),
         }
+        return self._withhold_lone_side(
+            estimate,
+            sample,
+            weights=weights,
+            design=resolved,
+            # The default clustering is by unit, which is checked as such.
+            psu=(
+                resolved.psu
+                if survey_design.psu is not None or isinstance(self.cluster, str)
+                else None
+            ),
+            by_period=False,
+            wn=wn,
+        )
 
     def _estimate_horizon(
         self,
@@ -1320,6 +1550,7 @@ class LPDiD(BaseEstimator):
             sample[wn["_entry"]] = treated_mask.loc[sample.index].astype(float)
         if self.no_composition and kind == "post":
             sample = sample.loc[sample[wn["_common_pooled_ok"]]].copy()
+        sample[wn["_unit"]] = sample[unit]
         sample[wn["_event_time"]] = sample[time]
         sample[wn["_pooled_diff"]] = sample[target_columns].mean(axis=1) - sample[baseline_column]
         return sample[
@@ -1330,6 +1561,7 @@ class LPDiD(BaseEstimator):
                         wn["_pooled_diff"],
                         wn["_entry"],
                         wn["_cluster"],
+                        wn["_unit"],
                         *rhs_columns,
                         *(absorb or []),
                         *self._survey_columns(survey_design),
@@ -1621,13 +1853,6 @@ class LPDiD(BaseEstimator):
             # re-checks below; this just moves the public error before first access.
             if not isinstance(survey_design, SurveyDesign):
                 raise TypeError("survey_design must be a SurveyDesign instance")
-            for _col in self._survey_columns(survey_design):
-                if isinstance(_col, str) and (_col.startswith("_") or _col == "horizon"):
-                    raise ValueError(
-                        f"survey_design column '{_col}' collides with an LPDiD "
-                        "reserved/internal name (names starting with '_' or named "
-                        "'horizon' are reserved by the estimator); rename it."
-                    )
             resolved_panel, _, _, _ = _resolve_survey_for_fit(survey_design, data, "analytical")
             if resolved_panel.weight_type != "pweight":
                 raise ValueError(
@@ -1708,6 +1933,8 @@ class LPDiD(BaseEstimator):
         treatment_by_unit = panel.groupby(unit)[wn["_treated"]].max()
         event_study = None
         pooled = None
+        lone_sides: Dict[Union[int, str], LoneSide] = {}
+        uncovered: List[Tuple[str, List[str]]] = []
 
         event_study_df: Optional[Dict[int, float]] = None
         pooled_df: Optional[Dict[str, float]] = None
@@ -1742,6 +1969,12 @@ class LPDiD(BaseEstimator):
                 # Pop the df provenance BEFORE building the frame row so the
                 # native event_study schema is unchanged; the synthetic
                 # horizon == -1 base row carries no df key and gets no entry.
+                _lone = estimate.pop("lone_side", None)
+                if _lone is not None:
+                    lone_sides[horizon] = _lone
+                _names = estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"horizon {horizon}", _names))
                 _df_h = estimate.pop("df", None)
                 if _df_h is not None:
                     event_study_df[horizon] = float(_df_h)
@@ -1787,6 +2020,13 @@ class LPDiD(BaseEstimator):
             # summary()'s table). Each value is the df that window's
             # safe_inference actually received; NaN when it used normal
             # theory or the df was undefined.
+            for _window, _estimate in (("pre", pre_estimate), ("post", post_estimate)):
+                _lone = _estimate.pop("lone_side", None)
+                if _lone is not None:
+                    lone_sides[_window] = _lone
+                _names = _estimate.pop("uncovered", None)
+                if _names is not None:
+                    uncovered.append((f"the pooled {_window} window", _names))
             _pre_df = pre_estimate.pop("df", None)
             _post_df = post_estimate.pop("df", None)
             pooled_df = {
@@ -1805,6 +2045,21 @@ class LPDiD(BaseEstimator):
                     },
                 ]
             )
+
+        if uncovered:
+            warnings.warn(
+                uncovered_message(type(self).__name__, uncovered, what="estimate(s)"),
+                UserWarning,
+                stacklevel=2,
+            )
+        warn_lone_sides(
+            type(self).__name__,
+            lone_sides,
+            {
+                key: f"horizon {key}" if isinstance(key, int) else f"the pooled {key} window"
+                for key in lone_sides
+            },
+        )
 
         # Headline G = realized clusters in the pooled-post (headline ATT) sample
         # when computed; otherwise the panel-level cluster count. Per-horizon rows
@@ -1863,6 +2118,9 @@ class LPDiD(BaseEstimator):
             n_strata=survey_n_strata,
             n_psu=survey_n_psu,
         )
+        if "post" in lone_sides:
+            self.results_._headline_se_withheld = True
+            self.results_._inference_withheld_reason = lone_sides["post"].reason
         self._fit_meta = {"cluster": cluster, "outcome": outcome, "unit": unit, "time": time}
         self.is_fitted_ = True
         return self.results_

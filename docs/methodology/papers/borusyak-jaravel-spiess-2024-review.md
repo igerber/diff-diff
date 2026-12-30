@@ -43,7 +43,7 @@
 - **Assumption 1′ (General model of Y(0)), p. 3260:** `E[Y_it(0)] = A'_it λ_i + X'_it δ`. `A'_itλ_i` nests unit FEs & unit-specific trends (observed `A_it`); `X'_itδ = β_t + X̃'_itδ̃` nests period FEs + time-varying covariates. **`X_it` must be unaffected by treatment and strictly exogenous** (Supp. App. A.1 — GAP).
 - **Assumption 2 (No-anticipation), p. 3260:** `Y_it = Y_it(0)` ∀ `it∈Ω₀`. Weakenable to allow `k`-period anticipation by redefining event dates earlier.
 - **Assumption 3 / 3′ (Optional heterogeneity restriction), p. 3260:** `Bτ=0` (`B` `M×N₁` full row rank) ≡ `τ=Γθ` (`Γ` `N₁×(N₁−M)` full column rank). **Null model `M=0, Γ=I_{N₁}` (unrestricted heterogeneity) is the conservative default.**
-- **Assumption 4 (Spherical errors), p. 3267 — efficiency only:** `E[εε′]=σ²I_N`. Also holds under unit random effects `ε_it=η_i+ε̃_it`; generalizes to known heteroskedasticity/dependence by weighting Step 1 by `σ_it^{−2}` (fn 21).
+- **Assumption 4 (Spherical errors), p. 3267 — efficiency only:** `E[εε′]=σ²I_N`. The efficiency results, not the assumption itself, carry over unchanged to unit random effects `ε_it=η_i+ε̃_it` with `ε̃_it` spherical; the paper says they are straightforward to relax to any known form of heteroskedasticity or mutual dependence. For uncorrelated errors with known variances, Step 1 is weighted by `σ_it^{−2}` (fn 21).
 - **Assumption 5 (Clustered errors), p. 3269 — inference:** `ε_it` independent across units `i`, `Var[ε_it] ≤ σ̄²`.
 - **Assumption 6 (Herfindahl condition), p. 3269 — consistency:** `‖v‖²_H ≡ Σ_i(Σ_{t:it∈Ω}|v_it|)² → 0`; effective sample size `n_H = ‖v‖_H^{−2} → ∞`.
 - **Rank/spanning identification (Supp. Prop. A1, summarized p. 3267):** covariate space of treated obs must be spanned by that of untreated obs. For the unit-FE/unit-trend + time-FE case: identified iff (1) `A_it` not collinear for any relevant unit, AND (2) **≥1 untreated unit at the end of the time period of interest**. Practitioner form: every treated unit needs ≥1 untreated period; every post period needs ≥1 untreated unit. (Full statement = Supp. Prop. A1 — GAP.)
@@ -94,7 +94,7 @@ Partition `Ω₁ = ∪_g G_g`, impose `τ_it ≡ τ_g` within group, estimate:
 τ̃_g  =  ──────────────────────────────────────────────────────────       ... (8)
                      Σ_i ( Σ_{t:it∈G_g} v_it )²
 ```
-- **Default partition (Stata `did_imputation`): groups by cohort × period** (when cohorts large); else by horizon relative to onset; single group = most conservative (minimal excess variance, Supp. App. A.8).
+- **Default partition (Stata `did_imputation`): groups by cohort × period**, which the paper suggests when cohorts are large. It also describes coarser groups by horizon relative to onset. A single group is a conservative auxiliary model, since it requires all effects to be equal; for that case the **weights** of Eq. (8) give minimal excess variance (p. 3272, citing Supp. App. A.8).
 - Finite-sample refinement: **leave-one-out** modification of `τ̃_it` (Supp. App. A.9). **✓ Implemented** as the opt-in `leave_one_out` parameter (default False); the implementation is described in REGISTRY (see the A.9 provenance note under "Other notes").
 - **✓ Implemented (PR-B):** `_compute_auxiliary_residuals_treated` (`imputation.py`) computes the *unit-clustered* Eq. (8) above (per unit, the within-unit sums `a_{i,g}=Σ_t v_it` and `b_{i,g}=Σ_t v_it·τ̂*_it`, then `Σ_i a·b / Σ_i a²`). Non-target / unimputable (NaN `τ̂`, `v_it=0`) observations are excluded from the aggregation — exact for finite `τ̂` and NaN-safe. *Prior to the ImputationDiD methodology validation the code used the observation-level mean `Σ v·τ̂ / Σ v`, which coincides with Eq. (8) only under uniform within-group weights and diverges for survey-weighted / heterogeneity estimands (any partition) or the coarser `cohort` partition where a unit contributes multiple observations to a group.* The code docstring and the REGISTRY label now state the exact unit-clustered Eq. (8). Validated by white-box hand-calc + R `didimputation` parity in `tests/test_methodology_imputation.py`.
 - **No bootstrap is proposed** anywhere in the paper — SEs are analytical/cluster-robust. No explicit `G/(G−1)` or `(N−k)` DOF multiplier in the main text (the only finite-sample device is LOO).
@@ -106,7 +106,7 @@ Test  γ = 0  via heteroskedasticity- and cluster-robust Wald test.
 ```
 - Valid because (9) is implied by Assumptions 1′,2 under `H₀: γ=0`. Natural `W_it` = indicators for `1,…,k` periods before onset, reference = periods before `E_i − k`.
 - Uses **untreated obs only** ⇒ robust to treatment-effect heterogeneity (avoids Sun–Abraham 2021 contamination); under spherical+normal errors asymptotically equivalent to the homoskedastic F-test (UMP invariant; Lehmann–Romano 2006 §7.6). Hausman-test alternative (fn 26). Optimal `k` is open (fn 27).
-- **Proposition 9 (Pre-test robustness), p. 3274:** under model (9) + Assumption 4, `τ̂*_w` is **uncorrelated** with any Test-1 `γ̂`; under normality they are **independent**, so inference on `τ_w` is **unaffected by pre-testing** (avoids Roth 2022). No adjustment needed for the Theorem-1 estimator under spherical errors.
+- **Proposition 9 (Pre-test robustness), p. 3274:** under model (9) + Assumption 4, `τ̂*_w` is **uncorrelated** with any Test-1 `γ̂`; under normality they are **independent**, and the paper concludes that inference on `τ_w` is unaffected by pre-tests based on `γ̂` (avoids Roth 2022). The independence concerns the point estimates; an estimated standard error can vary with `γ̂`. The text before the proposition says that inference after passing Test 1 is **asymptotically** valid under spherical errors and **under the null that Assumptions 1 and 2 hold** (parallel trends, no anticipation). Passing the test does not make it valid when they fail. No adjustment needed for the Theorem-1 estimator under spherical errors.
 
 *Edge cases:*
 - **No never-treated units (Proposition 5, p. 3266):** with `H̄ = max_i E_i − min_i E_i`, any non-negative-weighted sum of effects over `K_it ≥ H̄` is **not identified** by Assumptions 1–2. Robust estimators are computed only for identified estimands → refuse-to-estimate (the library sets such horizons to NaN with a warning). Note (fn 20): *differences* across long horizons (e.g. `τ_A4 − τ_B4`) can still be identified.
@@ -146,7 +146,7 @@ Test  γ = 0  via heteroskedasticity- and cluster-robust Wald test.
 
 | Parameter | Type | Default | Selection Method |
 |-----------|------|---------|------------------|
-| Auxiliary partition `{G_g}` (eq. 8) | categorical | cohort × period | Within-group heterogeneity < across-group; coarser ⇒ more conservative; single group = max conservative |
+| Auxiliary partition `{G_g}` (eq. 8) | categorical | cohort × period | Within-group heterogeneity < across-group; very coarse groups risk overly conservative variance, very fine ones overfitting (p. 3272) |
 | Pre-trend lead count `k` (Test 1) | int | researcher choice | No automatic rule (fn 27); too-large `k` lowers power |
 | Step-1 weights (efficiency under known variances) | weights | unweighted OLS | `∝ σ_it^{−2}` (e.g. `∝ n_it` for aggregated cells) (fn 21) |
 | Leave-one-out variance refinement | bool | `leave_one_out=False` | Supp. App. A.9 finite-sample improvement — **✓ implemented** |
@@ -158,7 +158,7 @@ No regularization, bandwidth, factor-count, or cross-validation tuning (the esti
 - **`ImputationDiD` (this estimator):** direct implementation of Theorem 2 (imputation) + Theorem 3 (conservative variance) + Test 1 (pre-trends). The REGISTRY `## ImputationDiD` section already encodes this; this review is its primary-source backing.
 - **`TwoStageDiD` (Gardner 2022):** coincides with the imputation estimator for Gardner's estimand class (p. 3258) — the natural validation pair; both single-effect imputation methods.
 - **`WooldridgeDiD` (ETWFE):** Wooldridge (2021) two-way Mundlak ≡ imputation estimator for a restricted estimand class with time-invariant (but time-varying-effect) controls (p. 3258).
-- **`CallawaySantAnna`:** equivalent when there is one pre-period and no covariates (fn 5, p. 3258).
+- **`CallawaySantAnna`:** its identifying **assumptions** are equivalent to the paper's when there is one pre-period and no covariates (fn 5, p. 3258). The footnote does not say that the estimators are.
 - **Liu et al. (2022) / Gardner (2021) / Thakral–Tô (2022) / Athey et al. matrix completion (no factors/regularization):** all coincide with the imputation estimator for their estimand classes (p. 3258).
 - **Reusable library machinery:** unified `linalg.py` `solve_ols`/within-transform for Step 1; `safe_inference` for the eq.-7 SE → t/p/CI; CallawaySantAnna NaN convention for Prop-5 refuse-to-estimate; multiplier-bootstrap pattern (a *library extension*, not in the paper).
 
@@ -176,7 +176,7 @@ No regularization, bandwidth, factor-count, or cross-validation tuning (the esti
 | **Supp. Prop. A4** — adjusted weights as constrained quadratic program | p. 3269, fn 23 | Efficiency under restrictions |
 | **Supp. App. A.5** — heteroskedasticity/serial-correlation generalization | p. 3257, 3268 | Maps to any GLS-style variance extension |
 | **Supp. App. A.7 / Supp. Prop. A7** — low-level short-panel asymptotics | p. 3270–3272 | Conditions on researcher weights `w₁` |
-| **Supp. App. A.8** — minimal excess variance, single-group partition | p. 3272 | Justifies the conservative single-group default |
+| **Supp. App. A.8** — minimal excess variance of the Eq. (8) weights with a single group | p. 3272 | Justifies the form of the Eq. (8) weights; not a default (Stata's default groups are cohort × period) |
 | **Supp. App. A.9** — leave-one-out variance modification | p. 3256, 3272 | Finite-sample SE refinement — **✓ implemented** (`leave_one_out`) |
 | **Supp. App. A.10** — efficient `v*_it` algorithm (iterative LS) | p. 3273 | The practical variance computation recipe |
 | **Supp. App. A.11** — full Monte Carlo study | p. 3268, 3282 | SD ratios 1.3–3.6×; coverage claims |

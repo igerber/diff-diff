@@ -15,6 +15,7 @@ from diff_diff.two_stage import (
     TwoStageDiD,
     TwoStageDiDResults,
 )
+from tests.helpers.refuse_fe_system import refuse_fe_system
 
 # =============================================================================
 # Shared test data generation
@@ -1576,8 +1577,9 @@ class TestSilentWarningAudit:
         with pytest.warns(UserWarning, match="non-finite imputed outcomes"):
             res.aggregate(level)
 
-    def test_iterative_fe_warns_on_nonconvergence(self):
-        """Silent-failure audit axis B: _iterative_fe must warn when max_iter exhausts."""
+    def test_iterative_fe_warns_on_nonconvergence(self, monkeypatch):
+        """Silent-failure audit axis B: _iterative_fe must warn when nothing converges."""
+        refuse_fe_system(monkeypatch)
         rng = np.random.default_rng(42)
         n_units, n_periods = 8, 5
         units = np.repeat(np.arange(n_units), n_periods)
@@ -2408,18 +2410,18 @@ class TestTwoStageDiDVcovType:
 
     # ---- summary labels ----
 
-    def test_summary_default_renders_unit_cluster_cr1(self):
+    def test_summary_default_renders_unit_cluster_cr0(self):
         data = generate_test_data(n_units=80, seed=5)
         s = _fit_ts(TwoStageDiD(), data).summary()
-        assert "CR1 cluster-robust at unit" in s
+        assert "CR0 cluster-robust at unit" in s
         assert "HC1 heteroskedasticity" not in s
 
-    def test_summary_explicit_cluster_renders_named_cr1(self):
+    def test_summary_explicit_cluster_renders_named_cr0(self):
         data = generate_test_data(n_units=80, seed=6)
         data["st"] = data["unit"] % 6
         r = _fit_ts(TwoStageDiD(cluster="st"), data)
         assert r.cluster_name == "st" and r.n_clusters == 6
-        assert "CR1 cluster-robust at st, G=6" in r.summary()
+        assert "CR0 cluster-robust at st, G=6" in r.summary()
 
     def test_summary_suppresses_variance_label_under_bootstrap(self):
         data = generate_test_data(n_units=80, seed=7)

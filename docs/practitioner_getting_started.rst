@@ -54,7 +54,7 @@ markets. The true sales lift is 5 units per market.
    **What the columns mean in business terms:**
 
    - ``unit`` = market ID (e.g., metro area)
-   - ``period`` = month number (1-12)
+   - ``period`` = month number (0-11)
    - ``treated`` = 1 if this market received the campaign, 0 for control
    - ``post`` = 1 for months after the campaign launched (month 7+)
    - ``outcome`` = the metric you are measuring (sales, signups, revenue, etc.)
@@ -156,13 +156,17 @@ the launch.
        outcome="outcome",
        time="period",
        treatment_group="treated",
+       pre_periods=list(range(7)),  # the months before the launch
+       unit="unit",  # the market; leave it out if each period has different respondents
    )
 
    print(f"Pre-campaign trend difference: {pt['trend_difference']:.3f}")
    print(f"p-value: {pt['p_value']:.3f}")
 
-   if pt["parallel_trends_plausible"]:
-       print("Pre-campaign trends are consistent - the analysis is on solid ground.")
+   if pt["parallel_trends_plausible"] is None:
+       print("The trends could not be tested. See the warning for the reason.")
+   elif pt["parallel_trends_plausible"]:
+       print("No sign that the trends differed before the campaign.")
    else:
        print("Warning: trends diverge before the campaign. Investigate further.")
 

@@ -18,6 +18,11 @@ from typing import Optional
 
 import numpy as np
 
+from diff_diff._covariate_support import (
+    covariate_names,
+    uncovered_message,
+    unidentified_covariates,
+)
 from diff_diff.linalg import solve_ols
 
 
@@ -276,6 +281,12 @@ def _slow_path(
             att_dist[b] = np.nan
             continue
 
+        # A permutation without an identified effect has nothing to compare
+        # with: a failed replication.
+        if unidentified_covariates(d_b, controls, design == "ra_interacted"):
+            att_dist[b] = np.nan
+            continue
+
         # The design is rebuilt per assignment: under 'ra_interacted' the
         # treated covariate mean (and the interaction columns) depend on
         # the drawn assignment (round-5 review - the pre-fix code updated
@@ -379,10 +390,16 @@ def randomization_inference(
     ------
     ValueError
         If inputs are invalid, sample size is too small, treatment is
-        constant, or insufficient valid replications are produced.
+        constant, or insufficient valid replications are produced. Also if the
+        observed assignment has no identified effect: treatment is a
+        combination of the controls or, under ``'ra_interacted'``, the control
+        units do not cover the covariates of the treated units.
 
     Notes
     -----
+    Replications whose assignment has no identified effect (see Raises) count as
+    failed; the p-value uses the ``n_valid`` others.
+
     The p-value is computed as:
 
         p = (sum(|ATT*| >= |ATT_obs|) + 1) / (n_valid + 1)
@@ -466,6 +483,12 @@ def randomization_inference(
         raise ValueError(
             "design='ra_interacted' requires controls (the design is [1, D, X, D(X - Xbar_1)])."
         )
+
+    if controls is not None:
+        found = unidentified_covariates(treatment, controls, design == "ra_interacted")
+        names = covariate_names(found, None)
+        if names is not None:
+            raise ValueError(uncovered_message("randomization_inference", [(None, names)]))
 
     att_obs = _compute_observed_att(y, treatment, controls, design)
 
