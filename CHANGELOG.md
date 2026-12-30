@@ -89,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`check_parallel_trends`, `check_parallel_trends_robust` and `equivalence_test_trends` give other
   standard errors, p-values and verdicts** (#1206, #1323). Shocks that hit both groups and level
   differences between units no longer count as noise, so real trend differences are found more
-  often and equal trends can be confirmed.
+  often and equivalence within a margin can be shown.
   - `check_parallel_trends` has a new parameter `unit` (panel data only). With it, the trend
     difference comes from a regression with unit and period effects, clustered by unit (CR2).
     Without it, the gap between the group means is regressed on time, and a warning names the
@@ -103,9 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     periods. The two groups get the same weight among such units, so an uneven exit of units does
     not count as a difference. Without `unit=` it reports the distances but no p-values.
   - The p-values are NaN, with a warning that gives the reason, when a group has fewer than two
-    units, when there are too few shuffles or too few ways to assign the labels for a test at the
-    5% level, and when the outcome does not vary around the trends. `se_difference` is then NaN, no
-    longer 0.0.
+    units. Those of `check_parallel_trends` and `equivalence_test_trends` are also NaN when the
+    outcome does not vary around the trends; `se_difference` is then NaN, no longer 0.0. Those of
+    `check_parallel_trends_robust` are also NaN when there are too few shuffles or too few ways to
+    assign the labels for a test at the 5% level, and when the changes do not vary.
   - `ValueError` for a group column with values other than 0/1 or booleans (such rows were ignored),
     a group that changes within a unit, a margin that is not finite and positive, and an
     `n_permutations` that is not an integer of at least 1.
@@ -346,8 +347,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   curve, with no warning. The curve now comes from a regression among the treated units with a separate
   covariate slope for each dose level or spline term, averaged over the covariates of all treated units,
   under parallel trends and strong parallel trends given the covariates, and overlap: the covariate values
-  of the treated units have to occur among the comparison units and at every dose. Where they do not, the
-  curve rests on the linear covariate model. In a simulation with 300 units the
+  of the treated units have to occur among the comparison units and at every dose. The curve also needs the
+  treated regression to be right: an effect that is curved in a covariate needs the squared term as a
+  covariate too, and where overlap fails the model is extrapolated. In a simulation with 300 units the
   overall ACRT's bias goes from +0.315 to +0.003 and the coverage of its 95% interval from 0.09 to 0.96 (discrete
   doses), and from +1.449 to +0.011 and 0.12 to 0.96 (spline). Fixes #1307.
   - **What changes:** `ATT(d)`, `ACRT(d)` and the overall ACRT, with their standard errors, of every fit with
@@ -434,8 +436,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   covariates were used. In one example the ATT was 0.640 (SE 0.109) per person and 0.618
   (SE 0.093) per 100,000, both in the latter unit; it is now 0.618 (SE 0.093) in both. The
   Hausman pretest changed with the units for the same reason.
-  - An outcome without noise still gets uniform weights, with the same warning. A standard error at
-    rounding level is withheld there (see "Behavioral Changes").
+  - Moments whose covariance matrix is zero up to rounding, as on an outcome without noise, still get
+    uniform weights, with a warning in fits without covariates. A standard error at rounding level is
+    withheld there (see "Behavioral Changes").
   - With `omega_ridge=0`, moments that cancel get uniform weights. Rounding could give
     weights in the thousands and a standard error far too large, without a warning when
     covariates were used.
