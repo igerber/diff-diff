@@ -1362,7 +1362,7 @@ results = qdid.fit(data, outcome='y', treatment='treated', time='post')
 
 ### LWDiD
 
-Lee & Wooldridge (2025, 2026) rolling-transformation DiD. Unit-specific demeaning/detrending over each unit's pre-treatment window converts the panel into per-(cohort, period) cross-sectional treatment-effects problems, estimated on the collapsed cross-section. Unique capability in this library: exact small-sample inference (classical exact t on the collapsed regression), valid down to a SINGLE treated unit with `vcov_type='classical'` and `n_bootstrap=0` (the default `hc1`, `cluster=`, ipw/dr and every unit or wild bootstrap return NaN inference with a UserWarning when one arm of an estimate is a single unit or cluster).
+Lee & Wooldridge (2025, 2026) rolling-transformation DiD. Unit-specific demeaning/detrending over each unit's pre-treatment window converts the panel into per-(cohort, period) cross-sectional treatment-effects problems, estimated on the collapsed cross-section. Unique capability in this library: exact small-sample inference (classical exact t on the collapsed regression), valid down to a SINGLE treated unit with `vcov_type='classical'` and `n_bootstrap=0` (the default `hc1`, `cluster=`, ipw/dr and every unit or wild bootstrap return NaN inference with a UserWarning when one arm of an estimate is a single unit or cluster, or when the covariates of the treated units need a single comparison unit or cluster, e.g. the only control unit of a region).
 
 **Identification and inference contract** (the CANONICAL statement - other guide surfaces reference this paragraph rather than restating it; full equations in `docs/methodology/REGISTRY.md` "LWDiD" and `docs/api/lwdid.rst` "Key Assumptions"):
 
