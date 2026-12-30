@@ -1,0 +1,2 @@
+### Fixed
+- **`WooldridgeDiD(method="logit")` and `solve_logit()` now allow constant fractional outcomes when some survey weights are zero.** The positive-weight outcome check in `solve_logit` previously rejected any single-valued positive-weight outcome via `np.unique`, refusing fractional outcomes strictly in `(0, 1)` that fit cleanly when zero-weight rows are absent. It now rejects only when all positive-weight outcomes are `0` or all are `1`. Fixes #1416.

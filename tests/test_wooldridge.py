@@ -6661,6 +6661,31 @@ class TestLogitSeparatedOutcomes:
         index = np.log(0.6 / 0.4) + np.log(0.25 / 0.75) - np.log(0.3 / 0.7)
         assert res.att == pytest.approx(1 - 1 / (1 + np.exp(-index)), abs=1e-10)
 
+    def test_constant_fractional_outcome_with_zero_survey_weights(self):
+        # Issue #1416: a constant fractional outcome in (0, 1) among positive-weight
+        # rows should match the fit without the zero-weight rows instead of raising.
+        df = pd.DataFrame(
+            [(u, t, 0 if u < 12 else 2) for u in range(24) for t in (1, 2)],
+            columns=["unit", "period", "first_treat"],
+        )
+        outside = df["unit"] % 6 == 0
+        df["w"] = np.where(outside, 0.0, 1.0 + df["unit"] % 3)
+        df["y"] = np.where(outside, 0.5, 0.25)
+        design = SurveyDesign(weights="w", psu="unit")
+
+        without = self._fit(df[~outside], survey_design=design)
+        with_zeros = self._fit(df, survey_design=design)
+        assert with_zeros.att == pytest.approx(without.att, abs=1e-10)
+        assert with_zeros.att == pytest.approx(0.0, abs=1e-8)
+        assert np.isnan(with_zeros.se)
+        assert np.isnan(without.se)
+
+        # All-0 or all-1 positive-weight outcomes remain refused.
+        for boundary in (0.0, 1.0):
+            df_bound = df.assign(y=np.where(outside, 0.5, boundary))
+            with pytest.raises(ValueError, match="no finite fit"):
+                self._fit(df_bound, survey_design=design)
+
 
 class TestRoundingLevelStandardErrors:
     """A standard error that is only rounding residue is withheld, the ATT is kept."""

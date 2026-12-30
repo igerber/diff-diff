@@ -4029,13 +4029,13 @@ def solve_logit(
         pos_mask = weights > 0
         n_pos = int(np.sum(pos_mask))
         y_pos = y[pos_mask]
-        # Need both outcome classes in the positive-weight subset
-        unique_y = np.unique(y_pos)
-        if len(unique_y) < 2:
+        # Refuse only when positive-weight outcomes are all 0 or all 1;
+        # a constant fractional outcome strictly in (0, 1) has a finite logit fit.
+        if np.all(y_pos == 0) or np.all(y_pos == 1):
             raise ValueError(
-                f"Positive-weight observations have only {len(unique_y)} "
-                f"outcome class(es). Logistic regression requires both 0 and 1 "
-                f"in the effective (positive-weight) sample."
+                "Positive-weight observations have only 1 "
+                "outcome class(es). Logistic regression requires both 0 and 1 "
+                "in the effective (positive-weight) sample."
             )
         # Check rank deficiency on positive-weight rows FIRST — full design
         # may be full rank due to zero-weight padding. Drop columns before

@@ -845,6 +845,31 @@ class TestReplicateWeightVariance:
         with pytest.raises(ValueError, match="outcome class"):
             solve_logit(X, y, weights=w)
 
+    def test_solve_logit_allows_constant_fractional_positive_weight(self):
+        """solve_logit should allow a constant fractional outcome in (0, 1)
+        when some weights are zero, while still rejecting all-0 positive weights."""
+        from diff_diff.linalg import solve_logit
+
+        rng = np.random.default_rng(42)
+        n = 24
+        X = rng.normal(size=(n, 2))
+        w = np.ones(n)
+        w[::6] = 0.0
+        pos = w > 0
+
+        # Constant fractional outcome strictly in (0, 1) on positive-weight rows
+        y_frac = np.where(pos, 0.25, 0.5)
+        beta_full, probs_full = solve_logit(X, y_frac, weights=w, outcome_model=True)
+        beta_pos, probs_pos = solve_logit(X[pos], y_frac[pos], weights=w[pos], outcome_model=True)
+        np.testing.assert_allclose(beta_full, beta_pos, atol=1e-10)
+        np.testing.assert_allclose(probs_full[pos], probs_pos, atol=1e-10)
+        np.testing.assert_allclose(probs_full[pos], 0.25, atol=1e-10)
+
+        # All-0 positive-weight outcomes must still be rejected
+        y_zero = np.where(pos, 0.0, 1.0)
+        with pytest.raises(ValueError, match="outcome class"):
+            solve_logit(X, y_zero, weights=w)
+
     def test_solve_logit_rejects_too_few_positive_weight_obs(self):
         """solve_logit should reject when too few positive-weight obs."""
         from diff_diff.linalg import solve_logit
