@@ -2772,8 +2772,8 @@ def _compute_cr2_bm_vcov_and_dof(
         if residuals is not None:
             assert cluster_scores is not None
             # Each cluster's influence first, then the square (see the CR1 kernel).
-            influence = cluster_scores @ M_U
-            vcov = (influence.T @ influence) / np.outer(col_scales, col_scales)
+            influence = cluster_scores @ M_U / col_scales
+            vcov = influence.T @ influence
         else:
             vcov = None
         dof_vec = _cr2_bm_dof_inner(X_s, A_g_Xbi, cluster_idx, M_U, contrasts_s)
@@ -2811,8 +2811,8 @@ def _compute_cr2_bm_vcov_and_dof(
             A_g = A_g_matrices[g]
             adjusted = A_g @ u_g
             cluster_scores[gi] = X_s[idx_g].T @ (W_norm[idx_g] * adjusted)
-        influence = cluster_scores @ M_U
-        vcov = (influence.T @ influence) / np.outer(col_scales, col_scales)
+        influence = cluster_scores @ M_U / col_scales
+        vcov = influence.T @ influence
     else:
         vcov = None
 
@@ -2924,7 +2924,7 @@ def _bread_scale_per_contrast(
     the df of every contrast can be far off, so there the largest entry is used.
     """
     largest = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
-    # The columns have unit length, so the diagonal is at least 1 (times the weight scale).
+    # The columns have unit length, so the diagonal is at least 1.
     # Singular designs reach about 1 here, x, x^2 and x^3 of a birth year at most 1e-3.
     if np.finfo(np.float64).eps * largest > 0.01 * float(np.min(np.abs(np.diag(bread_inv)))):
         return np.full(contrasts.shape[1], largest)
@@ -3295,7 +3295,9 @@ def _cr2_bm_dof_inner_weighted(
     n_obs, k_X = X.shape
     contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
     contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
-    bread_inv_scale = _bread_scale_per_contrast(bread_inv, contrasts, contrast_sq_norm)
+    # P shrinks with 1 / w_scale. Without it, both sides have no units.
+    max_abs_P_arr = max_abs_P_arr * w_scale
+    bread_inv_scale = _bread_scale_per_contrast(M_unnorm, contrasts, contrast_sq_norm)
     abs_noise_floor = (_EPS * n_obs * k_X * np.maximum(bread_inv_scale, 1.0)) ** 2
     scaled_max_P = max_abs_P_arr / contrast_sq_norm
 

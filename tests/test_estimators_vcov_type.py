@@ -2932,12 +2932,33 @@ class TestCR2BMColumnScaleInvariance:
         assert raw.se == pytest.approx(centred.se, rel=1e-2)
         assert raw.p_value == pytest.approx(centred.p_value, rel=5e-2)
 
-    def test_covariate_repeated_by_the_fixed_effects_has_no_p_value(self):
-        # Age is entry age plus time. The design is singular and rounding decides the df.
+    def test_covariate_repeated_by_the_fixed_effects(self):
+        # Age is entry age plus time. The design is singular and rounding decides the df:
+        # no p-value, or the one of the fit without age, but never another one.
         d = self._staggered_panel()
         d["age"] = 2020.0 - d["born"] + d["time"]
-        with pytest.warns(UserWarning, match="Satterthwaite DOF"):
-            fit = SunAbraham(vcov_type="hc2_bm").fit(
-                d, "y", "unit", "time", "first", covariates=["age"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            fit, without = (
+                SunAbraham(vcov_type="hc2_bm").fit(d, "y", "unit", "time", "first", covariates=x)
+                for x in (["age"], None)
             )
-        assert np.isfinite(fit.se) and np.isnan(fit.p_value)
+        assert fit.se == pytest.approx(without.se, rel=1e-6)
+        assert np.isnan(fit.p_value) or fit.p_value == pytest.approx(without.p_value, rel=1e-6)
+
+    def test_weight_scale_does_not_matter(self):
+        from diff_diff.linalg import _compute_cr2_bm
+
+        # Weights can be populations: 1e8 times as large, the same degrees of freedom.
+        rng = np.random.default_rng(3)
+        clusters = np.repeat(np.arange(20), 6)
+        x = np.column_stack([np.ones(120), rng.normal(size=20)[clusters], rng.normal(size=120)])
+        weights = np.exp(rng.normal(size=20))[clusters]
+        residuals = rng.normal(size=120)
+        reference = None
+        for scale in (1.0, 1e8, 1e-8):
+            w = weights * scale
+            vcov, dof = _compute_cr2_bm(x, residuals, clusters, (x.T * w) @ x, weights=w)
+            reference = reference or (vcov, dof)
+            np.testing.assert_allclose(vcov, reference[0], rtol=1e-10)
+            np.testing.assert_allclose(dof, reference[1], rtol=1e-10)
