@@ -23,6 +23,7 @@ from diff_diff._covariate_support import (
     uncovered_message,
     unidentified_covariates,
 )
+from diff_diff.bootstrap_utils import _tie_tolerance
 from diff_diff.linalg import solve_ols
 
 
@@ -307,7 +308,7 @@ def _slow_path(
     return att_dist
 
 
-def _compute_pvalue(att_dist: np.ndarray, att_obs: float) -> tuple:
+def _compute_pvalue(att_dist: np.ndarray, att_obs: float, scale: float = 0.0) -> tuple:
     """Compute two-sided p-value from randomization distribution.
 
     Uses the formula: p = (sum(|ATT*| >= |ATT_obs|) + 1) / (n_valid + 1)
@@ -315,7 +316,9 @@ def _compute_pvalue(att_dist: np.ndarray, att_obs: float) -> tuple:
     replications at least as extreme as the observed statistic, so a
     fully tied distribution (e.g. constant outcome) yields p = 1.0,
     while the +1 in numerator and denominator accounts for the observed
-    statistic itself and guarantees p > 0.
+    statistic itself and guarantees p > 0. A replication that differs from
+    the observed statistic by rounding only is tied with it (tolerance as
+    for the bootstrap p-values; ``scale`` is the largest outcome).
 
     Returns
     -------
@@ -331,7 +334,8 @@ def _compute_pvalue(att_dist: np.ndarray, att_obs: float) -> tuple:
         return 1.0, 0, n_failed
 
     valid_atts = att_dist[valid_mask]
-    pvalue = float((np.sum(np.abs(valid_atts) >= np.abs(att_obs)) + 1) / (n_valid + 1))
+    tol = _tie_tolerance(float(np.std(valid_atts)), scale)
+    pvalue = float((np.sum(np.abs(valid_atts) >= np.abs(att_obs) - tol) + 1) / (n_valid + 1))
     return pvalue, n_valid, n_failed
 
 
@@ -505,7 +509,7 @@ def randomization_inference(
     # ------------------------------------------------------------------
     # Compute p-value and diagnostics
     # ------------------------------------------------------------------
-    pvalue, n_valid, n_failed = _compute_pvalue(att_dist, att_obs)
+    pvalue, n_valid, n_failed = _compute_pvalue(att_dist, att_obs, float(np.abs(y).max()))
     failure_rate = n_failed / n_reps
 
     # Error if too few valid replications

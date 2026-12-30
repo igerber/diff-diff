@@ -379,8 +379,12 @@ class TwoStageDiDBootstrapMixin:
         resolved_survey: Optional[Any] = None,
         survey_weights: Optional[np.ndarray] = None,
         working_cols: Optional[Mapping[str, str]] = None,
+        scale: Optional[float] = None,
     ) -> Optional[TwoStageBootstrapResults]:
         """Run multiplier bootstrap on GMM influence function.
+
+        ``scale`` is the largest magnitude of the outcome (ties at zero of the
+        p-values).
 
         ``survey_weights`` has one entry per row of ``df``. ``resolved_survey``
         covers the full sample, always-treated units included, and supplies the
@@ -539,6 +543,7 @@ class TwoStageDiDBootstrapMixin:
                 boot_overall_shifted,
                 alpha=self.alpha,
                 context="TwoStageDiD overall ATT",
+                scale=scale,
             )
 
         # --- Event study bootstrap ---
@@ -662,6 +667,7 @@ class TwoStageDiDBootstrapMixin:
                         shifted_h,
                         alpha=self.alpha,
                         context=f"TwoStageDiD event study (h={h})",
+                        scale=scale,
                     )
                     event_study_ses[h] = se_h
                     event_study_cis[h] = ci_h
@@ -728,6 +734,7 @@ class TwoStageDiDBootstrapMixin:
                     shifted_g,
                     alpha=self.alpha,
                     context=f"TwoStageDiD group effect (g={g})",
+                    scale=scale,
                 )
                 group_ses[g] = se_g
                 group_cis[g] = ci_g

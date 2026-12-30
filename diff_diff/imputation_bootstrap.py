@@ -317,6 +317,7 @@ class ImputationDiDBootstrapMixin:
         original_group: Optional[Dict[Any, Dict[str, Any]]],
         psi_data: Dict[str, Any],
         resolved_survey: Optional[Any] = None,
+        scale: Optional[float] = None,
     ) -> ImputationBootstrapResults:
         """
         Run multiplier bootstrap on pre-computed influence function sums.
@@ -330,6 +331,9 @@ class ImputationDiDBootstrapMixin:
         generated via ``generate_survey_multiplier_weights_batch`` so the
         bootstrap variance respects the survey design (stratification and FPC
         scaling).
+
+        ``scale`` is the largest magnitude of the outcome (ties at zero of the
+        p-values).
         """
         if self.n_bootstrap < 50:
             warnings.warn(
@@ -422,6 +426,7 @@ class ImputationDiDBootstrapMixin:
             boot_overall_shifted,
             alpha=self.alpha,
             context="ImputationDiD overall ATT",
+            scale=scale,
         )
 
         event_study_ses = None
@@ -439,6 +444,7 @@ class ImputationDiDBootstrapMixin:
                     shifted_h,
                     alpha=self.alpha,
                     context=f"ImputationDiD event study (h={h})",
+                    scale=scale,
                 )
                 event_study_ses[h] = se_h
                 event_study_cis[h] = ci_h
@@ -459,6 +465,7 @@ class ImputationDiDBootstrapMixin:
                     shifted_g,
                     alpha=self.alpha,
                     context=f"ImputationDiD group effect (g={g})",
+                    scale=scale,
                 )
                 group_ses[g] = se_g
                 group_cis[g] = ci_g

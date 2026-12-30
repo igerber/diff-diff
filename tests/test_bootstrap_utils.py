@@ -6,16 +6,20 @@ import warnings
 from typing import Optional
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from diff_diff import CallawaySantAnna, ImputationDiD, TwoStageDiD
 from diff_diff.bootstrap_utils import (
     apply_stratum_centering,
+    compute_bootstrap_pvalue,
     compute_effect_bootstrap_stats,
     compute_effect_bootstrap_stats_batch,
     stratified_bootstrap_indices,
     warn_bootstrap_failure_rate,
 )
 from diff_diff.survey import ResolvedSurveyDesign
+from diff_diff.utils import RoundingScreen
 
 
 class TestBootstrapStatsNaNPropagation:
@@ -614,3 +618,73 @@ class TestApplyStratumCenteringMultiplierLayout:
         np.testing.assert_allclose(
             out, original_centered * np.sqrt(n_psu / (n_psu - 1)), atol=1e-14
         )
+
+
+class TestTiesAtZero:
+    """A draw that is zero up to rounding counts as zero in the p-value (#1411)."""
+
+    @staticmethod
+    def _draws(residue):
+        """40 of 400 draws are zero in exact arithmetic and 10 are below it."""
+        rng = np.random.default_rng(0)
+        exact = np.repeat([-1.0, 0.0, 1.0, 2.0, 3.0], [10, 40, 150, 150, 50]) / 3
+        return rng.permutation(exact) + residue * rng.uniform(-1, 1, size=400)
+
+    @pytest.mark.parametrize("factor", [1.0, 3.0, 1e-6, 1e6, -1.0])
+    def test_residue_does_not_decide_the_count(self, factor):
+        effect, draws = factor * 0.45, factor * self._draws(1e-14)
+        batch = compute_effect_bootstrap_stats_batch(
+            np.array([effect, effect]), np.column_stack([draws, np.append(draws[1:], np.nan)])
+        )
+        assert compute_bootstrap_pvalue(effect, draws) == 2 * 50 / 400
+        assert compute_effect_bootstrap_stats(effect, draws)[2] == 2 * 50 / 400
+        assert batch[3][0] == 2 * 50 / 400
+        # the second column takes the route for partly missing draws
+        zero_first = abs(draws[0]) < 1e-9 * abs(factor) or draws[0] * factor < 0
+        with pytest.warns(RuntimeWarning, match="Dropping 1/400"):
+            one = compute_effect_bootstrap_stats(effect, np.append(draws[1:], np.nan))[2]
+        assert batch[3][1] == one == 2 * (50 - zero_first) / 399
+
+    def test_residue_of_a_large_outcome(self):
+        """The residue follows the level of the outcome, not only the spread of the draws."""
+        draws = self._draws(1e-7)
+        assert compute_effect_bootstrap_stats(0.45, draws)[2] < 2 * 50 / 400
+        assert compute_bootstrap_pvalue(0.45, draws, scale=1e6) == 2 * 50 / 400
+        assert compute_effect_bootstrap_stats(0.45, draws, scale=1e6)[2] == 2 * 50 / 400
+        screen = RoundingScreen(1e6)
+        assert compute_effect_bootstrap_stats(0.45, draws, screen=screen)[2] == 2 * 50 / 400
+        batch = compute_effect_bootstrap_stats_batch(
+            np.array([0.45]), draws[:, None], screen=screen, labels=[("overall", None)]
+        )
+        assert batch[3][0] == 2 * 50 / 400
+
+    def test_side_of_a_zero_effect(self):
+        """An effect of zero has one p-value, whichever sign rounding gives it."""
+        draws = self._draws(1e-14)
+        p = [compute_effect_bootstrap_stats(e, draws)[2] for e in (0.0, 1e-16, -1e-16)]
+        assert p == [2 * 50 / 400] * 3
+
+    def test_small_draws_that_are_not_residue(self):
+        draws = np.concatenate([np.full(20, 1e-6), np.linspace(0.5, 1.5, 380)])
+        assert compute_effect_bootstrap_stats(1.0, draws)[2] == 1 / 401
+
+    @pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD, CallawaySantAnna])
+    def test_binary_outcome(self, estimator):
+        """5 of the 64 sign vectors put the effect at or below zero: p = 0.15625."""
+        before, after = np.array([1, 0, 0, 1, 1, 0]), np.array([0, 0, 0, 1, 1, 1])
+        d = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(6), 2),
+                "time": np.tile([1, 2], 6),
+                "first": np.repeat([2, 2, 2, 0, 0, 0], 2),
+                "y": np.column_stack([before, after]).ravel(),
+            }
+        )
+        p = [
+            estimator(n_bootstrap=4000, seed=1)
+            .fit(d.assign(y=shift + scale * d["y"]), "y", "unit", "time", "first")
+            .p_value
+            for shift, scale in ((0, 1), (0, 3), (0, 0.1), (0, -1), (0.1, 1), (1e8, 1))
+        ]
+        assert p[0] == pytest.approx(5 / 32, abs=0.025)
+        assert p == [p[0]] * len(p)

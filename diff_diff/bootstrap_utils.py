@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Protocol, Sequence,
 import numpy as np
 
 from diff_diff._backend import HAS_RUST_BACKEND, _rust_bootstrap_weights
-from diff_diff.utils import RoundingScreen, ScreenLabel, safe_inference_batch
+from diff_diff.utils import (
+    ROUNDING_SE_RTOL,
+    RoundingScreen,
+    ScreenLabel,
+    safe_inference_batch,
+)
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
@@ -34,6 +39,10 @@ __all__ = [
     "apply_bootstrap_event_study_overrides",
     "apply_bootstrap_group_overrides",
 ]
+
+# Draws closer than this many standard deviations are tied. Measured on binary outcomes with
+# up to 40 units: residue below 1e-12 standard deviations, other draws at least 5e-3 away.
+_TIE_SE_RTOL = 1e-9
 
 
 def stratified_bootstrap_indices(
@@ -275,13 +284,36 @@ def compute_percentile_ci(
     return (lower, upper)
 
 
+def _tie_tolerance(se: float, scale: Optional[float]) -> float:
+    """How far a draw can be from the value it is compared with and still be tied with it.
+
+    Two values that are equal in exact arithmetic differ by residue of either sign, whose
+    size follows the draws (``se`` is their standard deviation) and the outcome they are
+    computed from (``scale`` is its largest magnitude, if known).
+    """
+    return max(_TIE_SE_RTOL * se, ROUNDING_SE_RTOL * (scale or 0.0))
+
+
+def _percentile_pvalue(effect: float, draws: np.ndarray, tol: float, n_valid: int) -> float:
+    """Two-sided percentile p-value; draws within ``tol`` of zero count as zero."""
+    if effect >= -tol:
+        p_one_sided = np.mean(draws <= tol)
+    else:
+        p_one_sided = np.mean(draws >= -tol)
+    return float(max(min(2 * p_one_sided, 1.0), 1 / (n_valid + 1)))
+
+
 def compute_bootstrap_pvalue(
     original_effect: float,
     boot_dist: np.ndarray,
     n_valid: Optional[int] = None,
+    scale: Optional[float] = None,
 ) -> float:
     """
     Compute two-sided bootstrap p-value using the percentile method.
+
+    A draw at zero counts, also when rounding has moved it to either side: draws within
+    1e-9 standard deviations of the draws, or within 1e-12 of ``scale``, are at zero.
 
     Parameters
     ----------
@@ -292,21 +324,20 @@ def compute_bootstrap_pvalue(
     n_valid : int, optional
         Number of valid bootstrap samples for p-value floor.
         If None, uses ``len(boot_dist)``.
+    scale : float, optional
+        Largest magnitude of the outcome, for estimates in its units.
 
     Returns
     -------
     float
         Two-sided bootstrap p-value.
     """
-    if original_effect >= 0:
-        p_one_sided = np.mean(boot_dist <= 0)
-    else:
-        p_one_sided = np.mean(boot_dist >= 0)
-
-    p_value = min(2 * p_one_sided, 1.0)
-    n_for_floor = n_valid if n_valid is not None else len(boot_dist)
-    p_value = max(p_value, 1 / (n_for_floor + 1))
-    return float(p_value)
+    boot_dist = np.asarray(boot_dist)
+    finite = boot_dist[np.isfinite(boot_dist)]
+    tol = _tie_tolerance(float(np.std(finite)) if finite.size else 0.0, scale)
+    return _percentile_pvalue(
+        original_effect, boot_dist, tol, n_valid if n_valid is not None else len(boot_dist)
+    )
 
 
 def compute_effect_bootstrap_stats(
@@ -316,6 +347,7 @@ def compute_effect_bootstrap_stats(
     context: str = "bootstrap distribution",
     screen: Optional[RoundingScreen] = None,
     label: ScreenLabel = ("overall", None),
+    scale: Optional[float] = None,
 ) -> Tuple[float, Tuple[float, float], float]:
     """
     Compute bootstrap statistics for a single effect.
@@ -339,6 +371,10 @@ def compute_effect_bootstrap_stats(
         whose owner issues the warning.
     label : tuple, optional
         ``(kind, key)`` naming this effect on ``screen``.
+    scale : float, optional
+        Largest magnitude of the outcome, for the ties at zero of the
+        p-value (see :func:`compute_bootstrap_pvalue`). Default: the scale
+        of ``screen``.
 
     Returns
     -------
@@ -396,7 +432,11 @@ def compute_effect_bootstrap_stats(
         return np.nan, (np.nan, np.nan), np.nan
 
     ci = compute_percentile_ci(valid_dist, alpha)
-    p_value = compute_bootstrap_pvalue(original_effect, valid_dist, n_valid=len(valid_dist))
+    if scale is None and screen is not None:
+        scale = screen.scale
+    p_value = _percentile_pvalue(
+        original_effect, valid_dist, _tie_tolerance(se, scale), len(valid_dist)
+    )
     return se, ci, p_value
 
 
@@ -491,15 +531,18 @@ def compute_effect_bootstrap_stats_batch(
         batch_ci = np.percentile(sub, [lower_pct, upper_pct], axis=0)
 
         # Vectorized p-values
-        batch_p = np.empty(len(idx))
-        for j, eff_idx in enumerate(idx):
-            eff = original_effects[eff_idx]
-            if eff >= 0:
-                batch_p[j] = np.mean(sub[:, j] <= 0)
-            else:
-                batch_p[j] = np.mean(sub[:, j] >= 0)
-        batch_p = np.minimum(2 * batch_p, 1.0)
-        batch_p = np.maximum(batch_p, 1 / (n_bootstrap + 1))
+        scale = screen.scale if screen is not None else None
+        batch_p = np.array(
+            [
+                _percentile_pvalue(
+                    original_effects[eff_idx],
+                    sub[:, j],
+                    _tie_tolerance(float(batch_ses[j]), scale),
+                    n_bootstrap,
+                )
+                for j, eff_idx in enumerate(idx)
+            ]
+        )
 
         # Guard: SE must be positive and finite, and the distribution must
         # not be EXACTLY CONSTANT (a constant non-zero level can produce a
