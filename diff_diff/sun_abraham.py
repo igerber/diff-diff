@@ -1912,12 +1912,12 @@ class SunAbraham(BaseEstimator):
         if bm_artifacts is not None and not _uses_replicate_sa:
             from diff_diff.linalg import _compute_cr2_bm_contrast_dof
 
-            X_full, cluster_ids_full, bread_matrix = bm_artifacts
-            n_full_coef = X_full.shape[1]
+            X_kept, cluster_ids_full, bread_matrix, kept_columns = bm_artifacts
+            n_full_coef = len(kept_columns)
             # `coef_index_map` is 0-indexed within the cohort-effects
             # block; under full-dummy the interactions occupy columns
             # `coef_offset .. coef_offset + n_interactions - 1` in
-            # X_full (where coef_offset == 1 for the intercept). Shift
+            # the full design (where coef_offset == 1 for the intercept). Shift
             # by the same offset when building the contrast vector in
             # full-coef space — otherwise the contrast lands on the
             # wrong columns (off-by-one with the intercept).
@@ -1952,7 +1952,7 @@ class SunAbraham(BaseEstimator):
                 contrasts_matrix = np.column_stack(contrast_cols)
                 try:
                     dof_vec = _compute_cr2_bm_contrast_dof(
-                        X_full, cluster_ids_full, bread_matrix, contrasts_matrix
+                        X_kept, cluster_ids_full, bread_matrix, contrasts_matrix[kept_columns]
                     )
                     for idx, e in enumerate(es_contrast_keys):
                         _es_contrast_dofs[e] = float(dof_vec[idx])
@@ -2355,7 +2355,7 @@ class SunAbraham(BaseEstimator):
         Dict[Tuple[Any, int], float],
         np.ndarray,
         Dict[Tuple[Any, int], int],
-        Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]],
+        Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]],
         _SaturatedFitStats,
         List[Tuple[Any, Any]],
     ]:
@@ -2775,12 +2775,13 @@ class SunAbraham(BaseEstimator):
         # knob-resolved analytical df (G−1 under the default "cluster";
         # residual t under "residual"; z under "normal").
         if vcov_type == "hc2_bm" and not nan_if_confounded:
-            bread_matrix = X.T @ X
-            bm_artifacts: Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]] = (
-                X,
-                cluster_ids,
-                bread_matrix,
-            )
+            # On the columns the fit kept: with one it left out (a covariate that the
+            # fixed effects contain, say) X'X is singular and the DOF undefined.
+            kept_columns = ~np.isnan(coefficients)
+            X_kept = X[:, kept_columns]
+            bm_artifacts: Optional[
+                Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]
+            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns)
         else:
             bm_artifacts = None
 

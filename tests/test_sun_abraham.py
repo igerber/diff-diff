@@ -1531,6 +1531,33 @@ class TestSunAbrahamVcovType:
         res_hc1 = SunAbraham(vcov_type="hc1").fit(data, **kwargs)
         assert res.se != res_hc1.se
 
+    def test_hc2_bm_covariate_absorbed_by_the_fixed_effects(self):
+        """A covariate that the fit leaves out does not cost the p-values (#1422)."""
+        rng = np.random.default_rng(0)
+        n = 60
+        data = pd.DataFrame(
+            {"unit": np.repeat(np.arange(n), 6), "time": np.tile(np.arange(1, 7), n)}
+        )
+        data["first_treat"] = np.repeat([3, 5, 0], [15, 15, 30])[data["unit"]]
+        data["age"] = rng.integers(20, 60, n)[data["unit"]] + data["time"]
+        treated = (data["first_treat"] > 0) & (data["time"] >= data["first_treat"])
+        data["outcome"] = rng.normal(size=n)[data["unit"]] + treated + rng.normal(size=len(data))
+        args = (data, "outcome", "unit", "time", "first_treat")
+
+        without = SunAbraham(vcov_type="hc2_bm").fit(*args)
+        with pytest.warns(UserWarning, match="age"):
+            res = SunAbraham(vcov_type="hc2_bm").fit(*args, covariates=["age"])
+
+        assert np.isfinite(without.p_value)
+        np.testing.assert_allclose(res.p_value, without.p_value, rtol=1e-6)
+        np.testing.assert_allclose(res.conf_int, without.conf_int, rtol=1e-6)
+        assert res.event_study_effects.keys() == without.event_study_effects.keys()
+        for e, expected in without.event_study_effects.items():
+            row = res.event_study_effects[e]
+            np.testing.assert_allclose(row["p_value"], expected["p_value"], rtol=1e-6)
+            np.testing.assert_allclose(row["conf_int"], expected["conf_int"], rtol=1e-6)
+            np.testing.assert_allclose(res.event_study_df[e], without.event_study_df[e], rtol=1e-6)
+
     def test_hc2_bm_nan_contrast_dof_regression_pin(self, monkeypatch):
         """NaN BM contrast DOF -> all-NaN row inference + NaN df provenance.
 

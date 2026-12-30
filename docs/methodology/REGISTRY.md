@@ -2786,7 +2786,10 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   `tests/test_methodology_sun_abraham.py`). Cohort-level coefficients
   separately get per-coefficient BM DOF via
   `LinearRegression.get_inference()` inside `_fit_saturated_regression`.
-  If the linalg helper fails (rank-deficient design, singular bread),
+  Columns that the fit left out (a covariate that the fixed effects absorb)
+  are left out of the design and the contrasts here too, so the DOF are those
+  of the fit without them.
+  If the linalg helper fails (singular bread on the kept columns),
   the aggregated inference falls back to the `df_convention`-resolved
   analytical df (t(G − 1) under the 4.0 default) with an explicit
   `UserWarning`.
