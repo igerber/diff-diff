@@ -2907,7 +2907,7 @@ class TestUndefinedHonestDiDBounds:
                 BusinessReport(fit, diagnostics=replace(results, schema=schema)).summary(),
             ]
         for text in texts:
-            assert ("for bounded-violation guarantees" in text) is defined
+            assert ("See the sensitivity analysis below" in text) is defined
 
     def test_business_report_headline_has_no_breakdown_value(self, undefined_fit):
         """Also when the sensitivity analysis is about the headline itself."""

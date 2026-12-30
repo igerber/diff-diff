@@ -4954,14 +4954,10 @@ def _sensitivity_interval_owner(sens: Dict[str, Any]) -> str:
 
 
 def _grid_robust_cis_undefined(sens: Dict[str, Any]) -> bool:
-    """Whether every evaluated sensitivity grid point has an undefined robust CI.
+    """True when the robust interval is undefined at every ``M`` of the grid.
 
-    HonestDiD reports NaN bounds at every M when no confidence interval can be
-    formed (for example, a survey design with no residual degrees of freedom).
-    ``breakdown_M`` is then 0 and ``robust_to_zero`` is False, but nothing was
-    assessed: the reports must not narrate the result as "includes zero" or
-    "fragile". ``business_report.py`` imports this helper so both reports
-    agree.
+    ``breakdown_M`` comes from a separate search, which also looks at ``M = 0``. It says
+    nothing about this grid and is not a finding then.
     """
     grid_points = [
         point
