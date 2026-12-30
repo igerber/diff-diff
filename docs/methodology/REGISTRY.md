@@ -90,17 +90,33 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   every estimator that takes covariates on a covariate of standard deviation 1, with a
   level of `1e3`, a change of sign and a rescale by `1e6` and `1e-6`.
 - **Known limitation: covariates with an extreme level or scale.** The convention is not met
-  in the cases below, and a warning is not guaranteed. Centering and rescaling the
-  covariates to standard deviation 1 before the fit avoids these, except the
-  `CallawaySantAnna` case in the second item.
-  - Level of about `5e6` standard deviations or more: the effect and standard error of
-    `CallawaySantAnna`, `DifferenceInDifferences`, `DMLDiD`, `LPDiD`, `LWDiD`,
-    `RegressionDiscontinuity`, `SyntheticDiD` and `TripleDifference`, and the curve of
-    `RDPlot`, change (#1064). So does the
-    standard error of `ImputationDiD` and `TwoStageDiD` (`TODO.md`).
+  in the cases below. Only the first gives a warning in every fit. Centering and rescaling the
+  covariates to standard deviation 1 before the fit avoids these, except the second item, which
+  gives its own remedy, and the third.
+  - Level above `1e5` standard deviations: every fit gives one warning that names the
+    covariate and the remedy, also with `rank_deficient_action="silent"`
+    (`docs/input-contract.md`, IC-27). `SyntheticControl`, which works with differences between the units' predictors, does
+    not need it. In a simulation over all estimators with covariates (four covariate
+    shapes, three seeds), overall effects and their standard errors moved by less than `4e-6` of
+    their size at `1e5` standard deviations and by less than `4e-5` at `3e5`, where degrees of
+    freedom of `hc2_bm` already became `NaN`. At `1e6` those of `DMLDiD`
+    were wrong and those of `CallawaySantAnna` with `panel=False` moved by `1e-3`, and at `3e6`
+    about half of the fits moved, some by a third. Not covered by these numbers: the
+    propensity diagnostics of `DMLDiD`, which can move earlier when a binary covariate nearly separates the groups. The covariates
+    are not centered inside the library: where the comparison units cover few covariate
+    values, centering changed estimates for the worse (#1064).
+  - Level far above the variation within units: the warning looks at the spread of the whole
+    column, so it can stay silent for a covariate that differs a lot between units and barely
+    changes within them, or one whose level differs a lot between periods. The standard error of `ImputationDiD` and `TwoStageDiD` is wrong from
+    a level of about `1e6` times the variation within units (#1391). For these two estimators,
+    subtract each unit's mean when the level differs between units, or each period's mean when it
+    differs between periods. When it differs between both, repeat the two in turn until the values
+    stop changing. The unit and period effects absorb what is subtracted, so the estimate stays the same.
   - Any change of level or units: `CallawaySantAnna` when a cell's comparison units do not
     identify the covariate's effect (`TODO.md`).
-  - Units: on unbalanced panels, a covariate that the fixed effects or another regressor
+  - Units: with `vcov_type="hc2_bm"` and fixed effects, the standard error and degrees of
+    freedom move for a covariate with a standard deviation above about `1e6` or below about
+    `1e-6` (#1390). On unbalanced panels, a covariate that the fixed effects or another regressor
     almost absorb can still give results that depend on its units (limits in the
     rescaled-pass Note under "Absorbed Fixed Effects with Survey Weights").
 - **Convention: range of the inputs.** Keep the inputs (outcomes, covariates, weights,
@@ -1423,7 +1439,7 @@ double-weight).
   - A covariate the fit kept is never dropped, whatever its level or its correlation with another. The Gram matrix squares the condition number of `X`, so a rank rule on it cannot follow the fit. Through 4.3.0 `_rank_guarded_inv` dropped directions below `1e-10` in the eigenvalue ratio (about `1e-5` in singular values), which changed the standard error for a level of `4e4` standard deviations or more, and for near-identical covariates.
   - The Gram matrix of the kept columns is inverted directly when its unit-diagonal eigenvalue ratio is above `1e-8`; every direction is then above both cutoffs. Otherwise the singular value decomposition of the design is used.
   - `fit()` gives one `UserWarning` (count and largest condition number) when a first-stage fit dropped a column or a direction, except with `rank_deficient_action="silent"`. `"error"` raises in the fit itself when it drops a column; a direction truncated among kept columns gives the warning.
-  - Limit: when least squares truncates a direction without dropping a column (from about `5e6` standard deviations), the truncated coefficients depend on the weights in a way this formula does not cover. The effect is wrong there too, and the warning is given (#1064).
+  - Limit: when least squares truncates a direction without dropping a column (from about `5e6` standard deviations), the truncated coefficients depend on the weights in a way this formula does not cover. The effect is wrong there too. The warning above is given, except with `rank_deficient_action="silent"`. The one of `docs/input-contract.md`, IC-27, is given in every mode, but only when the covariate is that far from zero over all periods together: with levels of `5e6` in one period and `-5e6` in the next it is not.
 - **Note (input contract IC-03, missing outcomes):** a missing outcome (`NaN`, or a missing value in a nullable column) is accepted and treated as unobserved, and every fit with one warns at entry, naming the column, the count and the route. Without a survey design, units with no observed outcome in any period (with `panel=False`, rows whose outcome is missing) leave the estimation sample at entry, so cohorts, controls, cohort masses, the WIF, universal-base reference cells, jackknife deletion units and the counts follow the observed units: the fit equals the same fit with those rows absent, except that the input's time axis is kept (see the Deviation from R below). A unit observed in some periods keeps its rows, and on the default panel route it is left out of each ATT(g,t) cell that needs a missing outcome. With `allow_unbalanced_panel=True`, when the rows with an observed outcome form an unbalanced panel every missing-outcome row is dropped before the repeated-cross-section route (as R does, so a period with no observed outcome leaves the grid there); otherwise the default panel handling applies. `n_obs` counts rows with an observed outcome on every fit. With a survey design, units (rows, with `panel=False`) with no observed outcome stay in the design with zero weight, outside the estimation domain, as with `SurveyDesign.subpopulation()`: dropping them could delete a PSU and change the SE. Cohort masses, weights and the fit-level counts (`n_treated_units`, `n_control_units`) follow the observed units, while their strata and PSUs stay in the variance, so `survey_metadata` includes them in `n_psu`, `df_survey` and `weight_range` (without a PSU column, each unit or row is its own PSU); `sum_weights`, `effective_n` and `design_effect` are the observed units'. An invalid design value on such a unit (a missing or negative weight, a replicate-weight error, a weight that varies within the unit) is still refused. When every PSU, period and cohort keeps an observed unit, the fit equals the fit with those rows absent in ATT, analytical SE, cell estimates and `df_survey` (a seeded bootstrap gives the same draws only when the order in which PSUs first appear is unchanged); with a weights-only design, ATT, SE and cells are equal and `df_survey` counts the unobserved units. The time axis and the cohort list stay the input's: a cohort with no observed unit keeps its cells, which are not estimated (without a survey design it leaves the fit). With `panel=False`, per-cell counts and the unweighted `agg_weight` still include the zero-weight rows (aggregation uses the survey masses), and on a zero-weight row, including a user's own `subpopulation()` exclusion, every value of the outcome and of a numeric covariate column (missing values included) is read as 0: such a row carries no weight in any estimate, so a missing value there no longer leaves a cell unestimated or forces the unconditional fallback, an extreme value cannot reach the propensity fit's full-matrix rank check, and the propensity-trimming and near-separation warnings count only positive-weight rows. `attgt_weights()` refuses such a fit (its balanced-panel check reads the missing outcomes), as it does any subpopulation fit with missing outcomes. An infinite outcome is refused with `ValueError` at entry.
 - **Deviation from R:** R `did` drops rows with a missing outcome before it builds the time grid, so a period with no observed outcome leaves the grid and the base periods of the remaining cells can move. Here such a period stays on the grid: the cells whose `t` or base period it is are not estimated (`NaN`, with the non-estimable warning) and no other cell's base period moves. Under `base_period="universal"`, a cohort none of whose own units has an observed outcome at its universal base raises `ValueError` (DMLDiD too, every route, with or without a survey design; under a survey design only outcomes with a positive weight count as observed, and a cohort with no positive-weight row, outside the domain, is not checked): none of the cohort's effects can be measured, and its zero reference cell (the R-parity reference described below) would enter the event study with the cohort's full weight at a base with no data, diluting any other cohort's cell at that event time. The check is per cohort, so it also covers a base period that other cohorts observe. A delete-one jackknife refit does not refuse; it leaves such a cohort out (see the cluster-jackknife deleted-cell rules). The `allow_unbalanced_panel=True` route otherwise keeps R's behavior.
 - **Note:** The universal-base refusal is a library rule that applies whether the cohort's outcomes at its base are missing (IC-03) or its rows there are absent, on every route, including `panel=False` with fully observed data and the `allow_unbalanced_panel=True` route, where R `did` materializes the reference cell and estimates the cohort's other cells against a base with no data. For units, R's default (`allow_unbalanced_panel=FALSE`) balances the panel, dropping every unit with any missing observation; here only units with no observed outcome leave, and a partly observed unit stays and is skipped per cell.
@@ -1724,7 +1740,7 @@ The multiplier bootstrap uses random weights w_i with E[w]=0 and Var(w)=1:
     shift or scale of the columns, up to rounding of the data. Next to near-copies of a covariate, a treated
     value millions of times the comparison spread leaves the check undecided; such a unit counts as outside.
   - **Limits:** the solver decides on columns that are not centered, so it can still drop a column of a
-    covered cell when the level of a covariate is large next to its variation (issue #1064). A covariate that
+    covered cell when the level of a covariate is large next to its variation (`docs/input-contract.md`, IC-27). A covariate that
     barely varies among comparison units counts as covered, and its extrapolation is as large as the data
     say. A covariate combination that is covered but rare is not flagged. A treated unit that is off by at
     most `1e-7` of the values involved counts as covered (a difference of 1 between two covariates that
@@ -9813,8 +9829,8 @@ unequal selection probabilities).
   draws keep the raw-norm rule, so a covariate whose level is more than about 1e10 times
   its variation is still dropped as absorbed (not in WooldridgeDiD, which measures
   covariates from their median); and ImputationDiD and TwoStageDiD keep their open items
-  on covariates with a large level (the analytical SE with such covariates, tracked in
-  `TODO.md`, and an identified covariate with a large level dropped as absorbed, tracked
+  on covariates with a large level (the analytical SE with such covariates, tracked
+  in issue #1391, and an identified covariate with a large level dropped as absorbed, tracked
   in issue #1046). Cost: demeaning takes 26-54% longer on 2.4-5M-row unbalanced panels
   with covariates.
 
@@ -10193,7 +10209,9 @@ variance from the distribution of replicate estimates.
   very large level), or when the smallest singular value of the remaining weighted design
   with unit columns is at most `1e-6` of the largest.
   A replicate in which the solver keeps every column counts as before; the solver's own
-  limit for covariates of a very large level applies to it as to any fit (`TODO.md`). In the reported covariance
+  limit for covariates of a very large level applies to it as to any fit, but the warning of
+  `docs/input-contract.md`, IC-27, reads the full sample only: a covariate that is above the limit only under
+  the weights of some replicates gives no warning, and the replicate standard error can be wrong. In the reported covariance
   matrix, a nuisance coefficient that some counted replicate does not identify
   has NaN rows and columns. A direct `LinearRegression` fit does not know which
   coefficients are reported, so it needs every one. The refits of DifferenceInDifferences with `absorb=` and of

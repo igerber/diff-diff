@@ -768,6 +768,7 @@ class LWDiD(BaseEstimator):
             labels=(time,) if first_treat is None else (time, first_treat),
             # Dates, ordered categoricals and missing cohorts: LWDiD's own convention.
             label_exempt=("IC-12", "IC-13", "IC-15"),
+            covariates=covariates,
         )
 
         df = data.copy()

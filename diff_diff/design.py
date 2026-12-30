@@ -83,7 +83,7 @@ from diff_diff.power import (
     simulate_power,
 )
 from diff_diff.results_base import Diagnostic, EventStudyResults
-from diff_diff.utils import rounding_screen_off, safe_inference
+from diff_diff.utils import rounding_screen_off, safe_inference, stacklevel_outside_package
 
 __all__ = [
     "diagnose_design",
@@ -1198,9 +1198,14 @@ def _size_check_lines(diagnosis: "DesignDiagnosisResults", width: int) -> List[s
 
 
 class _WarningCapture:
-    """Record every warning raised in a block, regardless of caller filters."""
+    """Record every warning raised in a block, regardless of caller filters.
 
-    def __init__(self) -> None:
+    If the block raises, the IC-27 warning for covariates very far from zero is given
+    at once, since it can explain the error; the other warnings are dropped.
+    """
+
+    def __init__(self, label: str) -> None:
+        self.label = label
         self.records: List[warnings.WarningMessage] = []
         self._ctx: Optional[warnings.catch_warnings] = None
 
@@ -1215,6 +1220,11 @@ class _WarningCapture:
     def __exit__(self, *exc_info: Any) -> None:
         assert self._ctx is not None
         self._ctx.__exit__(*exc_info)
+        level = _input_boundary.level_warning_of(self.records) if exc_info[0] else None
+        if level is not None:
+            warnings.warn(
+                f"[{self.label}] {level}", UserWarning, stacklevel=stacklevel_outside_package()
+            )
 
 
 def _reemit(label: str, records: Sequence[warnings.WarningMessage], stacklevel: int = 3) -> None:
@@ -1224,8 +1234,13 @@ def _reemit(label: str, records: Sequence[warnings.WarningMessage], stacklevel: 
     where they were raised, not by message text. Re-emission goes through the
     caller's own warning filters.
     """
+    level = _input_boundary.level_warning_of(records)  # names each covariate once (IC-27)
+    if level is not None:
+        warnings.warn(f"[{label}] {level}", UserWarning, stacklevel=stacklevel)
     grouped: Dict[Tuple[Any, str, int], Tuple[str, int]] = {}
     for record in records:
+        if isinstance(record.message, _input_boundary.CovariateLevelWarning):
+            continue
         key = (record.category, record.filename, record.lineno)
         first, count = grouped.get(key, (str(record.message), 0))
         grouped[key] = (first, count + 1)
@@ -3244,7 +3259,7 @@ def _run_estimator(
     if event_study and _event_study_skip_reason(estimator) is None:
         captured = []
     for position, effect in enumerate(effects):
-        with _WarningCapture() as capture:
+        with _WarningCapture(label) as capture:
             cell, adapter = _run_cell(
                 estimator,
                 effect,
@@ -3279,7 +3294,7 @@ def _run_estimator(
     found: Optional[Any] = None
     value = float("nan")
     if power is not None and size_ok:
-        with _WarningCapture() as capture:
+        with _WarningCapture(label) as capture:
             found, value = _run_mde(
                 estimator,
                 null_cell,
@@ -4114,7 +4129,7 @@ def _run_dates_estimator(
     null_upper = np.empty(0)
     captured: Optional[List[Any]] = [] if record_event_study else None
     for index, effect in enumerate(effects):
-        with _WarningCapture() as capture:
+        with _WarningCapture(label) as capture:
             cell, adapter, lower, upper = _run_dates_cell(
                 estimator,
                 effect,
@@ -4146,7 +4161,7 @@ def _run_dates_estimator(
         alpha,
         n_effective=effective,
     )
-    with _WarningCapture() as capture:
+    with _WarningCapture(label) as capture:
         units_cell, units_adapter = _run_cell(
             estimator,
             0.0,
@@ -4175,7 +4190,7 @@ def _run_dates_estimator(
     size_ok = dates_ok and units_ok
     value = float("nan")
     if power is not None and size_ok:
-        with _WarningCapture() as capture:
+        with _WarningCapture(label) as capture:
             value = _run_dates_mde(
                 estimator, null_lower, null_upper, frame, positions, fit_kwargs, alpha, power
             )
@@ -4264,12 +4279,14 @@ def _diagnose_dates(
     frame, units_generator, window = _date_machinery(
         panel, outcome, time, declared_positions, treated_periods, periods, positions, n_pre
     )
+    level_warned: List[Any] = []  # IC-27: one call names each covariate once
     for label, est in resolved.items():
         _check_rollout_population(label, est, panel, fit_kwargs[label], treated_periods)
-        with _WarningCapture() as capture:
-            _preflight_dates(
-                label, est, frame, positions, fit_kwargs[label], treated_periods, periods
-            )
+        with _WarningCapture(label) as capture:
+            with _input_boundary.covariate_level_once(level_warned):
+                _preflight_dates(
+                    label, est, frame, positions, fit_kwargs[label], treated_periods, periods
+                )
         _reemit(label, capture.records, stacklevel=4)
 
     recent_gap = _recent_gap(
@@ -4290,35 +4307,36 @@ def _diagnose_dates(
     event_study_results: Dict[str, EventStudyResults] = {}
     event_study_checks: Dict[str, Dict[str, Any]] = {}
     for label, est in resolved.items():
-        (
-            cells,
-            nan_counts,
-            size_ok,
-            value,
-            effective,
-            units_cell,
-            checks,
-            recent,
-            captured,
-        ) = _run_dates_estimator(
-            "diagnose_design",
-            label,
-            est,
-            effects,
-            frame,
-            positions,
-            units_generator,
-            fit_kwargs[label],
-            n_units,
-            alpha,
-            power,
-            window,
-            n_simulations,
-            seed,
-            progress,
-            record_event_study=bool(shared["event_study"])
-            and _event_study_skip_reason(est) is None,
-        )
+        with _input_boundary.covariate_level_once(level_warned):
+            (
+                cells,
+                nan_counts,
+                size_ok,
+                value,
+                effective,
+                units_cell,
+                checks,
+                recent,
+                captured,
+            ) = _run_dates_estimator(
+                "diagnose_design",
+                label,
+                est,
+                effects,
+                frame,
+                positions,
+                units_generator,
+                fit_kwargs[label],
+                n_units,
+                alpha,
+                power,
+                window,
+                n_simulations,
+                seed,
+                progress,
+                record_event_study=bool(shared["event_study"])
+                and _event_study_skip_reason(est) is None,
+            )
         results[label] = cells
         n_nan_inference[label] = nan_counts
         size_controlled[label] = size_ok
@@ -4943,9 +4961,11 @@ def diagnose_design(
         )
         waves = _wave_codes(panel, time, declared)
 
+        level_warned: List[Any] = []  # IC-27: one call names each covariate once
         for label, est in resolved.items():
-            with _WarningCapture() as capture:
-                _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed, waves)
+            with _WarningCapture(label) as capture:
+                with _input_boundary.covariate_level_once(level_warned):
+                    _preflight(label, est, data_generator, fit_kwargs[label], resolved_seed, waves)
             _reemit(label, capture.records)
 
         results: Dict[str, List[SimulationPowerResults]] = {}
@@ -4958,22 +4978,23 @@ def diagnose_design(
         size_bounds: Dict[str, Dict[str, float]] = {}
 
         for label, est in resolved.items():
-            cells, nan_counts, size_ok, found, value, captured = _run_estimator(
-                "diagnose_design",
-                label,
-                est,
-                effects,
-                data_generator,
-                fit_kwargs[label],
-                n_units,
-                n_periods,
-                int(n_simulations),
-                alpha,
-                power,
-                resolved_seed,
-                progress,
-                event_study=event_study,
-            )
+            with _input_boundary.covariate_level_once(level_warned):
+                cells, nan_counts, size_ok, found, value, captured = _run_estimator(
+                    "diagnose_design",
+                    label,
+                    est,
+                    effects,
+                    data_generator,
+                    fit_kwargs[label],
+                    n_units,
+                    n_periods,
+                    int(n_simulations),
+                    alpha,
+                    power,
+                    resolved_seed,
+                    progress,
+                    event_study=event_study,
+                )
             results[label] = cells
             n_nan_inference[label] = nan_counts
             size_controlled[label] = size_ok
@@ -5064,6 +5085,7 @@ def _lock(
     estimand: Optional[str],
 ) -> "DesignLock":
     """Implementation of :meth:`DesignDiagnosisResults.lock`."""
+    level_warned: List[Any] = []  # IC-27: one call names each covariate once
     if estimand is not None:
         if not isinstance(estimand, str) or not estimand.strip():
             raise ValueError("estimand must be a sentence, as text.")
@@ -5218,39 +5240,41 @@ def _lock(
                     compared_units.n_simulation_failures
                 )
                 _check_rollout_population(label, chosen, panel, fit_kwargs, treated_periods)
-                with _WarningCapture() as capture:
-                    _preflight_dates(
-                        label, chosen, frame, positions, fit_kwargs, treated_periods, periods
-                    )
+                with _WarningCapture(label) as capture:
+                    with _input_boundary.covariate_level_once(level_warned):
+                        _preflight_dates(
+                            label, chosen, frame, positions, fit_kwargs, treated_periods, periods
+                        )
                 _reemit(label, capture.records, stacklevel=4)
-                (
-                    cells,
-                    nan_counts,
-                    size_ok,
-                    mde,
-                    rerun_effective,
-                    rerun_units,
-                    rerun_checks,
-                    _recent,
-                    _captured,
-                ) = _run_dates_estimator(
-                    "lock",
-                    label,
-                    chosen,
-                    diagnosis.effect_sizes,
-                    frame,
-                    positions,
-                    units_generator,
-                    fit_kwargs,
-                    diagnosis.n_units,
-                    diagnosis.alpha,
-                    diagnosis.target_power,
-                    window,
-                    n_draws,
-                    lock_seed,
-                    progress,
-                    stacklevel=5,
-                )
+                with _input_boundary.covariate_level_once(level_warned):
+                    (
+                        cells,
+                        nan_counts,
+                        size_ok,
+                        mde,
+                        rerun_effective,
+                        rerun_units,
+                        rerun_checks,
+                        _recent,
+                        _captured,
+                    ) = _run_dates_estimator(
+                        "lock",
+                        label,
+                        chosen,
+                        diagnosis.effect_sizes,
+                        frame,
+                        positions,
+                        units_generator,
+                        fit_kwargs,
+                        diagnosis.n_units,
+                        diagnosis.alpha,
+                        diagnosis.target_power,
+                        window,
+                        n_draws,
+                        lock_seed,
+                        progress,
+                        stacklevel=5,
+                    )
                 rerun_records = _records(label, cells, size_ok, nan_counts, mde)
                 rerun_null = cells[0]
                 if label not in diagnosis._rerun_labels:
@@ -5269,25 +5293,27 @@ def _lock(
                 null = diagnosis.power_results[label][0]
                 n_simulations = int(null.n_simulations) + int(null.n_simulation_failures)
                 waves = _wave_codes(panel, time, list(diagnosis.cohort_periods))
-                with _WarningCapture() as capture:
-                    _preflight(label, chosen, generator, fit_kwargs, lock_seed, waves)
+                with _WarningCapture(label) as capture:
+                    with _input_boundary.covariate_level_once(level_warned):
+                        _preflight(label, chosen, generator, fit_kwargs, lock_seed, waves)
                 _reemit(label, capture.records, stacklevel=4)
-                cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
-                    "lock",
-                    label,
-                    chosen,
-                    diagnosis.effect_sizes,
-                    generator,
-                    fit_kwargs,
-                    diagnosis.n_units,
-                    diagnosis.n_periods,
-                    n_simulations,
-                    diagnosis.alpha,
-                    diagnosis.target_power,
-                    lock_seed,
-                    progress,
-                    stacklevel=5,
-                )
+                with _input_boundary.covariate_level_once(level_warned):
+                    cells, nan_counts, size_ok, _found, mde, _captured = _run_estimator(
+                        "lock",
+                        label,
+                        chosen,
+                        diagnosis.effect_sizes,
+                        generator,
+                        fit_kwargs,
+                        diagnosis.n_units,
+                        diagnosis.n_periods,
+                        n_simulations,
+                        diagnosis.alpha,
+                        diagnosis.target_power,
+                        lock_seed,
+                        progress,
+                        stacklevel=5,
+                    )
                 rerun_records = _records(label, cells, size_ok, nan_counts, mde)
                 rerun_null = cells[0]
                 if label not in diagnosis._rerun_labels:

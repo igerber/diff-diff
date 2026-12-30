@@ -536,6 +536,8 @@ class DifferenceInDifferences(BaseEstimator):
             key_columns=keys,
             # Only the panel Conley sandwich requires the unit column.
             unit=unit if self.vcov_type == "conley" else None,
+            covariates=covariates,
+            survey_design=survey_design,
         )
 
         # Validate inputs

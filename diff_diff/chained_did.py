@@ -254,6 +254,7 @@ class ChainedDiD(BaseEstimator):
             unit_time=(unit, time),
             labels=(time, first_treat),
             negative_cohorts=True,
+            covariates=covariates,
         )
         covariates = [] if covariates is None else covariates
         if not isinstance(covariates, list) or any(not isinstance(c, str) for c in covariates):
