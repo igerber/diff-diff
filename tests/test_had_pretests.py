@@ -28,6 +28,8 @@ from diff_diff import (
 from diff_diff.had_pretests import (
     _compose_verdict,
     _compose_verdict_event_study,
+    _compose_verdict_event_study_survey,
+    _compose_verdict_overall_survey,
 )
 from diff_diff.survey import make_pweight_design
 
@@ -2428,7 +2430,11 @@ class TestMultiPeriodWorkflow:
         )
         assert report.homogeneity_joint is not None
         assert report.homogeneity_joint.reject is True
-        assert "joint linearity rejected - heterogeneity bias" in report.verdict
+        assert (
+            "joint linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends)" in report.verdict
+        )
+        assert "heterogeneity bias" not in report.verdict
 
     def test_event_study_qug_violation_flagged(self):
         """Shift dose support away from 0 -> QUG rejects."""
@@ -4941,11 +4947,16 @@ class TestJointPretestsTrendsLin:
                 for trends_lin in (False, True)
             )
         assert "assumption 7 violated" in plain.verdict
-        assert "linear trends" not in plain.verdict
+        assert "unit-specific linear trends" not in plain.verdict
         assert adjusted.all_pass is not rejects
         if rejects:
             assert "assumption 7 net of unit-specific linear trends violated" in adjusted.verdict
-            assert "heterogeneity bias net of unit-specific linear trends" in adjusted.verdict
+            assert (
+                "joint linearity rejected - outcome changes net of unit-specific linear trends "
+                "are not linear in dose (heterogeneous effects or nonlinear trends)"
+                in adjusted.verdict
+            )
+            assert "heterogeneity bias" not in adjusted.verdict
         else:
             assert "(TWFE with unit-specific linear trends admissible" in adjusted.verdict
             assert "TWFE without them not tested" in adjusted.verdict
@@ -6610,3 +6621,103 @@ class TestStuteSurveySizeStudy:
 
         rates = self._rates(draw, fpc=True)
         assert np.all((rates >= 0.01) & (rates <= 0.11)), rates
+
+
+class TestLinearityVerdictWording:
+    """Regression tests for #1372: rejected linearity verdict wording."""
+
+    def test_nonlinear_trends_without_treatment_effect_avoids_heterogeneity_bias_claim(self):
+        """Nonlinear untreated trends with zero treatment effect must not be
+        labeled as 'heterogeneity bias' in either two-period or event-study
+        verdicts (#1372)."""
+
+        def make_panel(periods: int, first: int, seed: int = 1) -> pd.DataFrame:
+            rng = np.random.default_rng(seed)
+            dose = rng.uniform(0, 1, 300)
+            return pd.DataFrame(
+                [
+                    (i, t, dose[i] * (t >= first), 2 * t * dose[i] ** 2 + 0.3 * rng.normal())
+                    for i in range(300)
+                    for t in range(1, periods + 1)
+                ],
+                columns=["unit", "time", "dose", "y"],
+            )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            r_overall = did_had_pretest_workflow(
+                make_panel(2, 2), "y", "dose", "time", "unit", n_bootstrap=199, seed=1
+            )
+            r_es = did_had_pretest_workflow(
+                make_panel(5, 4), "y", "dose", "time", "unit", n_bootstrap=199, seed=1
+            )
+
+        assert (
+            "linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends)" in r_overall.verdict
+        )
+        assert "heterogeneity bias" not in r_overall.verdict
+
+        assert (
+            "joint linearity rejected - outcome changes are not linear in dose "
+            "(heterogeneous effects or nonlinear trends)" in r_es.verdict
+        )
+        assert "heterogeneity bias" not in r_es.verdict
+
+    def test_all_five_verdict_paths_use_neutral_linearity_wording(self):
+        """All five linearity rejection verdict paths (two-period, event-study
+        with/without trends_lin, and both survey paths) report what was tested
+        rather than claiming 'heterogeneity bias'."""
+        qug_ok = _mk_qug(reject=False)
+        stute_rej = _mk_stute(reject=True)
+        stute_ok = _mk_stute(reject=False)
+        yatchew_rej = _mk_yatchew(reject=True)
+        yatchew_ok = _mk_yatchew(reject=False)
+
+        joint_ok = StuteJointResult(
+            cvm_stat_joint=0.1,
+            p_value=0.5,
+            reject=False,
+            alpha=0.05,
+            horizon_labels=["t"],
+            per_horizon_stats={"t": 0.1},
+            n_bootstrap=99,
+            n_obs=50,
+            n_horizons=1,
+            seed=1,
+            null_form="mean_independence",
+            exact_linear_short_circuited=False,
+        )
+        joint_rej = StuteJointResult(
+            cvm_stat_joint=5.0,
+            p_value=0.001,
+            reject=True,
+            alpha=0.05,
+            horizon_labels=["t"],
+            per_horizon_stats={"t": 5.0},
+            n_bootstrap=99,
+            n_obs=50,
+            n_horizons=1,
+            seed=1,
+            null_form="linearity",
+            exact_linear_short_circuited=False,
+        )
+
+        v_overall = _compose_verdict(qug_ok, stute_rej, yatchew_ok)
+        v_es = _compose_verdict_event_study(qug_ok, joint_ok, joint_rej, trends_lin=False)
+        v_es_lin = _compose_verdict_event_study(qug_ok, joint_ok, joint_rej, trends_lin=True)
+        v_survey_stute = _compose_verdict_overall_survey(stute_rej, yatchew_ok)
+        v_survey_yatchew = _compose_verdict_overall_survey(stute_ok, yatchew_rej)
+        v_survey_es = _compose_verdict_event_study_survey(joint_ok, joint_rej)
+
+        expected_phrase = "are not linear in dose (heterogeneous effects or nonlinear trends)"
+        for v in (v_overall, v_es, v_es_lin, v_survey_stute, v_survey_yatchew, v_survey_es):
+            assert expected_phrase in v
+            assert "heterogeneity bias" not in v
+
+        assert (
+            "outcome changes net of unit-specific linear trends are not linear in dose" in v_es_lin
+        )
+        assert "(Stute)" in v_survey_stute
+        assert "(Yatchew)" in v_survey_yatchew
+        assert "(joint Stute)" in v_survey_es

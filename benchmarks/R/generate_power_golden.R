@@ -111,8 +111,8 @@ required_n_of <- function(effect_size, sigma, n_pre, n_post, rho, alpha, power,
   if (is.infinite(n_total_raw)) return(MAX_SAMPLE_SIZE)
   # mirror _compute_required_n then sample_size() reassembly:
   n_total <- max(4, ceiling(n_total_raw))
-  n_treated <- max(2, ceiling(n_total * treat_frac))
-  n_control <- max(2, n_total - n_treated)
+  n_treated <- max(2, ceiling(round(n_total * treat_frac, 9)))
+  n_control <- max(2, ceiling(round(n_total * (1 - treat_frac), 9)))
   as.integer(n_treated + n_control)
 }
 

@@ -897,6 +897,7 @@ def _compute_conley_meat(
     lag_cutoff: Optional[int] = None,
     cluster_ids: Optional[np.ndarray] = None,
     _conley_sparse: Optional[bool] = None,
+    n_coefficients: Optional[int] = None,
 ) -> np.ndarray:
     """Conley (1999) spatial HAC meat — ``scores' K scores`` for the product kernel.
 
@@ -1086,8 +1087,10 @@ def _compute_conley_meat(
     # Stata `acreg`, and this implementation use. Check both kernels.
     # ``{eigval:.2e}`` is a literal placeholder for ``_validate_meat_psd``;
     # only ``{kernel!r}`` is interpolated by the f-string here.
+    # A column after the first ``n_coefficients`` is a combination of them and adds a zero
+    # eigenvalue, which rounding can make negative.
     _validate_meat_psd(
-        meat,
+        meat[:n_coefficients, :n_coefficients],
         error_msg=(
             "Conley meat contains non-finite values; check residuals and "
             "score matrix for NaN/Inf."

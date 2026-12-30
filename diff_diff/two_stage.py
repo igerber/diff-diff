@@ -33,6 +33,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._covariate_support import leave_out_uncovered
+from diff_diff._imputation_rounding import finish_fit, imputation_screen
 from diff_diff._lone_clusters import imputed_sides, sampling_levels
 from diff_diff._treated_support import ESTIMATED_COHORTS_ATTR, SUPPORT_ATTR, EventSupport
 from diff_diff._working_names import _unused_names
@@ -98,6 +99,7 @@ def _compute_gmm_corrected_meat(
     survey_weights: Optional[np.ndarray] = None,
     resolved_survey: Optional["ResolvedSurveyDesign"] = None,
     score_pad_mask: Optional[np.ndarray] = None,
+    contrast: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Gardner (2022) GMM first-stage uncertainty correction — unified IF meat.
 
@@ -251,14 +253,19 @@ def _compute_gmm_corrected_meat(
         ``prep.py:1401-1432``. Fit-sample construction is critical for the
         drop-first stage-1 FE column space stability — see the in-code
         comment block at the score-pad branch below.
+    contrast : np.ndarray of shape (p_2,), optional
+        Adds the scores ``Psi @ contrast`` as a last column. A linear combination whose parts
+        cancel keeps its variance there; computed from the finished meat it would be lost to
+        rounding.
 
     Returns
     -------
-    meat : np.ndarray of shape (p_2, p_2)
+    meat : np.ndarray of shape (p_2, p_2), or (p_2 + 1, p_2 + 1) with ``contrast``
         The IF outer-product meat, including any finite-sample multiplier.
         Caller wraps with the bread for the full vcov.
     """
     n, p_2 = X_2.shape
+    n_columns = p_2 + (contrast is not None)
 
     # Validate Conley kwargs explicitly here. SpilloverDiD's Wave D path
     # bypasses solve_ols's vcov computation, so _validate_vcov_args /
@@ -347,7 +354,10 @@ def _compute_gmm_corrected_meat(
             UserWarning,
             stacklevel=2,
         )
-        return np.full((p_2, p_2), np.nan)
+        return np.full((n_columns, n_columns), np.nan)
+
+    if contrast is not None:
+        Psi = np.column_stack([Psi, Psi @ contrast])
 
     # Wave E.3 zero-pad: when caller supplies `score_pad_mask`, expand the
     # fit-sample Psi to the full panel length by placing fit-sample rows at
@@ -371,7 +381,7 @@ def _compute_gmm_corrected_meat(
                 f"score_pad_mask has {int(np.sum(score_pad_mask))} True "
                 f"entries out of {n_full})."
             )
-        Psi_padded = np.zeros((n_full, p_2), dtype=np.float64)
+        Psi_padded = np.zeros((n_full, n_columns), dtype=np.float64)
         Psi_padded[score_pad_mask] = Psi
         Psi = Psi_padded
         n = n_full  # downstream finite-sample multipliers / kernel dispatch
@@ -410,7 +420,7 @@ def _compute_gmm_corrected_meat(
                 UserWarning,
                 stacklevel=2,
             )
-            return np.full((p_2, p_2), np.nan)
+            return np.full((n_columns, n_columns), np.nan)
         meat_unscaled = Psi.T @ Psi
         multiplier = n / (n - p_2)
         meat = multiplier * meat_unscaled
@@ -441,9 +451,9 @@ def _compute_gmm_corrected_meat(
                 UserWarning,
                 stacklevel=2,
             )
-            return np.full((p_2, p_2), np.nan)
-        S_cluster = np.zeros((G, p_2))
-        for j in range(p_2):
+            return np.full((n_columns, n_columns), np.nan)
+        S_cluster = np.zeros((G, n_columns))
+        for j in range(n_columns):
             np.add.at(S_cluster[:, j], cluster_indices, Psi[:, j])
         meat_unscaled = S_cluster.T @ S_cluster
         # CR1 finite-sample multiplier: G/(G-1) * (n-1)/(n-p_2). Standard
@@ -475,6 +485,7 @@ def _compute_gmm_corrected_meat(
                 resolved_survey=resolved_survey,
                 conley_time=conley_time,  # panel-aware per-period sandwich
                 conley_lag_cutoff=conley_lag_cutoff,  # Wave E.2 follow-up serial term
+                n_coefficients=p_2,
             )
         else:
             # Wave D no-survey Conley path UNCHANGED — bit-identical fallback.
@@ -490,6 +501,7 @@ def _compute_gmm_corrected_meat(
                 unit=conley_unit,
                 lag_cutoff=conley_lag_cutoff,
                 cluster_ids=cluster_ids,
+                n_coefficients=p_2,
             )
     else:
         raise ValueError(
@@ -644,6 +656,7 @@ def _compute_stratified_conley_meat(
     resolved_survey: "ResolvedSurveyDesign",
     conley_time: Optional[np.ndarray] = None,
     conley_lag_cutoff: Optional[int] = None,
+    n_coefficients: Optional[int] = None,
 ) -> np.ndarray:
     """Wave E.2 panel-aware stratified-Conley meat on PSU-by-time scores.
 
@@ -889,6 +902,7 @@ def _compute_stratified_conley_meat(
             kernel=conley_kernel,
             fpc_per_psu=psu_fpc_t,
             lonely_psu=resolved_survey.lonely_psu,
+            n_coefficients=n_coefficients,
         )
         meat += meat_t
         _variance_computed = _variance_computed or var_t
@@ -940,8 +954,8 @@ def _compute_stratified_conley_meat(
     # R1 P2 fix.
     # ``{eigval:.2e}`` is a literal placeholder for ``_validate_meat_psd``;
     # only ``{conley_kernel!r}`` is interpolated by the f-string here.
-    _validate_meat_psd(
-        meat,
+    _validate_meat_psd(  # see _compute_conley_meat on n_coefficients
+        meat[:n_coefficients, :n_coefficients],
         error_msg=(
             "SpilloverDiD stratified-Conley meat contains non-finite "
             "values; check Psi for NaN/Inf upstream of the sandwich."
@@ -1320,7 +1334,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         single hat matrix on which hat-matrix leverage or Bell-McCaffrey
         Satterthwaite DOF can be defined. Use ``cluster=<col>`` to select the
         cluster level; ``cluster=None`` (the default) clusters at the unit
-        level, so the summary renders the unit-cluster CR1 label.
+        level, so the summary renders the unit-cluster CR0 label.
 
     Attributes
     ----------
@@ -1897,22 +1911,21 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                 ),
                 survey=resolved_survey is not None,
             )
-        lone = imputed_sides(
-            {
-                "df": df,
-                "unit": unit,
-                "time": time,
-                "first_treat": first_treat,
-                "omega_0_mask": omega_0_mask,
-                "survey_weights": survey_weights,
-                "resolved_survey": resolved_survey,
-                "keep_mask": keep_mask,
-                "working_cols": working_cols,
-                "lone_levels": lone_levels,
-            },
-            "y_tilde",
-            working_cols,
-        )
+        fit_data = {
+            "df": df,
+            "outcome": outcome,
+            "unit": unit,
+            "time": time,
+            "first_treat": first_treat,
+            "omega_0_mask": omega_0_mask,
+            "survey_weights": survey_weights,
+            "resolved_survey": resolved_survey,
+            "keep_mask": keep_mask,
+            "working_cols": working_cols,
+            "lone_levels": lone_levels,
+        }
+        lone = imputed_sides(fit_data, "y_tilde", working_cols)
+        screen = imputation_screen(fit_data, "y_tilde", working_cols)
         if lone is not None:
             lone.check(("overall", None), omega_1_mask.to_numpy())
 
@@ -2218,7 +2231,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         #     cannot make the metadata undercount.
         # `cluster_var` is `user_cluster`, or the `unit` column when
         # `cluster=None` (the Gardner sandwich always clusters at unit by
-        # default), so the summary renders the unit-cluster CR1 label, not HC1.
+        # default), so the summary renders the unit-cluster CR0 label, not HC1.
         if resolved_survey is not None:
             _cluster_name_for_results: Optional[str] = None
             _n_clusters_for_results: Optional[int] = None
@@ -2343,6 +2356,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
 
         if lone is not None:
             lone.finish_fit(self.results_, type(self).__name__)
+        finish_fit(screen, self.results_, type(self).__name__)
 
         self.is_fitted_ = True
         return self.results_

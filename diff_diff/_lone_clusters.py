@@ -16,6 +16,7 @@ from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsmr
 
+from diff_diff._imputation_rounding import clear_bootstrap
 from diff_diff.utils import stacklevel_outside_package
 
 if TYPE_CHECKING:
@@ -779,17 +780,7 @@ class ImputedSides:
 
     def withhold_bootstrap(self, results: Any) -> None:
         """The same in the ``bootstrap_results`` of a fit; the draws are of the overall ATT."""
-        nan = float("nan")
-        if ("overall", None) in self:
-            results.overall_att_se = results.overall_att_p_value = nan
-            results.overall_att_ci = (nan, nan)
-            results.bootstrap_distribution = None
-        for kind, prefix in (("event", "event_study"), ("group", "group")):
-            for field, value in (("ses", nan), ("cis", (nan, nan)), ("p_values", nan)):
-                stored = getattr(results, f"{prefix}_{field}") or {}
-                for key in stored:
-                    if (kind, key) in self:
-                        stored[key] = value
+        clear_bootstrap(results, {*self.withheld, *self.absorbed})
 
     def finish_fit(self, results: Any, estimator: str) -> None:
         """Withhold in the results of a fit what they hold, and warn about it.

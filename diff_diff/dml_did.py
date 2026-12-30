@@ -3375,6 +3375,9 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             covariates=covariates,
         )
         if results._aggregation_kit is not None:
+            # Units (or rows) per cohort with an observed outcome, for plot_staircase.
+            _labels, _sizes = np.unique(unit_cohorts[_observed_unit], return_counts=True)
+            results._aggregation_kit.bookkeeping["cohort_sizes"] = dict(zip(_labels, _sizes))
             results._aggregation_kit.bookkeeping["outcome_scale"] = _scale
         results._headline_se_withheld = ("overall", None) in _screen.withheld
         self.results_ = results
