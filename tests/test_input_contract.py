@@ -5528,7 +5528,9 @@ _UNIT_SPREAD = np.tile([-1.0, 1.0], 50)  # mean 0, standard deviation 1
 def test_ic27_limit(values, warns):
     found = _check_level(values)
     assert len(found) == warns
-    assert all("covariate 'x'" in text and "Subtract a constant from it" in text for text in found)
+    for text in found:
+        assert "covariate 'x'" in text and "Subtract a constant from it" in text
+        assert "as a new column" in text
 
 
 _LARGE = pd.Series(np.tile([10**7, 10**7 + 1], 50))
@@ -5950,6 +5952,32 @@ def test_ic27_ignores_a_column_named_none_and_keeps_the_note_of_wooldridge():
         found, _ = _level_warnings(lambda: estimator.fit(data, **kw))
         assert len(found) == 1
         assert ("your own learner" in str(found[0].message)) == isinstance(learner, Own)
+
+
+def test_ic27_center_a_copy_when_the_covariate_is_also_the_weight():
+    """The remedy names a new column: overwriting the column would change the weights."""
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(rng.integers(0, 2, (400, 2)), columns=["treated", "post"])
+    data["w"] = 1_000_001.0 + rng.integers(0, 5, 400)
+    data["copy"] = data["w"] - 1_000_000
+    data["y"] = 5 * data["treated"] * data["post"] * data["copy"] + 3 * data["copy"]
+    data["y"] += rng.normal(size=400)
+
+    def fit(covariate, weight):
+        results = []
+        kw = dict(outcome="y", treatment="treated", post="post", covariates=[covariate])
+        kw["survey_design"] = diff_diff.SurveyDesign(weights=weight)
+        found, error = _level_warnings(
+            lambda: results.append(diff_diff.DifferenceInDifferences().fit(data, **kw))
+        )
+        assert error is None
+        return len(found), results[0].att
+
+    warned, original = fit("w", "w")
+    silent, remedy = fit("copy", "w")
+    assert (warned, silent) == (1, 0)
+    assert remedy == pytest.approx(original, rel=1e-6)
+    assert abs(fit("copy", "copy")[1] - original) > 1
 
 
 @pytest.mark.parametrize("slope", [1, 2])

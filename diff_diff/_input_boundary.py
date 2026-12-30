@@ -378,8 +378,8 @@ class CovariateLevelWarning(UserWarning):
             f"{'up to ' if several else ''}about {max(self.levels.values()):.0e} standard "
             f"deviations from zero. Above about {_COVARIATE_LEVEL_LIMIT:.0e}, estimates and "
             "standard errors can be wrong, because rounding hides the variation of the "
-            f"covariate. Subtract a constant from {'each' if several else 'it'} before the fit, "
-            f"for example its mean (docs/input-contract.md, IC-27).{self.note and ' ' + self.note}"
+            f"covariate. Subtract a constant from {'each' if several else 'it'}, for example its "
+            f"mean, and pass the result as a new column (docs/input-contract.md, IC-27).{self.note and ' ' + self.note}"
         )
 
 

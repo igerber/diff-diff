@@ -155,14 +155,15 @@ deviations from zero.
 seconds when all rows fall within a few hours. Rounding then hides its variation, and estimates
 and standard errors can be wrong.
 
-**Solution:** Subtract a constant. This does not change what is estimated, except with
+**Solution:** Subtract a constant in a new column and pass that column in ``covariates``. Leave the
+original as it is: it may have another role in the fit, for example as survey weight. This does not change what is estimated, except with
 ``WooldridgeDiD(method="ols", demean_covariates=False)``, whose effects are those at a covariate value of 0.
 If you pass your own learner to ``DMLDiD`` and it depends on the actual values of the covariate, for example
 through a cutoff, adapt it so that it computes the same features as before, or leave the covariate as it is.
 
 .. code-block:: python
 
-   data['x1'] = data['x1'] - data['x1'].mean()
+   data['x1_centered'] = data['x1'] - data['x1'].mean()  # then covariates=['x1_centered']
 
 "Bootstrap iterations failed" warning
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

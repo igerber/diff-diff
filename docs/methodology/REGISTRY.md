@@ -92,7 +92,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
 - **Known limitation: covariates with an extreme level or scale.** The convention is not met
   in the cases below. Only the first gives a warning in every fit. Centering and rescaling the
   covariates to standard deviation 1 before the fit avoids these, except the second item, which
-  gives its own remedy, and the third.
+  gives its own remedy, and the third. Do this in new columns: the original may have another role
+  in the fit, such as survey weight, where the change would alter the estimate.
   - Level above `1e5` standard deviations: every fit gives one warning that names the
     covariate and the remedy, also with `rank_deficient_action="silent"`
     (`docs/input-contract.md`, IC-27). `SyntheticControl`, which works with differences between the units' predictors, does
@@ -111,7 +112,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     a level of about `1e6` times the variation within units (#1391). For these two estimators,
     subtract each unit's mean when the level differs between units, or each period's mean when it
     differs between periods. When it differs between both, repeat the two in turn until the values
-    stop changing. The unit and period effects absorb what is subtracted, so the estimate stays the same.
+    change only by rounding. The unit and period effects absorb what is subtracted, so the estimate stays the same.
   - Any change of level or units: `CallawaySantAnna` when a cell's comparison units do not
     identify the covariate's effect (`TODO.md`).
   - Units: with `vcov_type="hc2_bm"` and fixed effects, the standard error and degrees of
