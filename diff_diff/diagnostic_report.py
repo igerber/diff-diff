@@ -67,7 +67,7 @@ from diff_diff.results_base import (
     _coverage_pct,
 )
 
-DIAGNOSTIC_REPORT_SCHEMA_VERSION = "3.0"
+DIAGNOSTIC_REPORT_SCHEMA_VERSION = "4.0"
 
 __all__ = [
     "DiagnosticReport",
@@ -394,12 +394,15 @@ class DiagnosticReportResults(Diagnostic):
         for check in _CHECK_NAMES:
             section_key = "estimator_native_diagnostics" if check == "estimator_native" else check
             section = self.schema.get(section_key, {})
+            reason = section.get("reason")
+            if check == "sensitivity" and reason is None and _grid_robust_cis_undefined(section):
+                reason = "The robust confidence interval is undefined at every M evaluated."
             rows.append(
                 {
                     "check": check,
                     "status": section.get("status"),
                     "headline": _check_headline(check, section),
-                    "reason": section.get("reason"),
+                    "reason": reason,
                 }
             )
         return pd.DataFrame(rows)
@@ -5062,7 +5065,7 @@ def _check_headline(check: str, section: Dict[str, Any]) -> Optional[Any]:
     if check == "pretrends_power":
         return section.get("mdv_share_of_att")
     if check == "sensitivity":
-        return section.get("breakdown_M")
+        return None if _grid_robust_cis_undefined(section) else section.get("breakdown_M")
     if check == "bacon":
         return section.get("forbidden_weight")
     if check == "design_effect":
@@ -5672,8 +5675,8 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
             # NaN robust CIs mean no interval could be formed, not that the
             # interval includes zero at every M. Say it could not be assessed.
             sentences.append(
-                "HonestDiD sensitivity: the robust confidence interval is "
-                "undefined at every M evaluated on the sensitivity grid"
+                "HonestDiD sensitivity: the robust confidence interval"
+                f"{_sensitivity_interval_owner(sens)} is undefined at every M evaluated on the sensitivity grid"
                 f"{_grid_end_clause(sens)}, so robustness to parallel-trends "
                 "violations could not be assessed."
             )

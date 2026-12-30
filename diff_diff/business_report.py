@@ -73,7 +73,7 @@ from diff_diff.diagnostic_report import (
 )
 from diff_diff.results_base import Diagnostic, _coverage_level, _coverage_pct
 
-BUSINESS_REPORT_SCHEMA_VERSION = "4.0"
+BUSINESS_REPORT_SCHEMA_VERSION = "5.0"
 
 __all__ = [
     "BusinessReport",
@@ -869,13 +869,14 @@ class BusinessReport:
             and (phrasing_alpha - 0.01) < p < (phrasing_alpha + 0.001)
         )
         # Use DR-computed breakdown_M if available for quick reference, unless
-        # it belongs to another average than the headline.
+        # it belongs to another average than the headline or no interval was defined.
         breakdown_M: Optional[float] = None
         if dr_schema:
             sens_section = dr_schema.get("sensitivity") or {}
             if (
                 sens_section.get("status") == "ran"
                 and sens_section.get("target_is_headline") is not False
+                and not _grid_robust_cis_undefined(sens_section)
             ):
                 breakdown_M = sens_section.get("breakdown_M")
 
@@ -2817,8 +2818,8 @@ def _render_summary(schema: Dict[str, Any]) -> str:
             # NaN robust CIs mean no interval could be formed, not that the
             # interval includes zero at every M. Say it could not be assessed.
             sentences.append(
-                "HonestDiD: the robust confidence interval is undefined at every "
-                f"M evaluated on the sensitivity grid{_grid_end_clause(sens)}, so "
+                f"HonestDiD: the robust confidence interval{_sensitivity_interval_owner(sens)} "
+                f"is undefined at every M evaluated on the sensitivity grid{_grid_end_clause(sens)}, so "
                 "robustness to parallel-trends violations could not be assessed."
             )
         elif bkd is None:

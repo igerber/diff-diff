@@ -218,7 +218,7 @@ class TestSchemaContract:
         fit, _ = twfe_fit
         schema = DiagnosticReport(fit).to_dict()
         assert schema["schema_version"] == DIAGNOSTIC_REPORT_SCHEMA_VERSION
-        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "3.0"
+        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "4.0"
 
     def test_all_statuses_use_closed_enum(self, cs_fit):
         fit, sdf = cs_fit
@@ -2862,12 +2862,37 @@ class TestUndefinedHonestDiDBounds:
                 fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
             )
             texts = [report.summary(), report.full_report()]
-            assert report.to_dict()["sensitivity"]["conclusion"] == "not_assessed"
+            schema = report.to_dict()
+            table = report.run_all().to_dataframe().set_index("check")
+        assert pd.isna(table.loc["sensitivity", "headline"])
+        assert "undefined at every M" in table.loc["sensitivity", "reason"]
+        assert schema["sensitivity"]["conclusion"] == "not_assessed"
+        assert schema["schema_version"] == "4.0"
+        assert schema["sensitivity"]["target_is_headline"] is False
+        assert "robust confidence interval of the analyzed target (" in texts[0]
         for text in texts:
             assert "could not be assessed" in text
             assert "includes zero" not in text
             assert "fragile" not in text
             assert "breakdown_M" not in text
+
+    def test_business_report_headline_has_no_breakdown_value(self, undefined_fit):
+        """Also when the sensitivity analysis is about the headline itself."""
+        from diff_diff import BusinessReport
+
+        fit, data = undefined_fit
+        columns = dict(data=data, outcome="y", unit="unit", time="time", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = DiagnosticReport(fit, **columns).run_all()
+            sensitivity = results.schema["sensitivity"]
+            assert sensitivity["breakdown_M"] == 0
+            sensitivity["target_is_headline"] = True
+            try:
+                headline = BusinessReport(fit, diagnostics=results).to_dict()["headline"]
+            finally:
+                sensitivity["target_is_headline"] = False
+        assert headline["breakdown_M"] is None
 
     def test_business_report_says_could_not_be_assessed(self, undefined_fit):
         from diff_diff import BusinessReport
@@ -2882,8 +2907,11 @@ class TestUndefinedHonestDiDBounds:
         assert "could not be assessed" in summary
         assert "includes zero" not in summary
         assert "fragile" not in summary
-        caveats = report.to_dict()["caveats"]
-        assert not any(c.get("topic") == "sensitivity_fragility" for c in caveats)
+        assert "robust confidence interval of the analyzed target (" in summary
+        schema = report.to_dict()
+        assert schema["schema_version"] == "5.0"
+        assert schema["sensitivity"]["conclusion"] == "not_assessed"
+        assert not any(c.get("topic") == "sensitivity_fragility" for c in schema["caveats"])
         full = report.full_report()
         assert "undefined at every M evaluated on the sensitivity grid" in full
         assert "Breakdown M:" not in full
