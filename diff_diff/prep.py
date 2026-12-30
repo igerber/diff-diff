@@ -1372,6 +1372,10 @@ def trim_weights(
     extreme survey weights before DiD estimation. Federal agencies (e.g., NCHS)
     recommend reviewing weights with CV > 30%.
 
+    Rows with zero weight, such as those outside the domain of
+    ``SurveyDesign.subpopulation()``, are not part of the analysis: they keep
+    zero weight and do not count toward the quantile.
+
     Parameters
     ----------
     data : pd.DataFrame
@@ -1382,10 +1386,11 @@ def trim_weights(
         Absolute upper cap. Weights above this value are set to it.
         Mutually exclusive with ``quantile``.
     quantile : float, optional
-        Quantile-based upper cap (e.g., 0.99). Weights above the quantile
-        value are capped at it. Mutually exclusive with ``upper``.
+        Quantile-based upper cap (e.g., 0.99), taken over the nonzero weights.
+        Weights above the quantile value are capped at it. Mutually exclusive
+        with ``upper``.
     lower : float, optional
-        Absolute lower floor. Weights below this value are set to it.
+        Absolute lower floor. Nonzero weights below this value are set to it.
         Can be combined with either ``upper`` or ``quantile``.
 
     Returns
@@ -1408,11 +1413,15 @@ def trim_weights(
 
     result = data.copy()
     w = result[weight_col].values.copy()
+    # Zero-weight rows are outside the analysis: no say in the cap, no floor
+    zero = (result[weight_col] == 0).to_numpy(dtype=bool, na_value=False)
 
     if quantile is not None:
         if not (0 < quantile < 1):
             raise ValueError(f"quantile must be in (0, 1), got {quantile}")
-        upper = float(np.nanquantile(w, quantile))
+        # Nothing to cap when every observed weight is zero
+        if not zero.any() or result.loc[~zero, weight_col].notna().any():
+            upper = float(np.nanquantile(w[~zero], quantile))
 
     # Validate cap values are finite and non-negative
     if upper is not None:
@@ -1431,6 +1440,7 @@ def trim_weights(
         w = np.minimum(w, upper)
     if lower is not None:
         w = np.maximum(w, lower)
+        w[zero] = 0
 
     result[weight_col] = w
     return result
