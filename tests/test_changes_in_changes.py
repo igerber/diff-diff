@@ -658,6 +658,35 @@ class TestCovariates:
                 fit.quantile_effects["qte"], fits[0].quantile_effects["qte"], atol=1e-3
             )
 
+    @pytest.mark.parametrize("far", [1e3, 1e6, 1e10, 1e12])
+    def test_a_cell_whose_covariate_is_half_far_values(self, cls, far):
+        # The example from the review of #1384. The treated cells only use the control quantiles at
+        # ``x = 1``, which do not depend on ``far``. The typical value across the cells is a far one
+        # here, so units that the cells share hide the difference between -1 and 1.
+        cells = [
+            (0, 0, [-10.0, 0.0, 10.0, 20.0], [-1.0, -1.0, 1.0, 1.0]),
+            (0, 1, [0.5, 10.5, 1.5, 11.5], [1.0, 1.0, far, far]),
+            (1, 0, [11.0, 12.0, 13.0, 14.0], [1.0] * 4),
+            (1, 1, [21.0, 22.0, 23.0, 24.0], [1.0] * 4),
+        ]
+        df = pd.concat(
+            [pd.DataFrame({"treated": d, "post": t, "y": y, "x": x}) for d, t, y, x in cells],
+            ignore_index=True,
+        )
+        fit = fit_quiet(cls(n_bootstrap=0), df, covariates=["x"])
+        np.testing.assert_allclose(fit.att, {"cic": 22.0, "qdid": 19.5}[cls().method], atol=1e-6)
+
+    def test_a_cell_whose_covariate_is_mostly_far_values(self, cls):
+        # The median of this cell is a far value too, so it cannot serve as the unit. 27 and 13 rows
+        # times a tau are never whole numbers, for which several lines are almost equally good.
+        df = self._shift_model()
+        rows = df.index[(df.treated == 0) & (df.post == 1)][:27]
+        fits = []
+        for far in (1e6, 1e10):
+            df.loc[rows, "x"] = far * np.linspace(1.0, 2.0, len(rows))
+            fits.append(fit_quiet(cls(n_bootstrap=0), df, covariates=["x"]))
+        np.testing.assert_allclose(fits[1].att, fits[0].att, atol=1e-4)
+
     def test_large_predictions_are_told_apart(self, cls):
         # A multiple of a covariate with the same values in every cell cancels in the ATT, but
         # makes the predictions so large that their differences are 1e-12 of them.
