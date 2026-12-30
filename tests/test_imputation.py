@@ -1046,8 +1046,8 @@ class TestImputationBootstrap:
         # Strong effect should be significant
         assert results.p_value < 0.05
 
-    def test_bootstrap_zero_noise_near_zero_se(self, ci_params):
-        """Bootstrap SE ~ 0 when influence function is zero (constant effect, no noise)."""
+    def test_bootstrap_zero_noise_is_withheld(self, ci_params):
+        """Without noise the bootstrap SE is rounding residue, which is withheld."""
         n_units, n_periods = 40, 8
         true_effect = 3.0
         rows = []
@@ -1069,8 +1069,13 @@ class TestImputationBootstrap:
 
         assert abs(results.att - true_effect) < 1e-8
         assert results.bootstrap_results is not None
-        # With zero noise, influence function sums are ~0, so SE should be ~0
-        assert results.bootstrap_results.overall_att_se < 0.01
+        from tests.conftest import assert_nan_inference
+
+        assert_nan_inference(vars(results))
+        assert np.isnan(results.bootstrap_results.overall_att_se)
+        draws = results.bootstrap_results.bootstrap_distribution
+        # Draws that are all the same have no SE to begin with and are kept.
+        assert draws is None or np.ptp(draws) == 0
 
     def test_bootstrap_percentile_ci(self, ci_params):
         """Test that bootstrap CIs use percentile method, not normal approx."""

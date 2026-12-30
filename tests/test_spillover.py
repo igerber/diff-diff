@@ -3505,13 +3505,16 @@ class TestSpilloverDiDEventStudyBackwardCompat:
     """event_study=False reproduces the aggregate path; SEs reflect Wave D.
 
     The COEF golden values are byte-identical to the Wave B/C pin (Wave D
-    changes only the variance estimator; point estimates are unchanged).
+    changes only the variance estimator; point estimates are unchanged), except
+    that all point estimates here moved by up to 5e-11 when the first stage got a
+    stricter stopping rule (#1083). They now match a dense least-squares first
+    stage to 1e-14.
     The SE golden values are re-pinned for Wave D — the Gardner GMM
     first-stage uncertainty correction inflates SEs upward by a few percent
     relative to Wave B/C, closing the documented "biased downward" caveat.
 
     Pre-Wave-D references (commented for the directional-inflation invariant):
-      ATT       : -0.08620379515400438     (unchanged)
+      ATT       : -0.08620379511406756     (unchanged)
       SE        :  0.017812406263278957    → Wave D 0.01849079486245095  (+3.8%)
       inner SE  :  0.008298917907045593    → Wave D 0.009669525127172741 (+16.5%)
       outer SE  :  0.015538307675860204    → Wave D 0.016311550606451834 (+5.0%)
@@ -3519,11 +3522,11 @@ class TestSpilloverDiDEventStudyBackwardCompat:
 
     # Wave D golden capture (event_study=False on the seed-42 fixture, with
     # GMM first-stage correction applied across HC1).
-    _WAVE_D_GOLDEN_ATT = -0.08620379515400438
+    _WAVE_D_GOLDEN_ATT = -0.08620379511406756
     _WAVE_D_GOLDEN_SE = 0.01849079486245095
-    _WAVE_D_GOLDEN_RING_INNER_COEF = -0.0371780776943839
+    _WAVE_D_GOLDEN_RING_INNER_COEF = -0.03717807765444704
     _WAVE_D_GOLDEN_RING_INNER_SE = 0.009669525127172741
-    _WAVE_D_GOLDEN_RING_OUTER_COEF = -0.009441319618178406
+    _WAVE_D_GOLDEN_RING_OUTER_COEF = -0.009441319578241535
     _WAVE_D_GOLDEN_RING_OUTER_SE = 0.016311550606451834
 
     # Pre-Wave-D (uncorrected) SE references — used by the directional
@@ -5446,8 +5449,9 @@ class TestSpilloverDiDWaveE1SurveyDesignEventStudy:
             first_treat="first_treat",
             survey_design=design,
         )
-        assert np.isfinite(res_agg.att) and np.isfinite(res_agg.se)
-        assert np.isfinite(res_es.att) and np.isfinite(res_es.se)
+        assert np.isfinite(res_agg.att) and np.isfinite(res_es.att)
+        # No noise: the standard errors are rounding residue and are withheld
+        assert np.isnan(res_agg.se) and np.isnan(res_es.se)
         assert res_agg.n_psu == res_es.n_psu
         assert res_agg.n_strata == res_es.n_strata
         # Constant-effect parity: weighted-share event-study att should
@@ -5733,7 +5737,7 @@ class TestSpilloverDiDWaveE1SurveyDesignEventStudy:
         # Drift pins. Captured on initial Wave E.1 implementation (seed=999,
         # standard 2-strata × 4-PSU augmentation). assert_allclose tolerance
         # acknowledges PSU-aggregation BLAS reduction order variation.
-        _WAVE_E1_GOLDEN_ATT = -0.07749624543132044
+        _WAVE_E1_GOLDEN_ATT = -0.07749624539560618
         _WAVE_E1_GOLDEN_SE = 0.005063316956088809
         np.testing.assert_allclose(res.att, _WAVE_E1_GOLDEN_ATT, rtol=1e-12, atol=1e-14)
         np.testing.assert_allclose(res.se, _WAVE_E1_GOLDEN_SE, rtol=1e-12, atol=1e-14)
@@ -5797,8 +5801,8 @@ class TestSpilloverDiDWaveE2ConleySurveyDesign:
         # `_compute_conley_meat` call, so the `resolved_survey is None`
         # path is bit-identical to Wave D; any future refactor that
         # disturbs it must update these goldens deliberately.
-        _WAVE_D_NO_SURVEY_CONLEY_ATT = -0.07471658104745109
-        _WAVE_D_NO_SURVEY_CONLEY_SE = 0.0018453344099259904
+        _WAVE_D_NO_SURVEY_CONLEY_ATT = -0.07471658108005098
+        _WAVE_D_NO_SURVEY_CONLEY_SE = 0.001845334409520359
         np.testing.assert_allclose(res.att, _WAVE_D_NO_SURVEY_CONLEY_ATT, rtol=1e-12, atol=1e-14)
         np.testing.assert_allclose(res.se, _WAVE_D_NO_SURVEY_CONLEY_SE, rtol=1e-12, atol=1e-14)
         assert np.isfinite(res.se) and res.se > 0
@@ -7795,9 +7799,9 @@ class TestSpilloverDiDWaveE3SubpopulationFullDesign:
         # distinct from `test_r_warn_drop_se_drift_golden` which pins the
         # warn-drop path (no SurveyDesign.subpopulation() involved).
         # Tolerance per `feedback_assert_allclose_numerical_parity`.
-        _WAVE_E3_SUBPOP_GOLDEN_ATT = -0.06500930624601475
-        _WAVE_E3_SUBPOP_GOLDEN_SE = 0.004545962471946737
-        _WAVE_E3_SUBPOP_GOLDEN_VCOV_00 = 2.0665774796348088e-05
+        _WAVE_E3_SUBPOP_GOLDEN_ATT = -0.0650093061960564
+        _WAVE_E3_SUBPOP_GOLDEN_SE = 0.004545962472151285
+        _WAVE_E3_SUBPOP_GOLDEN_VCOV_00 = 2.066577479820782e-05
         np.testing.assert_allclose(
             res_subpop.att, _WAVE_E3_SUBPOP_GOLDEN_ATT, rtol=1e-12, atol=1e-12
         )
@@ -7871,7 +7875,7 @@ class TestSpilloverDiDWaveE3SubpopulationFullDesign:
         # finite_mask.all() == True AND all weights > 0 on this fixture,
         # Wave E.3 zero-pad is a no-op — these values must match the
         # shipped Wave E.1/E.2/follow-up baseline exactly.
-        _PRE_E3_GOLDEN_ATT = -0.07749624543132044
+        _PRE_E3_GOLDEN_ATT = -0.07749624539560618
         _PRE_E3_GOLDEN_SE = 0.005063316956088809
         _PRE_E3_GOLDEN_N_PSU = 8
         _PRE_E3_GOLDEN_DF_SURVEY = 6
@@ -8513,7 +8517,7 @@ class TestSpilloverDiDWaveE3SubpopulationFullDesign:
         # P1 fix (fit-sample Psi build + score_pad_mask zero-pad inside
         # `_compute_gmm_corrected_meat`). Warn-drop excludes 4 baseline
         # rows; full-domain bookkeeping retains all 10 PSUs / 8 df_survey.
-        _WAVE_E3_WARN_DROP_GOLDEN_ATT = 0.7649873242115066
+        _WAVE_E3_WARN_DROP_GOLDEN_ATT = 0.7649873241809801
         _WAVE_E3_WARN_DROP_GOLDEN_SE = 0.5793037428100555
         _WAVE_E3_WARN_DROP_GOLDEN_VCOV_00 = 0.3355928264337389
 
@@ -8910,7 +8914,7 @@ class TestSpilloverDiDWaveE2ConleySurveyDesignEventStudy:
         # 2-strata x 4-PSU augmentation, cutoff=1000km). ATT is invariant
         # to vcov_type, so it matches the Wave E.1 binder golden exactly.
         # SE is Wave E.2-specific (stratified-Conley sandwich on PSU totals).
-        _WAVE_E2_GOLDEN_ATT = -0.07749624543132044
+        _WAVE_E2_GOLDEN_ATT = -0.07749624539560618
         _WAVE_E2_GOLDEN_SE = 0.0006771937420330884
         np.testing.assert_allclose(res.att, _WAVE_E2_GOLDEN_ATT, rtol=1e-12, atol=1e-14)
         np.testing.assert_allclose(res.se, _WAVE_E2_GOLDEN_SE, rtol=1e-12, atol=1e-14)
