@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     also rests on other treated units keeps its standard error (not in `LWDiD` with `"hc2"` or `"hc3"`). One period in which a single unit is left to compare
     with is enough to withhold the averages that contain it.
   - `WooldridgeDiD`: all three methods, every variance option and the bootstrap, and
-    `aggregate()`. A survey PSU that the design fixes is exempt.
+    `aggregate()`. A survey PSU that the design fixes is exempt. With `cohort_trends=True`, a single
+    unit that alone gives a cohort's trend its comparison is not noticed: the standard error is then
+    still reported without a warning, and can be too small.
   - `LWDiD`: `hc1`, `cluster=`, `ipw` and `dr`, the unit bootstrap of a common-timing fit (also
     with `vcov_type="classical"`) and `wild_cluster_bootstrap()`. `vcov_type="classical"` without
     a bootstrap keeps its inference, which assumes normal errors with equal variance on both sides,
@@ -123,14 +125,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SpilloverDiD`. On an outcome without noise these fits reported
   p-values near 0. On panels where units overlap in a long chain of short histories, the error of the
   first stage can stay above the limit, and inference then stays finite. So can a Conley variance
-  whose spatial and serial parts cancel or almost cancel (#1078). `bootstrap_results.bootstrap_distribution` of the first two is None when the
-  overall standard error is withheld for this reason.
+  whose spatial and serial parts cancel or almost cancel (#1078). An estimate whose inference is NaN
+  for another reason, such as undefined survey degrees of freedom, keeps its standard error. `bootstrap_results.bootstrap_distribution` of the first two is None when the
+  overall standard error is withheld as rounding residue.
 - **`EfficientDiD`, `DMLDiD`, `ChainedDiD`, `SyntheticDiD`, `TROP`, `ChangesInChanges` and
   `TripleDifference` without `first_treat=` report no standard error that is only rounding
   residue** (#1080): a positive standard error of at most `1e-12` of the outcome's largest
   magnitude is NaN with its t-statistic, p-value and confidence interval, and one warning names
   the estimates. The estimates are kept. On an outcome without noise these fits reported
-  p-values near 0 for effects of the size of a rounding error.
+  p-values near 0 for effects of the size of a rounding error. An estimate whose inference is NaN
+  for another reason, such as undefined survey degrees of freedom, keeps its standard error.
   - `EfficientDiD`, `DMLDiD` and `ChainedDiD` apply this to every group-time effect and in
     `aggregate()`; `ChangesInChanges` to every quantile effect, and a withheld one leaves the
     maximum behind the critical value of `uniform_bands()`.
@@ -357,7 +361,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     out. `rank_deficient_action="error"` raises.
   - **New warning** with discrete doses: when the average treated covariate lies outside the values found
     among a dose's units, `ATT(d)` there extends the linear covariate model beyond the data. The estimates
-    are kept.
+    are kept. Only that average is checked: covariate values that some treated units have and a dose's
+    units do not (no overlap) also make the curve rest on the linear model, without a warning.
   - **Label:** `summary()` and the printed results call the overall ATT `ATT_loc` instead of `ATT_glob`, for
     every fit. It averages the effects of the doses units received; with covariates that can differ from the
     average of the dose curve. `results.att`, the `att_glob` column of the group-time table and the numbers
@@ -509,8 +514,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`PowerAnalysis.sample_size()` warns when the effect is against the direction of a one-sided test**:
   it reported a sample size and the target power, although the power for such an effect stays below `alpha`
   at every sample size. The warning names the direction of the test. `sample_size_curve()` warns too, and so does
-  `power()`, whose result also holds a required sample size. The numbers do not change (#1335).
-- **`RDPlot` leaves out units at the maximum of the running variable** (#1274). For some
+  `power()`, whose result also holds a required sample size. The sample size stays the one for an effect of the same size in the tested
+  direction (#1335).
+- **`RDPlot` no longer leaves out units at the maximum of the running variable** (#1274). For some
   numbers of bins, such as 49 on a range of 1, the last bin edge rounded to just below the
   maximum. Units at the maximum then went to an extra bin without a position, which the plot
   does not show. The last bin now ends at the maximum. This differs from R's `rdplot` only
@@ -612,7 +618,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one in the 2x2x2 `TripleDifference`. The counts, and `n_clipped_ps` in the `DMLDiD` diagnostics,
   now use the rows of positive weight, as `CallawaySantAnna` does. Estimates and standard errors
   are unchanged (#1306).
-- `PowerAnalysis.sample_size()` rounds each group up, so the returned sizes reach the target power also with unequal groups, and reports the power of those sizes instead of the target. With equal groups, an odd total becomes the next even one (337 is now 338). `required_n` in the results of `power()` follows the same rule.
+- `PowerAnalysis.sample_size()` rounds each group up, so the returned sizes reach the target power also with unequal groups (for an effect in the direction of the test), and reports the power of those sizes instead of the target. With equal groups, an odd total becomes the next even one (337 is now 338). `required_n` in the results of `power()` follows the same rule.
 - **`PreTrendsPower` refuses an event study whose survey degrees of freedom are
   undefined and whose p-values are all NaN.** With replicate weights of rank one
   every p-value of the event study is NaN, but its standard errors were still read
