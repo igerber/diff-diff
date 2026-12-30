@@ -2913,6 +2913,24 @@ def _compute_cr2_bm(
 _CR2_BM_CONTRAST_CHUNK_BYTES = 64 * 1024 * 1024
 
 
+def _bread_scale_per_contrast(
+    bread_inv: np.ndarray, contrasts: np.ndarray, contrast_sq_norm: np.ndarray
+) -> np.ndarray:
+    """Size of the bread inverse for the noise floor of each contrast's CR2-BM df.
+
+    This is the part that the contrast reads. The largest entry anywhere would let collinear
+    covariates (x, x^2 and x^3) withhold the df of the treatment. In a singular design, such as
+    one with a covariate that the fixed effects repeat, rounding decides all of the inverse and
+    the df of every contrast can be far off, so there the largest entry is used.
+    """
+    largest = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
+    # The columns have unit length, so the diagonal is at least 1 (times the weight scale).
+    # Singular designs reach about 1 here, x, x^2 and x^3 of a birth year at most 1e-3.
+    if np.finfo(np.float64).eps * largest > 0.01 * float(np.min(np.abs(np.diag(bread_inv)))):
+        return np.full(contrasts.shape[1], largest)
+    return np.abs(bread_inv @ contrasts).max(axis=0) / np.sqrt(contrast_sq_norm)
+
+
 def _cr2_bm_dof_inner(
     X: np.ndarray,
     A_g_Xbi: Dict[Any, np.ndarray],
@@ -3061,17 +3079,18 @@ def _cr2_bm_dof_inner(
     #      contrast passed at two scales in one batch would spuriously flag the
     #      smaller copy (‖c‖² differs by the scale²). For `contrasts=eye(k)` every
     #      `‖c‖²=1`, so this is a no-op on the per-coefficient path.
-    #   2. Absolute (single-contrast safe): max|B| < (EPS·n·k·bread_scale)².
+    #   2. Absolute (single-contrast safe): max|B|/‖c‖² < (EPS·n·k·bread_scale)²,
+    #      with bread_scale from `_bread_scale_per_contrast`.
     #      Calibrated for the O(1)-scale contrasts estimators pass (per-coef unit
     #      vectors, the averaging-weight compound contrast).
     # The treatment / event-study / compound-average contrasts that estimators
     # actually consume are well-conditioned and unaffected.
     _EPS = np.finfo(np.float64).eps
     n_obs, k_X = X.shape
-    bread_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
-    abs_noise_floor = (_EPS * n_obs * k_X * max(bread_scale, 1.0)) ** 2
     contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
     contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
+    bread_scale = _bread_scale_per_contrast(bread_inv, contrasts, contrast_sq_norm)
+    abs_noise_floor = (_EPS * n_obs * k_X * np.maximum(bread_scale, 1.0)) ** 2
     scaled_max_B = max_abs_B_arr / contrast_sq_norm
     abs_degenerate = scaled_max_B < abs_noise_floor
     if m > 1:
@@ -3274,10 +3293,10 @@ def _cr2_bm_dof_inner_weighted(
     #      tests/test_methodology_wls_cr2.py::TestWLSCR2FEDoFNoiseGuard.
     _EPS = np.finfo(np.float64).eps
     n_obs, k_X = X.shape
-    bread_inv_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
-    abs_noise_floor = (_EPS * n_obs * k_X * max(bread_inv_scale, 1.0)) ** 2
     contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
     contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
+    bread_inv_scale = _bread_scale_per_contrast(bread_inv, contrasts, contrast_sq_norm)
+    abs_noise_floor = (_EPS * n_obs * k_X * np.maximum(bread_inv_scale, 1.0)) ** 2
     scaled_max_P = max_abs_P_arr / contrast_sq_norm
 
     if m > 1:
@@ -3285,7 +3304,7 @@ def _cr2_bm_dof_inner_weighted(
         relative_floor = 1e-10 * max_P_overall if max_P_overall > 0 else 0.0
     else:
         relative_floor = 0.0
-    noise_floor = max(relative_floor, abs_noise_floor)
+    noise_floor = np.maximum(relative_floor, abs_noise_floor)
     degenerate = scaled_max_P < noise_floor
     n_degenerate = int(np.sum(degenerate))
     if n_degenerate > 0:
@@ -3293,7 +3312,7 @@ def _cr2_bm_dof_inner_weighted(
         warnings.warn(
             f"Satterthwaite DOF for {n_degenerate} of {m} contrast(s) "
             f"is at the float64 noise floor (max|P| < noise_floor = "
-            f"max({relative_floor:.3e}, {abs_noise_floor:.3e})); reporting "
+            f"max({relative_floor:.3e}, {float(np.max(abs_noise_floor[degenerate])):.3e})); reporting "
             f"NaN. This typically affects high-leverage FE-dummy "
             f"coefficients whose contrast vector projects to near-zero on "
             f"the design — the resulting DOF varies across BLAS "

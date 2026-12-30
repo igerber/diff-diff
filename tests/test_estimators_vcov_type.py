@@ -23,7 +23,7 @@ import pandas as pd
 import pytest
 from event_study_average import post_period_average
 
-from diff_diff import SunAbraham, SurveyDesign
+from diff_diff import SunAbraham, SurveyDesign, WooldridgeDiD
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.linalg import _absorbed_fe_vcov_scale
 from diff_diff.twfe import TwoWayFixedEffects
@@ -2843,7 +2843,12 @@ class TestCR2BMColumnScaleInvariance:
         gdp = 5e11 * np.exp(
             rng.normal(size=n)[d["unit"]] + 0.02 * d["time"] + rng.normal(0, 0.05, 400)
         )
-        d["y"] = rng.normal(size=n)[d["unit"]] + d["treated"] * d["post"] + gdp / 1e12 + rng.normal(size=400)
+        d["y"] = (
+            rng.normal(size=n)[d["unit"]]
+            + d["treated"] * d["post"]
+            + gdp / 1e12
+            + rng.normal(size=400)
+        )
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
@@ -2898,3 +2903,41 @@ class TestCR2BMColumnScaleInvariance:
             assert se_s[2] * scale == pytest.approx(se_base[2], rel=1e-12)
             assert dof_s[1] == pytest.approx(dof_base[1], rel=1e-11)
             assert dof_s[2] == pytest.approx(dof_base[2], rel=1e-11)
+
+    @staticmethod
+    def _staggered_panel():
+        rng = np.random.default_rng(0)
+        n = 60
+        d = pd.DataFrame({"unit": np.repeat(np.arange(n), 6), "time": np.tile(np.arange(1, 7), n)})
+        d["born"] = rng.integers(1940, 1996, n)[d["unit"]].astype(float)
+        d["first"] = np.repeat([3, 5, 0], [15, 15, 30])[d["unit"]]
+        effect = (d["first"] > 0) & (d["time"] >= d["first"])
+        d["y"] = rng.normal(size=n)[d["unit"]] + effect + rng.normal(size=len(d))
+        return d
+
+    def test_collinear_covariates_keep_the_p_value(self):
+        # Birth year, its square and cube are almost collinear unless they are centred.
+        d = self._staggered_panel()
+        fits = []
+        for x in (d["born"], (d["born"] - 1967) / 16):
+            frame = d.assign(x1=x, x2=x**2, x3=x**3)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                fits.append(
+                    WooldridgeDiD(vcov_type="hc2_bm").fit(
+                        frame, "y", "unit", "time", "first", exovar=["x1", "x2", "x3"]
+                    )
+                )
+        raw, centred = fits
+        assert raw.se == pytest.approx(centred.se, rel=1e-2)
+        assert raw.p_value == pytest.approx(centred.p_value, rel=5e-2)
+
+    def test_covariate_repeated_by_the_fixed_effects_has_no_p_value(self):
+        # Age is entry age plus time. The design is singular and rounding decides the df.
+        d = self._staggered_panel()
+        d["age"] = 2020.0 - d["born"] + d["time"]
+        with pytest.warns(UserWarning, match="Satterthwaite DOF"):
+            fit = SunAbraham(vcov_type="hc2_bm").fit(
+                d, "y", "unit", "time", "first", covariates=["age"]
+            )
+        assert np.isfinite(fit.se) and np.isnan(fit.p_value)
