@@ -2676,7 +2676,28 @@ class DiagnosticReport:
             "breakdown_M": bkd,
             "original_estimate": _to_python_float(getattr(sens, "original_estimate", None)),
             "original_se": _to_python_float(getattr(sens, "original_se", None)),
+            **self._sensitivity_target(sens),
             "conclusion": conclusion,
+        }
+
+    def _sensitivity_target(self, sens: Any) -> Dict[str, Any]:
+        """Name the average HonestDiD analyzed and say whether it is the headline.
+
+        The default target weights the post-treatment event times equally; the headline
+        of a staggered fit weights cohorts by size. ``target_is_headline`` is ``None``
+        when one of the two estimates is missing. Only the estimates are compared: a
+        bootstrapped headline has another standard error for the same average.
+        """
+        estimate = _to_python_float(getattr(sens, "original_estimate", None))
+        headline = self._extract_headline_metric() or {}
+        value, se = headline.get("value"), headline.get("se")
+        is_headline = None
+        if estimate is not None and value is not None and np.isfinite([estimate, value]).all():
+            scale = max(abs(value), se if se is not None and np.isfinite(se) else 0.0)
+            is_headline = bool(abs(estimate - value) <= 1e-6 * scale)
+        return {
+            "target_label": getattr(sens, "target_label", None),
+            "target_is_headline": is_headline,
         }
 
     def _format_precomputed_sensitivity(self, obj: Any) -> Dict[str, Any]:
@@ -2714,6 +2735,7 @@ class DiagnosticReport:
             "breakdown_M": None,
             "original_estimate": _to_python_float(getattr(obj, "original_estimate", None)),
             "original_se": _to_python_float(getattr(obj, "original_se", None)),
+            **self._sensitivity_target(obj),
             "conclusion": "single_M_precomputed",
             "precomputed": True,
         }
@@ -4911,6 +4933,21 @@ def _zero_clause(point: Dict[str, Any]) -> str:
     return "excludes zero" if point.get("robust_to_zero") else "includes zero"
 
 
+def _sensitivity_subject(sens: Dict[str, Any]) -> str:
+    """What the HonestDiD sentences are about: "the result", or the other average analyzed."""
+    if sens.get("target_is_headline") is not False:
+        return "the result"
+    label = sens.get("target_label") or "another average of the effects"
+    return f"the analyzed target ({label}: {sens['original_estimate']:.3g}, not the headline)"
+
+
+def _sensitivity_interval_owner(sens: Dict[str, Any]) -> str:
+    """`` of <the other average analyzed>``, or ``""`` when it is the headline."""
+    if sens.get("target_is_headline") is not False:
+        return ""
+    return f" of {_sensitivity_subject(sens)}"
+
+
 def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
     """The breakdown value of a smoothness or combined analysis, without a verdict tier.
 
@@ -4922,12 +4959,12 @@ def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
         return None
     if sens["breakdown_M"] == 0:
         return (
-            "the result is not shown to be robust — the confidence interval includes "
+            f"{_sensitivity_subject(sens)} is not shown to be robust — the confidence interval includes "
             "zero, or is undefined, already at M = 0."
         )
     units = " in outcome units" if method == "smoothness" else ""
     return (
-        f"the result first loses the significance or sign it has at M = 0 at about "
+        f"{_sensitivity_subject(sens)} first loses the significance or sign it has at M = 0 at about "
         f"M = {sens['breakdown_M']:.3g}{units} ({method} restriction)."
     )
 
@@ -5586,6 +5623,7 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
     if sens.get("status") == "ran":
         bkd = sens.get("breakdown_M")
         conclusion = sens.get("conclusion")
+        subject = _sensitivity_subject(sens)
         if conclusion == "single_M_precomputed":
             grid = sens.get("grid") or []
             point = grid[0] if grid else {}
@@ -5595,27 +5633,30 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 if zero == "excludes zero":
                     sentences.append(
                         f"HonestDiD sensitivity (single point checked): "
-                        f"at M = {m_val:.2g}, the robust CI excludes zero. "
+                        f"at M = {m_val:.2g}, the robust CI{_sensitivity_interval_owner(sens)} "
+                        f"excludes zero. "
                         f"This is a point check, not a grid — use "
                         f"HonestDiD.sensitivity_analysis() for a breakdown value."
                     )
                 else:
                     sentences.append(
                         f"HonestDiD sensitivity (single point checked): "
-                        f"at M = {m_val:.2g}, the robust CI {zero}. "
+                        f"at M = {m_val:.2g}, the robust CI{_sensitivity_interval_owner(sens)} "
+                        f"{zero}. "
                         f"Run HonestDiD.sensitivity_analysis() across a grid to find "
                         f"the breakdown value."
                     )
         elif bkd is None:
             sentences.append(
-                "The effect remains significant across the entire HonestDiD "
+                f"{'The effect' if subject == 'the result' else 'T' + subject[1:]} "
+                "remains significant across the entire HonestDiD "
                 f"grid{_grid_end_clause(sens)}; the breakdown value was not reached."
             )
         elif _untiered_breakdown_sentence(sens) is not None:
             sentences.append(f"HonestDiD sensitivity: {_untiered_breakdown_sentence(sens)}")
         elif isinstance(bkd, (int, float)) and bkd >= 1.0:
             sentences.append(
-                f"HonestDiD sensitivity: the result remains significant under "
+                f"HonestDiD sensitivity: {subject} remains significant under "
                 f"parallel-trends violations up to {bkd:.2g}x the observed "
                 f"pre-period variation."
             )
@@ -5635,14 +5676,14 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 smallest_failed_m = _smallest_failing_grid_m_dr(sens)
                 if smallest_failed_m is not None:
                     sentences.append(
-                        "HonestDiD sensitivity: the result is fragile — "
+                        f"HonestDiD sensitivity: {subject} is fragile — "
                         "the confidence interval includes zero even at "
                         "the smallest M evaluated on the sensitivity "
                         f"grid (M = {smallest_failed_m:.2g})."
                     )
                 else:
                     sentences.append(
-                        f"HonestDiD sensitivity: the result is fragile — "
+                        f"HonestDiD sensitivity: {subject} is fragile — "
                         f"the confidence interval includes zero once "
                         f"violations reach {bkd:.2g}x the pre-period "
                         f"variation."

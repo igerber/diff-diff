@@ -1272,7 +1272,8 @@ class SyntheticDiD(DifferenceInDifferences):
             if len(pre_fit_placebo_rmse_n) > 0:
                 # Placebo p-value (compared on the normalized scale; Y_scale
                 # is a positive constant so the ordering is unchanged).
-                n_ge = int(np.sum(pre_fit_placebo_rmse_n >= pre_fit_rmse_n))
+                # Exact fits differ only by rounding (normalized outcomes): a tie.
+                n_ge = int(np.sum(pre_fit_placebo_rmse_n >= pre_fit_rmse_n - 1e-10))
                 pre_fit_placebo_pvalue = (1.0 + n_ge) / (1.0 + len(pre_fit_placebo_rmse_n))
                 pre_fit_placebo_rmse = pre_fit_placebo_rmse_n * Y_scale
                 pre_fit_placebo_rmse.flags.writeable = False

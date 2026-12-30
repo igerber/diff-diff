@@ -1137,11 +1137,14 @@ class _ImputationAggregationMixin:
         proj_cache: Optional[Dict[Any, _UntreatedProjection]] = None,
         working_cols: Optional[Mapping[str, str]] = None,
         lone: Optional[ImputedSides] = None,
+        screen: Optional[RoundingScreen] = None,
     ) -> Dict[int, Dict[str, Any]]:
         """Aggregate treatment effects by event-study horizon.
 
         ``lone`` records the horizons that rest on one cluster or unit; the caller
-        withholds their inference (leads lose it here) and warns.
+        withholds their inference (leads lose it here) and warns. ``screen`` records the
+        leads withheld here because their standard error is at rounding level; the caller
+        judges the other horizons with it and warns.
         """
         wc = working_cols or _IMP_WORKING_COLS
         df_1 = df.loc[omega_1_mask]
@@ -1249,6 +1252,7 @@ class _ImputationAggregationMixin:
                         survey_df=_survey_df_pre,
                         working_cols=wc,
                         lone=lone,
+                        screen=screen,
                     )
                     event_study_effects.update(pre_effects)
 
@@ -1819,6 +1823,7 @@ class _ImputationAggregationMixin:
         survey_df: Optional[int] = None,
         working_cols: Optional[Mapping[str, str]] = None,
         lone: Optional[ImputedSides] = None,
+        screen: Optional[RoundingScreen] = None,
     ) -> Tuple[Dict[int, Dict[str, Any]], np.ndarray, np.ndarray]:
         """
         Compute pre-period lead coefficients via within-transformed OLS (Test 1).
@@ -2083,11 +2088,14 @@ class _ImputationAggregationMixin:
         y_0 = df_0[outcome].to_numpy(dtype=float)
         if survey_weights_0 is not None:
             y_0 = y_0[survey_weights_0 > 0]
-        screen = RoundingScreen(outcome_scale([y_0]))
-        withheld = np.isin(pre_rel_times, screen.rows(effects, "event"))
+        own = RoundingScreen(outcome_scale([y_0]))
+        withheld = np.isin(pre_rel_times, own.rows(effects, "event"))
         V_gamma[withheld, :] = np.nan
         V_gamma[:, withheld] = np.nan
-        screen.warn("ImputationDiD", ["event"])
+        if screen is None:
+            own.warn("ImputationDiD", ["event"])
+        else:  # the caller warns
+            screen.withheld.extend(own.withheld)
 
         # Clean up temporary columns
         for col in lead_cols:

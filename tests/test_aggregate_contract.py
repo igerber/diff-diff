@@ -44,6 +44,9 @@ error, analytic and bootstrap, was re-baselined (inference leaves only) when the
 started including the sampling variability of the cohort shares, and overall ACRT
 that of the dose mix; see ``provenance.rebaselines["ContinuousDiD.share_variance"]``
 and ``provenance.rebaselines["bootstrap.continuous_share_variance"]``.
+The point estimates of the ImputationDiD and TwoStageDiD arms, and the standard errors
+computed from them, moved by about 1e-11 when the first stage started to iterate
+further; see ``provenance.rebaselines["first_stage_stop"]``.
 
 Since 4.0 the fit-time keywords are gone outright: ``fit(aggregate=...)`` /
 ``fit(balance_e=...)`` raise Python's native ``TypeError`` (pinned per

@@ -17,6 +17,7 @@ from diff_diff._deprecation import (
     migrate_event_study_reference_sentinel,
     migrate_renamed_state_keys,
 )
+from diff_diff._imputation_rounding import imputation_screen, screen_events
 from diff_diff._lone_clusters import imputed_sides
 from diff_diff.aggregation import (
     AggregationMixin,
@@ -352,6 +353,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         agg = _ImputationKitAggregator.from_kit(kit)
         proj_cache: Dict[Any, Any] = {}
         lone = imputed_sides(bk, "tau_hat", _IMP_WORKING_COLS)
+        screen = imputation_screen(bk, "tau_hat", _IMP_WORKING_COLS)
         estimator = type(self).__name__.replace("Results", "")
         common: Dict[str, Any] = dict(
             df=bk["df"],
@@ -402,9 +404,11 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                     survey_df_seed=bk["survey_df_seed"],
                     working_cols=bk.get("working_cols"),
                 )
+            screen.rows(effects, "group")
+            screen.warn(estimator, ["group"])
             return self._group_effects_to_aggregation(effects, kit)
         # level == "event_study" (the mixin validated the vocabulary)
-        es = agg._aggregate_event_study(**common, balance_e=balance_e)
+        es = agg._aggregate_event_study(**common, balance_e=balance_e, screen=screen)
         if lone is not None:
             lone.withhold("event", es)
             lone.warn(estimator, ["event"])
@@ -428,6 +432,8 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                 survey_df_seed=bk["survey_df_seed"],
                 working_cols=bk.get("working_cols"),
             )
+        screen_events(screen, es, first=-kit.anticipation)
+        screen.warn(estimator, ["event"])
         # Carrier + shared builder: ImputationDiD is a _from_relative_dict
         # producer, so the recomputed dict rides the same route as the
         # fit-time surface (``is_reference``-keyed reference marking,
@@ -661,7 +667,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
             # For cluster=None ImputationDiD still clusters at unit by default
             # (Theorem 3 equation 7 conservative variance on per-unit IF
             # sums), so cluster_name is populated with the unit column name
-            # and _format_vcov_label renders the unit-cluster CR1 label.
+            # and _format_vcov_label renders the unit-cluster CR0 label (no G/(G-1) factor).
             from diff_diff.results import _format_vcov_label
 
             vcov_label = _format_vcov_label(
@@ -669,6 +675,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                 cluster_name=self.cluster_name,
                 n_clusters=self.n_clusters,
                 n_obs=self.n_obs,
+                small_sample_factor=False,
             )
             if vcov_label:
                 lines.append(f"{'Variance estimator:':<30} {vcov_label:>15}")

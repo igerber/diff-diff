@@ -62,8 +62,13 @@ def _format_vcov_label(
     n_clusters: Optional[int],
     n_obs: Optional[int],
     conley_lag_cutoff: Optional[int] = None,
+    small_sample_factor: bool = True,
 ) -> Optional[str]:
     """Compose a human-readable variance-family label for summary output.
+
+    ``small_sample_factor=False`` is for estimators whose clustered ``hc1``
+    variance is the plain sum over clusters, without ``G/(G-1)``: the label
+    then says CR0, not CR1.
 
     Returns None when vcov_type is not recognized so the caller can skip the
     line silently (backward-compat).
@@ -73,7 +78,8 @@ def _format_vcov_label(
     if vcov_type == "hc1":
         if cluster_name:
             suffix = f", G={n_clusters}" if n_clusters else ""
-            return f"CR1 cluster-robust at {cluster_name}{suffix}"
+            family = "CR1" if small_sample_factor else "CR0"
+            return f"{family} cluster-robust at {cluster_name}{suffix}"
         return "HC1 heteroskedasticity-robust"
     if vcov_type == "hc2":
         return "HC2 leverage-corrected"
