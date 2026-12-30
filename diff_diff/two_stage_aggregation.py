@@ -1119,10 +1119,9 @@ class _TwoStageAggregationMixin:
             ).ravel()
 
         # Exact Stage-1 / Stage-2 residuals. The point-estimate path uses the
-        # iterative alternating-projection FE solver (`_iterative_fe`), which
-        # converges only to ~1e-7 on unbalanced untreated panels; that error is
-        # negligible for the ATT but perturbs the variance by ~1% relative to the
-        # analytical GMM sandwich. The variance therefore re-solves the Stage-1 FE
+        # iterative alternating-projection FE solver (`_iterative_fe`). An error of
+        # 1e-7 there is negligible for the ATT but perturbs the variance by ~1%
+        # relative to the analytical GMM sandwich. The variance therefore re-solves the Stage-1 FE
         # EXACTLY using the sparse normal equations already factorized for gamma_hat
         # (theta_exact), matching R `did2s` to ~1e-7 and mirroring ImputationDiD's
         # exact-sparse variance path. The shared `_exact_gmm_residuals` helper is
