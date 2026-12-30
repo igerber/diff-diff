@@ -557,6 +557,7 @@ class StackedDiD(BaseEstimator):
             unit_time=(unit, time),
             labels=(time, first_treat),
             negative_cohorts=True,
+            covariates=covariates,
         )
 
         required_cols = [outcome, unit, time, first_treat]

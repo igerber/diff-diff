@@ -763,7 +763,11 @@ class RegressionDiscontinuity(BaseEstimator):
         treatment_col = takeup
         # Input contract (docs/input-contract.md): one shared entry check.
         data = _input_boundary.check_inputs(
-            data, owner=type(self).__name__, outcome=outcome, missing_outcome="unobserved"
+            data,
+            owner=type(self).__name__,
+            outcome=outcome,
+            missing_outcome="unobserved",
+            covariates=covariates,
         )
 
         cols = [outcome_col, running_col]

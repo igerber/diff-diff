@@ -2585,6 +2585,7 @@ class CallawaySantAnna(
             key_columns=(unit, time),
             unit=unit,
             labels=(time, first_treat),
+            covariates=covariates,
         )
         # IC-03 exemption (REGISTRY.md, CallawaySantAnna): missing outcomes are
         # accepted and handled by the estimation route, so say which route.

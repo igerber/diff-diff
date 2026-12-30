@@ -23,7 +23,8 @@ and ``+inf``, and unevenly spaced periods give a warning). The unit and time col
 fit groups by (``unit_time=`` or ``key_columns=``) are read into storage pandas can
 group (IC-07, IC-10): ``float16`` becomes ``float64`` and a non-native byte order
 becomes native, with the values unchanged. Fits that pass ``fe_covariates`` refuse
-the fixed-effect keys as covariates (IC-25).
+the fixed-effect keys as covariates (IC-25). Fits that pass ``covariates`` refuse
+duplicate covariate names (IC-27).
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
@@ -63,6 +64,7 @@ def check_inputs(
     key_columns: Iterable[Hashable] = (),
     unit: Optional[Hashable] = None,
     fe_covariates: Optional[List[str]] = None,
+    covariates: Optional[Any] = None,
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -121,6 +123,10 @@ def check_inputs(
     fe_covariates : list of str, optional
         Covariates for a fit whose fixed effects absorb the grouping keys. Passing
         this list refuses names from ``key_columns`` or ``unit_time`` (IC-25).
+    covariates : sequence of hashable or dict of str to sequence, optional
+        Covariate column names for the fit. Repeated names within a covariate
+        sequence are refused with ``ValueError`` (IC-27). A mapping checks each
+        named covariate argument separately (e.g. ``exovar``, ``xtvar``, ``xgvar``).
 
     Returns
     -------
@@ -140,12 +146,13 @@ def check_inputs(
         outcome holds a missing or infinite value that is not exempt (IC-03), or a
         (unit, time) pair repeats (IC-09). A label is missing, infinite, fractional,
         too large, or a cohort code the contract refuses (IC-11, IC-15, IC-19). Also
-        raised for a fixed-effect key in the covariates (IC-25) or an unknown
-        ``missing_outcome`` or ``label_exempt`` entry.
+        raised for a fixed-effect key in the covariates (IC-25), a duplicate
+        covariate name (IC-27), or an unknown ``missing_outcome`` or
+        ``label_exempt`` entry.
 
     Notes
     -----
-    The order is the label clauses, IC-09, IC-25, then IC-01 to IC-03, so a duplicate row
+    The order is the label clauses, IC-09, IC-25, IC-27, then IC-01 to IC-03, so a duplicate row
     whose copy has a missing outcome is reported as a duplicate. An unhashable, absent or
     repeated column name is skipped: the estimator's own checks report it.
     """
@@ -183,6 +190,7 @@ def check_inputs(
                 f"{owner}: Remove {overlap} from covariates. Unit and time fixed effects "
                 "already account for these columns."
             )
+    _check_unique_covariates(covariates, owner=owner)
     if outcome is None:
         return data
     column = _single_column(data, outcome)
@@ -824,6 +832,40 @@ def _check_unique_keys(
         "and period; aggregate or drop the repeated rows before fitting "
         "(docs/input-contract.md, IC-09)."
     )
+
+
+def _check_unique_covariates(
+    covariates: Any,
+    *,
+    owner: str,
+    param_name: str = "covariates",
+) -> None:
+    """Refuse duplicate column names within a covariate sequence (IC-27)."""
+    if covariates is None or isinstance(covariates, (str, bytes)):
+        return
+    if isinstance(covariates, dict):
+        for key, group in covariates.items():
+            _check_unique_covariates(group, owner=owner, param_name=str(key))
+        return
+    if not isinstance(covariates, (list, tuple, pd.Index)):
+        return
+    seen: set = set()
+    duplicates: List[Any] = []
+    for name in covariates:
+        try:
+            already = name in seen
+        except TypeError:
+            continue
+        if already:
+            if name not in duplicates:
+                duplicates.append(name)
+        else:
+            seen.add(name)
+    if duplicates:
+        raise ValueError(
+            f"{owner}: duplicate column(s) {duplicates} in `{param_name}`. "
+            "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-27)."
+        )
 
 
 def _native_order(column: pd.Series) -> pd.Series:

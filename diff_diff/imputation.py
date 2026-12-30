@@ -376,6 +376,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             negative_cohorts=True,
             key_columns=(unit, time),
             fe_covariates=covariates,
+            covariates=covariates,
             unit=unit,
         )
 

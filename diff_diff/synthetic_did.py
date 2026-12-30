@@ -396,6 +396,7 @@ class SyntheticDiD(DifferenceInDifferences):
             owner=type(self).__name__,
             outcome=outcome,
             unit_time=(unit, time),
+            covariates=covariates,
         )
 
         required_cols = [outcome, treatment, unit, time]

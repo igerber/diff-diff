@@ -2064,6 +2064,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             outcome=outcome,
             unit_time=(unit, time),
             labels=(time, first_treat),
+            covariates=covariates,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (

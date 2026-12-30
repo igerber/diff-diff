@@ -658,6 +658,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
             outcome=outcome,
             unit_time=(unit, time),
             labels=(time, first_treat),
+            covariates=covariates,
         )
 
         from diff_diff.survey import (
@@ -1736,6 +1737,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 label_exempt=("IC-14",),
                 key_columns=(unit, time),
                 unit=unit,
+                covariates=covariates,
             )
 
             # Fit under both assumptions (analytical SEs only, no bootstrap)

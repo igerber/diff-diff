@@ -2031,6 +2031,7 @@ class WooldridgeDiD(BaseEstimator):
             labels=(time, first_treat),
             key_columns=(unit, time),
             unit=unit,
+            covariates={"exovar": exovar, "xtvar": xtvar, "xgvar": xgvar},
         )
 
         df = data.copy()

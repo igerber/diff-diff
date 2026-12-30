@@ -16,8 +16,8 @@ estimator computes, including numerical conventions, is in
 feature (covariates, weights, survey designs, clustering) is supported is decided by the
 API reference and `docs/methodology/REGISTRY.md`, not here.
 
-**Status.** "Holds" means main meets the clause. IC-01 to IC-03, IC-09 to IC-15, IC-19 and IC-25
-are enforced by one shared entry check, `diff_diff/_input_boundary.py`, which the `fit`
+**Status.** "Holds" means main meets the clause. IC-01 to IC-03, IC-09 to IC-15, IC-19, IC-25
+and IC-27 are enforced by one shared entry check, `diff_diff/_input_boundary.py`, which the `fit`
 of every exported estimator that takes an outcome column calls before it reads the data;
 `tests/test_input_contract.py` runs each clause over all of those estimators, and a new
 estimator is enrolled automatically. The same file refits each of those estimators with
@@ -58,6 +58,7 @@ clause changes only by editing this page in the PR that changes the behavior.
 | IC-24 | A record of `FitLedger` that was edited after it was written (a file in `.diff-diff/records`, or an export) is out of contract, with one exception for `FitLedger.report()`. When the edit breaks a check of `verify()`, the section starts by saying that entries can be missing and gives the message of `verify()`; for a project it also names, by file and line, every line that no longer matches its own digest or is no line of a ledger. Nothing more is promised: which entries of such a record are listed, under which heading, and what the section shows for them can be wrong. An edit that also recomputes the digests cannot be detected. A last line that is cut off, as after a crash, is not an edit: the section says that it is incomplete and lists the entries before it, unless a longer copy of the file is there, which is then used. | Holds |
 | IC-25 | `ImputationDiD` and `TwoStageDiD` refuse the `unit` or `time` column in `covariates`. Omit these columns because the fixed effects already account for them. A separately named copy is subject to the usual rules for absorbed covariates. | Holds |
 | IC-26 | A treated unit whose dose is missing on every row leaves the estimation sample of `ContinuousDiD`, with a warning that counts such units, and the estimates equal those of the same fit with their rows absent. So do the standard errors, except under a survey design (`survey_design=`) without replicate weights: there the units stay in the variance design at weight zero, as sampled units outside the domain. A dose stated on any of the unit's rows is its dose. A never-treated unit needs none. | Holds |
+| IC-27 | Duplicate column names within `covariates` (and within each of `WooldridgeDiD`'s `exovar`, `xtvar` and `xgvar` arguments) are refused with `ValueError` before estimation. Remove repeated names before fitting (for example `list(dict.fromkeys(covariates))`). In `WooldridgeDiD`, naming the same column under two different covariate arguments (`exovar`, `xtvar`, `xgvar`) is accepted and enters once. | Holds |
 
 IC-10 to IC-15 and IC-19 apply to fit paths that do arithmetic on time or cohort labels
 (`t - g`, event-time horizons, an `anticipation` window). A path that only sorts labels and matches

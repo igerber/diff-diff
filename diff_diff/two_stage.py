@@ -1494,6 +1494,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
             negative_cohorts=True,
             key_columns=(unit, time),
             fe_covariates=covariates,
+            covariates=covariates,
             unit=unit,
         )
 

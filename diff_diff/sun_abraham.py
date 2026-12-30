@@ -1281,6 +1281,7 @@ class SunAbraham(BaseEstimator):
             labels=(time, first_treat),
             key_columns=(unit, time),
             unit=unit,
+            covariates=covariates,
         )
 
         required_cols = [outcome, unit, time, first_treat]

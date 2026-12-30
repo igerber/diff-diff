@@ -5462,3 +5462,101 @@ def test_paths_left_out_because_the_estimator_refuses_them(case):
     with pytest.raises((NotImplementedError, ValueError)) as info:
         _fit(*case)
     assert re.search("covariate|survey|cluster", str(info.value))
+
+
+# --------------------------------------------------------------------------- #
+# IC-27: duplicate covariate names are refused at entry
+# --------------------------------------------------------------------------- #
+
+_COVARIATE_UNSUPPORTED = {"HeterogeneousAdoptionDiD", "SpilloverDiD"}
+
+_DUPLICATE_COV_ENTRIES = [
+    pytest.param(name, label, ctor, data, kw, id=f"{name}-{label}")
+    for name in sorted(RECIPES)
+    if name not in _COVARIATE_UNSUPPORTED
+    and "covariates" in inspect.signature(getattr(diff_diff, name).fit).parameters
+    for (label, ctor, data, kw) in RECIPES[name]
+    if "formula" not in kw
+]
+
+
+class TestIC27DuplicateCovariates:
+    def test_boundary_refuses_duplicate_sequence(self):
+        df = pd.DataFrame({"y": [1.0, 2.0], "x": [0.1, 0.2], "z": [0.3, 0.4]})
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "Est: duplicate column(s) ['x'] in `covariates`. "
+                "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-27)."
+            ),
+        ):
+            check_inputs(df, owner="Est", outcome="y", covariates=["x", "x"])
+        with pytest.raises(
+            ValueError, match=re.escape("Est: duplicate column(s) ['x', 'z'] in `covariates`.")
+        ):
+            check_inputs(df, owner="Est", outcome="y", covariates=("x", "z", "x", "z", "x"))
+        with pytest.raises(
+            ValueError, match=re.escape("Est: duplicate column(s) ['x'] in `covariates`.")
+        ):
+            check_inputs(df, owner="Est", outcome="y", covariates=pd.Index(["x", "x"]))
+
+    def test_boundary_checks_mapping_groups_separately(self):
+        df = pd.DataFrame({"y": [1.0, 2.0], "x": [0.1, 0.2]})
+        assert (
+            check_inputs(
+                df, owner="Est", outcome="y", covariates={"exovar": ["x"], "xtvar": ["x"]}
+            )
+            is df
+        )
+        with pytest.raises(
+            ValueError, match=re.escape("Est: duplicate column(s) ['x'] in `xtvar`.")
+        ):
+            check_inputs(
+                df,
+                owner="Est",
+                outcome="y",
+                covariates={"exovar": ["x"], "xtvar": ["x", "x"]},
+            )
+
+    def test_boundary_leaves_non_sequences_and_generators_untouched(self):
+        df = pd.DataFrame({"y": [1.0, 2.0], "x": [0.1, 0.2]})
+        assert check_inputs(df, owner="Est", outcome="y", covariates=None) is df
+        assert check_inputs(df, owner="Est", outcome="y", covariates=[]) is df
+        assert check_inputs(df, owner="Est", outcome="y", covariates="xx") is df
+        assert check_inputs(df, owner="Est", outcome="y", covariates=[["x"], ["x"]]) is df
+        gen = (c for c in ["x", "x"])
+        assert check_inputs(df, owner="Est", outcome="y", covariates=gen) is df
+        assert list(gen) == ["x", "x"]
+
+    @pytest.mark.parametrize("name, label, ctor, data, kw", _DUPLICATE_COV_ENTRIES)
+    def test_all_covariate_estimators_refuse_duplicate_covariates(
+        self, name, label, ctor, data, kw
+    ):
+        df = data.copy()
+        if "x1" not in df.columns:
+            df["x1"] = np.linspace(0.0, 1.0, len(df))
+        fit_kw = dict(kw, covariates=["x1", "x1"])
+        with pytest.raises(
+            ValueError,
+            match=re.escape(f"{name}: duplicate column(s) ['x1'] in `covariates`.") + ".*IC-27",
+        ):
+            _fit(name, ctor, df, fit_kw)
+
+    @pytest.mark.parametrize("param", ["exovar", "xtvar", "xgvar"])
+    def test_wooldridge_refuses_duplicate_within_each_argument(self, param):
+        _, ctor, data, kw = RECIPES["WooldridgeDiD"][0]
+        with pytest.raises(
+            ValueError,
+            match=re.escape(f"WooldridgeDiD: duplicate column(s) ['x1'] in `{param}`.")
+            + ".*IC-27",
+        ):
+            _fit("WooldridgeDiD", ctor, data, dict(kw, **{param: ["x1", "x1"]}))
+
+    def test_efficient_did_hausman_pretest_refuses_duplicate_covariates(self):
+        _, _, data, kw = RECIPES["EfficientDiD"][0]
+        with pytest.raises(
+            ValueError,
+            match=re.escape("EfficientDiD: duplicate column(s) ['x1'] in `covariates`.")
+            + ".*IC-27",
+        ):
+            diff_diff.EfficientDiD.hausman_pretest(data, covariates=["x1", "x1"], **kw)

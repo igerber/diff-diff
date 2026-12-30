@@ -2668,6 +2668,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             key_columns=(unit, time),
             unit=unit,
             labels=(time, first_treat),
+            covariates=covariates,
         )
         # IC-03 exemption (REGISTRY.md, DMLDiD): units (rows) with no observed
         # outcome leave the sample (no survey design); complete cases per cell.
