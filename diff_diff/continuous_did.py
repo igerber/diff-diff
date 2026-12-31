@@ -346,14 +346,24 @@ class _DesignRoot:
             moves *= np.sqrt(f)[:, np.newaxis]
         return moves
 
+    def moved(self, idx: np.ndarray) -> np.ndarray:
+        """Whether the design gives each of the units ``idx`` any variance."""
+        if self._resolved.uses_replicate_variance:
+            return np.any(self._moves(idx) != 0, axis=0)
+        lay = self._taylor()
+        # Under ``adjust`` every unit enters the grand mean of the singleton strata.
+        adjusted = bool(lay["single"].any()) and len(lay["stratum"]) > 1
+        return adjusted | ((lay["root"] > 0) & ~lay["single"])[lay["codes"][idx]]
+
     def size(self, idx: np.ndarray) -> float:
         """The largest entry of ``R[:, idx]``, up to a small factor; 0 if all are 0."""
         if self._resolved.uses_replicate_variance:
             return float(np.max(np.abs(self._moves(idx)), initial=0.0))
+        if not self.moved(idx).any():
+            return 0.0
         lay = self._taylor()
-        own = float(np.max(lay["root"][lay["codes"][idx]], initial=0.0))
-        # Under ``adjust`` every unit enters the grand mean of the singleton strata.
-        return max(own, 1.0 / len(lay["stratum"]) if lay["single"].any() else 0.0)
+        # At least the entries that a singleton stratum's grand mean gives all units.
+        return max(float(np.max(lay["root"][lay["codes"][idx]])), 1.0 / len(lay["stratum"]))
 
     def rows(self, idx: np.ndarray, X: np.ndarray) -> np.ndarray:
         """``R[:, idx] @ X``: the scores ``X`` of the units ``idx``, others zero."""
@@ -556,10 +566,7 @@ def _design_missing_variance(
             )
 
     exact = np.flatnonzero(first["exact"][pos])
-    exempt = np.zeros(len(exact), dtype=bool)
-    if len(exact):
-        own = root.rows(units[exact], np.eye(len(exact)))
-        exempt = ~np.any(own != 0, axis=0)
+    exempt = ~root.moved(units[exact])
     # The size of the design's contrasts, 0 where it gives the treated units no
     # variance. Taken out below, so that squares stay in range at any weight scale.
     size = root.size(units)
@@ -5635,19 +5642,18 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             },
         )
 
-        # What the missing design variance needs from this cell (Note #20). A
-        # residual that is only rounding counts as none.
+        # What the missing design variance needs from this cell (Note #20). The
+        # residuals as they are: only the final standard errors are screened for
+        # rounding, since a large outcome level of one unit is no sign of it here.
         design_fit = None
         if (
             _ctrl_design is not None
             and not _ctrl_design["weights_only"]
             and t >= g - self.anticipation
         ):
-            floor = ROUNDING_SE_RTOL * (cutoff_scale or 0.0)
-            change_c = delta_y_control - mu_0
             design_fit = {
-                "residuals": np.where(np.abs(residuals) > floor, residuals, 0.0),
-                "control_change": np.where(np.abs(change_c) > floor, change_c, 0.0),
+                "residuals": residuals,
+                "control_change": delta_y_control - mu_0,
                 # One per cohort: its cells share the units, doses and weights.
                 "op": precomp.setdefault("design_ops", {}).setdefault(g, fit_op),
                 "targets": np.vstack(

@@ -3482,6 +3482,36 @@ class TestDesignMissingVariance:
         # A unit whose weight never moves: exactly none.
         assert not root[:, 1:].any()
 
+    @pytest.mark.parametrize("route", ["psu", "bootstrap", "JK1"])
+    def test_the_level_of_one_control_does_not_matter(self, route):
+        """Adding ``2^44`` to both outcomes of a control leaves every change as it is."""
+        from diff_diff import SurveyDesign
+
+        dose = np.r_[np.repeat([1.125, 1.15625, 3.125, 3.15625], [2, 24, 24, 24]), np.zeros(40)]
+        n = len(dose)
+        rng = np.random.default_rng(0)
+        # Multiples of 1/64: exact at either level.
+        change = np.round(64 * (2 * dose + 16 * rng.normal(size=n))) / 64
+        unit = pd.DataFrame(
+            dict(first_treat=np.where(dose > 0, 2, 0), dose=dose, psu=np.arange(n), w=1.0)
+        )
+        design = SurveyDesign(psu="psu")
+        if route == "JK1":
+            cols, args = self._replicates(unit, "JK1")
+            unit, design = unit.assign(**cols), SurveyDesign(**args)
+        kw = dict(degree=3, dvals=[2.125], n_bootstrap=199 if route == "bootstrap" else 0, seed=1)
+        fits = []
+        for level in (0.0, 2.0**44):
+            y = np.c_[np.zeros(n), change]
+            y[-1] += level
+            fits.append(self._fit(unit, y, (1, 2), design, **kw))
+        assert fits[0].dose_response_att.effects[0] == fits[1].dose_response_att.effects[0]
+        # Above the rounding cutoff of an SE, 1e-12 * 2^44 = 17.6; most residuals are not.
+        assert fits[0].dose_response_att.se[0] > 17.6
+        np.testing.assert_allclose(
+            self._dose_ses(fits[1])[1], self._dose_ses(fits[0])[1], rtol=1e-9
+        )
+
     @staticmethod
     def _balanced(rng, n_levels):
         """Four treated strata of two PSUs in which every PSU has the same sum of root
