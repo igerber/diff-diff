@@ -555,6 +555,10 @@ def _single_obs_warnings(caught):
     return [w for w in caught if "has a single observation" in str(w.message)]
 
 
+def _lone_warnings(caught):
+    return [w for w in caught if "do not show how that side varies" in str(w.message)]
+
+
 class TestSingletonGroup:
     """A treated or comparison group of one observation withholds inference.
 
@@ -562,8 +566,9 @@ class TestSingletonGroup:
     period and at t) enters the influence function as ``(y - mean) / n``,
     which is identically 0 when the group has one observation: its sampling
     variance would drop out of every SE. The cell keeps its point estimate;
-    its inference, and that of every aggregate over it, is NaN, with a
-    warning.
+    its inference is NaN, with a warning. A comparison group of one withholds
+    every aggregate over the cell too; a treated group of one only those
+    without a cell that has two or more treated observations in both groups.
     """
 
     @staticmethod
@@ -669,17 +674,18 @@ class TestSingletonGroup:
         res, es, grp, caught = self._fit(est, data)
         assert np.isfinite(res.group_time_effects[(2, 3)]["effect"])
         assert np.isnan(res.group_time_effects[(2, 3)]["se"])
-        assert np.isnan(res.se)
+        assert np.isfinite(res.se)  # the other cells have many treated observations
         e = list(es.event_time)
         assert np.isnan(es.se[e.index(1)]) and np.isfinite(es.att[e.index(1)])
         assert np.isfinite(es.se[e.index(0)]) and np.isfinite(es.se[e.index(-1)])
         g = list(grp.label)
-        assert np.isnan(grp.se[g.index(2)]) and np.isfinite(grp.se[g.index(3)])
+        assert np.isfinite(grp.se[g.index(2)]) and np.isfinite(grp.se[g.index(3)])
         # A horizon with withheld inference is left out of the VCV, as the
         # bootstrap and jackknife VCVs leave out a horizon with a NaN SE.
         assert list(es.vcov_index) == [-1, 0]
         assert np.all(np.isfinite(es.vcov))
-        assert len(_single_obs_warnings(caught)) == 1
+        assert "ATT(g=2, t=3) rests on a single" in str(_lone_warnings(caught)[0].message)
+        assert not _single_obs_warnings(caught)
 
     @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
     def test_covariates(self, method):
@@ -698,9 +704,9 @@ class TestSingletonGroup:
             assert np.isfinite(res.se)
             return
         assert np.isfinite(cell["effect"]) and np.isnan(cell["se"])
-        assert np.isnan(res.se)
+        assert np.isfinite(res.se)
         assert np.isnan(es.se[list(es.event_time).index(1)])
-        assert len(_single_obs_warnings(caught)) == 1
+        assert _lone_warnings(caught) and not _single_obs_warnings(caught)
 
     @pytest.mark.parametrize("method", ["reg", "dr"])
     @pytest.mark.parametrize("rank_deficient_action", ["warn", "error"])
@@ -752,8 +758,23 @@ class TestSingletonGroup:
         res, es, _, caught = self._fit(CallawaySantAnna(panel=False), sub, survey_design=design)
         assert np.isfinite(res.group_time_effects[(2, 3)]["effect"])
         assert np.isnan(res.group_time_effects[(2, 3)]["se"])
-        assert np.isnan(res.se)
-        assert len(_single_obs_warnings(caught)) == 1
+        assert np.isfinite(res.se) and np.isnan(es.se[list(es.event_time).index(1)])
+        assert _lone_warnings(caught) and not _single_obs_warnings(caught)
+
+    def test_replicate_weights_name_the_treated_singleton(self):
+        # Replicate weights keep the strict rule, so the warning covers the treated side too.
+        data = self._three_period().assign(w=1.0)
+        reps = [f"r{r}" for r in range(10)]
+        for r, name in enumerate(reps):
+            data[name] = np.where(np.arange(len(data)) % 10 == r, 0.0, 10 / 9)
+        design = SurveyDesign(weights="w", replicate_weights=reps, replicate_method="JK1")
+        res, _, _, caught = self._fit(CallawaySantAnna(panel=False), data, survey_design=design)
+        assert np.isfinite(res.att) and np.isnan(res.se)
+        assert np.isnan(res.group_time_effects[(2, 3)]["se"])
+        told = _single_obs_warnings(caught)
+        assert len(told) == 1 and "(2, 3)" in str(told[0].message)
+        assert "one of these groups has a single observation" in str(told[0].message)
+        assert not _lone_warnings(caught)
 
     @pytest.mark.parametrize("keep,method", [(1, "dr"), (2, "dr"), (3, "dr-x")])
     def test_jackknife_inference_stands_without_the_warning(self, keep, method):
@@ -773,7 +794,7 @@ class TestSingletonGroup:
             data,
             **kw,
         )
-        assert not _single_obs_warnings(caught)
+        assert not _single_obs_warnings(caught) and not _lone_warnings(caught)
         assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
         assert np.isfinite(es.se[list(es.event_time).index(0)])
         se_23 = res.group_time_effects[(2, 3)]["se"]
@@ -1072,7 +1093,8 @@ class TestSingleClusterGroup:
     propensity correction) absorbs variation confined to one PSU (leverage 1 of the PSU: its indicator in the fit's column space),
     loses that PSU's common shock from every residual and score. The cell keeps
     its point estimate; its analytical and bootstrap inference, and that of every
-    aggregate over it, is NaN, with a warning.
+    aggregate over it, is NaN, with a warning. A treated group in one PSU withholds
+    only the aggregates without a cell that has two or more treated PSUs.
     """
 
     _fit = staticmethod(TestSingletonGroup._fit)
@@ -1116,9 +1138,11 @@ class TestSingleClusterGroup:
         assert np.isfinite(res.group_time_effects[(3, 3)]["se"])
         g = list(grp.label)
         assert np.isnan(grp.se[g.index(2)]) and np.isfinite(grp.se[g.index(3)])
-        assert list(es.vcov_index) == [-1]
+        assert np.isfinite(res.se)
+        assert list(es.vcov_index) == [-1, 0]  # both of cohort 3; event time 1 is cohort 2 alone
         assert np.all(np.isfinite(es.vcov))
-        assert len(_variance_warnings(caught)) == 1
+        assert "a single cluster (PSU)" in str(_lone_warnings(caught)[0].message)
+        assert not _variance_warnings(caught)
 
     def test_explicit_survey_psu_absent_row(self):
         res, _, _, caught = self._fit(
@@ -1178,7 +1202,10 @@ class TestSingleClusterGroup:
         )
         if method == "dr":
             self._assert_flagged(res)
-            assert len(_variance_warnings(caught)) == 1
+            (told,) = _variance_warnings(caught)
+            assert "Found in: the treated group of cohort 2 at period 1 (leverage 1)." in str(
+                told.message
+            )
         else:
             assert np.isfinite(res.group_time_effects[(2, 2)]["se"])
             assert not _variance_warnings(caught)

@@ -39,7 +39,7 @@ from diff_diff.results_base import (
     _coverage_pct,
     _validate_vcov_subblock,
 )
-from diff_diff.utils import _get_critical_value
+from diff_diff.utils import _get_critical_value, stacklevel_outside_package
 
 #: Opening words of the small-sample warning for smoothness intervals at M = 0.
 _SMALL_SMOOTHNESS = "HonestDiD smoothness interval at M=0: only"
@@ -55,6 +55,13 @@ _WARN_COMBINED_FALLBACK: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 _WARN_COMBINED_COVERAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_WARN_COMBINED_COVERAGE", default=True
+)
+
+#: Opening words of the warning that names estimates the bounds do not cover, and
+#: whether a fit issues it.
+_LEAVES_OUT = "HonestDiD leaves out"
+_WARN_LEAVES_OUT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_WARN_LEAVES_OUT", default=True
 )
 
 
@@ -252,6 +259,8 @@ class HonestDiDResults(Diagnostic):
     # Survey design metadata (Phase 7d)
     survey_metadata: Optional[Any] = field(default=None, repr=False)
     df_survey: Optional[float] = field(default=None, repr=False)
+    # Post-treatment event times with an estimate that the target does not cover
+    post_periods_left_out: Optional[List[Any]] = field(default=None, repr=False)
 
     def _ci_is_finite(self) -> bool:
         """Check if CI endpoints are finite (not NaN/inf)."""
@@ -406,6 +415,7 @@ class HonestDiDResults(Diagnostic):
             "target_label": self.target_label,
             "pre_periods_used": self.pre_periods_used,
             "post_periods_used": self.post_periods_used,
+            "post_periods_left_out": self.post_periods_left_out,
             "original_estimate": self.original_estimate,
             "original_se": self.original_se,
             "alpha": self.alpha,
@@ -464,6 +474,10 @@ class SensitivityResults(Diagnostic):
     original_se: float
     alpha: float = 0.05
     target_label: str = "Equal-weight avg over post horizons"
+    # The post-treatment event times the bounds cover, and those with an estimate
+    # that they do not cover
+    post_periods_used: Optional[List[Any]] = field(default=None, repr=False)
+    post_periods_left_out: Optional[List[Any]] = field(default=None, repr=False)
 
     def __repr__(self) -> str:
         breakdown_str = f"{self.breakdown_M:.4f}" if self.breakdown_M is not None else "None"
@@ -1369,6 +1383,49 @@ def _single_period_label(results: Any, period: Any) -> str:
     return f"Effect at {unit} {period}" + (" (on-impact)" if period == onset else "")
 
 
+def _warn_left_out(results: Any, pre_periods: List[Any], post_periods: List[Any]) -> List[Any]:
+    """Post-treatment event times with an estimate that ``post_periods`` does not hold.
+
+    Warns, for every input alike, about those without a usable standard error. (Chaisemartin-
+    D'Haultfoeuille fits also lose horizons behind such a one, with a warning of their own.)
+    """
+    from diff_diff.results_base import EventStudyResults
+
+    def estimated(rows: Any) -> Dict[Any, bool]:
+        """Whether each row with a finite estimate has a usable standard error."""
+        return {t: bool(np.isfinite(se) and se > 0) for t, att, se in rows if np.isfinite(att)}
+
+    def cells(effects: Dict[Any, Dict[str, Any]]) -> Any:
+        return ((h, d.get("effect", np.nan), d.get("se", np.nan)) for h, d in effects.items())
+
+    after, extra, lags = None, "", {}
+    if not isinstance(results, EventStudyResults):
+        rows = estimated(cells(results.event_study_effects))
+        lags = estimated(cells(getattr(results, "placebo_event_study", None) or {}))
+    else:
+        rows = estimated(zip(results.event_time.tolist(), results.att, results.se))
+        after = results.post_periods  # calendar periods: the declared ones
+    left_out = [
+        t
+        for t in (rows if after is not None else sorted(rows))
+        if t not in post_periods and (t in after if after is not None else t > post_periods[-1])
+    ]
+    word = "horizon" if after is None else "period"
+    names = [f"{word} {t}" for t in left_out if not rows[t]]
+    lag_names = [f"placebo lag {-h}" for h in sorted(lags, reverse=True) if not lags[h]]
+    if lag_names:
+        extra = f", with pre-periods {pre_periods}"
+    if _WARN_LEAVES_OUT.get() and names + lag_names:
+        warnings.warn(
+            f"{_LEAVES_OUT} {', '.join(names + lag_names)}: estimated, but without a standard "
+            f"error. The analysis keeps the effects at {word}s {post_periods} only (the default "
+            f"target is their equal-weight average, and l_vec has one weight for each){extra}.",
+            UserWarning,
+            stacklevel=stacklevel_outside_package(),
+        )
+    return left_out
+
+
 def _extract_event_study_params(
     results: Any,
 ) -> Tuple[np.ndarray, np.ndarray, int, int, List[Any], List[Any], Optional[float]]:
@@ -1793,32 +1850,6 @@ def _extract_event_study_params(
                 raise ValueError(
                     "After filtering for consecutive horizons, no pre- or "
                     "post-periods remain. Cannot compute HonestDiD bounds."
-                )
-
-            # Rows with an estimate whose inference is undefined or withheld
-            # drop as for the other estimators, but not silently: without a
-            # post horizon the target changes, without a lag the restrictions.
-            unused_post, unused_pre = (
-                sorted(
-                    h
-                    for h, data in rows.items()
-                    if h not in finite and np.isfinite(data.get("effect", np.nan))
-                )
-                for rows, finite in (
-                    (results.event_study_effects, effects_finite),
-                    (results.placebo_event_study, placebo_finite),
-                )
-            )
-            if unused_post or unused_pre:
-                names = [f"horizon {h}" for h in unused_post]
-                names += [f"placebo lag {-h}" for h in reversed(unused_pre)]
-                warnings.warn(
-                    f"HonestDiD leaves out {', '.join(names)}: estimated, but without a "
-                    f"standard error. The bounds are for the effects at horizons "
-                    f"{post_times} only (the default target averages these, and l_vec "
-                    f"has one weight for each), with pre-periods {pre_times}.",
-                    UserWarning,
-                    stacklevel=3,
                 )
 
             # Build beta_hat and sigma (diagonal - no full VCV for dCDH)
@@ -3354,6 +3385,8 @@ class HonestDiD(BaseEstimator):
                 "coefficient to compute bounds."
             )
 
+        left_out = _warn_left_out(results, list(pre_periods), list(post_periods))
+
         # Set up weighting vector and target label
         if self.l_vec is None:
             l_vec = np.ones(num_post) / num_post  # Uniform weights
@@ -3456,6 +3489,7 @@ class HonestDiD(BaseEstimator):
             target_label=target_label,
             pre_periods_used=list(pre_periods),
             post_periods_used=list(post_periods),
+            post_periods_left_out=left_out,
             original_results=results,
             survey_metadata=survey_metadata,
             df_survey=df_survey,
@@ -3728,8 +3762,8 @@ class HonestDiD(BaseEstimator):
             first_result = None
 
             for M in M_values:
-                # The coverage warning is the same at every M: issue it once
-                with _silenced(*([_WARN_COMBINED_COVERAGE] if ci_list else [])):
+                # These warnings are the same at every M: issue them once
+                with _silenced(*([_WARN_COMBINED_COVERAGE, _WARN_LEAVES_OUT] if ci_list else [])):
                     result = self.fit(results, M=M)
                 bounds_list.append((result.lb, result.ub))
                 ci_list.append((result.ci_lb, result.ci_ub))
@@ -3737,7 +3771,7 @@ class HonestDiD(BaseEstimator):
                     first_result = result
 
             if first_result is None:
-                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE):
+                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE, _WARN_LEAVES_OUT):
                     first_result = self.fit(results, M=0)
 
             # Find breakdown value
@@ -3756,6 +3790,8 @@ class HonestDiD(BaseEstimator):
                     original_se=first_result.original_se,
                     alpha=self.alpha,
                     target_label=first_result.target_label,
+                    post_periods_used=first_result.post_periods_used,
+                    post_periods_left_out=first_result.post_periods_left_out,
                 )
             )
 
@@ -4063,7 +4099,7 @@ class HonestDiD(BaseEstimator):
 
         def keeps(M: float) -> bool:
             if M not in known:
-                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE):
+                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE, _WARN_LEAVES_OUT):
                     fitted = self.fit(results, M=M)
                 known[M] = side((fitted.ci_lb, fitted.ci_ub))
             return known[M] == start

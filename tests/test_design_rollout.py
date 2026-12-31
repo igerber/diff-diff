@@ -499,11 +499,14 @@ class TestPlaceboRuns:
     def test_a_trend_fails_the_dates_check_and_few_units_the_random_check(self):
         trending = run(make_panel(slope=0.6))
         assert trending._size_checks[CS]["dates"] is False
-        few = run(make_panel(seed=5), treated_units={37: [0], 39: [1]}, n_simulations=200)
+        few = run(make_panel(seed=5), treated_units={37: [0], 39: [1, 2]}, n_simulations=200)
         assert few._size_checks[CS]["units"] is False
         assert few.size_controlled[CS] is False and np.isnan(few.mde[CS])
         text = " ".join(few.summary().split())
-        assert "2 units (in waves of 1 + 1) are treated at random" in text
+        assert "3 units (in waves of 1 + 2) are treated at random" in text
+        # Waves of one unit each: no estimate has a standard error to check.
+        with pytest.raises(ValueError, match="inference withheld.*single unit in each cohort"):
+            run(make_panel(seed=5), treated_units={37: [0], 39: [1]}, n_simulations=200)
 
     def test_non_finite_fits_are_lost(self, monkeypatch):
         """Lost dates leave every rate; more than 10% withhold the MDE and the planning."""

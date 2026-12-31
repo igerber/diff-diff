@@ -388,7 +388,6 @@ class TestPretrendPolicy:
     @pytest.mark.parametrize(
         "few, rate, advice",
         [
-            (1, "about half the time or more with 1 or 2", "is not evidence of one."),
             (2, "about half the time or more with 1 or 2", "is not evidence of one."),
             (3, "12% to 33% of the time with 3 to 5", "is weak evidence."),
             (5, "12% to 33% of the time with 3 to 5", "is weak evidence."),
@@ -400,6 +399,12 @@ class TestPretrendPolicy:
         (caution,) = pretrend_section(fit)["warnings"]
         assert caution.startswith(f"Only {few} treated or comparison units stand")
         assert rate in caution and caution.endswith(advice)
+
+    def test_event_times_of_one_treated_unit_make_the_test_inconclusive(self):
+        fit = _fit("CallawaySantAnna", make_panel({4: 40, 6: 1, 0: 60}))
+        section = pretrend_section(fit)
+        assert section["verdict"] == "inconclusive"
+        assert section["n_dropped_undefined"] == 2  # event times -5 and -4: cohort 6 alone
 
     def test_balanced_container_counts_the_balanced_cohorts(self):
         fit = _fit("CallawaySantAnna", make_panel({4: 12, 6: 90, 0: 150}))
