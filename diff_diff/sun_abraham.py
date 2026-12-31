@@ -42,6 +42,7 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
+from diff_diff.conley import _warn_negative_variance
 from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -2153,6 +2154,16 @@ class SunAbraham(BaseEstimator):
             _headline_level = next((k for k, lost in _by_level.items() if None in lost), None)
             if _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
+        if self.vcov_type == "conley":
+            _negative = [
+                f"cohort effect (g={g}, e={e})"
+                for (g, e), j in coef_index_map.items()
+                if vcov_cohort[j, j] < 0
+                and np.isnan(cohort_ses[(g, e)])
+                and (g, e) not in _lone_cells
+            ]
+            if _negative:
+                _warn_negative_variance("SunAbraham", _negative)
 
         # Run bootstrap if requested
         bootstrap_results = None

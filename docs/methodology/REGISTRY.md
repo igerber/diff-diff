@@ -752,6 +752,8 @@ where V is the VCV sub-matrix for post-treatment δ_e coefficients.
   BLAS-dependent rounding; the clamp keeps the SE finite (0 for a genuinely-zero variance)
   and deterministic across BLAS implementations, never `NaN`. No effect on any positive
   variance. Regression: `tests/test_methodology_wls_cr2.py::TestLinearRegressionFENanGuardEndToEnd`.
+  A Conley variance can be negative by more than rounding, and is not clamped then (see the
+  Conley section, Note "negative variance").
 - Wild cluster bootstrap: **not supported** — `inference="wild_bootstrap"` warns and
   falls back to analytical inference (multi-coefficient testing would require the
   joint bootstrap distribution; the 4.0 removal replaces the fallback with a raise)
@@ -9476,6 +9478,8 @@ robust default; pass `time` as a dense integer index for bit-exact R parity.
 - `conley_kernel="uniform"`: `K(u) = 1{|u| ≤ 1}`. Conley 1999 page 11; spectral window negative in regions (footnote 11).
 
 **Note (deviation / source specialization):** Conley 1999's explicitly PSD-guaranteed Bartlett formula (Eq 3.14, page 12) is the **2-D separable product window** `K(j, k) = (1 - |j|/L_M)(1 - |k|/L_N)` indexed on a lattice. The 1-D radial form on pairwise distance that diff-diff implements (matching R `conleyreg`) is a practitioner specialization that is not explicitly written in the paper and is therefore **not formally PSD-guaranteed**. We apply the same indefiniteness check to both kernels: a `UserWarning` is emitted if any meat eigenvalue is materially negative (below `-1e-12` of the largest one, for score columns of length 1).
+
+**Note (negative variance):** without that guarantee the variance of an estimate can be negative, and it then has no standard error. `TwoWayFixedEffects`, `DifferenceInDifferences` and `LinearRegression` report NaN for the standard error, t-statistic, p-value and interval, and `SunAbraham` for the standard errors of the cohort effects; the three estimators warn which estimates are affected. A variance that is negative only by rounding, up to `1e-12` of the largest entry of the covariance in units of the outcome, still counts as 0. Regression: `tests/test_conley_vcov.py::TestNegativeConleyVariance`.
 
 **Note (shared helpers):** the within-unit serial Bartlett kernel matrix construction and the finite/PSD guard are shared with the SpilloverDiD Wave E.2 follow-up survey path via `_serial_bartlett_kernel_matrix` and `_validate_meat_psd` in `conley.py`. The no-survey reference path (`_compute_conley_meat`) and the survey panel-block path (`_compute_stratified_serial_bartlett_meat`'s caller in `two_stage.py`) exercise the same kernel weights and PSD threshold (below `-1e-12` of the largest eigenvalue, for score columns of length 1); see the parallel note in the SpilloverDiD Wave E.2 follow-up section below.
 
