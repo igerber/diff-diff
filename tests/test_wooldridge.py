@@ -7611,6 +7611,22 @@ class TestCovariateMeanUncertainty:
         assert len(told) == (gap is not None)
         assert all(w.filename == __file__ for w in told)
 
+    @pytest.mark.parametrize("method", ["ols", "logit", "poisson"])
+    def test_average_that_cancels_without_covariates(self, method):
+        """The outcomes of each treated unit add up to 1 over the two treated periods."""
+        n = 80
+        unit, t = np.repeat(np.arange(n), 3), np.tile([1, 2, 3], n)
+        d = pd.DataFrame(dict(unit=unit, t=t, g=np.where(unit < n // 2, 2, 0), y=0.5))
+        up = np.random.default_rng(0).uniform(0.1, 0.4, n)[unit]
+        d["y"] += np.select([t == 2, t == 3], [up, -up], 0.0)
+        with pytest.warns(RuntimeWarning, match="the overall ATT"):
+            fit = WooldridgeDiD(method=method).fit(d, "y", "unit", "t", "g")
+        again = fit.aggregate("simple")
+        for result in (fit, again):
+            values = [result.se, result.t_stat, result.p_value, *result.conf_int]
+            assert np.isfinite(result.att) and np.isnan(values).all()
+        assert np.isfinite([cell["se"] for cell in fit.group_time_effects.values()]).all()
+
     @pytest.mark.parametrize("gap", [1.0, 0.001])
     def test_hc2_with_an_observation_that_is_fitted_exactly(self, gap):
         """A covariate that marks one row, also hidden in a near copy of another covariate."""

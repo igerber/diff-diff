@@ -225,9 +225,6 @@ class WooldridgeDiDResults(BaseResults):
     """Full vcov of all β_{g,t} coefficients (ordered same as sorted group_time_effects keys)."""
     _gt_keys: List[Tuple[Any, Any]] = field(default_factory=list, repr=False)
     """Ordered list of (g,t) keys corresponding to _gt_vcov columns."""
-    _no_slopes: List[Tuple[Any, Any]] = field(default_factory=list, repr=False)
-    """Cells whose ATT is identified while its variation with the covariates is not. Their
-    rows and columns of ``_gt_vcov`` are NaN. Empty on results pickled by 4.4.0 or earlier."""
     _df_survey: Optional[int] = field(default=None, repr=False)
     """Survey degrees of freedom for t-distribution inference."""
     _bm_per_cell_dof: Dict[Tuple[Any, Any], float] = field(default_factory=dict, repr=False)
@@ -277,6 +274,10 @@ class WooldridgeDiDResults(BaseResults):
     _lone_sides: Dict[Tuple[str, Any], LoneSide] = field(default_factory=dict, repr=False)
     """Estimates with one cluster or unit on a side, by (kind, key), including those that
     ``aggregate()`` can form. Empty on results pickled by 4.3.0 or earlier."""
+
+    _no_slopes: List[Tuple[Any, Any]] = field(default_factory=list, repr=False)
+    """Cells whose ATT is identified while its variation with the covariates is not. Their
+    rows and columns of ``_gt_vcov`` are NaN. Empty on results pickled by 4.5.0 or earlier."""
 
     # Whether the headline SE was replaced by NaN (read by the power module).
     _headline_se_withheld = False

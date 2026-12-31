@@ -133,6 +133,15 @@ def _compute_weighted_agg(
     return {"att": att, "se": se, "t_stat": t_stat, "p_value": p_value, "conf_int": conf_int}
 
 
+def _gradient_se(
+    gradient: np.ndarray, vcov: np.ndarray, gt_vcov: Optional[np.ndarray], weights: np.ndarray
+) -> float:
+    """Delta-method SE of an average of cells; NaN if ``contrast_se`` says that it cancels."""
+    if gt_vcov is not None and np.isnan(contrast_se(weights, gt_vcov)):
+        return float("nan")
+    return float(np.sqrt(max(float(gradient @ vcov @ gradient), 0.0)))
+
+
 def _covariate_mean_influence(
     effects: Sequence[Tuple[np.ndarray, np.ndarray]],
     n_rows: int,
@@ -4645,7 +4654,10 @@ class WooldridgeDiD(BaseEstimator):
         if w_total > 0 and post_keys and not n_cov_interact:
             overall_att = sum(gt_weights[k] * gt_effects[k]["att"] for k in post_keys) / w_total
             agg_grad = sum((gt_weights[k] / w_total) * gt_grads[k] for k in post_keys)
-            overall_se = float(np.sqrt(max(float(agg_grad @ vcov_se @ agg_grad), 0.0)))
+            post_weights = np.array(
+                [gt_weights[k] / w_total if k[1] >= k[0] else 0.0 for k in gt_keys_ordered]
+            )
+            overall_se = _gradient_se(agg_grad, vcov_se, gt_vcov, post_weights)
             t_stat, p_value, conf_int = safe_inference(
                 overall_att, overall_se, alpha=self.alpha, df=df_inf
             )
@@ -4995,7 +5007,10 @@ class WooldridgeDiD(BaseEstimator):
         if w_total > 0 and post_keys and not n_cov_interact:
             overall_att = sum(gt_weights[k] * gt_effects[k]["att"] for k in post_keys) / w_total
             agg_grad = sum((gt_weights[k] / w_total) * gt_grads[k] for k in post_keys)
-            overall_se = float(np.sqrt(max(agg_grad @ vcov @ agg_grad, 0.0)))
+            post_weights = np.array(
+                [gt_weights[k] / w_total if k[1] >= k[0] else 0.0 for k in gt_keys_ordered]
+            )
+            overall_se = _gradient_se(agg_grad, vcov, gt_vcov, post_weights)
             t_stat, p_value, conf_int = safe_inference(
                 overall_att, overall_se, alpha=self.alpha, df=df_inf
             )
