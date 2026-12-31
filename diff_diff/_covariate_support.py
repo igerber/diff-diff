@@ -502,8 +502,7 @@ def lone_in_mean_prediction(
         if treated_labels is not None and code in sums.index:
             # Its own treated rows: any size gives the same span
             own = (sums.index == code) * np.linalg.norm(needed.sum(axis=0))
-            if np.linalg.norm(taken.sum(axis=0)) > noise:
-                taken = np.column_stack([taken, own])
+            taken = np.column_stack([taken, own])
         # A shock ``u`` along them moves the estimate by ``sum(taken @ u)`` and adds
         # ``|taken @ u|^2`` to the sum of squared scores. The largest ratio of the squared
         # move to that is the squared length of the vector of ones within the span of ``taken``.

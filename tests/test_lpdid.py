@@ -1414,6 +1414,31 @@ class TestLPDiDLoneControlOfACity:
         res, messages = self._fit(df, absorb, cluster="office", pmd=2)
         assert not messages and res.se > 0
 
+    def test_shock_that_cancels_in_the_mean_prediction(self):
+        """The lone control at (a, b) = (0, 1) moves the predictions at (0, 1) and (1, 0) by
+        opposite amounts. Its cluster holds the first of these treated units."""
+        rng = np.random.default_rng(2)
+        cells = [(0, 0, 0, 1), (0, 0, 0, 2), (1, 1, 0, 3), (1, 1, 0, 4)]  # a, b, treated, office
+        cells += [(0, 1, 0, 0), (0, 1, 1, 0), (1, 0, 1, 5)]
+        rows = []
+        for block in range(6):
+            for i, (a, b, treated, office) in enumerate(cells):
+                unit = 10 * block + i
+                for t in range(4):
+                    fixed = (2 * block + a, 2 * block + b, 10 * block + office)
+                    rows.append((unit, t, int(treated and t >= 2), rng.normal(), *fixed))
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "a", "b", "office"])
+        res, messages = self._fit(df, ("a", "b"), cluster="office", pmd=2)
+        assert "a single 'office' cluster for some values" in messages[0]
+        for row in (_event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        # In a cluster of its own, the control's noise is in the scores with weight 1 + 1,
+        # and in the estimate with weight 0.
+        df.loc[df["unit"] % 10 == 4, "office"] += 7
+        res, messages = self._fit(df, ("a", "b"), cluster="office", pmd=2)
+        assert not messages and res.se > 0
+
     @pytest.mark.parametrize("cluster, withheld", [(None, False), (False, True)])
     def test_unit_that_is_its_own_control(self, cluster, withheld):
         """Unit 0 enters twice and is alone in its city, so it is its own only control."""
