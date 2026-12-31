@@ -232,7 +232,8 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   with covariates the levels come from the regression described in §6;
   with several cells the curve averages them and several cohorts add the cohort-share term (§6). With survey weights the analytical SE is the
   square root of the design-based variance of the once-weighted per-unit influence function plus the part its
-  residuals miss (§6), under Taylor linearization or replicate weights (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
+  residuals miss (§6), under Taylor linearization or replicate weights, with the control mean's part from a
+  jackknife (§6) (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
   support across cohorts raise `NotImplementedError` (support-aware aggregation is deferred).
 
 ### 5.2 Continuous treatment: parametric (B-spline sieve)
@@ -411,8 +412,7 @@ separate plug-in term for each such unit: its exact loading on each target (the 
 target with respect to its outcome change) times an error SD pooled from the cell's other treated
 units, or, when they leave fewer than 20 effective residual degrees of freedom (fewer when a few units
 carry most of the sampling weight), from its controls (the SD is
-divided by the square root of the unit's weight under precision or frequency weights), times the factor the survey design gives one
-unit's independent error (1 without a design). With several post-treatment cells the unit's terms
+divided by the square root of the unit's weight under precision or frequency weights). With several post-treatment cells the unit's terms
 are added in absolute value, a bound for any correlation of its errors across them. The analytical
 variance adds the squared terms; the multiplier bootstrap adds one normal draw per unit. The term
 assumes homoskedastic errors, and intervals that rest on the unit assume its error is close to normal
@@ -420,12 +420,10 @@ assumes homoskedastic errors, and intervals that rest on the unit assume its err
 cells as independent. A dose a rounding distance from a populated level is pooled with it (the
 solve drops that direction), and a frequency weight above 1 is several observations, so neither is
 fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each
-ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit; a unit whose design factor is zero (a census or certainty stratum, under `remove` / `certainty` or
-with no singleton stratum) gets no term. Under `lonely_psu="adjust"` with singleton strata the
-grand-mean centering gives such a unit a small positive factor, and its term is added with it. With strata, a
+ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit. All this is for fits without a design or with weights only. With strata, a
 finite-population correction, PSUs or replicate weights the dose targets use the missing design variance of the
-next section but one instead. Under PSU clustering or replicate weights the overall ATT and the event study of a
-cohort's only treated unit get no term, and those standard errors are usually understated. The fit warns in every
+next section but one instead, and the overall ATT and the event study of a cohort's only treated unit have NaN
+inference (see the jackknife below). The fit warns in every
 case. See REGISTRY § ContinuousDiD Note #14.
 
 ### Doses where a few units determine the curve (library rule)
@@ -454,11 +452,33 @@ how much of the design variance the residuals leave out. The errors are pooled o
 or over treated and control units together when the treated ones have too few degrees of freedom. The part also
 covers units the regression fits exactly; when nothing estimates their error variance, the inference of
 ATT(d), ACRT(d) and ACRT^{glob} is NaN. In simulations the 95% interval of ATT(d) at the largest dose covers
-the true value in 92-95% of samples, against 52-76% before. The part assumes the same error variance at all
+the true value in 93-96% of samples, against 52-76% before. The part assumes the same error variance at all
 doses, so intervals at the highest doses are still too narrow when the noise is larger there. When
 nothing in the data estimates the shared shock (as many treated PSUs as basis functions, one dose each, and all
 controls in one certainty PSU), the inference of the curve and ACRT^{glob} is NaN with a warning. See REGISTRY
 § ContinuousDiD Note #20.
+
+### The overall ATT and the event study under strata, PSUs or replicate weights (library rule)
+
+These targets are averages of weighted treated minus control means. The linear design variance uses deviations from
+those means. When one PSU holds most of the weight of a side, the mean follows it and its shock hardly reaches the
+standard error; in a PSU with treated and control units the two sides can also cancel. The library computes the
+estimates again without one PSU at a time, the other PSUs of its stratum taking its weight, and builds the variance
+from the changes (a stratified delete-one-PSU jackknife; Karim, Nielsen, MacKinnon and Webb 2026 without strata). With
+replicate weights the means are computed again in each replicate. No refit is needed, since both work from PSU totals.
+Replicate weights on another scale than the full weights are first divided by their average total relative to the full
+weights, for every target, so `replicate_scale` must not correct for such a factor.
+With 16 of 20 treated units in one PSU the 95% interval of the overall ATT covers the true value in 95% of samples,
+against 72% with the linear variance; in ordinary designs the two are close.
+
+ATT(d) and, on a discrete treatment, ACRT(d_1) and ACRT^{glob} use the control mean, whose change enters in the same
+way. With one dose level ATT(d) is the overall ATT and has its standard error. A mean that is gone without one sampling
+unit has no such variance: the inference of the overall ATT and of the event-study bins that use it is NaN with a
+warning. This is the case for a cohort with a single treated unit, for a side of a cell in one PSU, and when a
+replicate gives one side of a cell no weight. The event-study standard errors differ from `CallawaySantAnna`'s default
+ones. They equal its `vcov_type="jackknife", cluster=` ones for PSUs without strata, equal weights, no anticipation and
+the same estimated cells, when leaving out a PSU removes none of them; that option takes no survey design. The dose-mix term of ACRT^{glob} is still linear. See REGISTRY
+§ ContinuousDiD Note #21.
 
 ### Cells whose treated-side variance is not identified (library rule)
 
@@ -472,12 +492,11 @@ and warns once. On a discrete treatment the same holds for the units at one dose
 the targets that depend on that level's coefficient lose their inference: ATT(d_j), ACRT(d_j),
 ACRT(d_{j+1}) and, unless its weight on that level cancels, ACRT^{glob}. The overall ATT and the
 event study keep their standard errors, since their treated score is centered over the whole cell.
-The rule covers only full concentration: when one PSU holds most, but not all, of a cohort's or a
-level's treated weight, the standard errors that remain are finite but understated (issue #1015).
-Treated units in a certainty or full-census stratum are exempt, and a single treated unit is the
-exact-fit case above (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
+The rule covers only full concentration; when one PSU holds most of the weight, the two preceding
+sections apply. Treated units in a certainty or full-census stratum are exempt. A cohort's only treated unit
+is covered by the preceding section, and a single unit at a dose by the added variance of the one before it. The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
 where the units that carry the curve at some doses all come from one PSU, is covered by the added variance of
-the previous section (Note #20).
+that section (Note #20).
 
 ### Covariate-adjusted targets the controls do not identify (library rule)
 

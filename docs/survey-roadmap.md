@@ -26,7 +26,7 @@ companion.
 | SunAbraham | Full | Bootstrap via Rao-Wu rescaled |
 | BaconDecomposition | Diagnostic | Weighted descriptives only, no inference |
 | TripleDifference | Full | Regression, IPW, and DR methods with TSL on IFs |
-| ContinuousDiD | Full | Weighted B-spline OLS + TSL; bootstrap via multiplier at PSU |
+| ContinuousDiD | Full | Weighted B-spline OLS + TSL, delete-one-PSU jackknife for the overall ATT and event study; bootstrap via multiplier at PSU |
 | EfficientDiD | Full | No-cov and DR covariate paths both survey-weighted; bootstrap via multiplier at PSU |
 
 ### Phase 4: Complex Estimators + Weighted Logit

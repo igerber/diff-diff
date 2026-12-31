@@ -267,7 +267,7 @@ column lookup.
 | TripleDifference (staggered mode) | yes (`cluster=` raises; bootstrap required) | per-unit IF; no cluster fields | accepted explicit no-op | b |
 | LWDiD | yes | HC1 on the collapsed unit cross-section (n_obs = n_units); `cluster_name=None` | accepted explicit no-op | b |
 | HeterogeneousAdoptionDiD | yes | HC1/CCT on unit-level first differences; `cluster_name=None` | accepted explicit no-op | b |
-| ContinuousDiD | no | per-unit IF; no cluster fields | - | d |
+| ContinuousDiD | no | per-unit IF (with strata, FPC, PSUs or replicate weights a delete-one-PSU jackknife for the overall ATT and event study); no cluster fields | - | d |
 | DurationDiD | no | unit-history bootstrap; no cluster fields | - | d |
 | SyntheticDiD, SyntheticControl, TROP, ChangesInChanges | no | native variance methods | - | d |
 | DifferenceInDifferences | yes (`unit` optional) | HC1 (2x2 stays HC-robust by spec) | plain HC (= default) | n/a |

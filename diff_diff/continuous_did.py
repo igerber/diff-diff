@@ -106,6 +106,7 @@ _ES_PAYLOAD_KEYS = (
     "w_treated_arr",
     "control_variance_unidentified",
     "treated_variance_unidentified",
+    "treated_mean_unidentified",
     "missing_error_es_units",
     "missing_error_es_load",
     "missing_error_es_unidentified",
@@ -211,7 +212,6 @@ def _control_design_info(
     return {
         "psu": psu,
         "known_zero": known_zero,
-        "error_factor": _missing_error_factor(unit_resolved),
         "weight_type": unit_resolved.weight_type,
         # Such designs get the leverage correction (Note #18), others the
         # missing design variance (Note #20).
@@ -220,52 +220,13 @@ def _control_design_info(
     }
 
 
-def _missing_error_factor(unit_resolved: "ResolvedSurveyDesign") -> Optional[np.ndarray]:
-    """Per-unit squared design factor ``c_i^2`` for a missing unit error.
-
-    The variance the TSL and survey-bootstrap routes give an independent
-    error in one unit's score, per unit of its squared loading: ``1 - f_h``
-    in a stratum of ``n_h >= 2`` units (the meat's ``n_h / (n_h - 1)`` cancels
-    the centering), 0 in a singleton stratum under ``remove`` / ``certainty``,
-    and under ``adjust`` - where singletons are centred at the grand mean of
-    all ``n`` scores - ``(1 - 1/n)^2 + (S - 1)/n^2`` for a singleton and
-    ``(1 - f_h) + S/n^2`` for the others (``S`` singleton strata). Counts use
-    every unit of the variance design, zero-weight units included. None under
-    PSU clustering or replicate weights, where no such term is added. Used for
-    the overall ATT and the event study of a lone treated unit, and without
-    strata or an FPC also for the dose targets. REGISTRY ContinuousDiD Note #14.
-    """
-    if unit_resolved.uses_replicate_variance or unit_resolved.psu is not None:
-        return None
-    n = len(unit_resolved.weights)
-    strata, fpc = unit_resolved.strata, unit_resolved.fpc
-
-    def _fraction(n_h: int, pop: Optional[float]) -> float:
-        # An FPC below the sample size is rejected by the survey variance code.
-        return min(n_h / pop, 1.0) if pop is not None and pop >= n_h else 0.0
-
-    if strata is None:
-        f = _fraction(n, float(fpc[0]) if fpc is not None else None)
-        return np.full(n, 1.0 - f)
-    labels, inverse, counts = np.unique(strata, return_inverse=True, return_counts=True)
-    adjust = unit_resolved.lonely_psu == "adjust"
-    n_single = int(np.sum(counts < 2)) if adjust else 0
-    out = np.zeros(n)
-    for k in range(len(labels)):
-        mask_h = inverse == k
-        if counts[k] < 2:
-            if adjust:
-                out[mask_h] = (1.0 - 1.0 / n) ** 2 + (n_single - 1) / n**2
-            continue
-        f_h = _fraction(int(counts[k]), float(fpc[mask_h][0]) if fpc is not None else None)
-        out[mask_h] = 1.0 - f_h + n_single / n**2
-    return out
-
-
 # Rounding allowance, in ulps, when replicate ratios are compared for equality.
 _REP_RATIO_ULPS = 64
-# Numbers held at once while a cohort's missing design variance is summed.
+# Numbers held at once while a design's variance is summed.
 _DESIGN_BLOCK = 2**24
+#: A side of a cell with at most this share of its weight outside one sampling unit
+#: rests on that unit alone (REGISTRY ContinuousDiD Note #21).
+_SIDE_LOST = 1e-9
 
 
 class _DesignRoot:
@@ -332,7 +293,8 @@ class _DesignRoot:
         d = self._resolved
         rep = d.replicate_weights
         assert rep is not None
-        valid = np.max(rep, axis=0) > 0
+        # A column that is positive only on units of zero full weight is no replicate.
+        valid = self._effective()
         if int(valid.sum()) < 2:
             return np.zeros((0, len(idx)))
         factors = _replicate_term_factors(d, valid, d.n_replicates)
@@ -372,10 +334,72 @@ class _DesignRoot:
         lay = self._taylor()
         n_psu = len(lay["stratum"])
         totals = _group_sums(lay["codes"][idx], X, n_psu)
+        return self._centred(totals) * lay["root"][:, np.newaxis]
+
+    def _centred(self, totals: np.ndarray) -> np.ndarray:
+        """PSU totals less their stratum's mean, or all PSUs' under ``adjust``."""
+        lay = self._taylor()
         centre = _group_sums(lay["stratum"], totals, len(lay["n_h"])) / lay["n_h"][:, np.newaxis]
         centre = centre[lay["stratum"]]
-        centre[lay["single"]] = np.sum(totals, axis=0) / n_psu
-        return (totals - centre) * lay["root"][:, np.newaxis]
+        centre[lay["single"]] = np.sum(totals, axis=0) / len(totals)
+        return totals - centre
+
+    def _effective(self) -> np.ndarray:
+        """The replicate columns that give some unit of the sample a weight."""
+        rep = self._resolved.replicate_weights
+        assert rep is not None
+        has_weight = self._resolved.weights > 0
+        return np.max(rep, axis=0, where=has_weight[:, np.newaxis], initial=0.0) > 0
+
+    def _contributing(self) -> np.ndarray:
+        """The replicate columns that enter the variance: a weight and a positive scale."""
+        d = self._resolved
+        every = np.ones(d.n_replicates, dtype=bool)
+        factors = _replicate_term_factors(d, every, d.n_replicates)
+        return self._effective() & np.all([np.asarray(f) > 0 for f in factors], axis=0)
+
+    def changed_totals(self, X: np.ndarray) -> np.ndarray:
+        """Column sums of ``X`` in the samples whose spread is the variance.
+
+        ``X`` has one row per unit of the fit and carries the full weights. Taylor
+        designs: one row per PSU, which is left out while the other PSUs of its stratum
+        take its weight (under ``adjust`` a PSU alone in its stratum is replaced by the
+        average PSU). Replicate designs: one row per contributing replicate.
+        """
+        d = self._resolved
+        if d.uses_replicate_variance:
+            rep = d.replicate_weights
+            assert rep is not None
+            if d.combined_weights:
+                w = d.weights[: len(X), np.newaxis]
+                X = np.divide(X, w, out=np.zeros_like(X), where=w > 0)
+            return (rep[: len(X)].T @ X)[self._contributing()]
+        lay = self._taylor()
+        totals = _group_sums(lay["codes"][: len(X)], X, len(lay["stratum"]))
+        n_h = lay["n_h"][lay["stratum"]]
+        step = np.where(n_h > 1, n_h / np.maximum(n_h - 1, 1), 1.0)
+        return np.sum(X, axis=0) - step[:, np.newaxis] * self._centred(totals)
+
+    def contrast_rows(self, C: np.ndarray) -> np.ndarray:
+        """Rows whose sum of squares is the variance, from the changes of the targets.
+
+        ``C`` holds, per row of ``changed_totals``, the target in that sample less its
+        full-sample value. For a target linear in the totals these are the rows of
+        ``rows``. A PSU the design treats as fixed adds nothing, whatever its change.
+        """
+        d = self._resolved
+        if d.uses_replicate_variance:
+            valid = self._contributing()
+            if not len(C):
+                return C
+            C = C - _replicate_center(C, d, valid, 0.0)
+            for f in _replicate_term_factors(d, valid, d.n_replicates):
+                C = C * np.sqrt(f)[:, np.newaxis]
+            return C
+        lay = self._taylor()
+        n_h = lay["n_h"][lay["stratum"]]
+        size = lay["root"] * np.where(n_h > 1, (n_h - 1) / n_h, 1.0)
+        return np.where(size[:, np.newaxis] > 0, -size[:, np.newaxis] * C, 0.0)
 
     def sampling_units(self) -> np.ndarray:
         """A code per unit, equal for units that are always sampled together.
@@ -407,11 +431,185 @@ class _DesignRoot:
         return self._codes
 
 
+def _replicate_scale_of_weights(unit_resolved: "ResolvedSurveyDesign") -> float:
+    """The replicates' average total weight relative to the full weights' total.
+
+    1 for JK1, JKn and balanced BRR weights on the scale of the full weights, and exactly
+    1 when the ratio is 1 up to rounding. Only replicates that enter the variance count.
+    Totals, not the units' ratios: a unit of tiny full weight can have a huge one.
+    REGISTRY ContinuousDiD Note #21.
+    """
+    d = unit_resolved
+    rep = d.replicate_weights
+    assert rep is not None
+    use = _DesignRoot(d)._contributing()
+    w = d.weights
+    top = float(np.max(w))
+    if not use.any() or not top > 0:
+        return 1.0
+    size = float(np.max(rep[:, use]))
+    of_unit = (w > 0).astype(float) if d.combined_weights else w / top
+    # Per column first: a column that does not count may be on any scale.
+    totals = np.array([of_unit @ (rep[:, j] / size) for j in np.flatnonzero(use)])
+    ratio = float(np.mean(totals) / np.sum(w / top))
+    scale = ratio * (size / top if d.combined_weights else size)
+    if not (np.isfinite(scale) and scale > 0) or abs(scale - 1.0) <= 1e-12:
+        return 1.0
+    return scale
+
+
 def _group_sums(codes: np.ndarray, X: np.ndarray, n_groups: int) -> np.ndarray:
     """Column sums of ``X`` per group, as an ``n_groups x k`` matrix."""
     n = len(codes)
     member = sparse.csr_matrix((np.ones(n), (codes, np.arange(n))), shape=(n_groups, n))
     return np.asarray(member @ X)
+
+
+def _column_norms(rows: np.ndarray) -> np.ndarray:
+    """Euclidean norm of each column, NaN where an entry is not finite."""
+    top = np.max(np.abs(rows), axis=0, initial=0.0)
+    ok = np.isfinite(top)
+    unit = np.where(ok & (top > 0), top, 1.0)
+    with np.errstate(invalid="ignore"):
+        return np.where(ok, unit * np.linalg.norm(rows / unit, axis=0), np.nan)
+
+
+def _rests_on_one_unit(design: Dict[str, Any], idx: np.ndarray, w: np.ndarray) -> bool:
+    """Whether the units ``idx`` have no weight to speak of without one sampling unit.
+
+    ``w`` are their (positive) weights. A sampling unit the design treats as fixed (a
+    certainty or census stratum) is never left out. For replicate weights only units
+    that all move together count here; ``_jackknife_means`` checks each replicate.
+    """
+    if len(idx) == 0 or bool(np.all(design["known_zero"][idx])):
+        return False
+    if _shares_one_sampling_unit(design, idx):
+        return True
+    if design.get("rep_weights") is not None:
+        return False
+    codes = pd.factorize(design["root"].sampling_units()[idx])[0]
+    mass = np.bincount(codes, weights=w)
+    top = int(np.argmax(mass))
+    if bool(np.all(design["known_zero"][idx[codes == top]])):
+        return False
+    # Summed without the largest unit: a difference of totals would only be rounding.
+    return float(np.sum(w[codes != top])) <= _SIDE_LOST * float(mass[top])
+
+
+def _jackknife_means(
+    design: Dict[str, Any],
+    gt_results: Dict[Tuple, Dict],
+    infos: Dict[Tuple, Dict],
+    cell_weights: Dict[Tuple, float],
+    unit_cohorts: np.ndarray,
+    unit_weights: np.ndarray,
+) -> Optional[Dict[str, Any]]:
+    """Jackknife standard errors of the overall ATT and the event-study bins.
+
+    Each is an average of treated minus control means, by cohort mass. It is computed
+    again in every sample of ``_DesignRoot.changed_totals``: without one PSU, or under
+    one replicate. Unlike the linear score, this counts the whole move of a mean that
+    rests mostly on one PSU. Doses play no part. REGISTRY ContinuousDiD Note #21.
+
+    Returns ``overall`` and ``event_study`` (by relative period), NaN where a
+    contributing replicate leaves out a side of a cell; ``lost``, those cells with the
+    number of such replicates for the treated and the control side; and
+    ``control_excess``, per cohort of the overall ATT the change of its average control
+    mean in each sample beyond the linear one. ``None`` (which tests and benchmarks
+    patch in) leaves the linear standard errors in place.
+    """
+    root = design["root"]
+    n = len(unit_cohorts)
+    cohorts = list(dict.fromkeys(g for g, _ in gt_results))
+    member = np.column_stack([np.where(unit_cohorts == g, unit_weights, 0.0) for g in cohorts])
+    mass = dict(zip(cohorts, member.sum(axis=0)))
+    changed_mass = dict(zip(cohorts, root.changed_totals(member).T))
+    n_rows = len(changed_mass[cohorts[0]])
+    kept = None
+    if design.get("rep_weights") is not None:
+        # Each replicate's total weight relative to the full one: a side is lost when it
+        # has no weight next to the rest of its own replicate, whatever the column's scale.
+        kept = root.changed_totals(unit_weights[:, np.newaxis])[:, 0] / np.sum(unit_weights)
+
+    change: Dict[Tuple, np.ndarray] = {}
+    lost: Dict[Tuple, Tuple[int, int]] = {}
+    excess: Dict[Any, np.ndarray] = {}
+    # Four columns per cell, and a few arrays of that size at once.
+    step = max(1, _DESIGN_BLOCK // (16 * max(n, n_rows, 1)))
+    for g in cohorts:
+        own = [
+            gt
+            for gt, r in gt_results.items()
+            if gt[0] == g and infos.get(gt) and not r.get("_is_reference_cell", False)
+        ]
+        in_overall = [gt for gt in own if cell_weights.get(gt, 0.0) > 0]
+        for start in range(0, len(own), step):
+            block = own[start : start + step]
+            X = np.zeros((n, 4 * len(block)))
+            for k, gt in enumerate(block):
+                info = infos[gt]
+                treated, control = info["treated_indices"], info["control_indices"]
+                w_t = info["w_treated_arr"]
+                X[treated, 4 * k] = w_t * (
+                    info["delta_y_treated"] - info["att_glob"] - info["mu_0"]
+                )
+                X[treated, 4 * k + 1] = w_t
+                X[control, 4 * k + 2] = info["ee_control"]
+                X[control, 4 * k + 3] = info["w_control_arr"]
+            T = root.changed_totals(X)
+            for k, gt in enumerate(block):
+                s_t, w_t, s_c, w_c = T[:, 4 * k : 4 * k + 4].T
+                full_t, full_c = infos[gt]["w_treated"], infos[gt]["w_control"]
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                    control_change = s_c / w_c
+                    change[gt] = s_t / w_t - control_change
+                    if gt in in_overall:
+                        part = (control_change - s_c / full_c) / len(in_overall)
+                        excess[g] = excess.get(g, 0.0) + part
+                if kept is not None:
+                    gone = (
+                        int(np.sum(w_t <= _SIDE_LOST * kept * full_t)),
+                        int(np.sum(w_c <= _SIDE_LOST * kept * full_c)),
+                    )
+                    if any(gone):
+                        lost[gt] = gone
+
+    still = np.zeros(n_rows)
+
+    def standard_error(cells: Dict[Any, List[Tuple]]) -> float:
+        """Of the average, by mass, of each cohort's equal-weight mean over its cells."""
+        if any(gt in lost for own in cells.values() for gt in own):
+            return float("nan")
+        level = {
+            g: float(np.mean([gt_results[gt]["att_glob"] for gt in own]))
+            for g, own in cells.items()
+        }
+        # Relative to one cohort, so that equal cohorts leave no rounding.
+        base = level[next(iter(cells))]
+        total = sum(mass[g] for g in cells)
+        contrast = np.zeros(n_rows)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            changed_total = np.sum([changed_mass[g] for g in cells], axis=0)
+            for g, own in cells.items():
+                share = changed_mass[g] / changed_total
+                moved = np.mean([change.get(gt, still) for gt in own], axis=0)
+                contrast += share * moved + (share - mass[g] / total) * (level[g] - base)
+            return float(_column_norms(root.contrast_rows(contrast[:, np.newaxis]))[0])
+
+    overall: Dict[Any, List[Tuple]] = {}
+    for gt, w in cell_weights.items():
+        if w > 0:
+            overall.setdefault(gt[0], []).append(gt)
+    bins: Dict[Any, Dict[Any, List[Tuple]]] = {}
+    for gt in gt_results:
+        if mass[gt[0]] > 0:
+            bins.setdefault(gt[1] - gt[0], {})[gt[0]] = [gt]
+    return {
+        "overall": standard_error(overall) if overall else float("nan"),
+        "event_study": {e: standard_error(cells) for e, cells in bins.items()},
+        "lost": lost,
+        "control_excess": excess,
+    }
 
 
 def _error_components(
@@ -1899,6 +2097,8 @@ def _accumulate_withhold(withhold: Dict[str, Any], info: Dict[str, Any]) -> None
     treated_exposure = info.get("treated_exposure")
     if treated_exposure is not None:
         _fold_exposure(withhold, treated_exposure)
+    if info.get("treated_mean_unidentified", False):  # Note #21
+        withhold["att"] = True
 
 
 def _build_continuous_aggregation_kit(
@@ -1978,6 +2178,12 @@ def _build_continuous_aggregation_kit(
         # unit_first_panel_row, matching the design they stored.
         "design_unit_rows": None if is_bootstrap else design_unit_rows,
         "has_post_cells": has_post_cells,
+        # Jackknife standard errors by relative period (REGISTRY ContinuousDiD Note
+        # #21). Read with .get: older kits, and fits without such a design, use the
+        # linear ones.
+        "event_study_jackknife": (
+            None if is_bootstrap else (precomp.get("jackknife") or {}).get("event_study")
+        ),
         # Largest |outcome| per cell, for the rounding-level SE screen.
         "outcome_scales": None if is_bootstrap else cell_scales,
         "survey_df": survey_df,
@@ -2103,7 +2309,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         weights the analytical SE is the square root of the design-based variance
         of the survey-weighted per-unit influence function (Taylor linearization
         or replicate weights), plus, unless the design has weights only, the part
-        its residuals miss (REGISTRY Note #20).
+        its residuals miss (REGISTRY Note #20), with a jackknife for the control
+        mean (Note #21).
         Multi-cohort fits must share the same dose support across cohorts (else
         ``NotImplementedError``); an off-support ``dvals`` value raises
         ``ValueError``. On the default spline path cohorts may differ in dose
@@ -2282,6 +2489,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             the spline knots and the default dose grid. The fit raises when no
             cohort has a valid cell.
         UserWarning
+            When the replicate weights of a JK1 or JKn design with a
+            ``replicate_scale`` are, on average, more than 10% off the scale of
+            the full weights. They are put on that scale for every fit, so
+            ``replicate_scale`` must not correct for it (REGISTRY ContinuousDiD
+            Note #21).
+        UserWarning
             When, on a discrete dose, a cohort treated after the panel ends has
             no unit with positive survey weight at some dose level: its
             pre-treatment effects are left out of the event study.
@@ -2312,6 +2525,15 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             it does. Treated units in a certainty or full-census stratum are
             exempt. See REGISTRY ContinuousDiD Note #15.
         UserWarning
+            With strata, an FPC, PSUs or replicate weights, when the mean of a
+            ``(g, t)`` cell's treated or control units is gone without one
+            sampling unit: a cohort has a single treated unit, one PSU holds all
+            the weight of a side, or a replicate gives a side no weight. The
+            overall ATT and the event-study bins that use the cell get NaN
+            inference (and, for the control side, ATT(d) and the ACRT that uses
+            the control mean); estimates are kept. See REGISTRY ContinuousDiD
+            Note #21.
+        UserWarning
             On the spline path, when a contributing cohort's doses cover so
             small a share of the pooled range (about 1% or less under the
             default cubic) that the solver can fit only a lower-order curve:
@@ -2330,14 +2552,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             unit above the highest interior knot). Its residual is zero, so the
             standard errors add a model-based variance for its error, pooled
             from the cell's other treated units or else its controls (and for a
-            cohort's only treated unit, in the overall ATT and the event study).
+            cohort's only treated unit, in the overall ATT and the event study of a
+            fit without a design or with weights only).
             The warning says when nothing estimates that variance (every dose
             target of the cell gets NaN inference, and the overall ATT for a
-            cohort's only treated unit), when the unit is also a
-            not-yet-treated control (that covariance is not included), and
-            when PSU clustering or replicate weights leave the variance out of
-            the overall ATT and event study of a cohort's only treated unit
-            (those standard errors are usually understated).
+            cohort's only treated unit), and when the unit is also a
+            not-yet-treated control (that covariance is not included).
             See REGISTRY ContinuousDiD Notes #14 and #20.
         UserWarning
             Under a survey design with PSUs or replicate weights, when nothing
@@ -2981,6 +3201,31 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     _design_rows,
                     unit_weights=precomp.get("unit_survey_weights"),
                 )
+            if _unit_resolved_shared.uses_replicate_variance:
+                # Replicate weights on the scale of the full weights, for every
+                # variance of the fit and of ``aggregate()`` (Note #21).
+                _rep_scale = _replicate_scale_of_weights(_unit_resolved_shared)
+                if _rep_scale != 1.0:
+                    resolved_survey, _unit_resolved_shared = (
+                        dataclasses.replace(
+                            r, replicate_weights=np.asarray(r.replicate_weights) / _rep_scale
+                        )
+                        for r in (resolved_survey, _unit_resolved_shared)
+                    )
+                    if (
+                        resolved_survey.replicate_scale is not None
+                        and resolved_survey.replicate_method in ("JK1", "JKn")
+                        and abs(_rep_scale - 1.0) > 0.1
+                    ):
+                        warnings.warn(
+                            "The replicate weights add up to "
+                            f"{_rep_scale:.4g} times the full weights on average and were "
+                            "divided by that factor. If replicate_scale was chosen to "
+                            "correct for it, remove that correction: it would now be "
+                            "applied twice.",
+                            UserWarning,
+                            stacklevel=2,
+                        )
             _warn_lonely_implicit_psu(_unit_resolved_shared)
         precomp["control_design"] = _control_design_info(_unit_resolved_shared)
 
@@ -3386,6 +3631,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     )
                     for g_m, own in by_cohort.items()
                 }
+                # The means and their averages by jackknife (Note #21).
+                self._attach_jackknife(precomp, gt_results, gt_bootstrap_info, cell_weights)
 
             # 5. Bootstrap / Analytical SE
             if self.n_bootstrap > 0:
@@ -3606,6 +3853,12 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # the fit has already warned).
         if len(post_gt) > 0:
             es_returnable = self.n_bootstrap == 0 or event_study_effects is not None
+
+            def _reported(gt: Tuple) -> bool:
+                """Whether the cell enters a target the fit can return."""
+                early = self.anticipation > 0 and gt[1] - gt[0] < -self.anticipation
+                return gt in post_gt or (es_returnable and not early)
+
             flagged = []
             for g_c, t_c in sorted(gt_results):
                 if not gt_bootstrap_info.get((g_c, t_c), {}).get(
@@ -3681,12 +3934,55 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "and for the overall ACRT when it does (a dose level alone does "
                     "not withhold the overall ATT or the event-study bins)"
                 )
+            m_cells = [
+                (_native(gt[0]), _native(gt[1]))
+                for gt in sorted(gt_results)
+                if gt_bootstrap_info.get(gt, {}).get("treated_mean_unidentified", False)
+                and _reported(gt)
+            ]
+            if m_cells:
+                t_parts.append(
+                    f"in (g, t) cell(s) {m_cells} one sampling unit (a single treated unit, "
+                    "or a PSU) holds all the treated weight, so that nothing is left "
+                    "without it; inference is NaN for the overall ATT when a "
+                    "post-treatment cell is affected (and for ATT(d) and ACRT(d) where "
+                    "they are multiples of it), and for the event-study bins containing "
+                    "these cells"
+                )
             if t_parts:
                 warnings.warn(
                     f"{type(self).__name__}: the treated-side variance is not "
-                    f"identified: {'; and '.join(t_parts)}. A shock shared by that "
-                    "PSU never reaches the variance, because the treated scores are "
-                    "centered within those units. Point estimates are kept.",
+                    f"identified: {'; and '.join(t_parts)}. The variance cannot show a "
+                    "shock that those units share. Point estimates are kept.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+            lost = {}
+            for gt, (no_t, no_c) in sorted(
+                (precomp.get("jackknife") or {}).get("lost", {}).items()
+            ):
+                if gt_bootstrap_info[gt]["treated_mean_unidentified"]:
+                    no_t = 0  # said above
+                if (no_t or no_c) and _reported(gt):
+                    lost[_native(gt[0]), _native(gt[1])] = (no_t, no_c)
+            if lost:
+                where = "; ".join(
+                    f"{gt}: "
+                    + " and ".join(
+                        f"no {side} unit in {k} replicate(s)"
+                        for side, k in zip(("treated", "control"), sides)
+                        if k
+                    )
+                    for gt, sides in lost.items()
+                )
+                warnings.warn(
+                    f"{type(self).__name__}: some replicate weights leave out a whole side of "
+                    f"a (g, t) cell ({where}). Such a replicate has no estimate for the cell, "
+                    "so inference is NaN for the overall ATT when a post-treatment cell is "
+                    "affected, for the event-study bins containing these cells, and, where "
+                    "the controls are left out, for ATT(d) and the ACRT that uses the control "
+                    "mean. Point estimates are kept (REGISTRY ContinuousDiD Note #21).",
                     UserWarning,
                     stacklevel=2,
                 )
@@ -3695,10 +3991,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # units, doses and weights are the same in all its cells). Their
             # error enters through a plug-in variance (REGISTRY ContinuousDiD
             # Note #14) or, for the dose targets under strata, an FPC, PSUs or
-            # replicate weights, the missing design variance (Note #20). PSU and
-            # replicate designs have no term for a lone unit's overall ATT.
-            design_info = precomp.get("control_design")
-            no_term = design_info is not None and design_info.get("error_factor") is None
+            # replicate weights, the missing design variance (Note #20).
             missing_of = precomp.get("design_missing")
             n_g = len(dvals)
             exact_doses: Dict[Any, List[float]] = {}
@@ -3750,9 +4043,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 lone_ok = (
                     lone
                     and not (unid_any and unid[0])
-                    and (
-                        no_term or bool(load is not None and len(load) and np.any(load[:, 0] != 0))
-                    )
+                    and bool(load is not None and len(load) and np.any(load[:, 0] != 0))
                 )
                 if lone and post and not lone_ok and cell_info.get("exact_fit_exempt"):
                     exempt.add(g_n)
@@ -3852,19 +4143,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     targets.append(
                         f"the event-study bins they enter (cohort(s) {sorted(lone_event_study)})"
                     )
-                if no_term:
-                    parts.append(
-                        "cohorts with a single treated unit in total also leave its own "
-                        f"sampling variance out of the standard errors of {' and '.join(targets)}"
-                    )
-                else:
-                    parts.append(
-                        "cohorts with a single treated unit in total have a zero "
-                        "binarized-ATT score; a model-based variance for that unit's error "
-                        f"is added to the standard errors of {' and '.join(targets)} "
-                        "(their intervals assume that error is close to normal)"
-                    )
-            if also_control and (imputed or (not no_term and (lone_overall or lone_event_study))):
+                parts.append(
+                    "cohorts with a single treated unit in total have a zero "
+                    "binarized-ATT score; a model-based variance for that unit's error "
+                    f"is added to the standard errors of {' and '.join(targets)} "
+                    "(their intervals assume that error is close to normal)"
+                )
+            if also_control and (imputed or lone_overall or lone_event_study):
                 parts.append(
                     "under control_group='not_yet_treated' such a unit is also a control "
                     "in earlier cells; the covariance with its control role is not included"
@@ -4614,7 +4899,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         (b) every positive-weight control lies in one PSU or, on a
         replicate-weight design, every positive-weight control carries the same
         replicate ratios (each replicate keeps or drops them together, so their
-        centered scores cancel in every replicate). Cells whose
+        centered scores cancel in every replicate), or one PSU holds all but a
+        rounding share of their weight (Note #21). Cells whose
         positive-weight controls all sit in known-zero-variance strata
         (certainty / census) are exempt, and so is the universal-base
         reference cell (Delta Y is identically 0 there).
@@ -4647,11 +4933,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             flag = len(ctrl) <= 1
             if design is not None:
                 flag = flag or _shares_one_sampling_unit(design, ctrl)
+                if not flag and not design["weights_only"] and w_control is not None:
+                    flag = _rests_on_one_unit(design, ctrl, w_control[pos])
                 # The known-zero exemption also clears a single control.
                 if len(ctrl) > 0 and bool(np.all(design["known_zero"][ctrl])):
                     flag = False
         if not flag:
             return False, none_exposed
+        return True, self._control_exposure(rank_dropped, dPsi_eval, const)
+
+    def _control_exposure(
+        self, rank_dropped: bool, dPsi_eval: np.ndarray, const: Optional[np.ndarray] = None
+    ) -> Dict[str, Any]:
+        """The dose targets a cell's control mean enters (``_control_variance_rule``)."""
+        n_grid = dPsi_eval.shape[0]
         if const is not None:
             acrt_d_exp = const[2 + n_grid :] != 0
             acrt_glob_exp = bool(const[1])
@@ -4664,7 +4959,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         else:
             acrt_d_exp = np.zeros(n_grid, dtype=bool)
             acrt_glob_exp = False
-        return True, {
+        return {
             "att_d": np.ones(n_grid, dtype=bool),
             "acrt_d": acrt_d_exp,
             "acrt_glob": acrt_glob_exp,
@@ -4778,7 +5073,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         discrete treatment, of one dose level - lies in one PSU or carries the
         same replicate ratios, that sampling unit's score total is zero, so a
         shock it shares never reaches the variance. Two or more such units are
-        needed: a single unit is Note #14's case (a plug-in variance). Units in
+        needed: a single unit is the case of Notes #14 (its dose fit) and #21 (its
+        mean, ``_rests_on_one_unit``). Units in
         known-zero-variance strata (certainty / census) are exempt, and so is
         the universal-base reference cell (Delta Y is identically 0). Without a
         survey design every unit is its own PSU and nothing is flagged.
@@ -4791,9 +5087,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         ACRT when ``dpsi_bar`` loads on them beyond a rounding residue (it is a
         weighted average of the treated derivative rows and can cancel
         exactly). The overall ATT and the event-study bins keep their SEs under
-        the level rule: their score is centered over the whole cell, so the
-        variance is identified, though understated when one PSU holds most of
-        the treated weight (issue #1015). See REGISTRY ContinuousDiD Note #15.
+        the level rule: they average over the whole cell, whose variance is
+        identified. See REGISTRY ContinuousDiD Note #15.
         """
         design = precomp.get("control_design")
         if is_reference_cell or design is None or w_treated is None:
@@ -4934,8 +5229,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         A treated unit at leverage 1 has a zero residual, so the influence
         function carries none of its error; a cohort's only treated unit also
         has a zero binarized-ATT score. For each such unit ``i`` (positive
-        weight, not exempt by the design) this returns the stored term
-        ``a_i = c_i * sigma * loading_i`` per target column (overall ATT,
+        weight) this returns the stored term
+        ``a_i = sigma * loading_i`` per target column (overall ATT,
         overall ACRT, ``ATT(d)``, ``ACRT(d)``), where:
 
         - ``loading_i`` is the exact derivative of each target with respect to
@@ -4949,15 +5244,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
           controls - the weighted intercept-only, or the covariate outcome,
           regression (rule 2) - each only when its effective residual df
           reach ``_MIN_ERROR_DF``; the unit's error SD is ``sigma``, or
-          ``sigma / sqrt(w_i)`` under precision or frequency weights;
-        - ``c_i`` is the design factor of ``_missing_error_factor``.
+          ``sigma / sqrt(w_i)`` under precision or frequency weights.
 
         When neither rule estimates ``sigma`` (rule 3) every dose target of
         the cell (and the binarized ATT for a lone unit) is returned in
         ``unidentified`` and its inference is withheld. Returns ``(units, load, unidentified)``. Empty in the
-        universal-base reference cell and under PSU or replicate designs. With
-        strata or an FPC only the overall ATT's column is filled: the dose
-        targets have ``_design_missing_variance`` (Note #20).
+        universal-base reference cell and under strata, an FPC, PSUs or replicate
+        weights: there the dose targets have ``_design_missing_variance`` (Note
+        #20), and a single unit's mean has no variance (Note #21).
         REGISTRY ContinuousDiD Note #14.
         """
         Psi_eval, dPsi_eval = cell["Psi_eval"], cell["dPsi_eval"]
@@ -4966,13 +5260,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if cell["is_reference_cell"]:
             return empty
         design = precomp.get("control_design")
-        factor2 = None
-        if design is not None:
-            factor2 = design.get("error_factor")
-            if factor2 is None:  # PSU clustering or replicate weights
-                return empty
-        # With strata or an FPC the dose targets get their term per cohort.
-        by_design = design is not None and not design["weights_only"]
+        if design is not None and not design["weights_only"]:
+            return empty
         treated_indices = cell["treated_indices"]
         n_t = len(treated_indices)
         w = cell["w_treated"] if cell["w_treated"] is not None else np.ones(n_t)
@@ -4980,8 +5269,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         kept = cell["kept"]
         op = cell["dose_op"]
         exact, lone = _exact_fit_mask(op["lev"], w, weight_type)
-        c2 = factor2[treated_indices] if factor2 is not None else np.ones(n_t)
-        in_e = exact & (c2 > 0)
+        in_e = exact
         if not in_e.any():
             return empty
 
@@ -4995,7 +5283,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             # survey designs defeat any such tolerance. The binarized ATT does
             # not use the dose fit: it is withheld only for a lone unit.
             unidentified[0] = lone
-            unidentified[1:] = not by_design
+            unidentified[1:] = True
             return empty[0], empty[1], unidentified
 
         # Loadings: the exact derivative of the fitted coefficients with
@@ -5006,15 +5294,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         load = np.zeros((int(in_e.sum()), n_cols))
         if lone:
             load[:, 0] = 1.0
-        if not by_design:
-            load[:, 1] = b @ cell["dpsi_bar"][kept]
-            load[:, 2 : 2 + n_grid] = b @ Psi_eval[:, kept].T
-            load[:, 2 + n_grid :] = b @ dPsi_eval[:, kept].T
+        load[:, 1] = b @ cell["dpsi_bar"][kept]
+        load[:, 2 : 2 + n_grid] = b @ Psi_eval[:, kept].T
+        load[:, 2 + n_grid :] = b @ dPsi_eval[:, kept].T
         # A unit's error SD: sigma under sampling or no weights; sigma / sqrt(w)
         # under precision weights, and per observation of a frequency weight.
         sd = _unit_error_sd(sigma, w, weight_type)[in_e]
-        c = np.sqrt(c2[in_e])
-        return treated_indices[in_e], load * (c * sd)[:, np.newaxis], unidentified
+        return treated_indices[in_e], load * sd[:, np.newaxis], unidentified
 
     def _base_period(self, g: Any, t: Any, time_periods: List[Any]) -> Optional[Any]:
         """Observed base period of cell ``(g, t)``, or None if there is none.
@@ -5440,8 +5726,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         )
         _ctrl_design = precomp.get("control_design")
         _wt = _ctrl_design.get("weight_type") if _ctrl_design is not None else None
-        # Note #20 counts a frequency-weighted unit as one residual, not w_i. Note
-        # #14's pool, for a lone unit's overall ATT, keeps the frequencies.
+        # Note #20 counts a frequency-weighted unit as one residual, not w_i.
         _by_row = _ctrl_design is not None and not _ctrl_design["weights_only"]
         _fit_wt = "aweight" if _by_row and _wt == "fweight" else _wt
         _w_t = w_treated if w_treated is not None else np.ones(n_treated)
@@ -5451,7 +5736,6 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         _per_obs = _observation_leverage(fit_op["lev"], _w_t, _fit_wt)
         _dose_exact = _exact & (_per_obs >= _EXACT_FIT_LEVERAGE)
         exact_fit_doses = sorted({float(d) for d in treated_doses[_dose_exact]})
-        _f2_all = _ctrl_design.get("error_factor") if _ctrl_design is not None else None
 
         covariate_unidentified = None
         if (
@@ -5503,13 +5787,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # Only the dose aggregates use either part, and they average post cells;
         # elsewhere the pool serves the units fitted exactly (Note #14).
         score_resid, sigma, absorbed_error = residuals, float("nan"), None
-        corrected = t >= g - self.anticipation and (
-            _ctrl_design is None or _ctrl_design["weights_only"]
-        )
-        _f2_t = _f2_all[np.flatnonzero(treated_mask)] if _f2_all is not None else np.ones(n_treated)
-        if (_ctrl_design is None or _f2_all is not None) and (
-            corrected or np.any(_exact & (_f2_t > 0))
-        ):
+        corrected = t >= g - self.anticipation and not _by_row
+        if not _by_row and (corrected or _exact.any()):
             sigma, pool_units, pool_resid, pool_scale = self._pooled_error_sd(
                 {
                     "treated_indices": np.flatnonzero(treated_mask),
@@ -5682,17 +5961,31 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "exposure": exposure,
             "treated_variance_unidentified": treated_variance_unidentified,
             "treated_exposure": treated_exposure,
+            # The mean of the treated units has no variance (Note #21).
+            "treated_mean_unidentified": bool(
+                _by_row
+                and _ctrl_design is not None
+                and w_treated is not None
+                and t != base_t
+                and not treated_variance_unidentified
+                and _rests_on_one_unit(
+                    _ctrl_design, treated_indices[w_treated > 0], w_treated[w_treated > 0]
+                )
+            ),
+            "control_exposure": self._control_exposure(
+                bread_root.shape[1] < Psi.shape[1], dPsi_eval, const
+            ),
             "treated_levels": (
                 [float(levels[j]) for j in flagged_levels] if levels is not None else []
             ),
             "exact_fit_doses": exact_fit_doses,
-            # Every exactly fitted unit has a zero design factor (a census or
-            # certainty stratum): no plug-in is needed, so none is added.
+            # The design gives no exactly fitted unit any variance (a census or
+            # certainty stratum), so nothing is missing.
             "exact_fit_exempt": bool(
-                _ctrl_design is not None
-                and _ctrl_design.get("error_factor") is not None
+                _by_row
+                and _ctrl_design is not None
                 and _exact.any()
-                and np.all(_ctrl_design["error_factor"][treated_indices][_exact] == 0)
+                and not _ctrl_design["root"].moved(treated_indices[_exact]).any()
             ),
             "single_treated_unit": n_eff == 1,
             "bread_root": bread_root,
@@ -5879,6 +6172,118 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "if_acrt_d": if_acrt_d,
         }
 
+    @staticmethod
+    def _control_loading(info: Dict[str, Any]) -> np.ndarray:
+        """Derivative of overall ACRT, ATT(d) and ACRT(d) in a common change of the
+        treated outcomes, which is also minus the one in the control mean.
+
+        Exactly 0 where the control mean does not enter (``_control_exposure``): the
+        product leaves a rounding residue there.
+        """
+        root, seen = info["bread_root"], info["control_exposure"]
+        rows = np.vstack([info["dpsi_bar"], info["Psi_eval"], info["dPsi_eval"]]) @ root
+        mask = np.concatenate([[seen["acrt_glob"]], seen["att_d"], seen["acrt_d"]])
+        return np.where(mask, rows @ (info["psi_bar"] @ root), 0.0)
+
+    def _attach_jackknife(
+        self,
+        precomp: Dict[str, Any],
+        gt_results: Dict[Tuple, Dict],
+        gt_bootstrap_info: Dict[Tuple, Dict],
+        cell_weights: Dict[Tuple, float],
+    ) -> None:
+        """Store the jackknife of the means and what the dose targets take from it.
+
+        ``loading`` holds ``_control_loading`` by cohort. With one dose level per cohort
+        and the same loading ``c`` everywhere, a dose target that uses the control mean
+        is ``c`` times the overall ATT: ``multiple`` holds ``c`` (NaN for other targets)
+        and the target takes the overall ATT's standard error, without Note #20's
+        part. If that has none only because a cohort is a single treated unit, the dose
+        targets keep Note #20's rules (``multiple`` is None). REGISTRY Note #21.
+        """
+        unit_w = precomp.get("unit_survey_weights")
+        jack = _jackknife_means(
+            precomp["control_design"],
+            gt_results,
+            gt_bootstrap_info,
+            cell_weights,
+            precomp["unit_cohorts"],
+            np.ones(precomp["n_units"]) if unit_w is None else unit_w,
+        )
+        precomp["jackknife"] = jack
+        if jack is None:
+            return
+        cells = [gt for gt, w in cell_weights.items() if w > 0 and gt_bootstrap_info[gt]]
+        loading: Dict[Any, np.ndarray] = {}
+        for gt in cells:
+            if gt[0] not in loading:
+                loading[gt[0]] = self._control_loading(gt_bootstrap_info[gt])
+        jack["loading"], jack["multiple"] = loading, None
+        infos = [gt_bootstrap_info[gt] for gt in cells]
+        one_level = bool(infos) and all(
+            info["design_fit"]["op"]["basis"].shape[1] == 1 for info in infos
+        )
+
+        def other_cause(gt: Tuple, info: Dict[str, Any]) -> bool:
+            """Whether more than a single treated unit withholds the cell's mean."""
+            no_treated, no_control = jack["lost"].get(gt, (0, 0))
+            lone = info["single_treated_unit"]
+            return bool(
+                info["control_variance_unidentified"]
+                or info["treated_variance_unidentified"]
+                or no_control
+                or (not lone and (info["treated_mean_unidentified"] or no_treated))
+            )
+
+        only_lone = any(
+            info["single_treated_unit"] and info["treated_mean_unidentified"] for info in infos
+        ) and not any(other_cause(gt, info) for gt, info in zip(cells, infos))
+        if one_level and not only_lone:
+            stack = np.array(list(loading.values()))
+            same = np.ptp(stack, axis=0) <= 1e-12 * np.max(np.abs(stack), axis=0)
+            jack["multiple"] = np.where(same & (stack[0] != 0), stack[0], np.nan)
+            precomp["design_missing"] = {
+                g: {**m, "rows": m["rows"][:0], "withheld": False, "no_shock": False}
+                for g, m in precomp["design_missing"].items()
+            }
+
+    def _jackknife_targets(
+        self, precomp: Dict[str, Any], cell_weights: Dict[Tuple, float], psi: np.ndarray
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """Standard errors that replace those of the linear scores ``psi``, per column.
+
+        NaN in the first array keeps the linear one. The dose targets that use the
+        control mean keep their score, in which the linear change of that mean gives way
+        to the exact one; Note #20's part is added by the caller. The second array marks
+        the targets that have no standard error.
+        """
+        jack = precomp.get("jackknife")
+        if jack is None:
+            return None
+        n_cols = psi.shape[1]
+        out, gone = np.full(n_cols, np.nan), np.zeros(n_cols, dtype=bool)
+        out[0], gone[0] = jack["overall"], np.isnan(jack["overall"])
+        used = np.any([k != 0 for k in jack["loading"].values()], axis=0)
+        cols = 1 + np.flatnonzero(used)
+        if jack["multiple"] is not None:
+            of_att = ~np.isnan(jack["multiple"])
+            out[1:][of_att] = np.abs(jack["multiple"][of_att]) * jack["overall"]
+            cols = 1 + np.flatnonzero(used & ~of_att)
+            gone[1:][of_att] = gone[0]
+        if len(cols):
+            root = precomp["control_design"]["root"]
+            total = sum(cell_weights.values())
+            contrast = root.changed_totals(psi[:, cols]) - np.sum(psi[:, cols], axis=0)
+            for g, extra in jack["control_excess"].items():
+                share = sum(w for gt, w in cell_weights.items() if gt[0] == g) / total
+                with np.errstate(invalid="ignore", over="ignore"):
+                    contrast -= share * np.outer(extra, jack["loading"][g][cols - 1])
+            out[cols] = _column_norms(root.contrast_rows(contrast))
+            weight = {gt for gt, w in cell_weights.items() if w > 0}
+            if any(n_c for gt, (_, n_c) in jack["lost"].items() if gt in weight):
+                gone[cols] = True
+        return out, gone
+
     def _aggregate_influence(
         self,
         precomp: Dict[str, Any],
@@ -5974,6 +6379,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 withhold["acrt_glob"] = withhold["acrt_glob"] or bool(me_unid[1])
                 withhold["att_d"] |= me_unid[2 : 2 + n_grid]
                 withhold["acrt_d"] |= me_unid[2 + n_grid :]
+        jack = precomp.get("jackknife")
+        if jack is not None and jack["multiple"] is not None and withhold["att"]:
+            # Multiples of the overall ATT have no standard error where it has none.
+            of_att = ~np.isnan(jack["multiple"])
+            withhold["acrt_glob"] = withhold["acrt_glob"] or bool(of_att[0])
+            withhold["att_d"] |= of_att[1 : 1 + n_grid]
+            withhold["acrt_d"] |= of_att[1 + n_grid :]
         m_term = np.where(signed < 0, -1.0, 1.0) * total
         # Then the rows of the error variance the fits absorb (Note #18). A
         # unit's cells are all of one cohort, so cohorts add up.
@@ -6115,6 +6527,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             overall_acrt_se = np.nan
         att_d_se = np.where(withhold["att_d"], np.nan, att_d_se)
         acrt_d_se = np.where(withhold["acrt_d"], np.nan, acrt_d_se)
+
+        # The jackknife in place of the linear variance (Note #21). A NaN above stays:
+        # the design identifies no variance, or the inference is withheld.
+        replaced = self._jackknife_targets(precomp, cell_weights, psi)
+        if replaced is not None:
+            linear = np.concatenate([[overall_att_se, overall_acrt_se], att_d_se, acrt_d_se])
+            by_jackknife = np.sqrt(replaced[0] ** 2 + m_var)
+            use = np.isfinite(linear) & np.isfinite(replaced[0])
+            se = np.where(replaced[1], np.nan, np.where(use, by_jackknife, linear))
+            overall_att_se, overall_acrt_se = float(se[0]), float(se[1])
+            att_d_se, acrt_d_se = se[2 : 2 + n_grid], se[2 + n_grid :]
 
         # Return unit-level survey df and resolved design for metadata recomputation
         # Dropped replicates can only LOWER the design df, never replace it
@@ -6258,8 +6681,32 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if len(m_term)
             else None
         )
+        # Jackknife standard errors (Note #21): the multipliers give a score its linear
+        # variance exactly, so scaling its draws gives them the jackknife's. Where the
+        # linear variance is only rounding, one normal column stands in, drawn after
+        # everything else.
+        design = precomp.get("control_design")
+        spare: List[np.ndarray] = []
+
+        def rescaled(score_draws: np.ndarray, score: np.ndarray, sd: np.ndarray) -> np.ndarray:
+            assert design is not None
+            linear = _column_norms(design["root"].rows(np.arange(len(score)), score))
+            empty = linear <= 1e-8 * sd
+            if np.any(empty & (sd > 0)) and not spare:
+                spare.append(rng.standard_normal((self.n_bootstrap, 1)))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                scale = np.where(np.isfinite(sd) & ~empty, sd / linear, 1.0)
+            out = score_draws * scale
+            fill = np.flatnonzero(empty & (sd > 0))
+            if len(fill):
+                out[:, fill] = spare[0] * sd[fill]
+            return out
+
+        replaced = self._jackknife_targets(precomp, cell_weights, psi)
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             draws = all_weights @ psi
+            if replaced is not None:
+                draws = rescaled(draws, psi, replaced[0])
             if z_me is not None:
                 draws = draws + z_me @ m_term
         boot_att_glob = original_att + draws[:, 0]
@@ -6291,7 +6738,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 es_withheld.add(e)
             assert event_study_effects is not None
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-                boot_es[e] = event_study_effects[e]["effect"] + all_weights @ psi_e
+                draws_e = all_weights @ psi_e
+                if replaced is not None:
+                    sd_e = np.array([precomp["jackknife"]["event_study"][e]])
+                    draws_e = rescaled(draws_e[:, np.newaxis], psi_e[:, np.newaxis], sd_e)[:, 0]
+                boot_es[e] = event_study_effects[e]["effect"] + draws_e
                 if z_me is not None and len(units_bin):
                     cols = [me_col[int(u)] for u in units_bin]
                     boot_es[e] = boot_es[e] + z_me[:, cols] @ m_bin
