@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 import diff_diff.wooldridge as wooldridge_module
-from diff_diff import SurveyDesign, generate_staggered_data
+from diff_diff import CallawaySantAnna, SurveyDesign, generate_staggered_data
 from diff_diff._reporting_helpers import describe_target_parameter
 from diff_diff.results_base import EVENT_STUDY_SCHEMA
 from diff_diff.wooldridge import (
@@ -25,6 +25,7 @@ from diff_diff.wooldridge import (
     _suggest_nonlinear_method,
 )
 from diff_diff.wooldridge_results import WooldridgeDiDResults
+from tests.conftest import assert_nan_inference
 
 
 def _make_minimal_results(**kwargs):
@@ -5133,6 +5134,18 @@ class TestWooldridgeDfConvention:
         assert WooldridgeDiD(df_convention="residual").get_params()["df_convention"] == "residual"
 
 
+def _given_covariates(monkeypatch):
+    """Leave the sampling error of the covariate means out of the variance.
+
+    What remains is the variance at given covariates, the one that etwfe reports.
+    """
+    conley = wooldridge_module._conley_covariance
+    monkeypatch.setattr(wooldridge_module, "_add_mean_influence", lambda vcov, *a, **k: vcov)
+    monkeypatch.setattr(
+        wooldridge_module, "_conley_covariance", lambda means, *a, **k: conley(0 * means, *a, **k)
+    )
+
+
 COVARIATES_GOLDEN = (
     Path(__file__).parent.parent / "benchmarks" / "data" / "etwfe_covariates_golden.json"
 )
@@ -5184,7 +5197,12 @@ class TestCovariateDesign:
     @pytest.mark.parametrize("weighted", [False, True])
     @pytest.mark.parametrize("balanced", [True, False])
     @pytest.mark.parametrize("kind, x", KINDS)
-    def test_matches_etwfe(self, kind, x, balanced, weighted):
+    def test_matches_etwfe(self, kind, x, balanced, weighted, monkeypatch):
+        """The ATTs, and the part of the standard error that etwfe has.
+
+        etwfe takes the covariates of the sample as given. Ours is larger, because the
+        effects are averages over covariate values that are a sample too.
+        """
         golden = json.loads(COVARIATES_GOLDEN.read_text())
         case = dict(balanced=balanced, covariate=x)
         fit = self._fit(self._panel(balanced), weighted, **{kind: [x]})
@@ -5200,7 +5218,11 @@ class TestCovariateDesign:
         if not weighted:
             (overall,) = [c for c in golden["overall"] if case.items() <= c.items()]
             assert fit.att == pytest.approx(overall["att"], abs=1e-7)
-            assert fit.se == pytest.approx(overall["se"], rel=1e-5)
+            assert fit.se > 1.05 * overall["se"]  # 10 to 42% larger on these panels
+            _given_covariates(monkeypatch)
+            given = self._fit(self._panel(balanced), **{kind: [x]})
+            assert given.att == fit.att
+            assert given.se == pytest.approx(overall["se"], rel=1e-5)
 
     @pytest.mark.parametrize("control_group", ["not_yet_treated", "never_treated"])
     @pytest.mark.parametrize("path", ["last periods", "trend", "one early period"])
@@ -5268,7 +5290,10 @@ class TestCovariateDesign:
     @pytest.mark.parametrize("kind, x", KINDS)
     def test_weighted_standard_errors_equal_a_dummy_regression(self, kind, x):
         """Weighted least squares with explicit dummies and the linearized variance
-        over units, on an unbalanced panel that has rows with zero weight."""
+        over units, on an unbalanced panel that has rows with zero weight.
+
+        A row counts through its score and through the covariate mean of its cell.
+        """
         d = self._panel(balanced=False).reset_index(drop=True)
         d.loc[(d["unit"] % 6 == 1) & (d["t"] == 5), "w"] = 0.0
         with warnings.catch_warnings():
@@ -5295,11 +5320,13 @@ class TestCovariateDesign:
         X = np.column_stack(cols)
         bread = np.linalg.pinv(X.T @ (w[:, None] * X), rcond=1e-11, hermitian=True)
         beta = bread @ X.T @ (w * d["y"].to_numpy())
-        scores = X * (w * (d["y"].to_numpy() - X @ beta))[:, None]
-        totals = pd.DataFrame(scores).groupby(d["unit"]).sum().to_numpy()
+        influence = (X * (w * (d["y"].to_numpy() - X @ beta))[:, None]) @ bread[:, :5]
+        for k, c in enumerate(inside):
+            influence[:, k] += w * cols[5 + k] * beta[5 + k] / w[c].sum()
+        totals = pd.DataFrame(influence).groupby(d["unit"]).sum().to_numpy()
         totals = totals - totals.mean(axis=0)
         n = len(totals)
-        V = n / (n - 1) * bread @ totals.T @ totals @ bread
+        V = n / (n - 1) * totals.T @ totals
         for k, (g, t) in enumerate(pairs):
             cell = fit.group_time_effects[(g, t)]
             assert cell["att"] == pytest.approx(beta[k], abs=1e-8)
@@ -5523,6 +5550,9 @@ class TestCovariateLeavesCellUnidentified:
         full = self._fit(d, "y", names, "xgvar", vcov_type=vcov_type)
         four = self._fit(d, "y", names[:4], "xgvar", vcov_type=vcov_type)
         np.testing.assert_allclose([full.att, full.se], [four.att, four.se], rtol=1e-8)
+        # The ATT is identified, the effect of each category is not. So the variance of the
+        # covariate mean is not known; "classical" does not need it.
+        assert np.isfinite(full.se) == (vcov_type == "classical")
 
         # A tie with the treatment cell is still refused
         d["z4"] = d["z3"] + cell
@@ -5814,21 +5844,30 @@ class TestPoissonUnitsAndZeroCounts:
     @pytest.mark.parametrize(
         "change", [lambda x: x * 1e-3, lambda x: x * 1e-6, lambda x: x + 1e3, lambda x: x + 1e5]
     )
-    def test_covariate_units_and_level(self, change):
+    def test_covariate_units_and_level(self, change, monkeypatch):
         # The example of issue #1068, whose ATT fell from 0.94 to nearly zero.
         df = generate_staggered_data(n_units=120, n_periods=8, seed=1)
         df["x"] = np.random.default_rng(5).normal(size=120)[df["unit"]]
         mean = np.exp(1 + 0.3 * df["x"] + 0.4 * df["treated"])
         df["y"] = np.random.default_rng(6).poisson(mean)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            # The largest shift is just above the limit of the input contract's IC-27
-            warnings.filterwarnings("ignore", message=".*about 1e.05 standard deviations from zero")
-            res = WooldridgeDiD(method="poisson").fit(
-                df.assign(x=change(df["x"])), exovar=["x"], **self.KW
-            )
+
+        def fit():
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                # The largest shift is just above the limit of the input contract's IC-27
+                warnings.filterwarnings(
+                    "ignore", message=".*about 1e.05 standard deviations from zero"
+                )
+                return WooldridgeDiD(method="poisson").fit(
+                    df.assign(x=change(df["x"])), exovar=["x"], **self.KW
+                )
+
+        res = fit()
         assert res.att == pytest.approx(0.9411268237, abs=1e-8)
-        assert res.se == pytest.approx(0.2099669459, abs=1e-5)
+        # 0.2100 at given covariates; the rest is the sampling error of their means
+        assert res.se == pytest.approx(0.2242978354, abs=1e-5)
+        _given_covariates(monkeypatch)
+        assert fit().se == pytest.approx(0.2099669459, abs=1e-5)
 
     @pytest.mark.parametrize("zeros", [None, "treated cell"])
     @pytest.mark.parametrize("scale", [1e-6, 1e3, 1e6])
@@ -5989,7 +6028,7 @@ class TestPoissonUnitsAndZeroCounts:
         return df
 
     @pytest.mark.parametrize("survey", [False, True])
-    def test_zero_counts_far_apart_in_the_covariate(self, survey):
+    def test_zero_counts_far_apart_in_the_covariate(self, survey, monkeypatch):
         """The full fit runs out of iterations here, but the ATT has a finite estimate."""
         x = np.tile([0.0, 0.01, 1.0], 4)
         low = np.repeat([0.0, 1.0, 0.0, 1.0], 3)
@@ -6003,13 +6042,18 @@ class TestPoissonUnitsAndZeroCounts:
             res = WooldridgeDiD(method="poisson").fit(df, **self.KW, **kwargs)
         # The counterfactual mean is 4.5 at x = 0 and zero at the other two values.
         assert res.att == pytest.approx(6.5 - 4.5 / 3, rel=1e-9)
-        # The sandwich of the 7 coefficients the other rows determine, computed by hand.
-        assert res.se == pytest.approx(0.6391863 if survey else 0.6584238, rel=1e-6)
+        # The effect is near 0 at x = 0 and 6 to 10 elsewhere, so the share of units at
+        # x = 0 matters more than the noise does.
+        assert res.se == pytest.approx(1.1586025 if survey else 1.2095711, rel=1e-6)
         # A row with a mean of zero carries no information, wherever its covariate is.
         zeros = (df["first_treat"] == 0) & (df["period"] == 2) & (df["y"] == 0)
         near = self._fit(df.assign(x=df["x"].mask(zeros, 1.0)), **kwargs)
         assert res.att == pytest.approx(near.att, rel=1e-9)
         assert res.se == pytest.approx(near.se, rel=1e-9)
+        # The sandwich of the 7 coefficients the other rows determine, computed by hand.
+        _given_covariates(monkeypatch)
+        given = self._fit(df, **kwargs)
+        assert given.se == pytest.approx(0.6391863 if survey else 0.6584238, rel=1e-6)
 
     @staticmethod
     def _two_covariates(width, z):
@@ -6323,7 +6367,7 @@ class TestPoissonUnitsAndZeroCounts:
         with pytest.raises(ValueError, match="cannot be determined|not identified"):
             WooldridgeDiD(method=method).fit(df, exovar=["x"], **self.KW)
 
-    def test_row_order_does_not_decide_whether_a_logit_fit_is_returned(self):
+    def test_row_order_does_not_decide_whether_a_logit_fit_is_returned(self, monkeypatch):
         x = [1.2, 0.2, 0.7, 0.1, 0.9, 2.7, 1.7, 1.4, 1.0, 1.0]
         cells = ("1001110001", "0011101010", "0110010000", "0000000000")
         rows = [
@@ -6337,7 +6381,11 @@ class TestPoissonUnitsAndZeroCounts:
             with pytest.warns(UserWarning):
                 res = WooldridgeDiD(method="logit").fit(shuffled, exovar=["x"], **self.KW)
             assert res.att == pytest.approx(-0.31431351, abs=1e-7)
-            assert res.se == pytest.approx(0.26952560, abs=1e-7)
+            assert res.se == pytest.approx(0.28101810, abs=1e-7)
+        _given_covariates(monkeypatch)  # without the sampling error of the covariate mean
+        with pytest.warns(UserWarning):
+            res = WooldridgeDiD(method="logit").fit(df, exovar=["x"], **self.KW)
+        assert res.se == pytest.approx(0.26952560, abs=1e-7)
 
     def test_search_on_few_rows_that_does_not_finish_falls_back_to_all_rows(self, monkeypatch):
         # Older SciPy versions can reach the iteration limit of nnls on a handful of rows.
@@ -6646,17 +6694,25 @@ class TestLogitSeparatedOutcomes:
         with pytest.raises(ValueError, match=self.LOST):
             fit(1.01)
 
-    def test_covariate_that_separates_a_treated_cell(self):
+    def test_covariate_that_separates_a_treated_cell(self, monkeypatch):
         """The treated cell has its own slope, so the counterfactual does not change."""
         rng = np.random.default_rng(3)
         x = {(g, t): rng.normal(size=40) for g in (0, 2) for t in (1, 2)}
         cells = {c: rng.random(40) < 0.5 for c in x}
-        mixed = self._fit(self._frame(cells, x), xtvar=["x"])
+        mixed_frame = self._frame(cells, x)
+        mixed = self._fit(mixed_frame, xtvar=["x"])
         cells[2, 2], before = x[2, 2] > 0.2, cells[2, 2]
-        split = self._fit(self._frame(cells, x), xtvar=["x"])
+        split_frame = self._frame(cells, x)
+        split = self._fit(split_frame, xtvar=["x"])
         # A logit with an intercept for the cell reproduces its mean outcome.
         assert split.att - cells[2, 2].mean() == pytest.approx(mixed.att - before.mean(), abs=1e-9)
-        assert 0 < split.se < mixed.se
+        # Outcomes predicted without error add no noise. But their probabilities are 0 or 1,
+        # so the ATT depends more on the covariate values that are in the sample.
+        _given_covariates(monkeypatch)
+        given_split = self._fit(split_frame, xtvar=["x"]).se
+        given_mixed = self._fit(mixed_frame, xtvar=["x"]).se
+        assert 0 < given_split < given_mixed
+        assert split.se - given_split > mixed.se - given_mixed > 0
 
     def test_fractional_outcomes_hold_the_coefficients(self):
         # An outcome strictly between 0 and 1 is never fitted exactly.
@@ -6917,3 +6973,1008 @@ class TestExactCone:
                 assert exact.contains(row) == expected
                 answers.append(expected)
         assert 50 < sum(answers) < len(answers) - 50
+
+
+class TestCovariateMeanUncertainty:
+    """The ATTs are averages over covariate values that are a sample (W2025 below Eq. 7.5)."""
+
+    LEVELS = {
+        "group": ("group_effects", lambda g, t: (t >= g, g)),
+        "calendar": ("calendar_effects", lambda g, t: (t >= g, t)),
+        "event_study": ("event_study_effects", lambda g, t: (True, t - g)),
+    }
+
+    @staticmethod
+    def _panel(n=90, seed=0, slope=1.0, unbalanced=True):
+        """Staggered; the effect rises with the covariates, one constant and one not."""
+        rng = np.random.default_rng(seed)
+        u, t = np.repeat(np.arange(n), 5), np.tile(np.arange(1, 6), n)
+        g = np.array([0, 3, 4])[u % 3]
+        x, level = rng.normal(size=n)[u], rng.normal(size=n)[u]
+        z = 0.6 * x + rng.normal(size=len(u))
+        post = (g > 0) & (t >= g)
+        index = 0.2 * level + 0.1 * t + 0.3 * x + post * (0.4 + 0.5 * slope * x)
+        d = pd.DataFrame(dict(unit=u, t=t, g=g, x=x, z=z, w=rng.uniform(0.5, 2, n)[u]))
+        d["ols"] = level + 0.3 * x * t + post * (1 + slope * (x + z)) + rng.normal(size=len(u))
+        d["poisson"] = 1.0 * rng.poisson(np.exp(index))
+        d["logit"] = 1.0 * (rng.random(len(u)) < 1 / (1 + np.exp(-index)))
+        d["block"], d["lat"], d["lon"] = u // 6, 30.0 + (u // 6) % 4, 1.0 * (u // 24)
+        return d[rng.random(len(d)) > 0.15].reset_index(drop=True) if unbalanced else d
+
+    @staticmethod
+    def _fit(d, method="ols", design=None, covariates=None, **params):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return WooldridgeDiD(method=method, **params).fit(
+                d,
+                method,
+                "unit",
+                "t",
+                "g",
+                survey_design=design,
+                **(covariates or {"exovar": ["x"]}),
+            )
+
+    def _standard_errors(self, fit):
+        """Standard errors and cell weights of the overall ATT, cells and aggregates."""
+        cells = list(fit._gt_keys)
+        size = np.array([fit._gt_weights[c] for c in cells])
+        rows = {"overall": (fit.se, [t >= g for g, t in cells])}
+        for k, c in enumerate(cells):
+            rows[("cell", *c)] = (fit.group_time_effects[c]["se"], np.arange(len(cells)) == k)
+        for level, (attribute, member) in self.LEVELS.items():
+            fit.aggregate(level)
+            for key, row in getattr(fit, attribute).items():
+                rows[(level, key)] = (row["se"], [member(*c) == (True, key) for c in cells])
+        return {k: (se, size * used / (size @ used)) for k, (se, used) in rows.items()}
+
+    @pytest.mark.parametrize("kind, x", [("exovar", "x"), ("xtvar", "z"), ("xgvar", "x")])
+    @pytest.mark.parametrize("method", ["ols", "poisson", "logit"])
+    def test_equals_the_derivative_in_the_weight_of_each_unit(self, method, kind, x):
+        """The influence of a unit is the derivative of the estimates in its weight.
+
+        Refits with a slightly larger and smaller weight know nothing of the formula. The
+        weights of the cells in the averages are given (issue #1117).
+        """
+        d = self._panel(45, seed=4)
+        design = SurveyDesign(weights="w", psu="unit")
+
+        def atts(frame):
+            fit = self._fit(frame, method, design, {kind: [x]})
+            return fit, np.array([e["att"] for e in fit.group_time_effects.values()])
+
+        fit, _ = atts(d)
+        influence = []
+        for unit in d["unit"].unique():
+            up, down = (
+                atts(d.assign(w=d["w"] * np.where(d["unit"] == unit, 1 + step, 1.0)))[1]
+                for step in (1e-4, -1e-4)
+            )
+            influence.append((up - down) / 2e-4)
+        influence = np.array(influence)
+        n = len(influence)
+        rows = self._standard_errors(fit)
+        assert len(rows) == 1 + 5 + 2 + 3 + 3  # overall, cells, group, calendar, event
+        for se, share in rows.values():
+            assert se == pytest.approx(
+                np.sqrt(n / (n - 1) * ((influence @ share) ** 2).sum()), rel=1e-5
+            )
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            dict(),
+            dict(cluster="block"),
+            dict(cluster=False),
+            dict(vcov_type="hc2"),
+            dict(vcov_type="hc2_bm"),
+            dict(vcov_type="conley"),
+            dict(cohort_trends=True),
+        ],
+        ids=str,
+    )
+    def test_scores_and_means_enter_each_variance_together(self, params, monkeypatch):
+        """Against a regression with every dummy, whose scores get the term by hand."""
+        from diff_diff.conley import _compute_conley_meat
+
+        d = self._panel()
+        kernel = dict(cutoff=150.0, metric="haversine", kernel="bartlett", lag_cutoff=2)
+        if params.get("vcov_type") == "conley":
+            named = {f"conley_{k}": v for k, v in kernel.items() if k != "cutoff"}
+            params = dict(params, conley_coords=("lat", "lon"), conley_cutoff_km=150.0, **named)
+        fit = self._fit(d, covariates={"xtvar": ["z"]}, **params)
+        with monkeypatch.context() as patch:
+            _given_covariates(patch)
+            given = self._fit(d, covariates={"xtvar": ["z"]}, **params)
+
+        z, g, t = (d[c].to_numpy() for c in ("z", "g", "t"))
+        cells = fit._gt_keys
+        inside = [(g == a) & (t == b) for a, b in cells]
+        cols = [1.0 * c for c in inside] + [c * (z - z[c].mean()) for c in inside]
+        cols += [z] + [z * (g == a) for a in (3, 4)] + [z * (t == b) for b in range(2, 6)]
+        cols += [1.0 * (t == b) for b in range(2, 6)]
+        cols += [1.0 * (d["unit"] == u) for u in d["unit"].unique()]
+        if params.get("cohort_trends"):
+            cols += [t * (g == a) for a in (3, 4)]
+        X, m = np.column_stack(cols), len(cells)
+        inverse = np.linalg.pinv(X.T @ X, rcond=1e-12, hermitian=True)
+        beta = inverse @ X.T @ d["ols"].to_numpy()
+        resid = d["ols"].to_numpy() - X @ beta
+        family = params.get("vcov_type", "hc1")
+        by_row = params.get("cluster") is False or family in ("hc2", "conley")
+        labels = np.arange(len(d)) if by_row else d[params.get("cluster", "unit")].to_numpy()
+        if family.startswith("hc2"):
+            for label in np.unique(labels):
+                rows = labels == label
+                values, vectors = np.linalg.eigh(np.eye(rows.sum()) - X[rows] @ inverse @ X[rows].T)
+                root = np.where(values > 1e-9, 1 / np.sqrt(np.maximum(values, 1e-9)), 0.0)
+                resid[rows] = vectors @ (root * (vectors.T @ resid[rows]))
+        scores = (X @ inverse[:, :m]) * resid[:, None]
+        means = np.zeros_like(scores)
+        for k, c in enumerate(inside):
+            n = len(np.unique(labels[c]))
+            means[:, k] = cols[m + k] * beta[m + k] / c.sum() * np.sqrt(n / (n - 1))
+
+        def variance(influence):
+            if family == "conley":
+                where = dict(coords=d[["lat", "lon"]].to_numpy(), time=t, unit=d["unit"].to_numpy())
+                return _compute_conley_meat(influence[:, None], **where, **kernel)[0, 0]
+            return (pd.Series(influence).groupby(labels).sum() ** 2).sum()
+
+        before, after = self._standard_errors(given), self._standard_errors(fit)
+        factor = before["overall"][0] / np.sqrt(variance(scores @ before["overall"][1]))
+        for key, (se, share) in after.items():
+            # The finite-sample factor of the scores is that of the family, for every row
+            assert before[key][0] == pytest.approx(
+                factor * np.sqrt(variance(scores @ share)), rel=1e-6
+            )
+            together = variance((factor * scores + means) @ share)
+            assert se == pytest.approx(np.sqrt(together), rel=1e-6)
+        assert fit.att == given.att
+        if family == "hc2_bm":  # the degrees of freedom are those of the regression
+            assert fit._bm_per_cell_dof == given._bm_per_cell_dof
+            width = [np.diff(f.conf_int)[0] / f.se for f in (fit, given)]
+            assert width[0] == pytest.approx(width[1], rel=1e-12)
+
+    @pytest.mark.parametrize("case", ["nearly equal", "birth year"])
+    @pytest.mark.parametrize("cutoff, lags", [(0.1, 0), (30.0, 2)])
+    def test_conley_does_not_depend_on_how_covariates_are_written(self, case, cutoff, lags):
+        """Two sets of covariates with the same span: x and x + 1e-5 z, or powers of a year."""
+        d = self._panel(60, 2, unbalanced=False)
+        d["lat"], d["lon"] = 30 + 0.1 * (d["unit"] % 8), 0.1 * (d["unit"] // 8)
+        if case == "nearly equal":
+            d["near"] = d["x"] + 1e-5 * d["z"]
+            names, others = ["x", "near"], ["x", "z"]
+        else:
+            year = np.random.default_rng(1).integers(1920, 1961, len(d)) * 1.0
+            names, others = ["b1", "b2", "b3"], ["c1", "c2", "c3"]
+            for k in (1, 2, 3):
+                d[f"b{k}"], d[f"c{k}"] = year**k, ((year - 1940) / 20) ** k
+        params = dict(vcov_type="conley", conley_coords=("lat", "lon"), conley_cutoff_km=cutoff)
+        rows = []
+        for covariates in (names, others):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fit = WooldridgeDiD(conley_lag_cutoff=lags, **params).fit(
+                    d, "ols", "unit", "t", "g", xtvar=covariates
+                )
+            assert not [w for w in caught if "redundant" in str(w.message)]
+            rows.append({key: se for key, (se, _) in self._standard_errors(fit).items()})
+        assert rows[0] == pytest.approx(rows[1], rel=1e-6) and min(rows[1].values()) > 0
+
+    @pytest.mark.parametrize("strata", [False, True])
+    @pytest.mark.parametrize("shock", [1.0, 1e-4, 1e-9])
+    def test_parts_that_nearly_cancel(self, shock, strata):
+        """The effects differ within the PSUs, but their PSU means hardly do.
+
+        The scores and the covariate means are then large and nearly cancel in each PSU, so
+        the variance has to come from their sum. The direct calculation is regression
+        adjustment with two periods.
+        """
+        rng = np.random.default_rng(0)
+        psu = np.repeat(np.arange(24), 6)
+        n, treated = len(psu), psu % 2 == 1
+        x = rng.normal(size=n)
+        within = rng.normal(size=n) + x
+        within -= (np.bincount(psu, within) / 6)[psu]
+        change = 0.3 * x + shock * rng.normal(size=24)[psu] + treated * (within + 1.5 * shock)
+        d = pd.DataFrame(dict(unit=np.tile(np.arange(n), 2), t=np.repeat([1, 2], n), w=1.0))
+        d["g"], d["x"], d["psu"] = np.tile(2 * treated, 2), np.tile(x, 2), np.tile(psu, 2)
+        d["st"], d["ols"] = d["psu"] // 6, np.r_[np.zeros(n), change]
+        design = SurveyDesign(weights="w", psu="psu", strata="st" if strata else None)
+        fit = self._fit(d, design=design, covariates={"xtvar": ["x"]})
+
+        mean, centre = x[~treated].mean(), x[~treated] - x[~treated].mean()
+        slope = centre @ change[~treated] / (centre @ centre)
+        left = change - change[~treated].mean() - slope * (x - mean)
+        att, size = left[treated].mean(), treated.sum()
+        influence = np.zeros(n)
+        influence[treated] = (left[treated] - att) / size
+        share = 1 / (n - size) + centre * (x[treated].mean() - mean) / (centre @ centre)
+        influence[~treated] = -share * left[~treated]
+        totals = pd.Series(np.bincount(psu, influence))
+        groups = totals.groupby(np.arange(24) // 6 if strata else np.zeros(24))
+        direct = np.sqrt(sum(len(v) * v.var(ddof=1) for _, v in groups))
+        assert fit.att == pytest.approx(att, rel=1e-5)
+        assert fit.se == pytest.approx(direct, rel=1e-5)
+        assert direct < shock and fit.p_value < 0.05
+
+    @pytest.mark.parametrize("second", ["z", "x + 2e-6 * z"])
+    def test_survey_variance_of_nearly_equal_covariates(self, second):
+        """The two ways to write the covariates are one model, with one direct PSU calculation.
+
+        The scores must not be scaled by the solver's covariance, which is inaccurate here.
+        """
+        rng = np.random.default_rng(0)
+        psu = np.repeat(np.arange(24), 6)
+        n, treated = len(psu), psu % 2 == 1
+        x, z = rng.normal(size=n), rng.normal(size=n)
+        within = rng.normal(size=n) + x
+        within -= (np.bincount(psu, within) / 6)[psu]
+        change = 0.3 * x + 1e-6 * rng.normal(size=24)[psu] + treated * (within + 1.5e-6)
+        d = pd.DataFrame(dict(unit=np.tile(np.arange(n), 2), t=np.repeat([1, 2], n), w=1.0))
+        d["g"], d["psu"] = np.tile(2 * treated, 2), np.tile(psu, 2)
+        d["x"], d["second"] = np.tile(x, 2), np.tile(z if second == "z" else x + 2e-6 * z, 2)
+        d["ols"] = np.r_[np.zeros(n), change]
+        design = SurveyDesign(weights="w", psu="psu")
+        fit = self._fit(d, design=design, covariates={"xtvar": ["x", "second"]})
+
+        # Regression adjustment with the covariates x and z
+        design_matrix = np.column_stack([np.ones(n), x, z])
+        inverse = np.linalg.inv(design_matrix[~treated].T @ design_matrix[~treated])
+        coefs = inverse @ design_matrix[~treated].T @ change[~treated]
+        left = change - design_matrix @ coefs
+        att, size = left[treated].mean(), treated.sum()
+        influence = np.zeros(n)
+        influence[treated] = (left[treated] - att) / size
+        share = design_matrix[~treated] @ inverse @ design_matrix[treated].mean(axis=0)
+        influence[~treated] = -share * left[~treated]
+        direct = np.sqrt(24 * np.bincount(psu, influence).var(ddof=1))
+        assert fit.att == pytest.approx(att, abs=0.01 * direct)
+        assert fit.se == pytest.approx(direct, rel=1e-4)
+
+    def test_one_masked_cell_does_not_take_the_means_from_the_others(self):
+        rng = np.random.default_rng(0)
+        X, resid, means = rng.normal(size=(50, 3)), rng.normal(size=50), rng.normal(size=(50, 3))
+        inverse = np.linalg.inv(X.T @ X)
+        given = inverse @ (X * resid[:, None] ** 2).T @ X @ inverse
+        args = (means / 50, X, np.eye(3), resid, None, None, None)
+        every = wooldridge_module._add_mean_influence(given, *args)
+        given[1, :] = given[:, 1] = np.nan
+        others = wooldridge_module._add_mean_influence(given, *args)
+        assert np.isnan(others[1]).all() and np.isnan(others[:, 1]).all()
+        keep = np.ix_([0, 2], [0, 2])
+        np.testing.assert_allclose(others[keep], every[keep], rtol=1e-12)
+        # Nor does a derivative of that cell that is not finite
+        gradients = np.eye(3)
+        gradients[1] = np.nan
+        again = wooldridge_module._add_mean_influence(given, args[0], X, gradients, *args[3:])
+        np.testing.assert_array_equal(again[keep], others[keep])
+
+    @pytest.mark.parametrize(
+        "params",
+        [
+            dict(),
+            dict(cluster="block"),
+            dict(cluster=False),
+            dict(cohort_trends=True),
+            dict(vcov_type="hc2"),
+            dict(vcov_type="hc2_bm"),
+        ],
+        ids=lambda params: str(params),
+    )
+    def test_nearly_collinear_powers(self, params):
+        """A birth year, its square and cube give the standard errors of the centred powers.
+
+        The covariance of the solver, which is less exact for the raw powers, does not enter.
+        """
+        d = self._panel(60, unbalanced=False)
+        d["block"] = d["unit"] // 3
+        year = np.random.default_rng(0).integers(1940, 1996, 60)[d["unit"]].astype(float)
+        errors = []
+        for x in (year, (year - 1968) / 16):
+            for power in (1, 2, 3):
+                d[f"x{power}"] = x**power
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fit = WooldridgeDiD(**params).fit(
+                    d, "ols", "unit", "t", "g", exovar=["x1", "x2", "x3"]
+                )
+            errors.append({key: se for key, (se, _) in self._standard_errors(fit).items()})
+        assert errors[0] == pytest.approx(errors[1], rel=1e-8) and min(errors[1].values()) > 0
+
+    @pytest.mark.parametrize("scale", [1.0, 1e-6, 1e6])
+    @pytest.mark.parametrize(
+        "seed, covariates", [(4, dict(xtvar=["z"])), (None, {})], ids=["covariate", "none"]
+    )
+    def test_negative_conley_variance_is_withheld(self, seed, covariates, scale):
+        """Whatever the units of the outcome: NaN, not 0, and a warning that says so."""
+        params = dict(
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=0.22,
+            conley_metric="euclidean",
+            conley_kernel="uniform",
+            conley_lag_cutoff=2,
+        )
+        negative = 0
+        for draw in range(60) if seed is None else [seed]:
+            d = self._panel(60, draw, unbalanced=False)
+            d["lat"], d["lon"], d["ols"] = 0.0, (d["unit"] % 10) / 10, scale * d["ols"]
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fit = WooldridgeDiD(**params).fit(d, "ols", "unit", "t", "g", **covariates)
+            variances = np.diag(fit._gt_vcov)
+            for key, variance in zip(fit._gt_keys, variances):
+                row = fit.group_time_effects[key]
+                if variance < 0:
+                    assert_nan_inference({k: v for k, v in row.items() if k != "att"})
+                else:
+                    assert row["se"] == pytest.approx(np.sqrt(variance), rel=1e-12)
+            told = [w for w in caught if "materially negative eigenvalue" in str(w.message)]
+            if (variances < 0).any():
+                negative += 1
+                named = [w for w in caught if "estimated variance of" in str(w.message)]
+                assert len(told) == len(named) == 1 and "withheld (NaN)" in str(told[0].message)
+                fit.aggregate("event_study")
+                for lag, row in fit.event_study_effects.items():
+                    w = np.array([fit._gt_weights[k] * (k[1] - k[0] == lag) for k in fit._gt_keys])
+                    assert np.isnan(row["se"]) == (w @ fit._gt_vcov @ w < 0)
+            if seed is not None:
+                assert np.linalg.eigvalsh(fit._gt_vcov)[0] < 0 and variances[0] < 0
+                assert fit.group_time_effects[(3, 4)]["se"] > 0 and fit.se > 0
+        assert negative >= 1
+
+    @pytest.mark.parametrize("calendar", [1, 10**6])
+    def test_negative_conley_variance_with_cohort_trends(self, calendar):
+        """The units of the calendar, and so the size of the trend terms, do not matter."""
+        d = self._panel(60, 5, unbalanced=False)
+        d["lat"], d["lon"] = 0.0, (d["unit"] % 10) / 10
+        d["t"], d["g"] = d["t"] * calendar, d["g"] * calendar
+        params = dict(vcov_type="conley", conley_coords=("lat", "lon"), conley_cutoff_km=0.22)
+        params.update(conley_metric="euclidean", conley_kernel="uniform", conley_lag_cutoff=2)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit = WooldridgeDiD(cohort_trends=True, **params).fit(d, "ols", "unit", "t", "g")
+        assert np.isfinite(fit.att) and np.isnan(fit.se)
+        assert [np.isnan(fit.group_time_effects[k]["se"]) for k in fit._gt_keys] == [True] * 3 + [
+            False
+        ] * 2
+        told = [str(w.message) for w in caught if "negative" in str(w.message)]
+        assert len(told) == 2 and "materially negative eigenvalue" in told[0]
+        assert "variance of the overall ATT, ATT(g=" in told[1]
+        # An average has its own warning, which names it
+        with pytest.warns(UserWarning, match=r"variance of group 3\d* is negative") as caught:
+            fit.aggregate("group")
+        assert len(caught) == 1
+        assert [np.isnan(row["se"]) for row in fit.group_effects.values()] == [True, False]
+
+    def test_negative_variance_warns_if_the_conley_check_does_not(self, monkeypatch):
+        from diff_diff import conley
+
+        monkeypatch.setattr(conley, "_validate_meat_psd", lambda *args, **kwargs: None)
+        d = self._panel(60, 4, unbalanced=False)
+        d["lat"], d["lon"] = 0.0, (d["unit"] % 10) / 10
+        params = dict(vcov_type="conley", conley_coords=("lat", "lon"), conley_cutoff_km=0.22)
+        params.update(conley_metric="euclidean", conley_kernel="uniform", conley_lag_cutoff=2)
+        with pytest.warns(UserWarning, match=r"variance of ATT\(g=3, t=3\) is negative") as caught:
+            fit = WooldridgeDiD(**params).fit(d, "ols", "unit", "t", "g", xtvar=["z"])
+        assert sum("negative" in str(w.message) for w in caught) == 1
+        assert caught[0].filename == __file__
+        assert_nan_inference(
+            {k: v for k, v in fit.group_time_effects[(3, 3)].items() if k != "att"}
+        )
+
+    @pytest.mark.parametrize("covariates", [["z"], ["z", "zz"], ["zz", "z"]])
+    def test_covariate_constant_in_a_cell_up_to_rounding(self, covariates):
+        """No slope there, whether or not a second covariate makes the solver drop columns."""
+        d = self._panel(60, unbalanced=False)
+        cell = (d["g"] == 3) & (d["t"] == 3)
+        d.loc[cell, "z"] = 1 + 1e-14 * d["x"][cell]
+        d["zz"] = 2 * d["z"]
+        with pytest.warns(UserWarning, match=r"varies with the covariates in ATT\(g=3, t=3\) \("):
+            fit = WooldridgeDiD().fit(d, "ols", "unit", "t", "g", xtvar=covariates)
+        assert fit.att == pytest.approx(1.0510, abs=1e-3) and np.isnan(fit.se)
+        for key, row in fit.group_time_effects.items():
+            assert np.isfinite(row["att"]) and np.isnan(row["se"]) == (key == (3, 3))
+
+    def test_each_average_is_computed_once(self, monkeypatch):
+        from diff_diff import wooldridge_results
+
+        fit, calls = self._fit(self._panel()), []
+        variance = wooldridge_results.contrast_variance
+        monkeypatch.setattr(
+            wooldridge_results, "contrast_variance", lambda *a: calls.append(1) or variance(*a)
+        )
+        fit.aggregate("event_study")
+        assert len(calls) == len(fit.event_study_effects) == 3
+
+    def test_conley_average_with_a_negative_variance_is_withheld(self):
+        from diff_diff.wooldridge_results import contrast_se
+
+        vcov = np.array([[1.0, -1.5], [-1.5, 1.0]])
+        for scale in (1.0, 1e-20, 1e12):
+            assert np.isnan(contrast_se(np.array([0.5, 0.5]), scale * vcov))
+            assert contrast_se(np.array([1.0, 0.0]), scale * vcov) == np.sqrt(scale)
+            # Rounding, on either side of the exact 0
+            for off in (-1.0 - 1e-15, -1.0 + 1e-15):
+                residue = scale * np.array([[1.0, off], [off, 1.0]])
+                assert np.isnan(contrast_se(np.array([0.5, 0.5]), residue))
+            # Small but not rounding
+            small = scale * np.array([[1.0, -1.0 + 1e-10], [-1.0 + 1e-10, 1.0]])
+            assert contrast_se(np.array([0.5, 0.5]), small) > 0
+        # No variance in any cell, as in a full census: a genuine 0
+        assert contrast_se(np.array([0.5, 0.5]), np.zeros((2, 2))) == 0.0
+
+    @pytest.mark.parametrize("scale", [1.0, 0.01, 3.0, 1e4])
+    @pytest.mark.parametrize("covariates", [{"exovar": ["x"]}, {}], ids=["covariate", "none"])
+    @pytest.mark.parametrize("variance", ["cr1", "hc2_bm", "survey"])
+    def test_average_whose_parts_cancel_is_withheld(self, variance, covariates, scale):
+        """Without noise, effects 1.5 + x and 1.5 - x average to 1.5 in every unit.
+
+        The variance of the average is 0; its rounding residue is no standard error.
+        """
+        x = np.random.default_rng(1).normal(size=30)
+        d = pd.DataFrame(dict(unit=np.repeat(np.arange(30), 3), t=np.tile([1, 2, 3], 30), w=1.0))
+        d["g"], d["x"] = np.where(d["unit"] < 15, 2, 0), x[d["unit"]]
+        effect = np.select([d["t"] == 2, d["t"] == 3], [1.5 + d["x"], 1.5 - d["x"]], 0.0)
+        d["ols"] = scale * (d["unit"] + 0.5 * d["t"] + (d["g"] == 2) * effect)
+        estimator = WooldridgeDiD(vcov_type="hc2_bm" if variance == "hc2_bm" else "hc1")
+        design = SurveyDesign(weights="w", psu="unit") if variance == "survey" else None
+        with pytest.warns(RuntimeWarning, match="1 estimate.*rounding level.*the overall ATT"):
+            fit = estimator.fit(d, "ols", "unit", "t", "g", survey_design=design, **covariates)
+        with pytest.warns(RuntimeWarning, match="1 estimate.*rounding level.*group 2"):
+            fit.aggregate("group")
+        fields = ("se", "t_stat", "p_value", "conf_int")
+        assert_nan_inference({k: getattr(fit, k) for k in fields})
+        assert_nan_inference({k: fit.group_effects[2][k] for k in fields})
+        assert fit.att == pytest.approx(1.5 * scale)
+        cells = fit.group_time_effects.values()
+        assert all(0.1 * scale < c["se"] < scale and c["p_value"] < 0.05 for c in cells)
+
+    def test_negative_variance_next_to_a_much_noisier_cell(self):
+        """It is not taken for rounding of the noisier one: NaN and a warning, not 0."""
+        d = self._panel(60, unbalanced=False)
+        fit = WooldridgeDiD().fit(d, "ols", "unit", "t", "g")
+        noisy = fit._gt_keys.index((3, 5))
+        fit._gt_vcov = np.zeros_like(fit._gt_vcov)
+        np.fill_diagonal(fit._gt_vcov, 1.0)
+        fit._gt_vcov[noisy, noisy] = 2e14
+        first = fit._gt_keys.index((3, 3))
+        fit._gt_vcov[first, first] = -2.0
+        with pytest.warns(UserWarning, match="variance of period 3 is negative"):
+            fit.aggregate("calendar")
+        assert np.isnan(fit.calendar_effects[3]["se"]) and fit.calendar_effects[5]["se"] > 0
+
+    @pytest.mark.parametrize("distance, left_out", [(1e-5, False), (8e-7, True)])
+    def test_conley_leaves_out_what_the_regression_left_out(self, distance, left_out, monkeypatch):
+        """z is written as x + distance * z. The scores belong to the ATTs that are reported.
+
+        With an outcome as residuals, the score influence sums to the ATTs of that outcome.
+        """
+        import diff_diff.wooldridge as module
+
+        d = self._panel(60, seed=2, unbalanced=False)
+        d["x"] += np.random.default_rng(9).normal(scale=0.15, size=len(d))
+        plain = d.copy()
+        d["z"] = d["x"] + distance * d["z"]
+        params = dict(
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=150.0,
+            conley_lag_cutoff=1,
+        )
+        outcome, atts = [], []
+        covariance, solve = module._conley_covariance, module.solve_ols
+
+        def recording_solve(X, y, **kwargs):
+            outcome.append(y)
+            return solve(X, y, **kwargs)
+
+        def recording(mean_influence, X, cells, residuals, clusters, **kwargs):
+            with monkeypatch.context() as patch, warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                patch.setattr(
+                    "diff_diff.conley._compute_conley_meat", lambda s, *a, **k: s.sum(axis=0)
+                )
+                nothing = np.zeros_like(mean_influence)
+                atts.append(covariance(nothing, X, cells, outcome[-1], clusters, **kwargs))
+            return covariance(mean_influence, X, cells, residuals, clusters, **kwargs)
+
+        monkeypatch.setattr(module, "solve_ols", recording_solve)
+        monkeypatch.setattr(module, "_conley_covariance", recording)
+        fits = []
+        for data in (plain, d):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fits.append(
+                    WooldridgeDiD(**params).fit(data, "ols", "unit", "t", "g", xtvar=["x", "z"])
+                )
+            told = ["the regression leaves them out" in str(w.message) for w in caught]
+            assert sum(told) == (left_out and data is d)
+            effects = [e["att"] for e in fits[-1].group_time_effects.values()]
+            np.testing.assert_allclose(atts[-1], effects, atol=1e-7)
+        if not left_out:
+            assert fits[1].att == pytest.approx(fits[0].att, rel=1e-7)
+            assert fits[1].se == pytest.approx(fits[0].se, rel=1e-7)
+
+    @pytest.mark.parametrize("distance, warned", [(1.155388815947541e-6, True), (2e-6, False)])
+    def test_conley_warns_at_the_cutoff_of_the_regression(self, distance, warned):
+        """At the first distance a singular value is 1e-7 of the largest up to rounding.
+
+        The regression can leave that direction out while the scores use it, or the reverse.
+        """
+        d = self._panel(60, seed=2, unbalanced=False)
+        d["x"] += np.random.default_rng(9).normal(scale=0.15, size=len(d))
+        d["lat"], d["lon"] = 0.0, 2.0 * np.random.default_rng(29).integers(2, size=60)[d["unit"]]
+        d.loc[(d["g"] == 4) & (d["t"] == 4), "ols"] -= 0.12
+        d["z"] = d["x"] + distance * d["z"]
+        d = d.sample(frac=1, random_state=2).reset_index(drop=True)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            WooldridgeDiD(
+                vcov_type="conley",
+                conley_coords=("lat", "lon"),
+                conley_cutoff_km=150.0,
+                conley_lag_cutoff=0,
+            ).fit(d, "ols", "unit", "t", "g", xtvar=["x", "z"])
+        told = [w for w in caught if "1 direction(s) of the design are below" in str(w.message)]
+        assert len(told) == warned
+
+    @pytest.mark.parametrize(
+        "variance", ["cluster", "rows", "hc2", "hc2_bm", "survey", "classical"]
+    )
+    def test_scores_leave_out_what_the_regression_left_out(self, variance, monkeypatch):
+        """With z = x + 8e-7 * z all columns have a coefficient, but one direction has no part.
+
+        The standard error is that of a pseudo-inverse with the cutoff of the regression.
+        """
+        import diff_diff.wooldridge as module
+
+        rng = np.random.default_rng(6)
+        u, t = np.repeat(np.arange(20), 2), np.tile([1, 2], 20)
+        g, x, z = np.where(u < 10, 2, 0), rng.normal(size=20)[u], rng.normal(size=20)[u]
+        d = pd.DataFrame(dict(u=u, t=t, g=g, x=x, w=1.0 + u % 3))
+        d["y"] = rng.normal(size=20)[u] + 0.3 * t + (2 + x + z) * ((g > 0) & (t >= g))
+        d["y"] += rng.normal(size=40)
+        d["z"] = x + 8e-7 * z
+        solved, means = [], [np.zeros((40, 1))]
+        solve, mean_influence = module.solve_ols, module._covariate_mean_influence
+
+        def recording_solve(X, y, **kwargs):
+            result = solve(X, y, **kwargs)
+            solved.append((X, y, *result[:2]))
+            return result
+
+        def recording_means(*args):
+            means.append(mean_influence(*args))
+            return means[-1].copy()
+
+        monkeypatch.setattr(module, "solve_ols", recording_solve)
+        monkeypatch.setattr(module, "_covariate_mean_influence", recording_means)
+        params = dict(rows=dict(cluster=False), cluster={}, survey={})
+        design = SurveyDesign(weights="w", psu="u") if variance == "survey" else None
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit = WooldridgeDiD(**params.get(variance, dict(vcov_type=variance))).fit(
+                d, "y", "u", "t", "g", exovar=["x", "z"], survey_design=design
+            )
+        told = [w for w in caught if "1 direction(s) of the design are below" in str(w.message)]
+        assert len(told) == 1 and told[0].filename == __file__
+
+        X, y, coefs, residuals = solved[0]
+        kept = ~np.isnan(coefs)
+        cell = int(kept[:1].sum()) if variance in ("hc2", "hc2_bm", "classical") else 0
+        root = np.sqrt(d["w"] / d["w"].mean()).to_numpy() if design else np.ones(40)
+        Xw = X[:, kept] * root[:, None]
+        size = np.linalg.norm(Xw, axis=0)
+        sv = np.linalg.svd(Xw / size, compute_uv=False)
+        assert sv[-2] > 1.5e-7 * sv[0] and sv[-1] < 0.9e-7 * sv[0]
+        inverse = np.linalg.pinv(Xw / size, rcond=1e-7)
+        row = inverse[cell] / size[cell]
+        assert row @ (root * y) == pytest.approx(fit.att, rel=1e-6)
+        if variance == "classical":
+            return  # its numbers are those of the solver
+        projection = Xw @ (inverse / size[:, None])
+        if variance == "hc2":
+            residuals = residuals / np.sqrt(1 - np.diag(projection))
+        elif variance == "hc2_bm":
+            residuals = residuals.copy()
+            for unit in range(20):
+                block = np.ix_(u == unit, u == unit)
+                values, vectors = np.linalg.eigh(np.eye(2) - projection[block])
+                values = np.array([v**-0.5 if v > 1e-10 else 0.0 for v in values])
+                residuals[u == unit] = (vectors * values) @ vectors.T @ residuals[u == unit]
+        # The columns with a coefficient count, and the absorbed effects not nested in clusters
+        factor = {"cluster": 20 / 19 * 39 / (40 - 5 - 2), "rows": 40 / (40 - 5 - 21)}
+        influence = np.sqrt(factor.get(variance, 1.0)) * row * root * residuals + means[-1][:, 0]
+        if variance not in ("rows", "hc2"):
+            influence = np.bincount(u, influence)
+        expected = np.sum(influence**2) * (20 / 19 if design else 1.0)
+        assert fit.se == pytest.approx(np.sqrt(expected), rel=1e-6)
+
+    @pytest.mark.parametrize("variance", [{}, dict(vcov_type="hc2"), dict(vcov_type="classical")])
+    @pytest.mark.parametrize("gap", [None, 8e-7])
+    def test_effects_at_zero_warn_about_directions_left_out(self, variance, gap):
+        rng = np.random.default_rng(6)
+        u, t = np.repeat(np.arange(20), 2), np.tile([1, 2], 20)
+        g, x, z = np.where(u < 10, 2, 0), rng.normal(size=20)[u], rng.normal(size=20)[u]
+        d = pd.DataFrame(dict(u=u, t=t, g=g, x=x, z=z if gap is None else x + gap * z))
+        d["y"] = 0.3 * t + (2 + x + z) * ((g > 0) & (t >= g)) + rng.normal(size=40)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit = WooldridgeDiD(demean_covariates=False, **variance).fit(
+                d, "y", "u", "t", "g", exovar=["x", "z"]
+            )
+        assert np.isfinite(fit.se)
+        told = [w for w in caught if "may not match the estimates" in str(w.message)]
+        assert len(told) == (gap is not None)
+        assert all(w.filename == __file__ for w in told)
+
+    @pytest.mark.parametrize("gap", [1.0, 0.001])
+    def test_hc2_with_an_observation_that_is_fitted_exactly(self, gap):
+        """A covariate that marks one row, also hidden in a near copy of another covariate."""
+        d = self._panel(60, unbalanced=False)
+        d["second"] = d.z * (gap < 1) + gap * ((d.unit == 0) & (d.t == 1))
+        with pytest.warns(UserWarning, match=r"HC2 variance is undefined: 1 observation"):
+            fit = WooldridgeDiD(vcov_type="hc2").fit(
+                d, "ols", "unit", "t", "g", xtvar=["z", "second"]
+            )
+        assert fit.att == pytest.approx(1.0703930199)
+        assert np.isnan([fit.se, fit.t_stat, fit.p_value, *fit.conf_int]).all()
+
+    @pytest.mark.parametrize("vcov_type", ["hc1", "hc2", "classical"])
+    def test_design_without_any_column_left_names_the_cell(self, vcov_type):
+        # Other comparison units in each period: the fixed effects absorb the whole design
+        t = np.repeat([1, 2], 20)
+        treated = np.tile(np.arange(20) < 10, 2)
+        u = np.where(treated, 0, 100 * t) + np.tile(np.arange(20), 2)
+        d = pd.DataFrame(dict(u=u, t=t, g=np.where(treated, 2, 0), x=1.0 * ~treated))
+        d["y"] = np.random.default_rng(1).normal(size=40)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(ValueError, match=r"\(2, 2\)"):
+                WooldridgeDiD(vcov_type=vcov_type, demean_covariates=False).fit(
+                    d, "y", "u", "t", "g", exovar=["x"]
+                )
+
+    def test_conley_builds_each_kernel_once(self):
+        calls = []
+
+        def metric(a, b):
+            calls.append(len(a))
+            return np.linalg.norm(a[:, None] - b[None], axis=2)
+
+        self._fit(
+            self._panel(unbalanced=False),
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=2.0,
+            conley_lag_cutoff=0,
+            conley_metric=metric,
+        )
+        assert len(calls) == 5  # one per period
+
+    def test_two_periods_equal_regression_adjustment(self):
+        """Callaway and Sant'Anna's regression estimator is the same number there."""
+        rng = np.random.default_rng(1)
+        n, x = 120, rng.normal(size=120)
+        g, first = np.repeat([0, 2], n // 2), rng.normal(size=n)
+        second = first + 0.3 * x + (g > 0) * (1 + x) + rng.normal(size=n)
+        d = pd.DataFrame(dict(unit=np.tile(np.arange(n), 2), t=np.repeat([1, 2], n), w=1.0))
+        d["g"], d["x"], d["ols"] = np.tile(g, 2), np.tile(x, 2), np.r_[first, second]
+        design = SurveyDesign(weights="w", psu="unit")  # one small-sample factor for both
+        ours = self._fit(d, design=design)
+        theirs = CallawaySantAnna(estimation_method="reg").fit(
+            d, "ols", "unit", "t", "g", covariates=["x"], survey_design=design
+        )
+        assert ours.att == pytest.approx(theirs.att, abs=1e-10)
+        assert ours.se == pytest.approx(theirs.se, rel=1e-8)
+
+    @pytest.mark.parametrize("method", ["ols", "poisson", "logit"])
+    def test_units_level_and_order_do_not_matter(self, method):
+        d = self._panel()
+        base = self._standard_errors(self._fit(d, method, covariates={"xtvar": ["x", "z"]}))
+        moved = d.assign(x=5 - 1e4 * d["x"], z=d["z"] / 1e3)
+        for frame, names in (
+            (d, ["z", "x"]),
+            (moved, ["x", "z"]),
+            (d.sample(frac=1, random_state=1), ["x", "z"]),
+            (d.assign(again=2 * d["x"]), ["again", "x", "z"]),
+        ):
+            other = self._standard_errors(self._fit(frame, method, covariates={"xtvar": names}))
+            assert {k: v[0] for k, v in other.items()} == pytest.approx(
+                {k: v[0] for k, v in base.items()}, rel=1e-6
+            )
+
+    @pytest.mark.parametrize(
+        "params, covariates",
+        [
+            (dict(), {"exovar": []}),
+            (dict(method="poisson"), {"exovar": []}),
+            (dict(method="logit"), {"exovar": []}),
+            (dict(demean_covariates=False), None),
+            (dict(vcov_type="classical"), None),
+        ],
+        ids=str,
+    )
+    def test_fits_without_an_estimated_mean_do_not_use_it(self, params, covariates, monkeypatch):
+        d = self._panel()
+        base = self._fit(d, covariates=covariates, **params)
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("no covariate mean is estimated here")
+
+        for name in ("_covariate_mean_influence", "_add_mean_influence"):
+            monkeypatch.setattr(wooldridge_module, name, refuse)
+        again = self._fit(d, covariates=covariates, **params)
+        assert (again.att, again.se) == (base.att, base.se) and base.se > 0
+
+    @pytest.mark.parametrize("weights", ["rademacher", "webb", "mammen"])
+    def test_multiplier_bootstrap(self, weights, monkeypatch):
+        d = self._panel(unbalanced=False)
+        boot = dict(n_bootstrap=499, seed=3, bootstrap_weights=weights)
+        analytical, fit = self._fit(d), self._fit(d, **boot)
+        assert fit._bootstrap_used
+        assert fit.se == pytest.approx(analytical.se, rel=0.12)
+        monkeypatch.setattr(
+            wooldridge_module,
+            "_covariate_mean_influence",
+            lambda effects, n, *args: np.zeros((n, len(effects))),
+        )
+        assert self._fit(d, **boot).se < 0.9 * fit.se
+
+    def test_no_noise(self):
+        """The effects differ between units, so their average has a sampling error."""
+        d = self._panel(unbalanced=False)
+        post = (d["g"] > 0) & (d["t"] >= d["g"])
+        d["ols"] = d["unit"] % 7 + 0.3 * d["x"] * d["t"] + post * (1 + d["x"])
+        fit = self._fit(d)
+        x = d.drop_duplicates("unit").set_index("unit")[["g", "x"]]
+        for (g, t), cell in fit.group_time_effects.items():
+            assert cell["se"] == pytest.approx(x.loc[x["g"] == g, "x"].sem(), rel=1e-8)
+
+    @staticmethod
+    def _unidentified_slopes():
+        """x is 0 in all controls and averages 0 in cohort 3; cohort 4 has no variation."""
+        rng = np.random.default_rng(0)
+        u, t = np.repeat(np.arange(90), 4), np.tile(np.arange(1, 5), 90)
+        g = np.repeat([0, 3, 4], 30)[u]
+        d = pd.DataFrame(dict(unit=u, t=t, g=g, x=np.where(g == 3, u % 30 - 14.5, 0.0) / 10))
+        d["ols"] = rng.normal(size=90)[u] + (g > 0) * (t >= g) * (1 + d["x"])
+        d["ols"] += rng.normal(size=len(d))
+        return d
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    def test_effect_identified_but_not_how_it_varies(self, n_bootstrap, monkeypatch):
+        import diff_diff.wooldridge as module
+
+        params, solve, solved = dict(n_bootstrap=n_bootstrap, seed=1), module.solve_ols, []
+        monkeypatch.setattr(module, "solve_ols", lambda *a, **k: solved.append(0) or solve(*a, **k))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit = WooldridgeDiD(**params).fit(
+                self._unidentified_slopes(), "ols", "unit", "t", "g", exovar=["x"]
+            )
+        assert len(solved) == 1  # no draws, which would all be NaN
+        assert fit._bootstrap_used == (n_bootstrap > 0)
+        told = [str(w.message) for w in caught if "how the effect varies" in str(w.message)]
+        assert len(told) == 1 and "ATT(g=3, t=3), ATT(g=3, t=4) (" in told[0]
+        assert np.isfinite(fit.att)
+        assert_nan_inference(
+            dict(se=fit.se, t_stat=fit.t_stat, p_value=fit.p_value, conf_int=fit.conf_int)
+        )
+        assert fit._headline_se_withheld and "covariates" in fit._inference_withheld_reason
+        for level in self.LEVELS:
+            fit.aggregate(level)
+        withheld = {
+            "cell": fit.group_time_effects,
+            "group": fit.group_effects,
+            "calendar": fit.calendar_effects,
+            "event": fit.event_study_effects,
+        }
+        for level, rows in withheld.items():
+            for key, row in rows.items():
+                assert np.isfinite(row["att"])
+                if (level, key) in (("cell", (4, 4)), ("group", 4)):
+                    assert row["se"] > 0 and np.isfinite(row["p_value"])
+                else:
+                    assert_nan_inference({k: v for k, v in row.items() if k != "att"})
+        # "classical" takes the covariates as fixed and needs no slopes
+        assert self._fit(self._unidentified_slopes(), vcov_type="classical").se > 0
+
+    @pytest.mark.parametrize("params", [dict(), dict(vcov_type="hc2_bm")], ids=str)
+    def test_unidentified_slopes_do_not_depend_on_the_column_order(self, params):
+        """Five categories on 20 units: which columns are tied is a matter of their order."""
+        categories = np.random.default_rng(2).permuted(np.tile(np.arange(5), (8, 1)), axis=1)
+        d = pd.DataFrame([(u, t) for u in range(20) for t in (1, 2)], columns=["unit", "t"])
+        d["g"] = np.where(d["unit"] < 10, 2, 0)
+        names = [f"z{j}" for j in range(5)]
+        for j, name in enumerate(names):
+            d[name] = 1.0 * (categories.ravel() == j)
+        noise = np.random.default_rng(3).normal(size=40)
+        d["ols"] = np.sin(d["unit"]) + 2 * ((d["g"] > 0) & (d["t"] == 2)) + 0.1 * noise
+        atts = []
+        for order in (names, names[::-1], names[:4], names[1:], names[2:] + names[:2]):
+            fit = self._fit(d, covariates={"xgvar": order}, **params)
+            atts.append(fit.att)
+            assert np.isnan(fit.se) and fit._no_slopes == [(2, 2)]
+        np.testing.assert_allclose(atts, atts[0], rtol=1e-9)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    @pytest.mark.parametrize("size", [1.0, 1e-7, 1e-9])
+    def test_unidentified_slope_of_a_covariate_that_varies_little(self, size, n_bootstrap):
+        """After treatment x varies by ``size`` in the treated and not at all in the others.
+
+        So its cell term equals its period term, whatever z next to it looks like.
+        """
+        rng = np.random.default_rng(0)
+        u, t = np.repeat(np.arange(80), 2), np.tile([1, 2], 80)
+        treated, post = u < 40, t == 2
+        d = pd.DataFrame(dict(unit=u, t=t, g=np.where(treated, 2, 0), z=rng.normal(size=160)))
+        sign = np.where(u % 2, -1.0, 1.0)
+        d["x"] = np.where(treated, np.where(post, size * sign, rng.normal(size=160)), 0.0)
+        d["ols"] = rng.normal(size=80)[u] + 0.5 * d["z"] + rng.normal(size=160)
+        d["ols"] += (treated & post) * (2 + sign + 0.4 * d["z"])
+        atts = []
+        for order in (["x", "z"], ["z", "x"]):
+            for units in (dict(x=1.0, z=1.0), dict(x=1e5, z=1e-3)):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    fit = WooldridgeDiD(
+                        rank_deficient_action="silent", n_bootstrap=n_bootstrap, seed=1
+                    ).fit(
+                        d.assign(**{k: d[k] * m for k, m in units.items()}),
+                        "ols",
+                        "unit",
+                        "t",
+                        "g",
+                        xtvar=order,
+                    )
+                told = [str(w.message) for w in caught if "how the effect" in str(w.message)]
+                assert len(told) == 1 and "ATT(g=2, t=2) (" in told[0]
+                fit.aggregate("event_study")
+                headline = dict(
+                    se=fit.se, t_stat=fit.t_stat, p_value=fit.p_value, conf_int=fit.conf_int
+                )
+                for row in (headline, fit.group_time_effects[(2, 2)], fit.event_study_effects[0]):
+                    assert_nan_inference({k: v for k, v in row.items() if k != "att"})
+                atts.append(fit.att)
+        np.testing.assert_allclose(atts, atts[0], rtol=1e-8)
+
+    @pytest.mark.parametrize("n_bootstrap", [0, 50])
+    @pytest.mark.parametrize("left_out", [False, True])
+    def test_unidentified_slope_behind_a_column_that_is_nearly_a_period_effect(
+        self, left_out, n_bootstrap, monkeypatch
+    ):
+        """After treatment x is 1 in the comparisons and 1 +- 2^-35 in the treated.
+
+        The period term of x is then nearly the period effect and is removed, by the check
+        against the fixed effects or, with more columns than rows, before the solve. What is
+        left of it is tied to the term of the cell.
+        """
+        from diff_diff import wooldridge
+
+        stayed, original = [], wooldridge._leave_out_spanned_covariates
+
+        def leave_out(X, sizes, names, *args):
+            out = original(X, sizes, names, *args)
+            stayed.append(dict(zip(names, out[3])))
+            return out
+
+        monkeypatch.setattr(wooldridge, "_leave_out_spanned_covariates", leave_out)
+        rng = np.random.default_rng(0)
+        u, t = np.repeat(np.arange(40), 2), np.tile([1, 2], 40)
+        treated, post, sign = u < 20, t == 2, np.where(u % 2, -1.0, 1.0)
+        d = pd.DataFrame(dict(unit=u, t=t, g=np.where(treated, 2, 0), z=rng.normal(size=80)))
+        d["x"] = np.where(post, 1 + 2.0**-35 * sign * treated, -np.abs(rng.normal(size=80)))
+        d["ols"] = rng.normal(size=40)[u] + (treated & post) * (2 + sign) + rng.normal(size=80)
+        others = [f"z{j}" for j in range(22 if left_out else 1)]
+        d = d.assign(**{name: d["z"] * (j + 1) for j, name in enumerate(others)})
+        atts = []
+        for order in (["x", *others], [*others, "x"]):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                fit = WooldridgeDiD(
+                    rank_deficient_action="silent", n_bootstrap=n_bootstrap, seed=1
+                ).fit(d, "ols", "unit", "t", "g", xtvar=order)
+            told = [str(w.message) for w in caught if "how the effect" in str(w.message)]
+            assert len(told) == 1 and "ATT(g=2, t=2) (" in told[0]
+            fit.aggregate("event_study")
+            headline = dict(se=fit.se, t_stat=fit.t_stat, p_value=fit.p_value)
+            headline["conf_int"] = fit.conf_int
+            for row in (headline, fit.group_time_effects[(2, 2)], fit.event_study_effects[0]):
+                assert_nan_inference({k: v for k, v in row.items() if k != "att"})
+            atts.append(fit.att)
+        assert atts[0] == pytest.approx(atts[1], rel=1e-8)
+        assert len(stayed) == (2 if left_out else 0)
+        assert not any(names["ft2_x_x"] for names in stayed)
+
+    @pytest.mark.parametrize("vcov_type", ["hc1", "hc2_bm"])
+    @pytest.mark.parametrize(
+        "kind", ["correlated", "polynomial", "two units", "all categories", "fixed over time"]
+    )
+    def test_identified_slopes_are_not_withheld(self, kind, vcov_type):
+        """Strongly related covariates, and columns that are removed without a consequence."""
+        for seed in range(4):
+            d, rng = self._panel(60, seed, unbalanced=seed % 2 == 1), np.random.default_rng(seed)
+            age = 40 + 10 * d["z"]
+            category = rng.integers(0, 3, len(d))
+            columns = {
+                "correlated": [d["z"], d["z"] + 1e-4 * rng.normal(size=len(d))],
+                "polynomial": [age, age**2, age**3],
+                "two units": [age, 1.8 * age + 32, 1e-6 * d["z"] ** 2],
+                "all categories": [1.0 * (category == k) for k in range(3)],
+                "fixed over time": [1e6 + d["x"], d["x"] ** 2],
+            }[kind]
+            names = [f"c{j}" for j in range(len(columns))]
+            d = d.assign(**dict(zip(names, columns)))
+            fits = [
+                self._fit(d, covariates={"exovar": order}, vcov_type=vcov_type)
+                for order in (names, names[::-1])
+            ]
+            assert fits[0]._no_slopes == fits[1]._no_slopes == []
+            assert fits[0].se > 0 and fits[1].se == pytest.approx(fits[0].se, rel=1e-6)
+
+    @pytest.mark.parametrize("method", ["ols", "poisson"])
+    def test_one_treated_cluster_is_still_withheld(self, method):
+        """The rows of the only treated cluster do not show how the cluster varies."""
+        d = self._panel(unbalanced=False)
+        d["site"] = np.where(d["g"] > 0, -1, d["unit"])
+        with pytest.warns(UserWarning, match="rests on a single 'site' cluster"):
+            fit = WooldridgeDiD(method=method, cluster="site").fit(
+                d, method, "unit", "t", "g", exovar=["x"]
+            )
+        assert np.isfinite(fit.att) and np.isnan(fit.se)
+        assert all(np.isnan(e["se"]) for e in fit.group_time_effects.values())
+
+    @pytest.mark.parametrize("method", ["ols", "poisson", "logit"])
+    def test_rows_with_zero_weight(self, method):
+        d = self._panel(unbalanced=False)
+        out = (d["unit"] % 6 == 1) & (d["t"] == 5)  # half of cohort 3 in one period
+        d.loc[out, "w"] = 0.0
+        design = SurveyDesign(weights="w", psu="unit")
+        base = self._standard_errors(self._fit(d, method, design))
+        moved = self._standard_errors(self._fit(d.assign(x=d["x"] + 10.0 * out), method, design))
+        for key, (se, _) in base.items():
+            assert se > 0 and moved[key][0] == pytest.approx(se, rel=1e-8)
+
+    @pytest.mark.parametrize("method", ["poisson", "logit"])
+    def test_subpopulation(self, method):
+        """Units outside the domain count as PSUs, but add nothing to the variance.
+
+        OLS refuses units without weight.
+        """
+        d = self._panel(120, unbalanced=False)
+        d["w"], inside = 1.0, d["unit"] % 4 != 0
+        design, domain = SurveyDesign(weights="w", psu="unit").subpopulation(d, inside)
+        fit = self._standard_errors(self._fit(domain, method, design))
+        only = self._standard_errors(
+            self._fit(d[inside], method, SurveyDesign(weights="w", psu="unit"))
+        )
+        factor = np.sqrt((120 / 119) / (90 / 89))
+        for key, (se, _) in only.items():
+            assert fit[key][0] == pytest.approx(factor * se, rel=1e-7)
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("method", ["ols", "poisson"])
+    def test_covers_the_effect_in_the_population(self, method, monkeypatch):
+        """Mean standard error over the spread of the estimates, and coverage, in 400 draws.
+
+        The effect in the population is 1 for OLS (x and z have mean 0). For Poisson it is
+        the average over the draws, which is unbiased to within the noise of this check.
+        """
+
+        def simulate():
+            fits = [
+                self._fit(self._panel(240, seed, unbalanced=False), method) for seed in range(400)
+            ]
+            att, se = np.array([(f.att, f.se) for f in fits]).T
+            center = 1.0 if method == "ols" else att.mean()
+            return se.mean() / att.std(ddof=1), np.mean(np.abs(att - center) <= 1.96 * se)
+
+        ratio, coverage = simulate()
+        assert 0.92 < ratio < 1.09 and 0.92 < coverage < 0.98
+        _given_covariates(monkeypatch)
+        ratio, coverage = simulate()
+        assert ratio < 0.9 and coverage < 0.92

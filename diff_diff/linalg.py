@@ -467,6 +467,20 @@ class InvalidClusterKAdjustment(ValueError):
     """
 
 
+def _robust_vcov_factor(
+    n_eff: int, k: int, n_clusters: Optional[int] = None, cluster_k_adjustment: int = 0
+) -> float:
+    """Finite-sample factor of HC1, ``n / (n - k)``, or with clusters of CR1.
+
+    ``cluster_k_adjustment`` turns the visible column count into the K_reference count: visible
+    columns plus absorbed FE not nested in the cluster, minus cluster-nested explicit FE dummies
+    (see docs/methodology/variance-conventions.md D2).
+    """
+    if n_clusters is None:
+        return n_eff / (n_eff - k)
+    return (n_clusters / (n_clusters - 1)) * ((n_eff - 1) / (n_eff - (k + cluster_k_adjustment)))
+
+
 def _validate_cluster_k_adjustment_type(cluster_k_adjustment: int) -> None:
     """Type half of the K_reference contract, checked BEFORE any zero fast
     path or truthiness gate: ``0.0 == 0`` and ``False == 0`` are truthy
@@ -3832,7 +3846,7 @@ def _compute_robust_vcov_numpy(
 
     if cluster_ids is None:
         # HC1 (heteroskedasticity-robust) standard errors
-        adjustment = n_eff / (n_eff - k)
+        adjustment = _robust_vcov_factor(n_eff, k)
         if weights is not None and weight_type == "fweight":
             # fweight: frequency-expanded HC1, meat = Σ w_i x_i x_i' u_i²
             meat = np.dot(X.T, X * (weights * residuals**2)[:, np.newaxis])
@@ -3861,7 +3875,7 @@ def _compute_robust_vcov_numpy(
         # fixest ssc(K.fixef="nested") convention; see
         # docs/methodology/variance-conventions.md D2). The reported tail df
         # (dof_vec below) deliberately stays on the visible k.
-        adjustment = (n_clusters / (n_clusters - 1)) * ((n_eff - 1) / (n_eff - _k_inf))
+        adjustment = _robust_vcov_factor(n_eff, k, n_clusters, cluster_k_adjustment)
 
         # Sum scores within each cluster using pandas groupby (vectorized)
         cluster_scores = pd.DataFrame(scores).groupby(cluster_ids).sum().values

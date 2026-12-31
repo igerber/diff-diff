@@ -448,16 +448,21 @@ def _serial_bartlett_kernel_matrix(t_codes: np.ndarray, L: int) -> np.ndarray:
     return ((lag_mat <= L) & (lag_mat != 0)).astype(np.float64) * (1.0 - lag_mat / (L + 1.0))
 
 
+# A negative eigenvalue or variance within this share of the largest eigenvalue is rounding
+_NEGATIVE_EIGENVALUE_RTOL = 1e-12
+
+
 def _validate_meat_psd(
     M: np.ndarray,
     *,
     error_msg: str,
     warning_template: str,
     stacklevel: int = 3,
+    sizes: Optional[np.ndarray] = None,
 ) -> None:
     """Finite + PSD guard for sandwich meat matrices. Raises ``ValueError``
-    on non-finite entries; warns ``UserWarning`` when ``min(eigvalsh(M)) <
-    -1e-12``.
+    on non-finite entries; warns ``UserWarning`` when the smallest eigenvalue is
+    below ``-1e-12`` times the largest one. ``M`` itself is not changed.
 
     Parameters
     ----------
@@ -473,11 +478,18 @@ def _validate_meat_psd(
         attributes the warning to the Nth caller above the helper itself.
         Default 3 covers a single intermediate frame (the helper's direct
         caller's caller); pass an explicit value matching call-site depth.
+    sizes
+        Lengths of the score columns. The eigenvalues are then those for columns of
+        length 1 (zero columns left out), so that the units of a regressor do not matter
+        unless the products of the scores underflow.
     """
     if not np.all(np.isfinite(M)):
         raise ValueError(error_msg)
+    if sizes is not None:
+        M, sizes = M[np.ix_(sizes > 0, sizes > 0)], sizes[sizes > 0]
+        M = M / sizes / sizes[:, None]
     eigvals = np.linalg.eigvalsh(M)
-    if eigvals.size and eigvals.min() < -1e-12:
+    if eigvals.size and eigvals.min() < -_NEGATIVE_EIGENVALUE_RTOL * np.abs(eigvals).max():
         warnings.warn(
             warning_template.format(eigval=eigvals.min()),
             UserWarning,
@@ -1097,15 +1109,18 @@ def _compute_conley_meat(
         ),
         warning_template=(
             f"Conley meat with conley_kernel={kernel!r} has a materially "
-            "negative eigenvalue ({eigval:.2e}); the variance "
+            "negative eigenvalue ({eigval:.2e} for score columns of length 1); the variance "
             "estimator is not guaranteed PSD on this design. Both "
             "supported kernels (radial bartlett and uniform) are "
             "practitioner specializations of Conley 1999 and are not "
             "formally PSD-guaranteed; consider varying conley_cutoff_km "
             "or reviewing the design for collinearity / degenerate "
-            "residual structure."
+            "residual structure. An estimate whose own variance is negative has "
+            "no valid standard error: it is withheld (NaN), or 0 with NaN "
+            "inference in some estimators."
         ),
         stacklevel=4,
+        sizes=np.linalg.norm(scores[:, :n_coefficients], axis=0),
     )
 
     return meat

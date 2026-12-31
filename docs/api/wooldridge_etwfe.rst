@@ -37,6 +37,27 @@ small without a warning. For one treated unit see
 :class:`~diff_diff.SyntheticControl`, :class:`~diff_diff.SyntheticDiD` (placebo
 variance) or :class:`~diff_diff.LWDiD` with ``vcov_type="classical"``.
 
+**Standard errors with covariates.** With ``exovar=``, ``xtvar=`` or ``xgvar=`` each
+ATT(g,t) is an average over the covariate values of its cell. The standard errors
+account for the covariates within each cell being a sample, for every cell and aggregate
+and for all three methods. R's ``etwfe`` 0.6.2 takes the covariates as given, and its standard
+errors are usually smaller. Five limits:
+
+- Aggregates take the realized cell weights (the sizes of the cells) as given. If the
+  effects differ between cohorts and the sizes of the cohorts are themselves random,
+  their standard errors are too small for the average effect in the population.
+- OLS with ``demean_covariates=False`` evaluates each effect at covariate values of 0. It
+  averages over no covariates, so its standard errors have no such part.
+- ``vcov_type="classical"`` takes the covariates as fixed and leaves this part out.
+- ``vcov_type="hc2"``, ``cluster=False``, ``vcov_type="conley"`` and survey designs without
+  a ``psu`` ignore some of the dependence between rows. Their standard errors for averages
+  over several cells can still be too small. Clustering by unit (the default) avoids this.
+- The average effect of a cell can be identified while its variation with the covariates
+  is not, typically with many categories and few units. OLS fits then keep the ATT, its
+  inference is NaN, and a ``UserWarning`` names the cells. This does not concern
+  ``vcov_type="classical"`` and ``demean_covariates=False``, which do not need that variation. Logit and Poisson fits refuse such cells with a
+  ``ValueError``.
+
 **When to use WooldridgeDiD:**
 
 - Staggered adoption design with heterogeneous treatment timing
