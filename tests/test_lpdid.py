@@ -1477,6 +1477,32 @@ class TestLPDiDLoneControlOfACity:
         assert np.isfinite(row["coefficient"])
         assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
 
+    @pytest.mark.parametrize("cluster", [None, False, "unit_time"])
+    def test_repeated_entries_with_two_controls_everywhere(self, cluster):
+        """Units with several entries and many control rows, but never the only control."""
+        rng = np.random.default_rng(6)
+        entries = [(3, 7), (11, 15, 19), ()]
+        rows = [
+            (3 * c + i, t, int(t in entries[i]), rng.normal(), 100 * c + t, 100 * (3 * c + i) + t)
+            for c in range(6)
+            for i in range(3)
+            for t in range(21)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city_time", "unit_time"])
+        est = LPDiD(
+            pre_window=2,
+            post_window=0,
+            reweight=True,
+            cluster=cluster,
+            non_absorbing="effect_stabilization",
+            stabilization_window=1,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=["city_time"])
+        assert not any("rests on" in str(w.message) for w in caught)
+        assert _event_row(res)["se"] > 0 and res.pooled.iloc[-1]["se"] > 0
+
     def test_shock_that_cancels_in_the_mean_prediction(self):
         """The lone control at (a, b) = (0, 1) moves the predictions at (0, 1) and (1, 0) by
         opposite amounts. Its cluster holds the first of these treated units."""

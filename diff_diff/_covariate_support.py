@@ -510,6 +510,8 @@ def lone_in_mean_prediction(
         # The directions in which only this cluster has comparison rows
         alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
         taken = needed @ alone.T
+        if not np.any(np.abs(taken) > noise):
+            continue  # it has no direction to itself, or no prediction needs one
         # The scores that a shock to it reaches in another way: those of its treated rows,
         # and its own score if a shock to all its comparison rows moves the shared directions.
         # Any size gives the same span.
