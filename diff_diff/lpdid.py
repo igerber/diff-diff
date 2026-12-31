@@ -19,7 +19,7 @@ from diff_diff._working_names import _unused_names
 from diff_diff.linalg import (
     _RANK_GUARD_SE_NOTE,
     InvalidClusterKAdjustment,
-    _solve_ols_numpy,
+    _detect_rank_deficiency,
     _unidentified_effects,
     solve_ols,
 )
@@ -841,29 +841,38 @@ class LPDiD(BaseEstimator):
             [np.ones(len(treated), dtype=float), treated_features.to_numpy(dtype=float)]
         )
         column_names = ["intercept", *control_features.columns.tolist()]
+        n_columns = len(column_names)
         control_y = controls[response_column].to_numpy(dtype=float)
-        # solve_ols rejects more columns than rows before it can drop redundant
-        # dummies. For finite inputs the full support check above guarantees
-        # that the predictions are identified, so we can use its rank-deficient
-        # solver directly and keep the usual NaN markers for dropped columns.
+        # ``solve_ols`` refuses more columns than rows, also when dummies only repeat others,
+        # as with nested effects. Without those it is the regression on the finest effects.
         wide = (
             len(column_names) > len(controls)
-            and np.isfinite(control_design).all()
-            and np.isfinite(treated_design).all()
-            and np.isfinite(control_y).all()
+            and self.rank_deficient_action != "error"
+            and bool(np.isfinite(control_design).all())
         )
         if wide:
-            solver = _solve_ols_numpy
-        else:
-            solver = solve_ols
-        control_coef, _, _ = solver(
+            columns = self._independent_indicators(control_design)
+            if len(columns) < len(column_names) and self.rank_deficient_action == "warn":
+                warnings.warn(
+                    f"LPDiD: dropped {len(column_names) - len(columns)} redundant dummy column(s) "
+                    "in the regression adjustment.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            control_design, treated_design = control_design[:, columns], treated_design[:, columns]
+            column_names = [column_names[i] for i in columns]
+            if len(column_names) <= len(controls) and (
+                len(_detect_rank_deficiency(control_design)[1])
+            ):
+                raise ValueError(self._inseparable_message(n_columns, len(controls)))
+        control_coef, _, _ = solve_ols(
             control_design,
             control_y,
             return_vcov=False,
             rank_deficient_action=self.rank_deficient_action,
             column_names=column_names,
         )
-        # Both solvers mark dropped coefficients with NaN under "warn" or
+        # The solver marks dropped coefficients with NaN under "warn" or
         # "silent". Record the retained columns for inference before setting
         # the redundant contributions to zero for predictions and residuals.
         control_kept = np.isfinite(control_coef)
@@ -885,14 +894,7 @@ class LPDiD(BaseEstimator):
             truncated,
         )
         if truncated and wide:
-            # The solve left out more than redundant columns, so the support check
-            # does not vouch for the predictions.
-            raise ValueError(
-                f"LPDiD: the regression adjustment has more columns ({len(column_names)}) than "
-                f"clean controls ({len(controls)}), and some covariates or absorbed effects are "
-                "too close to a combination of the others to be told apart. Leave out one of "
-                "them, or absorb fewer effects."
-            )
+            raise ValueError(self._inseparable_message(n_columns, len(controls)))
         if truncated and self.rank_deficient_action != "silent":
             warnings.warn(
                 "LPDiD: rank-deficient first-stage fit in the regression adjustment "
@@ -968,14 +970,38 @@ class LPDiD(BaseEstimator):
         by_cluster = self._clusters_differ_from_units(sample, wn=wn)
         label = wn["_cluster"] if by_cluster else wn["_unit"]
         alone = lone_in_mean_prediction(
-            control_features.to_numpy(dtype=float),
-            treated_features.to_numpy(dtype=float),
+            control_design[:, 1:],
+            treated_design[:, 1:],
             controls[label].to_numpy(),
             # Without clusters each row is a score of its own
             np.arange(len(treated)) if unclustered else treated[label].to_numpy(),
             f"{self.cluster!r} cluster" if by_cluster else "unit",
         )
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn, alone=alone)
+
+    @staticmethod
+    def _independent_indicators(design: np.ndarray) -> np.ndarray:
+        """Columns of ``design`` without 0/1 columns that repeat the intercept or others.
+
+        Other columns stay: sums of indicators are exact, but a covariate can be close to
+        a combination of columns without repeating it.
+        """
+        indicator = np.all((design == 0) | (design == 1), axis=0)
+        indicator[0] = False  # the intercept
+        columns = np.flatnonzero(indicator)
+        centered = design[:, columns] - design[:, columns].mean(axis=0)
+        r, pivot = qr(centered, mode="r", pivoting=True)
+        kept = columns[pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))]]
+        return np.sort(np.concatenate([np.flatnonzero(~indicator), kept]))
+
+    @staticmethod
+    def _inseparable_message(n_columns: int, n_controls: int) -> str:
+        return (
+            f"LPDiD: the regression adjustment has more columns ({n_columns}) than clean "
+            f"controls ({n_controls}). Without the redundant dummies, some covariates are still "
+            "a combination of the other columns, or too close to one to be told apart. Leave "
+            "out such a covariate, or absorb fewer effects."
+        )
 
     @staticmethod
     def _level_dummies(sample, column, prefix, weight):

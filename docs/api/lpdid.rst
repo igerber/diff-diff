@@ -76,8 +76,9 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    or pooled window is ``NaN`` with a warning, because its number would depend on
    how the covariates are written. When the controls provide coverage, nested
    effects such as city and state can be absorbed even if there are more columns
-   than controls. ``rank_deficient_action="error"`` still raises on rank
-   deficiency. The ``time`` column must be
+   than controls: the fit then drops dummies that repeat others. A covariate that
+   is still a combination of the other columns raises ``ValueError`` there, and
+   ``rank_deficient_action="error"`` still raises on rank deficiency. The ``time`` column must be
    numeric with integer-spaced periods (long differences use ``t-1`` / ``t+h``
    arithmetic on the labels); map irregular or datetime periods to consecutive
    integers first. The *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full

@@ -480,28 +480,28 @@ def lone_in_mean_prediction(
     q, r = np.linalg.qr(design / size)
     codes = pd.factorize(comparison_labels)[0]
     leverage = np.bincount(codes, weights=np.sum(q**2, axis=1))
-    # The directions in which only one cluster has comparison rows, cluster by cluster
-    alone, owner = [], []
-    for code in np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD):
-        _, lengths, directions = np.linalg.svd(q[codes == code], full_matrices=False)
-        found = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
-        alone.append(found)
-        owner.extend([code] * len(found))
-    if not owner:
+    candidates = np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD)
+    if not len(candidates):
         return None
-    # What the prediction for each score takes from each of these directions
+    # What the prediction for each score takes from each direction of ``q``
     sums = pd.DataFrame(target / size).groupby(pd.factorize(treated_scores)[0]).sum().to_numpy()
     needed = solve_triangular(r, sums.T, trans="T").T
-    taken = needed @ np.vstack(alone).T
-    in_estimate = np.bincount(owner, weights=taken.sum(axis=0) ** 2)
-    in_scores = np.bincount(owner, weights=np.sum(taken**2, axis=0))
-    matters = in_estimate > (_OUTCOME_SOLVE_COND * np.linalg.norm(needed.sum(axis=0))) ** 2
-    if np.any(matters & (in_scores < (1.0 - 1e-6) * in_estimate)):
-        return LoneSide(
-            "comparison",
-            level,
-            covariates="for some values of the covariates or absorbed effects",
-        )
+    noise = _OUTCOME_SOLVE_COND * np.linalg.norm(needed.sum(axis=0))
+    for code in candidates:
+        _, lengths, directions = np.linalg.svd(q[codes == code], full_matrices=False)
+        # The directions in which only this cluster has comparison rows
+        alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
+        taken = needed @ alone.T
+        # A shock ``u`` along them moves the estimate by ``sum(taken @ u)`` and adds
+        # ``|taken @ u|^2`` to the sum of squared scores. The largest ratio of the squared
+        # move to that is the squared length of the vector of ones within the span of ``taken``.
+        span, reach, _ = np.linalg.svd(taken, full_matrices=False)
+        if np.sum(span[:, reach > noise].sum(axis=0) ** 2) > 1.0 + 1e-6:
+            return LoneSide(
+                "comparison",
+                level,
+                covariates="for some values of the covariates or absorbed effects",
+            )
     return None
 
 

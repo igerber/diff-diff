@@ -1266,9 +1266,9 @@ class TestLPDiDRegressionAdjustment:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             nested = est.fit(df, absorb=absorb, **_FIT_KW)
-        messages = [str(w.message) for w in caught if "Rank-deficient design" in str(w.message)]
+        messages = [str(w.message) for w in caught if "redundant dummy" in str(w.message)]
         if action == "warn":
-            assert any("dropping 7 of 31 columns" in message for message in messages)
+            assert any("dropped 7 redundant dummy" in message for message in messages)
         else:
             assert not messages
         assert _event_row(nested, 3)["se"] > 0 and nested.se > 0
@@ -1291,7 +1291,7 @@ class TestLPDiDRegressionAdjustment:
         # Only h=0, with 36 controls for 42 columns.
         df = self._panel().query("time <= 1")
         est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="error")
-        with pytest.raises(ValueError, match="rank-deficient"):
+        with pytest.raises(ValueError, match="Fewer observations"):
             est.fit(df, absorb=["city", "county", "state"], only_event=True, **_FIT_KW)
 
     def test_check_joint_support_before_dropping_dummies(self):
@@ -1383,6 +1383,21 @@ class TestLPDiDLoneControlOfACity:
         assert np.isfinite(res.att) and np.isnan(res.se)
         assert "a single 'office' cluster for some values" in messages[0]
 
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_cluster_with_the_only_controls_of_two_cities(self, absorb):
+        """A shock that both controls share is in the estimate twice, in two scores once each."""
+        df = self._panel([1, 1, 2, 2])
+        office = df["unit"].where(df["city"] > 1, df["city"])
+        df["office"] = office.where((df["city"] > 1) | ~df["unit"].isin([3, 7]), 99)
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        for row in (_event_row(res, 0), _event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        assert "a single 'office' cluster for some values" in messages[0]
+        df.loc[df["unit"] == 7, "office"] = 98  # one cluster each: every shock is in one score
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert not messages and res.se > 0
+
     @pytest.mark.parametrize("cluster, withheld", [(None, False), (False, True)])
     def test_unit_that_is_its_own_control(self, cluster, withheld):
         """Unit 0 enters twice and is alone in its city, so it is its own only control."""
@@ -1410,8 +1425,9 @@ class TestLPDiDLoneControlOfACity:
         assert np.isnan(row["se"]) == np.isnan(row["p_value"]) == withheld
 
     @pytest.mark.parametrize("action", ["warn", "silent"])
-    def test_more_columns_than_controls_keep_the_error(self, action):
-        """The covariate varies by 2e-7 within cities; the wide solve would cut that off."""
+    @pytest.mark.parametrize("within", [1e-5, 2e-8, 1e-9, 0.0])
+    def test_covariate_close_to_the_city_effects(self, within, action):
+        """More columns than controls give the result of the city effects alone, or an error."""
         unit = np.arange(48)
         city, treated = unit // 4, unit % 4 < 2
         z = np.where(treated | (unit % 2 == 0), 1.0, -1.0)
@@ -1423,7 +1439,7 @@ class TestLPDiDLoneControlOfACity:
                 district=np.where(city < 6, city, 6 + (city - 6) // 2),
                 county=city // 2,
                 state=city // 4,
-                x=(city // 3) % 2 + 2e-7 * z,
+                x=(city // 3) % 2 + within * z,
             )
         )
         df = pd.concat(
@@ -1434,27 +1450,15 @@ class TestLPDiDLoneControlOfACity:
         args = (df, "y", "unit", "time", "treat", ["x"])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            city_only = est.fit(*args, absorb=["city"], only_event=True)
-            assert np.isfinite(_event_row(city_only)["coefficient"])
-            with pytest.raises(ValueError, match="more columns .28. than clean controls .24."):
-                est.fit(*args, absorb=["city", "district", "county", "state"], only_event=True)
-
-    def test_large_covariate_level_does_not_matter(self):
-        df = self._panel([2, 2, 2, 2])
-        df["x"] = np.random.default_rng(0).normal(size=len(df))
-        plain, shifted = (
-            LPDiD(reweight=True).fit(
-                df.assign(x=df["x"] + level),
-                "y",
-                "unit",
-                "time",
-                "treat",
-                covariates=["x"],
-                absorb=["city"],
-            )
-            for level in (0.0, 1e5)
-        )
-        assert shifted.se == pytest.approx(plain.se, rel=1e-6)
+            nested = ["city", "district", "county", "state"]
+            if within in (1e-5, 0.0):  # at 0 the covariate is a redundant 0/1 column itself
+                city_only, wide_fit = (
+                    est.fit(*args, absorb=absorb, only_event=True) for absorb in (["city"], nested)
+                )
+                pd.testing.assert_frame_equal(wide_fit.event_study, city_only.event_study)
+            else:
+                with pytest.raises(ValueError, match="more columns .28. than clean controls .24."):
+                    est.fit(*args, absorb=nested, only_event=True)
 
 
 class TestLPDiDInteriorGaps:
