@@ -89,6 +89,9 @@ class BaseResults:
     _headline_se_withheld: bool = False
     # Why, when a side of the comparison rests on one cluster or unit.
     _inference_withheld_reason: Optional[str] = None
+    # Its kind: "lone side", "slopes" (not identified) or "variance" (negative). A larger sample
+    # can cure the first two.
+    _withheld_for: str = "lone side"
 
 
 # Family-wide non-staggered override for _require_fit_alpha: the staggered

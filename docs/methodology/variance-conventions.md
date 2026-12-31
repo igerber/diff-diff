@@ -179,6 +179,9 @@ output).
   convention). **conley** is out of this matrix by decision: the spatial-HAC
   family applies no CR1 finite-sample factor, so it has no cell on the axis this
   matrix measures.
+- **WooldridgeDiD with covariates** adds the sampling error of the covariate means to
+  the scores in all of these families except classical; the factors above apply to the
+  scores (REGISTRY "WooldridgeDiD", note on the covariate means).
 
   **Effective-leverage guard:** HC2, HC3, and unweighted one-way HC2-BM return warning + all-NaN covariance/DOF when any positive-weight observation has `h_ii >= 1 - 1e-8` (all rows are effective without weights); identified point estimates remain. Zero-weight rows contribute nothing and cannot trigger the guard, preserving frequency-expansion parity even with zero counts. Weighted/clustered HC2-BM retains CR2, including the all-ones-pweight boundary; its output can differ from unweighted HC2-BM at leverage one. No over-one HC1 fallback is used in the leverage-family branch.
 
