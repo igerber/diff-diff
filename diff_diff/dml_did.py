@@ -2606,9 +2606,14 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             full-design TSL (weights/strata/PSU/FPC) switches cross-fitting
             to PSU-cohesive folds when the PSU is strictly coarser than the
             sampling unit (at most as many folds as PSUs with a
-            positive-weight unit) and routes the per-cell and aggregate variances
-            through the design-based kernels with ``df = n_PSU - n_strata``
-            t-inference; replicate-weight designs (BRR / Fay / JK1 / JKn /
+            positive-weight unit); analytical inference uses the t distribution
+            with ``df = n_PSU - n_strata``. Analytical aggregate variances go through the design-based kernel when
+            strata, PSU or FPC is set, per-cell variances only with a PSU;
+            otherwise the variance is the sum of squared weighted influence
+            functions (REGISTRY CallawaySantAnna Design-Based Aggregated SEs).
+            With ``n_bootstrap > 0`` the SEs, p-values and intervals come from
+            the bootstrap draws instead.
+            Replicate-weight designs (BRR / Fay / JK1 / JKn /
             SDR) compute per-cell AND aggregate variances by IF-reweighting
             the cross-fitted scores with ``df = rank(replicate matrix) - 1``
             t-inference (nuisances are not re-estimated per replicate;

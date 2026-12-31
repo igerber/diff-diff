@@ -228,7 +228,7 @@ y_it on  w_it·dq_i·fq_t, ..., w_it·dq_i·fT_t,
          ...,
          w_it·dT_i·fT_t·ẍ_iT,
          1, f2_t, ..., fT_t, f2_t·x_i, ..., fT_t·x_i,
-         dq_i, ..., dT_i, dq_i·x_i, ..., dT_i·x_i.                       (5.3)
+         dq_i, ..., dT_i, x_i, dq_i·x_i, ..., dT_i·x_i.                  (5.3)
 ```
 
 `τ̂_gs` is the OLS coefficient on `w_it · dg_i · fs_t`. Shorthand `dgfs_it ≡ dg_i · fs_t` (Eq. 5.5).
@@ -303,7 +303,7 @@ Implication: POLS and RE give numerically identical estimates of *all* coefficie
 > τ̂_gt = τ̃_gt,   g = q, ..., T;  t = g, ..., T.                       (5.4)
 > ```
 >
-> Moreover, the coefficients on the control variables `1, f2_t, ..., fT_t, f2_t·x_i, ..., fT_t·x_i, dq_i, ..., dT_i, dq_i·x_i, ..., dT_i·x_i` are identical across the two procedures. ∎
+> Moreover, the coefficients on the control variables `1, f2_t, ..., fT_t, f2_t·x_i, ..., fT_t·x_i, dq_i, ..., dT_i, x_i, dq_i·x_i, ..., dT_i·x_i` are identical across the two procedures. ∎
 
 **Proposition A.1 (general POLS↔imputation equivalence, Appendix A, pp. 2582-2585).**
 
@@ -657,7 +657,7 @@ Key findings (Section 9, pp. 2575-2577):
 The paper's central interpretive contribution (Sections 5, 11) is to distinguish the *estimator* (TWFE) from the *model* it's applied to:
 
 - The DCDH 2020 / CS 2021 / Goodman-Bacon 2021 / SA 2021 negative-weighting results arise from estimating Eq. 5.8 (`y_it = τ · w_it + Σ γ_s fs_t + c_i + u_it`), which imposes a constant treatment effect across all cohorts and time.
-- Applying TWFE to the flexible Eq. 5.6 (with saturated `w_it · dg_i · fs_t` interactions) — i.e., ETWFE — recovers the correct `τ_gt`. The five-way equivalence chain (Eq. 5.16) shows this recovers exactly the same point estimates as cohort imputation, CS 2021's regression-adjustment estimator (Eq. 6.5), BJS imputation, and RE.
+- Applying TWFE to the flexible Eq. 5.6 (with saturated `w_it · dg_i · fs_t` interactions) — i.e., ETWFE — recovers the correct `τ_gt`. The five-way equivalence chain (Eq. 5.16) shows this recovers exactly the same point estimates as cohort imputation, POLS on cohort dummies, BJS imputation, and RE. CS 2021's regression-adjustment estimator is not part of that chain: Eq. 6.5 ties it to the leads-and-lags regression (Eq. 6.4) with never-treated controls, and the estimates with and without the leads "are not the same" (p. 2566).
 
 Quote from Section 11 (p. 2580): "provided one allows treatment effects to be suitably heterogeneous, there is nothing inherently wrong with using TWFE — a conclusion reached by Sun and Abraham (2021) for the leads and lags estimator without controls."
 

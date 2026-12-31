@@ -553,8 +553,11 @@ See REGISTRY ContinuousDiD Note #19 and `benchmarks/python/cdid_covariate_curve_
 The aggregate curve averages the cohorts' cell curves with fixed cohort shares,
 `ATT(d) = sum_g P(G=g | treated) mean_t ATT_gt(d)`. The spline basis spans the pooled treated
 doses, so at a dose that one cohort never received its curve is extrapolated, and the average is
-not identified there (Appendix D, Assumption 2-MP(a), asks every cohort to have positive dose
-density on the whole support; the fixed-share target is that appendix's `ATE^{dose}(d)`). On the spline path the library therefore:
+not identified there (Appendix C, Assumption 2-MP(a), asks every cohort to have positive dose
+density on the whole support). The fixed shares are the aggregation of this library and of
+`contdid`; the paper's `ATT^{dose}(d|d)` (Appendix C.1) weights the cohorts by
+`P(G=g | D=d, G<=T)`, which changes with the dose, and is not implemented. On the spline path the
+library therefore:
 
 - restricts the default grid (R's P10-P99 quantiles of the pooled doses) to the common range of
   the doses of the cohorts that can contribute (a post-treatment period and its base period in

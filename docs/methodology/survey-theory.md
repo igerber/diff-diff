@@ -750,6 +750,10 @@ For IF-based estimators, the variance computation proceeds as:
    (REGISTRY ContinuousDiD Note #12).
 3. The aggregated IF vector is passed to `compute_survey_if_variance()`, which
    computes the design-based variance using `_compute_stratified_psu_meat()`.
+   With weights only (no strata, PSU or FPC), CallawaySantAnna, DMLDiD and the
+   staggered mode of TripleDifference use the variance `sum(psi_i^2)` instead
+   (its square root is the standard error), without the factor `n/(n-1)`, as R's
+   `did` does.
 4. For replicate weights, most IF-based estimators use
    `compute_replicate_if_variance()`, which reweights the IF vector via
    weight-ratio rescaling. ImputationDiD and TwoStageDiD instead use
