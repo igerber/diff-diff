@@ -1545,7 +1545,7 @@ class TestSunAbrahamVcovType:
         args = (data, "outcome", "unit", "time", "first_treat")
 
         without = SunAbraham(vcov_type="hc2_bm").fit(*args)
-        with pytest.warns(UserWarning, match="age"):
+        with pytest.warns(UserWarning, match="Rank-deficient design matrix: dropping 1"):
             res = SunAbraham(vcov_type="hc2_bm").fit(*args, covariates=["age"])
 
         assert np.isfinite(without.p_value)

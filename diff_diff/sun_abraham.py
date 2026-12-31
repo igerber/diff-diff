@@ -2781,7 +2781,7 @@ class SunAbraham(BaseEstimator):
             # On the columns the fit kept: with one it left out (a covariate that the
             # fixed effects contain, say) X'X is singular and the DOF undefined.
             kept_columns = ~np.isnan(coefficients)
-            X_kept = X[:, kept_columns]
+            X_kept = X if kept_columns.all() else X[:, kept_columns]
             bm_artifacts: Optional[
                 Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]
             ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns)
