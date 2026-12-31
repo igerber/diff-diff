@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from diff_diff import _input_boundary
 from diff_diff.results_base import Diagnostic
 from diff_diff.utils import (
     STAGGERED_DDD_CTOR_PARAMS,
@@ -483,6 +484,13 @@ def _survey_staggered_fit_kwargs(
 
 
 # -- Result extractors --------------------------------------------------------
+
+
+@dataclass
+class _SearchExtractor:
+    """A user's ``result_extractor`` in a step of a search, which reads only the power."""
+
+    extract: Callable
 
 
 def _extract_simple(result: Any) -> Tuple[float, float, float, Tuple[float, float]]:
@@ -2197,8 +2205,10 @@ def simulate_power(
         Takes the estimator result object and returns a tuple of
         ``(att, se, p_value, conf_int)``. Replaces the built-in extraction of
         the headline ATT, for example to score one event-study horizon or an
-        unregistered estimator with a non-standard result schema. Bias and
-        coverage still compare against the simulated effect.
+        unregistered estimator with a non-standard result schema. Bias, RMSE
+        and coverage still compare against the simulated effect, so passing
+        an extractor emits a ``UserWarning``: ignore those three fields when
+        the statistic does not estimate that effect.
     progress : bool, default=True
         Whether to print progress updates.
     survey_config : SurveyPowerConfig, optional
@@ -2508,6 +2518,17 @@ def simulate_power(
 
     primary_effect = effect_sizes[primary_idx]
 
+    if isinstance(result_extractor, _SearchExtractor):
+        result_extractor = result_extractor.extract
+    elif result_extractor is not None:
+        warnings.warn(
+            "bias, rmse and coverage compare the output of result_extractor with the "
+            f"simulated effect of {primary_effect:g} (true_effect). Ignore them if it returns "
+            "a statistic that does not estimate that effect.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     # Initialize so they are always bound
     primary_estimates: List[float] = []
     primary_ses: List[float] = []
@@ -2526,6 +2547,7 @@ def simulate_power(
     if use_survey_dgp:
         from diff_diff.prep import generate_survey_did_data as _generate_survey_did_data
 
+    level_warned: List[Any] = []
     for effect_idx, effect in enumerate(effect_sizes):
         is_primary = effect_idx == primary_idx
 
@@ -2639,7 +2661,9 @@ def simulate_power(
                     else:
                         fit_kwargs = dict(est_kwargs)
 
-                result = estimator.fit(data, **fit_kwargs)
+                # One IC-27 warning per call, from the first data set that calls for it.
+                with _input_boundary.covariate_level_once(level_warned):
+                    result = estimator.fit(data, **fit_kwargs)
                 # The flag describes the headline ATT; a custom extractor may
                 # score another statistic and decides for itself.
                 if result_extractor is None and getattr(result, "_headline_se_withheld", False):
@@ -3070,6 +3094,7 @@ def simulate_mde(
     master_rng = np.random.default_rng(seed)
     estimator_name = type(estimator).__name__
     search_path: List[Dict[str, float]] = []
+    level_warned: List[Any] = []
 
     # Row M-013: reject a staggered-configured TripleDifference here rather than
     # letting it surface from inside a simulation replicate. This runs BEFORE the
@@ -3097,14 +3122,15 @@ def simulate_mde(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
 
     def _power_at(effect: float) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
-        res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
+        with _input_boundary.covariate_level_once(level_warned):
+            res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
         pwr = float(res.power)
         search_path.append({"effect_size": effect, "power": pwr})
         if progress:
@@ -3311,6 +3337,7 @@ def simulate_sample_size(
     master_rng = np.random.default_rng(seed)
     estimator_name = type(estimator).__name__
     search_path: List[Dict[str, float]] = []
+    level_warned: List[Any] = []
 
     # Row M-013: reject a staggered-configured TripleDifference here rather than
     # letting it surface from inside a simulation replicate. This runs BEFORE the
@@ -3375,7 +3402,7 @@ def simulate_sample_size(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
@@ -3383,7 +3410,8 @@ def simulate_sample_size(
     def _power_at_n(n: int, largest: bool = False) -> float:
         step_seed = int(master_rng.integers(0, 2**31))
         try:
-            pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
+            with _input_boundary.covariate_level_once(level_warned):
+                pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
         except _AllLoneSidesError:
             # One unit on a side: no p-value at this n, so look at larger samples.
             if largest:

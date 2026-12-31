@@ -347,13 +347,12 @@ class EventStudyResults(BaseResults):
     df_survey : float or None
         Producer provenance: the fit's resolved SCALAR inference df,
         with the established semantics of the fit-time consumers -
-        ``survey_metadata.df_survey`` where present (``0.0`` = replicate
-        design with an undefined df, which fails closed to NaN critical
-        values downstream), else ``df_inference`` (the bare-``cluster=``
-        carrier), else None (no scalar df notion). Exists beside the
-        per-row ``df`` column because that column CANNOT encode the
-        replicate-undefined sentinel: ``__post_init__`` forces per-row
-        df to NaN wherever the p-value is non-finite.
+        ``survey_metadata.df_survey`` where present, else ``df_inference``
+        (the bare-``cluster=`` carrier), else None (no scalar df notion).
+        ``0.0`` represents a Taylor design with zero df or a replicate
+        design with undefined df. The per-row ``df`` column cannot
+        record a zero design df because ``__post_init__`` forces it to
+        NaN wherever the p-value is non-finite.
     reference_event_times : tuple or None
         Producer provenance: the DISTINCT per-cohort normalization-base
         event times (CallawaySantAnna ``base_period="universal"``: the
