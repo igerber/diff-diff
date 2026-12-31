@@ -124,7 +124,9 @@ def _assert_surface_matches_record(live: EventStudyResults, stored: Dict[str, An
     for f in dataclasses.fields(live):
         name = f.name
         value = getattr(live, name)
-        if name == "_declared_categories":  # newer than the record; no lane declares an order
+        # Newer than the record: no lane declares an order, and a calendar surface
+        # shows its periods itself.
+        if name in ("_declared_categories", "_time_periods"):
             assert value is None
             continue
         rec = stored[name]

@@ -449,6 +449,10 @@ class EventStudyResults(BaseResults):
     # ("Apr" sorts before "Jan"). Consumers that need the calendar order read
     # it with ``_calendar_order``.
     _declared_categories: Optional[Tuple[Tuple[Any, bool], ...]] = field(default=None, repr=False)
+    # Internal: the periods of the fit behind relative event times, where the producer
+    # records them. HonestDiD takes the distance between neighbouring periods from here:
+    # the event times that are left do not show whether one is missing.
+    _time_periods: Optional[Tuple[Any, ...]] = field(default=None, repr=False)
 
     _ARRAY_FIELDS = (
         "att",
@@ -978,11 +982,13 @@ def _provenance_kwargs(results: Any) -> Dict[str, Any]:
     invented.
     """
     ref_e = getattr(results, "reference_event_times", None)
+    periods = getattr(results, "time_periods", None)
     return {
         "base_period": getattr(results, "base_period", None),
         "anticipation": getattr(results, "anticipation", None),
         "df_survey": _resolve_scalar_df_survey(results),
         "reference_event_times": tuple(ref_e) if ref_e is not None else None,
+        "_time_periods": tuple(periods) if periods is not None and len(periods) else None,
     }
 
 

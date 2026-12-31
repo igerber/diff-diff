@@ -2682,6 +2682,8 @@ honest = HonestDiD(
 # Fit to event study results. Raises ValueError when the periods of a TWFE event study are
 # not evenly spaced (2002, then 2004); number irregular waves 0, 1, 2, ... before the fit.
 # A gap in name labels ("Jan", "wave 1") is not seen: use numbers, dates or pd.Period.
+# CallawaySantAnna and DMLDiD event studies: evenly spaced periods with any step (2002, 2004,
+# 2006) give the bounds of waves numbered 1, 2, 3. M then counts per wave, not per year.
 bounds = honest.fit(event_study_results)
 print(bounds.summary())
 

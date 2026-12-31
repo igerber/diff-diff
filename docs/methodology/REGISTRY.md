@@ -8110,6 +8110,34 @@ Three fixtures: `mpdta` (real; non-`1..T` period labels; provenance `data(mpdta,
     seen. A calendar with irregular steps by design (survey waves, trading days with
     holidays) has to be numbered 0, 1, 2, ... or passed as an ordered categorical: that
     states that the steps are comparable.
+  - **Note (evenly spaced periods, event-time inputs):** for `CallawaySantAnna` and
+    `DMLDiD` event studies one step is the distance between neighbouring periods of
+    the fit: 2 for a panel of 2002, 2004, 2006, whose event times -4, -2, 0, 2 are
+    neighbours. As on the calendar route, the restrictions count in these steps, so the
+    bounds equal those of the same data with the waves numbered 1, 2, 3, and `M` of
+    Delta^SD bounds the change of slope from one wave to the next, not from one year to the
+    next. A path whose yearly second differences are at most `m` has second differences of
+    at most `k^2 * m` between waves `k` years apart (`4 * m` for two-yearly waves). The step
+    is read from the periods of the fit (`time_periods`), not from the event times that
+    are left, so an event time without a usable standard error between two others is still
+    refused. A fit with unevenly spaced periods has no common step: its event times must be
+    1 apart, as before. So must those of a container that does not record the periods, and
+    those of `StackedDiD`, whose fit needs every whole event time of its window.
+    Event times that are closer than one step are refused: they come from
+    cohorts whose first-treatment date lies between two periods (a date of 2013 in the
+    two-yearly panel), and their neighbours are other cohorts, not other periods. If all
+    dates are offset from the periods alike, the event times share one grid and are accepted.
+    The remedy is the first period on or after the date. In a fit with anticipation it is,
+    for every cohort, the first period on or after the date minus `anticipation`, with
+    `anticipation=0`: with one year, 2011 becomes 2010 and 2014 stays 2014. This keeps
+    each cohort's clean periods, and event time then counts from the first period that
+    treatment can affect. Rounding 2011 up to 2012 instead would need two years of
+    anticipation, which also takes the clean wave of 2012 from the cohort of 2014. A date of
+    0 means never treated. If the first period is 0 or below, first add the same constant to
+    the periods and to the dates of the treated units (never-treated units keep 0 or `inf`).
+    Before,
+    `base_period="varying"` fits with such dates could pass this check. `anticipation` stays
+    in label units (input contract IC-14).
 
 *Restriction classes (Equations 8, Section 2.3):*
 
@@ -8197,7 +8225,7 @@ CRITICAL: δ_pre = β_pre pins pre-treatment violations to observed coefficients
   simulation noise on the near-flat width surface. The committed golden stores both tiers.
 - **Note:** Phase 7d: survey variance support. When input results carry `survey_metadata` with `df_survey`, Delta^SD smoothness uses folded non-central t critical values, also when the degrees of freedom come from a clustered fit without a survey design: the `c` that solves `P(|T| > c) = ∫ f_{|Y|}(y) P(S < y/c) dy = alpha`, with `Y ~ N(bias/se, 1)` and `S^2 ~ chi2(df)/df`, by Gauss-Legendre quadrature and a root search between two bounds that contain the solution (not `scipy.stats.nct`, which returns NaN or raises in the far tails). With bias (`M > 0`), a critical value that cannot be computed gives a NaN interval with a UserWarning; without bias (`M = 0`) `_get_critical_value(alpha, df)` gives the central t value. The naive FLCI paths use `_get_critical_value(alpha, df)` (standard t-distribution). For Delta^RM, which the paper studies under normality only, the library scales the covariance by the squared ratio of the t to the normal critical value, so that `M̄ = 0` gives the usual t interval. `df_survey=0` → NaN inference. CallawaySantAnnaResults stores `event_study_vcov` (full cross-event-time VCV from IF vectors; on bootstrap fits the covariance of the event-study bootstrap draws, see the CallawaySantAnna bootstrap event-study covariance Note), which HonestDiD uses instead of the diagonal fallback. For replicate-weight designs, the event-study VCV falls back to diagonal (multivariate replicate VCV deferred).
 - **Note (deviation from R):** When HonestDiD receives bootstrap-fitted CallawaySantAnna results (`n_bootstrap > 0`), it uses the covariance of the event-study bootstrap draws (see the CallawaySantAnna bootstrap event-study covariance Note), whose diagonal is the bootstrap SEs squared, so the analytical VCV is never mixed with bootstrap SEs. R's `honest_did.AGGTEobj` computes the covariance from the influence function matrix instead. On both input routes (native results and the `aggregate('event_study')` container) the stored matrix passes `_validate_vcov_subblock(..., allow_singular=False)` before use, so a singular matrix (fewer PSUs than horizons, analytical or bootstrap) raises `ValueError` rather than returning bounds; previously only the container route checked. Where no bootstrap covariance is stored (`n_bootstrap` at or below the number of event times, or a non-finite draw), HonestDiD falls back to `diag(se^2)` from the bootstrap SEs with a UserWarning; increase `n_bootstrap` or use analytical SEs (`n_bootstrap=0`) for the full covariance structure.
-- **Note (deviation from R):** When CallawaySantAnna results are passed to HonestDiD, `base_period != "universal"` emits a warning but does not error. R's `honest_did::honest_did.AGGTEobj` requires universal base period. Our implementation warns because the varying-base pre-treatment coefficients use consecutive comparisons (not a common reference), which changes the parallel-trends restriction interpretation.
+- **Note (deviation from R):** When CallawaySantAnna results are passed to HonestDiD, `base_period != "universal"` emits a warning but does not error. R's `honest_did::honest_did.AGGTEobj` requires universal base period. Our implementation warns because the varying-base pre-treatment coefficients use consecutive comparisons (not a common reference), which changes the parallel-trends restriction interpretation. With an anticipation window of two or more periods the same holds for the anticipated effects: from the second period of the window on, the estimate is the change from a period that may be affected already. With an effect of 5 from two periods before treatment on, the event study shows 5 at `e = -2`, 0 at `e = -1` and 5 from `e = 0`, and the default average over them is too small. The warning then names these event times; `base_period="universal"` measures all of them from the last clean period.
 - **Note (event times without a standard error):** a post-treatment event time with an estimate but no usable standard error (withheld, undefined or 0) cannot enter the bounds. They are then for the event times before it, and the default target is the equal-weight average of those. This was silent except for Chaisemartin-D'Haultfoeuille results. One warning per `fit`, `sensitivity_analysis` or `breakdown_value` call now names the event times left out and those covered, for every accepted input; `post_periods_left_out` and `post_periods_used` record them on both result classes. The bounds are the same as before. Example: one unit treated from period 3 and 20 from period 4 of 5, with effects 1, 1 and -100 at event times 0, 1 and 2: the headline ATT of `CallawaySantAnna` is -1.34, and the bounds are for the average over event times 0 and 1, which is about 1.
 - **Note (placebo event studies are refused by the fitted-model entry points):** an `EventStudyResults` with `estimand="placebo"` (recorded by `diagnose_design(..., event_study=True)`) raises `ValueError` in `fit`, `sensitivity_analysis`, `breakdown_value` and `compute_honest_did`. Its coefficients are means over placebo draws, not estimates of an effect, so bounds on them have no meaning. Planning a sensitivity analysis from one goes through `power_by_M` (next Note).
 - **Note (design-stage planning, `power_by_M`):** a library procedure with no paper source (Rambachan and Roth give no planning procedure). `HonestDiD.power_by_M(results, M_grid, effect_size, power)` takes a `DesignDiagnosisResults` holding one placebo event study, or one entry of `event_study_results`, and returns one row per `M`. Nothing is computed by a formula: `fit` (this instance's `method`, `alpha`, `l_vec`) is run on the event-study container of every no-effect placebo draw that the diagnosis kept, and the robust intervals are counted.
