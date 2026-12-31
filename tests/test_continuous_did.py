@@ -2877,10 +2877,14 @@ class TestLeverageCorrection:
             assert a.conf_int_lower[0] == pytest.approx(b.conf_int_lower[0], rel=1e-9)
 
     def test_bootstrap_draws_of_the_exact_fit_terms_keep_their_order(self, monkeypatch):
-        """The overall ATT and event study of a lone adopter give the same seeded
-        inference whether or not another cohort adds rows for its dose fit."""
+        """The original exact-fit normal stream precedes other plug-in rows."""
         import diff_diff.continuous_did as module
 
+        # The peer-mean normals come after all plug-in rows, so replay the original
+        # normals here to isolate their ordering.
+        monkeypatch.setattr(
+            module, "_resample_exact_errors", lambda draws, pools, mean_noise: draws
+        )
         rng = np.random.default_rng(4)
         first = np.r_[2, np.full(30, 3), np.zeros(30, int)]
         data = pd.DataFrame(
@@ -2938,7 +2942,7 @@ class TestDesignMissingVariance:
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     @pytest.mark.parametrize("panel_name", ["spline", "nyt", "discrete", "exact", "lone"])
-    def test_unchanged_results(self, panel_name, n_boot):
+    def test_unchanged_results(self, panel_name, n_boot, monkeypatch):
         """Estimates, overall ATT and event study of every design, and everything
         without a design or with weights only."""
         import json
@@ -2946,6 +2950,12 @@ class TestDesignMissingVariance:
         from diff_diff.bootstrap_chunking import effective_weight_backend
         from tests import _capture_continuous_did_design_baseline as base
 
+        if n_boot and panel_name in ("exact", "lone"):
+            # Replay the normal exact-fit draws used to capture the baseline.
+            monkeypatch.setattr(
+                "diff_diff.continuous_did._resample_exact_errors",
+                lambda draws, pools, mean_noise: draws,
+            )
         stored = json.loads(base.PATH.read_text())[effective_weight_backend()]
         cases = [c for c in base.cases() if c[0] == panel_name and c[2] == n_boot]
         assert len(cases) == (9 if n_boot else 11)
@@ -7299,7 +7309,7 @@ class TestExactFitVariance:
         # The peer pool alone: expectation factor above 20, effective df below.
         w_pe = np.where(np.arange(13) == 0, 100.0, 1.0)
         basis = (np.sqrt(w_pe) / np.linalg.norm(np.sqrt(w_pe)))[:, np.newaxis]
-        _, den, df = _error_pool(basis, np.ones(13), w_pe, w_pe, np.ones(13, bool), "pweight")
+        _, den, df, _ = _error_pool(basis, np.ones(13), w_pe, w_pe, np.ones(13, bool), "pweight")
         assert den > 20 > df
         wide = data.pivot(index="unit", columns="period", values="outcome")
         dy_c = (wide[2] - wide[1]).loc[meta.index[meta["first_treat"] == 0]]
@@ -7321,7 +7331,7 @@ class TestExactFitVariance:
         X = np.column_stack([np.ones(30), rng.normal(size=30)])
         basis = np.linalg.qr(X)[0]
         w = np.ones(30)
-        _, den, df = _error_pool(basis, rng.normal(size=30), w, w, np.ones(30, bool), None)
+        _, den, df, _ = _error_pool(basis, rng.normal(size=30), w, w, np.ones(30, bool), None)
         np.testing.assert_allclose([den, df], [28.0, 28.0], rtol=1e-10)
 
     def test_covariate_fallback_uses_the_solved_rank(self, monkeypatch):
@@ -10018,7 +10028,7 @@ class TestCovariateDoseCurve:
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     @pytest.mark.parametrize("group", ["covariates", "plain"])
-    def test_what_must_not_change(self, group, n_boot):
+    def test_what_must_not_change(self, group, n_boot, monkeypatch):
         """Overall ATT and event study with covariates; everything without."""
         import json
 
@@ -10029,7 +10039,15 @@ class TestCovariateDoseCurve:
         cases = base.COVARIATE_CASES if group == "covariates" else base.PLAIN_CASES
         read = base.level_results if group == "covariates" else base.all_results
         for name, case in cases.items():
-            got, want = read(base.fit(case, n_boot)), stored[f"{group}/{name}/{n_boot}"]
+            with monkeypatch.context() as m:
+                if n_boot and name == "lone":
+                    # This baseline predates peer draws for units fitted exactly.
+                    m.setattr(
+                        "diff_diff.continuous_did._resample_exact_errors",
+                        lambda draws, pools, mean_noise: draws,
+                    )
+                got = read(base.fit(case, n_boot))
+            want = stored[f"{group}/{name}/{n_boot}"]
             assert got.keys() == want.keys()
             if name == "strata":  # its dose SEs changed since (Note #20)
                 want = {key: want[key] for key in ("att", "event_study")}
@@ -10873,3 +10891,434 @@ class TestStepCurveSlope:
         assert res.overall_acrt == 0.0
         assert (res.dose_response_acrt.effects == 0.0).all()
         assert not any("step curve" in m for m in messages)
+
+
+class TestExactFitBootstrapPeerDraws:
+    @staticmethod
+    def _panel(errors, lone_cohort=False, *, dose=None):
+        if dose is None:
+            treated = np.r_[1.0] if lone_cohort else np.r_[np.ones(200), 2.0]
+            dose = np.r_[treated, np.zeros(200)]
+        n = len(dose)
+        return pd.DataFrame(
+            {
+                "unit": np.tile(np.arange(n), 2),
+                "period": np.repeat([1, 2], n),
+                "first_treat": np.tile(np.where(dose > 0, 2, 0), 2),
+                "dose": np.tile(dose, 2),
+                "outcome": np.r_[np.zeros(n), 2 * dose + errors],
+            }
+        )
+
+    @pytest.mark.parametrize("n_rare", [1, 26])
+    def test_sparse_peers_keep_positive_width(self, n_rare):
+        dose = np.r_[1.0, 2.0, np.zeros(1000)]
+        errors = np.zeros(len(dose))
+        errors[-n_rare:] = 1.0
+        data = self._panel(errors, dose=dose)
+        for seed in range(1, 21):
+            acrt = _ef_fit(
+                data, treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=seed
+            ).dose_response_acrt
+            assert np.isfinite(acrt.se[0]) and acrt.se[0] > 0, seed
+            assert acrt.conf_int_lower[0] < acrt.conf_int_upper[0], seed
+
+    def test_frequency_weights_match_expanded_mapping(self):
+        from scipy.special import ndtri
+
+        from diff_diff.continuous_did import _resample_exact_errors, _standardize_error_pool
+
+        residuals = np.array([-1.0, 0.0, 1.0])
+        frequencies = np.array([80, 840, 80])
+        weighted = _standardize_error_pool(residuals, frequencies)
+        expanded = _standardize_error_pool(np.repeat(residuals, frequencies), None)
+        draws = ndtri((np.arange(499) + 0.5) / 499)
+        noise = np.random.default_rng(3).standard_normal(len(draws))
+        mapped = _resample_exact_errors(draws, [weighted], noise)
+        np.testing.assert_allclose(mapped, _resample_exact_errors(draws, [expanded], noise))
+
+    def test_three_point_coverage(self, monkeypatch):
+        import diff_diff.continuous_did as module
+
+        peer_hits, normal_hits = [], []
+        for i in range(160):
+            rng = np.random.default_rng(1072 + i)
+            data = self._panel(rng.choice([-1.0, 0.0, 1.0], 401, p=[0.1, 0.8, 0.1]))
+            kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=3091 + i)
+            peer = _ef_fit(data, **kw).dose_response_att
+            with monkeypatch.context() as m:
+                # On the pristine implementation the existing normal draws are already used.
+                m.setattr(
+                    module,
+                    "_resample_exact_errors",
+                    lambda draws, pools, mean_noise: draws,
+                    raising=False,
+                )
+                normal = _ef_fit(data, **kw).dose_response_att
+            for curve, hits in ((peer, peer_hits), (normal, normal_hits)):
+                hits.append(curve.conf_int_lower[0] <= 4 <= curve.conf_int_upper[0])
+        # Three binomial SEs under the old ~0.80 coverage are about 0.095.
+        # Pair the trials so the gain measures intervals on the same panels.
+        assert np.mean(peer_hits) > 0.90
+        assert np.mean(np.subtract(peer_hits, normal_hits, dtype=int)) >= 0.10
+
+    def test_bernoulli_coverage(self):
+        rng = np.random.default_rng(1072)
+        dose = np.repeat([1.0, 2.0, 0.0], [50, 1, 1000])
+        hits = 0
+        for i in range(200):
+            data = self._panel(rng.binomial(1, 0.2, size=len(dose)), dose=dose)
+            att = _ef_fit(
+                data, treatment_type="discrete", dvals=[2.0], n_bootstrap=499, seed=2000 + i
+            ).dose_response_att
+            hits += att.conf_int_lower[0] <= 4 <= att.conf_int_upper[0]
+        # At 95% coverage, a 5-point margin is over three binomial standard errors.
+        assert hits > 180
+
+    def test_skew_reflected_se_calibrated_and_other_targets_identical(self, monkeypatch):
+        import diff_diff.continuous_did as module
+
+        # A deterministic exponential quantile grid and quiet controls expose the
+        # sign of the exact-unit perturbation without comparator-score skew.
+        peers = -np.log1p(-(np.arange(200) + 0.5) / 200) - 1
+        error = np.r_[peers, 0.0, 0.1 * np.tile([-1.0, 1.0], 100)]
+        data = self._panel(error)
+        kw = dict(treatment_type="discrete", dvals=[1.0, 2.0], seed=4)
+        fit = _ef_fit(data, n_bootstrap=4999, **kw)
+        resample = module._resample_exact_errors
+
+        def antithetic(draws, pools, mean_noise):
+            # Pair the quantiles to eliminate Monte Carlo noise in the mirror check.
+            return resample(-draws, pools, -mean_noise)
+
+        with monkeypatch.context() as m:
+            m.setattr(module, "_resample_exact_errors", antithetic)
+            mirror = _ef_fit(self._panel(-error), n_bootstrap=4999, **kw)
+        analytical = _ef_fit(data, **kw)
+        att = fit.dose_response_att
+        reflected = mirror.dose_response_att
+        lower_arm = att.effects[1] - att.conf_int_lower[1]
+        upper_arm = att.conf_int_upper[1] - att.effects[1]
+        assert lower_arm > 2 * upper_arm
+        np.testing.assert_allclose(
+            [lower_arm, upper_arm],
+            [
+                reflected.conf_int_upper[1] - reflected.effects[1],
+                reflected.effects[1] - reflected.conf_int_lower[1],
+            ],
+            atol=1e-12,
+        )
+        assert att.se[1] == pytest.approx(analytical.dose_response_att.se[1], rel=0.04)
+
+        monkeypatch.setattr(
+            module, "_resample_exact_errors", lambda draws, pools, mean_noise: draws
+        )
+        normal = _ef_fit(data, n_bootstrap=4999, **kw)
+        pd.testing.assert_frame_equal(
+            att.to_dataframe().iloc[:1],
+            normal.dose_response_att.to_dataframe().iloc[:1],
+            check_exact=True,
+        )
+        assert (fit.conf_int, fit.se, fit.p_value) == (normal.conf_int, normal.se, normal.p_value)
+        pd.testing.assert_frame_equal(
+            fit.aggregate("event_study").to_dataframe(),
+            normal.aggregate("event_study").to_dataframe(),
+            check_exact=True,
+        )
+
+    @pytest.mark.parametrize("effect", [-0.03, -0.23, -5.0])
+    def test_skewed_peer_pvalue_matches_percentile_interval(self, effect):
+        dose = np.repeat([1.0, 2.0, 0.0], [1000, 1, 200])
+        if effect == -0.03:
+            # A rare large positive error puts nearly all reflected draws above zero.
+            peers = np.repeat([30, -300 / 990], [10, 990])
+        else:
+            peers = np.repeat([10, -4, -80 / 950], [20, 30, 950])
+        errors = np.r_[peers, effect - 4, np.zeros(200)]
+        alpha = 0.05
+        n_bootstrap = 4999
+        att = _ef_fit(
+            self._panel(errors, dose=dose),
+            treatment_type="discrete",
+            dvals=[2.0],
+            n_bootstrap=n_bootstrap,
+            seed=4,
+            alpha=alpha,
+        ).dose_response_att
+        lo, hi = att.conf_int_lower[0], att.conf_int_upper[0]
+        p = att.p_value[0]
+        if effect == -0.03:
+            assert att.effects[0] < 0 < lo
+            assert p < alpha
+        # One draw in a tail changes the two-sided p-value by 2 / B.
+        excludes_zero = lo > 0 or hi < 0
+        assert excludes_zero == (effect != -0.23)
+        if excludes_zero:
+            assert p <= alpha + 2 / n_bootstrap
+        else:
+            assert p >= alpha - 2 / n_bootstrap
+
+    @pytest.mark.parametrize("kind", [None, "aweight", "fweight"])
+    def test_saturated_pool_factors_and_unit_variance(self, kind):
+        from diff_diff.continuous_did import _error_pool, _standardize_error_pool
+
+        # Two peer levels of different sizes, plus the exact unit at a third level.
+        counts = np.array([3, 4, 1])
+        level = np.repeat(np.arange(len(counts)), counts)
+        rows = level != 2
+        w = np.array([1.0, 2.0, 3.0, 4.0, 2.0, 1.0, 3.0, 1.0]) if kind else np.ones(len(level))
+        mass = np.bincount(level, weights=w)[level]
+        basis = np.eye(len(counts))[level] * np.sqrt(w / mass)[:, None]
+        y = np.array([2.0, -1.0, 3.0, -2.0, 6.0, 0.0, 2.0, 100.0])
+        resid = y - np.bincount(level, weights=w * y)[level] / mass
+        _, den, _, factors = _error_pool(basis, resid, w, w, rows, kind)
+        expected = (w - w / mass) if kind == "fweight" else (1 - w / mass)
+        np.testing.assert_allclose(factors, expected[rows])
+        assert den == pytest.approx(expected[rows].sum())
+
+        residuals = resid[rows] * np.sqrt(w[rows] / factors)
+        frequencies = w[rows] if kind == "fweight" else None
+        values, mass, mean_variance = _standardize_error_pool(residuals, frequencies)
+        expanded = np.repeat(residuals, frequencies.astype(int)) if kind == "fweight" else residuals
+        np.testing.assert_allclose(values, np.sort(-(residuals - expanded.mean()) / expanded.std()))
+        assert np.dot(values, mass) == pytest.approx(0, abs=1e-14)
+        assert np.dot(values**2, mass) == pytest.approx(1)
+        assert mean_variance == pytest.approx(1 / len(expanded))
+
+    def test_cell_mixture_standardizes_separately_and_weights_cells_equally(self):
+        from scipy.special import ndtri
+
+        from diff_diff.continuous_did import (
+            _resample_exact_errors,
+            _standardize_error_pool,
+        )
+
+        small = ndtri((np.arange(100) + 0.5) / 100)
+        large = 10 * ndtri((np.arange(1000) + 0.5) / 1000) + 7
+        pools = [_standardize_error_pool(peer, None) for peer in (small, large)]
+        # On this quantile grid, each cell contributes half the probability.
+        q = (np.arange(2000) + 0.5) / 2000
+        z = ndtri(q)
+        noise = np.random.default_rng(3).standard_normal(len(z))
+        mapped = _resample_exact_errors(z, pools, noise)
+        expected = np.sort(
+            np.r_[
+                np.repeat(-small / small.std(), 10),
+                -(large - large.mean()) / large.std(),
+            ]
+        )
+        mean_variance = (1 / len(small) + 1 / len(large)) / 2
+        expected = (expected + np.sqrt(mean_variance) * noise) / np.sqrt(1 + mean_variance)
+        np.testing.assert_allclose(mapped, expected, atol=1e-14)
+        np.testing.assert_array_equal(z, ndtri(q))
+
+    @pytest.mark.parametrize("bad", [np.zeros(2), np.ones(2), [0.0, np.nan], [0.0, np.inf]])
+    def test_unusable_pool_keeps_normal_draw(self, bad):
+        from diff_diff.continuous_did import _resample_exact_errors, _standardize_error_pool
+
+        good = _standardize_error_pool(np.array([-1.0, 1.0]), None)
+        unusable = _standardize_error_pool(np.asarray(bad), None)
+        assert unusable is None
+        draws = np.arange(10.0)
+        assert _resample_exact_errors(draws, [good, unusable], np.ones_like(draws)) is draws
+
+    def test_frequency_weight_pool_matches_expanded_fit(self, monkeypatch):
+        from scipy.special import ndtri
+
+        import diff_diff.continuous_did as module
+        from diff_diff import SurveyDesign
+
+        freq = np.array([5, 90, 5, 1, *np.ones(200, dtype=int)])
+        dose = np.r_[1.0, 1.0, 1.0, 2.0, np.zeros(200)]
+        errors = np.r_[-1.0, 0.0, 1.0, 0.0, 0.1 * np.tile([-1.0, 1.0], 100)]
+        n = len(dose)
+        compact = pd.DataFrame(
+            {
+                "unit": np.tile(np.arange(n), 2),
+                "period": np.repeat([1, 2], n),
+                "first_treat": np.tile(np.where(dose > 0, 2, 0), 2),
+                "dose": np.tile(dose, 2),
+                "outcome": np.r_[np.zeros(n), 2 * dose + errors],
+                "freq": np.tile(freq, 2),
+            }
+        )
+        expanded = compact.iloc[np.repeat(np.arange(2 * n), np.tile(freq, 2))].assign(
+            unit=np.tile(np.arange(freq.sum()), 2)
+        )
+        z = ndtri(np.sort(np.r_[(np.arange(100) + 0.5) / 100, 0.025, 0.975]))
+        original = module._resample_exact_errors
+        seen = []
+
+        def spy(draws, pools, mean_noise):
+            seen.append(original(z, pools, np.ones_like(z)))
+            return original(draws, pools, mean_noise)
+
+        monkeypatch.setattr(module, "_resample_exact_errors", spy)
+        kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=99, seed=4)
+        _ef_fit(
+            compact,
+            survey_design=SurveyDesign(weights="freq", weight_type="fweight"),
+            **kw,
+        )
+        assert len(seen) == 1
+        _ef_fit(expanded, **kw)
+        assert len(seen) == 2
+        # Expansion changes the multiplier RNG dimensions. Compare the CDF maps
+        # on the same normals instead of the resulting percentile intervals.
+        np.testing.assert_allclose(seen[0], seen[1], atol=1e-14)
+        np.testing.assert_allclose(
+            seen[0][[0, -1]], (np.array([-np.sqrt(10), np.sqrt(10)]) + 0.1) / np.sqrt(1.01)
+        )
+
+    @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated", "lowest_dose"])
+    def test_rule2_pool_on_lone_cohort_event_study(self, monkeypatch, control_group):
+        import diff_diff.continuous_did as module
+        from diff_diff import SurveyDesign
+
+        controls = -np.log1p(-(np.arange(200) + 0.5) / 200) - 1
+        data = self._panel(np.r_[0.0, controls], lone_cohort=True)
+        later = (data["unit"] != 0) & (data["unit"] % 4 == 0)
+        if control_group == "lowest_dose":
+            data["first_treat"] = 2
+            data["dose"] += 1
+        else:
+            data.loc[later, ["first_treat", "dose"]] = [3, 1.0]
+        data["stratum"] = data["unit"] % 2
+        data["fpc"] = 1000
+        # With strata and FPC the dose target uses Note #20. Note #14 serves
+        # the single unit's overall ATT and event-study ATT.
+        sd = SurveyDesign(strata="stratum", fpc="fpc")
+        original = module._resample_exact_errors
+        seen = []
+
+        def spy(draws, pools, mean_noise):
+            seen.append(pools[0][0])
+            return original(draws, pools, mean_noise)
+
+        monkeypatch.setattr(module, "_resample_exact_errors", spy)
+        fit = _ef_fit(
+            data,
+            treatment_type="discrete",
+            dvals=[2.0 if control_group == "lowest_dose" else 1.0],
+            control_group=control_group,
+            survey_design=sd,
+            n_bootstrap=1999,
+            seed=4,
+        )
+        peers = (
+            controls[np.arange(1, 201) % 4 != 0] if control_group == "never_treated" else controls
+        )
+        assert len(seen) == 2  # overall ATT and event time zero
+        for values in seen:
+            np.testing.assert_allclose(values, np.sort(-(peers - peers.mean()) / peers.std()))
+        es = fit.aggregate("event_study").to_dataframe().loc[lambda x: x.event_time == 0].iloc[0]
+        assert es["att"] - es["conf_int_lower"] > 1.5 * (es["conf_int_upper"] - es["att"])
+        assert fit.conf_int[0] == pytest.approx(es["conf_int_lower"])
+        assert fit.conf_int[1] == pytest.approx(es["conf_int_upper"])
+
+    def test_lone_unit_pre_period_pool_stays_in_its_event_bin(self, monkeypatch):
+        import diff_diff.continuous_did as module
+
+        n = 201
+        skew = -np.log1p(-(np.arange(200) + 0.5) / 200)
+        pre = np.r_[0.0, skew]
+        post = np.r_[2.0, -skew]
+        later = np.r_[2.0, 10 * skew]
+        data = pd.DataFrame(
+            {
+                "unit": np.tile(np.arange(n), 5),
+                "period": np.repeat(np.arange(1, 6), n),
+                "first_treat": np.tile(np.r_[4, np.zeros(n - 1, dtype=int)], 5),
+                "dose": np.tile(np.r_[1.0, np.zeros(n - 1)], 5),
+                "outcome": np.r_[np.zeros(n), pre, np.zeros(n), post, later],
+            }
+        )
+        seen = []
+        original = module._resample_exact_errors
+
+        def spy(draws, pools, mean_noise):
+            assert all(pool is not None for pool in pools)
+            seen.append(
+                (draws.ravel().copy(), mean_noise.ravel().copy(), [pool[0] for pool in pools])
+            )
+            return original(draws, pools, mean_noise)
+
+        monkeypatch.setattr(module, "_resample_exact_errors", spy)
+        kw = dict(treatment_type="discrete", dvals=[1.0], n_bootstrap=499, seed=4)
+        varying = _ef_fit(data, base_period="varying", **kw)
+        # Overall uses both post pools. Each bin uses its own pool on the same z.
+        assert len(seen) == 5
+        for draws, mean_noise, _ in seen:
+            np.testing.assert_array_equal(draws, seen[0][0])
+            np.testing.assert_array_equal(mean_noise, seen[0][1])
+        reflected = np.sort(-(skew - skew.mean()) / skew.std())
+        mirrored = -reflected[::-1]
+        for (_, _, pools), expected in zip(
+            seen, ([mirrored, reflected], [reflected], [mirrored], [mirrored], [reflected])
+        ):
+            np.testing.assert_allclose(pools, expected, atol=1e-14)
+
+        universal = _ef_fit(data, base_period="universal", **kw)
+        changed = data.copy()
+        changed.loc[changed.period == 1, "outcome"] = 2 * pre
+        changed_pre = _ef_fit(changed, base_period="varying", **kw)
+        for fit in (universal, changed_pre):
+            assert fit.att == varying.att
+            assert fit.se == varying.se
+            assert fit.conf_int == varying.conf_int
+
+    def test_pre_period_event_study_pool_and_legacy_aggregation(self, monkeypatch):
+        import pickle
+
+        import diff_diff.continuous_did as module
+
+        # Cohort 5 only enters the event study. Its non-reference pre-period
+        # comparison has 40 never-treated controls.
+        data = _ef_panel({2: [1.0] * 30, 5: [1.0]}, periods=(1, 2, 3), n_never=40)
+        kw = dict(treatment_type="discrete", dvals=[1.0], seed=4)
+        fit = _ef_fit(data, n_bootstrap=499, **kw)
+        monkeypatch.setattr(
+            module, "_resample_exact_errors", lambda draws, pools, mean_noise: draws
+        )
+        normal = _ef_fit(data, n_bootstrap=499, **kw)
+        peer_es, normal_es = (
+            r.aggregate("event_study").to_dataframe().set_index("event_time") for r in (fit, normal)
+        )
+        assert peer_es.loc[-2, "conf_int_lower"] != normal_es.loc[-2, "conf_int_lower"]
+        assert fit.conf_int == normal.conf_int
+
+        analytical = _ef_fit(data, **kw)
+        legacy = pickle.loads(pickle.dumps(analytical))
+        for payload in legacy._aggregation_kit.bookkeeping["gt_es_payload"].values():
+            assert "missing_error_pool" not in payload
+        pd.testing.assert_frame_equal(
+            analytical.aggregate("event_study").to_dataframe(),
+            legacy.aggregate("event_study").to_dataframe(),
+            check_exact=True,
+        )
+
+    def test_covariate_pool_uses_treated_regression(self, monkeypatch):
+        import diff_diff.continuous_did as module
+
+        data = _ef_panel({2: [1.0] * 30 + [2.0] * 2}, n_never=40, x=True)
+        peers = data.loc[data.dose == 1.0]
+        y = peers.pivot(index="unit", columns="period", values="outcome").diff(axis=1)[2]
+        x = peers.loc[peers.period == 2, "x"]
+        q, _ = np.linalg.qr(np.column_stack([np.ones(len(x)), x]))
+        expected = (y.to_numpy() - q @ (q.T @ y)) / np.sqrt(1 - (q**2).sum(axis=1))
+        original = module._resample_exact_errors
+        seen = []
+
+        def spy(draws, pools, mean_noise):
+            seen.append(pools[0][0])
+            return original(draws, pools, mean_noise)
+
+        monkeypatch.setattr(module, "_resample_exact_errors", spy)
+        _ef_fit(
+            data,
+            treatment_type="discrete",
+            dvals=[2.0],
+            n_bootstrap=199,
+            covariates=["x"],
+        )
+        np.testing.assert_allclose(seen[0], np.sort(-(expected - expected.mean()) / expected.std()))

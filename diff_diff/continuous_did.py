@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence,
 import numpy as np
 import pandas as pd
 from scipy import sparse
+from scipy.special import ndtr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
@@ -30,6 +31,7 @@ from diff_diff._dr_scores import (
 )
 from diff_diff.aggregation import AggregationKit
 from diff_diff.bootstrap_utils import (
+    compute_bootstrap_pvalue,
     compute_effect_bootstrap_stats,
     generate_bootstrap_weights_batch,
 )
@@ -926,8 +928,8 @@ def _error_pool(
     w: np.ndarray,
     rows: np.ndarray,
     weight_type: Optional[str],
-) -> Tuple[float, float, float]:
-    """Root sum of squares, the sum's expectation factor and effective residual df.
+) -> Tuple[float, float, float, np.ndarray]:
+    """Root sum of squares, its expectation factor, effective df and row factors.
 
     ``basis`` is an orthonormal basis of ``F^{1/2} X`` for the fit actually
     run (``F`` = ``fit_w``, the weights that fit used), so its residual maker is
@@ -951,8 +953,9 @@ def _error_pool(
     root = np.sqrt(w[rows]) if weight_type in ("aweight", "fweight") else 1.0
     norm = _scaled_norm(root * resid[rows])
     if weight_type == "fweight" and np.array_equal(fit_w, w):
-        den = float(np.sum(np.maximum(w[rows] - lev[rows], 0.0)))
-        return norm, den, den
+        factors = np.maximum(w[rows] - lev[rows], 0.0)
+        den = float(np.sum(factors))
+        return norm, den, den, factors
     precision = weight_type in ("aweight", "fweight")
     safe_w = np.where(w > 0, w, 1.0)
     v = 1.0 / safe_w if precision else np.ones(len(w))
@@ -961,7 +964,8 @@ def _error_pool(
     quad = np.einsum("ij,jk,ik->i", basis[rows], inner, basis[rows]) / fit_w[rows]
     m = np.maximum(v[rows] * (1.0 - 2.0 * lev[rows]) + quad, 0.0)
     a = 1.0 / v[rows]
-    den = float(np.sum(a * m))
+    factors = a * m
+    den = float(np.sum(factors))
     # K = diag(lam) + Z B Z' with Z = [d U_P, d q_P U_P], d = sqrt(a / f).
     r = basis.shape[1]
     d = np.sqrt(a / fit_w[rows])
@@ -972,7 +976,55 @@ def _error_pool(
     bz = Bm @ (Z.T @ Z)
     tr_k2 = float(np.sum(lam**2) + 2.0 * np.sum(lam * zbz) + np.trace(bz @ bz))
     df = den**2 / tr_k2 if tr_k2 > 0 else 0.0
-    return norm, den, df
+    return norm, den, df, factors
+
+
+_ErrorPool = Tuple[np.ndarray, np.ndarray, float]
+
+
+def _error_pool_quantiles(peer: np.ndarray, mass: np.ndarray, quantiles: np.ndarray) -> np.ndarray:
+    cdf = np.cumsum(mass)
+    index = np.searchsorted(cdf, quantiles * cdf[-1], side="right")
+    return peer[np.minimum(index, len(peer) - 1)]
+
+
+def _standardize_error_pool(
+    residuals: np.ndarray, frequencies: Optional[np.ndarray]
+) -> Optional[_ErrorPool]:
+    """A cell's reflected, standardized residuals, probabilities and mean variance."""
+    top = float(np.max(np.abs(residuals), initial=0.0))
+    if not 0 < top < np.inf:
+        return None
+    mass = np.ones(len(residuals)) if frequencies is None else frequencies
+    peer = residuals / top
+    peer -= np.average(peer, weights=mass)
+    sd = float(np.sqrt(np.average(peer**2, weights=mass)))
+    if not 0 < sd < np.inf:
+        return None
+    # The bootstrap adds its perturbation, so percentile intervals need -e*.
+    peer = -peer / sd
+    order = np.argsort(peer)
+    peer, mass = peer[order], mass[order]
+    total = float(mass.sum())
+    return peer, mass / total, 1.0 / total
+
+
+def _resample_exact_errors(
+    draws: np.ndarray, pools: Sequence[Optional[_ErrorPool]], mean_noise: np.ndarray
+) -> np.ndarray:
+    """Draw from an equal mixture of pools and account for their mean error."""
+    if not pools or any(pool is None for pool in pools):
+        return draws
+    values, mass, mean_variances = zip(*(pool for pool in pools if pool is not None))
+    if len(values) == 1:
+        peer, prob = values[0], mass[0]
+    else:
+        peer = np.concatenate(values)
+        order = np.argsort(peer)
+        peer, prob = peer[order], np.concatenate(mass)[order]
+    mean_variance = float(np.mean(mean_variances))
+    mapped = _error_pool_quantiles(peer, prob, ndtr(draws))
+    return (mapped + np.sqrt(mean_variance) * mean_noise) / np.sqrt(1.0 + mean_variance)
 
 
 def _unit_error_sd(sigma: float, w: np.ndarray, weight_type: Optional[str]) -> np.ndarray:
@@ -2098,7 +2150,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         standard error, corrected for leverage (REGISTRY Note #18), except where the
         cell's control-side variance is not identified and the exposed
         inference is NaN - see ``fit`` Warns - and at a level held by a single
-        unit, whose error adds a plug-in variance, REGISTRY Note #14. Several cells average, and
+        unit, whose error adds a plug-in variance (REGISTRY Note #14).
+        Analytical intervals for that term use a normal approximation.
+        The bootstrap draws a reflected, standardized peer residual plus a
+        normal term for the error in the peers' mean and rescales to variance one.
+        Each cell standardizes its own pool and counts frequency weights as
+        observations. Overall and dose targets mix contributing cells
+        equally. Event-study bins use their own cells. The bootstrap keeps the normal
+        draws if a pool is missing or unusable. Peers must share the unit's error
+        distribution. With few peers and a rare event (such as 5% with 25 peers),
+        coverage can stay low, as with normal draws.
+        Several cells average, and
         several cohorts add the sampling variability of the cohort shares. With survey
         weights the analytical SE is the square root of the design-based variance
         of the survey-weighted per-unit influence function (Taylor linearization
@@ -3798,6 +3860,17 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     stacklevel=2,
                 )
             parts = []
+            exact_error_assumption = (
+                "Bootstrap intervals use a reflected, standardized peer residual plus a normal "
+                "term for the error in the peers' mean, rescaled to variance one. Frequency "
+                "weights count as observations. Overall and dose targets mix contributing "
+                "cells equally. Each event-study bin uses its own cells. An unusable pool keeps "
+                "the normal draw. Peers must share the unit's error distribution. With few peers "
+                "and a rare event (such as 5% with 25 peers), coverage can stay low, as with "
+                "normal draws"
+                if _bootstrap_ran
+                else "Intervals that rest on that unit assume its error is close to normal"
+            )
             if exact_doses:
                 where = "; ".join(f"cohort {g_c}: dose {d}" for g_c, d in exact_doses.items())
                 fits = (
@@ -3815,11 +3888,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     "(homoskedastic errors, with a shock shared within a sampling unit)"
                 )
                 if imputed:
+                    assumption = (
+                        "Intervals that rest on that unit assume its error is close to normal"
+                        if missing_of is not None
+                        else exact_error_assumption
+                    )
                     text = (
                         f"{fits}. The standard errors add a model-based variance for that "
-                        f"unit's error, {source}. Intervals that rest on that unit "
-                        "assume its error is close to normal: its estimate is one draw "
-                        "of that error"
+                        f"unit's error, {source}"
                     )
                     if exempt_doses:
                         where_x = "; ".join(
@@ -3831,7 +3907,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                             f"stratum the design removes: {where_x}), for "
                             "which nothing is added"
                         )
-                    parts.append(text)
+                    parts.append(f"{text}. {assumption}")
                 elif exempt and not withheld_by:
                     parts.append(
                         f"{fits}. The survey design gives that unit's error no sampling "
@@ -3861,8 +3937,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     parts.append(
                         "cohorts with a single treated unit in total have a zero "
                         "binarized-ATT score; a model-based variance for that unit's error "
-                        f"is added to the standard errors of {' and '.join(targets)} "
-                        "(their intervals assume that error is close to normal)"
+                        f"is added to the standard errors of {' and '.join(targets)}. "
+                        f"{exact_error_assumption}"
                     )
             if also_control and (imputed or (not no_term and (lone_overall or lone_event_study))):
                 parts.append(
@@ -4856,7 +4932,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
     def _pooled_error_sd(
         self, cell: Dict[str, Any], weight_type: Optional[str]
-    ) -> Tuple[float, np.ndarray, np.ndarray, Union[float, np.ndarray]]:
+    ) -> Tuple[float, np.ndarray, np.ndarray, Union[float, np.ndarray], np.ndarray]:
         """Pooled error SD of a cell's outcome changes, or NaN.
 
         Rule 1: the cell's positive-weight treated units that the dose fit does
@@ -4864,8 +4940,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         2: its controls' regression, unless that dropped a direction (Note #17). Each needs ``_MIN_ERROR_DF`` effective
         residual degrees of freedom (``_error_pool``). Used by the plug-in for
         exactly fitted units (Note #14) and the leverage correction (Note #18).
-        Also returns the pool's units, their residuals, and the factors that
-        scale those to equal variance.
+        Also returns the pool's units, their residuals, the square root of
+        their pooling weights, and their expected weighted residual variance
+        factors from ``_error_pool``.
         """
         n_t = len(cell["residuals"])
         w = cell["w_treated"] if cell["w_treated"] is not None else np.ones(n_t)
@@ -4874,11 +4951,19 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         exact, _ = _exact_fit_mask(op["lev"], w, weight_type)
         peers = (w > 0) & ~exact
         if peers.any():
-            norm, den, df = _error_pool(op["basis"], cell["residuals"], w, w, peers, weight_type)
+            norm, den, df, factors = _error_pool(
+                op["basis"], cell["residuals"], w, w, peers, weight_type
+            )
             if _enough_df(df):
                 scale = np.sqrt(w[peers]) if precision else 1.0
                 sigma = norm / np.sqrt(den)
-                return sigma, cell["treated_indices"][peers], cell["residuals"][peers], scale
+                return (
+                    sigma,
+                    cell["treated_indices"][peers],
+                    cell["residuals"][peers],
+                    scale,
+                    factors,
+                )
         n_c = len(cell["delta_y_control"])
         w_c = cell["w_control"] if cell["w_control"] is not None else np.ones(n_c)
         pos_c = w_c > 0
@@ -4895,12 +4980,20 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             basis_c = (sw_c / (norm_c if norm_c > 0 else 1.0))[:, np.newaxis]
             fit_c = w_c
         if pos_c.any() and not (cov_adj is not None and cov_adj["truncated"]):
-            norm_c, den_c, df_c = _error_pool(basis_c, resid_c, fit_c, w_c, pos_c, weight_type)
+            norm_c, den_c, df_c, factors = _error_pool(
+                basis_c, resid_c, fit_c, w_c, pos_c, weight_type
+            )
             if _enough_df(df_c):
                 scale = np.sqrt(w_c[pos_c]) if precision else 1.0
                 sigma = norm_c / np.sqrt(den_c)
-                return sigma, cell["control_indices"][pos_c], resid_c[pos_c], scale
-        return float("nan"), np.zeros(0, dtype=int), np.zeros(0), 1.0
+                return (
+                    sigma,
+                    cell["control_indices"][pos_c],
+                    resid_c[pos_c],
+                    scale,
+                    factors,
+                )
+        return float("nan"), np.zeros(0, dtype=int), np.zeros(0), 1.0, np.zeros(0)
 
     def _absorbed_error_load(self, cell: Dict[str, Any], h: np.ndarray) -> Dict[str, np.ndarray]:
         """Loads of the error variance the dose fit absorbs, per treated unit.
@@ -5503,6 +5596,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         # Only the dose aggregates use either part, and they average post cells;
         # elsewhere the pool serves the units fitted exactly (Note #14).
         score_resid, sigma, absorbed_error = residuals, float("nan"), None
+        me_pool = None
         corrected = t >= g - self.anticipation and (
             _ctrl_design is None or _ctrl_design["weights_only"]
         )
@@ -5510,7 +5604,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if (_ctrl_design is None or _f2_all is not None) and (
             corrected or np.any(_exact & (_f2_t > 0))
         ):
-            sigma, pool_units, pool_resid, pool_scale = self._pooled_error_sd(
+            sigma, pool_units, pool_resid, pool_scale, pool_factors = self._pooled_error_sd(
                 {
                     "treated_indices": np.flatnonzero(treated_mask),
                     "control_indices": np.flatnonzero(control_mask),
@@ -5524,6 +5618,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 },
                 _wt,
             )
+            if self.n_bootstrap > 0 and len(pool_units) and np.any(_exact & (_f2_t > 0)):
+                # Rule 2 residuals are also outcome minus fit. The load already contains the SD.
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                    peer = pool_resid * pool_scale / np.sqrt(pool_factors)
+                frequencies = None
+                if _wt == "fweight":
+                    unit_weights = precomp["unit_survey_weights"]
+                    assert unit_weights is not None
+                    frequencies = unit_weights[pool_units]
+                me_pool = _standardize_error_pool(peer, frequencies)
             # No term where the pool is only rounding.
             from_treated = bool(len(pool_units) and treated_mask[pool_units[0]])
             has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
@@ -5678,6 +5782,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             "missing_error_es_units": me_units.copy(),
             "missing_error_es_load": me_load[:, 0].copy(),
             "missing_error_es_unidentified": bool(me_unidentified[0]),
+            # Shared by the dose and event-study terms. Only needed during fit.
+            "missing_error_pool": me_pool if np.any(me_load != 0) else None,
             "control_variance_unidentified": control_variance_unidentified,
             "exposure": exposure,
             "treated_variance_unidentified": treated_variance_unidentified,
@@ -6242,9 +6348,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             n_grid,
             unsupported,
         )
-        # The plug-in terms: one N(0, 1) draw per exactly fitted unit (REGISTRY
-        # ContinuousDiD Note #14), then per row of absorbed error variance
-        # (Note #18), after the weights so that their stream is unchanged.
+        # Reserve the existing normal streams for the exact units (Note #14)
+        # and the other plug-in rows (Notes #18 and #20).
         me_col = {int(u): k for k, u in enumerate(me_units)}
         # Two draws, so that the overall ATT and the event study keep theirs.
         z_me = (
@@ -6258,10 +6363,41 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if len(m_term)
             else None
         )
+        # Append the peer-mean stream after all existing draws and reuse it in each bin.
+        mean_noise = (
+            rng.standard_normal((self.n_bootstrap, len(me_units))) if len(me_units) else None
+        )
+        z_overall = z_me
+        peer_targets = np.zeros(2 + 2 * n_grid, dtype=bool)
+        if z_me is not None and mean_noise is not None:
+            cells_of: Dict[int, List[Tuple]] = {}
+            for gt, weight in cell_weights.items():
+                if weight <= 0:
+                    continue
+                info = gt_bootstrap_info[gt]
+                for u, load in zip(
+                    info.get("missing_error_units", ()),
+                    info.get("missing_error_load", ()),
+                ):
+                    if np.any(load != 0):
+                        cells_of.setdefault(int(u), []).append(gt)
+            # Share mixtures across units with the same contributing cells.
+            columns: Dict[Tuple[Tuple, ...], List[int]] = {}
+            for u, cells in cells_of.items():
+                columns.setdefault(tuple(cells), []).append(me_col[u])
+            if columns:
+                z_overall = z_me.copy()
+                for cells, cols in columns.items():
+                    pools = [gt_bootstrap_info[gt].get("missing_error_pool") for gt in cells]
+                    raw = z_me[:, cols]
+                    mapped = _resample_exact_errors(raw, pools, mean_noise[:, cols])
+                    if mapped is not raw:
+                        z_overall[:, cols] = mapped
+                        peer_targets |= np.any(m_term[cols] != 0, axis=0)
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             draws = all_weights @ psi
-            if z_me is not None:
-                draws = draws + z_me @ m_term
+            if z_overall is not None:
+                draws = draws + z_overall @ m_term
         boot_att_glob = original_att + draws[:, 0]
         boot_acrt_glob = original_acrt + draws[:, 1]
         boot_att_d = original_att_d + draws[:, 2 : 2 + n_grid]
@@ -6269,12 +6405,16 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
         # Reference-only rows keep their initial NaN inference. A reference
         # sharing a bin with an estimated cell still enters its influence.
-        estimated_periods = {
-            t - g for (g, t), r in gt_results.items() if not r.get("_is_reference_cell", False)
+        es_cells = {
+            (g, t - g): (g, t)
+            for (g, t), r in gt_results.items()
+            if not r.get("_is_reference_cell", False)
         }
+        estimated_periods = {e for _, e in es_cells}
         es_keys = sorted(estimated_periods.intersection(event_study_effects or {}))
         boot_es: Dict[int, np.ndarray] = {}
         es_withheld: set = set()
+        es_peer: set = set()
         for e in es_keys:
             influence = _event_study_influence(
                 e,
@@ -6293,11 +6433,34 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 boot_es[e] = event_study_effects[e]["effect"] + all_weights @ psi_e
                 if z_me is not None and len(units_bin):
+                    assert mean_noise is not None
                     cols = [me_col[int(u)] for u in units_bin]
-                    boot_es[e] = boot_es[e] + z_me[:, cols] @ m_bin
+                    z_bin = z_me[:, cols]
+                    for k in np.flatnonzero(m_bin):
+                        g = precomp["unit_cohorts"][units_bin[k]]
+                        pool = gt_bootstrap_info[es_cells[g, e]].get("missing_error_pool")
+                        raw = z_bin[:, k]
+                        mapped_bin = _resample_exact_errors(raw, [pool], mean_noise[:, cols[k]])
+                        if mapped_bin is not raw:
+                            es_peer.add(e)
+                        z_bin[:, k] = mapped_bin
+                    boot_es[e] = boot_es[e] + z_bin @ m_bin
 
         # Compute statistics
         result: Dict[str, Any] = {}
+
+        def bootstrap_stats(
+            effect: float, samples: np.ndarray, context: str, uses_peers: bool
+        ) -> Tuple[float, Tuple[float, float], float]:
+            se, ci, p = compute_effect_bootstrap_stats(effect, samples, self.alpha, context)
+            if uses_peers and np.isfinite(p):
+                # The stats helper already computes the tail picked by the estimate's sign.
+                other_tail = -1.0 if effect >= 0 else 1.0
+                p = min(
+                    p,
+                    compute_bootstrap_pvalue(other_tail, samples[np.isfinite(samples)]),
+                )
+            return se, ci, p
 
         # Per-grid-point
         att_d_se = np.full(n_grid, np.nan)
@@ -6311,22 +6474,22 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         acrt_d_p = np.full(n_grid, np.nan)
 
         for idx in range(n_grid):
-            se, ci, p = compute_effect_bootstrap_stats(
+            se, ci, p = bootstrap_stats(
                 original_att_d[idx],
                 boot_att_d[:, idx],
-                alpha=self.alpha,
-                context=f"ATT(d) at grid point {idx}",
+                f"ATT(d) at grid point {idx}",
+                peer_targets[2 + idx],
             )
             att_d_se[idx] = se
             att_d_ci_lower[idx] = ci[0]
             att_d_ci_upper[idx] = ci[1]
             att_d_p[idx] = p
 
-            se, ci, p = compute_effect_bootstrap_stats(
+            se, ci, p = bootstrap_stats(
                 original_acrt_d[idx],
                 boot_acrt_d[:, idx],
-                alpha=self.alpha,
-                context=f"ACRT(d) at grid point {idx}",
+                f"ACRT(d) at grid point {idx}",
+                peer_targets[2 + n_grid + idx],
             )
             acrt_d_se[idx] = se
             acrt_d_ci_lower[idx] = ci[0]
@@ -6343,21 +6506,13 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         result["acrt_d_p"] = acrt_d_p
 
         # Overall
-        se, ci, p = compute_effect_bootstrap_stats(
-            original_att,
-            boot_att_glob,
-            alpha=self.alpha,
-            context="overall ATT_loc",
-        )
+        se, ci, p = bootstrap_stats(original_att, boot_att_glob, "overall ATT_loc", peer_targets[0])
         result["overall_att_se"] = se
         result["overall_att_ci"] = ci
         result["overall_att_p"] = p
 
-        se, ci, p = compute_effect_bootstrap_stats(
-            original_acrt,
-            boot_acrt_glob,
-            alpha=self.alpha,
-            context="overall ACRT_glob",
+        se, ci, p = bootstrap_stats(
+            original_acrt, boot_acrt_glob, "overall ACRT_glob", peer_targets[1]
         )
         result["overall_acrt_se"] = se
         result["overall_acrt_ci"] = ci
@@ -6369,11 +6524,11 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             es_ci = {}
             es_p = {}
             for e in es_keys:
-                se_e, ci_e, p_e = compute_effect_bootstrap_stats(
+                se_e, ci_e, p_e = bootstrap_stats(
                     event_study_effects[e]["effect"],
                     boot_es[e],
-                    alpha=self.alpha,
-                    context=f"event study e={e}",
+                    f"event study e={e}",
+                    e in es_peer,
                 )
                 es_se[e] = se_e
                 es_ci[e] = ci_e

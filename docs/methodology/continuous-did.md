@@ -414,10 +414,21 @@ carry most of the sampling weight), from its controls (the SD is
 divided by the square root of the unit's weight under precision or frequency weights), times the factor the survey design gives one
 unit's independent error (1 without a design). With several post-treatment cells the unit's terms
 are added in absolute value, a bound for any correlation of its errors across them. The analytical
-variance adds the squared terms; the multiplier bootstrap adds one normal draw per unit. The term
-assumes homoskedastic errors, and intervals that rest on the unit assume its error is close to normal
-(its estimate is one draw of that error, so no pool size fixes a skewed error), and treats the unit's role as a not-yet-treated control in earlier
-cells as independent. A dose a rounding distance from a populated level is pooled with it (the
+variance adds the squared terms and uses a normal approximation for intervals. For the multiplier
+bootstrap, each peer residual from the variance pool is divided by its model-implied residual SD
+factor. Each cell's pool is centered and scaled to variance one, counting each row by its
+frequency weight when present. The bootstrap draws a reflected, standardized peer residual
+plus a normal term for the error in the peers' mean. The mean term has variance equal to the
+sum of squared pool probabilities, or one divided by the number of observations under
+frequency weights. Overall and dose targets mix contributing cells equally and average their
+mean-term variances. Each event-study bin uses its own cell. All targets use the same pair
+of random draws for a given unit and replicate. The combined draw is rescaled to variance one
+because the loads already include each cell's pooled SD. An unusable contributing pool keeps
+the original normal draw. The term assumes homoskedastic errors and the bootstrap assumes
+the peers share the unit's error distribution. With few peers and a rare event (such as 5%
+with 25 peers), coverage can stay low, as with normal draws. The term treats
+the unit's role as a not-yet-treated control in earlier cells as independent. A dose a rounding
+distance from a populated level is pooled with it (the
 solve drops that direction), and a frequency weight above 1 is several observations, so neither is
 fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each
 ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit; a unit whose design factor is zero (a census or certainty stratum, under `remove` / `certainty` or
