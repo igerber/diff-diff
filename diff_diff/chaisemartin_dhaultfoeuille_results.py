@@ -1971,6 +1971,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
               when ``survey_design + placebo + heterogeneity`` are
               co-set). Always-present, NaN-when-None — same convention
               as ``cband_*`` and ``cumulated_*``.
+
             When a fit withholds standard errors (``inference_notes``), the
             tables of effects get a column ``inference_note`` that says why.
             ``"event_study"`` keeps its pinned columns and has the reasons, by
