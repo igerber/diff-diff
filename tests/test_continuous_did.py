@@ -11112,6 +11112,29 @@ class TestExactFitBootstrapPeerDraws:
         np.testing.assert_allclose(mapped, expected, atol=1e-14)
         np.testing.assert_array_equal(z, ndtri(q))
 
+    @pytest.mark.parametrize("extra", [0, 30])
+    def test_peers_in_pairs_do_not_show_the_error_shape(self, monkeypatch, extra):
+        """Two units alone at a dose have opposite residuals, whatever their errors are."""
+        import diff_diff.continuous_did as module
+
+        dose = np.r_[np.repeat(np.arange(1.0, 41.0), 2), np.full(extra, 41.0), 42.0, np.zeros(200)]
+        errors = np.random.default_rng(3).exponential(size=len(dose)) - 1
+        original, seen = module._resample_exact_errors, []
+
+        def spy(draws, pools, mean_noise):
+            seen.append(pools)
+            return original(draws, pools, mean_noise)
+
+        monkeypatch.setattr(module, "_resample_exact_errors", spy)
+        kw = dict(treatment_type="discrete", dvals=[42.0], n_bootstrap=199, seed=4)
+        fit = _ef_fit(self._panel(errors, dose=dose), **kw).dose_response_att
+        assert np.isfinite(fit.se[0]) and fit.se[0] > 0
+        if extra:  # only the units that share a dose with many others are drawn from
+            peers = errors[80:110] - errors[80:110].mean()
+            np.testing.assert_allclose(seen[0][0][0], np.sort(-peers / peers.std()))
+        else:
+            assert seen[0] == [None]
+
     @pytest.mark.parametrize("bad", [np.zeros(2), np.ones(2), [0.0, np.nan], [0.0, np.inf]])
     def test_unusable_pool_keeps_normal_draw(self, bad):
         from diff_diff.continuous_did import _resample_exact_errors, _standardize_error_pool

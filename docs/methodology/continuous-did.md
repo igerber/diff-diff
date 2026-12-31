@@ -423,7 +423,9 @@ sum of squared pool probabilities, or one divided by the number of observations 
 frequency weights. Overall and dose targets mix contributing cells equally and average their
 mean-term variances. Each event-study bin uses its own cell. All targets use the same pair
 of random draws for a given unit and replicate. The combined draw is rescaled to variance one
-because the loads already include each cell's pooled SD. An unusable contributing pool keeps
+because the loads already include each cell's pooled SD. Peers whose
+residual the fit mostly determines (such as two units alone at a dose) are not drawn from, and a
+pool with fewer than 20 other observations is unusable. An unusable contributing pool keeps
 the original normal draw. The term assumes homoskedastic errors and the bootstrap assumes
 the peers share the unit's error distribution. With few peers and a rare event (such as 5%
 with 25 peers), coverage can stay low, as with normal draws. The term treats

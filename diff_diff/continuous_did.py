@@ -5627,7 +5627,14 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     unit_weights = precomp["unit_survey_weights"]
                     assert unit_weights is not None
                     frequencies = unit_weights[pool_units]
-                me_pool = _standardize_error_pool(peer, frequencies)
+                # Residuals that the fit mostly determines do not show the errors' shape:
+                # two units alone at a dose have opposite ones, however skewed the errors.
+                per_obs = pool_factors if frequencies is None else pool_factors / frequencies
+                shown = per_obs > 0.5 + 1e-8
+                if np.sum(shown if frequencies is None else frequencies[shown]) >= _MIN_ERROR_DF:
+                    me_pool = _standardize_error_pool(
+                        peer[shown], None if frequencies is None else frequencies[shown]
+                    )
             # No term where the pool is only rounding.
             from_treated = bool(len(pool_units) and treated_mask[pool_units[0]])
             has_error = np.max(np.abs(pool_resid), initial=0.0) > ROUNDING_SE_RTOL * (
