@@ -1469,9 +1469,7 @@ class TestLPDiDLoneControlOfACity:
         est = LPDiD(pre_window=0, post_window=0, reweight=True, cluster=cluster)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            res = est.fit(
-                df, "y", "unit", "time", "treat", absorb=["city_time"], only_event=True
-            )
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=["city_time"], only_event=True)
         assert any("a single unit for some values" in str(w.message) for w in caught)
         row = _event_row(res)
         assert np.isfinite(row["coefficient"])
