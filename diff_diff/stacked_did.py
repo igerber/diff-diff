@@ -557,6 +557,8 @@ class StackedDiD(BaseEstimator):
             unit_time=(unit, time),
             labels=(time, first_treat),
             negative_cohorts=True,
+            covariates=covariates,
+            survey_design=survey_design,
         )
 
         required_cols = [outcome, unit, time, first_treat]
@@ -1253,6 +1255,7 @@ class StackedDiD(BaseEstimator):
         elif resolved_survey is not None:
             from diff_diff.survey import (
                 _resolve_effective_cluster,
+                _warn_zero_survey_df,
                 compute_survey_metadata,
                 compute_survey_vcov,
             )
@@ -1319,14 +1322,7 @@ class StackedDiD(BaseEstimator):
             )
             survey_metadata = compute_survey_metadata(resolved_domain, raw_w_stacked)
             if survey_metadata.df_survey is not None and survey_metadata.df_survey <= 0:
-                warnings.warn(
-                    "StackedDiD: the survey design has zero degrees of freedom "
-                    "(n_PSU - n_strata = 0), so its variance is not identified "
-                    "for inference. Estimates and standard errors are reported; "
-                    "t-statistics, p-values and confidence intervals are NaN.",
-                    UserWarning,
-                    stacklevel=2,
-                )
+                _warn_zero_survey_df("StackedDiD")
 
         # ---- Withhold inference that rests on one cluster or unit ----
         # Every unit is in all event times of its window, so all estimates share

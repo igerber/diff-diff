@@ -261,6 +261,87 @@ class TestOptimalFLCI:
         cvs = [_cv_alpha(t, 0.05) for t in [0, 0.5, 1.0, 2.0, 5.0]]
         assert all(cvs[i] <= cvs[i + 1] + 1e-10 for i in range(len(cvs) - 1))
 
+    @pytest.mark.parametrize("df", [1, 1.0134, 2, 3.5, 8, 31, 120, 2000])
+    def test_cv_alpha_finite_df_has_exact_size(self, df):
+        """P(|T| > cv) = alpha, by adaptive integration over the standard error.
+
+        The library integrates over the numerator, so this is a separate calculation.
+        """
+        from scipy import integrate, stats
+
+        def miss(c, t):
+            def integrand(s):
+                density = 2.0 * df * s * stats.chi2.pdf(df * s * s, df)
+                return density * (stats.norm.sf(c * s - t) + stats.norm.cdf(-c * s - t))
+
+            low = np.sqrt(stats.chi2.ppf(1e-13, df) / df)
+            high = np.sqrt(stats.chi2.isf(1e-13, df) / df)
+            # Split where the normal probability changes from 1 to 0.
+            cuts = np.clip([(t - 9) / c, t / c, (t + 9) / c], low, high)
+            edges = np.unique(np.r_[low, cuts, high])
+            return sum(
+                integrate.quad(integrand, a, b, epsabs=1e-11, epsrel=1e-10, limit=200)[0]
+                for a, b in zip(edges[:-1], edges[1:])
+            )
+
+        for alpha in (0.01, 0.05, 0.1):
+            cvs = []
+            for t in (0.0, 1e-6, 0.3, 1.0, 2.0, 3.0, 5.0, 12.0, 60.0, 1000.0):
+                cvs.append(_cv_alpha(t, alpha, df=df))
+                assert miss(cvs[-1], t) == pytest.approx(alpha, abs=1e-8), (df, alpha, t)
+                assert _cv_alpha(-t, alpha, df=df) == cvs[-1]
+            assert np.all(np.diff(cvs[1:]) > 0)  # t = 0 and 1e-6 agree to rounding
+
+    @pytest.mark.parametrize(
+        "df, t, alpha, expected",
+        [
+            (7, 1e14, 0.05, 1.7971507316515e14),
+            (7, 1.0, 1e-20, 2067.1348756513),
+            (2000, 1e6, 1e-12, 1122646.8607287),
+            (1.0134, 5.0, 0.05, 77.018291115316),
+        ],
+    )
+    def test_cv_alpha_finite_df_extremes(self, df, t, alpha, expected):
+        """Values solved in 40-digit arithmetic, by integration over the standard error."""
+        assert _cv_alpha(t, alpha, df=df) == pytest.approx(expected, rel=1e-10)
+
+    def test_cv_alpha_finite_df_limits(self):
+        """Central t without bias, folded normal with many degrees of freedom."""
+        from scipy import stats
+
+        for df in (1, 2.5, 30):
+            t_cv = stats.t.ppf(0.975, df)
+            assert _cv_alpha(0.0, 0.05, df=df) == pytest.approx(t_cv, rel=1e-9)
+            assert _cv_alpha(1e-9, 0.05, df=df) == pytest.approx(t_cv, rel=1e-8)
+        assert _cv_alpha(0.0, 1e-20, df=31) == pytest.approx(stats.t.isf(5e-21, 31), rel=1e-12)
+        for t in (0.5, 3.0, 50.0):
+            assert _cv_alpha(t, 0.05, df=1e9) == pytest.approx(_cv_alpha(t, 0.05), rel=1e-7)
+
+    def test_cv_alpha_not_computable_is_nan_with_warning(self):
+        """With 0.001 df the critical value is beyond the floating-point range."""
+        with pytest.warns(UserWarning, match="could not be computed"):
+            assert np.isnan(_cv_alpha(1.0, 0.05, df=0.001))
+
+        with pytest.warns(UserWarning, match="could not be computed") as caught:
+            ci = _compute_optimal_flci(
+                np.array([0.1, 0.05]),
+                np.array([2.0]),
+                np.eye(3),
+                np.array([1.0]),
+                2,
+                1,
+                0.5,
+                df=0.001,
+            )
+        assert np.isnan(ci).all()
+        assert len(caught) == 1
+
+    def test_cv_alpha_undefined_df_is_nan_without_warning(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for df in (0, -1.0, np.nan, np.inf):
+                assert np.isnan(_cv_alpha(1.0, 0.05, df=df))
+
     def test_optimal_flci_is_finite_and_valid(self):
         """Optimal FLCI should produce finite CIs that cover identified set."""
         beta_pre = np.array([0.3, 0.2, 0.1])

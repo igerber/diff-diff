@@ -344,7 +344,7 @@ print(data.groupby(ever_treated)[cluster_col].nunique())  # each side needs seve
 ```
 
 With a single treated or comparison cluster, `DifferenceInDifferences`, `TwoWayFixedEffects`,
-`StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` and `LWDiD` (except `vcov_type='classical'`) return NaN inference with a warning (`EfficientDiD` with the default `pt_assumption='all'` for the whole fit when any comparison cohort is one cluster or unit); other estimators, and
+`StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD`, `CallawaySantAnna` (except `vcov_type='jackknife'`), `ChainedDiD` and `LWDiD` (except `vcov_type='classical'`) return NaN inference with a warning (`EfficientDiD` with the default `pt_assumption='all'` for the whole fit when any comparison cohort is one cluster or unit); other estimators, and
 any fit with replicate weights, can report an SE that is far too small. For one treated unit use `SyntheticControl` (placebo tests),
 `SyntheticDiD` (placebo variance) or `LWDiD(vcov_type='classical', n_bootstrap=0)`, which assumes normal errors with equal variance in both groups (staggered: averages over cells with different units are NaN; `control_group='never_treated'` gives an overall p-value if its one regression drops no unit).
 

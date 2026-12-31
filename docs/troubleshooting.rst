@@ -145,6 +145,26 @@ Estimation Errors
    # For SyntheticDiD, increase regularization
    sdid = SyntheticDiD(zeta_omega=1e-4)  # increase unit weight regularization
 
+"Standard deviations from zero" warning
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Problem:** A fit warns that the values of a covariate lie more than about 100,000 standard
+deviations from zero.
+
+**Cause:** The covariate varies very little compared with its level, for example a timestamp in
+seconds when all rows fall within a few hours. Rounding then hides its variation, and estimates
+and standard errors can be wrong.
+
+**Solution:** Subtract a constant in a new column and pass that column in ``covariates``. Leave the
+original as it is: it may have another role in the fit, for example as survey weight. This does not change what is estimated, except with
+``WooldridgeDiD(method="ols", demean_covariates=False)``, whose effects are those at a covariate value of 0.
+If you pass your own learner to ``DMLDiD`` and it depends on the actual values of the covariate, for example
+through a cutoff, adapt it so that it computes the same features as before, or leave the covariate as it is.
+
+.. code-block:: python
+
+   data['x1_centered'] = data['x1'] - data['x1'].mean()  # then covariates=['x1_centered']
+
 "Bootstrap iterations failed" warning
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

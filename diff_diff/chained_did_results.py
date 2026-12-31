@@ -46,7 +46,10 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
     cells. An unsupported required cell makes its summary unavailable, without
     changing its population. ``vcov`` is on the estimator scale, indexed by
     ``vcov_index``. ``influence_functions`` contains O(1/n) unit contributions,
-    including the zero rows of units without an observed change. A non-zero
+    including the zero rows of units without an observed change. A cohort in
+    one cluster has NaN rows in ``vcov`` but keeps its influence functions,
+    which miss the variance of that cluster: averages with other cohorts use
+    them. A non-zero
     pre-reference diagnostic is not a violation of maintained PT-post.
     The retained aggregation kit contains unit metadata and contributions,
     not the outcome panel or an estimator reference.
@@ -122,6 +125,9 @@ class ChainedDiDResults(BaseResults, AggregationMixin):
         centred = indicators - masses / n
         weight_if = (centred - centred.sum(axis=1)[:, None] * weights) / denominator
         contribution = q @ weights + weight_if @ effects
+        if set(keys) <= self._aggregation_kit.bookkeeping.get("one_cluster_cells", frozenset()):
+            # Every cohort here is one cluster, so the data show no treated-side variance.
+            contribution = np.full(n, np.nan)
         return float(weights @ effects), contribution, float(denominator)
 
     def _post_keys(self):

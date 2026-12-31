@@ -579,6 +579,32 @@ class TestValidateMeatPsd:
         psd = [msg for msg in w if issubclass(msg.category, UserWarning)]
         assert psd == [], f"Expected no warnings; got {[str(m.message) for m in psd]}"
 
+    @pytest.mark.parametrize("scale", [1e-20, 1e-6, 1.0, 1e12])
+    def test_threshold_does_not_depend_on_the_units(self, scale):
+        """The cutoff is -1e-12 of the largest eigenvalue."""
+        for smallest, expected in ((-0.1, 1), (-5e-13, 0)):
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                _validate_meat_psd(
+                    scale * np.diag([smallest, 1.0]),
+                    error_msg="not used",
+                    warning_template="negative ({eigval:.2e})",
+                )
+            assert len(w) == expected
+
+    @pytest.mark.parametrize("scale", [1e-9, 1.0, 1e9])
+    def test_threshold_does_not_depend_on_the_units_of_a_regressor(self, scale):
+        """A regressor in large units does not hide a negative variance of another one."""
+        n = 40
+        rng = np.random.default_rng(25)
+        X, y = rng.normal(size=(n, 2)) * [1.0, scale], rng.normal(size=n)
+        coords = np.column_stack([np.zeros(n), (np.arange(n) % 10) / 10])
+        options = dict(vcov_type="conley", conley_coords=coords, conley_cutoff_km=0.22)
+        options.update(conley_metric="euclidean", conley_kernel="uniform")
+        with pytest.warns(UserWarning, match="materially negative eigenvalue"):
+            vcov = solve_ols(X, y, **options)[2]
+        assert vcov[0, 0] < 0 < vcov[1, 1]
+
     def test_threshold_boundary_above_threshold_silent(self):
         """An eigenvalue just above the -1e-12 threshold (at -5e-13) is
         absorbed as numerical noise and must NOT warn."""

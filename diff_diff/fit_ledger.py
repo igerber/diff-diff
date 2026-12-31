@@ -1250,10 +1250,11 @@ def _coefficients(keys: Any, columns: Dict[str, Any]) -> Dict[str, Any]:
 def _coefficient_record(result: Any) -> Optional[Dict[str, Any]]:
     """Per-coefficient estimates of a vector result, or None for any other.
 
-    An event study keeps every row. ``LinearRegression`` keeps the estimate
-    and standard error of its first ``_MAX_VALUES`` coefficients, keyed by
-    position (its p-values and intervals depend on settings resolved at
-    inference, which can warn).
+    An event study keeps every row. ``LinearRegression`` keeps the estimate,
+    standard error, p-value and confidence interval of its first
+    ``_MAX_VALUES`` coefficients, keyed by position, resolving degrees of
+    freedom through the same rules as :meth:`LinearRegression.get_inference`
+    without issuing warnings.
     """
     if isinstance(result, LinearRegression):
         coefficients = result.coefficients_
@@ -1261,10 +1262,32 @@ def _coefficient_record(result: Any) -> Optional[Dict[str, Any]]:
             return None
         n = min(len(coefficients), _MAX_VALUES)
         se: Optional[List[float]] = None
+        p_value: Optional[List[float]] = None
+        conf_int_lower: Optional[List[float]] = None
+        conf_int_upper: Optional[List[float]] = None
         if result.vcov_ is not None:
             # NaN for a dropped column, and for one that is only rounding residue.
             se = [result.get_se(index) for index in range(n)]
-        return _coefficients(range(n), {"estimate": coefficients[:n], "se": se})
+            inferences = (
+                result._screened_inference(
+                    list(range(n)), alpha=None, df=None, stacklevel=2, warn=False
+                )
+                if n > 0
+                else []
+            )
+            p_value = [inf.p_value for inf in inferences]
+            conf_int_lower = [inf.conf_int[0] for inf in inferences]
+            conf_int_upper = [inf.conf_int[1] for inf in inferences]
+        return _coefficients(
+            range(n),
+            {
+                "estimate": coefficients[:n],
+                "se": se,
+                "p_value": p_value,
+                "conf_int_lower": conf_int_lower,
+                "conf_int_upper": conf_int_upper,
+            },
+        )
     if isinstance(result, EventStudyResults):
         return _coefficients(
             result.event_time,
@@ -3826,10 +3849,11 @@ class FitLedger:
       recorded.
     - ``LinearRegression.fit()``. Its arrays (``X``, ``y``, weights, cluster
       ids) are recorded as digests, never as values, and its result as the
-      number of coefficients and the estimate and standard error of the
-      first 200, keyed by position. Its p-values and intervals are not
-      recorded: they depend on settings resolved when inference runs. It
-      returns the object it was called on, so after a refit
+      number of coefficients and the estimate, standard error, p-value and
+      confidence interval of the first 200, keyed by position, using the fit's
+      ``alpha`` and the same degrees-of-freedom rules as
+      :meth:`~diff_diff.linalg.LinearRegression.get_inference` without issuing
+      extra warnings. It returns the object it was called on, so after a refit
       :meth:`entry_for` finds the latest entry.
     - Where a result passed to a fit came from. A result recorded earlier is
       named by its entry (``{"$from_entry": seq}``, in a project with its
