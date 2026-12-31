@@ -1881,7 +1881,7 @@ for all estimates, so a one-unit cohort there withholds the inference of the who
 `ImputationDiDResults.pretrend_test()` returns NaN `f_stat` and `p_value` when a tested lead rests on one cluster or unit. It leaves out leads
 the data do not identify (NaN coefficient, warning; `n_leads` counts the tested ones): covariates come first, then leads from the treatment backwards, so usually
 the earliest tied leads go. The other single coefficients (also in the event study) are relative to those: a deviation at a lead left out moves them, with a size and sign that depend on the design.
-Covariates nearly equal to a lead give NaN for all leads. Without never-treated units it cannot detect a trend that is the same linear function of event time in every cohort; that biases the ATT only if it stops or changes at treatment.
+A covariate equal to a lead takes its place; one so close that the two cannot be told apart gives NaN for all leads. Without never-treated units it cannot detect a trend that is the same linear function of event time in every cohort; that biases the ATT only if it stops or changes at treatment.
 The other estimators still report an SE there that is far too small.
 
 ### ChainedDiDResults

@@ -860,11 +860,13 @@ class TestJointTestNeedsAFullRankCovariance:
             np.flatnonzero(untreated),
         )
         check = _ImputationAggregationMixin._require_full_rank_leads
-        check(np.eye(rank), 0.0, "unit", None, *design_rows)
+        check(np.eye(rank), np.zeros((rank, rank)), "unit", None, *design_rows)
         if case != "no PSUs":
             with pytest.warns(UserWarning, match=f"rank {rank} of {rank + 1} at most.* 6 PSUs"):
                 with pytest.raises(np.linalg.LinAlgError):
-                    check(np.eye(rank + 1), 0.0, "unit", None, *design_rows)
+                    check(
+                        np.eye(rank + 1), np.zeros((rank + 1, rank + 1)), "unit", None, *design_rows
+                    )
             with pytest.warns(UserWarning, match="joint pre-trend test is undefined"):
                 test = result.pretrend_test(rank + 1)
             assert np.isnan(test["f_stat"]) and np.isnan(test["p_value"])
@@ -1649,6 +1651,29 @@ class TestLeadsThatTheDataDoNotIdentify:
                 table = fit.aggregate("event_study").to_dataframe().set_index("event_time")
             assert table.loc[-2, ["t_stat", "p_value", "conf_int_lower"]].isna().all()
             assert table.loc[-2, "se"] == pytest.approx(se, abs=0, nan_ok=True)
+
+    @pytest.mark.parametrize(
+        "cohorts, n_waves, level", [((4, 6, 8, 0, 1), 8, 1e10), ((2, 4, 0), 5, 0)]
+    )
+    def test_weights_that_say_nothing_about_the_leads(self, cohorts, n_waves, level):
+        """Always-treated units have no untreated row; one per unit goes into the unit effect."""
+        data = _adopted_by_all(cohorts, n_waves=n_waves)
+        data["y"] += level
+        idle = data.cohort == min(c for c in cohorts if c)
+        tests = []
+        for weight in (1.0, 1e8, 1e24):
+            fit = ImputationDiD().fit(
+                data.assign(w=np.where(idle, weight, 1.0)),
+                *COLS,
+                survey_design=SurveyDesign(weights="w", psu="unit"),
+            )
+            with warnings.catch_warnings():
+                warnings.filterwarnings("error", message=".*singular")
+                tests.append(fit.pretrend_test())
+        assert tests[0]["n_leads"] == n_waves - 2 - (n_waves == 5)
+        assert np.isfinite(tests[0]["f_stat"])
+        for test in tests[1:]:
+            assert test["f_stat"] == pytest.approx(tests[0]["f_stat"], rel=1e-4)
 
     def test_rounding_level_of_covariates_with_weights_and_with_many(self):
         unit, year = np.repeat(np.arange(120), 8), np.tile(np.arange(1, 9), 120)

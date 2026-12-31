@@ -1796,7 +1796,7 @@ class _ImputationAggregationMixin:
     @staticmethod
     def _require_full_rank_leads(
         V: np.ndarray,
-        noise: float,
+        noise: np.ndarray,
         cluster_var: str,
         cluster_ids: np.ndarray,
         survey_weights_0: Optional[np.ndarray],
@@ -1806,7 +1806,8 @@ class _ImputationAggregationMixin:
         """Warn and raise LinAlgError when the joint test of the leads is undefined.
 
         ``V`` is their covariance in an orthonormal basis, so its eigenvalues do not depend on
-        which of the tied leads are left out. A SE up to ``noise`` is rounding error.
+        which of the tied leads are left out. ``noise`` is the covariance that rounding error of the
+        outcome can give; a variance up to that in any direction is rounding error.
         """
         from diff_diff.linalg import effective_cluster_count
         from diff_diff.survey import _design_variance_rank
@@ -1826,8 +1827,11 @@ class _ImputationAggregationMixin:
                     level += f" in {resolved_survey.n_strata} strata"
 
         # Singular ones reach 2e-16 of the largest; at 1e-14 F still has two correct digits.
-        spread = np.linalg.eigvalsh(V)
-        limit = max(max(1e-14, k * np.finfo(float).eps) * spread[-1], noise**2)
+        spread, directions = np.linalg.eigh(V)
+        limit = np.maximum(
+            max(1e-14, k * np.finfo(float).eps) * spread[-1],
+            np.einsum("ji,jk,ki->i", directions, noise, directions),
+        )
         max_rank = min(max_rank, int((spread > limit).sum()))
         if k <= max_rank:
             return
@@ -2106,7 +2110,7 @@ class _ImputationAggregationMixin:
                 effects,
                 np.full(len(pre_rel_times), np.nan),
                 np.full((len(pre_rel_times), len(pre_rel_times)), np.nan),
-                (np.empty(0), np.empty((0, 0)), 0.0),
+                (np.empty(0), np.empty((0, 0)), np.empty((0, 0))),
             )
 
         coefficients = result[0]
@@ -2232,7 +2236,10 @@ class _ImputationAggregationMixin:
             np.column_stack([r[:, k:] @ vt[strong].T, r[:, :k]]), compute_uv=False
         )
         weakest = s_all[s_all > _TIED_LEAD].min(initial=1.0)
+        # Independent errors of this size in the outcome give the coefficients of the basis the
+        # covariance noise @ noise.T: the identity times its square without weights
         noise = ROUNDING_SE_RTOL * (level or 0.0) * max(1.0, excess / weakest)
+        noise = noise * (basis[:, -n_kept:] * root_w[:, None]).T
         own = RoundingScreen(level)
         plain = {h: {**effects[h], "se": effects[h]["se"] / m} for h, m in zip(effects, magnified)}
         rounding = own.rows(plain, "event")
@@ -2276,7 +2283,7 @@ class _ImputationAggregationMixin:
         for col in lead_cols:
             df_0.drop(columns=col, inplace=True)
 
-        return effects, gamma, V_gamma, (*joint, noise)
+        return effects, gamma, V_gamma, (*joint, noise @ noise.T)
 
     @staticmethod
     def _not_separable(
