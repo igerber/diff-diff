@@ -379,6 +379,20 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   as the observed one: a difference at rounding level does not decide the count, so the
   p-value of a linear fit does not change when the outcome is rescaled or shifted or the
   rows are reordered.
+- **Note (ties in bootstrap and randomization p-values):** a percentile bootstrap p-value
+  counts the draws at or beyond zero. With a discrete outcome and few units many draws are
+  exactly zero in exact arithmetic and come out as residue of either sign, so a comparison
+  with 0 counts only some of them. A draw within `1e-9` standard deviations of the draws
+  counts as zero, and so does one within `1e-12` of the outcome's largest magnitude (the
+  cutoff for standard errors above) where the estimator passes it: `CallawaySantAnna`, the
+  staggered `TripleDifference`, `DMLDiD`, `ImputationDiD` and `TwoStageDiD`. An estimate
+  within that distance of zero has the p-value of an estimate of 0. The rule sits in
+  `diff_diff/bootstrap_utils.py`, so it covers every estimator with percentile p-values.
+  Randomization inference of `LWDiD` uses the same tolerance, with the largest transformed
+  outcome, for replications tied with the observed estimate. On random binary panels with
+  6 to 40 units and 2 or 5 periods the residue was below `1e-12` standard deviations, and
+  the smallest draw that is not a tie was `5e-3` away. Percentile intervals are not
+  changed: an endpoint can be residue instead of 0.
 
 - **Note (input contract IC-03, missing outcomes):** every estimator refuses a missing or infinite outcome at entry with `ValueError` (`diff_diff/_input_boundary.py`), except that `ChainedDiD`, `CallawaySantAnna`, `ChangesInChanges`, `DMLDiD`, `LPDiD`, `RDPlot`, `RegressionDiscontinuity` and `TROP` accept missing values, each documenting its handling in its own section. `ChainedDiD` reads a missing outcome as an unobserved unit-date, which is its method, and gives no dedicated IC-03 warning (its pair-support warnings still apply); the other seven warn whenever a fit uses one. Infinite outcomes are refused everywhere. Under a survey design `ChaisemartinDHaultfoeuille` also accepts a missing outcome on a zero-weight (out-of-sample) row, and `CallawaySantAnna` and `DMLDiD` keep units with no observed outcome in the design with zero weight, outside the domain. `SyntheticControl` accepts a missing outcome on a unit outside the treated unit and its donors. See `docs/input-contract.md`.
 

@@ -1028,6 +1028,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                         original_group=group_effects,
                         psi_data=psi_data,
                         resolved_survey=resolved_survey,
+                        scale=screen.scale,
                     )
                 except NotImplementedError:
                     raise  # explicit rejections are never retried around
@@ -1056,6 +1057,7 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
                         original_group=None,
                         psi_data=psi_data,
                         resolved_survey=resolved_survey,
+                        scale=screen.scale,
                     )
 
         # Storage rule: the legacy fields hold a surface IFF the fit carries
