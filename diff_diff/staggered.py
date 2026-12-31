@@ -2588,8 +2588,11 @@ class CallawaySantAnna(
             List of covariate column names for conditional parallel trends.
         survey_design : SurveyDesign, optional
             Survey design specification. Supports pweight with strata/PSU/FPC.
-            Aggregated SEs (overall, event study, group) use design-based
-            variance via compute_survey_if_variance(). All estimation methods
+            Analytical aggregated SEs (overall, event study, group) use
+            design-based variance via compute_survey_if_variance() when strata,
+            PSU or FPC is set. With weights only their variance is the sum of
+            squared weighted influence functions, without the factor n/(n-1),
+            as in R's did. All estimation methods
             (reg, ipw, dr) support covariates + survey. For repeated
             cross-sections (``panel=False``), survey weights are
             per-observation (no unit-level collapse).
@@ -3097,8 +3100,8 @@ class CallawaySantAnna(
                     f"got '{resolved_survey.weight_type}'. The survey variance math "
                     f"assumes probability weights (pweight)."
                 )
-        # Note: strata/PSU/FPC are now supported — aggregated SEs use
-        # compute_survey_if_variance() for design-based inference.
+        # Note: strata/PSU/FPC are now supported — with any of them, aggregated
+        # SEs use compute_survey_if_variance() for design-based inference.
 
         # Bootstrap + survey is now supported via PSU-level multiplier bootstrap.
 
@@ -3195,8 +3198,8 @@ class CallawaySantAnna(
                 )
 
         # Note: CallawaySantAnna supports survey weights, strata, PSU, and FPC.
-        # Per-cell SEs use IF-based variance; aggregated SEs use design-based
-        # variance via compute_survey_if_variance() or PSU-level bootstrap.
+        # Per-cell SEs use IF-based variance; with strata, PSU or FPC,
+        # aggregated SEs use compute_survey_if_variance() or PSU-level bootstrap.
         # Pre-compute data structures for efficient ATT(g,t) computation
         if not _use_rc:
             precomputed = self._precompute_structures(

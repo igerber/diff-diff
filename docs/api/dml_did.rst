@@ -275,8 +275,11 @@ Restrictions
   into the nuisance learners; two variance lanes. Full-design TSL
   (weights/strata/PSU/FPC) switches to PSU-cohesive cross-fitting folds
   when the PSU is strictly coarser than the sampling unit (at most
-  as many folds as PSUs with positive weight in each group-time cell) and uses
-  design-based variance with ``df = n_PSU - n_strata`` t-inference: PSU
+  as many folds as PSUs with positive weight in each group-time cell); with
+  ``n_bootstrap > 0`` the SEs, p-values and intervals come from the bootstrap
+  draws, and analytical inference uses design-based variance with
+  ``df = n_PSU - n_strata`` t-inference (with weights only, the sum of
+  squared weighted influence functions): PSU
   designs get the cluster-robust survey kernel per cell, strata/FPC-only
   designs use the weighted influence-function per-cell SE with the full
   design entering the AGGREGATE variances (the CallawaySantAnna
