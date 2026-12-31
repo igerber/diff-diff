@@ -180,7 +180,7 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    **When the standard error can be wrong (continuous designs).** The
    continuous paths measure noise by comparing each unit with the units whose
    doses are closest (nearest-neighbour residuals, the default of the R package
-   ``nprobust``). Two situations break this.
+   ``nprobust``). Two situations need care.
 
    *A steep dose effect and few units: intervals too wide.* Units with slightly
    different doses then differ mainly because of the effect, and that difference
@@ -192,18 +192,20 @@ Unit Remains Untreated" (arXiv:2405.04465v6), which:
    selects new bandwidths, and a small fall does not rule the problem out. Do not
    report the refit's standard error as a corrected one.
 
-   *Similar doses within clusters: intervals too narrow.* If units in the same
-   region or PSU have similar doses, their closest neighbours are each other.
-   Whatever the cluster shares cancels out, and the standard error can be far too
-   small. **Neither** ``cluster=`` **nor** ``survey_design=`` **corrects this**,
-   and either can make it worse. As a screen, count how often a unit's three
-   closest units by dose belong to its own cluster, for all units and for those
-   with the lowest doses, and compare that with chance (`Tutorial 22
-   <../tutorials/22_had_survey_design.ipynb>`__ has the code). If it is clearly
-   higher, do not rely on the intervals. A share near chance does not prove that
-   they are sound, and neither does a dose spread within clusters that matches the
-   overall spread. Coverage was close to nominal in simulation when doses were
-   drawn independently of the clusters, so ask first how the doses were set.
+   *Similar doses within clusters: name the cluster.* If units in the same region
+   or PSU have similar doses, their closest neighbours are each other. Whatever
+   the region shares cancels out, and the default standard error can be far too
+   small. **Name the cluster whenever units share a source of the dose**, with
+   ``cluster=`` or ``survey_design=SurveyDesign(..., psu=...)``: each unit is then
+   compared with the three closest *other* clusters, one unit from each. The fit
+   cannot detect the grouping by itself. This rule is specific to diff-diff, and
+   ``nprobust`` has no counterpart. In simulation, 95% intervals then covered the
+   true effect about 90% of the time when doses were similar within 50 clusters,
+   not 95%, because only a dozen clusters lie near the lowest dose. With a steep
+   dose effect these intervals can also be much too wide, for the reason given
+   above. They can also be too wide when each cluster has one dose and cluster
+   sizes are very unequal; the Registry section named below gives numbers. If all units within the bandwidth belong to one cluster, the standard
+   error is NaN, with a warning.
 
    The *HeterogeneousAdoptionDiD* section of the
    :doc:`Methodology Registry </methodology/REGISTRY>` gives the simulations. The

@@ -150,33 +150,20 @@ class TestParity:
         np.testing.assert_allclose(fit.ci_low, g["ci_low"], atol=1e-12, rtol=1e-12)
         np.testing.assert_allclose(fit.ci_high, g["ci_high"], atol=1e-12, rtol=1e-12)
 
-    def test_clustered_parity_dgp_4(self, golden):
-        """DGP 4 uses manual h=b=0.3 to sidestep an nprobust-internal
-        singleton-cluster bug in the mse-dpi pilot fits."""
+    def test_clustered_se_differs_from_r_by_design(self, golden):
+        """Neighbors come from other clusters, so only the standard errors leave R.
+
+        R's clustered values are pinned on the port in
+        ``tests/test_nprobust_port.py::TestLprobustSingleEval::test_lprobust_cluster_parity``.
+        """
         g = golden["dgp4"]
-        d = np.asarray(g["d"], dtype=np.float64)
-        y = np.asarray(g["y"], dtype=np.float64)
-        cluster = np.asarray(g["cluster"])
+        d, y = np.asarray(g["d"], dtype=np.float64), np.asarray(g["y"], dtype=np.float64)
         fit = bias_corrected_local_linear(
-            d,
-            y,
-            boundary=0.0,
-            kernel="epanechnikov",
-            h=g["h"],
-            b=g["b"],
-            cluster=cluster,
+            d, y, h=g["h"], b=g["b"], cluster=np.asarray(g["cluster"])
         )
-        # Cluster IDs are sequential (1..50), so np.unique order matches R's
-        # unique(); bit-parity is achievable.
         np.testing.assert_allclose(fit.estimate_classical, g["tau_cl"], atol=1e-14, rtol=1e-14)
         np.testing.assert_allclose(fit.estimate_bias_corrected, g["tau_bc"], atol=1e-14, rtol=1e-14)
-        np.testing.assert_allclose(fit.se_classical, g["se_cl"], atol=1e-14, rtol=1e-14)
-        np.testing.assert_allclose(fit.se_robust, g["se_rb"], atol=1e-14, rtol=1e-14)
-        # CI bounds at bit-parity too (Python's scipy ppf and R's qnorm
-        # agree to ULP; the remaining drift is pure tau.bc +/- z * se.rb
-        # floating-point arithmetic).
-        np.testing.assert_allclose(fit.ci_low, g["ci_low"], atol=1e-14, rtol=1e-14)
-        np.testing.assert_allclose(fit.ci_high, g["ci_high"], atol=1e-14, rtol=1e-14)
+        assert fit.se_robust / g["se_rb"] == pytest.approx(1.042, abs=1e-3)
 
     def test_shifted_boundary_parity_dgp_5(self, golden):
         """Design 1 continuous-near-d_lower: boundary = d.min() > 0."""
@@ -304,12 +291,15 @@ class TestInputContract:
         # cluster 0 = doses <= 0.2 (near boundary 0); cluster 1 = doses > 0.2
         cluster = (d > 0.2).astype(int)
         # Narrow bandwidth -> the window at boundary 0 sees only cluster 0.
-        bc_narrow = bias_corrected_local_linear(d, y, boundary=0.0, h=0.1, cluster=cluster)
+        with pytest.warns(UserWarning, match="belong to a single cluster"):
+            bc_narrow = bias_corrected_local_linear(d, y, boundary=0.0, h=0.1, cluster=cluster)
         assert np.isnan(bc_narrow.se_robust)
+        assert bc_narrow._n_clusters == 1
         assert np.isnan(bc_narrow.ci_low) and np.isnan(bc_narrow.ci_high)
         # Wide bandwidth spanning both clusters -> identified -> finite SE.
         bc_wide = bias_corrected_local_linear(d, y, boundary=0.0, h=0.6, cluster=cluster)
         assert np.isfinite(bc_wide.se_robust)
+        assert bc_wide._n_clusters == 2
 
     def test_cluster_nan_raises(self):
         """Float NaN in cluster IDs is rejected."""

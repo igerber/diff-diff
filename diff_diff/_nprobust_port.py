@@ -46,6 +46,10 @@ Deviations from nprobust (documented):
   {"hc0", "hc1", "hc2", "hc3"}`` is implemented in ``lprobust_res`` /
   ``lprobust_vce`` but has not been separately golden-tested; use at
   your own risk until Phase 1c.
+* ``vce="nn_between"`` has no counterpart in nprobust: nearest-neighbor
+  residuals from the closest OTHER clusters, one neighbor per cluster (see
+  ``_between_cluster_residuals``). ``vce="nn"`` stays the exact port, also
+  with ``cluster=``.
 * ``cluster=`` is supported in ``lprobust_vce`` and the ``lprobust_bw``
   wrapper but is only exercised by the HAD estimator via Phase 2.
 * **Missing-data policy for cluster IDs:** nprobust's ``lpbwselect``
@@ -61,8 +65,10 @@ Deviations from nprobust (documented):
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy import optimize
@@ -86,7 +92,7 @@ NPROBUST_VERSION = "0.5.0"
 NPROBUST_SHA = "36e4e532d2f7d23d4dc6e162575cca79e0927cda"
 
 _VALID_KERNELS = ("epa", "uni", "tri", "gau")
-_VALID_VCE = ("nn", "hc0", "hc1", "hc2", "hc3")
+_VALID_VCE = ("nn", "nn_between", "hc0", "hc1", "hc2", "hc3")
 
 
 def _cluster_has_missing(cluster: np.ndarray) -> bool:
@@ -228,6 +234,107 @@ def _precompute_nn_duplicates(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return dups, dupsid
 
 
+def _between_cluster_residuals(
+    X: np.ndarray, y: np.ndarray, codes: np.ndarray, matches: int
+) -> np.ndarray:
+    """Nearest-neighbor residuals that use the ``matches`` closest other clusters.
+
+    Each cluster counts once, with its unit closest in ``X``; units of a cluster at
+    exactly that distance are averaged. All clusters as close as the last one are used,
+    as ``vce="nn"`` does for units, so the result does not depend on the row order.
+    Distances that differ by at most 1e-10 of the largest ``|X|`` are equal, so ties do not
+    depend on the unit of ``X``.
+    Clusters tied at the last distance are handled as a group, so many of them cost no more.
+    With fewer than ``matches`` other clusters, all of them are used. ``codes`` are
+    integer cluster codes ``0..C-1`` with ``C >= 2``.
+    """
+    # Doses closer than this are one dose, and distances closer than this are ties
+    tol = 1e-10 * float(np.abs(X).max())
+    by_x = np.argsort(X, kind="stable")
+    new_dose = np.r_[True, np.diff(X[by_x]) > tol]
+    X = X.copy()
+    X[by_x] = X[by_x][np.flatnonzero(new_dose)][np.cumsum(new_dose) - 1]
+    # One cell per (X, cluster) pair, in the order of X.
+    order = np.lexsort((codes, X))
+    xs, cs = X[order], codes[order]
+    first = np.r_[True, (np.diff(xs) != 0) | (np.diff(cs) != 0)]
+    start = np.flatnonzero(first)
+    size = np.diff(np.r_[start, len(xs)])
+    total = np.add.reduceat(y[order], start)
+    cx, cc = xs[start].tolist(), cs[start].tolist()
+    n_cells = len(cx)
+    wanted = min(matches, int(codes.max()))
+    # Cells of one X value share a level; level k is cells edge[k]:edge[k + 1].
+    level = np.cumsum(np.r_[True, np.diff(xs[start]) != 0]) - 1
+    edge = np.r_[np.flatnonzero(np.r_[True, np.diff(level) != 0]), n_cells]
+    level_sum = np.add.reduceat(total / size, edge[:-1])
+
+    def closest(cells: range) -> List[List[Tuple[float, int]]]:
+        """The ``wanted`` closest other clusters before each cell, as (distance, cell)."""
+        out: List[List[Tuple[float, int]]] = [[] for _ in cells]
+        latest: "OrderedDict[int, int]" = OrderedDict()  # cluster: its latest cell, in that order
+        for i in cells:
+            for c, k in reversed(latest.items()):
+                if len(out[i]) == wanted:
+                    break
+                if c != cc[i]:
+                    out[i].append((abs(cx[i] - cx[k]), k))
+            latest[cc[i]] = i
+            latest.move_to_end(cc[i])
+        return out
+
+    def merge(levels: Tuple[int, ...]) -> Tuple[Dict[int, float], float]:
+        """Mean of y per cluster over the cells of several levels, and the sum of the means."""
+        sums: Dict[int, Tuple[float, int]] = {}
+        for lev in levels:
+            for k in range(edge[lev], edge[lev + 1]):
+                y_sum, units = sums.get(cc[k], (0.0, 0))
+                sums[cc[k]] = (y_sum + float(total[k]), units + int(size[k]))
+        means = {c: y_sum / units for c, (y_sum, units) in sums.items()}
+        return means, sum(means.values())
+
+    left, right = closest(range(n_cells)), closest(range(n_cells - 1, -1, -1))
+    mean, used = np.empty(n_cells), np.empty(n_cells)
+    merged_levels: Tuple[int, ...] = ()
+    for i in range(n_cells):
+        # Clusters closer than the last one needed, one by one
+        pairs = sorted(left[i] + right[i])
+        near: Dict[int, List[int]] = {}
+        dist_of: Dict[int, float] = {}
+        for dist, k in pairs:
+            if cc[k] not in dist_of:
+                if len(dist_of) == wanted:
+                    break
+                dist_of[cc[k]] = dist
+        last = max(dist_of.values())
+        for dist, k in pairs:
+            if dist_of.get(cc[k], last) < last - tol and dist <= dist_of[cc[k]] + tol:
+                near.setdefault(cc[k], []).append(k)
+        y_sum = sum(float(total[ks].sum() / size[ks].sum()) for ks in near.values())
+        # All other clusters exactly as far as the last one, as a group: there can be many
+        levels = tuple(sorted({int(level[k]) for dist, k in pairs if abs(dist - last) <= tol}))
+        skip = [cc[i], *near]
+        if len(levels) == 1:
+            lo, hi = int(edge[levels[0]]), int(edge[levels[0] + 1])
+            group_sum, count = float(level_sum[levels[0]]), hi - lo
+            for c in skip:
+                k = bisect_left(cc, c, lo, hi)
+                if k < hi and cc[k] == c:
+                    group_sum -= float(total[k] / size[k])
+                    count -= 1
+        else:
+            if levels != merged_levels:  # the other cells of this level use the same ones
+                (means, means_sum), merged_levels = merge(levels), levels
+            inside = [means[c] for c in skip if c in means]
+            group_sum, count = means_sum - sum(inside), len(means) - len(inside)
+        used[i] = len(near) + count
+        mean[i] = (y_sum + group_sum) / used[i]
+
+    cell = np.empty(len(X), dtype=np.int64)
+    cell[order] = np.cumsum(first) - 1
+    return np.sqrt(used[cell] / (used[cell] + 1.0)) * (y - mean[cell])
+
+
 # =============================================================================
 # lprobust.res (npfunctions.R:131-162)
 # =============================================================================
@@ -243,8 +350,9 @@ def lprobust_res(
     dups: Optional[np.ndarray],
     dupsid: Optional[np.ndarray],
     d: int,
+    cluster: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Port of ``lprobust.res``.
+    """Port of ``lprobust.res`` (plus ``vce="nn_between"``, which R does not have).
 
     Parameters
     ----------
@@ -260,7 +368,7 @@ def lprobust_res(
         Hat-matrix diagonal, used by "hc2" / "hc3". Ignored for "nn",
         "hc0", "hc1".
     vce : str
-        One of "nn", "hc0", "hc1", "hc2", "hc3".
+        One of "nn", "nn_between", "hc0", "hc1", "hc2", "hc3".
     matches : int
         ``nnmatch``, target number of nearest neighbors per observation.
     dups, dupsid : np.ndarray or None
@@ -269,6 +377,10 @@ def lprobust_res(
     d : int
         Polynomial-order-plus-one (``o + 1`` in lprobust.bw). Used for
         the HC1 degrees-of-freedom correction.
+    cluster : np.ndarray or None
+        Cluster IDs, used by "nn_between" only. With one cluster there is
+        no other cluster to compare with and the "nn" residuals are
+        returned; ``lprobust`` reports no standard error in that case.
 
     Returns
     -------
@@ -279,6 +391,14 @@ def lprobust_res(
         raise ValueError(f"Unknown vce {vce!r}. Expected one of {_VALID_VCE}.")
 
     n = y.shape[0]
+    if vce == "nn_between":
+        if cluster is None:
+            raise ValueError("vce='nn_between' requires cluster")
+        codes = np.unique(cluster, return_inverse=True)[1].reshape(-1)
+        if codes.max() > 0:
+            return _between_cluster_residuals(X, y, codes, matches).reshape(-1, 1)
+        vce = "nn"
+
     res = np.empty((n, 1), dtype=np.float64)
 
     if vce == "nn":
@@ -476,7 +596,7 @@ def lprobust_bw(
         eC = cluster[ind_V]
 
     dups_V = dupsid_V = None
-    if vce == "nn":
+    if vce in ("nn", "nn_between"):
         if dups is None or dupsid is None:
             raise ValueError("vce='nn' requires precomputed dups/dupsid")
         dups_V = dups[ind_V]
@@ -502,6 +622,7 @@ def lprobust_bw(
         dups_V,
         dupsid_V,
         o + 1,
+        cluster=eC,
     )
     meat_V = lprobust_vce(R_V * eW[:, None], res_V, eC)
     V_V = float((invG_V @ meat_V @ invG_V)[nu, nu])
@@ -547,7 +668,7 @@ def lprobust_bw(
         dups_B = dupsid_B = None
         hii_B = None
         predicts_B = np.zeros(n_B1, dtype=np.float64)
-        if vce == "nn":
+        if vce in ("nn", "nn_between"):
             dups_B = dups[ind1] if dups is not None else None
             dupsid_B = dupsid[ind1] if dupsid is not None else None
         if vce in ("hc0", "hc1", "hc2", "hc3"):
@@ -572,6 +693,7 @@ def lprobust_bw(
             dups_B,
             dupsid_B,
             o_B + 1,
+            cluster=eC1,
         )
         V_B = float(
             (invG_B1 @ lprobust_vce(R_B1 * eW1[:, None], res_B, eC1) @ invG_B1)[o + 1, o + 1]
@@ -797,7 +919,7 @@ def lpbwselect_mse_dpi(
     # Sort and precompute NN structure (npfunctions.R:518-529).
     dups: Optional[np.ndarray] = None
     dupsid: Optional[np.ndarray] = None
-    if vce == "nn":
+    if vce in ("nn", "nn_between"):
         order_x = np.argsort(x)
         x = x[order_x]
         y = y[order_x]
@@ -1063,6 +1185,8 @@ class LprobustResult:
     bias-corrected scale matches the ATT which itself uses ``tau_bc``.
     Using the classical IF here would silently under-estimate survey SE
     by ignoring the bias-correction variance inflation."""
+    n_clusters: Optional[int] = None
+    """Clusters (or PSUs) with units in the window. The SEs are NaN if it is 1."""
 
 
 def lprobust(
@@ -1081,6 +1205,7 @@ def lprobust(
     bwcheck: Optional[int] = 21,
     weights: Optional[np.ndarray] = None,
     return_influence: bool = False,
+    residual_groups: Optional[np.ndarray] = None,
 ) -> LprobustResult:
     """Local-polynomial point estimate with CCT (2014) bias correction.
 
@@ -1136,7 +1261,7 @@ def lprobust(
     deriv : int, default=0
         Derivative order to estimate. Must satisfy ``deriv <= p``.
     kernel : {"epa", "uni", "tri", "gau"}, default="epa"
-    vce : {"nn", "hc0", "hc1", "hc2", "hc3"}, default="nn"
+    vce : {"nn", "nn_between", "hc0", "hc1", "hc2", "hc3"}, default="nn"
     cluster : np.ndarray or None
         Per-observation cluster IDs for cluster-robust variance. Length
         must match ``x``. ``None`` for unclustered.
@@ -1163,6 +1288,10 @@ def lprobust(
         weights relies on MC oracle consistency + parity with a weighted
         least-squares fit in R (``lm``) of the raw local linear (no CCT
         bias correction).
+    residual_groups : np.ndarray or None
+        Clusters for the ``vce="nn_between"`` residuals only (default:
+        ``cluster``). A survey fit passes its PSUs here: the PSU variance is
+        composed later from the influence function.
 
     Returns
     -------
@@ -1223,6 +1352,8 @@ def lprobust(
                 "observations explicitly."
             )
 
+    groups = cluster if residual_groups is None else np.asarray(residual_groups).ravel()
+
     if weights is not None:
         weights = np.asarray(weights, dtype=np.float64).ravel()
         if weights.shape[0] != N:
@@ -1240,12 +1371,14 @@ def lprobust(
     # Track the sort permutation so that when ``return_influence=True``
     # we can unsort the IF back to the caller-supplied ordering below.
     order_x: Optional[np.ndarray] = None
-    if vce == "nn":
+    if vce in ("nn", "nn_between"):
         order_x = np.argsort(x, kind="mergesort")  # stable, matches R order()
         x = x[order_x]
         y = y[order_x]
         if cluster is not None:
             cluster = cluster[order_x]
+        if groups is not None:
+            groups = groups[order_x]
         if weights is not None:
             weights = weights[order_x]
         dups, dupsid = _precompute_nn_duplicates(x)
@@ -1295,10 +1428,11 @@ def lprobust(
     eC: Optional[np.ndarray] = None
     if cluster is not None:
         eC = cluster[ind]
+    e_groups = None if groups is None else groups[ind]
 
     edups: Optional[np.ndarray] = None
     edupsid: Optional[np.ndarray] = None
-    if vce == "nn":
+    if vce in ("nn", "nn_between"):
         assert dups is not None and dupsid is not None  # set above
         edups = dups[ind]
         edupsid = dupsid[ind]
@@ -1379,8 +1513,9 @@ def lprobust(
         edups,
         edupsid,
         p + 1,
+        cluster=e_groups,
     )
-    if vce == "nn":
+    if vce in ("nn", "nn_between"):
         res_b = res_h
     else:
         res_b = lprobust_res(
@@ -1412,7 +1547,10 @@ def lprobust(
     # Unclustered fits (``eC is None``) are unaffected, and a clustered window
     # with >= 2 distinct clusters is bit-identical, so the DGP-4 golden parity
     # is preserved.
-    if eC is not None and len(np.unique(eC)) < 2:
+    # ``vce="nn_between"`` has no valid residual then, so its influence function is NaN too.
+    n_groups = None if e_groups is None else len(np.unique(e_groups))
+    no_other_group = vce == "nn_between" and n_groups == 1
+    if no_other_group or (eC is not None and len(np.unique(eC)) == 1):
         se_cl = float("nan")
         se_rb = float("nan")
 
@@ -1442,8 +1580,8 @@ def lprobust(
         if_active = deriv_fact * coeff_active_bc * res_b_flat  # (eN,)
         # Map back to full N; zeros for obs outside window.
         if_full_sorted = np.zeros(N, dtype=np.float64)
-        if_full_sorted[ind] = if_active
-        if vce == "nn" and order_x is not None:
+        if_full_sorted[ind] = np.nan if no_other_group else if_active
+        if order_x is not None:
             # x was sorted ascending by order_x; invert the permutation
             # so IF aligns with the ORIGINAL caller-supplied x ordering.
             inv_order = np.empty(N, dtype=np.int64)
@@ -1464,4 +1602,5 @@ def lprobust(
         V_Y_cl=V_Y_cl,
         V_Y_bc=V_Y_bc,
         influence_function=influence_function,
+        n_clusters=n_groups if eC is None else len(np.unique(eC)),
     )

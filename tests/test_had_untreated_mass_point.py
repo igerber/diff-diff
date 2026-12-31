@@ -116,7 +116,7 @@ class TestTooFewDoses:
         def stop(*args, **kwargs):
             raise ValueError("another cause")
 
-        monkeypatch.setattr("diff_diff.had.bias_corrected_local_linear", stop)
+        monkeypatch.setattr("diff_diff.had._bias_corrected_fit", stop)
         with pytest.raises(ValueError, match="another cause"):
             _fit(_panel(*_sample(500, 0, 0.0)), design="continuous_at_zero")
 
@@ -138,7 +138,7 @@ class TestTooFewDoses:
         def fail(**kwargs):
             raise error
 
-        monkeypatch.setattr("diff_diff.had.bias_corrected_local_linear", fail)
+        monkeypatch.setattr("diff_diff.had._bias_corrected_fit", fail)
         dose, change = _sample(50, 2, 0.0, seed=10)
         with pytest.raises(ValueError, match=FEW):
             _fit(_panel(np.round(dose / 0.125) * 0.125, change + shift, event_study))
@@ -223,7 +223,7 @@ class TestFewerDosesThanCoefficients:
                 raise ZeroDivisionError  # an outcome without variation has no bandwidth
             return direct
 
-        monkeypatch.setattr("diff_diff.had.bias_corrected_local_linear", fit)
+        monkeypatch.setattr("diff_diff.had._bias_corrected_fit", fit)
         return np.round(dose / 0.125) * 0.125, change, direct
 
     @pytest.mark.parametrize("level", [0.0, 5.0])
