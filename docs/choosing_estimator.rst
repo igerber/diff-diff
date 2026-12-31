@@ -473,6 +473,10 @@ Use :class:`~diff_diff.EfficientDiD` when:
 - You want tighter confidence intervals than Callaway-Sant'Anna
 - You need a formal efficiency benchmark for comparing estimators
 
+When pre-treatment periods are numerous relative to a cohort's size,
+PT-All can give misleadingly narrow intervals even with the multiplier
+bootstrap. Consider ``pt_assumption="post"`` to use one baseline per cohort.
+
 .. note::
 
    EfficientDiD supports covariate adjustment via a doubly-robust path with
@@ -937,7 +941,8 @@ differences helps interpret results and choose appropriate inference.
 - **One cluster or unit on the treated or comparison side**: no clustered, robust or bootstrap
   standard error measures how that side varies. ``DifferenceInDifferences`` (with ``unit=`` or
   ``cluster=``), ``TwoWayFixedEffects``, ``StackedDiD``, ``LPDiD``, ``SunAbraham``, ``WooldridgeDiD``,
-  ``ImputationDiD``, ``TwoStageDiD``, ``EfficientDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
+  ``ImputationDiD``, ``TwoStageDiD``, ``EfficientDiD``, ``CallawaySantAnna`` (except
+  ``vcov_type='jackknife'``), ``ChainedDiD`` and ``LWDiD`` (except ``vcov_type='classical'``) report the
   estimate with NaN inference and a warning (replicate weights are not checked, and a survey PSU
   that the design fixes is exempt); several other estimators still report a standard
   error that is far too small. For one treated unit use ``SyntheticControl`` (placebo tests),

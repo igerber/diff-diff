@@ -300,6 +300,256 @@ def test_balanced_panel_equals_callaway_santanna_ipw_with_universal_base(covaria
     )
 
 
+def one_cluster_panel(treated, seed=0):
+    """#995: cohort 3 and 50 never-treated units; one side sits in one cluster."""
+    rng = np.random.default_rng(seed)
+    g = np.repeat([3, 0], 50)
+    cl = np.where(g == 3, 0 if treated else np.arange(100) % 5, 6 + np.arange(100) % 5)
+    cl[(g == 0) & (not treated)] = 5
+    t = np.arange(1, 5)
+    y = rng.normal(size=(100, 1)) + 0.5 * t + rng.normal(size=(100, 4))
+    y += 2.0 * ((g[:, None] == 3) & (t >= 3))
+    return pd.DataFrame(
+        {
+            "id": np.repeat(np.arange(100), 4),
+            "t": np.tile(t, 100),
+            "g": np.repeat(g, 4),
+            "cl": np.repeat(cl, 4),
+            "y": y.ravel(),
+        }
+    )
+
+
+def fit_both(data, covariates=None):
+    """ChainedDiD and the CallawaySantAnna fit it equals on a balanced panel."""
+    cs = CallawaySantAnna(estimation_method="ipw", base_period="universal", cluster="cl")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        chained = ChainedDiD(cluster="cl").fit(data, "y", "id", "t", "g", covariates=covariates)
+    told = [str(w.message) for w in caught if "do not show how that side varies" in str(w.message)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        other = cs.fit(data, "y", "id", "t", "g", covariates=covariates)
+        events = [r.aggregate("event_study").to_dataframe() for r in (chained, other)]
+    for key, cell in chained.group_time_effects.items():
+        np.testing.assert_allclose(
+            [cell["effect"], cell["se"]],
+            [other.group_time_effects[key][k] for k in ("effect", "se")],
+            atol=1e-12,
+        )
+    np.testing.assert_allclose([chained.att, chained.se], [other.att, other.se], atol=1e-12)
+    np.testing.assert_allclose(events[0].se, events[1].se, atol=1e-12)
+    return chained, told
+
+
+@pytest.mark.parametrize("treated", [True, False])
+def test_one_cluster_on_a_side_withholds_inference(treated):
+    data = one_cluster_panel(treated)
+    result, told = fit_both(data)
+    side = "treated" if treated else "comparison"
+    assert len(told) == 1 and f"the {side} side of the overall ATT" in told[0]
+    assert "a single 'cl' cluster" in told[0] and ("SyntheticControl" in told[0]) == treated
+    assert result._inference_withheld_reason == f"the {side} side rests on a single 'cl' cluster"
+    plain = ChainedDiD().fit(data, "y", "id", "t", "g")
+    assert result.att == plain.att and np.isfinite(plain.se)
+    assert np.isnan([result.se, result.t_stat, result.p_value, *result.conf_int]).all()
+    for (_, t), cell in result.group_time_effects.items():
+        assert_nan_inference(cell)
+        assert np.isnan(result.vcov[result.vcov_index.index((3, t)), 0]) or t == 2
+
+
+#: Overall ATT and SE of ChainedDiD on ``cohorts_panel`` before the rule (6a9c77b88).
+BEFORE_THE_RULE = {
+    10: (-0.7148022122317854, 0.5109640838140524),
+    3: (0.17118286821941273, 0.4215512189463926),
+    1: (0.5894661534552285, 0.3396804612020913),
+}
+
+
+def cohorts_panel(m, seed=2):
+    """Cohort 3 in one cluster, cohort 4 in ``m``, 12 never-treated clusters, 25 units each."""
+    rng = np.random.default_rng(seed)
+    cohort = np.array([3] + [4] * m + [0] * 12)
+    cl = np.repeat(np.arange(len(cohort)), 25)
+    t = np.arange(1, 7)
+    y = rng.normal(size=(len(cohort), 6))[cl] + rng.normal(size=(len(cl), 6))
+    n = len(cl)
+    return pd.DataFrame(
+        {
+            "id": np.repeat(np.arange(n), 6),
+            "t": np.tile(t, n),
+            "g": np.repeat(cohort[cl], 6),
+            "cl": np.repeat(cl, 6),
+            "y": y.ravel(),
+        }
+    )
+
+
+@pytest.mark.parametrize("m", [10, 3, 1])
+def test_average_needs_a_cohort_with_two_clusters(m):
+    result, told = fit_both(cohorts_panel(m))
+    kept = m > 1
+    assert result.att == pytest.approx(BEFORE_THE_RULE[m][0], rel=1e-12)
+    assert np.isfinite([result.se, result.p_value, *result.conf_int]).all() == kept
+    if kept:
+        assert result.se == pytest.approx(BEFORE_THE_RULE[m][1], rel=1e-12)
+        assert result._inference_withheld_reason is None
+    else:
+        assert np.isnan(result.se) and "in each cohort" in result._inference_withheld_reason
+    for (g, t), cell in result.group_time_effects.items():
+        row = result.vcov[result.vcov_index.index((g, t))]
+        if t == g - 1:
+            continue  # reference
+        if g == 3:
+            assert_nan_inference(cell)
+            assert np.isfinite(cell["effect"]) and np.isnan(row).all()
+        else:
+            assert np.isfinite(cell["se"]) == kept
+    assert np.isfinite(result.influence_functions).all()
+    events = result.aggregate("event_study")
+    finite = events.event_time[np.isfinite(events.se)].tolist()
+    # Cohort 4 has event times -3 to 2, cohort 3 has -2 to 3; -1 is the reference.
+    assert finite == ([-3, -2, 0, 1, 2] if kept else [])
+    at = events.event_time.tolist().index(3)
+    assert np.isnan(events.vcov[at]).all() and np.isfinite(events.att).all()
+    assert len(told) == 1 and ("misses the variance of these" in told[0]) == kept
+    assert "ATT(g=3, t=1)" in told[0] and not (kept and "ATT(g=4" in told[0])
+
+
+def rotating_panel(kind, seed=0):
+    """Ten clusters per side, 100 units each, every unit seen at two consecutive dates."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for c in range(20):
+        for i in range(100):
+            first = i % 4
+            if kind == "link" and 0 < c < 10 and first == 2:
+                first = (0, 1, 3)[i // 4 % 3]  # only cluster 0 is seen at dates 3 and 4
+            rows.append((c, first, first + 1))
+        always = 25 if c == 0 else 5 if c >= 10 else 0
+        rows += [(c, 0, 4)] * (always if kind == "long" else 0)
+    cl, first, last = np.array(rows).T
+    y = rng.normal(size=(20, 5))[cl] + rng.normal(size=(len(cl), 5))
+    i, t = np.nonzero((np.arange(5) >= first[:, None]) & (np.arange(5) <= last[:, None]))
+    return pd.DataFrame({"id": i, "t": t + 1, "g": 3 * (cl[i] < 10), "cl": cl[i], "y": y[i, t]})
+
+
+@pytest.mark.parametrize("kind", ["plain", "link", "long"])
+def test_lone_link_of_a_cohort_with_several_clusters(kind):
+    # link: the treated units that join dates 3 and 4 are all in cluster 0. long: only
+    # cluster 0 has treated units seen at two dates that are not consecutive.
+    data = rotating_panel(kind)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = ChainedDiD(cluster="cl").fit(data, "y", "id", "t", "g")
+    told = [str(w.message) for w in caught if "rests on" in str(w.message)]
+    assert np.isfinite(result.att) and np.isfinite(result.se) == (kind == "plain")
+    assert np.isnan(result.group_time_effects[3, 5]["se"]) == (kind != "plain")
+    assert np.isfinite(result.group_time_effects[3, 1]["se"])  # dates 1 and 2 only
+    if kind == "plain":
+        assert not told
+        return
+    assert "a single 'cl' cluster in a pair of dates that it uses" in told[0]
+    assert "Every average over ATT(g=3, t=" in told[0]
+    assert "misses the variance of these" not in told[0]
+    assert np.isfinite(result.group_time_effects[3, 3]["se"]) == (kind == "link")
+    assert result._headline_se_withheld
+
+
+def test_one_cluster_cohort_with_a_lone_comparison_side():
+    # Both sides of cohort 3 fail; the comparison side withholds the averages too.
+    data = cohorts_panel(10)
+    data.loc[data.g == 0, "cl"] = 99
+    result, told = fit_both(data)
+    assert np.isfinite(result.att) and np.isnan(result.se)
+    assert np.isnan(result.aggregate("event_study").se).all()
+    assert "comparison side of the overall ATT" in told[0]
+
+
+@pytest.mark.parametrize("clusters, withheld", [(2, True), (4, False)])
+def test_covariate_that_fits_a_comparison_cluster(clusters, withheld):
+    data = staggered_panel(n=600)
+    never = data.g == 0
+    data.loc[never, "cl"] = 100 + data.id[never] % clusters
+    data["d"] = (data.id % 2).astype(float)
+    result, told = fit_both(data, ["d"])
+    assert np.isfinite(result.att) and np.isnan(result.se) == withheld
+    assert len(told) == withheld
+    if withheld:
+        assert "leverage 1" in told[0]
+
+
+@pytest.mark.parametrize("cluster", ["cl", None])
+def test_offset_of_a_covariate_does_not_hide_leverage_one(cluster):
+    # The propensity fit centres the covariate, so the leverage check has to as well.
+    data = staggered_panel(n=600)
+    never = data.g == 0
+    data.loc[never, "cl"] = 100 + data.id[never] % 2
+    first = data.id == data.id[never].min()
+    data["d"] = ((data.id % 2 == 1) if cluster else first | (data.id % 50 == 1) & ~never) * 1.0
+    data["shifted"] = data.d + 1e7
+    fits = []
+    for column in ("d", "shifted"):
+        with pytest.warns(UserWarning, match=r"leverage 1"):
+            fits.append(
+                ChainedDiD(cluster=cluster).fit(data, "y", "id", "t", "g", covariates=[column])
+            )
+        assert np.isnan([fits[-1].se, fits[-1].p_value, *fits[-1].conf_int]).all()
+        assert np.isnan(fits[-1].aggregate("event_study").se).all()
+        for cell in fits[-1].group_time_effects.values():
+            assert_nan_inference(cell)
+    assert fits[0].att == pytest.approx(fits[1].att, rel=1e-6)
+
+
+def test_covariate_constant_among_the_comparison_units_has_no_leverage():
+    # It fits no comparison cluster, and rounding noise in it must not count as a direction.
+    # CallawaySantAnna refuses this design (no overlap); ChainedDiD does not check overlap.
+    for seed in range(60, 145):
+        rng = np.random.default_rng(seed)
+        never, treated = int(rng.integers(2, 9)), int(rng.integers(2, 12))
+        size, value = int(rng.choice([12, 20, 40])), (1.0, 0.25, 40.0)[seed % 3]
+        unit = pd.DataFrame({"id": np.arange((never + treated) * size)})
+        unit["cl"] = unit.id // size
+        unit["g"] = np.where(unit.cl < never, 0, 2)
+        unit["x"] = np.where(unit.g == 0, value, value * rng.integers(0, 3, len(unit)))
+        data = pd.concat([unit.assign(t=t, y=rng.normal(size=len(unit))) for t in (1, 2)])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            fit = ChainedDiD(cluster="cl").fit(data, "y", "id", "t", "g", covariates=["x"])
+        assert np.isfinite(fit.se), seed
+        assert not any("leverage 1" in str(w.message) for w in caught)
+
+
+def test_leverage_is_checked_once_for_pairs_of_the_same_units(monkeypatch):
+    import diff_diff.chained_did as module
+
+    calls = []
+    real = module._lone_pair
+    monkeypatch.setattr(module, "_lone_pair", lambda *a: calls.append(1) or real(*a))
+    data = staggered_panel(n=600)
+    data["d"] = (data.id % 2).astype(float)
+    ChainedDiD().fit(data, "y", "id", "t", "g", covariates=["d"])
+    assert len(calls) == data.g[data.g > 0].nunique()  # balanced: one set of units per cohort
+
+
+def test_no_leverage_check_without_clusters_and_covariates(monkeypatch):
+    monkeypatch.setattr("diff_diff.chained_did._lone_pair", lambda *a: pytest.fail("not needed"))
+    assert np.isfinite(ChainedDiD().fit(staggered_panel(n=600), "y", "id", "t", "g").se)
+
+
+def test_only_cells_of_the_lone_pair_are_withheld():
+    # The never-treated units seen at date 4 are all in one cluster. The effect at date 1 is
+    # the direct comparison of dates 1 and 2 and does not use them.
+    data = one_cluster_panel(True)
+    data["cl"] = data.id % 10
+    data.loc[(data.g == 0) & (data.id >= 75), "cl"] = 1
+    seen_last = (data.g == 3) | (data.cl == 1) | (data.t < 4)
+    with pytest.warns(UserWarning, match="comparison side"):
+        result = ChainedDiD(cluster="cl").fit(data[seen_last], "y", "id", "t", "g")
+    assert np.isnan(result.group_time_effects[3, 4]["se"])
+    assert np.isfinite(result.group_time_effects[3, 1]["se"])
+
+
 def sparse_panel(n, sparse_treated, seed, sparse_controls=19):
     """Cohorts 0/3 at dates 2 and 3; the first units per arm also have date 1."""
     rng = np.random.default_rng(seed)
@@ -447,3 +697,73 @@ def test_clustered_intervals_differ_from_callaway_santanna_with_equal_estimates_
     np.testing.assert_allclose([cs.att, cs.se], [2, 1 / np.sqrt(3)], rtol=1e-12)
     np.testing.assert_allclose(chained.conf_int, [0.8684, 3.1316], atol=1e-4)
     np.testing.assert_allclose(cs.conf_int, [-0.4841, 4.4841], atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "estimator, settings",
+    [
+        (ChainedDiD, {}),
+        (CallawaySantAnna, {"base_period": "universal"}),
+        (CallawaySantAnna, {"base_period": "universal", "n_bootstrap": 99, "seed": 1}),
+    ],
+)
+@pytest.mark.parametrize("effects", [{3: [3.9] * 3, 4: [4.9] * 2}, {3: [1, 2, 3], 4: [2, 2]}])
+def test_caveat_when_only_cohort_shares_give_a_standard_error(estimator, settings, effects):
+    # Without noise no ATT(g,t) has a standard error, but averages over cohorts with different
+    # effects do: the overall ATT in the first case, event time 0 in both.
+    rng, rows, unit = np.random.default_rng(0), [], 0
+    for g, clusters in ((3, 1), (4, 3), (0, 12)):
+        for c in range(clusters):
+            for _ in range(25):
+                level = rng.normal()
+                for t in range(1, 6):
+                    effect = effects[g][t - g] if 0 < g <= t else 0.0
+                    rows.append((unit, t, g, f"{g}_{c}", level + 0.7 * t + effect))
+                unit += 1
+    data = pd.DataFrame(rows, columns=["id", "t", "g", "cl", "y"])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = estimator(cluster="cl", **settings).fit(data, "y", "id", "t", "g")
+    told = [str(w.message) for w in caught if "rests on a single" in str(w.message)]
+    assert not any(np.isfinite(cell["se"]) for cell in result.group_time_effects.values())
+    assert np.isfinite(result.se) == (effects[3][0] == 3.9)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        events = result.aggregate("event_study")
+    assert np.isfinite(events.se[events.event_time.tolist().index(0)])
+    assert len(told) == 1 and "has a standard error, it misses the variance of these" in told[0]
+
+
+@pytest.mark.parametrize("n_first, noise", [(1, 0.0), (1, 0.5), (8, 0.0)])
+@pytest.mark.parametrize("estimator", [ChainedDiD, CallawaySantAnna])
+def test_one_cluster_and_rounding_are_separate_reasons(estimator, n_first, noise):
+    # Without noise every standard error that is left is rounding. A cell or average in one
+    # treated cluster is named by that warning only, any other by the rounding warning only.
+    rng, rows, unit = np.random.default_rng(0), [], 0
+    for g, clusters in ((3, n_first), (4, 8), (0, 10)):
+        for c in range(clusters):
+            shock = noise * rng.normal(size=5)
+            for _ in range(25):
+                level = 3 * rng.normal()
+                for t in range(1, 6):
+                    y = level + 0.7 * t + 2 * (0 < g <= t) + shock[t - 1] + noise * rng.normal()
+                    rows.append((unit, t, g, f"{g}_{c}", y))
+                unit += 1
+    data = pd.DataFrame(rows, columns=["id", "t", "g", "cl", "y"])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        settings = {} if estimator is ChainedDiD else {"base_period": "universal"}
+        result = estimator(cluster="cl", **settings).fit(data, "y", "id", "t", "g")
+    told = [str(w.message) for w in caught]
+    lone = [m for m in told if "rests on a single" in m]
+    rounding = [m for m in told if "at the rounding level" in m]
+    assert (len(lone), len(rounding)) == (int(n_first == 1), int(noise == 0))
+    assert np.isfinite(result.se) == (noise > 0)
+    if lone:
+        assert "g=3" in lone[0] and "g=4" not in lone[0] and "the overall ATT" not in lone[0]
+        # Nothing is said to keep a standard error, which rounding can withhold as well.
+        assert "keeps its standard error" not in lone[0]
+    if rounding:
+        # Cohort 4 has four cells and the overall ATT; cohort 3 adds four in eight clusters.
+        assert f"standard error of {5 if n_first == 1 else 9} estimate(s)" in rounding[0]
+        assert ("(3, " in rounding[0]) == (n_first == 8)

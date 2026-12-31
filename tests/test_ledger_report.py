@@ -567,15 +567,18 @@ class TestPresented:
         assert single.entry_for(array) is None  # no result of its own
         with pytest.raises(ValueError, match="the ndarray is not recorded"):
             report(array)
-        # Not recorded, and the coefficients and standard errors are the same:
-        # only the degrees of freedom differ.
+        # Not recorded: refitting with the same arguments leaves the recorded
+        # coefficients identical, yet report() still refuses the reused object.
         before = fit_ledger._coefficient_record(regression)
-        df = regression.df_
-        regression.fit(X, 5 * X[:, 0] + noise, df_adjustment=4)
+        regression.fit(X, 5 * X[:, 0] + noise)
         assert fit_ledger._coefficient_record(regression) == before
-        assert regression.df_ != df
         with pytest.raises(ValueError, match="LinearRegression only until it is fitted again"):
             report(regression)
+        # Changing df_adjustment changes the recorded p-values and intervals.
+        regression.fit(X, 5 * X[:, 0] + noise, df_adjustment=4)
+        after = fit_ledger._coefficient_record(regression)
+        assert after["estimate"] == before["estimate"] and after["se"] == before["se"]
+        assert after["p_value"] != before["p_value"]
         assert "marked by the author: row 1." in report(1)
 
     def test_a_regression_recorded_elsewhere_since(self):
