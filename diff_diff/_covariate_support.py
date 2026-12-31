@@ -464,7 +464,8 @@ def lone_in_mean_prediction(
     then reaches the variance only through the treated rows that are predicted with it. One
     score with all of these rows carries it in full. Spread over several scores it counts as
     if each had noise of its own, which is too little. So does a shock to the cluster that
-    also reaches treated rows of its own.
+    also reaches the estimate in another way: through treated rows of its own, or through
+    comparison rows in directions that it shares with other clusters.
     """
     if not X_comparison.shape[1]:
         return None
@@ -475,10 +476,6 @@ def lone_in_mean_prediction(
     design, target = (
         np.column_stack([np.ones(len(X)), X - center]) for X in (X_comparison, X_treated)
     )
-    dropped = _detect_rank_deficiency(design)[1]
-    design, target = (np.delete(X, dropped, axis=1) for X in (design, target))
-    size = np.linalg.norm(design, axis=0)
-    q, r = np.linalg.qr(design / size)
     n = len(design)
     labels = comparison_labels
     if treated_labels is not None:
@@ -486,6 +483,20 @@ def lone_in_mean_prediction(
     codes = pd.factorize(labels)[0]
     scores = np.arange(len(target)) if treated_labels is None else codes[n:]
     codes = codes[:n]
+    size = np.linalg.norm(design, axis=0)
+    if np.all(size > 0):
+        # Clearly full rank and no cluster near leverage 1: the usual case, without a QR
+        scaled = design / size
+        gram = scaled.T @ scaled
+        eigenvalues = np.linalg.eigvalsh(gram)
+        if eigenvalues[0] > _GRAM_RCOND * eigenvalues[-1]:
+            row = np.sum(scaled * np.linalg.solve(gram, scaled.T).T, axis=1)
+            if np.bincount(codes, weights=row).max() < 0.99:
+                return None
+    dropped = _detect_rank_deficiency(design)[1]
+    design, target = (np.delete(X, dropped, axis=1) for X in (design, target))
+    size = np.linalg.norm(design, axis=0)
+    q, r = np.linalg.qr(design / size)
     leverage = np.bincount(codes, weights=np.sum(q**2, axis=1))
     candidates = np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD)
     if not len(candidates):
@@ -493,16 +504,23 @@ def lone_in_mean_prediction(
     # What the prediction for each score takes from each direction of ``q``
     sums = pd.DataFrame(target / size).groupby(scores).sum()
     needed = solve_triangular(r, sums.to_numpy().T, trans="T").T
-    noise = _OUTCOME_SOLVE_COND * np.linalg.norm(needed.sum(axis=0))
+    total = needed.sum(axis=0)
+    noise = _OUTCOME_SOLVE_COND * np.linalg.norm(total)
     for code in candidates:
         _, lengths, directions = np.linalg.svd(q[codes == code], full_matrices=False)
         # The directions in which only this cluster has comparison rows
         alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
         taken = needed @ alone.T
-        if treated_labels is not None and code in sums.index:
-            # Its own treated rows: any size gives the same span
-            own = (sums.index == code) * np.linalg.norm(needed.sum(axis=0))
-            taken = np.column_stack([taken, own])
+        if treated_labels is not None:
+            # What a shock to all its comparison rows moves in the shared directions. The
+            # cluster's own score has that, and the noise of its treated rows. Any size
+            # gives the same span.
+            shared = q[codes == code].sum(axis=0) @ (total - alone.T @ (alone @ total))
+            if code in sums.index or abs(shared) > noise:
+                own = np.append(sums.index == code, code not in sums.index)
+                taken = np.column_stack(
+                    [np.vstack([taken, np.zeros(len(alone))]), own * np.linalg.norm(total)]
+                )
         # A shock ``u`` along them moves the estimate by ``sum(taken @ u)`` and adds
         # ``|taken @ u|^2`` to the sum of squared scores. The largest ratio of the squared
         # move to that is the squared length of the vector of ones within the span of ``taken``.

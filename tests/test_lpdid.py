@@ -1414,6 +1414,21 @@ class TestLPDiDLoneControlOfACity:
         res, messages = self._fit(df, absorb, cluster="office", pmd=2)
         assert not messages and res.se > 0
 
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_cluster_with_a_lone_control_and_one_of_two(self, absorb):
+        """An office with the only control of city 0 and one of the two controls of city 1."""
+        df = self._panel([1, 2, 2, 2])
+        treated = df.groupby("unit")["treat"].transform("max") == 1
+        df["office"] = df["city"].where(treated, 10 + df["unit"])
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert not messages and res.se > 0
+        df.loc[df["unit"] == 7, "office"] = 13  # unit 3 is the control of city 0
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert "a single 'office' cluster for some values" in messages[0]
+        for row in (_event_row(res, 0), _event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+
     def test_shock_that_cancels_in_the_mean_prediction(self):
         """The lone control at (a, b) = (0, 1) moves the predictions at (0, 1) and (1, 0) by
         opposite amounts. Its cluster holds the first of these treated units."""
