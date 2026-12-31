@@ -542,6 +542,28 @@ class TestFuzzyFlatTakeup:
         self._assert_no_first_stage_inference(r)
         assert np.isfinite(r.att) and 0 < r.p_value < 1
 
+    def test_zero_jump_without_a_standard_error_still_warns(self):
+        # the same shares, in blocks, on both sides: the jump is only rounding error
+        side = np.concatenate([a / 7 + np.linspace(0, 0.012, 5) for a in range(1, 7)])
+        share = np.repeat([0.3, 0.3, 0.4, 0.9, 0.1, 0.3], 5)
+        df = pd.DataFrame({"x": np.r_[-side, side], "t": np.r_[share, share]})
+        df["y"] = df["x"] + np.random.default_rng(0).standard_normal(len(df))
+        rd = RegressionDiscontinuity(h=1.0, b=1.0, kernel="epanechnikov", p=0, q=1)
+        with pytest.warns(UserWarning, match="first.stage"):
+            r = rd.fit(df, "y", "x", takeup="t")
+        assert abs(r.first_stage_conventional) < 1e-12
+        self._assert_no_first_stage_inference(r)
+
+    def test_zero_jump_warns_when_the_bias_window_has_one(self):
+        side = np.arange(1, 101) / 100
+        x = np.r_[-side, side]
+        df = pd.DataFrame({"x": x, "t": 0.4 + 0.1 * abs(x) + 0.4 * (x > 0.4)})
+        df["y"] = x + np.random.default_rng(0).standard_normal(200)
+        with pytest.warns(UserWarning, match="first.stage"):
+            r = RegressionDiscontinuity(h=0.4, b=0.8).fit(df, "y", "x", takeup="t")
+        assert abs(r.first_stage_conventional) < 1e-12
+        assert r.first_stage_conf_int[0] > 0 or r.first_stage_conf_int[1] < 0
+
     @pytest.mark.parametrize("outer", [0.3, 0.7])
     def test_fixed_share_beyond_a_flat_window(self, outer):
         # groups of four equal take-ups: every row matches its three neighbors

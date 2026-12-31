@@ -6855,8 +6855,10 @@ per-side and comb chains.
   conventional jump is exactly zero; R's arithmetic has no such step,
   which leaves a rounding remainder (about `1e-16` for a level of 1) to
   divide by. For the same reason the nearest-neighbor residuals of take-up are
-  means of differences: where take-up equals that of its neighbors everywhere,
-  the first-stage SE is exactly zero and its inference is NaN. Under DATA-DRIVEN
+  means of differences: in a fit without covariates, where take-up equals that of
+  its neighbors everywhere, the first-stage SE is exactly zero and its inference is
+  NaN. The weak-first-stage warning also fires when the conventional jump is only
+  rounding error, which the robust CI does not show in every fit. Under DATA-DRIVEN
   bandwidths a level of 0 can make the ratio of
   a fuzzy pilot undefined (`tau_T == 0`); a pilot bandwidth that is not
   finite then fails closed with the targeted "non-finite pilot bandwidth"

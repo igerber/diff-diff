@@ -1153,6 +1153,16 @@ class RegressionDiscontinuity(BaseEstimator):
                     UserWarning,
                     stacklevel=2,
                 )
+            elif t is not None and 0.0 < abs(fit.tau_T_cl) <= 1e-12 * float(np.max(np.abs(t))):
+                # The ratio divides by this jump. The robust CI above does not
+                # show the problem when its SE is zero or b reaches other take-ups.
+                warnings.warn(
+                    "Weak first stage: the conventional take-up discontinuity "
+                    f"({fit.tau_T_cl:.4g}) is zero up to rounding error; the fuzzy "
+                    "(ratio) estimates are unreliable.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         return RegressionDiscontinuityResults(
             att=fit.tau_bc,
