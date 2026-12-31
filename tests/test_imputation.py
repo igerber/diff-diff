@@ -3015,18 +3015,16 @@ class TestLeadSnapAbsorbed:
         assert len(finite) == len(others) - 1, f"finite leads: {finite}"
         for h in finite:
             assert np.isfinite(eff[h]["se"]) and eff[h]["se"] > 0, f"h={h}"
-        # Cause-specific snap warning names the display label, not the raw column.
-        snap_msgs = [
-            str(x.message)
-            for x in w
-            if "collinear with the absorbed fixed effects" in str(x.message)
-        ]
-        assert any("lead[-2]" in m and "pretrends lead model" in m for m in snap_msgs), snap_msgs
+        # One warning gives the event times and the cause, not raw column names.
+        named = [str(x.message) for x in w if "left out" in str(x.message)]
+        assert len(named) == 1, named
+        assert "event times [-2] are left out: unit and period effects explain" in named[0]
+        assert "tie them to other leads" in named[0] and "_lead_" not in named[0]
 
     def test_identified_leads_unchanged_no_snap_warning(self):
         # Balanced never-treated span: every lead period has never-treated
         # rows in Omega_0 -> nothing is FE-spanned; the snap is a no-op and
-        # no cause-specific warning fires.
+        # no lead is left out.
         df = self._panel(never_treated_last_period=7)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -3038,9 +3036,10 @@ class TestLeadSnapAbsorbed:
                 first_treat="first_treat",
             )
             effects = es_dict(res)
-        finite_leads = [h for h, e in effects.items() if h < -1 and np.isfinite(e["effect"])]
-        assert len(finite_leads) >= 4
-        assert not any("collinear with the absorbed fixed effects" in str(x.message) for x in w)
+        leads = {h: e["effect"] for h, e in effects.items() if h < -1}
+        assert sorted(leads) == [-6, -5, -4, -3, -2]
+        assert np.isfinite(list(leads.values())).all()
+        assert not any("left out" in str(x.message) for x in w)
 
 
 class TestLSMRFallbackParity:
