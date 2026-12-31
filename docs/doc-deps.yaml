@@ -696,14 +696,14 @@ sources:
         note: "Drift-locks `HAD(design=\"auto\")` resolution to `continuous_at_zero` on T21's panel via `tests/test_t21_had_pretest_workflow_drift.py::test_estimate_and_design`; changes to `_detect_design()` heuristic should re-validate T21"
       - path: docs/tutorials/22_had_survey_design.ipynb
         type: tutorial
-        note: "Survey-aware HAD walkthrough; drift-locked at `tests/test_t22_had_survey_design_drift.py`. Drift-locks `HAD(design=\"auto\")` resolution to `continuous_near_d_lower` on T22's panel the weights-change-the-answer comparison, and the SE and df of each design element. States the clustered-dose SE limitation - remove that passage when the SE is fixed."
+        note: "Survey-aware HAD walkthrough; drift-locked at `tests/test_t22_had_survey_design_drift.py`. Drift-locks `HAD(design=\"auto\")` resolution to `continuous_near_d_lower` on T22's panel the weights-change-the-answer comparison, and the SE and df of each design element. Says to declare the PSU when units share a source of the dose."
       - path: diff_diff/guides/llms-autonomous.txt
         type: user_guide
-        note: "States the clustered-dose SE limitation - remove when the SE is fixed"
+        note: "Says to name the cluster when units share a source of the dose, and gives the coverage"
       - path: docs/choosing_estimator.rst
         section: "Standard error methods (HeterogeneousAdoptionDiD row)"
         type: user_guide
-        note: "States the clustered-dose SE limitation - remove when the SE is fixed"
+        note: "Says to name the cluster when units share a source of the dose"
       - path: docs/migration-4.0.md
         type: user_guide
 

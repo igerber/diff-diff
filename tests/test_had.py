@@ -4701,6 +4701,34 @@ class TestEventStudyClusterBand:
         )
         return panel
 
+    @pytest.mark.parametrize("route", ["cluster", "psu"])
+    def test_unit_of_the_dose_does_not_matter(self, route):
+        """One dose per cluster in whole minutes: the same inference with the dose in hours."""
+        state = np.repeat(np.arange(40), 5)
+        by_psu = route == "psu"
+        design = SurveyDesign(weights="w", psu="state") if by_psu else None
+        for seed in range(8):
+            rng = np.random.default_rng(seed)
+            dy = rng.normal(size=40)[state] + 0.1 * rng.normal(size=200)
+            fits = []
+            for per_unit in (1.0, 60.0):
+                panel = _make_panel(state / per_unit, dy, extra_cols={"state": state})
+                estimator = HeterogeneousAdoptionDiD(
+                    design="continuous_at_zero", cluster=None if by_psu else "state"
+                )
+                fits.append(
+                    estimator.fit(
+                        panel.assign(w=1.0),
+                        "outcome",
+                        "dose",
+                        "period",
+                        "unit",
+                        survey_design=design,
+                    )
+                )
+            assert fits[0].p_value == pytest.approx(fits[1].p_value, rel=1e-6)
+            assert fits[0].se * 60 == pytest.approx(fits[1].se, rel=1e-6)
+
     def test_continuous_if_reconciliation_deterministic(self):
         """sqrt(sum_c (sum_{i in c} IF_i)^2) == se_robust for the cluster-
         robust CCT fit (scale 1.0) — bootstrap-free proof of the continuous
@@ -4794,12 +4822,13 @@ class TestEventStudyClusterBand:
                 design="continuous_at_zero", cluster="state", n_bootstrap=500, seed=1
             ).fit(panel, "outcome", "dose", "period", "unit", cband=True)
         assert r.cband_low is None and r.cband_high is None
-        assert any("single cluster" in str(x.message).lower() for x in w)
-        # "Undefined band" (crit=NaN, method/count populated), NOT "band
+        (hit,) = [str(x.message) for x in w if "single cluster" in str(x.message).lower()]
+        assert "at event time -2, 0, 1, 2, all units" in hit and "band is undefined" in hit
+        # "Undefined band" (crit=NaN, method populated, no draws made), NOT "band
         # skipped" (all None) — distinguishable by the caller.
         assert r.cband_crit_value is not None and np.isnan(r.cband_crit_value)
         assert r.cband_method == "cluster_multiplier_bootstrap"
-        assert r.cband_n_bootstrap == 500
+        assert r.cband_n_bootstrap == 0
 
     def test_clustered_band_determinism(self):
         panel = self._clustered_panel(seed=2)
@@ -6110,3 +6139,165 @@ class TestZeroWeightUnitsAndPanelContract:
         df.loc[(df.unit == 0) & (df.period == 4), "dose"] = 0.0
         with pytest.raises(ValueError, match="constant dose"):
             self._fit(df)
+
+
+class TestSimilarDosesWithinClusters:
+    """Continuous designs: the residuals compare a unit with other clusters or PSUs."""
+
+    FIT = dict(outcome="outcome", dose="dose", time="period", unit="unit")
+
+    @staticmethod
+    def _panel(seed, spread=1.0, G=50, zero_weight=False):
+        """G clusters of 5 with a shared shock; doses within ``spread`` of the cluster's."""
+        rng = np.random.default_rng(seed)
+        c = np.repeat(np.arange(G), 5)
+        d = rng.uniform(6, 49, G)[c] + rng.uniform(-spread, spread, 5 * G)
+        dy = 2 + d + rng.normal(0, 6, G)[c] + rng.normal(0, 2.8, 5 * G)
+        w = np.where(np.arange(5 * G) % 7 == 3, 0.0, 1.0) if zero_weight else np.ones(5 * G)
+        extra = {"c": c, "w": w, "stratum": c % 2, "psu_in_stratum": c // 2}
+        return _make_panel(d, dy, extra_cols=extra)
+
+    def _fit(self, panel, cluster=None, **design):
+        est = HeterogeneousAdoptionDiD(design="continuous_near_d_lower", cluster=cluster)
+        kwargs = {"survey_design": SurveyDesign(weights="w", **design)} if design else {}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return est.fit(panel, **self.FIT, **kwargs)
+
+    @pytest.mark.parametrize("route", ["cluster", "psu"])
+    def test_one_dose_per_cluster(self, route):
+        """The units of a cluster were each other's neighbors: the SE was about 1e-17."""
+        panel = self._panel(1, spread=0.0)
+        r = self._fit(panel, "c") if route == "cluster" else self._fit(panel, psu="c")
+        assert r.se > 0.05
+        assert r.conf_int[0] < 1 < r.conf_int[1]
+
+    def test_psu_changes_the_se_only(self):
+        panel = self._panel(2)
+        base, psu = self._fit(panel, strata="stratum"), self._fit(panel, psu="c", strata="stratum")
+        assert psu.att == base.att
+        assert psu.bandwidth_diagnostics.h_mse == base.bandwidth_diagnostics.h_mse
+        assert psu.se > 1.5 * base.se
+
+    def test_psu_labels_nested_in_strata(self):
+        """Repeated labels are different PSUs: same fit as with unique labels."""
+        panel = self._panel(3)
+        unique = self._fit(panel, psu="c", strata="stratum")
+        nested = self._fit(panel, psu="psu_in_stratum", strata="stratum", nest=True)
+        assert nested.se == pytest.approx(unique.se, rel=1e-12)
+
+    def test_singleton_groups_change_nothing(self):
+        panel = self._panel(4)
+        plain, clustered = self._fit(panel), self._fit(panel, "unit")
+        assert clustered.att == pytest.approx(plain.att, rel=1e-10)
+        assert clustered.se == pytest.approx(plain.se, rel=1e-10)
+        weights, psu = self._fit(panel, strata="stratum"), self._fit(
+            panel, psu="unit", strata="stratum"
+        )
+        assert (psu.att, psu.se) == (weights.att, weights.se)
+
+    def test_zero_weight_units_are_not_neighbors(self):
+        panel = self._panel(5, zero_weight=True)
+        base = self._fit(panel, psu="c")
+        panel.loc[(panel["w"] == 0) & (panel["period"] == 2), "outcome"] += 1e3
+        moved = self._fit(panel, psu="c")
+        assert (moved.att, moved.se) == (base.att, base.se)
+
+    @pytest.mark.parametrize("route", ["cluster", "psu"])
+    def test_one_cluster_within_the_bandwidth(self, route):
+        panel = self._panel(6)
+        lowest = panel["dose"].where(panel["period"] == 2).groupby(panel["unit"]).transform("max")
+        panel["c"] = (lowest > 45).astype(int)
+        kwargs: dict[str, Any] = {}
+        if route == "psu":
+            kwargs["survey_design"] = SurveyDesign(weights="w", psu="c")
+        est = HeterogeneousAdoptionDiD(
+            design="continuous_near_d_lower", cluster="c" if route == "cluster" else None
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            r = est.fit(panel, **self.FIT, **kwargs)
+        hits = [w for w in caught if "belong to a single cluster (or PSU)" in str(w.message)]
+        assert len(hits) == 1 and hits[0].filename == __file__
+        assert np.isfinite(r.att)
+        assert_nan_inference(
+            {"se": r.se, "t_stat": r.t_stat, "p_value": r.p_value, "conf_int": r.conf_int}
+        )
+
+    @pytest.mark.parametrize("route", ["cluster", "psu"])
+    def test_event_study_uses_the_same_se(self, route):
+        two = self._panel(7)
+        first = two.assign(period=0, dose=0.0)[two["period"] == 1]
+        first["outcome"] = np.random.default_rng(7).normal(size=len(first))
+        panel = pd.concat([first, two]).assign(first_treat=2)
+        est = HeterogeneousAdoptionDiD(
+            design="continuous_near_d_lower",
+            cluster="c" if route == "cluster" else None,
+            n_bootstrap=199,
+            seed=1,
+        )
+        survey = SurveyDesign(weights="w", psu="c") if route == "psu" else None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            es = est.fit(
+                panel, **self.FIT, first_treat="first_treat", survey_design=survey, cband=True
+            )
+        static = self._fit(two, "c") if route == "cluster" else self._fit(two, psu="c")
+        i = list(es.event_times).index(0)
+        assert es.se[i] == pytest.approx(static.se, rel=1e-12)
+        half = es.cband_crit_value * static.se
+        np.testing.assert_allclose(
+            [es.cband_low[i], es.cband_high[i]], [es.att[i] - half, es.att[i] + half], rtol=1e-12
+        )
+
+    @pytest.mark.parametrize("route", ["cluster", "psu"])
+    def test_one_cluster_at_some_event_times(self, route):
+        """One warning names the event times whose bandwidth holds one cluster."""
+        rng = np.random.default_rng(1)
+        d = rng.uniform(0, 1, 400)
+        curved = np.sin(12 * d) + rng.normal(0, 0.05, 400)  # small bandwidth
+        smooth = d + rng.normal(0, 1, 400)
+        y = np.column_stack([np.zeros((400, 2)), curved, smooth])
+        panel = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(400), 4),
+                "period": np.tile(np.arange(4), 400),
+                "dose": np.column_stack([np.zeros((400, 2)), d, d]).ravel(),
+                "outcome": (y + rng.normal(0, [1, 0, 0, 0], (400, 4))).ravel(),
+                "c": np.repeat((d > 0.2) * (1 + np.arange(400) // 2), 4),
+                "w": 1.0,
+                "first_treat": 2,
+            }
+        )
+        est = HeterogeneousAdoptionDiD(
+            design="continuous_at_zero", cluster="c" if route == "cluster" else None, seed=1
+        )
+        survey = SurveyDesign(weights="w", psu="c") if route == "psu" else None
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            es = est.fit(
+                panel, **self.FIT, first_treat="first_treat", survey_design=survey, cband=True
+            )
+        (hit,) = [str(w.message) for w in caught if "single cluster" in str(w.message)]
+        lone = [str(e) for e, se in zip(es.event_times, es.se) if np.isnan(se)]
+        assert "0" in lone and "1" not in lone
+        assert f"at event time {', '.join(lone)}, all units" in hit
+        assert "band covers the other event times only" in hit
+        np.testing.assert_array_equal(np.isnan(es.cband_low), np.isnan(es.se))
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("route", ["cluster", "psu"])
+    @pytest.mark.parametrize("spread", [1.0, 0.0])
+    def test_coverage(self, route, spread):
+        """Was 0.60 / 0.61 with similar doses and 0 with one dose per cluster."""
+        hits = []
+        for seed in range(200):
+            panel = self._panel(seed, spread)
+            try:
+                r = self._fit(panel, "c") if route == "cluster" else self._fit(panel, psu="c")
+            except ValueError as exc:  # one dose per cluster can leave too few near the lowest
+                assert spread == 0 and "too few distinct doses" in str(exc)
+                continue
+            hits.append(r.conf_int[0] <= 1 <= r.conf_int[1])
+        assert len(hits) >= 198
+        assert 0.82 <= np.mean(hits) <= 0.97

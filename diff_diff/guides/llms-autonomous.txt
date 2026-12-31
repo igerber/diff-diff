@@ -415,11 +415,12 @@ supported / out of scope; `warn` supported but with documented caveats;
   Combining `cluster=` with `survey_design=` on the continuous paths
   raises `NotImplementedError`; for weighted clustering pass
   `survey_design=SurveyDesign(weights=..., psu=<cluster_col>)` instead.
-  Limitation on the continuous paths: when units in the same cluster have
-  similar doses, the SE can be far too small and neither route corrects
-  it. Rely on the intervals only when doses were set independently of
-  the clusters; a within-cluster dose spread close to the overall one
-  does not show that. The mass-point path is not affected.
+  On the continuous paths, name the cluster (`cluster=` or `psu=`) whenever
+  units share a source of the dose: without it the SE can be far too small,
+  and the fit cannot detect this. With it, each unit is compared with the
+  three closest other clusters; 95% intervals then cover about 90% when
+  doses are similar within 50 clusters. The mass-point path does not use
+  these comparisons.
 - `HeterogeneousAdoptionDiD` continuous: supports partial-adoption
   intensity as a continuous first-stage variable; not a pure
   dose-response estimator - use `ContinuousDiD` for that.

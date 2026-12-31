@@ -87,10 +87,11 @@ from diff_diff.bootstrap_chunking import (
 )
 from diff_diff.local_linear import (
     _KERNEL_NAME_TO_NPROBUST,
+    _ONE_CLUSTER_IN_WINDOW,
     BandwidthResult,
     BiasCorrectedFit,
+    _bias_corrected_fit,
     _validate_had_inputs,
-    bias_corrected_local_linear,
 )
 from diff_diff.results_base import BaseResults, _coverage_pct, build_event_study_surface
 from diff_diff.survey import (
@@ -379,6 +380,16 @@ def _undetermined_fit(
         if used <= order:
             return order + 1, used
     return None
+
+
+def _warn_one_cluster(event_times: Sequence[Any], band: str, stacklevel: int) -> None:
+    """The fit, or these event times of it, had one cluster or PSU within the bandwidth."""
+    where = f"at event time {', '.join(map(str, event_times))}, " if event_times else ""
+    warnings.warn(
+        f"HeterogeneousAdoptionDiD: {where}{_ONE_CLUSTER_IN_WINDOW}{band}",
+        UserWarning,
+        stacklevel=stacklevel + 1,
+    )
 
 
 def _warn_doses(
@@ -3327,7 +3338,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         ``continuous_near_d_lower``) paths it threads the cluster
         IDs into ``bias_corrected_local_linear`` so ``se_robust`` is the
         cluster-robust CCT-2014 nonparametric SE (``β̂``-scale
-        ``se = se_robust / |den|``). A bare ``cluster=`` gives unweighted
+        ``se = se_robust / |den|``). On these paths, name the cluster
+        whenever units share a source of the dose: the default SE can
+        then be far too small. A bare ``cluster=`` gives unweighted
         cluster-robust inference; the cluster + ``survey_design=``
         composition raises ``NotImplementedError`` (the Binder-TSL survey
         variance would override the cluster-robust SE — for weighted
@@ -4211,6 +4224,8 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
             )
             if np.isfinite(att):
                 _warn_doses(d_arr, d_lower_val, self.kernel, [bw_diag], stacklevel=2)
+            if bc_fit is not None and bc_fit._n_clusters == 1:
+                _warn_one_cluster([], "", stacklevel=2)
             inference_method = "analytical_nonparametric"
             # Cluster-robust (Phase 2a): the CCT nonparametric SE from
             # bias_corrected_local_linear is cluster-robust when cluster= is
@@ -4508,6 +4523,9 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 f"_fit_continuous called with non-continuous " f"design={resolved_design!r}"
             )
 
+        # PSUs choose the neighbors of the residuals, as clusters do; the bandwidth stays
+        # that of the unclustered fit.
+        psu_arr = None if resolved_survey_unit is None else resolved_survey_unit.psu
         # Phase 1b/1c's bandwidth selector can hit degenerate ratios
         # (divide-by-zero in the bias estimator) when the outcome is
         # exactly constant or exactly linear in d (zero residuals).
@@ -4518,7 +4536,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         # so users get a well-shaped ``HeterogeneousAdoptionDiDResults``
         # rather than a traceback.
         try:
-            bc_fit = bias_corrected_local_linear(
+            bc_fit = _bias_corrected_fit(
                 d=d_reg,
                 y=dy_arr,
                 boundary=boundary,
@@ -4540,6 +4558,7 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
                 # inference; the ``cluster=`` + ``survey_design=`` composition is rejected
                 # up-front in ``fit()`` (Binder-TSL would override se_robust).
                 cluster=cluster_arr,
+                residual_groups=psu_arr,
             )
         except (
             ZeroDivisionError,
@@ -5208,6 +5227,14 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         screen.warn("HeterogeneousAdoptionDiD", ("event",))
         if bw_diags is not None and np.isfinite(att_arr).any():
             _warn_doses(d_arr, d_lower_val, self.kernel, bw_diags, stacklevel=3)
+        fitted = [(e, fit) for e, fit in zip(event_times_sorted, bc_fits or []) if fit is not None]
+        one_cluster = [e for e, fit in fitted if fit._n_clusters == 1]
+        no_band = band_requested and 0 < len(one_cluster) == len(fitted)
+        if one_cluster:
+            band = " The simultaneous band is undefined." if no_band else ""
+            if band_requested and not no_band:
+                band = " The simultaneous band covers the other event times only."
+            _warn_one_cluster(one_cluster, band, stacklevel=3)
 
         # ---- Sup-t simultaneous confidence band (weighted/survey OR
         # clustered, + cband) ----
@@ -5218,6 +5245,13 @@ class HeterogeneousAdoptionDiD(BaseEstimator):
         cband_n_bootstrap_eff: Optional[int] = None
         if lone_side and band_requested:
             # Undefined like the pointwise inference; no draws are made.
+            cband_crit_value = float("nan")
+            cband_method_label = (
+                "multiplier_bootstrap" if weighted_es else "cluster_multiplier_bootstrap"
+            )
+            cband_n_bootstrap_eff = 0
+        elif no_band:
+            # One cluster or PSU within every bandwidth; the warning above covers the band.
             cband_crit_value = float("nan")
             cband_method_label = (
                 "multiplier_bootstrap" if weighted_es else "cluster_multiplier_bootstrap"
