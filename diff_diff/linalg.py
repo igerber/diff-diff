@@ -576,6 +576,10 @@ def _kept_positions(cols: Optional[Sequence[int]], kept_cols: np.ndarray) -> Opt
     return [int(p) for p in np.flatnonzero(np.isin(kept_cols, list(cols)))]
 
 
+# Singular values up to this share of the largest one are cut off in the solve.
+_LSTSQ_CUTOFF = 1e-07
+
+
 def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Solve OLS via column-equilibrated lstsq for scale robustness.
 
@@ -603,7 +607,7 @@ def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
         y,
         lapack_driver="gelsd",
         check_finite=False,
-        cond=1e-07,
+        cond=_LSTSQ_CUTOFF,
         overwrite_a=True,
     )[0]
     return coef_scaled / safe_norms

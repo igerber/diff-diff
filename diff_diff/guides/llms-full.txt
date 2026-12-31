@@ -1878,7 +1878,10 @@ normal errors with equal variance in both arms (staggered: NaN for an average ov
 `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD` and `LWDiD` is judged on its own: a one-unit cohort loses its SEs; an average over other treated units too keeps them if both of its sides then rest on several clusters and units.
 `EfficientDiD(pt_assumption="post")` does the same; under the default `"all"` every cohort with an untreated period after the first is a comparison
 for all estimates, so a one-unit cohort there withholds the inference of the whole fit, and `hausman_pretest` is `"inconclusive"` (not a pass).
-`ImputationDiDResults.pretrend_test()` returns NaN `f_stat` and `p_value` when a tested lead rests on one cluster or unit.
+`ImputationDiDResults.pretrend_test()` returns NaN `f_stat` and `p_value` when a tested lead rests on one cluster or unit. It leaves out leads
+the data do not identify (NaN coefficient, warning; `n_leads` counts the tested ones): covariates come first, then leads from the treatment backwards, so usually
+the earliest tied leads go. The other single coefficients (also in the event study) are relative to those: a deviation at a lead left out moves them, with a size and sign that depend on the design.
+Covariates nearly equal to a lead give NaN for all leads. Without never-treated units it cannot detect a trend that is the same linear function of event time in every cohort; that biases the ATT only if it stops or changes at treatment.
 The other estimators still report an SE there that is far too small.
 
 ### ChainedDiDResults

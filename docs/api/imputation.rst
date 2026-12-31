@@ -137,6 +137,42 @@ join the baseline. The leads are then measured from the reference period and tho
 times pooled by the regression, not from the reference period alone, so a lead can
 differ, also in sign, from the one with all leads and between the two outputs.
 
+The data do not always identify every lead. Without never-treated units, unit and period
+effects reproduce a linear trend in event time. A lead can also be a period effect by itself:
+with one treated cohort whose comparison units enter the panel a period later, the first
+period holds rows of that lead only. And a lead can be collinear with a covariate, which then
+stays in the model.
+
+Such leads are left out, with a warning that names them and a NaN coefficient. The covariates
+come first, then the leads from the one closest to the treatment backwards; a lead that adds
+nothing to these is left out. So it is usually the earliest tied leads that are missing, and
+the order of the rows and the units of the covariates do not matter. ``pretrend_test()`` tests
+the others, and ``n_leads`` and ``df`` in its result count these. Its F statistic and p-value
+do not depend on which of the tied leads are left out. (With almost no noise in the outcome,
+about 1e-12 of its size, that can decide whether the test is withheld as rounding error.)
+
+The coefficients of single leads do, here and in the event study: they are relative to the
+leads left out, which count as zero, so do not read them as changes from the reference period
+alone. A deviation at an event time that stays, such as anticipation shortly before the
+treatment, appears at its own event time. A deviation at one that is left out moves the
+coefficients of the leads that stay. Size and sign follow from how the lead left out depends
+on them and on the covariates. With cohorts treated in periods 4, 6 and 8 and no covariates, a
+jump of 1 at event time -6 shows as -1 at -4 and -2; in other designs the sign can be the same.
+
+If a lead and the covariates are too close to collinear to be told apart (the smallest
+singular value of the scaled design is at most 1e-7), all leads and the test are NaN, with a
+warning that names them. A lead that adds less than 1e-9 of its size counts as collinear. With
+``rank_deficient_action="silent"`` the results are the same without these warnings; with
+``"error"`` a ``ValueError`` is raised in both cases.
+
+.. warning::
+
+   Without never-treated units no choice of ``n_leads`` can detect a trend that is the same
+   linear function of event time in every cohort: it equals a common time trend plus unit
+   effects. If it goes on after treatment, parallel trends hold and the ATT is not affected. If
+   it stops or changes at treatment, the ATT is biased and this test gives no sign of it.
+   Linear trends whose slopes differ between cohorts can be detected.
+
 The joint test needs more clusters (or survey PSUs) than leads. Without
 ``survey_design=``, a lead regression with a single cluster raises ``ValueError``. When the
 covariance of the leads is singular, ``f_stat`` and ``p_value`` are NaN with a
