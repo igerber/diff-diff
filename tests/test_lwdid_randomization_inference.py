@@ -1,5 +1,7 @@
 """Tests for lwdid_randomization module."""
 
+from itertools import combinations
+
 import numpy as np
 import pytest
 
@@ -208,3 +210,34 @@ class TestTieHandling:
         treatment = np.array([1.0, 1.0, 0.0, 0.0])
         r = randomization_inference(y, treatment, method="permutation", n_reps=999, seed=42)
         assert abs(r.pvalue - 1.0 / 3.0) < 0.05
+
+    @pytest.mark.parametrize("design", ["linear", "ra_interacted"])
+    def test_ties_with_controls_do_not_depend_on_rounding(self, design):
+        """The regressions behind the replications round equal statistics apart (#1411)."""
+        y = np.array([1.0, 0, 1, 1, 0, 0, 1, 0, 1, 1])
+        d = np.array([1.0, 1, 1, 1, 1, 0, 0, 0, 0, 0])
+        x = np.array([[1.0], [0], [0], [1], [0], [1], [1], [0], [0], [1]])
+
+        def effect(treated):
+            columns = [np.ones(10), treated, x[:, 0]]
+            if design == "ra_interacted":
+                columns.append(treated * (x[:, 0] - x[treated == 1, 0].mean()))
+            X = np.column_stack(columns)
+            if np.linalg.matrix_rank(X) < X.shape[1]:
+                return np.nan
+            return np.linalg.lstsq(X, y, rcond=None)[0][1]
+
+        every = np.array([np.isin(np.arange(10), c) for c in combinations(range(10), 5)]) * 1.0
+        effects = np.abs([effect(treated) for treated in every])
+        effects = effects[np.isfinite(effects)]
+        exact = np.mean(effects >= abs(effect(d)) - 1e-9)
+        assert np.mean(np.abs(effects - abs(effect(d))) < 1e-9) > 0.05  # many true ties
+
+        p = [
+            randomization_inference(
+                shift + scale * y, d, controls=x, n_reps=2000, seed=0, design=design
+            ).pvalue
+            for shift, scale in ((0, 1), (0, 3), (0, 0.1), (0, -1), (1, 1), (0.1, 1))
+        ]
+        assert p[0] == pytest.approx(exact, abs=0.04)
+        assert p == [p[0]] * len(p)
