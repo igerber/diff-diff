@@ -286,8 +286,10 @@ def rdrobust_res_nn(
         col = 1
         if fuzzy:
             assert t is not None
-            t_J = float(np.sum(t[lo : hi + 1])) - float(t[pos])  # functions.R:172
-            res[pos, col] = np.sqrt(Ji / (Ji + 1)) * (t[pos] - t_J / Ji)
+            # functions.R:172, as a mean of differences: a take-up equal to its
+            # neighbors' has a residual of exactly zero, not of rounding noise.
+            t_diff = float(np.sum(t[pos] - t[lo : hi + 1])) / Ji
+            res[pos, col] = np.sqrt(Ji / (Ji + 1)) * t_diff
             col += 1
         for i in range(dZ):  # functions.R:175-180
             assert z is not None

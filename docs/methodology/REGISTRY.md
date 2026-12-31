@@ -6854,7 +6854,10 @@ per-side and comb chains.
   the same take-up, the port fits take-up minus that level, so the
   conventional jump is exactly zero; R's arithmetic has no such step,
   which leaves a rounding remainder (about `1e-16` for a level of 1) to
-  divide by. Under DATA-DRIVEN bandwidths a level of 0 can make the ratio of
+  divide by. For the same reason the nearest-neighbor residuals of take-up are
+  means of differences: where take-up equals that of its neighbors everywhere,
+  the first-stage SE is exactly zero and its inference is NaN. Under DATA-DRIVEN
+  bandwidths a level of 0 can make the ratio of
   a fuzzy pilot undefined (`tau_T == 0`); a pilot bandwidth that is not
   finite then fails closed with the targeted "non-finite pilot bandwidth"
   error (documented deviation; R flows Inf/NaN through selection into opaque

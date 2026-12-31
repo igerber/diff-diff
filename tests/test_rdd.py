@@ -521,6 +521,39 @@ class TestFuzzyFlatTakeup:
         assert np.isfinite(r.first_stage) and abs(r.first_stage) > 0.01
         assert not np.isfinite(r.att)
 
+    @staticmethod
+    def _assert_no_first_stage_inference(r):
+        assert r.first_stage_se == 0.0
+        assert_nan_inference(
+            {
+                "se": np.nan,
+                "t_stat": r.first_stage_t_stat,
+                "p_value": r.first_stage_p_value,
+                "conf_int": r.first_stage_conf_int,
+            }
+        )
+
+    @pytest.mark.parametrize("below, above", [(0.3, 0.7), (0.1, 0.6), (0.2, 0.9), (0.0, 1.0)])
+    def test_fixed_share_on_each_side_has_no_first_stage_se(self, below, above):
+        df = _fuzzy_df()
+        df["t"] = np.where(df["x"] >= 0, above, below)
+        r = RegressionDiscontinuity(h=0.5, b=0.8).fit(df, "y", "x", takeup="t")
+        assert r.first_stage == pytest.approx(above - below)
+        self._assert_no_first_stage_inference(r)
+        assert np.isfinite(r.att) and 0 < r.p_value < 1
+
+    @pytest.mark.parametrize("outer", [0.3, 0.7])
+    def test_fixed_share_beyond_a_flat_window(self, outer):
+        # groups of four equal take-ups: every row matches its three neighbors
+        x = [s * (a + j / 128) for s in (-1, 1) for a in (0.125, 0.25, 0.75) for j in range(4)]
+        df = pd.DataFrame({"x": x, "y": np.random.default_rng(0).standard_normal(24)})
+        df["t"] = np.where(df["x"] > 0.5, outer, 1.0)
+        rd = RegressionDiscontinuity(h=0.5, b=1.0, kernel="uniform", p=0, q=1)
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero"):
+            r = rd.fit(df, "y", "x", takeup="t")
+        assert abs(r.first_stage) > 0.01
+        self._assert_no_first_stage_inference(r)
+
 
 def _covs_df(n=600, seed=8):
     rng = np.random.default_rng(seed)
