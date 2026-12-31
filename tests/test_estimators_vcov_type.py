@@ -2855,3 +2855,186 @@ class TestHC3SharedSurfaceHardening:
                 ), f"{name} rejected hc3 without naming it: {exc_info.value}"
         # The guard must actually be exercising a meaningful roster.
         assert len(checked) >= 8, f"roster unexpectedly small: {checked}"
+
+
+class TestCR2BMColumnScaleInvariance:
+    """Regression tests for #1390: CR2-BM SE/p-value must not depend on covariate units."""
+
+    def test_twfe_hc2_bm_invariant_to_covariate_units(self):
+        rng = np.random.default_rng(16)
+        n = 40
+        d = pd.DataFrame(
+            {
+                "unit": np.repeat(np.arange(n), 10),
+                "time": np.tile(np.arange(1, 11), n),
+            }
+        )
+        d["treated"] = (rng.permutation(n) < 20).astype(int)[d["unit"]]
+        d["post"] = (d["time"] > 5).astype(int)
+        gdp = 5e11 * np.exp(
+            rng.normal(size=n)[d["unit"]] + 0.02 * d["time"] + rng.normal(0, 0.05, 400)
+        )
+        d["y"] = (
+            rng.normal(size=n)[d["unit"]]
+            + d["treated"] * d["post"]
+            + gdp / 1e12
+            + rng.normal(size=400)
+        )
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            base = TwoWayFixedEffects(vcov_type="hc2_bm").fit(
+                d.assign(gdp=gdp / 1e12),
+                "y",
+                "treated",
+                "post",
+                "unit",
+                covariates=["gdp"],
+            )
+            for divisor in (1.0, 1e24):
+                scaled = TwoWayFixedEffects(vcov_type="hc2_bm").fit(
+                    d.assign(gdp=gdp / divisor),
+                    "y",
+                    "treated",
+                    "post",
+                    "unit",
+                    covariates=["gdp"],
+                )
+                assert scaled.att == pytest.approx(base.att, rel=1e-12)
+                assert scaled.se == pytest.approx(base.se, rel=1e-12)
+                assert scaled.p_value == pytest.approx(base.p_value, rel=1e-11)
+
+    def test_weighted_cr2_bm_invariant_to_covariate_units(self):
+        from diff_diff.linalg import _compute_cr2_bm
+
+        rng = np.random.default_rng(7)
+        n_obs = 200
+        cluster = np.repeat(np.arange(20), 10)
+        X_base = np.column_stack(
+            [
+                np.ones(n_obs),
+                rng.integers(0, 2, n_obs).astype(float),
+                rng.normal(5.0, 1.0, n_obs),
+            ]
+        )
+        w = rng.uniform(0.5, 3.0, n_obs)
+        resid = rng.normal(size=n_obs)
+
+        bread_base = X_base.T @ (X_base * w[:, None])
+        vcov_base, dof_base = _compute_cr2_bm(X_base, resid, cluster, bread_base, weights=w)
+        se_base = np.sqrt(np.diag(vcov_base))
+
+        for scale in (1e-6, 1e12):
+            X_s = X_base.copy()
+            X_s[:, 2] *= scale
+            bread_s = X_s.T @ (X_s * w[:, None])
+            vcov_s, dof_s = _compute_cr2_bm(X_s, resid, cluster, bread_s, weights=w)
+            se_s = np.sqrt(np.diag(vcov_s))
+            assert se_s[1] == pytest.approx(se_base[1], rel=1e-12)
+            assert se_s[2] * scale == pytest.approx(se_base[2], rel=1e-12)
+            assert dof_s[1] == pytest.approx(dof_base[1], rel=1e-11)
+            assert dof_s[2] == pytest.approx(dof_base[2], rel=1e-11)
+
+    @staticmethod
+    def _staggered_panel():
+        rng = np.random.default_rng(0)
+        n = 60
+        d = pd.DataFrame({"unit": np.repeat(np.arange(n), 6), "time": np.tile(np.arange(1, 7), n)})
+        d["born"] = rng.integers(1940, 1996, n)[d["unit"]].astype(float)
+        d["first"] = np.repeat([3, 5, 0], [15, 15, 30])[d["unit"]]
+        effect = (d["first"] > 0) & (d["time"] >= d["first"])
+        d["y"] = rng.normal(size=n)[d["unit"]] + effect + rng.normal(size=len(d))
+        return d
+
+    def test_collinear_covariates_keep_the_p_value(self):
+        # Birth year, its square and cube are almost collinear unless they are centred.
+        d = self._staggered_panel()
+        fits = []
+        for x in (d["born"], (d["born"] - 1967) / 16):
+            frame = d.assign(x1=x, x2=x**2, x3=x**3)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                fits.append(
+                    WooldridgeDiD(vcov_type="hc2_bm").fit(
+                        frame, "y", "unit", "time", "first", exovar=["x1", "x2", "x3"]
+                    )
+                )
+        raw, centred = fits
+        assert raw.se == pytest.approx(centred.se, rel=1e-2)
+        assert raw.p_value == pytest.approx(centred.p_value, rel=5e-2)
+
+    def test_covariate_repeated_by_the_fixed_effects(self):
+        # Age is entry age plus time. The design is singular and rounding decides the df:
+        # no p-value, or the one of the fit without age, but never another one.
+        d = self._staggered_panel()
+        d["age"] = 2020.0 - d["born"] + d["time"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            fit, without = (
+                SunAbraham(vcov_type="hc2_bm").fit(d, "y", "unit", "time", "first", covariates=x)
+                for x in (["age"], None)
+            )
+        assert fit.se == pytest.approx(without.se, rel=1e-6)
+        assert np.isnan(fit.p_value) or fit.p_value == pytest.approx(without.p_value, rel=1e-6)
+
+    @pytest.mark.parametrize("weights", [None, np.ones(16)])
+    def test_singular_design_is_refused(self, weights):
+        """The third column is the sum of the others. Scaling leaves a pivot of -1e-16, not 0."""
+        from diff_diff.linalg import _compute_cr2_bm_contrast_dof, compute_robust_vcov
+
+        u, v = np.tile([-3.0, -3.0, 3.0, 3.0], 4), np.tile([-4.0, 4.0, -4.0, 4.0], 4)
+        x, clusters = np.column_stack([u, v, u + v]), np.repeat(np.arange(4), 4)
+        residuals = np.random.default_rng(0).normal(size=16)
+        with pytest.raises(ValueError, match="rank-deficient"):
+            compute_robust_vcov(
+                x, residuals, cluster_ids=clusters, weights=weights, vcov_type="hc2_bm"
+            )
+        with pytest.warns(UserWarning, match="Satterthwaite DOF"):
+            dof = _compute_cr2_bm_contrast_dof(x, clusters, x.T @ x, np.eye(3), weights=weights)
+        assert np.isnan(dof).all()
+
+    @pytest.mark.parametrize("weighted", [False, True])
+    def test_polynomial_does_not_depend_on_its_center(self, weighted):
+        """The last coefficient of a cubic is the same for the raw and the centered year."""
+        from diff_diff.linalg import _compute_cr2_bm
+
+        rng = np.random.default_rng(0)
+        clusters, born = np.repeat(np.arange(20), 10), rng.integers(1940, 1996, 200).astype(float)
+        weights = np.exp(rng.normal(0, 0.7, 200)) if weighted else None
+        residuals = rng.normal(size=200)
+        found = []
+        for year in (born, born - 1967):
+            x = np.column_stack([np.ones(200), year, year**2, year**3])
+            bread = x.T @ (x if weights is None else x * weights[:, None])
+            vcov, dof = _compute_cr2_bm(x, residuals, clusters, bread, weights=weights)
+            found.append((np.sqrt(vcov[3, 3]), dof[3]))
+        np.testing.assert_allclose(found[0], found[1], rtol=1e-6)
+
+    @pytest.mark.parametrize("weights", [None, np.ones(64)])
+    def test_collinear_covariates_do_not_withhold_the_treatment(self, weights):
+        """Eight identical clusters give 7 degrees of freedom, alone and next to the covariates."""
+        from diff_diff.linalg import _compute_cr2_bm_contrast_dof
+
+        t, x, z = np.tile(np.array(np.meshgrid([0, 1], [-1, 1], [-1, 1])).reshape(3, 8), 8)
+        design = np.column_stack([np.ones(64), t, 1024 * x, 1024 * x + 2.0**-10 * z])
+        clusters, bread = np.repeat(np.arange(8), 8), design.T @ design
+        for contrasts in (np.eye(4), np.eye(4)[:, [1]]):
+            dof = _compute_cr2_bm_contrast_dof(design, clusters, bread, contrasts, weights=weights)
+            np.testing.assert_allclose(dof, 7.0, rtol=1e-6)
+
+    def test_weight_scale_does_not_matter(self):
+        from diff_diff.linalg import _compute_cr2_bm
+
+        # Weights can be populations: 1e8 times as large, the same degrees of freedom.
+        rng = np.random.default_rng(3)
+        clusters = np.repeat(np.arange(20), 6)
+        x = np.column_stack([np.ones(120), rng.normal(size=20)[clusters], rng.normal(size=120)])
+        weights = np.exp(rng.normal(size=20))[clusters]
+        residuals = rng.normal(size=120)
+        reference = None
+        for scale in (1.0, 1e8, 1e-8):
+            w = weights * scale
+            vcov, dof = _compute_cr2_bm(x, residuals, clusters, (x.T * w) @ x, weights=w)
+            reference = reference or (vcov, dof)
+            np.testing.assert_allclose(vcov, reference[0], rtol=1e-10)
+            np.testing.assert_allclose(dof, reference[1], rtol=1e-10)

@@ -2611,7 +2611,8 @@ def _compute_cr2_bm_vcov_and_dof(
     X : ndarray of shape (n, k)
     cluster_ids : ndarray of shape (n,)
     bread_matrix : ndarray of shape (k, k)
-        ``X'WX`` if weighted, ``X'X`` if unweighted.
+        ``X'WX`` if weighted, ``X'X`` if unweighted. Not used: the design is
+        factorized directly, which is more accurate.
     contrasts : ndarray of shape (k, m)
         Each column is a contrast vector for the Satterthwaite DOF. The
         per-coefficient case is recovered with ``contrasts=np.eye(k)``.
@@ -2679,15 +2680,43 @@ def _compute_cr2_bm_vcov_and_dof(
     if contrasts.ndim != 2 or contrasts.shape[0] != k:
         raise ValueError(f"contrasts must have shape (k={k}, m); got {contrasts.shape}")
 
-    try:
-        bread_inv = np.linalg.solve(bread_matrix, np.eye(k))
-    except np.linalg.LinAlgError as e:
-        if "Singular" in str(e):
+    # Work in the orthonormal basis Q of the (root-weighted) design, X = Q R. CR2 and its
+    # degrees of freedom do not depend on the basis, and here nothing is lost to the units of a
+    # covariate (GDP in dollars, #1390) or to covariates that are nearly collinear (a birth
+    # year, its square and cube): X'WX would square the condition number of the design.
+    root = np.sqrt(np.asarray(weights, dtype=np.float64)) if weights is not None else np.ones(n)
+    design = X * root[:, np.newaxis]
+    largest = np.max(np.abs(design), axis=0, initial=0.0)
+    col_scales = np.where(largest > 0, largest, 1.0)
+    col_scales = col_scales * np.maximum(np.linalg.norm(design / col_scales, axis=0), 1.0)
+    design = design / col_scales
+    singular = n < k
+    if not singular:
+        Q, R = np.linalg.qr(design)
+        # The columns have unit length. The first check is cheap, the second is the one the fit uses.
+        if np.min(np.abs(np.diag(R)), initial=1.0) < 1e-5:
+            singular = _detect_rank_deficiency(design)[0] < k
+    if singular:
+        if residuals is not None:
             raise ValueError(
                 "Design matrix is rank-deficient (singular X'X matrix). "
                 "Cannot compute CR2 Bell-McCaffrey variance."
-            ) from e
-        raise
+            )
+        warnings.warn(
+            "Satterthwaite DOF is unreliable because the design matrix is rank-deficient; "
+            "reporting NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return None, np.full(contrasts.shape[1], np.nan)
+    X = Q / root[:, np.newaxis]
+    contrasts = np.linalg.solve(R.T, contrasts / col_scales[:, np.newaxis])
+    # The DOF do not depend on a contrast's size; its fourth power could underflow
+    largest = np.max(np.abs(contrasts), axis=0, initial=0.0)
+    contrasts = contrasts / np.where(largest > 0, largest, 1.0)
+    lengths = np.linalg.norm(contrasts, axis=0)
+    contrasts = contrasts / np.where(lengths > 0, lengths, 1.0)
+    bread_inv = np.eye(k)
 
     # Normalize weights: w_scale = mean(w[w>0]), W_norm = w / w_scale. Following
     # clubSandwich convention, all internal algebra uses M_U = (X' W_norm X)^{-1}
@@ -2777,7 +2806,7 @@ def _compute_cr2_bm_vcov_and_dof(
         if residuals is not None:
             assert cluster_scores is not None
             # Each cluster's influence first, then the square (see the CR1 kernel).
-            influence = cluster_scores @ M_U
+            influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
             vcov = influence.T @ influence
         else:
             vcov = None
@@ -2816,7 +2845,7 @@ def _compute_cr2_bm_vcov_and_dof(
             A_g = A_g_matrices[g]
             adjusted = A_g @ u_g
             cluster_scores[gi] = X[idx_g].T @ (W_norm[idx_g] * adjusted)
-        influence = cluster_scores @ M_U
+        influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
         vcov = influence.T @ influence
     else:
         vcov = None
@@ -2833,7 +2862,6 @@ def _compute_cr2_bm_vcov_and_dof(
         contrasts,
         w_scale=w_scale,
     )
-
     return vcov, dof_vec
 
 
@@ -3027,18 +3055,17 @@ def _cr2_bm_dof_inner(
     #      contrast passed at two scales in one batch would spuriously flag the
     #      smaller copy (‖c‖² differs by the scale²). For `contrasts=eye(k)` every
     #      `‖c‖²=1`, so this is a no-op on the per-coefficient path.
-    #   2. Absolute (single-contrast safe): max|B| < (EPS·n·k·max(bread_scale, 1))².
-    #      Calibrated for the O(1)-scale contrasts estimators pass (per-coef unit
-    #      vectors, the averaging-weight compound contrast).
+    #   2. Absolute (single-contrast safe): max|B|/‖c‖² < (EPS·n·k)².
+    #      The design is orthonormal here, so ‖c‖² is the contrast's variance under
+    #      independent errors and the ratio has no units.
     _EPS = np.finfo(np.float64).eps
     n_obs, k_X = X.shape
-    bread_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
-    abs_noise_floor = (_EPS * n_obs * k_X * max(bread_scale, 1.0)) ** 2
-    abs_degenerate = max_abs_B_arr < abs_noise_floor
+    contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
+    contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
+    abs_noise_floor = (_EPS * n_obs * k_X) ** 2
+    scaled_max_B = max_abs_B_arr / contrast_sq_norm
+    abs_degenerate = scaled_max_B < abs_noise_floor
     if m > 1:
-        contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
-        contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
-        scaled_max_B = max_abs_B_arr / contrast_sq_norm
         max_scaled_overall = float(np.max(scaled_max_B))
         rel_degenerate = (
             scaled_max_B < 1e-10 * max_scaled_overall
@@ -3236,28 +3263,32 @@ def _cr2_bm_dof_inner_weighted(
     # different small-sample DOF on the user-facing surface.
     # The noise-floor detector has two criteria, applied union-wise:
     #   1. Batch-relative: a contrast's max(|P|) < 1e-10 × the largest contrast's
-    #      max(|P|). Useful when computing per-coefficient DOF for an entire design
+    #      max(|P|), both divided by ‖c‖². Useful when computing per-coefficient DOF for an entire design
     #      (`contrasts=np.eye(k)`) — a single noise-floor coefficient stands out.
     #   2. Absolute (single-contrast safe): max(|P|) < eps_floor based on the
-    #      bread matrix scale. Necessary because batch-relative reduces to
+    #      float64 precision. Necessary because batch-relative reduces to
     #      max|P| < 1e-10 × max|P| (i.e. False) for a single contrast, leaving
     #      direct `_compute_cr2_bm_contrast_dof(...)` callers (single contrasts)
-    #      unprotected. The threshold `(EPS × n × k × max(bread_inv_scale, 1))²` covers the
+    #      unprotected. Threshold: `(EPS × n × k)²` covers the
     #      worst-case dgemm accumulation roundoff floor for `H1/H2/H3 @ contrast`
     #      products. CI codex flagged this as P2 (R8 round); regression test in
     #      tests/test_methodology_wls_cr2.py::TestWLSCR2FEDoFNoiseGuard.
     _EPS = np.finfo(np.float64).eps
     n_obs, k_X = X.shape
-    bread_inv_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
-    abs_noise_floor = (_EPS * n_obs * k_X * max(bread_inv_scale, 1.0)) ** 2
+    contrast_sq_norm = np.einsum("ij,ij->j", contrasts, contrasts)
+    contrast_sq_norm = np.where(contrast_sq_norm > 0, contrast_sq_norm, 1.0)
+    # P shrinks with 1 / w_scale. Without it, both sides have no units.
+    max_abs_P_arr = max_abs_P_arr * w_scale
+    abs_noise_floor = (_EPS * n_obs * k_X) ** 2
+    scaled_max_P = max_abs_P_arr / contrast_sq_norm
 
     if m > 1:
-        max_P_overall = float(np.max(max_abs_P_arr))
+        max_P_overall = float(np.max(scaled_max_P))
         relative_floor = 1e-10 * max_P_overall if max_P_overall > 0 else 0.0
     else:
         relative_floor = 0.0
     noise_floor = max(relative_floor, abs_noise_floor)
-    degenerate = max_abs_P_arr < noise_floor
+    degenerate = scaled_max_P < noise_floor
     n_degenerate = int(np.sum(degenerate))
     if n_degenerate > 0:
         dof_vec[degenerate] = np.nan
