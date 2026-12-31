@@ -228,7 +228,8 @@ class TestStoredStandardIntervals:
         drawn = sorted(_drawn(_honest(fit), backend)["standard"])
         rows = fit.event_study_effects
         rebuilt = [rows[h]["effect"] - 1.959964 * rows[h]["se"] for h in rows]
-        assert max(abs(lo - r) for (_, lo, _), r in zip(drawn, rebuilt)) > 0.02
+        # The stored intervals are t intervals; with 80 groups they are a little wider.
+        assert all(lo < r - 1e-3 for (_, lo, _), r in zip(drawn, rebuilt))
         assert [d[1:] for d in drawn] == [pytest.approx(rows[h]["conf_int"]) for h in rows]
 
     def test_withheld_intervals_are_not_drawn(self, backend):

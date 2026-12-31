@@ -879,7 +879,9 @@ class BusinessReport:
             ):
                 breakdown_M = sens_section.get("breakdown_M")
 
+        withheld = getattr(self._results, "_inference_withheld_reason", None)
         return {
+            **({} if withheld is None else {"inference_withheld_reason": withheld}),
             "effect": att,
             "se": se,
             "ci_lower": ci[0] if ci else None,
@@ -1184,6 +1186,7 @@ def _lift_pre_trends(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         # field whitelist.
         "pre_period_source": pt.get("pre_period_source"),
         "reason": pt.get("reason"),
+        **({"withheld_reason": pt["withheld_reason"]} if pt.get("withheld_reason") else {}),
         # Carry the denominator df through when the survey F-reference
         # branch was used so BR consumers can flag the finite-sample
         # correction without re-consulting the DR schema (round-28 P3
@@ -1919,6 +1922,19 @@ def _build_caveats(
             }
         )
 
+    withheld = headline.get("inference_withheld_reason")
+    if withheld:
+        caveats.append(
+            {
+                "severity": "warning",
+                "topic": "inference_withheld",
+                "message": (
+                    f"The headline has no standard error, p-value or confidence "
+                    f"interval: {withheld}. This is not evidence that there is no effect."
+                ),
+            }
+        )
+
     # Alpha override could not be honored (bootstrap / finite-df inference).
     alpha_override_msg = headline.get("alpha_override_caveat")
     if isinstance(alpha_override_msg, str) and alpha_override_msg:
@@ -2565,7 +2581,12 @@ def _render_headline_sentence(schema: Dict[str, Any]) -> str:
         # undefined. Replace the CI clause with an explicit marker so
         # downstream prose does not claim a confidence interval that
         # is not actually available.
-        ci_str = " (inference unavailable: confidence interval is undefined for this fit)"
+        withheld = h.get("inference_withheld_reason")
+        ci_str = (
+            f" (inference unavailable: no standard error, p-value or confidence interval, as {withheld})"
+            if withheld
+            else " (inference unavailable: confidence interval is undefined for this fit)"
+        )
     by_clause = f" by {magnitude}" if effect != 0 else ""
     # Round-1 BR/DR canonical-validation (2026-04-19): Python's
     # ``str.capitalize()`` lowercases everything except the first
@@ -2762,6 +2783,12 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                         f"The pre-trends test is inconclusive on this fit: {pt['reason']} "
                         "Treat parallel trends as "
                         "unassessed rather than supported."
+                    )
+                elif pt.get("withheld_reason"):
+                    sentences.append(
+                        f"The pre-trends test is inconclusive on this fit: pre-period "
+                        f"effects have no standard error. {pt['withheld_reason']}. Treat "
+                        "parallel trends as unassessed rather than supported."
                     )
                 elif isinstance(n_dropped, int) and n_dropped > 0:
                     rows_word = "row" if n_dropped == 1 else "rows"

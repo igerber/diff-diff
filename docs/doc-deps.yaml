@@ -504,6 +504,9 @@ sources:
         section: "ChaisemartinDHaultfoeuille"
         type: methodology
         note: "Single source of truth for dCDH methodology, equations, deviations from R, and edge cases"
+      - path: docs/methodology/REPORTING.md
+        type: methodology
+        note: "How the reports state a withheld standard error (inference_notes)"
       - path: docs/api/chaisemartin_dhaultfoeuille.rst
         type: api_reference
       - path: README.md

@@ -25,6 +25,7 @@ References
 
 from __future__ import annotations
 
+import textwrap
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Tuple, Union
 
@@ -53,6 +54,13 @@ __all__ = [
     "DCDHBootstrapResults",
 ]
 
+# For the warning and the summary of a fit that withholds standard errors.
+_WITHHELD_PARTS_RULE = (
+    "A normalized effect has no standard error when its horizon has none, a cumulated "
+    "trends_linear effect when any of its components has none. The cost-benefit delta and "
+    "the effects by path are judged on their own variance."
+)
+
 
 @dataclass
 class DCDHBootstrapResults:
@@ -74,9 +82,9 @@ class DCDHBootstrapResults:
     ``event_study_ses/cis/p_values[1]``, with ``bootstrap_distribution``
     ``None``); and the cost-benefit ``delta`` when ``L_max >= 2``. The
     ``delta`` draws are ``sum_l w_l * draw_l`` over the shared-multiplier
-    per-horizon draws, summarized like every other target: percentile CI and
-    p-value, or in survey fits a t interval around the estimate with the
-    effect's Satterthwaite degrees of freedom. Under ``trends_linear`` with ``L_max >= 2``
+    per-horizon draws, summarized like every other target: the standard
+    error is that of the draws, and the interval and p-value are those of a t
+    distribution with the effect's Satterthwaite degrees of freedom. Under ``trends_linear`` with ``L_max >= 2``
     (no ``delta`` headline) they stay on ``DID_M``; at ``L_max=1`` they
     describe ``DID_1`` as above.
 
@@ -103,9 +111,9 @@ class DCDHBootstrapResults:
         Bootstrap standard error of the headline named by
         ``overall_target``.
     overall_ci : tuple of float
-        Percentile bootstrap confidence interval of that headline.
+        Confidence interval of that headline: t, from ``overall_se``.
     overall_p_value : float
-        Percentile bootstrap p-value of that headline.
+        p-value of that headline: t, from ``overall_se``.
     joiners_se : float, optional
         Bootstrap SE for joiners-only ``DID_+`` (``None`` if no joiners).
         With ``trends_nonparam``, ``DID_M``, ``DID_+`` and ``DID_-`` ignore
@@ -179,17 +187,14 @@ class DCDHBootstrapResults:
     placebo_horizon_ses: Optional[Dict[int, float]] = field(default=None, repr=False)
     placebo_horizon_cis: Optional[Dict[int, Tuple[float, float]]] = field(default=None, repr=False)
     placebo_horizon_p_values: Optional[Dict[int, float]] = field(default=None, repr=False)
-    # Critical value of the simultaneous band: the quantile of the bootstrap
-    # maximum (sup-t), or with a survey design Bonferroni's t quantile
+    # Critical value of the simultaneous band: Bonferroni's t quantile
     # (``sup_t_bands`` on the main results).
     cband_crit_value: Optional[float] = None
 
     # --- Phase 3: per-path bootstrap (by_path) ---
     # Keyed by path tuple -> horizon -> scalar/pair. Populated only when
-    # by_path + n_bootstrap > 0 is active; `None` otherwise. Percentile
-    # CI + percentile p-value per library Round-10 convention; caller
-    # (fit()) propagates these to path_effects[path]["horizons"][l]
-    # directly and computes a SE-derived t-stat via `safe_inference`.
+    # by_path + n_bootstrap > 0 is active; `None` otherwise. The same
+    # values as in path_effects[path]["horizons"][l].
     path_ses: Optional[Dict[Tuple[int, ...], Dict[int, float]]] = field(default=None, repr=False)
     path_cis: Optional[Dict[Tuple[int, ...], Dict[int, Tuple[float, float]]]] = field(
         default=None, repr=False
@@ -215,16 +220,10 @@ class DCDHBootstrapResults:
         default=None, repr=False
     )
 
-    # --- Phase 3: per-path joint sup-t critical values (by_path + n_bootstrap > 0) ---
-    # Per-path sup-t simultaneous-band critical value `c_p =
-    # quantile(max_l |t_l|, 1-alpha)` from a fresh shared-weights
-    # multiplier-bootstrap draw per path. Naming parity with the OVERALL
-    # `cband_crit_value` scalar at line 131 (singular -> plural since one
-    # crit per path). Gates: a path appears only when (>=2 valid horizons
-    # with finite bootstrap SE > 0) AND (a strict majority — more than
-    # 50% — of sup-t draws are finite); paths failing either gate are
-    # absent from the dict. `None` when bootstrap didn't run; empty dict
-    # when ran but no path passed both gates.
+    # --- Phase 3: per-path simultaneous bands (by_path + n_bootstrap > 0) ---
+    # Bonferroni's critical value per path, and the number of horizons in the
+    # band. A path with fewer than 2 horizons with a standard error is absent.
+    # `None` when bootstrap didn't run; empty dict when no path has a band.
     path_cband_crit_values: Optional[Dict[Tuple[int, ...], float]] = field(default=None, repr=False)
     path_cband_n_valid_horizons: Optional[Dict[Tuple[int, ...], int]] = field(
         default=None, repr=False
@@ -291,16 +290,25 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     **Inference by mode.** With ``n_bootstrap=0`` (the default), the
     ``p_value`` / ``conf_int`` fields (and the joiners/leavers analogues)
-    come from the cohort-recentered analytical SE, with a normal reference
-    on plain fits. With ``n_bootstrap > 0`` they hold
-    *percentile-based bootstrap inference* from the multiplier bootstrap.
-    Survey fits use a t reference with the Satterthwaite degrees of freedom
-    of each effect (``event_study_df``; ``aggregate("simple").df`` for the
-    headline) on every route, with the bootstrap's SE when there is one.
-    Effects that rest mostly on cohorts within a single PSU have a NaN SE
-    and no inference there, and the fit warns. ``t_stat`` is always
-    computed from the SE, since percentile bootstrap does not define an
-    alternative t-stat. The headline depends on ``L_max``:
+    come from the cohort-recentered analytical SE; with ``n_bootstrap > 0``
+    from the SE of the multiplier bootstrap. Both use a t reference with the
+    Satterthwaite degrees of freedom of each effect (``event_study_df``;
+    ``aggregate("simple").df`` for the headline).
+
+    **Withheld inference.** A group that is the only one of its cohort (same
+    first-period treatment, same date and direction of the first change) to
+    contribute to an effect does not show how much it varies. When such groups carry more than
+    20% of the variance of an effect (with a survey design: cohorts within a
+    single PSU), its SE, ``t_stat``, ``p_value`` and ``conf_int`` are NaN,
+    and the estimate is kept. A normalized effect is withheld with its
+    horizon, and a cumulated ``trends_linear`` effect with any of its
+    components. The cost-benefit ``delta`` and the effects by path are judged
+    on their own variance, so ``delta`` can have an SE although one of its
+    horizons has none; ``summary()`` then says so. The fit warns,
+    ``inference_notes`` and the ``"inference_note"`` of each such result row
+    say why, and so do ``summary()``, ``to_dataframe()`` and the reports.
+
+    The headline depends on ``L_max``:
 
     - ``L_max=None``: ``DID_M``, with the joiners (``DID_+``) and leavers
       (``DID_-``) decomposition.
@@ -493,18 +501,17 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         per-period ``DID_M`` path.
     event_study_df : dict, optional
         Inference degrees-of-freedom PROVENANCE for the event-study and
-        placebo surfaces of survey fits, by horizon (placebo lags negative):
-        the smaller of the design's degrees of freedom and the Satterthwaite
-        degrees of freedom of the effect, which every route uses, bootstrap
-        standard errors included. A row without entry has no inference:
+        placebo surfaces, by horizon (placebo lags negative): the
+        Satterthwaite degrees of freedom of the effect, or with a survey
+        design those of the design when smaller. Every route uses them,
+        bootstrap standard errors included. With few they make intervals very
+        wide: the 95% critical value is 12.7 at 1 and 4.3 at 2. A row without entry has no inference:
         it has no estimate or standard error (its degrees of freedom are
         unknown or its inference is withheld, for example), or the design has
         no degrees of freedom (the standard error can be finite). An entry
         does not imply inference: a row with zero variance (a census) has one
         if the design has degrees of freedom. The dict is empty when no row
         has an entry.
-        ``None`` without a survey design: normal theory, or bootstrap
-        percentiles.
     normalized_effects : dict, optional
         Normalized estimator ``DID^n_l``. Populated when ``L_max >= 1``.
     cost_benefit_delta : dict, optional
@@ -530,19 +537,16 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         Simultaneous confidence-band metadata for the OVERALL
         event-study surface. Holds ``{"crit_value": float, "alpha":
         float, "n_bootstrap": int, "method": str}``. ``method`` is
-        ``"multiplier_bootstrap"`` (sup-t: the critical value is the
-        ``1 - alpha`` quantile of the bootstrap maximum) or, with
-        ``survey_design``, ``"bonferroni"`` (the t quantile at
+        ``"bonferroni"``: the critical value is the t quantile at
         ``alpha / (2 m)`` for the ``m`` horizons in the band, with the
         smallest of their degrees of freedom; the bootstrap supplies the
-        standard errors only). Populated when
-        ``n_bootstrap > 0`` AND there are at least 2 valid horizons
-        with finite bootstrap SE > 0 AND a strict majority (more than
-        50%) of sup-t draws are finite. The band itself is written
-        per-horizon as
-        ``cband_conf_int`` on ``event_study_effects[l]``. ``None``
-        otherwise. Python-only library extension; R
-        ``did_multiplegt_dyn`` provides no joint / sup-t bands.
+        standard errors only. (Results saved by earlier versions can hold
+        ``"multiplier_bootstrap"``, the quantile of the bootstrap maximum.)
+        Populated when ``n_bootstrap > 0`` and at least 2 horizons have a
+        finite SE > 0. The band itself is written per horizon as
+        ``cband_conf_int`` on ``event_study_effects[l]``; a horizon without
+        an SE has none. ``None`` otherwise. Python-only library extension; R
+        ``did_multiplegt_dyn`` provides no simultaneous bands.
     covariate_residuals : pd.DataFrame, optional
         ``DID^X`` first-stage diagnostics: per-baseline ``theta_hat``,
         ``n_obs``, and ``r_squared``. Populated when ``covariates`` is set.
@@ -551,7 +555,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         horizon. Populated when ``trends_linear=True``. The SE is that of
         the summed scores of horizons ``1..l`` over the switchers of ``l``
         (NaN when one of these horizons has none); with ``n_bootstrap > 0``
-        it is the bootstrap SE, with a normal (survey fits: t) interval.
+        it is the bootstrap SE.
     heterogeneity_effects : dict, optional
         Per-horizon heterogeneity test results ``beta^{het}_l``.
         Populated when ``heterogeneity`` is set.
@@ -622,7 +626,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         in ``summary()``. See the ``by_path`` Note in
         the Methodology Registry, *ChaisemartinDHaultfoeuille* section ("Per-path linear-trends DID^{fd}").
     path_sup_t_bands : dict, optional
-        Per-path joint sup-t simultaneous-band metadata, keyed by
+        Per-path simultaneous-band metadata (as ``sup_t_bands``), keyed by
         observed treatment trajectory (tuple of int). Each entry holds
         ``{"crit_value": float, "alpha": float, "n_bootstrap": int,
         "method": str, "n_valid_horizons": int}``. Populated when
@@ -634,17 +638,13 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         ``to_dataframe(level="by_path")``. Empty-state contract:
         ``None`` when not requested (no bootstrap, or both ``by_path``
         and ``paths_of_interest`` are ``None``); ``{}`` when requested
-        but no path passed both gates (``>=2``
-        valid horizons with finite bootstrap SE ``> 0`` AND a strict
-        majority — more than 50% — of finite sup-t draws). Bands
+        but no path has 2 horizons with a finite SE ``> 0``. Bands
         cover joint inference WITHIN a
         single path across horizons; they do NOT provide simultaneous
         coverage across paths. Inherits the cross-path cohort-sharing
-        SE deviation from R documented for ``path_effects`` (the
-        bootstrap SE used as the t-stat denominator carries the same
-        deviation). Python-only library extension; R
-        ``did_multiplegt_dyn`` provides no joint / sup-t bands at any
-        surface. See the ``by_path`` per-path joint sup-t bands Note in
+        SE deviation from R documented for ``path_effects``. Python-only
+        library extension; R ``did_multiplegt_dyn`` provides no
+        simultaneous bands. See the ``by_path`` per-path bands Note in
         the Methodology Registry, *ChaisemartinDHaultfoeuille* section.
     honest_did_results : HonestDiDResults, optional
         HonestDiD sensitivity analysis bounds (Rambachan & Roth 2023).
@@ -661,6 +661,10 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         produce survey-aware critical values.
     bootstrap_results : DCDHBootstrapResults, optional
         Bootstrap inference results when ``n_bootstrap > 0``.
+    inference_notes : dict, optional
+        Why the inference of an effect is withheld, by the name of the effect
+        (``"horizon 2"``, ``"placebo lag 1"``, ``"the cost-benefit delta"``).
+        ``None`` when nothing is withheld.
     """
 
     # --- Core: DID_M aggregate ---
@@ -782,7 +786,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     path_cumulated_event_study: Optional[Dict[Tuple[int, ...], Dict[int, Dict[str, Any]]]] = field(
         default=None, repr=False
     )
-    # Per-path joint sup-t simultaneous-band metadata. Keyed by path
+    # Per-path simultaneous-band metadata. Keyed by path
     # tuple; each entry holds `{"crit_value", "alpha", "n_bootstrap",
     # "method", "n_valid_horizons"}`. Populated when EITHER `by_path` is
     # a positive int OR `paths_of_interest` is non-empty AND
@@ -793,8 +797,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     # `chaisemartin_dhaultfoeuille.py::fit`). Empty-state contract:
     # `None` when not requested (no bootstrap, or both `by_path` and
     # `paths_of_interest` are `None`); `{}` when requested but no path
-    # passed both gates (>=2 valid horizons AND a strict majority — more
-    # than 50% — of finite sup-t draws). The bands cover joint inference
+    # has 2 horizons with a standard error. The bands cover joint inference
     # WITHIN a single path across horizons; they do NOT provide
     # simultaneous coverage across paths.
     path_sup_t_bands: Optional[Dict[Tuple[int, ...], Dict[str, Any]]] = field(
@@ -809,14 +812,15 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
 
     # event_study_df (spec section 5, row M-092): the inference df that each
     # stored event-study AND placebo row's ``safe_inference`` received, keyed
-    # by horizon. A dict because the effects of a survey fit differ in their
-    # Satterthwaite df; None without a survey design. Results pickled before
-    # that hold one scalar.
+    # by horizon. A dict because the effects differ in their Satterthwaite df.
+    # Results of earlier versions can hold one scalar, or None (normal theory
+    # or bootstrap percentiles).
     # Declared LAST so every pre-existing field keeps its positional index
     # in the generated __init__ (the constructor signature is public API).
     event_study_df: Optional[Union[float, Dict[int, float]]] = field(default=None, repr=False)
-    # The df of the headline row, in survey fits.
+    # The df of the headline row; None in results of earlier versions.
     _overall_df: Optional[float] = field(default=None, repr=False)
+    inference_notes: Optional[Dict[str, str]] = field(default=None, repr=False)
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles: the ``groups`` -> ``units`` rename and the
@@ -847,18 +851,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     def _overall_inference_df(self) -> float:
         """The df the STORED overall p-value/CI actually used (NaN = none).
 
-        Deliberately NOT the ``event_study_df`` channel alone: that
-        provenance is cleared under bootstrap. Resolution:
-
-        - survey fits -> the df of the headline effect;
-        - a percentile-bootstrap headline (``DID_M`` / ``DID_1``, or the
-          ``L_max >= 2`` delta when ``bootstrap_results.overall_target ==
-          "delta"``) -> NaN (no df);
-        - analytical paths -> ``event_study_df`` when recorded, else the
-          post-fit-refreshed ``survey_metadata.df_survey``, else NaN
-          (z-inference). This includes results pickled before
-          ``overall_target`` existed, whose bootstrapped delta kept
-          analytical ``safe_inference``.
+        The df of the headline effect. Results of earlier versions do not store
+        it: a percentile-bootstrap headline has none (NaN); otherwise it is a
+        scalar ``event_study_df`` or ``survey_metadata.df_survey``, else NaN
+        (z-inference), also for a bootstrapped delta from before
+        ``overall_target`` existed.
         """
         if self._overall_df is not None:
             return float(self._overall_df)
@@ -1038,8 +1035,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             Accepted for signature uniformity. The stored intervals were
             computed at fit time; a value different from the stored
             ``alpha`` raises ValueError rather than silently recomputing
-            or relabeling (bootstrap percentile intervals cannot be
-            reconstructed from the reported SE). Re-fit at the desired
+            or relabeling. Re-fit at the desired
             alpha instead.
 
         Returns
@@ -1144,6 +1140,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 f"{_fmt_float(self.conf_int[1])}]",
             ]
         )
+        self._render_inference_notes(lines, width)
 
         cv = self.coef_var
         if np.isfinite(cv):
@@ -1165,8 +1162,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
         # Footer labeling is keyed off what the displayed fields actually
         # are — with the bootstrap-contract NaN-on-invalid fix on the fit()
         # side, ``self.se`` is NaN when the bootstrap produced
-        # non-finite output, so the "multiplier-bootstrap percentile
-        # inference" claim correctly fires only when the displayed overall
+        # non-finite output, so the note on the source of the headline
+        # inference fires only when the displayed overall
         # SE / p-value / CI were actually populated from finite bootstrap
         # output. The event-study fallback branch also checks that at
         # least one horizon has a finite SE before claiming bootstrap was
@@ -1263,7 +1260,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             if path_placebo_has_finite_bootstrap_se:
                 live_targets.append("per-path placebo")
             if path_sup_t_has_finite_crit:
-                live_targets.append("per-path sup-t")
+                live_targets.append("per-path band")
             lines.append(
                 f"Note: bootstrap ({self.bootstrap_results.n_bootstrap} iterations) "
                 f"produced non-finite SE on the overall/event-study target; "
@@ -1289,8 +1286,11 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 )
                 lines.append("      see the Methodology Registry.")
             else:
+                # Results migrated from earlier versions hold normal intervals.
+                law = "t" if np.isfinite(self._overall_inference_df()) else "normal"
                 lines.append(
-                    f"Note: analytical CI for {overall_row_label}; see the Methodology Registry"
+                    f"Note: analytical CI for {overall_row_label} ({law} distribution); "
+                    f"see the Methodology Registry"
                 )
                 lines.append("      for its variance method and the scope of its coverage results.")
         lines.append("")
@@ -1496,6 +1496,70 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     # ------------------------------------------------------------------
     # Summary section helpers (Phase 3 blocks)
     # ------------------------------------------------------------------
+
+    def _render_inference_notes(self, lines: List[str], width: int) -> None:
+        """Which standard errors are withheld, and why."""
+        # Results of earlier versions do not have the attribute.
+        notes = getattr(self, "inference_notes", None)
+        if not notes:
+            return
+        lines.extend(["", "Standard errors not available (NaN):"])
+        by_reason: Dict[str, List[str]] = {}
+        for label, reason in notes.items():
+            by_reason.setdefault(reason, []).append(label)
+        for reason, labels in by_reason.items():
+            lines.extend(
+                textwrap.wrap(
+                    f"{', '.join(labels)}: {reason}",
+                    width,
+                    initial_indent="  ",
+                    subsequent_indent="    ",
+                )
+            )
+        if any("% of its variance" in reason for reason in notes.values()):
+            lines.extend(
+                textwrap.wrap(
+                    ("" if self.L_max is None else f"{_WITHHELD_PARTS_RULE} ")
+                    + "The estimates are unaffected. What helps: more groups per cohort, "
+                    "coarser adoption dates, or more comparison groups.",
+                    width,
+                    initial_indent="  ",
+                    subsequent_indent="  ",
+                )
+            )
+        lines.extend(
+            textwrap.wrap(
+                self._delta_parts_note(), width, initial_indent="  ", subsequent_indent="  "
+            )
+        )
+
+    def _delta_parts_note(self) -> str:
+        """Says that ``delta`` has a standard error although horizons in it
+        have none; empty when that is not so."""
+        weights = (self.cost_benefit_delta or {}).get("weights") or {}
+        rows = self.event_study_effects or {}
+        # The weights are per unit of dose; their shares do not depend on it.
+        total = sum(weights.values())
+        parts = [
+            f"horizon {k} ({w / total:.1%} of the weights)"
+            for k, w in sorted(weights.items())
+            if w > 0 and k in rows and not np.isfinite(rows[k]["se"])
+        ]
+        if not parts or (self.L_max or 0) < 2 or not np.isfinite(self.se):
+            return ""
+        lone = (
+            "groups that are the only one of their cohort to contribute"
+            if self.survey_metadata is None
+            else "cohorts that lie in a single survey PSU"
+        )
+        return (
+            f"The cost-benefit delta has a standard error although it includes "
+            f"{', '.join(parts)} without one. It passed the 20% check on the part that comes "
+            f"from {lone}. The check takes all groups as equally variable and does not count "
+            f"the covariance of this part with the rest, so the share of the full variance can "
+            f"be above 20%. The standard error can miss this part, and is too small if these "
+            f"groups vary much more than the others."
+        )
 
     def _render_covariate_section(self, lines: List[str], width: int, thin: str) -> None:
         if self.covariate_residuals is None:
@@ -1739,14 +1803,14 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                                 het["p_value"],
                             )
                         )
-            # Per-path joint sup-t critical value (when populated).
-            # Mirrors the OVERALL sup-t crit print at line ~1019.
+            # Critical value of the path's simultaneous band, as for all switchers.
             if self.path_sup_t_bands is not None and path in self.path_sup_t_bands:
                 crit_p = self.path_sup_t_bands[path].get("crit_value", np.nan)
                 if np.isfinite(crit_p):
                     conf_level = _coverage_pct(self.alpha)
+                    bonferroni = self.path_sup_t_bands[path].get("method") == "bonferroni"
                     lines.append(
-                        f"  Sup-t critical value: {crit_p:.4f} "
+                        f"  {'Bonferroni' if bonferroni else 'Sup-t'} critical value: {crit_p:.4f} "
                         f"(simultaneous {conf_level}% bands)"
                     )
             lines.extend([thin])
@@ -1880,9 +1944,9 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
               ``het_conf_int_upper``. The ``horizon`` column takes
               negative ints for placebo rows when ``placebo=True``. The
               ``cband_*`` columns mirror the OVERALL
-              ``level="event_study"`` schema (joint sup-t simultaneous
+              ``level="event_study"`` schema (simultaneous
               bands); they are populated for positive-horizon rows of
-              paths with a finite per-path sup-t crit (``n_bootstrap >
+              paths with a band (``n_bootstrap >
               0``) and NaN otherwise (placebo rows, unbanded paths, or
               the requested-but-empty fallback DataFrame). The
               ``cumulated_*`` columns mirror the global
@@ -1907,11 +1971,49 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
               when ``survey_design + placebo + heterogeneity`` are
               co-set). Always-present, NaN-when-None — same convention
               as ``cband_*`` and ``cumulated_*``.
+            When a fit withholds standard errors (``inference_notes``), the
+            tables of effects get a column ``inference_note`` that says why.
+            ``"event_study"`` keeps its pinned columns and has the reasons, by
+            event time, in ``attrs["inference_notes"]``.
 
         Returns
         -------
         pd.DataFrame
         """
+        table = self._level_table(level)
+        notes = self._level_notes(level)
+        if any(notes):
+            table["inference_note"] = pd.Series(notes, index=table.index, dtype=object)
+        return table
+
+    def _level_notes(self, level: str) -> List[Optional[str]]:
+        """Why the inference of each row of a table is withheld, if it is."""
+
+        def of(rows: Optional[Dict[int, Dict[str, Any]]]) -> List[Optional[str]]:
+            return [row.get("inference_note") for _, row in sorted((rows or {}).items())]
+
+        named = getattr(self, "inference_notes", None) or {}
+        if level in ("overall", "joiners_leavers"):
+            # DID_+ and DID_- are only reported with DID_M as the headline.
+            parts = ("DID_+", "DID_-") if level == "joiners_leavers" else ()
+            return [self._inference_withheld_reason, *(named.get(part) for part in parts)]
+        if level == "normalized":
+            return of(self.normalized_effects)
+        if level == "linear_trends":
+            return of(self.linear_trends_effects)
+        if level == "by_path":
+            notes: List[Optional[str]] = []
+            for path, data in (self.path_effects or {}).items():
+                notes += of((self.path_placebo_event_study or {}).get(path))
+                cumulated = of((self.path_cumulated_event_study or {}).get(path))
+                for i, note in enumerate(of(data.get("horizons"))):
+                    of_sum = cumulated[i] if cumulated else None
+                    both = [note, of_sum and f"cumulated effect: {of_sum}"]
+                    notes.append("; ".join(x for x in both if x) or None)
+            return notes
+        return []
+
+    def _level_table(self, level: str) -> pd.DataFrame:
         if level == "overall":
             return pd.DataFrame(
                 [
@@ -2158,10 +2260,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 )
                 for lag_key in sorted(placebo_horizons.keys()):
                     ph_entry = placebo_horizons[lag_key]
-                    # Placebos do not get joint sup-t bands in this
-                    # release (only positive event-study horizons do —
-                    # mirrors OVERALL placebo / event-study sup-t
-                    # convention). Emit NaN cband columns for schema
+                    # Placebos do not get simultaneous bands (only
+                    # positive horizons do, as for all switchers). Emit NaN cband columns for schema
                     # parity with the OVERALL level="event_study" table.
                     # Placebo + cumulated is also NaN: there is no per-
                     # path placebo cumulation surface (placebo under
@@ -2204,7 +2304,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                     )
                 for l_h in sorted(horizons.keys()):
                     h_entry = horizons[l_h]
-                    # Per-path joint sup-t band (when populated) mirrors
+                    # Per-path simultaneous band (when populated) mirrors
                     # OVERALL `level="event_study"` cband emission. Absent
                     # key / missing path entry -> NaN columns. Pinned at
                     # `TestByPathSupTBands::test_path_sup_t_to_dataframe_emits_cband_columns`.

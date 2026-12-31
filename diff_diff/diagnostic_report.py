@@ -1990,8 +1990,10 @@ class DiagnosticReport:
         # quote it and stakeholders see an explicit "PT could not be
         # assessed" warning rather than a silent PT-absent narrative.
         if n_dropped_undefined > 0:
+            withheld = _withheld_placebo_reason(r)
             return _mark_derived(
                 {
+                    **({"withheld_reason": withheld} if withheld else {}),
                     "status": "ran",
                     "method": "inconclusive",
                     "joint_p_value": None,
@@ -2001,7 +2003,10 @@ class DiagnosticReport:
                     "n_dropped_undefined": n_dropped_undefined,
                     "verdict": "inconclusive",
                     "reason": (
-                        f"{n_dropped_undefined} pre-period coefficient(s) "
+                        f"No standard error is available for pre-period coefficients, "
+                        f"so the joint PT test is inconclusive on this fit. {withheld}."
+                        if withheld
+                        else f"{n_dropped_undefined} pre-period coefficient(s) "
                         "have undefined inference (non-finite effect / SE or "
                         "SE <= 0). Per the safe-inference contract, this "
                         "yields NaN downstream; the joint PT test is "
@@ -4234,7 +4239,7 @@ class DiagnosticReport:
         if extracted is None:
             return None
         name, value, se, p, ci, alpha = extracted
-        return {
+        headline: Dict[str, Any] = {
             "name": name,
             "value": value,
             "se": se,
@@ -4242,11 +4247,30 @@ class DiagnosticReport:
             "conf_int": ci,
             "alpha": alpha,
         }
+        reason = getattr(self._results, "_inference_withheld_reason", None)
+        if reason is not None:
+            headline["inference_withheld_reason"] = reason
+        return headline
 
 
 # ---------------------------------------------------------------------------
 # Helpers (module-private)
 # ---------------------------------------------------------------------------
+def _withheld_placebo_reason(results: Any) -> Optional[str]:
+    """Why dCDH placebos have no standard error, by lag; None if none is withheld."""
+    lags_by_note: Dict[str, List[int]] = {}
+    for lag, row in sorted((getattr(results, "placebo_event_study", None) or {}).items()):
+        if isinstance(row, dict) and "inference_note" in row:
+            lags_by_note.setdefault(row["inference_note"], []).append(-lag)
+    return (
+        "; ".join(
+            f"Placebo lag {', '.join(map(str, sorted(lags)))}: {note}"
+            for note, lags in lags_by_note.items()
+        )
+        or None
+    )
+
+
 def _extract_scalar_headline(
     results: Any,
     fallback_alpha: float = 0.05,
@@ -5479,6 +5503,11 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
         sentences.append(
             f"On {est}, {treatment} {direction} {outcome} by {val:.3g}{ci_str}{p_str}."
         )
+        withheld = headline.get("inference_withheld_reason") if isinstance(headline, dict) else None
+        if withheld:
+            sentences.append(
+                f"No standard error, p-value or confidence interval is available: {withheld}."
+            )
 
     # Sentence 2: name the target parameter (BR/DR gap #6). Rendered
     # right after the headline so the reader sees what the scalar
@@ -5634,6 +5663,12 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                 if method == "slope_difference" and pt.get("reason"):
                     sentences.append(
                         f"Pre-trends is inconclusive on this fit: {pt['reason']} "
+                        "Treat parallel trends as unassessed."
+                    )
+                elif pt.get("withheld_reason"):
+                    sentences.append(
+                        f"Pre-trends is inconclusive on this fit: pre-period effects have "
+                        f"no standard error. {pt['withheld_reason']}. "
                         "Treat parallel trends as unassessed."
                     )
                 elif isinstance(n_dropped, int) and n_dropped > 0:
@@ -5800,6 +5835,11 @@ def _render_dr_full_report(results: "DiagnosticReportResults") -> str:
                 f"{headline.get('value')} "
                 f"(SE {headline.get('se')}, p = {headline.get('p_value')})"
             )
+            if headline.get("inference_withheld_reason"):
+                lines.append("")
+                lines.append(
+                    f"No standard error is available: {headline['inference_withheld_reason']}."
+                )
     lines.append("")
 
     # BR/DR gap #6: target-parameter section between headline metadata

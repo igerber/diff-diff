@@ -92,6 +92,8 @@ class BaseResults:
     # Its kind: "lone side", "slopes" (not identified) or "variance" (negative). A larger sample
     # can cure the first two.
     _withheld_for: str = "lone side"
+    # On an event-study surface: the same per event time.
+    _inference_notes: Optional[Dict[Any, str]] = None
 
 
 # Family-wide non-staggered override for _require_fit_alpha: the staggered
@@ -690,6 +692,9 @@ class EventStudyResults(BaseResults):
         # calendar on pandas >= 2, keeps the native dtype.
         if _PANDAS_LT_2 and any(_in_repeated_hour(x) for x in self.event_time):
             frame["event_time"] = pd.Series(self.event_time, dtype=object, index=frame.index)
+        if self._inference_notes:
+            # The columns are pinned.
+            frame.attrs["inference_notes"] = dict(self._inference_notes)
         return frame
 
     def to_dict(self) -> Dict[str, Any]:
@@ -806,6 +811,8 @@ class EventStudyResults(BaseResults):
                 f"{self.t_stat[i]:>8.3f} {self.p_value[i]:>8.3f} "
                 f"[{self.conf_int_lower[i]:>9.4f}, {self.conf_int_upper[i]:>9.4f}]"
             )
+        for h, note in (self._inference_notes or {}).items():
+            lines.append(f"No standard error at {h}: {note}.")
         lines.append("=" * 78)
         return "\n".join(lines)
 
@@ -1664,7 +1671,7 @@ def _from_dcdh(results: Any) -> EventStudyResults:
     dcdh_n_kind = "groups" if (l_max is not None and l_max >= 1) else "switcher_cells"
     df_map = getattr(results, "event_study_df", None)
 
-    return EventStudyResults(
+    surface = EventStudyResults(
         event_time=np.asarray(keys),
         att=att,
         se=se,
@@ -1682,7 +1689,7 @@ def _from_dcdh(results: Any) -> EventStudyResults:
         cband_crit_value=cband_crit,
         alpha=getattr(results, "alpha", 0.05),
         source=type(results).__name__,
-        # Per-row df ({horizon: df}) in survey fits; a scalar in older pickles.
+        # Per-row df ({horizon: df}); a scalar or None in older pickles.
         # The container NaN-masks the synthesized reference row at 0.
         df=(
             np.array([float(df_map.get(k, np.nan)) for k in keys])
@@ -1691,6 +1698,13 @@ def _from_dcdh(results: Any) -> EventStudyResults:
         ),
         **_provenance_kwargs(results),
     )
+    # Why rows have no standard error.
+    surface._inference_notes = {
+        k: row["inference_note"]
+        for k, row in {**placebos, **effects}.items()
+        if "inference_note" in row
+    }
+    return surface
 
 
 def _from_had(results: Any) -> EventStudyResults:
