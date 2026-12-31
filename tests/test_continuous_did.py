@@ -4418,8 +4418,10 @@ class TestJackknifeVariance:
                         survey_design=design,
                     )
                 said = [str(w.message) for w in caught]
-                if "psu" in args:
-                    assert any("all but a negligible share" in m for m in said) != finite
+                words = (
+                    "all but a negligible share" if "psu" in args else f"negligible {side} weight"
+                )
+                assert any(words in m for m in said) != finite
                 self._assert_means(res, finite)
                 if side == "control":
                     assert np.isfinite(res.dose_response_att.se).all() == finite
@@ -4469,7 +4471,9 @@ class TestJackknifeVariance:
         data = pd.concat(
             [unit.assign(unit=np.arange(len(unit)), period=t, outcome=y[:, t - 1]) for t in (1, 2)]
         )
-        with pytest.warns(UserWarning, match=f"no {side} unit in {len(gone)} replicate"):
+        with pytest.warns(
+            UserWarning, match=f"no or negligible {side} weight in {len(gone)} replicate"
+        ):
             res = ContinuousDiD(treatment_type="discrete").fit(
                 data,
                 "outcome",

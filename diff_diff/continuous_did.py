@@ -3990,7 +3990,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                 where = "; ".join(
                     f"{gt}: "
                     + " and ".join(
-                        f"no {side} unit in {k} replicate(s)"
+                        f"no or negligible {side} weight in {k} replicate(s)"
                         for side, k in zip(("treated", "control"), sides)
                         if k
                     )
