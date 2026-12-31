@@ -115,10 +115,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     change only by rounding. The unit and period effects absorb what is subtracted, so the estimate stays the same.
   - Any change of level or units: `CallawaySantAnna` when a cell's comparison units do not
     identify the covariate's effect (`TODO.md`).
-  - Units: with `vcov_type="hc2_bm"` and fixed effects, the standard error and degrees of
-    freedom move for a covariate with a standard deviation above about `1e6` or below about
-    `1e-6` (#1390). On unbalanced panels, a covariate that the fixed effects or another regressor
-    almost absorb can still give results that depend on its units (limits in the
+  - Units: on unbalanced panels, a covariate that the fixed effects or another regressor
+    almost absorb can give results that depend on its units (limits in the
     rescaled-pass Note under "Absorbed Fixed Effects with Survey Weights").
 - **Convention: range of the inputs.** Keep the inputs (outcomes, covariates, weights,
   survey scales such as `replicate_scale` and `replicate_rscales`) and the quantities a

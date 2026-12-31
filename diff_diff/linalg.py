@@ -2708,6 +2708,8 @@ def _compute_cr2_bm_vcov_and_dof(
     X = Q / root[:, np.newaxis]
     contrasts = np.linalg.solve(R.T, contrasts / col_scales[:, np.newaxis])
     # The DOF do not depend on a contrast's size; its fourth power could underflow
+    largest = np.max(np.abs(contrasts), axis=0, initial=0.0)
+    contrasts = contrasts / np.where(largest > 0, largest, 1.0)
     lengths = np.linalg.norm(contrasts, axis=0)
     contrasts = contrasts / np.where(lengths > 0, lengths, 1.0)
     bread_inv = np.eye(k)
