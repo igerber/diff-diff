@@ -40,8 +40,8 @@ which the interval excludes zero too often are shown with that rate and without
 planned numbers. With declared treated units the placebo draws are the
 placebo dates, and the size rule uses the effective number of dates; nothing
 is planned when the estimator failed a size check of the diagnosis.
-The periods must be evenly spaced; for estimators other than ``CallawaySantAnna``
-and ``DMLDiD``, number them 1, 2, 3, ... before the diagnosis. ``M`` counts per
+The periods must be evenly spaced; for estimators other than ``CallawaySantAnna``,
+number them 1, 2, 3, ... before the diagnosis. ``M`` counts per
 period of the panel, as in ``fit``.
 ``fit``, ``sensitivity_analysis`` and ``breakdown_value``
 describe an estimate and refuse a placebo event study. See

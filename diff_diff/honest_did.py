@@ -882,7 +882,7 @@ def _require_neighbouring_event_times(
             f" The periods of the fit are not evenly spaced: {shown}. If periods are missing "
             "there, keep only periods that are evenly spaced. If none is missing (survey "
             "waves), number the periods 1, 2, 3, ... in order, in both the time and the "
-            "first-treatment column. Then fit again."
+            "first-treatment column, and count `anticipation` in waves. Then fit again."
         )
     else:
         on_grid = (t for t in rows if used[0] < t < used[-1] and (t - used[0]) % step == 0)

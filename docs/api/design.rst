@@ -357,7 +357,7 @@ declared set's own lean before treatment; it is noisy with few effective dates
 use the diagnosis ``alpha``, and only the default pre-test form is planned.
 ``HonestDiD.power_by_M`` scores each date's robust interval, with the
 effective number of dates in its size rule; it needs evenly spaced periods, and for
-estimators other than ``CallawaySantAnna`` and ``DMLDiD`` they must be numbered
+estimators other than ``CallawaySantAnna`` they must be numbered
 1, 2, 3, ... Both report nothing, and say why,
 when the estimator failed either size check of the diagnosis: with one or a
 few treated units, default standard errors over-reject, and a synthetic-control

@@ -191,6 +191,7 @@ class TestRefusals:
         surface = event_study(years[years.time != 2006], native, base_period=base_period)
         with pytest.raises(ValueError, match="not evenly spaced: 2004 to 2008") as error:
             compute_honest_did(surface)
+        assert "count `anticipation` in waves" in str(error.value)
         assert "standard error (non-finite" not in str(error.value)
 
     def test_skipped_period_that_another_cohort_covers(self):
