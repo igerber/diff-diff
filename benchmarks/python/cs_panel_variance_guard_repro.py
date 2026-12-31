@@ -18,8 +18,8 @@ replications, seeds 0..119.
 library's output before it (the rule only post-processes the fitted cells):
 every case then reports a finite, too-small SE with no warning. With the
 rule, the single-control, one-cluster and absorbed-cluster cases report NaN
-with a warning, and so does the single-treated-unit case, with its own warning
-that it is understated. The two-cluster control case without covariates is
+with a warning, and so does the single-treated-unit case, with its own warning.
+The two-cluster control case without covariates is
 the reference: finite SE (few clusters, but identified).
 
 Run: ``python benchmarks/python/cs_panel_variance_guard_repro.py [--without-guard]``.
