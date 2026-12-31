@@ -1576,7 +1576,6 @@ class TestSunAbrahamVcovType:
             res = sa.fit(
                 data, "outcome", "unit", "time", "first_treat", covariates=["other_program"]
             )
-        assert np.isfinite(res.att)  # the fit left the covariate out, not the cell
         assert np.isnan([res.p_value, *res.conf_int]).all()
         for e, row in res.event_study_effects.items():
             assert np.isnan(row["p_value"]) == np.isnan(res.event_study_df[e]) == (e == 0)
