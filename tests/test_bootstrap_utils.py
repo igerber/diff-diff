@@ -681,11 +681,13 @@ class TestTiesAtZero:
                 "y": np.column_stack([before, after]).ravel(),
             }
         )
-        p = [
-            estimator(n_bootstrap=4000, seed=1)
-            .fit(d.assign(y=shift + scale * d["y"]), "y", "unit", "time", "first")
-            .p_value
-            for shift, scale in ((0, 1), (0, 3), (0, 0.1), (0, -1), (0.1, 1), (1e8, 1))
-        ]
+        p = []
+        for shift, scale in ((0, 1), (0, 3), (0, 0.1), (0, -1), (0.1, 1), (1e8, 1)):
+            res = estimator(n_bootstrap=4000, seed=1).fit(
+                d.assign(y=shift + scale * d["y"]), "y", "unit", "time", "first"
+            )
+            horizons = res.aggregate("event_study").to_dataframe().set_index("event_time")
+            cohorts = res.aggregate("group").to_dataframe()
+            p += [res.p_value, horizons.loc[0, "p_value"], cohorts["p_value"].item()]
         assert p[0] == pytest.approx(5 / 32, abs=0.025)
         assert p == [p[0]] * len(p)
