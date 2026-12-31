@@ -185,6 +185,11 @@ output).
 
   **Effective-leverage guard:** HC2, HC3, and unweighted one-way HC2-BM return warning + all-NaN covariance/DOF when any positive-weight observation has `h_ii >= 1 - 1e-8` (all rows are effective without weights); identified point estimates remain. Zero-weight rows contribute nothing and cannot trigger the guard, preserving frequency-expansion parity even with zero counts. Weighted/clustered HC2-BM retains CR2, including the all-ones-pweight boundary; its output can differ from unweighted HC2-BM at leverage one. No over-one HC1 fallback is used in the leverage-family branch.
 
+  For clustered HC2-BM, a cluster can have a leverage-one direction even
+  when every observation has `h_ii < 1`. CR2 drops that direction. Both
+  traces in the Satterthwaite degrees of freedom use the adjusted cluster
+  scores, including for contrasts that average across adoption cohorts.
+
 - **L5 - LWDiD `reg` with treatment-covariate interactions**: `hc1`, `hc2`, `hc3` and
   CR1 add the sampling error of the treated covariate mean to the regression sandwich, so
   the standard error is not the one a hand-run regression prints. `classical` and the wild
@@ -208,7 +213,8 @@ DOF keep precedence under every value; "cluster" fails closed warn+NaN at
 G<=1 and is inert on unclustered/conley fits; "normal" is deliberate z at
 the fallback level everywhere. With one cluster or unit on the treated or comparison
 side no family and no df gives a usable SE: DiD, TWFE, StackedDiD, LPDiD, SunAbraham,
-WooldridgeDiD, LWDiD (except the classical variance) and EfficientDiD withhold it, except with replicate weights, which are not checked, and for a survey PSU
+WooldridgeDiD, LWDiD (except the classical variance), ImputationDiD, TwoStageDiD,
+EfficientDiD, CallawaySantAnna and ChainedDiD withhold it, except with replicate weights, which are not checked, and for a survey PSU
 that the design fixes (a fully enumerated stratum, for example)
 (REGISTRY "Numerical conventions (all estimators)"). Per-surface residual-df definitions: the
 fit's `n_eff − K_full` (visible kept columns + absorbed rank where the

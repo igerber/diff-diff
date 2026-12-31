@@ -2293,8 +2293,9 @@ def without_se(result, level="event_study", **kwargs):
         ([(10, 4), (10, 0)], False, set(), set(), (set(), set())),
         # Leads of the untreated rows only: the late cohort's have one unit to compare with.
         ([(6, 1), (6, 3), (1, 0)], True, {0, 1, 2, 3, 4, 5}, {1, 3}, ({-3, -2}, {-3, -2})),
-        # The fit drops a lead; the others are judged without it.
-        ([(1, 3), (6, 5)], True, {0, 1}, {3}, ({-4, -3}, {-5, -4, -3, -2})),
+        # ImputationDiD leaves out the earliest lead, -4 (-2 while the pivoted QR chose);
+        # the others are judged without it.
+        ([(1, 3), (6, 5)], True, {0, 1}, {3}, ({-3, -2}, {-5, -4, -3, -2})),
     ],
 )
 @IMPUTERS
