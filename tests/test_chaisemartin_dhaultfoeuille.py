@@ -13190,6 +13190,17 @@ class TestKnownLimitWarnings:
         _, messages = _ms_fit(data, L_max=1)
         assert not any("bootstrap_results" in m for m in messages)
 
+    def test_withheld_leavers_warning_says_that_state_sets_are_ignored(self, ci_params):
+        data = _ms_panel({"00100": 40, "01111": 1, "00000": 40})
+        data["state"] = data["group"] % 2
+        kwargs = {"n_bootstrap": ci_params.bootstrap(49), "seed": 1}
+        _, messages = _ms_fit(data, L_max=1, trends_nonparam="state", est_kwargs=kwargs)
+        (hit,) = [m for m in messages if m.startswith("No standard error for")]
+        assert "DID_- in bootstrap_results" in hit
+        assert "in the same state set (DID_M, DID_+ and DID_- ignore the state sets)" in hit
+        _, messages = _ms_fit(data, L_max=1, est_kwargs=kwargs)
+        assert not any("state set" in m for m in messages if m.startswith("No standard error"))
+
     @pytest.mark.parametrize("trends_linear", [True, False])
     def test_nested_bootstrap_did_m_se(self, trends_linear, ci_params):
         """Under trends_linear with L_max >= 2, the overall bootstrap SE is

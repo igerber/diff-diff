@@ -27,9 +27,10 @@
     gone: the cases they described now have wider intervals or no standard error. In survey fits, whose
     numbers do not change (except in a census, below), the warning that inference is withheld now starts with "No standard error
     for" and explains more, and the summary, tables and reports give the reason too.
-- **`ChaisemartinDHaultfoeuille` with a survey census** (`fpc` equal to the number of PSUs): the standard
-  error of `delta` is 0, like those of its horizons; it was NaN without an explanation. Its inference
-  stays NaN.
+- **`ChaisemartinDHaultfoeuille` with a survey census** (`fpc` equal to the number of PSUs): when the
+  analytical standard errors of all horizons are 0, that of `delta` is 0 too; it was NaN without an
+  explanation. Its inference stays NaN. With `lonely_psu="adjust"`, a stratum of one PSU has a positive
+  variance even in a census (#1174), so there the standard errors are not 0.
 - **`DiagnosticReport` and `BusinessReport` say why a headline has no standard error**, for every
   estimator that withholds it because a side rests on a single cluster or unit; before, they only said
   that inference is unavailable.

@@ -4187,6 +4187,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 + "A cohort is the groups with the same first-period treatment and the "
                 "same date and direction of the first change"
                 + ("" if _cohorts.pooled is None else ", in the same state set")
+                + (
+                    " (DID_M, DID_+ and DID_- ignore the state sets)"
+                    if _cohorts.pooled is not None
+                    and any(
+                        name.startswith(("DID_M", "DID_+", "DID_-"))
+                        for name in _survey_effects.withheld
+                    )
+                    else ""
+                )
                 + f"; groups that never change form cohorts too. The standard error is "
                 f"built from the differences between the "
                 f"{'PSUs of a cohort' if _by_psu else 'groups of a cohort'}, so the data do not show "
