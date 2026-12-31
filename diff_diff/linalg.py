@@ -5362,13 +5362,12 @@ class LinearRegression:
         # load). The SE is then finite — 0 for a genuinely-zero variance.
         variance = float(self.vcov_[index, index])
         if variance < 0 and self.vcov_type == "conley":
-            from diff_diff.conley import _NEGATIVE_EIGENVALUE_RTOL
+            from diff_diff.utils import ROUNDING_SE_RTOL
 
-            # A Conley kernel can give a negative variance, which has no root. Compared in units
-            # of the outcome, so that the units of the regressors do not matter.
-            units = self._scales()[1]
-            largest = np.nanmax(np.abs(self.vcov_ / units / units[:, None]))
-            if variance / units[index] ** 2 < -_NEGATIVE_EIGENVALUE_RTOL * largest:
+            # A Conley kernel can give a negative variance, which has no root. Rounding is
+            # judged as for a positive one: in units of the outcome, for this estimate alone.
+            scale, units = self._scales()
+            if np.sqrt(-variance) > ROUNDING_SE_RTOL * scale * units[index]:
                 return float("nan")
         return float(np.sqrt(max(variance, 0.0)))
 

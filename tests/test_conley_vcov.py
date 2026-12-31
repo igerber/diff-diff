@@ -3980,14 +3980,37 @@ class TestNegativeConleyVariance:
 
     @pytest.mark.parametrize("unit", [1e-9, 1.0, 1e9])
     def test_linear_regression_rounding_stays_zero(self, unit):
-        """Only rounding is still cut off at 0, whatever the units of another regressor."""
+        """Only rounding is still cut off at 0, whatever the units of the regressor."""
         rng = np.random.default_rng(0)
         X = np.column_stack([rng.normal(size=30), rng.normal(size=30) * unit])
         reg = LinearRegression().fit(X, rng.normal(size=30))
         reg.vcov_type = "conley"
-        variance = reg.vcov_[1, 1]
-        reg.vcov_[1, 1] = -1e-15 * variance
-        assert reg.get_se(1) == 0
-        reg.vcov_[1, 1] = -0.01 * variance
-        assert np.isnan(reg.get_se(1))
-        assert reg.get_se(2) > 0
+        variance = reg.vcov_[2, 2]
+        reg.vcov_[2, 2] = -1e-26 * variance
+        assert reg.get_se(2) == 0
+        reg.vcov_[2, 2] = -0.01 * variance
+        assert np.isnan(reg.get_se(2))
+        assert reg.get_se(1) > 0
+
+    @pytest.mark.parametrize("shift", [0.0, 1e4, 1e6])
+    def test_level_of_another_regressor_does_not_matter(self, shift):
+        """A large variance of the intercept does not turn the treatment's into rounding."""
+        d = np.tile([0.0, 1.0], 5)
+        x = np.repeat([-1.0, 1.0, -1.0, 1.0, 0.0], 2)
+        for seed in range(60):
+            rng = np.random.default_rng(seed)
+            coords = np.column_stack([rng.uniform(35, 45, 10), rng.uniform(-100, -80, 10)])
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                reg = LinearRegression(
+                    vcov_type="conley",
+                    conley_coords=coords,
+                    conley_cutoff_km=1000.0,
+                    conley_kernel="uniform",
+                ).fit(np.column_stack([d, x + shift]), rng.normal(size=10))
+                inference = reg.get_inference(1)
+            if reg.vcov_[1, 1] < -1e-3:
+                break
+        else:
+            raise AssertionError("no negative variance found")
+        assert np.isnan([reg.get_se(1), inference.se, inference.p_value, *inference.conf_int]).all()
