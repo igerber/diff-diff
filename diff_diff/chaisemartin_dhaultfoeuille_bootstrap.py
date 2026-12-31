@@ -53,7 +53,7 @@ produce a bootstrap distribution per target.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
+from typing import TYPE_CHECKING, AbstractSet, Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -84,13 +84,14 @@ _DELTA_CANCEL_WARNING = (
 )
 
 
-def _delta_part_ses(horizon_ses: Dict[int, float], lone: Set[Any]) -> Dict[int, float]:
+def _delta_part_ses(horizon_ses: Dict[int, float], lone: AbstractSet[Any]) -> Dict[int, float]:
     """The SEs of the horizons as parts of ``delta``.
 
     In the horizons ``lone`` every group (survey fits: PSU) that contributes is
     the only one of its cohort. If their centered scores are zero, they have no
     SE of their own but add zero to the score of ``delta``, and they count in
-    its own share of variance from such groups (``_SurveyEffects.combine``).
+    its own share of variance from such groups, with the variance that the
+    design gives them (``_SurveyEffects.combine``).
     """
     return {l_h: 0.0 if l_h in lone and np.isnan(se) else se for l_h, se in horizon_ses.items()}
 
@@ -208,11 +209,13 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         u_per_period_overall: Optional[np.ndarray] = None,
         psu_codes_per_cell: Optional[np.ndarray] = None,
         # --- Cost-benefit delta headline (L_max >= 2) ---
-        # ``(weights, delta, horizons without variation)``, the first two from ``_compute_cost_benefit_delta``. When
+        # ``(weights, delta)`` from ``_compute_cost_benefit_delta``. When
         # given, ``overall_*`` / ``bootstrap_distribution`` describe
         # ``delta`` (draws ``sum_l w_l * draw_l`` over the shared
         # multi-horizon draws; no extra RNG use).
-        cost_benefit_inputs: Optional[Tuple[Dict[int, float], float, Set[Any]]] = None,
+        cost_benefit_inputs: Optional[Tuple[Dict[int, float], float]] = None,
+        # Horizons with a single contributing group or PSU in each cohort.
+        lone: AbstractSet[Any] = frozenset(),
     ) -> DCDHBootstrapResults:
         """
         Compute multiplier-bootstrap inference for all dCDH targets.
@@ -693,7 +696,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             # aggregation: any positive-weight horizon without finite
             # draws leaves the delta statistics NaN.
             if cost_benefit_inputs is not None:
-                cb_weights, cb_delta, lone = cost_benefit_inputs
+                cb_weights, cb_delta = cost_benefit_inputs
                 part_ses = _delta_part_ses(es_ses, lone)
                 pos = {l_w: w for l_w, w in cb_weights.items() if w > 0}
                 delta_ok = (

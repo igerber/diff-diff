@@ -403,6 +403,26 @@ def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_boots
 
 
 @pytest.mark.parametrize("n_bootstrap", [0, 99])
+@pytest.mark.parametrize("design", ["census", "certainty", "remove", "adjust"])
+def test_delta_next_to_lone_groups_without_design_variance(design, n_bootstrap):
+    """The two groups of horizon 2 in strata of their own: a full census, or
+    one PSU each. Its scores are zero whatever variance the design gives them."""
+    data = _lone_late_horizon(20)
+    late = data["group"] >= 40
+    if design == "census":
+        data = data.assign(stratum=late.astype(int), fpc=np.where(late, 2.0, 1e6))
+        kwargs = {"strata": "stratum", "fpc": "fpc"}
+    else:
+        data = data.assign(stratum=np.where(late, data["group"] - 39, 0))
+        kwargs = {"strata": "stratum", "lonely_psu": design}
+    survey = SurveyDesign(weights="pw", psu="group", **kwargs)
+    r, _ = _fit(data, 2, {"n_bootstrap": n_bootstrap, "seed": 1}, survey_design=survey)
+    assert_nan_inference(r.event_study_effects[2])
+    assert r.se == pytest.approx(r.event_study_effects[1]["se"] * 21 / 22, rel=1e-9)
+    assert np.isfinite([r.p_value, *r.conf_int]).all()
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 99])
 def test_delta_of_lone_groups_only_is_withheld_with_the_reason(n_bootstrap):
     """All horizons rest on groups alone in their cohort."""
     r, messages = _fit(_panel({"00111": 1, "00000": 1}), 2, {"n_bootstrap": n_bootstrap})

@@ -41,19 +41,7 @@ References
 
 import warnings
 from dataclasses import dataclass, field
-from typing import (
-    Any,
-    Callable,
-    Dict,
-    Iterable,
-    List,
-    NamedTuple,
-    Optional,
-    Sequence,
-    Set,
-    Tuple,
-    Union,
-)
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -2999,14 +2987,14 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     warnings.warn(_a7_msg + ".", UserWarning, stacklevel=2)
 
                 if not _is_trends_linear:
-                    _lone_horizons = _survey_effects.without_variation(multi_horizon_dids)
                     _cb_se, _cb_n_valid = _cost_benefit_delta_se(
                         delta=float(cost_benefit_result["delta"]),
                         weights=cost_benefit_result.get("weights", {}),
                         multi_horizon_dids=multi_horizon_dids,
                         centered=_mh_centered_cache,
                         centered_pp=_mh_pp_cache,
-                        horizon_se=_delta_part_ses(multi_horizon_se or {}, _lone_horizons),
+                        horizon_se=multi_horizon_se or {},
+                        lone=_survey_effects.lone,
                         obs_survey_info=_obs_survey_info,
                         eligible_groups=eligible_groups_var,
                         # Bootstrap fits report the bootstrap's delta and
@@ -3504,13 +3492,13 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 ),
                 group_id_to_psu_code=group_id_to_psu_code_bootstrap,
                 eligible_group_ids=eligible_group_ids_bootstrap,
+                lone=_survey_effects.lone,
                 u_per_period_overall=U_centered_pp_overall,
                 psu_codes_per_cell=psu_codes_per_cell_bootstrap,
                 cost_benefit_inputs=(
                     (
                         dict(cost_benefit_result.get("weights", {})),
                         float(cost_benefit_result["delta"]),
-                        _lone_horizons,
                     )
                     if cost_benefit_result is not None
                     and not _is_trends_linear
@@ -6276,6 +6264,9 @@ class _SurveyEffects:
         self.form, self.bootstrap, self.survey = form, bootstrap, survey
         self.df: Dict[Any, float] = {}
         self.omitted: Dict[Any, float] = {}
+        # Effects to which only cohorts with a single PSU contribute, whatever
+        # variance the design gives them (none in a census).
+        self.lone: Set[Any] = set()
         # Why effects are withheld, by label, in the order of the result rows;
         # and their labels with the omitted share, or with unknown degrees of
         # freedom.
@@ -6359,6 +6350,8 @@ class _SurveyEffects:
                 self._kept = _KeptEffects(level.shape)
             self._kept.add(name, level, result)
         omitted = np.asarray(result.omitted)
+        if level.any() and not level[~omitted].any():
+            self.lone.add(name)
         self._set_df(name, (level, omitted), (level, ~omitted), [(level, result)])
         return result
 
@@ -6408,11 +6401,6 @@ class _SurveyEffects:
         self.df[name] = (
             np.nan if self.withholds(name) else _satterthwaite_df(layers, self.unit, self.form)
         )
-
-    def without_variation(self, names: Iterable[Any]) -> Set[Any]:
-        """The effects whose whole variance comes from cohorts with a single
-        contributing unit."""
-        return {name for name in names if self.omitted.get(name, 0.0) == 1.0}
 
     def withholds(self, name: Any) -> bool:
         """Whether too much of the variance of ``name`` is left out."""
@@ -9269,6 +9257,7 @@ def _cost_benefit_delta_se(
     horizon_se: Dict[int, float],
     obs_survey_info: Optional[dict],
     eligible_groups: Optional[list],
+    lone: Set[Any],
     warn_on_cancel: bool = True,
 ) -> Tuple[float, Optional[int]]:
     """Analytical SE of the cost-benefit ``delta`` from one combined score.
@@ -9297,8 +9286,9 @@ def _cost_benefit_delta_se(
     U: Optional[np.ndarray] = None
     U_pp: Optional[np.ndarray] = None
     use_pp = True
+    part_se = _delta_part_ses(horizon_se, lone)
     for l_w, w in sorted(pos.items()):
-        if not np.isfinite(horizon_se.get(l_w, float("nan"))) or l_w not in centered:
+        if not np.isfinite(part_se.get(l_w, float("nan"))) or l_w not in centered:
             return float("nan"), None
         scale = w / multi_horizon_dids[l_w]["N_l"]
         term = scale * centered[l_w]
@@ -9324,7 +9314,7 @@ def _cost_benefit_delta_se(
         # Zero variance inherited from the horizons (e.g. a survey census
         # under FPC): an SE of 0 and NaN inference, as for each horizon; no cancellation.
         return 0.0, n_valid
-    if not replicate_failure and _delta_spread_cancels(se, pos, horizon_se):
+    if not replicate_failure and _delta_spread_cancels(se, pos, part_se):
         if warn_on_cancel:
             warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
         return float("nan"), n_valid
