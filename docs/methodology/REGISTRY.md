@@ -2924,7 +2924,11 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   machinery computes the design-aware SE on the within-transform path.
 - Delta method for aggregated coefficients
 - **Note (cohort shares held fixed):** the analytical SE of an interaction-weighted effect
-  (survey linearization included; replicate weights re-estimate the shares) is conditional on the observed cohort shares, as in R's `fixest::sunab`. Sun & Abraham (2021),
+  (survey linearization included; replicate weights re-estimate the shares) treats the observed
+  cohort shares as known constants, as R's `fixest::sunab` does. This is not in general the
+  variance conditional on those shares: that reading needs the paper's setting, a saturated
+  regression and independent units. With clusters it can fail, because fixing the shares can also
+  fix which kinds of clusters are in the sample. Sun & Abraham (2021),
   Proposition 6, adds a second variance term for the sampling error of the shares
   (`delta' Sigma_f delta`); it is not included here (issue #979). It matters when effects differ strongly
   between cohorts (effects of 0 and 10, 30 units per cohort: SE 0.013 at event time 0, against

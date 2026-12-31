@@ -149,7 +149,20 @@ None. The choices are the control cohorts `C` and the omitted period, `ℓ = -1`
 
 Over 200 such panels the 95% interval of the overall ATT covered the population value (cohort effects weighted by the population shares of treated observations) in 71% (`SunAbraham`) and 95% (`CallawaySantAnna`). With noise SD 1 it was 91% and 93%; with effects 1 and 1.5 and noise SD 1, 93.5% and 94.5%. The gap depends on how much the effects differ between cohorts relative to the noise.
 
-The term belongs to inference about a population from which the units are drawn (Assumption 4). Our reading of the decomposition: conditional on the realized shares, and for a target that weights the cohort effects by those shares, the second term alone is the first-order variance.
+To reproduce, with `r = numpy.random.default_rng(seed)`, `n = 240` units, periods 1 to 5, never-treated units coded 0 and `effect` mapping cohort to effect:
+
+```python
+g = r.choice([0, 3, 4], n, p=[0.4, 0.4, 0.2])  # cohort of each unit
+a = r.normal(size=n)                           # unit effects
+u, t = np.repeat(np.arange(n), 5), np.tile(np.arange(1, 6), n)
+G = g[u]
+on = (G > 0) & (t >= G)
+y = a[u] + np.where(on, np.where(G == 3, effect[3], effect[4]), 0) + r.normal(0, sd, n * 5)
+```
+
+The table uses seed 7. The coverage uses seeds 0 to 199, default fits of both estimators and intervals of ±1.96 standard errors, against the population value `(0.4·3·effect[3] + 0.2·2·effect[4]) / (0.4·3 + 0.2·2)`. The `fixest` rows come from `m <- feols(y ~ sunab(c, t) | u + t, d, cluster = ~u)`, where `c` is the cohort with never-treated units coded 10000: `summary(m, agg = "period")` for the reported standard error and `vcov(summary(m, agg = FALSE))` for `V`.
+
+The term belongs to inference about a population from which the units are drawn (Assumption 4). Our reading of the decomposition, in the paper's setting (saturated regression, independent units): conditional on the realized shares, and for a target that weights the cohort effects by those shares, the second term alone is the first-order variance. Outside that setting `w'Vw` only treats the shares as known constants, and need not be a conditional variance. Example with clusters: type A has one never-treated unit, two early units with effect 2 and one late unit with effect 3; type B has one never-treated unit, one early unit with effect 0 and two late units with effect 3. With 20 clusters and no noise, an early share of 1/2 means ten clusters of each type, so the estimate at event time 0 is always 13/6, while `SunAbraham(cluster=...)` reports a standard error of 0.104.
 
 **2. What a fix has to derive,** because the paper prints no variance for it: covariates in the regression, clusters above the unit, survey designs, unbalanced panels (where shares of observations and of units differ), averages over several relative periods, and small-sample degrees of freedom. The covariance between shares and coefficients vanishes in the paper's setting, with units i.i.d. and the regression saturated; that does not carry over to these cases by itself.
 
