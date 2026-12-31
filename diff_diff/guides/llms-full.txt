@@ -310,16 +310,22 @@ jk_res.aggregate('event_study')        # jackknife SEs, t(H-1)
   needs `resample_units=False`).
 
 A (g,t) cell whose sampling variance the influence function cannot carry keeps its point estimate
-but gives NaN SE/t/p/CI, on the cell and on every aggregate over it, with one UserWarning (analytical
-and multiplier-bootstrap inference; the jackknife is unaffected). On the panel route: a comparison
-group with fewer than two positive-weight units or all of them in one cluster (PSU), a treated cohort
-of two or more units all in one cluster, or a comparison covariate adjustment that fits a unit or a
-cluster's level exactly (leverage 1; e.g. a cluster-level covariate with two comparison clusters,
-under `reg`, `dr` or `ipw`; for `ipw` the check is a conservative proxy). A treated
-cohort of a single unit keeps its SE, with a second UserWarning that it is usually understated.
-With `panel=False`, any of the four groups with a single observation or all in one cluster, or a
-covariate adjustment that fits a row or a cluster exactly. Strata of zero
-design variance (certainty or full census) are exempt.
+but gives NaN SE/t/p/CI (analytical and multiplier-bootstrap inference; the jackknife is unaffected),
+with a UserWarning. Every aggregate over the cell is NaN too when it has: a comparison group with fewer
+than two positive-weight units or all of them in one cluster (PSU); a comparison covariate adjustment that
+fits a unit or a cluster's level exactly (leverage 1; e.g. a cluster-level covariate with two comparison
+clusters, under `reg`, `dr` or `ipw`; for `ipw` the check is a conservative proxy); or, with `panel=False`,
+a comparison wave with a single observation.
+A cell with one treated unit, or treated units in one cluster (PSU), gives NaN inference on the cell (a cohort
+of one unit or cluster, or a cell that attrition leaves with one); an aggregate keeps its SE if at least one
+of its cells has two or more treated clusters (units without clustering) and is NaN otherwise, so an average
+over one-unit cohorts only has no SE. A kept SE misses the
+variance of the single units or clusters: usually too small when few other treated clusters remain. The
+UserWarning names the cells and methods for one treated unit (`SyntheticControl`, `SyntheticDiD` placebo,
+`LWDiD(vcov_type='classical', n_bootstrap=0)`). A side entirely in strata of zero design variance (certainty or full census)
+is exempt; next to sampled PSUs, such PSUs do not count as clusters. PSUs that `lonely_psu="remove"` leaves out of the variance (alone in their stratum) do not count as
+clusters here; under `"adjust"` they do, also with `fpc=1`. With replicate weights, a panel fit keeps the SE of a cell with one
+treated unit and of aggregates over it, with a warning that it misses that unit's variance; with `panel=False` they are NaN.
 
 ### ChainedDiD
 
@@ -346,7 +352,7 @@ chained.fit(
 ) -> ChainedDiDResults
 ```
 
-Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date (the stored date before `g`) onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
+Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date (the stored date before `g`) onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. NaN inference with a warning, on the cells that use the pair and on aggregates over them, when one side of a pair is a single cluster or the covariates fit one never-treated unit or cluster exactly (nearly collinear covariates, below roughly 1e-7 of their spread, can go unnoticed); when a whole cohort is one cluster, aggregates that also use a cohort with two or more clusters keep their SE. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
 
 ### ChaisemartinDHaultfoeuille
 
@@ -943,14 +949,16 @@ unit assume its error is close to normal), and so do the overall ATT
 and event-study SEs for a cohort's only treated unit, on the analytical and bootstrap routes. Where
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
 gets NaN inference; under PSU clustering or
-replicate weights no variance is imputed and those SEs are usually understated. The fit warns.
+replicate weights no variance is imputed for the overall ATT and event study of a cohort's only treated unit,
+and those SEs are usually understated. The fit warns.
 Where a few units determine the curve without being fitted exactly (the highest of skewed doses, an
 isolated dose, a dose level with few units), the SEs of ATT(d), ACRT(d) and overall ACRT are corrected for
 leverage: unit error variance `r^2 / (1 - h) + h * s^2`, `s^2` pooled as above, HC3 where nothing estimates
 it. This assumes the same noise at all doses, and errors that correlate over time in the same way for all units
 of a cohort; if noise is larger or more persistent at those doses, intervals there are too narrow. Under a
-survey design with strata, `fpc`, PSUs or replicate weights there is no correction (with weights only there is): do
-not rely on intervals at such doses.
+survey design with strata, `fpc`, PSUs or replicate weights the SEs instead add the part of the design variance
+that the residuals miss, from a model with unit noise and a shock shared within a PSU, also with the same noise
+at all doses; if nothing in the data estimates that shock, the curve's inference is NaN with a warning.
 The overall ATT and event study do not use the dose regression.
 
 **Alias:** none (`CDiD` was removed in 4.0 - use `ContinuousDiD`)
@@ -1246,6 +1254,8 @@ print(grp.to_dataframe())
 ```
 
 **Bootstrap:** the overall and event-study draws perturb the cell scores and the cohort shares together, so bootstrap and analytical standard errors target the same variance. No simultaneous (sup-t) band is computed.
+
+With many baselines and a small cohort, PT-All standard errors can be too small even with the multiplier bootstrap, which holds the efficient weights fixed. Without covariates, `fit()` warns when a group has multiple moments and at most four positive-weight units per moment. Fits with `covariates=` have the same problem and do not warn. Consider `pt_assumption="post"` for a single baseline per cohort.
 
 **PT-All moments:** the never-treated comparison enters as ONE moment, the long difference-in-differences against the first period, followed by every finite cohort with each of its own pre-treatment baselines after the first period. `results.efficient_weights[(g, t)]` starts with the never-treated weight; a one-entry vector means the cell is just-identified. At a post-treatment cell it equals PT-Post when PT-Post's baseline `g - 1 - anticipation` is the first period; a pre-treatment (placebo) cell can also have one entry, and PT-Post's placebo there uses a different baseline. A cohort with no pre-treatment period (`g - anticipation <=` the first period) is dropped with a `UserWarning` under both assumptions and contributes no group-time cells. `EfficientDiD.hausman_pretest(data, ...)` compares PT-Post with PT-All (Theorem A.1), using the covariance of the paired influence-function differences as the variance of the contrast (the paper's footnote-21 alternative; valid under `omega_ridge` and `cluster=`; `df` is the effective rank of that covariance, at most the number of post-treatment horizons). Both sides aggregate only the group-time cells both fits estimate, with a `UserWarning` when period gaps make PT-Post drop a cohort PT-All keeps. It returns a NaN statistic when the two fits coincide, and is conservative on staggered designs. With `covariates=`, standard errors come from scores centred on `(G_g / pi_g) ATT(g, t)` (Eq 3.10), so adding a constant effect to every treated unit of a cell leaves them unchanged; heterogeneity of the effect across units still enters the variance, as it should.
 
@@ -1656,6 +1666,16 @@ etwfe.fit(
 
 The name `cohort=` was removed in 4.0 - use `first_treat=`.
 
+With covariates, standard errors account for the covariates within each cell being a sample (all
+methods, cells and aggregates; not `vcov_type="classical"`, and not OLS with
+`demean_covariates=False`, which evaluates the effects at covariate values of 0). Aggregates take
+the realized cell weights as given, so their standard errors leave out the sampling error of the
+cohort sizes. They are usually larger than those of R's `etwfe` 0.6.2, which takes the covariates
+as given. `hc2`, `cluster=False`, `conley` and survey designs without `psu` can still understate them
+for averages over cells. If the data do not identify how the effect varies with the covariates in
+a cell, OLS fits that include this part keep the ATT with NaN inference and a `UserWarning`; logit
+and Poisson raise a `ValueError`.
+
 **Aggregation types:**
 
 ```python
@@ -1866,7 +1886,7 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
-study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`) and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
+study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`), `CallawaySantAnna` (except `vcov_type='jackknife'`, which refits), `ChainedDiD` and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
 UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
 fully enumerated stratum, is exempt). Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
@@ -1876,7 +1896,10 @@ normal errors with equal variance in both arms (staggered: NaN for an average ov
 `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD` and `LWDiD` is judged on its own: a one-unit cohort loses its SEs; an average over other treated units too keeps them if both of its sides then rest on several clusters and units.
 `EfficientDiD(pt_assumption="post")` does the same; under the default `"all"` every cohort with an untreated period after the first is a comparison
 for all estimates, so a one-unit cohort there withholds the inference of the whole fit, and `hausman_pretest` is `"inconclusive"` (not a pass).
-`ImputationDiDResults.pretrend_test()` returns NaN `f_stat` and `p_value` when a tested lead rests on one cluster or unit.
+`ImputationDiDResults.pretrend_test()` returns NaN `f_stat` and `p_value` when a tested lead rests on one cluster or unit. It leaves out leads
+the data do not identify (NaN coefficient, warning; `n_leads` counts the tested ones): covariates come first, then leads from the treatment backwards, so usually
+the earliest tied leads go. The other single coefficients (also in the event study) are relative to those: a deviation at a lead left out moves them, with a size and sign that depend on the design.
+A covariate equal to a lead takes its place; one so close that the two cannot be told apart gives NaN for all leads. Without never-treated units it cannot detect a trend that is the same linear function of event time in every cohort; that biases the ATT only if it stops or changes at treatment.
 The other estimators still report an SE there that is far too small.
 
 ### ChainedDiDResults
@@ -3523,7 +3546,7 @@ The temporal kernel is hardcoded Bartlett-style regardless of `conley_kernel`
 - `"bartlett"` (default): `K(u) = max(0, 1 - |u|)` on pairwise distance `d_ij/h`. The radial 1-D form, matching R `conleyreg` / Stata `acreg`. Conley 1999's explicit PSD-guaranteed Bartlett formula (Eq 3.14) is the 2-D **separable product** window on a lattice; the 1-D radial specialization that diff-diff implements is a practitioner convention and is not formally PSD-guaranteed.
 - `"uniform"`: `K(u) = 1{|u| ≤ 1}`. Easier to interpret.
 
-Both kernels: `UserWarning` is emitted if the resulting meat has a materially negative eigenvalue (< -1e-12) — neither kernel is formally PSD-guaranteed in the radial 1-D pairwise-distance form.
+Both kernels: `UserWarning` is emitted if the resulting meat has a materially negative eigenvalue (below -1e-12 of the largest one, for score columns scaled to length 1) — neither kernel is formally PSD-guaranteed in the radial 1-D pairwise-distance form.
 
 **Distance metrics:**
 - `"haversine"` (default): great-circle in km, Earth's mean radius 6371.01 km (matching R `conleyreg`). Validates `lat ∈ [-90, 90]`, `lon ∈ [-180, 180]`.
@@ -3895,8 +3918,10 @@ error messages.
   the `grid` column of `to_dataframe()`). A test that failed in `run_all_placebo_tests` keeps only
   its `error_type`. A helper that library code calls is not recorded.
 - `LinearRegression.fit()` is recorded with its arrays as digests and its
-  result as the number of coefficients plus the estimate and SE of the first
-  200 (keyed by position); its p-values and intervals are not recorded.
+  result as the number of coefficients plus the estimate, SE, p-value and
+  confidence interval of the first 200 (keyed by position), using the fit's
+  `alpha` and the same degrees-of-freedom rules as `get_inference()` without
+  extra warnings.
 - Not recorded: bootstrap/jackknife refits, `diagnose_design` and
   `simulate_power` replicates, the fits inside a robustness helper,
   `DiagnosticReport` / `BusinessReport` checks, fits in a

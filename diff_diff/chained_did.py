@@ -3,7 +3,7 @@
 import warnings
 from collections import Counter
 from itertools import combinations
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -12,9 +12,17 @@ from scipy.special import expit
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
+from diff_diff._lone_clusters import (
+    AVERAGES_THAT_KEEP_THEIR_SE,
+    ONE_TREATED_UNIT,
+    LoneSide,
+    lone_average,
+    warn_lone_sides,
+)
 from diff_diff.aggregation import AggregationKit
 from diff_diff.chained_did_results import _NO_OBSERVATION_REASONS, ChainedDiDResults
-from diff_diff.linalg import solve_logit
+from diff_diff.linalg import _HC_LEVERAGE_THRESHOLD, solve_logit
+from diff_diff.staggered import max_regression_leverage
 from diff_diff.utils import (
     ClusterArg,
     RoundingScreen,
@@ -29,6 +37,21 @@ _MIN_CONTROL_ESS = 20
 
 class _PropensityFitError(ValueError):
     """A pair's propensity model could not be fitted or used; local to that pair."""
+
+
+def _standardise(covariates):
+    """The covariates of a pair, centred and with unit spread.
+
+    The propensity fit and the leverage check both use these columns, so neither depends
+    on the origin or the unit of a covariate.
+    """
+    scale = np.maximum(np.abs(covariates).max(axis=0), np.finfo(float).tiny)
+    x = covariates / scale
+    x = x - x.mean(axis=0)
+    spread = np.sqrt(np.mean(x * x, axis=0))
+    if (spread == 0).any():
+        raise _PropensityFitError("IPW covariates are rank deficient (constant column)")
+    return x / spread
 
 
 def _pair_ipw(changes, treated, covariates=None, *, epv_threshold=10, epv_diagnostics_out=None):
@@ -60,13 +83,7 @@ def _pair_ipw(changes, treated, covariates=None, *, epv_threshold=10, epv_diagno
             )
         else:
             # Reparameterise before forming the score Jacobian to preserve affine scale invariance.
-            scale = np.maximum(np.abs(covariates).max(axis=0), np.finfo(float).tiny)
-            x = covariates / scale
-            x = x - x.mean(axis=0)
-            spread = np.sqrt(np.mean(x * x, axis=0))
-            if (spread == 0).any():
-                raise _PropensityFitError("IPW covariates are rank deficient (constant column)")
-            x = x / spread
+            x = _standardise(covariates)
             try:
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always", UserWarning)
@@ -134,6 +151,37 @@ def _pair_ipw(changes, treated, covariates=None, *, epv_threshold=10, epv_diagno
     return float(effect), contributions, info
 
 
+def _lone_pair(
+    target: np.ndarray,
+    x: Optional[np.ndarray],
+    cluster: Optional[str],
+    labels: Optional[np.ndarray],
+) -> Optional[LoneSide]:
+    """The side of a pair whose variance is not identified, by the rule of CallawaySantAnna.
+
+    That is a side in one cluster, or comparison units whose covariates fit one unit or
+    cluster exactly (leverage 1). The comparison side goes first: it withholds more.
+    A covariate direction below about 1e-7 of the spread of the covariates is not seen.
+    """
+    codes = None if labels is None else pd.factorize(labels)[0]
+    level = "unit" if codes is None else f"{cluster!r} cluster"
+    if codes is not None and _all_equal(codes[~target]):
+        return LoneSide("comparison", level)
+    if x is not None:
+        leverage = max_regression_leverage(
+            _standardise(x)[~target], None, None if codes is None else codes[~target]
+        )
+        if leverage >= _HC_LEVERAGE_THRESHOLD:
+            return LoneSide("comparison", f"{level} in a direction of its covariates (leverage 1)")
+    if codes is not None and _all_equal(codes[target]):
+        return LoneSide("treated", f"{level} in a pair of dates that it uses")
+    return None
+
+
+def _all_equal(labels: np.ndarray) -> bool:
+    return bool((labels == labels[0]).all())
+
+
 class ChainedDiD(BaseEstimator):
     """Estimate chained ATT(g,t) from overlapping outcome observations.
 
@@ -168,6 +216,10 @@ class ChainedDiD(BaseEstimator):
     size at least 20. Failed propensity fits exclude the affected pair.
     Exclusions are recorded and may leave targets unsupported. Identity GMM
     ignores pair precision, so retained thin pairs can still reduce precision.
+    A pair with one side in a single cluster withholds the inference of the
+    cells and averages that use it. When a whole cohort lies in one cluster, an
+    average keeps its standard error if another of its cohorts has two or more
+    clusters; it then misses the variance of the single cluster.
     These safeguards do not establish general interval calibration.
     See Bellégo, Benatia and Dortet-Bernadet, doi:10.1016/j.jeconom.2024.105783.
     """
@@ -324,11 +376,19 @@ class ChainedDiD(BaseEstimator):
         epv_diagnostics = {}
         controls = memberships == 0
         in_pair = np.zeros(y.shape, dtype=bool)  # the outcomes behind the estimates
+        cluster_labels = None if cluster is None else registry[cluster].to_numpy()
+        lone_cells: Dict[Any, LoneSide] = {}  # withheld with every average over them
+        one_cluster_cells: Dict[Any, LoneSide] = {}  # averages with other cohorts keep an SE
         for g in cohorts:
+            in_one_cluster = cluster_labels is not None and _all_equal(
+                pd.factorize(cluster_labels[memberships == g])[0]
+            )
             base = times.index(g) - 1
             columns = [j for j in range(len(times)) if j != base]
             rows, differences, pair_if, pair_lookup = [], [], [], {}
             pair_epv = []
+            pair_lone: List[Optional[LoneSide]] = []
+            lone_by_units: Dict[bytes, Optional[LoneSide]] = {}
             for s, t in combinations(range(len(times)), 2):
                 observed = np.isfinite(y[:, s]) & np.isfinite(y[:, t])
                 target = memberships == g
@@ -405,6 +465,18 @@ class ChainedDiD(BaseEstimator):
                 full_q[mask] = q
                 pair_lookup[s, t] = len(rows)
                 rows.append(row)
+                if x is None and cluster_labels is None:
+                    pair_lone.append(None)  # two sides of 20 or more units each
+                else:
+                    units = np.packbits(mask).tobytes()
+                    if units not in lone_by_units:
+                        lone_by_units[units] = _lone_pair(
+                            target[mask],
+                            x[mask] if x is not None else None,
+                            cluster,
+                            None if cluster_labels is None else cluster_labels[mask],
+                        )
+                    pair_lone.append(lone_by_units[units])
                 differences.append(estimate)
                 pair_if.append(full_q)
                 pair_epv.append({"s": times[s], "t": times[t], **epv} if epv else None)
@@ -460,6 +532,14 @@ class ChainedDiD(BaseEstimator):
                         **{key: weakest[key] for key in ("epv", "n_events", "k", "is_low")},
                         "pairs": used_epv,
                     }
+                lone = [side for used, side in zip(active, pair_lone) if used and side]
+                if in_one_cluster:
+                    lone = [side for side in lone if side.side == "comparison"]
+                if reason is None and lone:
+                    lone_cells[g, label] = lone[0]
+                    contribution = np.full(n, np.nan)
+                elif reason is None and in_one_cluster and t != base:
+                    one_cluster_cells[g, label] = LoneSide("treated", f"{cluster!r} cluster")
                 influence[g, label] = contribution
         rejected = [row for row in excluded_links if row["reason"] not in _NO_OBSERVATION_REASONS]
         if rejected:
@@ -504,6 +584,7 @@ class ChainedDiD(BaseEstimator):
                 "times": times,
                 "cohorts": cohorts,
                 "references": {g: times[times.index(g) - 1] for g in cohorts},
+                "one_cluster_cells": frozenset(one_cluster_cells),
             },
             influence=influence,
             alpha=self.alpha,
@@ -535,6 +616,8 @@ class ChainedDiD(BaseEstimator):
             epv_threshold=self.epv_threshold,
         )
         covariance = result._covariance(result.influence_functions)
+        withheld_cells = [k for k, key in enumerate(cells) if key in one_cluster_cells]
+        covariance[withheld_cells, :] = covariance[:, withheld_cells] = np.nan
         result.vcov = covariance
         references = {(g, times[times.index(g) - 1]) for g in cohorts}
         for k, (key, cell) in enumerate(cells.items()):
@@ -550,9 +633,31 @@ class ChainedDiD(BaseEstimator):
             "overall", *overall
         )
         result._headline_se_withheld = bool(screen.withheld)
-        withheld = set(screen.rows(cells, "cell"))
-        positions = [k for k, key in enumerate(cells) if key in withheld]
+        at_rounding_level = set(screen.rows(cells, "cell"))
+        positions = [k for k, key in enumerate(cells) if key in at_rounding_level]
         covariance[positions, :] = covariance[:, positions] = np.nan
         screen.warn("ChainedDiD", ("overall", "cell"))
+        post = result._post_keys()
+        # The overall ATT uses every post-treatment cell.
+        lone_overall = next((lone_cells[key] for key in post if key in lone_cells), None)
+        if lone_overall is None and post and set(post) <= set(one_cluster_cells):
+            lone_overall = lone_average(
+                {key: (one_cluster_cells[key].level, key[0]) for key in post}
+            )
+        withheld: Dict[Any, LoneSide] = {}
+        if lone_overall is not None and np.isfinite(result.att):
+            withheld["overall"] = lone_overall
+            result._headline_se_withheld = True
+            result._inference_withheld_reason = lone_overall.reason
+        withheld.update({**one_cluster_cells, **lone_cells})
+        advice = ONE_TREATED_UNIT if any(s.side == "treated" for s in withheld.values()) else ""
+        if one_cluster_cells and {g for g, _ in cells} > {g for g, _ in one_cluster_cells}:
+            advice += AVERAGES_THAT_KEEP_THEIR_SE
+        if lone_cells:
+            shown = ", ".join(f"ATT(g={g}, t={t})" for g, t in list(lone_cells)[:5])
+            more = f" and {len(lone_cells) - 5} more" if len(lone_cells) > 5 else ""
+            advice += f" Every average over {shown}{more} has no standard error either."
+        names = {key: f"ATT(g={key[0]}, t={key[1]})" for key in withheld if key != "overall"}
+        warn_lone_sides("ChainedDiD", withheld, {"overall": "the overall ATT", **names}, advice)
         self.results_, self.is_fitted_ = result, True
         return result

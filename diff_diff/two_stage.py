@@ -963,7 +963,7 @@ def _compute_stratified_conley_meat(
         warning_template=(
             f"SpilloverDiD stratified-Conley meat with conley_kernel="
             f"{conley_kernel!r} has a materially negative eigenvalue "
-            "({eigval:.2e}); the variance estimator is not guaranteed "
+            "({eigval:.2e} for score columns of length 1); the variance estimator is not guaranteed "
             "PSD on this design. Both supported kernels (radial bartlett and "
             "uniform spatial) plus the hardcoded serial Bartlett term are "
             "practitioner specializations of Conley 1999 / Newey-West 1987 "
@@ -972,6 +972,7 @@ def _compute_stratified_conley_meat(
             "for collinearity / degenerate residual structure."
         ),
         stacklevel=3,
+        sizes=np.linalg.norm(Psi[:, :n_coefficients], axis=0),
     )
 
     return meat

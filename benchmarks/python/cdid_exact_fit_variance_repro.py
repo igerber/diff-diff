@@ -36,8 +36,8 @@ Outcome ``y_it = a_i + 0.5 t + 1{t >= g} tau(D_i) + e_it``, ``a_i ~ N(0, 1)``,
 With several post-treatment cells the unit's term is bounded across them
 (Note #14), so the arms with three post cells over-cover by design.
 
-``--without-guard`` removes the term, which reproduces the library's output
-before it.
+``--without-guard`` removes the term, and for the ``strata`` arm the missing design
+variance (Note #20), which reproduces the library's output before them.
 
 Run: ``python benchmarks/python/cdid_exact_fit_variance_repro.py [--without-guard] [n]``.
 """
@@ -48,6 +48,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+import diff_diff.continuous_did as cdid
 from diff_diff import ContinuousDiD, SurveyDesign
 
 PERIODS = (1, 2, 3, 4)
@@ -127,6 +128,13 @@ def main():
             return np.zeros(0, dtype=int), np.zeros((0, k)), np.zeros(k, dtype=bool)
 
         ContinuousDiD._missing_error_terms = _empty
+        original = cdid._design_missing_variance
+
+        def _no_design_term(*a):
+            out = original(*a)
+            return {**out, "rows": out["rows"][:0], "withheld": False}
+
+        cdid._design_missing_variance = _no_design_term
         print("rule: OFF (term removed)")
     else:
         print("rule: on")

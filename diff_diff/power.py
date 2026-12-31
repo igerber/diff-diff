@@ -50,8 +50,16 @@ class _LoneSideError(ValueError):
     """A replicate without inference because one side is a single cluster or unit."""
 
 
-class _AllLoneSidesError(RuntimeError):
-    """Every replicate was such a :class:`_LoneSideError`: the sample is too small."""
+class _NoSlopesError(ValueError):
+    """A replicate without inference because covariate slopes are not identified."""
+
+
+class _NegativeVarianceError(ValueError):
+    """A replicate without inference because its estimated variance is negative."""
+
+
+class _AllWithheldError(RuntimeError):
+    """Every replicate was one of the first two errors, which a larger sample can cure."""
 
 
 @dataclass
@@ -484,6 +492,13 @@ def _survey_staggered_fit_kwargs(
 
 
 # -- Result extractors --------------------------------------------------------
+
+
+@dataclass
+class _SearchExtractor:
+    """A user's ``result_extractor`` in a step of a search, which reads only the power."""
+
+    extract: Callable
 
 
 def _extract_simple(result: Any) -> Tuple[float, float, float, Tuple[float, float]]:
@@ -1212,6 +1227,9 @@ class SimulationPowerResults(Diagnostic):
     mean_deff: Optional[float] = None
     mean_icc_realized: Optional[float] = None
     n_simulation_failures: int = 0
+    # The failures without inference because the sample gives none (_LoneSideError,
+    # _NoSlopesError, _NegativeVarianceError)
+    _n_withheld: int = field(default=0, repr=False)
 
     def __post_init__(self):
         """Compute derived statistics."""
@@ -2198,8 +2216,10 @@ def simulate_power(
         Takes the estimator result object and returns a tuple of
         ``(att, se, p_value, conf_int)``. Replaces the built-in extraction of
         the headline ATT, for example to score one event-study horizon or an
-        unregistered estimator with a non-standard result schema. Bias and
-        coverage still compare against the simulated effect.
+        unregistered estimator with a non-standard result schema. Bias, RMSE
+        and coverage still compare against the simulated effect, so passing
+        an extractor emits a ``UserWarning``: ignore those three fields when
+        the statistic does not estimate that effect.
     progress : bool, default=True
         Whether to print progress updates.
     survey_config : SurveyPowerConfig, optional
@@ -2509,13 +2529,24 @@ def simulate_power(
 
     primary_effect = effect_sizes[primary_idx]
 
+    if isinstance(result_extractor, _SearchExtractor):
+        result_extractor = result_extractor.extract
+    elif result_extractor is not None:
+        warnings.warn(
+            "bias, rmse and coverage compare the output of result_extractor with the "
+            f"simulated effect of {primary_effect:g} (true_effect). Ignore them if it returns "
+            "a statistic that does not estimate that effect.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     # Initialize so they are always bound
     primary_estimates: List[float] = []
     primary_ses: List[float] = []
     primary_p_values: List[float] = []
     primary_rejections: List[bool] = []
     primary_ci_contains: List[bool] = []
-    primary_n_failures = 0
+    primary_n_failures = primary_n_withheld = 0
 
     # Survey DGP truth accumulation (DEFF/ICC are DGP properties,
     # independent of effect size, so averaging across all sims is correct)
@@ -2536,7 +2567,7 @@ def simulate_power(
         p_values: List[float] = []
         rejections: List[bool] = []
         ci_contains_true: List[bool] = []
-        n_failures = n_lone = 0
+        n_failures = n_lone = n_no_slopes = n_negative = 0
         last_error = "no simulation was run"
 
         for sim in range(n_simulations):
@@ -2650,7 +2681,13 @@ def simulate_power(
                     reason = getattr(result, "_inference_withheld_reason", None)
                     if reason is None:
                         raise ValueError("standard error at the rounding level of the outcome")
-                    raise _LoneSideError(f"inference withheld: {reason}")
+                    kinds = {
+                        "lone side": _LoneSideError,
+                        "slopes": _NoSlopesError,
+                        "variance": _NegativeVarianceError,
+                    }
+                    kind = kinds.get(getattr(result, "_withheld_for", "lone side"), ValueError)
+                    raise kind(f"inference withheld: {reason}")
 
                 # --- Extract results ---
                 if result_extractor is not None:
@@ -2694,16 +2731,19 @@ def simulate_power(
             ) as e:
                 n_failures += 1
                 n_lone += isinstance(e, _LoneSideError)
-                last_error = str(e) if isinstance(e, _LoneSideError) else f"{type(e).__name__}: {e}"
+                n_no_slopes += isinstance(e, _NoSlopesError)
+                n_negative += isinstance(e, _NegativeVarianceError)
+                withheld = isinstance(e, (_LoneSideError, _NoSlopesError, _NegativeVarianceError))
+                last_error = str(e) if withheld else f"{type(e).__name__}: {e}"
                 if progress:
                     print(f"  Warning: Simulation {sim} failed: {e}")
                 continue
 
-        if n_lone == n_simulations:
-            raise _AllLoneSidesError(
-                "All simulations failed: the sample is too small, or treats too few units. "
-                f"Last error: {last_error}"
-            )
+        if n_lone + n_no_slopes == n_simulations:
+            cause = "the sample is too small, or treats too few units"
+            if n_no_slopes:
+                cause = "the covariates do not have enough support"
+            raise _AllWithheldError(f"All simulations failed: {cause}. Last error: {last_error}")
 
         # Warn if too many simulations failed
         failure_rate = n_failures / n_simulations
@@ -2731,6 +2771,7 @@ def simulate_power(
             primary_rejections = rejections
             primary_ci_contains = ci_contains_true
             primary_n_failures = n_failures
+            primary_n_withheld = n_lone + n_no_slopes + n_negative
 
     # Compute confidence interval for power (primary effect)
     power_val = all_powers[primary_idx]
@@ -2758,6 +2799,7 @@ def simulate_power(
         coverage=coverage,
         n_simulations=n_valid,
         n_simulation_failures=primary_n_failures,
+        _n_withheld=primary_n_withheld,
         effect_sizes=effect_sizes,
         powers=all_powers,
         true_effect=primary_effect,
@@ -3102,7 +3144,7 @@ def simulate_mde(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
@@ -3302,9 +3344,17 @@ def simulate_sample_size(
     ------
     RuntimeError
         If every replicate of a search step fails (see :func:`simulate_power`). A
-        sample size at which every replicate has a single cluster or unit on one side
-        does not stop the search: it counts as power 0, unless it is the largest one
-        tried (the upper end of ``n_range``, or of the automatic range).
+        sample size at which every replicate has a single cluster or unit on one side,
+        or no inference because the slopes of the covariates are not identified, does
+        not stop the search: it counts as power 0, unless it is the largest one tried
+        (the upper end of ``n_range``, or of the automatic range).
+
+    Notes
+    -----
+    A replicate without inference for one of these two reasons, or because its
+    estimated variance is negative, counts as a non-rejection in the power of a
+    search step if other replicates have inference. ``simulate_power()`` leaves it
+    out of ``power`` and counts it in ``n_simulation_failures``.
 
     Examples
     --------
@@ -3382,7 +3432,7 @@ def simulate_sample_size(
         data_generator=data_generator,
         data_generator_kwargs=data_generator_kwargs,
         estimator_kwargs=estimator_kwargs,
-        result_extractor=result_extractor,
+        result_extractor=(None if result_extractor is None else _SearchExtractor(result_extractor)),
         progress=False,
         survey_config=survey_config,
     )
@@ -3391,9 +3441,13 @@ def simulate_sample_size(
         step_seed = int(master_rng.integers(0, 2**31))
         try:
             with _input_boundary.covariate_level_once(level_warned):
-                pwr = float(simulate_power(n_units=n, seed=step_seed, **common_kwargs).power)
-        except _AllLoneSidesError:
-            # One unit on a side: no p-value at this n, so look at larger samples.
+                step = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
+            # A study of this size without inference does not reject
+            rejected = round(step.power * step.n_simulations)
+            pwr = rejected / (step.n_simulations + step._n_withheld)
+        except _AllWithheldError:
+            # One unit on a side, or slopes that are not identified: no p-value at this n, so
+            # look at larger samples.
             if largest:
                 raise
             pwr = 0.0
