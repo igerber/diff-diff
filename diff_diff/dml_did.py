@@ -2678,6 +2678,7 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             covariates=_input_boundary.joined_names(
                 covariates, None if bad_control is None else [bad_control], bad_control_covariates
             ),
+            covariate_arguments={"covariates": covariates},
             level_note=(
                 ""
                 if _is_native_learner_spec(self.propensity_learner)

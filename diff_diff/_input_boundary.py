@@ -24,7 +24,8 @@ fit groups by (``unit_time=`` or ``key_columns=``) are read into storage pandas 
 group (IC-07, IC-10): ``float16`` becomes ``float64`` and a non-native byte order
 becomes native, with the values unchanged. Fits that pass ``fe_covariates`` refuse
 the fixed-effect keys as covariates (IC-25). Fits that pass ``covariates`` give one
-warning when the level of a covariate is so large that estimates can lose it (IC-27).
+warning when the level of a covariate is so large that estimates can lose it (IC-27)
+and refuse a name that an argument lists twice (IC-28).
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
@@ -32,6 +33,7 @@ in the estimation sample: units (rows) with no observed outcome leave it.
 
 import numbers
 import warnings
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fractions import Fraction
@@ -91,6 +93,7 @@ def check_inputs(
     unit: Optional[Hashable] = None,
     fe_covariates: Optional[List[str]] = None,
     covariates: Any = None,
+    covariate_arguments: Optional[Dict[str, Any]] = None,
     needed: Iterable[Any] = (),
     survey_design: Any = None,
     level_note: str = "",
@@ -157,7 +160,10 @@ def check_inputs(
         is more than ``1e5`` of their standard deviations from zero, whatever
         ``rank_deficient_action`` is. A string, a one-shot iterator (see
         :func:`name_list`) and a column that does not hold real numbers are skipped:
-        the estimator's own checks report them.
+        the estimator's own checks report them. A name listed twice is refused (IC-28).
+    covariate_arguments : dict of str to iterable, optional
+        The arguments that ``covariates`` joins, by name, such as ``exovar`` and ``xtvar``.
+        IC-28 then checks each of them on its own.
     needed : iterable, optional
         Further columns whose missing values make the fit drop the row, such as a running
         variable. IC-27 does not read such rows; names that are ``None`` are skipped.
@@ -185,12 +191,13 @@ def check_inputs(
         outcome holds a missing or infinite value that is not exempt (IC-03), or a
         (unit, time) pair repeats (IC-09). A label is missing, infinite, fractional,
         too large, or a cohort code the contract refuses (IC-11, IC-15, IC-19). Also
-        raised for a fixed-effect key in the covariates (IC-25) or an unknown
-        ``missing_outcome`` or ``label_exempt`` entry.
+        raised for a fixed-effect key in the covariates (IC-25), a duplicate
+        covariate name (IC-28), or an unknown ``missing_outcome`` or
+        ``label_exempt`` entry.
 
     Notes
     -----
-    The order is the label clauses, IC-09, IC-25, IC-01 to IC-03, then IC-27, so a duplicate
+    The order is the label clauses, IC-09, IC-25, IC-28, IC-01 to IC-03, then IC-27, so a duplicate
     row whose copy has a missing outcome is reported as a duplicate. An unhashable, absent or
     repeated column name is skipped: the estimator's own checks report it.
     """
@@ -228,6 +235,10 @@ def check_inputs(
                 f"{owner}: Remove {overlap} from covariates. Unit and time fixed effects "
                 "already account for these columns."
             )
+    if covariate_arguments is None:
+        covariate_arguments = {"covariates": covariates}
+    for argument, listed in covariate_arguments.items():
+        _check_unique_covariates(listed, owner=owner, argument=argument)
     if outcome is not None:
         data = _apply_outcome_clauses(
             data,
@@ -1103,6 +1114,18 @@ def _check_unique_keys(
         "and period; aggregate or drop the repeated rows before fitting "
         "(docs/input-contract.md, IC-09)."
     )
+
+
+def _check_unique_covariates(names: Any, *, owner: str, argument: str) -> None:
+    """Refuse a column name that ``names`` lists twice (IC-28)."""
+    listed = joined_names(names)
+    hashable = [name for name in listed if isinstance(name, Hashable)]
+    duplicates = [name for name, count in Counter(hashable).items() if count > 1]
+    if duplicates:
+        raise ValueError(
+            f"{owner}: duplicate column(s) {duplicates} in `{argument}`. "
+            "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-28)."
+        )
 
 
 def _native_order(column: pd.Series) -> pd.Series:
