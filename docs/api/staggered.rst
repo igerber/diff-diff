@@ -100,20 +100,33 @@ warns when that happens. Measured rejection rates and the
 library's rules for deletions that remove cells are in the Methodology
 Registry (CallawaySantAnna, "Cluster jackknife").
 
-With ``panel=False``, a cohort or comparison wave whose observations all sit in
-one cluster, or whose covariate adjustment absorbs a cluster's level (for
-example a covariate constant within clusters, with two comparison clusters),
-gets NaN analytical and multiplier-bootstrap inference, with a warning: the cluster's common shock cannot be estimated from
-the influence function (strata of zero design variance, certainty or full
-census, are exempt). On the default panel route the same holds for a single
-comparison unit, a comparison group or a treated cohort that sits in one
-cluster, and a comparison covariate adjustment that absorbs a cluster's level:
-NaN analytical and multiplier-bootstrap inference, with a warning. On both
-routes the covariate check covers ``ipw`` as well as ``reg`` and ``dr``, where it
-is a conservative proxy for what the propensity correction absorbs. A
-treated cohort of a single unit keeps its standard error, with a warning that
-it is usually understated. The cluster jackknife is computed from refits and
-follows its own rules.
+When the influence function cannot show how one side of a cell varies, the cell keeps
+its estimate and gets NaN analytical and multiplier-bootstrap inference, with a warning.
+
+- A single comparison unit, a comparison group in one cluster, or a comparison covariate
+  adjustment that absorbs a cluster's level (for example a covariate constant within
+  clusters, with two comparison clusters): every aggregate over the cell has NaN inference
+  too. The covariate check covers ``ipw`` as well as ``reg`` and ``dr``, where it is a
+  conservative proxy for what the propensity correction absorbs. With ``panel=False`` the
+  same holds for a comparison wave with a single observation.
+- One treated unit, or treated units in a single cluster: the cell has NaN inference. This
+  covers a cohort of one unit or cluster, and a cell that attrition leaves with one. An
+  aggregate keeps its standard error if at least one of its cells has two or more treated
+  clusters (units without clustering); an average over cells with a single one only is NaN. A
+  standard error that is kept misses the variance of the single units or clusters, so it is
+  usually too small when few other treated clusters remain; the warning says so. For one
+  treated unit use :class:`~diff_diff.SyntheticControl`,
+  :class:`~diff_diff.SyntheticDiD` with placebo variance or
+  ``LWDiD(vcov_type="classical", n_bootstrap=0)``.
+
+A side whose units all lie in strata of zero design variance (certainty or full census) is
+exempt; next to sampled PSUs, such PSUs do not count as clusters. PSUs that
+``lonely_psu="remove"`` leaves out of the variance (alone in their stratum) do not count as
+clusters here; with ``lonely_psu="adjust"`` they do, even if the stratum has only that PSU in
+the population (``fpc=1``), because the variance then uses its score. The cluster jackknife is computed from refits and
+follows its own rules. With replicate weights, a panel fit keeps the standard errors of a cell
+with one treated unit and of the aggregates over it, with a warning that they miss that unit's
+variance; with ``panel=False`` they are NaN, as for a lone comparison side.
 
 .. autoclass:: diff_diff.CallawaySantAnna
    :no-index:

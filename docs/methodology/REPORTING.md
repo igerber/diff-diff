@@ -328,6 +328,16 @@ what is reconciled.
   estimates differ, the sensitivity block has `target_is_headline=False`, the
   sentences name the target and its estimate, and BR's
   `headline["breakdown_M"]` is `None`.
+- **Note:** When HonestDiD leaves out a post-treatment event time that has an
+  estimate (it has no standard error, or lies behind such a horizon in a
+  Chaisemartin-D'Haultfoeuille fit), the `sensitivity` block of both schemas has
+  the additive keys `event_times_used` and `event_times_left_out` (absent
+  otherwise), one sentence names both (`target_label` says which of the effects
+  kept is bounded), and `target_is_headline` is `False`
+  whether or not the two estimates differ, because the headline averages over
+  the event times left out too. The exception is a supplied analysis of another
+  fit that leaves out only event times the reported fit does not have: it is the
+  headline if both the estimates and their standard errors agree.
 
 - **Note:** Placebo battery is opt-in (`run_placebo=False` by default).
   `run_all_placebo_tests` on a typical panel (500 permutations times one

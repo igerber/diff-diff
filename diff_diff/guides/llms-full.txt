@@ -310,16 +310,22 @@ jk_res.aggregate('event_study')        # jackknife SEs, t(H-1)
   needs `resample_units=False`).
 
 A (g,t) cell whose sampling variance the influence function cannot carry keeps its point estimate
-but gives NaN SE/t/p/CI, on the cell and on every aggregate over it, with one UserWarning (analytical
-and multiplier-bootstrap inference; the jackknife is unaffected). On the panel route: a comparison
-group with fewer than two positive-weight units or all of them in one cluster (PSU), a treated cohort
-of two or more units all in one cluster, or a comparison covariate adjustment that fits a unit or a
-cluster's level exactly (leverage 1; e.g. a cluster-level covariate with two comparison clusters,
-under `reg`, `dr` or `ipw`; for `ipw` the check is a conservative proxy). A treated
-cohort of a single unit keeps its SE, with a second UserWarning that it is usually understated.
-With `panel=False`, any of the four groups with a single observation or all in one cluster, or a
-covariate adjustment that fits a row or a cluster exactly. Strata of zero
-design variance (certainty or full census) are exempt.
+but gives NaN SE/t/p/CI (analytical and multiplier-bootstrap inference; the jackknife is unaffected),
+with a UserWarning. Every aggregate over the cell is NaN too when it has: a comparison group with fewer
+than two positive-weight units or all of them in one cluster (PSU); a comparison covariate adjustment that
+fits a unit or a cluster's level exactly (leverage 1; e.g. a cluster-level covariate with two comparison
+clusters, under `reg`, `dr` or `ipw`; for `ipw` the check is a conservative proxy); or, with `panel=False`,
+a comparison wave with a single observation.
+A cell with one treated unit, or treated units in one cluster (PSU), gives NaN inference on the cell (a cohort
+of one unit or cluster, or a cell that attrition leaves with one); an aggregate keeps its SE if at least one
+of its cells has two or more treated clusters (units without clustering) and is NaN otherwise, so an average
+over one-unit cohorts only has no SE. A kept SE misses the
+variance of the single units or clusters: usually too small when few other treated clusters remain. The
+UserWarning names the cells and methods for one treated unit (`SyntheticControl`, `SyntheticDiD` placebo,
+`LWDiD(vcov_type='classical', n_bootstrap=0)`). A side entirely in strata of zero design variance (certainty or full census)
+is exempt; next to sampled PSUs, such PSUs do not count as clusters. PSUs that `lonely_psu="remove"` leaves out of the variance (alone in their stratum) do not count as
+clusters here; under `"adjust"` they do, also with `fpc=1`. With replicate weights, a panel fit keeps the SE of a cell with one
+treated unit and of aggregates over it, with a warning that it misses that unit's variance; with `panel=False` they are NaN.
 
 ### ChainedDiD
 
@@ -346,7 +352,7 @@ chained.fit(
 ) -> ChainedDiDResults
 ```
 
-Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date (the stored date before `g`) onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
+Never-treated controls only, binary absorbing treatment, no anticipation, parallel trends from the reference date (the stored date before `g`) onwards (earlier trends free; pre-period cells are direct comparisons with the reference date). For each cohort, every pair of dates with at least 20 observed units per arm and control effective sample size at least 20 gives a normalised IPW comparison; failed propensity fits exclude the pair (one warning, reasons in `diagnostics["excluded_links"]`). Pair comparisons are chained with identity GMM; an effect no chain reaches is NaN with `skip_reason="unsupported_target"`. Identity weighting ignores pair precision: sparse designs can widen intervals or under-cover. NaN inference with a warning, on the cells that use the pair and on aggregates over them, when one side of a pair is a single cluster or the covariates fit one never-treated unit or cluster exactly (nearly collinear covariates, below roughly 1e-7 of their spread, can go unnoticed); when a whole cohort is one cluster, aggregates that also use a cohort with two or more clusters keep their SE. Not offered: optimal weighting, bootstrap, simultaneous bands, not-yet-treated controls, OR/DR, survey designs.
 
 ### ChaisemartinDHaultfoeuille
 
@@ -1868,7 +1874,7 @@ and `WooldridgeDiD` (analytical inference; its bootstrap headline is not screene
 
 When the treated or the comparison side of an estimate rests on a single cluster or unit, `fit()` of
 `DifferenceInDifferences` (units known from `unit=`, `cluster=` or the survey PSU), `TwoWayFixedEffects` (static and event
-study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`) and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
+study), `StackedDiD`, `LPDiD`, `SunAbraham`, `WooldridgeDiD`, `ImputationDiD`, `TwoStageDiD`, `EfficientDiD` (these four also in `aggregate()`), `CallawaySantAnna` (except `vcov_type='jackknife'`, which refits), `ChainedDiD` and `LWDiD` keeps the estimate and returns NaN SE, t, p and CI with one
 UserWarning, whatever the variance option (wild bootstrap included; replicate weights are not checked, and a survey PSU that the design fixes, such as one in a
 fully enumerated stratum, is exempt). Do not
 work around it with another `vcov_type`. For one treated unit use `SyntheticControl` (placebo tests),
