@@ -64,6 +64,7 @@ from diff_diff.diagnostic_report import (
     DiagnosticReport,
     DiagnosticReportResults,
     _grid_end_clause,
+    _grid_robust_cis_undefined,
     _left_out_sentence,
     _sensitivity_interval_owner,
     _sensitivity_subject,
@@ -73,7 +74,7 @@ from diff_diff.diagnostic_report import (
 )
 from diff_diff.results_base import Diagnostic, _coverage_level, _coverage_pct
 
-BUSINESS_REPORT_SCHEMA_VERSION = "4.0"
+BUSINESS_REPORT_SCHEMA_VERSION = "5.0"
 
 __all__ = [
     "BusinessReport",
@@ -869,13 +870,14 @@ class BusinessReport:
             and (phrasing_alpha - 0.01) < p < (phrasing_alpha + 0.001)
         )
         # Use DR-computed breakdown_M if available for quick reference, unless
-        # it belongs to another average than the headline.
+        # it belongs to another average than the headline or no interval was defined.
         breakdown_M: Optional[float] = None
         if dr_schema:
             sens_section = dr_schema.get("sensitivity") or {}
             if (
                 sens_section.get("status") == "ran"
                 and sens_section.get("target_is_headline") is not False
+                and not _grid_robust_cis_undefined(sens_section)
             ):
                 breakdown_M = sens_section.get("breakdown_M")
 
@@ -2086,9 +2088,10 @@ def _build_caveats(
                     }
                 )
 
-        # Fragile sensitivity.
+        # Fragile sensitivity. NaN robust CIs mean the sensitivity grid could
+        # not be assessed, so they do not support a fragility caveat.
         sens = dr_schema.get("sensitivity") or {}
-        if sens.get("status") == "ran":
+        if sens.get("status") == "ran" and not _grid_robust_cis_undefined(sens):
             bkd = sens.get("breakdown_M")
             untiered = _untiered_breakdown_sentence(sens) if bkd is not None else None
             tentative = "that target" if sens.get("target_is_headline") is False else "the headline"
@@ -2642,7 +2645,11 @@ def _render_summary(schema: Dict[str, Any]) -> str:
         # native diagnostics (SDiD / TROP) or fits where sensitivity was
         # skipped / not applicable, the clause would mislead (round-12
         # CI review on PR #318).
-        sens_ran = (schema.get("sensitivity", {}) or {}).get("status") == "computed"
+        # The same holds when it found no interval at any M.
+        sens_block = schema.get("sensitivity", {}) or {}
+        sens_ran = sens_block.get("status") == "computed" and not _grid_robust_cis_undefined(
+            sens_block
+        )
         sens_tail_major = " pending the sensitivity analysis below" if sens_ran else ""
         sens_tail_alongside = " alongside the sensitivity analysis below" if sens_ran else ""
         sens_tail_see_bounded = (
@@ -2815,6 +2822,14 @@ def _render_summary(schema: Dict[str, Any]) -> str:
                         f"HonestDiD.sensitivity_analysis() across a grid to find the "
                         f"breakdown value."
                     )
+        elif _grid_robust_cis_undefined(sens):
+            # NaN robust CIs mean no interval could be formed, not that the
+            # interval includes zero at every M. Say it could not be assessed.
+            sentences.append(
+                f"HonestDiD: the robust confidence interval{_sensitivity_interval_owner(sens)} "
+                f"is undefined at every M evaluated on the sensitivity grid{_grid_end_clause(sens)}, so "
+                "robustness to parallel-trends violations could not be assessed."
+            )
         elif bkd is None:
             sentences.append(
                 f"HonestDiD: {subject} remains significant across the "
@@ -3186,6 +3201,7 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
     if sens.get("status") == "computed":
         bkd = sens.get("breakdown_M")
         concl = sens.get("conclusion")
+        ci_undefined = concl != "single_M_precomputed" and _grid_robust_cis_undefined(sens)
         lines.append(f"- Method: `{sens.get('method')}`")
         if sens.get("target_is_headline") is False:
             lines.append(f"- About {_sensitivity_subject(sens)}")
@@ -3202,11 +3218,18 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
                 )
             else:
                 lines.append("- Single-M passthrough (breakdown not available)")
+        elif ci_undefined:
+            lines.append(
+                "- Robust CI: undefined at every M evaluated on the sensitivity grid"
+                f"{_grid_end_clause(sens)}; robustness to parallel-trends violations "
+                "could not be assessed."
+            )
         elif isinstance(bkd, (int, float)):
             lines.append(f"- Breakdown M: {bkd:.3g}")
         else:
             lines.append(f"- Breakdown M: not reached on the full grid{_grid_end_clause(sens)}")
-        lines.append(f"- Conclusion: `{concl}`")
+        if not ci_undefined:
+            lines.append(f"- Conclusion: `{concl}`")
         if "event_times_left_out" in sens:
             lines.append(f"- {_left_out_sentence(sens)}")
     else:

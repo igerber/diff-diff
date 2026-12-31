@@ -1249,7 +1249,7 @@ close to zero support parallel trends.
 
 `BusinessReport(results)` and `DiagnosticReport(results)` are experimental.
 Their schema is versioned (`BUSINESS_REPORT_SCHEMA_VERSION`
-and `DIAGNOSTIC_REPORT_SCHEMA_VERSION`, `"4.0"` and `"3.0"` respectively at time of writing)
+and `DIAGNOSTIC_REPORT_SCHEMA_VERSION`, `"5.0"` and `"4.0"` respectively at time of writing)
 and expected to evolve. Treat `.to_dict()` output as the agent-legible
 contract; the prose renderers (`summary()`, `full_report()`) are derived
 from it.
@@ -1260,12 +1260,12 @@ The result does not store when treatment began: without `pre_periods` or
 `first_treat` the parallel-trends verdict is `"inconclusive"` with a `reason`,
 which means "not assessed".
 
-### BusinessReport `to_dict()` schema (v4.0)
+### BusinessReport `to_dict()` schema (v5.0)
 
 Top-level keys emitted by `BusinessReport.to_dict()`
 (source: `diff_diff/business_report.py`):
 
-- `schema_version: str` - `BUSINESS_REPORT_SCHEMA_VERSION`, e.g. `"4.0"`.
+- `schema_version: str` - `BUSINESS_REPORT_SCHEMA_VERSION`, e.g. `"5.0"`.
 - `estimator: dict` - `class_name` (the fitted result class), a
   human-friendly `display_name`, and `design` (`"2x2x2"` / `"staggered"`
   for `TripleDifferenceResults`, which serves both DDD designs;
@@ -1314,7 +1314,7 @@ Top-level keys emitted by `BusinessReport.to_dict()`
   checks.
 - `references: list[dict]` - citations relevant to the estimator.
 
-### DiagnosticReport `to_dict()` schema (v3.0)
+### DiagnosticReport `to_dict()` schema (v4.0)
 
 Top-level keys (source: `diff_diff/diagnostic_report.py`):
 
@@ -1329,7 +1329,10 @@ Top-level keys (source: `diff_diff/diagnostic_report.py`):
 - `parallel_trends: dict` - PT test result.
 - `pretrends_power: dict` - power-aware pre-trends assessment when
   applicable.
-- `sensitivity: dict` - HonestDiD sensitivity summary.
+- `sensitivity: dict` - HonestDiD sensitivity summary. `conclusion` is
+  `"not_assessed"` when the robust interval is undefined at every `M`
+  of the grid. Do not interpret `breakdown_M` then: it comes from a separate
+  search, and is 0 when the interval at `M = 0` is undefined too.
 - `placebo: dict` - placebo-test results.
 - `bacon: dict` - Goodman-Bacon decomposition when applicable.
 - `design_effect: dict` - survey / clustering design-effect summary.

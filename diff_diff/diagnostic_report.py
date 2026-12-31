@@ -68,7 +68,7 @@ from diff_diff.results_base import (
     _json_safe_label,
 )
 
-DIAGNOSTIC_REPORT_SCHEMA_VERSION = "3.0"
+DIAGNOSTIC_REPORT_SCHEMA_VERSION = "4.0"
 
 __all__ = [
     "DiagnosticReport",
@@ -395,12 +395,15 @@ class DiagnosticReportResults(Diagnostic):
         for check in _CHECK_NAMES:
             section_key = "estimator_native_diagnostics" if check == "estimator_native" else check
             section = self.schema.get(section_key, {})
+            reason = section.get("reason")
+            if check == "sensitivity" and reason is None and _grid_robust_cis_undefined(section):
+                reason = "The robust confidence interval is undefined at every M evaluated."
             rows.append(
                 {
                     "check": check,
                     "status": section.get("status"),
                     "headline": _check_headline(check, section),
-                    "reason": section.get("reason"),
+                    "reason": reason,
                 }
             )
         return pd.DataFrame(rows)
@@ -2661,7 +2664,9 @@ class DiagnosticReport:
             )
         bkd = _to_python_float(getattr(sens, "breakdown_M", None))
         method = getattr(sens, "method", self._sensitivity_method)
-        if bkd is None:
+        if _grid_robust_cis_undefined({"grid": grid}):
+            conclusion = "not_assessed"
+        elif bkd is None:
             conclusion = "robust_over_grid"
         elif method != "relative_magnitude":
             # M is not a ratio to the pre-period variation here, so it has no tiers.
@@ -4989,6 +4994,22 @@ def _sensitivity_interval_owner(sens: Dict[str, Any]) -> str:
     return f" of {_sensitivity_subject(sens)}"
 
 
+def _grid_robust_cis_undefined(sens: Dict[str, Any]) -> bool:
+    """True when the robust interval is undefined at every ``M`` of the grid.
+
+    ``breakdown_M`` comes from a separate search, which also looks at ``M = 0``. It says
+    nothing about this grid and is not a finding then.
+    """
+    grid_points = [
+        point
+        for point in (sens.get("grid") or [])
+        if isinstance(point, dict) and isinstance(point.get("M"), (int, float))
+    ]
+    if not grid_points:
+        return False
+    return all(_zero_clause(point) == "is undefined" for point in grid_points)
+
+
 def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
     """The breakdown value of a smoothness or combined analysis, without a verdict tier.
 
@@ -5081,7 +5102,7 @@ def _check_headline(check: str, section: Dict[str, Any]) -> Optional[Any]:
     if check == "pretrends_power":
         return section.get("mdv_share_of_att")
     if check == "sensitivity":
-        return section.get("breakdown_M")
+        return None if _grid_robust_cis_undefined(section) else section.get("breakdown_M")
     if check == "bacon":
         return section.get("forbidden_weight")
     if check == "design_effect":
@@ -5504,7 +5525,9 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
     # block actually ran. For estimators routing to native diagnostics
     # (SDiD / TROP) or fits where sensitivity was skipped / not
     # applicable, the clause would be misleading (round-12 CI review).
-    sens_ran = (schema.get("sensitivity") or {}).get("status") == "ran"
+    # The same holds when it found no interval at any M.
+    sens_block = schema.get("sensitivity") or {}
+    sens_ran = sens_block.get("status") == "ran" and not _grid_robust_cis_undefined(sens_block)
     if pt.get("status") == "ran":
         verdict = pt.get("verdict")
         jp = pt.get("joint_p_value")
@@ -5689,6 +5712,15 @@ def _render_overall_interpretation(schema: Dict[str, Any], labels: Dict[str, str
                         f"Run HonestDiD.sensitivity_analysis() across a grid to find "
                         f"the breakdown value."
                     )
+        elif _grid_robust_cis_undefined(sens):
+            # NaN robust CIs mean no interval could be formed, not that the
+            # interval includes zero at every M. Say it could not be assessed.
+            sentences.append(
+                "HonestDiD sensitivity: the robust confidence interval"
+                f"{_sensitivity_interval_owner(sens)} is undefined at every M evaluated on the sensitivity grid"
+                f"{_grid_end_clause(sens)}, so robustness to parallel-trends "
+                "violations could not be assessed."
+            )
         elif bkd is None:
             sentences.append(
                 f"{'The effect' if subject == 'the result' else 'T' + subject[1:]} "
@@ -5853,8 +5885,10 @@ def _render_dr_full_report(results: "DiagnosticReportResults") -> str:
             if reason:
                 lines.append(f"- reason: {reason}")
         else:
+            # With no interval at any M, a breakdown value of 0 is not a finding.
+            no_breakdown = key == "sensitivity" and _grid_robust_cis_undefined(section)
             for k, v in section.items():
-                if k in ("status", "reason"):
+                if k in ("status", "reason") or (k == "breakdown_M" and no_breakdown):
                     continue
                 if isinstance(v, (dict, list)):
                     continue

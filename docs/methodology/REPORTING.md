@@ -913,6 +913,14 @@ what is reconciled.
   anchor tooling on them prematurely; a formal deprecation policy will
   land within two subsequent PRs.
 
+- **Note:** `DIAGNOSTIC_REPORT_SCHEMA_VERSION` 3.0 -> 4.0 and `BUSINESS_REPORT_SCHEMA_VERSION`
+  4.0 -> 5.0 (2026-12, #1393): the sensitivity block's `conclusion` has the new value
+  `"not_assessed"` when the robust interval is undefined at every M of the grid. It was
+  `"fragile"` there. The change of vocabulary in an existing string field is breaking under
+  the policy above. `breakdown_M` keeps the value of the
+  breakdown search, which also looks at M = 0 and may find an interval there; it is 0 when that
+  one is undefined too, as with no residual degrees of freedom.
+
 - **Note:** No schema-version bump for the pre-trends power tier on the
   80%-power benchmark (2026-12). The `tier_*` keys are new nested keys
   (additive), and `tier` keeps its vocabulary (`unknown` was already a

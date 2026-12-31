@@ -160,8 +160,8 @@ class TestBlock:
 
     def test_schema_versions_are_unchanged(self):
         # An additive top-level key; no bump under the stability policy.
-        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "3.0"
-        assert BUSINESS_REPORT_SCHEMA_VERSION == "4.0"
+        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "4.0"
+        assert BUSINESS_REPORT_SCHEMA_VERSION == "5.0"
 
     def test_it_is_not_a_check_section(self, setup):
         schema = build(DiagnosticReport, setup["fitted"]).to_dict()
