@@ -1531,15 +1531,16 @@ class TestSunAbrahamVcovType:
         res_hc1 = SunAbraham(vcov_type="hc1").fit(data, **kwargs)
         assert res.se != res_hc1.se
 
-    def test_hc2_bm_covariate_absorbed_by_the_fixed_effects(self):
-        """A covariate that the fit leaves out does not cost the p-values (#1422)."""
+    @pytest.mark.parametrize("scale", [1.0, 0.01], ids=["drops-a-dummy", "drops-age"])
+    def test_hc2_bm_covariate_absorbed_by_the_fixed_effects(self, scale):
+        """A redundant column that the fit leaves out does not cost the p-values (#1422)."""
         rng = np.random.default_rng(0)
         n = 60
         data = pd.DataFrame(
             {"unit": np.repeat(np.arange(n), 6), "time": np.tile(np.arange(1, 7), n)}
         )
         data["first_treat"] = np.repeat([3, 5, 0], [15, 15, 30])[data["unit"]]
-        data["age"] = rng.integers(20, 60, n)[data["unit"]] + data["time"]
+        data["age"] = scale * (rng.integers(20, 60, n)[data["unit"]] + data["time"])
         treated = (data["first_treat"] > 0) & (data["time"] >= data["first_treat"])
         data["outcome"] = rng.normal(size=n)[data["unit"]] + treated + rng.normal(size=len(data))
         args = (data, "outcome", "unit", "time", "first_treat")
