@@ -2985,6 +2985,11 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   `max(ν, min(G, N) - 1)`. This is a library choice with no paper source, and an approximation: it
   weights the two parts and ignores their covariance, which the standard error includes. The cap
   only widens intervals. A `ν` that is not finite still withholds the inference.
+- **Note (single PSU under `lonely_psu="adjust"`):** where PSUs hold whole units, the shares go through
+  the same Taylor variance as the regression, so a stratum with a single PSU gets no finite population
+  correction: its contribution is too large, also when it is fully sampled (then use
+  `lonely_psu="certainty"`). The rule is that of all survey fits (#1174); the share variance makes its
+  effect larger.
 - **Note (zero-weight rows and whole units):** whether PSUs hold whole units is read from the rows with
   a positive weight. The other rows stay in the design for its PSU counts.
 - **Note (survey designs whose PSUs split units):** the share part sums `q` by unit within each
