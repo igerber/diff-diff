@@ -3923,7 +3923,7 @@ def solve_logit(
     X : np.ndarray
         Feature matrix (n_samples, n_features). Intercept added automatically.
     y : np.ndarray
-        Binary outcome (0/1).
+        Binary outcome (0/1), or fractions in [0, 1] with ``outcome_model=True``.
     max_iter : int, default 25
         Maximum IRLS iterations (R's ``glm`` default).
     tol : float, default 1e-8
@@ -4018,9 +4018,8 @@ def solve_logit(
         # a constant fractional outcome strictly in (0, 1) has a finite logit fit.
         if np.all(y_pos == 0) or np.all(y_pos == 1):
             raise ValueError(
-                "Positive-weight observations have only 1 "
-                "outcome class(es). Logistic regression requires both 0 and 1 "
-                "in the effective (positive-weight) sample."
+                "Positive-weight observations have only 1 outcome class (all 0 or all 1), "
+                "so the logistic regression has no finite fit."
             )
         # Check rank deficiency on positive-weight rows FIRST — full design
         # may be full rank due to zero-weight padding. Drop columns before
