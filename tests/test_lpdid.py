@@ -1232,6 +1232,363 @@ class TestLPDiDUnbalanced:
         assert res.n_clusters == int(post_g)
 
 
+class TestLPDiDRegressionAdjustment:
+    """Redundant dummies in the clean-control regression (#1392)."""
+
+    @staticmethod
+    def _panel(n_never=24):
+        df = make_lpdid_panel(cohorts=(1, 2), n_per_cohort=12, n_never=n_never, n_periods=5)
+        df["city"] = (df["unit"] - 1) % 24
+        df["county"] = df["city"] // 2
+        df["state"] = df["city"] // 3
+        df["district"] = df["city"]
+        return df
+
+    @pytest.mark.parametrize(
+        "absorb, cluster, n_never, action",
+        [
+            (["city", "state"], "state", 24, "warn"),
+            (["state", "county", "district", "city"], False, 48, "silent"),
+        ],
+    )
+    def test_nested_effects_match_city_only(self, absorb, cluster, n_never, action):
+        # At h=3 and in the pooled post window, only the never-treated remain
+        # as controls. The 31 or 65 columns have rank 24 in both cases.
+        df = self._panel(n_never)
+        est = LPDiD(
+            post_window=3,
+            reweight=True,
+            cluster=cluster,
+            rank_deficient_action=action,
+            df_convention="residual",
+        )
+        city = est.fit(df, absorb=["city"], **_FIT_KW)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            nested = est.fit(df, absorb=absorb, **_FIT_KW)
+        messages = [str(w.message) for w in caught if "redundant dummy" in str(w.message)]
+        if action == "warn":
+            assert any("dropped 7 redundant dummy" in message for message in messages)
+        else:
+            assert not messages
+        assert _event_row(nested, 3)["se"] > 0 and nested.se > 0
+        pd.testing.assert_frame_equal(nested.event_study, city.event_study, atol=1e-10, rtol=1e-10)
+        pd.testing.assert_frame_equal(nested.pooled, city.pooled, atol=1e-10, rtol=1e-10)
+        assert nested.event_study_df[3] == nested.pooled_df["post"] == n_never + 12 - 24 - 1
+
+    @pytest.mark.parametrize("coding", [(0, 1), (1, 2), (0.3, -1.1)])
+    def test_explicit_dummies_match_absorb(self, coding):
+        # The same columns supplied as covariates have the same support.
+        df = self._panel(48).query("time <= 1")
+        levels = df[["city", "county", "district", "state"]].astype(str)
+        dummies = pd.get_dummies(levels, drop_first=True).astype(float)
+        dummies = coding[0] + (coding[1] - coding[0]) * dummies
+        est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="silent")
+        city = est.fit(df, absorb=["city"], only_event=True, **_FIT_KW)
+        explicit = est.fit(df.join(dummies), covariates=list(dummies), only_event=True, **_FIT_KW)
+        pd.testing.assert_frame_equal(explicit.event_study, city.event_study)
+        assert _event_row(explicit)["se"] > 0
+
+    def test_nested_effects_still_raise_on_error(self):
+        # Only h=0, with 36 controls for 42 columns.
+        df = self._panel().query("time <= 1")
+        est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="error")
+        with pytest.raises(ValueError, match="Fewer observations"):
+            est.fit(df, absorb=["city", "county", "state"], only_event=True, **_FIT_KW)
+
+    def test_check_joint_support_before_dropping_dummies(self):
+        df = self._panel().query("time <= 1").copy()
+        # Controls have city 0 and state 1, but never together.
+        df.loc[df["unit"] == 1, "state"] = 1
+        est = LPDiD(pre_window=0, reweight=True)
+        with pytest.warns(UserWarning, match="do not cover the covariates"):
+            res = est.fit(df, absorb=["city", "county", "state"], only_event=True, **_FIT_KW)
+        row = _event_row(res)
+        assert np.isnan(row["coefficient"])
+        assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+
+
+class TestLPDiDLoneControlOfACity:
+    """The regression fits the only control of a city exactly (#1427)."""
+
+    @staticmethod
+    def _panel(controls, treated=3):
+        """Cities of ``treated`` units that adopt in period 2 and some that never do."""
+        rng = np.random.default_rng(3)
+        rows, unit = [], 0
+        for city, n_controls in enumerate(controls):
+            for i in range((treated if city < 4 else 0) + n_controls):
+                adopts = city < 4 and i < treated
+                for t in range(4):
+                    d = int(adopts and t >= 2)
+                    rows.append((unit, t, d, d + rng.normal(), city, city // 2))
+                unit += 1
+        return pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city", "state"])
+
+    @staticmethod
+    def _fit(df, absorb=("city",), **kwargs):
+        est = LPDiD(pre_window=2, post_window=1, reweight=True, **kwargs)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=list(absorb))
+        return res, [str(w.message) for w in caught if "rests on" in str(w.message)]
+
+    @pytest.mark.parametrize("pmd", [None, 2])
+    @pytest.mark.parametrize("cluster", [None, False])
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_withheld(self, absorb, cluster, pmd):
+        df = self._panel([1, 2, 2, 2])
+        res, messages = self._fit(df, absorb, cluster=cluster, pmd=pmd)
+        # With the default baseline, treated units are controls at h=0 before they adopt.
+        assert np.isfinite(_event_row(res, 0)["se"]) == (pmd is None)
+        assert len(messages) == 1
+        assert "a single unit for some values of the covariates or absorbed" in messages[0]
+        for row in (_event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        if pmd == 2:
+            # By hand at h=1, where all rows are of one period: city by city, treated less
+            # control mean. All cities have three treated units.
+            y = df.pivot(index="unit", columns="time", values="y")
+            change = y[3] - y[[0, 1]].mean(axis=1)
+            who = df.groupby("unit")[["city", "treat"]].max()
+            means = change.groupby([who["city"], who["treat"]]).mean().unstack()
+            by_hand = (means[1] - means[0]).mean()
+            assert _event_row(res, 1)["coefficient"] == pytest.approx(by_hand)
+
+    @pytest.mark.parametrize(
+        "controls, kwargs",
+        [
+            ([2, 2, 2, 2], {}),
+            ([2, 2, 2, 2, 1], {}),  # no treated entry needs the control of the fifth city
+            ([1, 2, 2, 2], {"cluster": "city"}),
+            ([1, 1, 1, 1], {"cluster": "state"}),
+            ([1, 1, 1, 1], {"treated": 1}),  # matched pairs
+            ([1, 1, 1, 1], {"treated": 1, "cluster": False}),
+        ],
+    )
+    def test_not_withheld(self, controls, kwargs):
+        kwargs = dict(kwargs)
+        df = self._panel(controls, kwargs.pop("treated", 3))
+        res, messages = self._fit(df, **kwargs)
+        assert not messages
+        assert _event_row(res, 0)["se"] > 0 and res.se > 0 and np.isfinite(res.p_value)
+
+    def test_cluster_without_the_treated_entries_of_its_city(self):
+        """Both controls of city 0 are in one cluster; its treated entries are in others."""
+        df = self._panel([2, 3, 3, 3])
+        df["office"] = df["city"].where((df["city"] > 0) | (df["unit"] < 3), 9)
+        res, messages = self._fit(df, cluster="office")
+        assert not messages and res.se > 0  # all in office 0, whose score has the noise
+        df.loc[df["unit"] == 0, "office"] = 1
+        res, messages = self._fit(df, cluster="office")
+        assert np.isfinite(res.att) and np.isnan(res.se)
+        assert "a single 'office' cluster for some values" in messages[0]
+
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_cluster_with_the_only_controls_of_two_cities(self, absorb):
+        """A shock that both controls share is in the estimate twice, in two scores once each."""
+        df = self._panel([1, 1, 2, 2])
+        office = df["unit"].where(df["city"] > 1, df["city"])
+        df["office"] = office.where((df["city"] > 1) | ~df["unit"].isin([3, 7]), 99)
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        for row in (_event_row(res, 0), _event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        assert "a single 'office' cluster for some values" in messages[0]
+        df.loc[df["unit"] == 7, "office"] = 98  # one cluster each: every shock is in one score
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert not messages and res.se > 0
+
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_cluster_with_a_control_and_treated_units_of_another_city(self, absorb):
+        """Offices crossed over pairs of cities: each shock is in two scores."""
+        df = self._panel([1, 1, 1, 1], treated=2)
+        treated = df.groupby("unit")["treat"].transform("max") == 1
+        df["office"] = df["city"].where(~treated, df["city"] ^ 1)
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        for row in (_event_row(res, 0), _event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        assert "a single 'office' cluster for some values" in messages[0]
+        # Controls in offices without treated units: each shock is in one score.
+        df["office"] = df["office"].where(treated, df["city"] + 10)
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert not messages and res.se > 0
+
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_cluster_with_a_lone_control_and_one_of_two(self, absorb):
+        """An office with the only control of city 0 and one of the two controls of city 1."""
+        df = self._panel([1, 2, 2, 2])
+        treated = df.groupby("unit")["treat"].transform("max") == 1
+        df["office"] = df["city"].where(treated, 10 + df["unit"])
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert not messages and res.se > 0
+        df.loc[df["unit"] == 7, "office"] = 13  # unit 3 is the control of city 0
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert "a single 'office' cluster for some values" in messages[0]
+        for row in (_event_row(res, 0), _event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+
+    @pytest.mark.parametrize("cluster", ["row", "city_time", "city", False])
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "district", "county")])
+    def test_cluster_that_splits_units(self, absorb, cluster):
+        """The lone control of a city is used at two dates, in another cluster each time."""
+        rng = np.random.default_rng(3)
+        rows = [
+            (u, t, int(u % 5 > 0 and t >= 2 + u % 2), rng.normal(), u // 5)
+            for u in range(45)
+            for t in range(5)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city"])
+        df = df.assign(district=df["city"], county=df["city"] // 3)
+        df = df.assign(row=np.arange(len(df)), city_time=10 * df["city"] + df["time"])
+        res, messages = self._fit(
+            df, absorb, cluster=cluster, control_group="never_treated", df_convention="normal"
+        )
+        for row in (_event_row(res, 0), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            if cluster != "city":
+                assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+            else:
+                assert row["se"] > 0
+        assert any("a single unit for some values" in m for m in messages) == (cluster != "city")
+
+    @pytest.mark.parametrize("cluster", [None, False, "role"])
+    def test_lone_control_that_adopts_later(self, cluster):
+        """Unit 1 of a city is its only control in period 2 and a treated entry in period 3."""
+        rng = np.random.default_rng(4)
+        rows = [
+            (4 * c + i, t, int(t >= adopt), rng.normal(), 10 * c + t, 8 * c + 2 * i + (t >= adopt))
+            for c in range(6)
+            for i, (adopt, first) in enumerate([(2, 0), (3, 0), (9, 2), (9, 2)])
+            for t in range(first, 4)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city_time", "role"])
+        est = LPDiD(pre_window=0, post_window=0, reweight=True, cluster=cluster)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=["city_time"], only_event=True)
+        assert any("a single unit for some values" in str(w.message) for w in caught)
+        row = _event_row(res)
+        assert np.isfinite(row["coefficient"])
+        assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+
+    @pytest.mark.parametrize("cluster", [None, False, "unit_time"])
+    def test_repeated_entries_with_two_controls_everywhere(self, cluster):
+        """Units with several entries and many control rows, but never the only control."""
+        rng = np.random.default_rng(6)
+        entries = [(3, 7), (11, 15, 19), ()]
+        rows = [
+            (3 * c + i, t, int(t in entries[i]), rng.normal(), 100 * c + t, 100 * (3 * c + i) + t)
+            for c in range(6)
+            for i in range(3)
+            for t in range(21)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city_time", "unit_time"])
+        est = LPDiD(
+            pre_window=2,
+            post_window=0,
+            reweight=True,
+            cluster=cluster,
+            non_absorbing="effect_stabilization",
+            stabilization_window=1,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=["city_time"])
+        assert not any("rests on" in str(w.message) for w in caught)
+        assert _event_row(res)["se"] > 0 and res.pooled.iloc[-1]["se"] > 0
+
+    def test_shock_that_cancels_in_the_mean_prediction(self):
+        """The lone control at (a, b) = (0, 1) moves the predictions at (0, 1) and (1, 0) by
+        opposite amounts. Its cluster holds the first of these treated units."""
+        rng = np.random.default_rng(2)
+        cells = [(0, 0, 0, 1), (0, 0, 0, 2), (1, 1, 0, 3), (1, 1, 0, 4)]  # a, b, treated, office
+        cells += [(0, 1, 0, 0), (0, 1, 1, 0), (1, 0, 1, 5)]
+        rows = []
+        for block in range(6):
+            for i, (a, b, treated, office) in enumerate(cells):
+                unit = 10 * block + i
+                for t in range(4):
+                    fixed = (2 * block + a, 2 * block + b, 10 * block + office)
+                    rows.append((unit, t, int(treated and t >= 2), rng.normal(), *fixed))
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "a", "b", "office"])
+        res, messages = self._fit(df, ("a", "b"), cluster="office", pmd=2)
+        assert "a single 'office' cluster for some values" in messages[0]
+        for row in (_event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        # In a cluster of its own, the control's noise is in the scores with weight 1 + 1,
+        # and in the estimate with weight 0.
+        df.loc[df["unit"] % 10 == 4, "office"] += 7
+        res, messages = self._fit(df, ("a", "b"), cluster="office", pmd=2)
+        assert not messages and res.se > 0
+
+    @pytest.mark.parametrize("cluster, withheld", [(None, False), (False, True)])
+    def test_unit_that_is_its_own_control(self, cluster, withheld):
+        """Unit 0 enters twice and is alone in its city, so it is its own only control."""
+        rng = np.random.default_rng(5)
+        rows = [
+            (u, t, int(u < 4 and t in (3, 7)), rng.normal(), 0 if u == 0 else 1 + u % 2)
+            for u in range(12)
+            for t in range(9)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city"])
+        est = LPDiD(
+            pre_window=0,
+            post_window=0,
+            reweight=True,
+            cluster=cluster,
+            non_absorbing="effect_stabilization",
+            stabilization_window=1,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=["city"], only_event=True)
+        assert any("rests on" in str(w.message) for w in caught) == withheld
+        row = _event_row(res)
+        assert np.isfinite(row["coefficient"])
+        assert np.isnan(row["se"]) == np.isnan(row["p_value"]) == withheld
+
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    @pytest.mark.parametrize("within", [1e-5, 2e-8, 1e-9, 0.0])
+    def test_covariate_close_to_the_city_effects(self, within, action):
+        """More columns than controls give the result of the city effects alone, or an error."""
+        unit = np.arange(48)
+        city, treated = unit // 4, unit % 4 < 2
+        z = np.where(treated | (unit % 2 == 0), 1.0, -1.0)
+        change = z + np.random.default_rng(0).normal(size=48)
+        wide = pd.DataFrame(
+            dict(
+                unit=unit,
+                city=city,
+                district=np.where(city < 6, city, 6 + (city - 6) // 2),
+                county=city // 2,
+                state=city // 4,
+                x=(city // 3) % 2 + within * z,
+            )
+        )
+        df = pd.concat(
+            wide.assign(time=t, treat=(treated & (t == 1)).astype(int), y=change * t)
+            for t in (0, 1)
+        )
+        est = LPDiD(pre_window=0, reweight=True, rank_deficient_action=action)
+        args = (df, "y", "unit", "time", "treat", ["x"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nested = ["city", "district", "county", "state"]
+            if within in (1e-5, 0.0):  # at 0 the covariate is a redundant 0/1 column itself
+                city_only, wide_fit = (
+                    est.fit(*args, absorb=absorb, only_event=True) for absorb in (["city"], nested)
+                )
+                pd.testing.assert_frame_equal(wide_fit.event_study, city_only.event_study)
+            else:
+                with pytest.raises(ValueError, match="more columns .28. than clean controls .24."):
+                    est.fit(*args, absorb=nested, only_event=True)
+
+
 class TestLPDiDInteriorGaps:
     """Interior per-unit time gaps must be handled by calendar-correct feature
     construction (reindex each unit to its interior grid), NOT by the previous-

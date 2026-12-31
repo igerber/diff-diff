@@ -2111,6 +2111,7 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
                     resolved_survey=resolved_survey,
                     survey_weights=survey_weights,
                     working_cols=working_cols,
+                    scale=screen.scale,
                 )
 
             _surfaces_present = event_study_effects is not None or group_effects is not None

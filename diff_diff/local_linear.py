@@ -42,7 +42,8 @@ References
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, field
 from typing import Callable, Dict, Optional
 
 import numpy as np
@@ -875,7 +876,8 @@ class BiasCorrectedFit:
         Bias-corrected point estimate ``tau.bc = mu_hat + M_hat`` from the
         Calonico-Cattaneo-Titiunik (2014) combined design-matrix statistic.
     se_classical : float
-        Naive plug-in standard error.
+        Naive plug-in standard error. NaN when all units within ``h`` belong
+        to one cluster, also if ``b`` reaches a second one.
     se_robust : float
         Robust standard error accounting for the additional variability
         introduced by the bias-correction term (CCT 2014).
@@ -943,6 +945,9 @@ class BiasCorrectedFit:
     bias-corrected scale of ``estimate_bias_corrected``. Using the
     classical IF here would silently under-estimate survey SE by
     ignoring the CCT-2014 bias-correction variance inflation."""
+    # Clusters (or PSUs) with units within the bandwidth, None if none are named. With
+    # one, the standard error is NaN.
+    _n_clusters: Optional[int] = field(default=None, repr=False)
 
 
 def bias_corrected_local_linear(
@@ -1010,9 +1015,17 @@ def bias_corrected_local_linear(
     cluster : np.ndarray or None
         Per-observation cluster IDs for cluster-robust variance. Missing
         (NaN) cluster IDs raise ``ValueError`` rather than silently
-        dropping rows.
+        dropping rows. The neighbors behind the residuals then come from
+        other clusters, one per cluster, also in the bandwidth selection.
+        This differs from nprobust, which takes the closest units, often of
+        the same cluster; see the *HeterogeneousAdoptionDiD* section of the
+        Methodology Registry. If only one cluster has units within the
+        bandwidth, the standard error is NaN with a ``UserWarning``. With
+        one dose per cluster and very unequal cluster sizes, the standard
+        error can be too large; the same Registry section gives numbers.
     nnmatch : int, default=3
-        Number of nearest neighbors for ``vce="nn"`` residuals.
+        Number of nearest neighbors for the residuals (with ``cluster``:
+        number of other clusters).
     weights : np.ndarray or None, default=None
         Per-unit non-negative weights (e.g., survey sampling weights).
         Forwarded to the final ``lprobust`` fit; propagates through
@@ -1053,9 +1066,65 @@ def bias_corrected_local_linear(
     bounds are compared with R's, so any residual drift is purely the
     floating-point arithmetic in ``tau.bc +/- z * se.rb``, not a
     critical-value disagreement.
-    Clustered DGP 4 achieves bit-parity (``atol=1e-14``) when cluster
-    IDs are in first-appearance order; otherwise BLAS reduction
-    ordering can drift to ``atol=1e-10``.
+    With ``cluster=`` the standard errors differ from nprobust by design.
+    The private port reproduces nprobust's clustered values
+    (``diff_diff._nprobust_port.lprobust(..., vce="nn")``).
+    """
+    fit = _bias_corrected_fit(
+        d,
+        y,
+        boundary=boundary,
+        kernel=kernel,
+        h=h,
+        b=b,
+        alpha=alpha,
+        vce=vce,
+        cluster=cluster,
+        nnmatch=nnmatch,
+        weights=weights,
+        return_influence=return_influence,
+    )
+    if fit._n_clusters == 1:
+        warnings.warn(
+            "bias_corrected_local_linear: " + _ONE_CLUSTER_IN_WINDOW, UserWarning, stacklevel=2
+        )
+    elif cluster is not None and np.isnan(fit.se_classical) and np.isfinite(fit.se_robust):
+        warnings.warn(
+            "bias_corrected_local_linear: all units within the main bandwidth h belong to a single "
+            "cluster, so se_classical is NaN. The bias-corrected standard error also uses the units "
+            "within b and is reported.",
+            UserWarning,
+            stacklevel=2,
+        )
+    return fit
+
+
+_ONE_CLUSTER_IN_WINDOW = (
+    "all units within the bandwidth belong to a single cluster (or PSU), so the standard error, "
+    "p-value and confidence interval are NaN. The point estimate is not affected."
+)
+
+
+def _bias_corrected_fit(
+    d: np.ndarray,
+    y: np.ndarray,
+    boundary: float = 0.0,
+    kernel: str = "epanechnikov",
+    h: Optional[float] = None,
+    b: Optional[float] = None,
+    alpha: float = 0.05,
+    vce: str = "nn",
+    cluster: Optional[np.ndarray] = None,
+    nnmatch: int = 3,
+    weights: Optional[np.ndarray] = None,
+    return_influence: bool = False,
+    residual_groups: Optional[np.ndarray] = None,
+) -> BiasCorrectedFit:
+    """:func:`bias_corrected_local_linear` without its warning, for HAD.
+
+    ``residual_groups`` are the PSUs of a survey fit. They choose the neighbors of the
+    residuals only: the bandwidth ignores them, and ``influence_function`` is what the
+    survey variance is built from (``se_robust`` is not clustered).
     """
     # Zero-weight unit handling (Phase 4.5 survey support). Filter
     # d/y/weights to the positive-weight support BEFORE
@@ -1102,6 +1171,8 @@ def bias_corrected_local_linear(
                 weights = weights[_positive_mask_full]
                 if cluster is not None:
                     cluster = np.asarray(cluster).ravel()[_positive_mask_full]
+                if residual_groups is not None:
+                    residual_groups = np.asarray(residual_groups).ravel()[_positive_mask_full]
         # NOTE: bandwidth selection (auto mode) on the POSITIVE-weight
         # subset remains unweighted — the plug-in MSE-optimal DPI is
         # not yet weight-aware. Users who want a weight-aware bandwidth
@@ -1164,6 +1235,14 @@ def bias_corrected_local_linear(
                 "explicitly."
             )
 
+    # Neighbors come from other clusters once a cluster has two units. Otherwise the
+    # rule is the ordinary one, and ``vce="nn"`` keeps the results identical.
+    fit_vce, bandwidth_vce = vce, vce
+    if cluster_arr is not None and len(np.unique(cluster_arr)) < n_total:
+        fit_vce = bandwidth_vce = "nn_between"
+    elif residual_groups is not None and len(np.unique(residual_groups)) < n_total:
+        fit_vce = "nn_between"
+
     # --- Resolve (h, b) ---
     # nprobust's lprobust() with the default rho=1 sets b = h / rho = h
     # whenever h is unspecified (R lprobust.R:121-124 and 139: even though
@@ -1197,7 +1276,7 @@ def bias_corrected_local_linear(
             kernel=nprobust_kernel,
             bwcheck=21,
             bwregul=1.0,
-            vce=vce,
+            vce=bandwidth_vce,
             nnmatch=nnmatch,
             interior=False,
         )
@@ -1262,12 +1341,13 @@ def bias_corrected_local_linear(
         q=2,
         deriv=0,
         kernel=nprobust_kernel,
-        vce=vce,
+        vce=fit_vce,
         cluster=cluster_arr,
         nnmatch=nnmatch,
         bwcheck=21,
         weights=weights,
         return_influence=return_influence,
+        residual_groups=residual_groups,
     )
 
     # --- Bias-corrected CI via safe_inference (NaN-safe gate) ---
@@ -1318,4 +1398,5 @@ def bias_corrected_local_linear(
         kernel=kernel,
         boundary=float(boundary),
         influence_function=if_out,
+        _n_clusters=result.n_clusters,
     )

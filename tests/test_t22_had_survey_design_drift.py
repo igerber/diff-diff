@@ -242,7 +242,7 @@ def test_design_elements_change_only_the_uncertainty(fits):
         assert fits[name].design == "continuous_near_d_lower"
         assert fits[name].att == pytest.approx(fits["weights"].att, abs=1e-12)
     np.testing.assert_allclose(
-        [fits[n].se for n in names], [0.0531, 0.0531, 0.0541, 0.0503], atol=1e-4
+        [fits[n].se for n in names], [0.0531, 0.0531, 0.0540, 0.0503], atol=1e-4
     )
     assert [fits[n].survey_metadata.df_survey for n in names] == [499, 495, 95, 95]
     assert_quotes_in_rendered(

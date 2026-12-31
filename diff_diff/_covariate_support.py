@@ -16,6 +16,7 @@ from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import solve_triangular
 
 from diff_diff._dr_scores import _GRAM_RCOND, _OUTCOME_SOLVE_COND
 from diff_diff._lone_clusters import LoneSide, sampling_levels
@@ -443,6 +444,95 @@ def lone_for_covariates(
                     return found
                 on_treated = on_treated or found
     return on_treated
+
+
+def lone_in_mean_prediction(
+    X_comparison: np.ndarray,
+    X_treated: np.ndarray,
+    comparison_labels: np.ndarray,
+    treated_labels: np.ndarray,
+    treated_scores: Optional[np.ndarray],
+    level: str,
+) -> Optional[LoneSide]:
+    """The cluster or unit whose noise the standard error of a mean prediction misses, if any.
+
+    For the mean treated outcome less its prediction from a regression among comparison rows,
+    with a variance from sums of scores. The labels are the clusters or units to check.
+    ``treated_scores`` says which treated rows are summed to one score, None if that is by the
+    labels. It is not if each row is a score of its own, or if clusters split the units to check.
+
+    If only one cluster has comparison rows for a direction of ``[1, X]`` (the single
+    comparison unit of a city), the regression fits it there without a residual. Its noise
+    then reaches the variance only through the treated rows that are predicted with it. One
+    score with all of these rows carries it in full. Spread over several scores it counts as
+    if each had noise of its own, which is too little. So does a shock to the cluster that
+    also reaches the estimate in another way: through treated rows of its own, or through
+    comparison rows in directions that it shares with other clusters.
+    """
+    if not X_comparison.shape[1]:
+        return None
+    if not (np.all(np.isfinite(X_comparison)) and np.all(np.isfinite(X_treated))):
+        return None
+    # Centered, so that the level of a covariate does not hide how it varies.
+    center = X_comparison.mean(axis=0)
+    design, target = (
+        np.column_stack([np.ones(len(X)), X - center]) for X in (X_comparison, X_treated)
+    )
+    n = len(design)
+    codes = pd.factorize(np.concatenate([comparison_labels, treated_labels]))[0]
+    codes, treated_codes = codes[:n], codes[n:]
+    scores = treated_codes if treated_scores is None else pd.factorize(treated_scores)[0]
+    size = np.linalg.norm(design, axis=0)
+    if np.all(size > 0):
+        # Clearly full rank and no cluster near leverage 1: the usual case, without a QR
+        scaled = design / size
+        gram = scaled.T @ scaled
+        eigenvalues = np.linalg.eigvalsh(gram)
+        if eigenvalues[0] > _GRAM_RCOND * eigenvalues[-1]:
+            row = np.sum(scaled * np.linalg.solve(gram, scaled.T).T, axis=1)
+            if np.bincount(codes, weights=row).max() < 0.99:
+                return None
+    dropped = _detect_rank_deficiency(design)[1]
+    design, target = (np.delete(X, dropped, axis=1) for X in (design, target))
+    size = np.linalg.norm(design, axis=0)
+    q, r = np.linalg.qr(design / size)
+    leverage = np.bincount(codes, weights=np.sum(q**2, axis=1))
+    candidates = np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD)
+    if not len(candidates):
+        return None
+    # What the prediction for each score takes from each direction of ``q``
+    sums = pd.DataFrame(target / size).groupby(scores).sum()
+    needed = solve_triangular(r, sums.to_numpy().T, trans="T").T
+    total = needed.sum(axis=0)
+    noise = _OUTCOME_SOLVE_COND * np.linalg.norm(total)
+    for code in candidates:
+        _, lengths, directions = np.linalg.svd(q[codes == code], full_matrices=False)
+        # The directions in which only this cluster has comparison rows
+        alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
+        taken = needed @ alone.T
+        if not np.any(np.abs(taken) > noise):
+            continue  # it has no direction to itself, or no prediction needs one
+        # The scores that a shock to it reaches in another way: those of its treated rows,
+        # and its own score if a shock to all its comparison rows moves the shared directions.
+        # Any size gives the same span.
+        own = np.append(np.isin(sums.index, scores[treated_codes == code]), False)
+        if treated_scores is None and not own.any():
+            shared = q[codes == code].sum(axis=0) @ (total - alone.T @ (alone @ total))
+            own[-1] = abs(shared) > noise
+        if own.any():
+            taken = np.vstack([taken, np.zeros(len(alone))])
+            taken = np.column_stack([taken, own * np.linalg.norm(total)])
+        # A shock ``u`` along them moves the estimate by ``sum(taken @ u)`` and adds
+        # ``|taken @ u|^2`` to the sum of squared scores. The largest ratio of the squared
+        # move to that is the squared length of the vector of ones within the span of ``taken``.
+        span, reach, _ = np.linalg.svd(taken, full_matrices=False)
+        if np.sum(span[:, reach > noise].sum(axis=0) ** 2) > 1.0 + 1e-6:
+            return LoneSide(
+                "comparison",
+                level,
+                covariates="for some values of the covariates or absorbed effects",
+            )
+    return None
 
 
 def covariate_names(

@@ -750,6 +750,10 @@ For IF-based estimators, the variance computation proceeds as:
    (REGISTRY ContinuousDiD Note #12).
 3. The aggregated IF vector is passed to `compute_survey_if_variance()`, which
    computes the design-based variance using `_compute_stratified_psu_meat()`.
+   With weights only (no strata, PSU or FPC), CallawaySantAnna, DMLDiD and the
+   staggered mode of TripleDifference use the variance `sum(psi_i^2)` instead
+   (its square root is the standard error), without the factor `n/(n-1)`, as R's
+   `did` does.
 4. For replicate weights, most IF-based estimators use
    `compute_replicate_if_variance()`, which reweights the IF vector via
    weight-ratio rescaling. ImputationDiD and TwoStageDiD instead use
@@ -763,7 +767,11 @@ Two bootstrap strategies interact with survey designs:
 - **Multiplier bootstrap at PSU level** (CallawaySantAnna, DMLDiD (bad-control lane: `cluster=` only; `survey_design` raises),
   ImputationDiD, TwoStageDiD, ContinuousDiD, EfficientDiD,
   TripleDifference staggered mode):
-  Generates multiplier weights at the PSU level within strata, then
+  With weights only (no strata, PSU or FPC in the resolved design) CallawaySantAnna,
+  DMLDiD, ContinuousDiD, EfficientDiD and staggered TripleDifference draw plain unit
+  multipliers, without the centering and rescaling below (REGISTRY "which fits take the
+  PSU path"). Otherwise the bootstrap
+  generates multiplier weights at the PSU level within strata, then
   centers them within each stratum and rescales them by
   `sqrt(1 - f_h) * sqrt(n_h / (n_h - 1))` (an unstratified design is one
   stratum). Because every consumer applies the multipliers linearly

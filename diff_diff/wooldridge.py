@@ -2323,6 +2323,7 @@ class WooldridgeDiD(BaseEstimator):
             key_columns=(unit, time),
             unit=unit,
             covariates=_input_boundary.joined_names(exovar, xtvar, xgvar),
+            covariate_arguments={"exovar": exovar, "xtvar": xtvar, "xgvar": xgvar},
             level_note=(
                 "With demean_covariates=False the effects are those at a covariate value of 0, "
                 "so a shift changes which value that is."

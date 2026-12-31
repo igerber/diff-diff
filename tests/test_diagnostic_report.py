@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import warnings
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -218,7 +219,7 @@ class TestSchemaContract:
         fit, _ = twfe_fit
         schema = DiagnosticReport(fit).to_dict()
         assert schema["schema_version"] == DIAGNOSTIC_REPORT_SCHEMA_VERSION
-        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "3.0"
+        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "4.0"
 
     def test_all_statuses_use_closed_enum(self, cs_fit):
         fit, sdf = cs_fit
@@ -2794,6 +2795,160 @@ class TestDRFragilePhrasingIsGridAware:
         prose = self._render(sens)
         assert "0.3x" in prose
         assert "smallest M evaluated on the sensitivity grid" not in prose
+
+    def test_dr_nan_robust_cis_are_not_assessed(self):
+        """Issue #1393: NaN robust CIs mean the grid could not be assessed,
+        not that the interval includes zero at every M."""
+        sens = self._grid(
+            breakdown_m=0.0,
+            grid_rows=[
+                {"M": 0.5, "robust_to_zero": False},
+                {"M": 1.0, "robust_to_zero": False},
+            ],
+        )
+        for point in sens["grid"]:
+            point["ci_lower"] = float("nan")
+            point["ci_upper"] = float("nan")
+        prose = self._render(sens)
+        assert "could not be assessed" in prose
+        assert "includes zero" not in prose
+        assert "fragile" not in prose
+
+
+@pytest.fixture(scope="module")
+def undefined_fit():
+    from diff_diff import SurveyDesign
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for u in range(90):
+        g = [0, 4, 5][u % 3]
+        a = rng.normal()
+        for t in range(1, 8):
+            rows.append((u, t, g, a + 0.2 * t + (g > 0 and t >= g) + rng.normal() * 0.5, 1.0))
+    data = pd.DataFrame(rows, columns=["unit", "time", "g", "y", "w"])
+    design = SurveyDesign(weights="w", strata="unit", psu="unit", lonely_psu="adjust")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fit = CallawaySantAnna(base_period="universal").fit(
+            data, "y", "unit", "time", "g", survey_design=design
+        )
+    return fit, data
+
+
+class TestUndefinedHonestDiDBounds:
+    """Issue #1393: when HonestDiD returns NaN bounds at every grid point
+    (e.g. a survey design with no residual degrees of freedom), both reports
+    must say robustness could not be assessed, not that the interval
+    includes zero."""
+
+    def test_sensitivity_bounds_are_nan(self, undefined_fit):
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sens = DiagnosticReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            ).to_dict()["sensitivity"]
+        assert sens["status"] == "ran"
+        assert sens["grid"]
+        assert all(
+            np.isnan(point["ci_lower"]) and np.isnan(point["ci_upper"]) for point in sens["grid"]
+        )
+
+    def test_diagnostic_report_says_could_not_be_assessed(self, undefined_fit):
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            report = DiagnosticReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            )
+            texts = [report.summary(), report.full_report()]
+            schema = report.to_dict()
+            table = report.run_all().to_dataframe().set_index("check")
+        assert pd.isna(table.loc["sensitivity", "headline"])
+        assert "undefined at every M" in table.loc["sensitivity", "reason"]
+        assert schema["sensitivity"]["conclusion"] == "not_assessed"
+        assert schema["schema_version"] == "4.0"
+        assert schema["sensitivity"]["target_is_headline"] is False
+        assert "robust confidence interval of the analyzed target (" in texts[0]
+        for text in texts:
+            assert "could not be assessed" in text
+            assert "includes zero" not in text
+            assert "fragile" not in text
+            assert "breakdown_M" not in text
+
+    @pytest.mark.parametrize("defined", [False, True])
+    def test_pre_trends_sentence_points_only_to_defined_intervals(self, undefined_fit, defined):
+        from diff_diff import BusinessReport
+        from diff_diff.diagnostic_report import _render_overall_interpretation
+
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = DiagnosticReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            ).run_all()
+            schema = dict(results.schema)
+            schema["parallel_trends"] = {
+                "status": "ran",
+                "method": "joint_wald",
+                "verdict": "no_detected_violation",
+                "joint_p_value": 0.6,
+            }
+            schema["pretrends_power"] = {"status": "ran", "tier": "moderately_powered"}
+            if defined:
+                grid = [
+                    dict(point, ci_lower=0.1, ci_upper=1.0, robust_to_zero=True)
+                    for point in schema["sensitivity"]["grid"]
+                ]
+                schema["sensitivity"] = dict(schema["sensitivity"], grid=grid)
+            texts = [
+                _render_overall_interpretation(schema, {}),
+                BusinessReport(fit, diagnostics=replace(results, schema=schema)).summary(),
+            ]
+        for text in texts:
+            assert ("See the sensitivity analysis below" in text) is defined
+
+    def test_business_report_headline_has_no_breakdown_value(self, undefined_fit):
+        """Also when the sensitivity analysis is about the headline itself."""
+        from diff_diff import BusinessReport
+
+        fit, data = undefined_fit
+        columns = dict(data=data, outcome="y", unit="unit", time="time", first_treat="g")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            results = DiagnosticReport(fit, **columns).run_all()
+            sensitivity = results.schema["sensitivity"]
+            assert sensitivity["breakdown_M"] == 0
+            sensitivity["target_is_headline"] = True
+            try:
+                headline = BusinessReport(fit, diagnostics=results).to_dict()["headline"]
+            finally:
+                sensitivity["target_is_headline"] = False
+        assert headline["breakdown_M"] is None
+
+    def test_business_report_says_could_not_be_assessed(self, undefined_fit):
+        from diff_diff import BusinessReport
+
+        fit, data = undefined_fit
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            report = BusinessReport(
+                fit, data=data, outcome="y", unit="unit", time="time", first_treat="g"
+            )
+        summary = report.summary()
+        assert "could not be assessed" in summary
+        assert "includes zero" not in summary
+        assert "fragile" not in summary
+        assert "robust confidence interval of the analyzed target (" in summary
+        schema = report.to_dict()
+        assert schema["schema_version"] == "5.0"
+        assert schema["sensitivity"]["conclusion"] == "not_assessed"
+        assert not any(c.get("topic") == "sensitivity_fragility" for c in schema["caveats"])
+        full = report.full_report()
+        assert "undefined at every M evaluated on the sensitivity grid" in full
+        assert "Breakdown M:" not in full
+        assert "Conclusion: `fragile`" not in full
 
 
 # ---------------------------------------------------------------------------

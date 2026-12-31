@@ -660,7 +660,7 @@ class TestReportSurface:
     def test_diagnostic_report_staggered_derives_pt_post_fit(self, stag_fit):
         from diff_diff.diagnostic_report import DIAGNOSTIC_REPORT_SCHEMA_VERSION, DiagnosticReport
 
-        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "3.0"
+        assert DIAGNOSTIC_REPORT_SCHEMA_VERSION == "4.0"
         dr = DiagnosticReport(stag_fit).run_all()
         assert "parallel_trends" in dr.applicable_checks
         reason = dr.skipped_checks.get("parallel_trends", "")
@@ -713,7 +713,7 @@ class TestReportSurface:
     def test_business_report_staggered(self, stag, control_group):
         from diff_diff.business_report import BUSINESS_REPORT_SCHEMA_VERSION, BusinessReport
 
-        assert BUSINESS_REPORT_SCHEMA_VERSION == "4.0"
+        assert BUSINESS_REPORT_SCHEMA_VERSION == "5.0"
         res = _fit_stag(stag, ctor=dict(control_group=control_group))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

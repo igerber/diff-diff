@@ -846,3 +846,258 @@ class TestWeightedLprobust:
         w1 = lprobust(y, x, eval_point=0.0, h=0.4, b=0.4, cluster=cluster, weights=np.ones(x.size))
         np.testing.assert_allclose(w1.tau_bc, base.tau_bc, atol=1e-14, rtol=1e-14)
         np.testing.assert_allclose(w1.se_rb, base.se_rb, atol=1e-14, rtol=1e-14)
+
+
+class TestBetweenClusterResiduals:
+    """``vce="nn_between"``: the closest other clusters, one neighbor per cluster."""
+
+    @staticmethod
+    def _res(x, y, cluster, vce="nn_between", matches=3):
+        from diff_diff._nprobust_port import _precompute_nn_duplicates, lprobust_res
+
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        dups = _precompute_nn_duplicates(x)
+        zeros = np.zeros((len(x), 1))
+        out = lprobust_res(x, y, zeros, None, vce, matches, *dups, 2, cluster=np.asarray(cluster))
+        return out.ravel()
+
+    def test_hand_computed(self):
+        # Unit 0 (cluster a, x=0): clusters b (x=2, y=10), c (x=3, y=20) and d (x=5, y=60).
+        # The second unit of b at x=2.5 is farther away and does not count.
+        x = [0.0, 0.1, 2.0, 2.5, 3.0, 5.0, 9.0]
+        y = [1.0, 3.0, 10.0, 99.0, 20.0, 60.0, 7.0]
+        res = self._res(x, y, list("aabbcde"))
+        assert res[0] == pytest.approx(np.sqrt(3 / 4) * (1.0 - 30.0))
+        assert res[1] == pytest.approx(np.sqrt(3 / 4) * (3.0 - 30.0))  # same clusters, same mean
+        # Unit 2 (b): c at 1, a at 1.9 (its unit at 0.1), d at 3.
+        assert res[2] == pytest.approx(np.sqrt(3 / 4) * (10.0 - (20.0 + 3.0 + 60.0) / 3))
+
+    def test_ties(self):
+        # Cluster b has units at the same distance on both sides, and two at x=4: their mean
+        # counts once. c and d tie for the last place, so both are used (as "nn" does).
+        x = [2.0, 4.0, 4.0, 5.0, 6.0, 7.0, 1.0]
+        y = [6.0, 1.0, 3.0, 0.0, 11.0, 30.0, 50.0]
+        res = self._res(x, y, list("bbbabdc"), matches=2)
+        # Unit 3 (a, x=5): b at 1 -> mean(1, 3, 11) = 5; d at 2 -> 30; c at 4 is farther.
+        assert res[3] == pytest.approx(np.sqrt(2 / 3) * (0.0 - 17.5))
+        # x=3 lies as close to c (1) as to a (5): three clusters for matches=2.
+        res = self._res([3.0, 1.0, 5.0, 3.5], [0.0, 3.0, 6.0, 9.0], list("bcad"), matches=2)
+        assert res[0] == pytest.approx(np.sqrt(3 / 4) * (0.0 - 6.0))
+
+    def test_row_order_and_labels_do_not_matter(self):
+        rng = np.random.default_rng(3)
+        c = np.repeat(np.arange(12), 6)
+        x = np.sort(np.round(rng.uniform(0, 12, 12)[c] + rng.uniform(-1, 1, 72)))
+        y = rng.normal(size=72)
+        p = np.lexsort((rng.random(72), x))  # shuffles the rows within each tie
+        labels = rng.permutation(12)
+        np.testing.assert_allclose(
+            self._res(x[p], y[p], labels[c[p]]), self._res(x, y, c)[p], rtol=1e-13, atol=1e-13
+        )
+
+    def test_singleton_clusters_equal_nn(self):
+        rng = np.random.default_rng(4)
+        x = np.sort(np.round(rng.uniform(0, 80, 80)) / 8)  # differences without rounding error
+        y = rng.normal(size=80)
+        unit = np.arange(80)
+        np.testing.assert_allclose(self._res(x, y, unit), self._res(x, y, unit, "nn"), rtol=1e-12)
+
+    def test_fewer_than_three_other_clusters(self):
+        x, y = [0.0, 1.0, 2.0, 3.0], [1.0, 5.0, 2.0, 8.0]
+        res = self._res(x, y, [0, 0, 1, 1])
+        np.testing.assert_allclose(res, np.sqrt(1 / 2) * np.array([-1.0, 3.0, -3.0, 3.0]))
+
+    def test_equals_a_direct_search(self):
+        for seed in range(300):
+            rng = np.random.default_rng(seed)
+            G, n = int(rng.integers(2, 9)), 40
+            c = np.r_[np.arange(G), rng.integers(0, G, n - G)]
+            x = [np.zeros(n), rng.integers(-3, 4, n) * 1.0, rng.uniform(size=n)][seed % 3]
+            order = np.argsort(x, kind="stable")
+            x, c, y = x[order], c[order], rng.normal(size=n)
+            expected = np.empty(n)
+            for i in range(n):
+                near = {g: np.abs(x[c == g] - x[i]).min() for g in range(G) if g != c[i]}
+                last = sorted(near.values())[min(3, G - 1) - 1]
+                means = [
+                    y[(c == g) & (np.abs(x - x[i]) == dist)].mean()
+                    for g, dist in near.items()
+                    if dist <= last
+                ]
+                J = len(means)
+                expected[i] = np.sqrt(J / (J + 1)) * (y[i] - np.mean(means))
+            np.testing.assert_allclose(self._res(x, y, c), expected, rtol=1e-12, atol=1e-13)
+
+    @pytest.mark.parametrize("scale", [0.1, 1 / 60, 1 + 2.0**-40, 1e-7, 1e12 / 7])
+    def test_ties_do_not_depend_on_the_unit_of_the_dose(self, scale):
+        """0.3 - 0.2 < 0.2 - 0.1 in floating point; the clusters there are equally close to 0.2."""
+        rng = np.random.default_rng(0)
+        for _ in range(50):
+            step, y = np.sort(rng.integers(0, 40, 60)) * 1.0, rng.normal(size=60)
+            c = np.unique(rng.integers(0, 15, 60), return_inverse=True)[1]
+            expected = self._res(step, y, c)
+            np.testing.assert_allclose(self._res(step * scale, y, c), expected, rtol=1e-10)
+            np.testing.assert_allclose(
+                self._res(step * scale + 5.0 * scale, y, c), expected, rtol=1e-10
+            )
+
+    @pytest.mark.parametrize("origin", [1e6, 2e10])
+    def test_origin_of_the_dose_does_not_matter(self, origin):
+        from diff_diff.local_linear import bias_corrected_local_linear
+
+        dose = np.arange(100.0)
+        cluster = np.arange(100) // 5
+        outcome = 10.0 + cluster + np.random.default_rng(0).normal(size=100)
+        here, there = (
+            bias_corrected_local_linear(
+                dose + shift, outcome, boundary=shift, h=100.0, b=100.0, cluster=cluster
+            )
+            for shift in (0.0, origin)
+        )
+        assert there.se_robust == pytest.approx(here.se_robust, rel=1e-9)
+        assert there.estimate_bias_corrected == pytest.approx(
+            here.estimate_bias_corrected, rel=1e-9
+        )
+
+    def test_origin_does_not_matter_for_a_tight_grid(self):
+        """The shift is exact, so all dose differences stay as they are."""
+        from diff_diff.local_linear import bias_corrected_local_linear
+
+        grid = np.arange(100)
+        dose = np.r_[grid / 32768, np.ones(4901)]
+        cluster = np.r_[grid // 5, np.full(4901, 20)]
+        h = 100 / 32768
+        here, there = (
+            bias_corrected_local_linear(
+                dose + shift,
+                10.0 + cluster,
+                boundary=shift,
+                kernel="uniform",
+                h=h,
+                b=h,
+                cluster=cluster,
+            ).se_robust
+            for shift in (0.0, 2e10)
+        )
+        assert there == pytest.approx(here, rel=1e-9)
+
+    @pytest.mark.parametrize("start", [0, 10**8, 10**10])
+    def test_cents_and_dollars_agree_for_large_amounts(self, start):
+        """59 cents of variation around 100 million dollars: rounding must not break ties."""
+        from diff_diff.local_linear import bias_corrected_local_linear
+
+        step = np.repeat(np.arange(60), 3)
+        outcome = np.random.default_rng(0).normal(size=20)[step % 20]
+        outcome = outcome + 0.3 * np.random.default_rng(1).normal(size=180)
+        cents, dollars = (
+            bias_corrected_local_linear(
+                (start + step) / unit,
+                outcome,
+                boundary=start / unit,
+                kernel="uniform",
+                h=59.5 / unit,
+                b=59.5 / unit,
+                cluster=step,
+            ).se_robust
+            for unit in (1.0, 100.0)
+        )
+        assert dollars == pytest.approx(cents, rel=1e-6)
+
+    def test_doses_that_differ_by_rounding_only_count_as_equal(self):
+        """Their distances to other doses round to the same value, so they would be ties there."""
+        rng = np.random.default_rng(0)
+        tiny = 2.0**-60 * np.arange(40)
+        far = np.linspace(0.2, 0.8, 200)
+        four = np.r_[0, 0, np.ones(200, dtype=int), 2, 3]
+        cases = [
+            (np.r_[tiny, far], np.r_[np.arange(40), np.full(200, 40)]),  # 40 clusters of one unit
+            (np.r_[0.0, 2.0**-60, far, 0.85, 0.9], four),  # two units of one cluster
+        ]
+        for x, c in cases:
+            y = rng.normal(size=len(x))
+            np.testing.assert_allclose(
+                self._res(x, y, c), self._res(np.where(x < 0.1, 0.0, x), y, c), rtol=1e-12
+            )
+
+    @pytest.mark.parametrize("doses", ["two dominant clusters", "one dose", "two doses"])
+    def test_search_does_not_slow_down(self, doses):
+        """Two clusters alternate below two others, or many clusters share a dose.
+
+        Counts comparisons, not seconds.
+        """
+        import sys
+
+        def lines(n):
+            x = np.r_[np.linspace(0, 1, n), 1.1, 1.2]
+            codes = np.r_[np.arange(n) % 2, 2, 3]
+            if doses != "two dominant clusters":
+                x = np.sort(np.arange(n) % (1 if doses == "one dose" else 2) * 1.0)
+                codes = np.arange(n)
+            count = 0
+
+            def trace(frame, event, arg):
+                nonlocal count
+                count += event == "line"
+                return trace
+
+            previous = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                self._res(x, x, codes)
+            finally:
+                sys.settrace(previous)
+            return count
+
+        assert lines(400) < 2.5 * lines(200)
+
+    @pytest.mark.parametrize("share", [0.0, 0.3])
+    def test_unequal_cluster_sizes_do_not_understate(self, share):
+        """One dose per cluster, 2 or 20 units: the SE is not below the true one.
+
+        It is above it (REGISTRY, "Unequal cluster sizes"). That is a known limit and not
+        wanted, so there is no upper bound here. The estimate is linear in the outcome and
+        gives all units of a cluster one weight, so the true SE is exact.
+        """
+        from diff_diff._nprobust_port import lprobust
+
+        G = 100
+        g = np.arange(G)
+        size = np.where(g % 2, 20, 2)
+        cluster = np.repeat(g, size)
+        x = (g / G + 0.1 * (g / G) ** 2)[cluster]
+
+        def fit(y):
+            return lprobust(y, x, eval_point=0.0, h=1.1, b=1.1, vce="nn_between", cluster=cluster)
+
+        weight = np.array([fit((cluster == k).astype(float)).tau_bc for k in g])
+        true_se = np.sqrt(np.sum(weight**2 * (share + (1 - share) / size)))
+        rng = np.random.default_rng(0)
+        shock = np.sqrt(share) * rng.normal(size=(100, G))[:, cluster]
+        ys = shock + np.sqrt(1 - share) * rng.normal(size=(100, len(cluster)))
+        assert np.sqrt(np.mean([fit(y).se_rb ** 2 for y in ys])) >= true_se
+
+    def test_variance_clusters_and_residual_groups_are_counted_separately(self):
+        from diff_diff._nprobust_port import lprobust
+
+        rng = np.random.default_rng(0)
+        x, y = np.sort(rng.uniform(size=200)), rng.normal(size=200)
+        one, many = np.zeros(200, dtype=int), np.arange(200) // 4
+
+        def se(vce, cluster, groups):
+            return lprobust(
+                y, x, eval_point=0.0, h=0.5, b=0.5, vce=vce, cluster=cluster, residual_groups=groups
+            ).se_rb
+
+        assert np.isnan(se("nn_between", one, many)) and np.isnan(se("nn", one, many))
+        assert np.isnan(se("nn_between", many, one))
+        assert se("nn", many, one) == se("nn", many, None) > 0
+        fit = lprobust(
+            y, x, eval_point=0.0, h=0.5, b=0.5, vce="nn", cluster=many, residual_groups=one
+        )
+        assert fit.n_clusters == len(np.unique(many[x <= 0.5]))
+
+    def test_cluster_required(self):
+        from diff_diff._nprobust_port import lprobust_res
+
+        with pytest.raises(ValueError, match="requires cluster"):
+            lprobust_res(np.arange(4.0), np.arange(4.0), None, None, "nn_between", 3, None, None, 2)
