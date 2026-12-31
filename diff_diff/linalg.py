@@ -3954,7 +3954,7 @@ def solve_logit(
     X : np.ndarray
         Feature matrix (n_samples, n_features). Intercept added automatically.
     y : np.ndarray
-        Binary outcome (0/1).
+        Binary outcome (0/1), or fractions in [0, 1] with ``outcome_model=True``.
     max_iter : int, default 25
         Maximum IRLS iterations (R's ``glm`` default).
     tol : float, default 1e-8
@@ -4045,13 +4045,12 @@ def solve_logit(
         pos_mask = weights > 0
         n_pos = int(np.sum(pos_mask))
         y_pos = y[pos_mask]
-        # Need both outcome classes in the positive-weight subset
-        unique_y = np.unique(y_pos)
-        if len(unique_y) < 2:
+        # One value has no finite fit when it is 0 or 1. A share between them has one,
+        # but means something only for an outcome, not for the classes of a treatment.
+        if np.all(y_pos == y_pos[:1]) and not (outcome_model and 0 < y_pos[0] < 1):
             raise ValueError(
-                f"Positive-weight observations have only {len(unique_y)} "
-                f"outcome class(es). Logistic regression requires both 0 and 1 "
-                f"in the effective (positive-weight) sample."
+                "Positive-weight observations have only 1 outcome class. Logistic regression "
+                "needs both 0 and 1 among them."
             )
         # Check rank deficiency on positive-weight rows FIRST — full design
         # may be full rank due to zero-weight padding. Drop columns before
