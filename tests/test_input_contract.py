@@ -5643,9 +5643,12 @@ def test_ic27_leaves_invalid_names_to_the_estimator(names):
 def test_ic27_names_every_covariate_in_one_warning():
     data = pd.DataFrame(dict(a=_LARGE, b=_LARGE + 10**9, c=_UNIT_SPREAD, d=_LARGE))
     data.columns = ["a", "b", "c", "c"]  # a repeated label: the estimator's own check
-    names = ("a", "a", "b", "c")
+    arguments = {"exovar": ["a"], "xtvar": ["a", "b", "c"]}  # "a" in two arguments
+    names = _input_boundary.joined_names(*arguments.values())
     found, _ = _level_warnings(
-        lambda: _input_boundary.check_inputs(data, owner="Est", covariates=names)
+        lambda: _input_boundary.check_inputs(
+            data, owner="Est", covariates=names, covariate_arguments=arguments
+        )
     )
     assert len(found) == 1
     text = str(found[0].message)
@@ -6194,8 +6197,7 @@ class TestIC28DuplicateCovariates:
         _, ctor, data, kw = RECIPES["WooldridgeDiD"][0]
         with pytest.raises(
             ValueError,
-            match=re.escape(f"WooldridgeDiD: duplicate column(s) ['x1'] in `{param}`.")
-            + ".*IC-28",
+            match=re.escape(f"WooldridgeDiD: duplicate column(s) ['x1'] in `{param}`.") + ".*IC-28",
         ):
             _fit("WooldridgeDiD", ctor, data, dict(kw, **{param: ["x1", "x1"]}))
 

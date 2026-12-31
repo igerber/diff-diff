@@ -9,4 +9,5 @@
   column names within `covariates` (and within each of `WooldridgeDiD`'s
   `exovar`, `xtvar` and `xgvar` arguments) with a clear `ValueError` naming the
   estimator and duplicated column(s), documented as IC-28 in
-  `docs/input-contract.md`. Fixes #1414.
+  `docs/input-contract.md`. This includes `CallawaySantAnna`, `SunAbraham` and
+  `WooldridgeDiD`, which used a repeated name once before. Fixes #1414.
