@@ -1302,6 +1302,79 @@ class TestSurveyVariance:
         with pytest.raises(ValueError, match="singular"):
             HonestDiD(method="relative_magnitude", M=1.0).fit(es)
 
+    @pytest.mark.parametrize(
+        "alpha,df,M",
+        [
+            (0.10, 1.0, 0.126),
+            (0.49, 2.0, 0.276),
+        ],
+    )
+    def test_smoothness_finite_df_searches_above_h0(self, alpha, df, M):
+        """With finite df, smoothness FLCI searches above the minimum-bias SE h0
+        and scores each candidate by its own SE without altering the normal path."""
+        from diff_diff.honest_did import _cv_alpha, _flci_solve
+
+        cov = np.array([[10000.0008, 0.0004, 0.0], [0.0004, 0.0002, 0.0], [0.0, 0.0, 0.0002]])
+        D = np.array([[1.0, 0.0], [-1.0, 1.0]])
+
+        def half_length(w):
+            v = np.concatenate([D @ w, [1.0]])
+            sd = float(np.sqrt(v @ cov @ v))
+            bias = M * float(np.abs(np.cumsum(w)).sum())
+            return sd * _cv_alpha(bias / sd, alpha, df=df)
+
+        lo, hi, v_opt = _flci_solve(
+            np.zeros(2), np.zeros(1), cov, np.ones(1), 2, 1, M, alpha=alpha, df=df
+        )
+        hl = (hi - lo) / 2.0
+        hl_w_hi = half_length(np.array([0.0, 1.0]))
+        shares = np.r_[0.0, np.geomspace(1e-7, 0.05, 60), -np.geomspace(1e-7, 0.05, 60)]
+        hl_sweep = min(half_length(np.array([s, 1.0 - s])) for s in shares)
+
+        assert hl < hl_w_hi
+        assert hl <= hl_sweep + 1e-10
+        assert v_opt is not None
+        # Confirm the returned half-length matches v_opt's own SE (not h0).
+        sd_opt = float(np.sqrt(v_opt @ cov @ v_opt))
+        assert sd_opt > float(np.sqrt(cov[1, 1] + cov[2, 2]))
+        w_opt = np.linalg.solve(D, v_opt[:2])
+        expected_hl = sd_opt * _cv_alpha(
+            M * float(np.abs(np.cumsum(w_opt)).sum()) / sd_opt, alpha, df=df
+        )
+        assert hl == pytest.approx(expected_hl, rel=1e-9, abs=1e-12)
+
+        # Scale invariance across unit rescaling (h0 > 1).
+        lo_s, hi_s, v_s = _flci_solve(
+            np.zeros(2), np.zeros(1), cov * 10000.0, np.ones(1), 2, 1, M * 100.0, alpha=alpha, df=df
+        )
+        assert (hi_s - lo_s) / 2.0 == pytest.approx(hl * 100.0, rel=1e-9)
+        np.testing.assert_allclose(v_s, v_opt, rtol=1e-7, atol=1e-7)
+
+        # Normal distribution (df=None) stays on [hmin, h0] (returns w_hi here).
+        _, _, v_norm = _flci_solve(
+            np.zeros(2), np.zeros(1), cov, np.ones(1), 2, 1, M, alpha=alpha, df=None
+        )
+        np.testing.assert_allclose(v_norm, [0.0, 1.0, 1.0], atol=1e-12)
+
+    def test_smoothness_finite_df_multiperiod_and_single_pre(self):
+        """Finite-df search handles k>=3 nullspace optimization and k=1 boundary."""
+        from diff_diff.honest_did import _cv_alpha, _flci_solve
+
+        cov3 = np.diag([10000.0, 10000.0, 0.0002, 0.0002])
+        lo3, hi3, v3 = _flci_solve(
+            np.zeros(3), np.zeros(1), cov3, np.ones(1), 3, 1, 0.276, alpha=0.49, df=2.0
+        )
+        hl_w_hi = 0.02 * _cv_alpha(0.276 / 0.02, 0.49, df=2.0)
+        assert (hi3 - lo3) / 2.0 < hl_w_hi
+        assert v3 is not None and np.sqrt(v3 @ cov3 @ v3) > 0.02
+
+        cov1 = np.array([[0.04, 0.0], [0.0, 0.01]])
+        lo1, hi1, v1 = _flci_solve(
+            np.zeros(1), np.zeros(1), cov1, np.ones(1), 1, 1, 0.5, alpha=0.10, df=2.0
+        )
+        assert np.isfinite(lo1) and np.isfinite(hi1)
+        np.testing.assert_allclose(v1, [1.0, 1.0], atol=1e-12)
+
 
 # =============================================================================
 # Tests for Visualization (without matplotlib)

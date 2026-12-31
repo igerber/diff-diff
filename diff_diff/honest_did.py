@@ -2616,14 +2616,15 @@ def _flci_h_bounds(P: dict):
     return hmin, h0, w_min
 
 
-def _flci_min_bias_given_h(P: dict, h: float, x0_w: Optional[np.ndarray] = None):
-    """Inner solve (R's ``.findWorstCaseBiasGivenH``): minimize the worst-case bias
-    ``constant + sum_i|cumsum(w)_i|`` subject to ``sum(w)=target`` and the
-    second-order-cone ``var(w) <= h^2``, as a smooth convex QCQP over ``x=[U; w]``
-    (``U >= |Lw|``) via SLSQP. Returns ``(w, bias_unit, feasible)``.
-
-    Gating is on FEASIBILITY (``var<=h^2`` and ``sum=target``), NOT ``res.success``
-    -- SLSQP frequently reports ``success=False`` on a correct convex optimum.
+def _flci_solve_bias_qcqp(
+    P: dict,
+    h: float,
+    *,
+    x0_w: np.ndarray,
+    exact_var: bool = False,
+):
+    """Solve the FLCI inner bias minimization for ``sum(w)=target`` and
+    ``var(w) <= h^2`` (or ``var(w) == h^2`` when ``exact_var=True``).
     """
     from scipy.optimize import minimize as _sp_minimize
 
@@ -2631,9 +2632,8 @@ def _flci_min_bias_given_h(P: dict, h: float, x0_w: Optional[np.ndarray] = None)
     L = P["L"]
     if k == 1:
         w = np.array([P["target"]])
-        return w, P["constant"] + float(np.abs(L @ w).sum()), True
-    if x0_w is None:
-        x0_w = _flci_w_min(P)
+        var_ok = abs(_flci_var(w, P) - h * h) <= 1e-7 if exact_var else True
+        return w, P["constant"] + float(np.abs(L @ w).sum()), var_ok
     x0 = np.concatenate([np.abs(L @ x0_w), x0_w])
     c = np.concatenate([np.ones(k), np.zeros(k)])
     cons = [
@@ -2653,7 +2653,7 @@ def _flci_min_bias_given_h(P: dict, h: float, x0_w: Optional[np.ndarray] = None)
             "jac": lambda x: np.concatenate([np.zeros(k), np.ones(k)]),
         },
         {
-            "type": "ineq",
+            "type": "eq" if exact_var else "ineq",
             "fun": lambda x: h * h - _flci_var(x[k:], P),
             "jac": lambda x: np.concatenate([np.zeros(k), -(2.0 * P["Q"] @ x[k:] + P["q"])]),
         },
@@ -2667,8 +2667,80 @@ def _flci_min_bias_given_h(P: dict, h: float, x0_w: Optional[np.ndarray] = None)
         options={"ftol": 1e-12, "maxiter": 500},
     )
     w = res.x[k:]
-    feasible = (_flci_var(w, P) <= h * h + 1e-7) and (abs(float(np.sum(w)) - P["target"]) < 1e-6)
+    var_val = _flci_var(w, P)
+    var_ok = abs(var_val - h * h) <= 1e-7 if exact_var else var_val <= h * h + 1e-7
+    feasible = var_ok and (abs(float(np.sum(w)) - P["target"]) < 1e-6)
     return w, P["constant"] + float(np.abs(L @ w).sum()), bool(feasible)
+
+
+def _flci_min_bias_given_h(P: dict, h: float, x0_w: Optional[np.ndarray] = None):
+    """Inner solve (R's ``.findWorstCaseBiasGivenH``): minimize the worst-case bias
+    ``constant + sum_i|cumsum(w)_i|`` subject to ``sum(w)=target`` and the
+    second-order-cone ``var(w) <= h^2``, as a smooth convex QCQP over ``x=[U; w]``
+    (``U >= |Lw|``) via SLSQP. Returns ``(w, bias_unit, feasible)``.
+
+    Gating is on FEASIBILITY (``var<=h^2`` and ``sum=target``), NOT ``res.success``
+    -- SLSQP frequently reports ``success=False`` on a correct convex optimum.
+    """
+    if x0_w is None:
+        x0_w = _flci_w_min(P)
+    return _flci_solve_bias_qcqp(P, h, x0_w=x0_w, exact_var=False)
+
+
+def _flci_variance_direction(P: dict) -> Optional[np.ndarray]:
+    """Unit direction in ``{d: sum(d) == 0}`` with positive variance curvature, or None."""
+    k = P["num_pre"]
+    if k < 2:
+        return None
+    proj = np.eye(k) - np.ones((k, k)) / k
+    eigvals, eigvecs = np.linalg.eigh(proj @ P["Q"] @ proj)
+    if eigvals[-1] <= 1e-14:
+        return None
+    d = eigvecs[:, -1] - float(np.mean(eigvecs[:, -1]))
+    norm = float(np.linalg.norm(d))
+    if norm <= 0.0 or float(d @ P["Q"] @ d) <= 1e-14:
+        return None
+    return d / norm
+
+
+def _flci_seed_at_h(
+    P: dict, h: float, w_ref: np.ndarray, direction: np.ndarray
+) -> Optional[np.ndarray]:
+    """Exact-variance starting weights on ``w_ref + t * direction`` for ``h > h0``."""
+    a = float(direction @ P["Q"] @ direction)
+    if a <= 1e-14:
+        return None
+    b = float(2.0 * (w_ref @ P["Q"] @ direction) + P["q"] @ direction)
+    c = float(_flci_var(w_ref, P) - h * h)
+    disc = b * b - 4.0 * a * c
+    if disc < 0.0:
+        return None
+    rt = float(np.sqrt(disc))
+    cands = [
+        w_ref + ((-b + rt) / (2.0 * a)) * direction,
+        w_ref + ((-b - rt) / (2.0 * a)) * direction,
+    ]
+    return min(cands, key=lambda w: float(np.abs(P["L"] @ w).sum()))
+
+
+def _flci_min_bias_at_exact_h(
+    P: dict,
+    h: float,
+    direction: np.ndarray,
+    w_hi: np.ndarray,
+    x0_w: Optional[np.ndarray] = None,
+):
+    """Minimize bias at exact ``var(w) == h^2`` for ``h > h0`` under finite ``df``."""
+    w_analytic = _flci_seed_at_h(P, h, w_hi, direction)
+    if w_analytic is None:
+        return w_hi, np.inf, False
+    seed = w_analytic if x0_w is None else x0_w
+    w, bias_unit, ok = _flci_solve_bias_qcqp(P, h, x0_w=seed, exact_var=True)
+    if not ok and x0_w is not None:
+        w, bias_unit, ok = _flci_solve_bias_qcqp(P, h, x0_w=w_analytic, exact_var=True)
+    if not ok and abs(_flci_var(w_analytic, P) - h * h) <= 1e-7:
+        return w_analytic, P["constant"] + float(np.abs(P["L"] @ w_analytic).sum()), True
+    return w, bias_unit, ok
 
 
 def _flci_optimal_h(
@@ -2692,32 +2764,105 @@ def _flci_optimal_h(
     the abs-value kink), so ``mu`` is not recoverable from ``sign(Lw)`` and
     finite-difference derivatives are swamped by solver noise. Matches R's
     (deterministic) center to <3e-4 across the validated stress grid.
+
+    Under finite ``df``, ``cv(B/h)*h`` is not guaranteed monotone in ``h`` above
+    ``h0``, so the search extends up to ``W_ref / cv(0)`` (above which any SD has
+    ``W(h) >= h * cv(0) > W_ref``) and scores each candidate by its own SD.
     """
-    if h0 - hmin < 1e-12:
+    if df is None:
+        if h0 - hmin < 1e-12:
+            return h0
+        lo, hi = hmin, h0
+        gi, grid = 0, np.array([hmin])
+        for npts in levels:
+            grid = np.linspace(lo, hi, npts)
+            seed = _flci_w_min(P)
+            vals = np.full(npts, np.inf)
+            for i, h in enumerate(grid):
+                if h <= 0.0:  # rank-deficient covariance -> hmin=0; skip (M*bias/h undefined)
+                    continue
+                w, bias_unit, ok = _flci_min_bias_given_h(P, h, x0_w=seed)
+                if ok and np.isfinite(bias_unit):
+                    cv = _cv_alpha(M * bias_unit / h, alpha, df=df)
+                    if np.isnan(cv):
+                        return float("nan")
+                    vals[i] = cv * h
+                    seed = w
+            gi = int(np.argmin(vals))
+            if not np.isfinite(vals[gi]):
+                return float("nan")
+            step = (hi - lo) / (npts - 1)
+            lo = max(grid[gi] - 2 * step, hmin)
+            hi = min(grid[gi] + 2 * step, h0)
+        return float(grid[gi])
+
+    w_hi = np.zeros(P["num_pre"])
+    w_hi[-1] = P["target"]
+    b0 = P["constant"] + abs(float(P["target"]))
+    direction = _flci_variance_direction(P)
+    if direction is None:
         return h0
-    lo, hi = hmin, h0
-    gi, grid = 0, np.array([hmin])
-    for npts in levels:
-        grid = np.linspace(lo, hi, npts)
+    cv0 = _cv_alpha(0.0, alpha, df=df)
+    if np.isnan(cv0):
+        return float("nan")
+    if h0 > 0.0:
+        cv_h0 = _cv_alpha(M * b0 / h0, alpha, df=df)
+        if np.isnan(cv_h0):
+            return float("nan")
+        hi_search = max(h0, (cv_h0 * h0) / cv0)
+    else:
+        h_probe = max(hmin, 1e-4)
+        cv_probe = _cv_alpha(M * b0 / h_probe, alpha, df=df)
+        if np.isnan(cv_probe):
+            return float("nan")
+        hi_search = max(h_probe, (cv_probe * h_probe) / cv0)
+    if hi_search - hmin < 1e-12:
+        return h0
+
+    lo, hi = hmin, hi_search
+    best_val = np.inf
+    best_sd = h0
+    for level_idx, npts in enumerate(levels):
+        if level_idx == 0 and hi_search > h0 * 1.000001:
+            parts = [
+                np.linspace(hmin, h0, 20) if h0 - hmin >= 1e-12 else np.array([h0]),
+                np.geomspace(max(h0, 1e-12), hi_search, 30),
+                np.linspace(h0, hi_search, 20),
+            ]
+            grid = np.unique(np.concatenate(parts))
+        else:
+            grid = np.linspace(lo, hi, npts)
         seed = _flci_w_min(P)
-        vals = np.full(npts, np.inf)
+        seed_above: Optional[np.ndarray] = None
+        vals = np.full(len(grid), np.inf)
         for i, h in enumerate(grid):
-            if h <= 0.0:  # rank-deficient covariance -> hmin=0; skip (M*bias/h undefined)
+            if h <= 0.0:
                 continue
-            w, bias_unit, ok = _flci_min_bias_given_h(P, h, x0_w=seed)
+            if h <= h0 + 1e-12:
+                w, bias_unit, ok = _flci_min_bias_given_h(P, h, x0_w=seed)
+                if ok:
+                    seed = w
+            else:
+                w, bias_unit, ok = _flci_min_bias_at_exact_h(P, h, direction, w_hi, x0_w=seed_above)
+                if ok:
+                    seed_above = w
             if ok and np.isfinite(bias_unit):
-                cv = _cv_alpha(M * bias_unit / h, alpha, df=df)
+                sd_w = float(np.sqrt(max(_flci_var(w, P), 0.0)))
+                if sd_w <= 0.0:
+                    continue
+                cv = _cv_alpha(M * bias_unit / sd_w, alpha, df=df)
                 if np.isnan(cv):
                     return float("nan")
-                vals[i] = cv * h
-                seed = w
+                vals[i] = cv * sd_w
+                if vals[i] < best_val:
+                    best_val = vals[i]
+                    best_sd = sd_w
         gi = int(np.argmin(vals))
         if not np.isfinite(vals[gi]):
             return float("nan")
-        step = (hi - lo) / (npts - 1)
-        lo = max(grid[gi] - 2 * step, hmin)
-        hi = min(grid[gi] + 2 * step, h0)
-    return float(grid[gi])
+        lo = float(grid[max(gi - 2, 0)])
+        hi = float(grid[min(gi + 2, len(grid) - 1)])
+    return float(best_sd)
 
 
 def _flci_solve(
@@ -2812,15 +2957,27 @@ def _flci_solve(
             unit = 2.0 ** np.ceil(np.log2(h0)) if np.isfinite(h0) and h0 > 1.0 else 1.0
             P.update({name: P[name] / unit**2 for name in ("Q", "q", "c0")})
             M = M / unit
-            hstar = _flci_optimal_h(P, hmin / unit, h0 / unit, M, alpha, df)
+            h0_scaled = h0 / unit
+            hstar = _flci_optimal_h(P, hmin / unit, h0_scaled, M, alpha, df)
             # hstar<=0 (zero SD, e.g. degenerate covariance) would divide by zero in
             # M*bias/hstar; NaN the inference per the zero-SE convention.
             if not np.isfinite(hstar) or hstar <= 0.0:
                 return np.nan, np.nan, None
-            w_opt, bias_unit, feasible = _flci_min_bias_given_h(P, hstar)
+            if df is not None and hstar > h0_scaled + 1e-12:
+                w_hi = np.zeros(P["num_pre"])
+                w_hi[-1] = P["target"]
+                direction = _flci_variance_direction(P)
+                if direction is None:
+                    return np.nan, np.nan, None
+                w_opt, bias_unit, feasible = _flci_min_bias_at_exact_h(P, hstar, direction, w_hi)
+            else:
+                w_opt, bias_unit, feasible = _flci_min_bias_given_h(P, hstar)
             if not feasible:
                 return np.nan, np.nan, None
-            chi = _cv_alpha(M * bias_unit / hstar, alpha, df=df) * hstar * unit
+            sd_opt = float(np.sqrt(max(_flci_var(w_opt, P), 0.0))) if df is not None else hstar
+            if sd_opt <= 0.0:
+                return np.nan, np.nan, None
+            chi = _cv_alpha(M * bias_unit / sd_opt, alpha, df=df) * sd_opt * unit
 
     v_opt = _w_to_v(w_opt, l_vec, num_pre)
     theta_hat = float(v_opt @ beta_full)
