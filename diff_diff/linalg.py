@@ -4014,12 +4014,12 @@ def solve_logit(
         pos_mask = weights > 0
         n_pos = int(np.sum(pos_mask))
         y_pos = y[pos_mask]
-        # Refuse only when positive-weight outcomes are all 0 or all 1;
-        # a constant fractional outcome strictly in (0, 1) has a finite logit fit.
-        if np.all(y_pos == 0) or np.all(y_pos == 1):
+        # One value has no finite fit when it is 0 or 1. A share between them has one,
+        # but means something only for an outcome, not for the classes of a treatment.
+        if np.all(y_pos == y_pos[:1]) and not (outcome_model and 0 < y_pos[0] < 1):
             raise ValueError(
-                "Positive-weight observations have only 1 outcome class (all 0 or all 1), "
-                "so the logistic regression has no finite fit."
+                "Positive-weight observations have only 1 outcome class. Logistic regression "
+                "needs both 0 and 1 among them."
             )
         # Check rank deficiency on positive-weight rows FIRST — full design
         # may be full rank due to zero-weight padding. Drop columns before

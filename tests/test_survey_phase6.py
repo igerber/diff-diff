@@ -865,6 +865,10 @@ class TestReplicateWeightVariance:
         np.testing.assert_allclose(probs_full[pos], probs_pos, atol=1e-10)
         np.testing.assert_allclose(probs_full[pos], 0.25, atol=1e-10)
 
+        # Only an outcome can be a share: as treatment classes, 0.25 is still refused
+        with pytest.raises(ValueError, match="outcome class"):
+            solve_logit(X, y_frac, weights=w)
+
         # All-0 positive-weight outcomes must still be rejected
         y_zero = np.where(pos, 0.0, 1.0)
         with pytest.raises(ValueError, match="outcome class"):
