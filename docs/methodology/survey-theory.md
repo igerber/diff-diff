@@ -767,7 +767,11 @@ Two bootstrap strategies interact with survey designs:
 - **Multiplier bootstrap at PSU level** (CallawaySantAnna, DMLDiD (bad-control lane: `cluster=` only; `survey_design` raises),
   ImputationDiD, TwoStageDiD, ContinuousDiD, EfficientDiD,
   TripleDifference staggered mode):
-  Generates multiplier weights at the PSU level within strata, then
+  With weights only (no strata, PSU or FPC in the resolved design) CallawaySantAnna,
+  DMLDiD, ContinuousDiD, EfficientDiD and staggered TripleDifference draw plain unit
+  multipliers, without the centering and rescaling below (REGISTRY "which fits take the
+  PSU path"). Otherwise the bootstrap
+  generates multiplier weights at the PSU level within strata, then
   centers them within each stratum and rescales them by
   `sqrt(1 - f_h) * sqrt(n_h / (n_h - 1))` (an unstratified design is one
   stratum). Because every consumer applies the multipliers linearly
