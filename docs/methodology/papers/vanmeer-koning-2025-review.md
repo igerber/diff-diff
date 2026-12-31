@@ -38,7 +38,8 @@
 - **[Reviewer check - not in paper] Proposition 2's conditions do not suffice when the weights are estimated.** The training data can carry information about the order of the tested periods. Example: in every tested period two donors give the gaps `U` and `-U`, with `U` i.i.d., continuous and symmetric, and a training outcome reveals which donor has the lower maximum gap over 19 blank periods, so that the fit selects it. The first post-treatment gap then exceeds all blank gaps with probability 7.5% (simulated), not the 5% of Equation 14. A sufficient condition is that the factors and errors of the tested periods are jointly exchangeable given everything used to fit the weights and select the units, for example when they are i.i.d. and independent of all of that information. Independence from the training periods alone is not enough if the blank periods were used to choose donors or treated units. Serial dependence across the split can break the condition.
 - "in finite samples, the SCM does not exactly reconstruct the factor loadings and hence we require stronger assumptions for exchangeability than just the exchangeable error term assumption of DiD" (p. 26).
 - Serial dependence can violate the condition, as the autoregressive designs of Section 6.2.1 do. See "Blocks" and Tables 1-2. Exchangeable data can still be dependent (footnote 4, p. 22, has a correlated exchangeable case).
-- Treatment selection may be endogenous, and no new random assignment is needed in each period (p. 8).
+- Treatment selection may be endogenous, and no new random assignment is needed in each period (p. 8). The general rule below limits this.
+- **General rule: nothing about the test may be chosen from the outcomes of the tested periods. [Reviewer check - not in paper]** The null rank probabilities must hold given all the information used to choose the treated unit, donors, weights, start date, block length and effect sizes. Choices fixed in advance, or made on training periods that are independent of the blank and post periods, satisfy this; choices made on blank-period outcomes in general do not, even before the first look. Example: with 20 i.i.d. standard normal blank gaps, take a large positive or a large negative effect size according to which outer slot is more likely given the blank minimum and maximum. The first post-treatment gap lands in that slot with probability 1/14 (7.1%), not 1/21, and a 5% test rejects.
 
 *Gap series (Equations 21-26, pp. 23-25):*
 
@@ -150,8 +151,9 @@ Reject the first time `W_t >= 1/alpha`. The raw reciprocal can exceed 1. The dis
 - [ ] Gap series from Equation 24 (DiD) or 26 (synthetic control), with means or weights fixed on the training periods
 - [ ] Comparison set = blank periods; reduced ranks; null probabilities from Equation 14
 - [ ] Gaussian statistic by Algorithm 1, normalized as in Equation 16
-- [ ] Adaptive mixture over a set of effect sizes fixed before the first post-treatment look
-- [ ] When days are correlated: block means over blank and post periods, one look per completed block
+- [ ] Unit, donors, dates, block length and effect sizes chosen without the blank-period or post-treatment outcomes (general rule above)
+- [ ] Adaptive mixture over that fixed set of effect sizes
+- [ ] When days are correlated: block means over blank and post periods, one look per completed block. The error guarantee then needs exchangeable block means; Table 1 has blocked designs with 9% size at a nominal 5%
 - [ ] `p_t = 1/W_t`, not stored in a field that promises an ordinary p-value
 - [ ] For the reduced-rank Gaussian test and its adaptive mixture, with one fixed set of Monte Carlo draws for all looks and slots: a refusal when the number of comparison blocks makes rejection impossible within the planned number of post-treatment blocks (Gaps, item 2)
 
@@ -259,7 +261,7 @@ The permutation test of Abadie and Zhao (2021). The statistic, attributed to Aba
 
 ### Computational Considerations
 - Algorithm 1 needs `M` sorted draws, `O(M * T0 * log T0)`, and `O(M * T0)` slot probabilities. If the running likelihood of each draw is kept, a look costs `O(M * T0)`. The draws and the slot probabilities do not depend on `t`, so they can be reused across looks, and should be: the telescoping below and the bound in Gaps, item 2, need it. **[Reviewer check - not in paper]**
-- Compute the slot probabilities on the log scale from whichever normal tail is smaller (differences of log-CDF or log-survival values), because `1 - Phi(x)` rounds to zero for large `x`. Accumulate the likelihood of each draw on the log scale and average with log-sum-exp. The products underflow to zero on long series, and the neutral `0/0 = 1` update would then hide real evidence. **[Reviewer check - not in paper]**
+- Compute the slot probabilities on the log scale from whichever normal tail is smaller (`logdiffexp(logcdf(hi), logcdf(lo))` or `logdiffexp(logsf(lo), logsf(hi))`), because `1 - Phi(x)` rounds to zero for large `x`. Accumulate the likelihood of each draw on the log scale and average with log-sum-exp. The products underflow to zero on long series, and the neutral `0/0 = 1` update would then hide real evidence. **[Reviewer check - not in paper]**
 - The paper identifies the exact process as a product of conditional likelihood ratios (pp. 12, 43). It telescopes: `W_t` equals the likelihood of the observed reduced ranks under the alternative divided by their likelihood under the null, so the current slot counts determine the current `W_t`. Whether an earlier look crossed the threshold has to be stored separately. Using the same `M` draws for every look and every slot keeps this identity exact for the Monte Carlo version too, because the average over a fixed set of draws is itself a probability distribution over rank sequences. **[Reviewer check - not in paper]**
 
 ### Tuning Parameters
