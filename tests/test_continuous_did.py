@@ -11110,6 +11110,18 @@ class TestExactFitBootstrapPeerDraws:
         cancels = _standardize_error_pool(-a[some], None, some)
         assert _joint_error_pool([first, cancels], np.array([a.std(), a[some].std()])) is None
 
+    @pytest.mark.parametrize("frequencies", [[1, 19], [3, 17], [7, 13], [1] * 20])
+    def test_twenty_common_observations_are_enough(self, frequencies):
+        from diff_diff.continuous_did import _joint_error_pool, _standardize_error_pool
+
+        frequencies = np.array(frequencies, dtype=float)
+        residuals = np.arange(len(frequencies), dtype=float) ** 2
+        pool = _standardize_error_pool(residuals, frequencies)
+        joint = _joint_error_pool([pool, pool], np.ones(2))
+        assert joint is not None
+        for got, want in zip(joint, pool):
+            np.testing.assert_allclose(got, want, atol=1e-14)
+
     @pytest.mark.parametrize("kind", [None, "pweight", "aweight", "fweight"])
     def test_own_error_share_is_that_of_the_residual_maker(self, kind):
         from diff_diff.continuous_did import _error_pool, _own_error_share

@@ -1058,7 +1058,7 @@ def _joint_error_pool(
         order = np.argsort(units)
         rows = order[np.searchsorted(units[order], common)]
         total += share * peer[rows]
-        counts = prob[rows] / mean_variance
+        counts = np.rint(prob[rows] / mean_variance)  # 1, or the frequency weight
     if counts.sum() < _MIN_ERROR_DF:
         return None
     # Each cell was centered over its own peers, not over the common ones.
