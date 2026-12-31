@@ -1752,20 +1752,21 @@ class TwoStageDiD(TwoStageDiDBootstrapMixin, _TwoStageAggregationMixin, BaseEsti
         )
 
         # ---- Rank condition checks ----
-        treated_unit_ids = df.loc[omega_1_mask, unit].unique()
+        weighted_treated = omega_1_mask.values.copy()
+        if survey_weights is not None:
+            weighted_treated &= survey_weights > 0
+        treated_unit_ids = df.loc[weighted_treated, unit].unique()
         units_with_fe = set(unit_fe.keys())
         units_missing_fe = set(treated_unit_ids) - units_with_fe
 
-        post_period_ids = df.loc[omega_1_mask, time].unique()
+        post_period_ids = df.loc[weighted_treated, time].unique()
         periods_with_fe = set(time_fe.keys())
         periods_missing_fe = set(post_period_ids) - periods_with_fe
 
         linked = _linked_through_untreated(
             df[unit].values, df[time].values, omega_0_mask.values, survey_weights
         )
-        unlinked_treated = omega_1_mask.values & ~linked
-        if survey_weights is not None:
-            unlinked_treated &= survey_weights > 0
+        unlinked_treated = weighted_treated & ~linked
         unlinked_part = _unlinked_cells_message(
             df[unit].values,
             df[time].values,
