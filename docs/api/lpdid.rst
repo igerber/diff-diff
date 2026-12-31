@@ -65,14 +65,20 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    are ``NaN``. A redundant regressor that does not confound the treatment
    leaves the effect identified. ``rank_deficient_action="warn"`` warns about
    the unidentified effect; ``"silent"`` suppresses that warning and ``"error"``
-   raises on rank deficiency. A regression with more columns than rows raises
-   ``ValueError``. When there are no more rows than columns, dummies of ``absorb=``
-   that repeat other dummies, as with nested effects, are dropped first, and
-   ``"warn"`` says so (not with ``reweight=True`` or ``"error"``). With ``reweight=True``, a
-   horizon or pooled window whose clean controls do not cover the covariates of
-   the treated entries (for example a region without clean controls) is ``NaN``
-   with a warning, because its number would depend on how the covariates are
-   written. The ``time`` column must be
+   raises on rank deficiency. With direct inclusion, a regression with more
+   columns than rows raises ``ValueError``. When there are no more rows than
+   columns, dummies of ``absorb=`` that repeat other dummies, as with nested
+   effects, are dropped first, and ``"warn"`` says so (not with ``"error"``).
+   With ``reweight=True``, the fit checks that the clean controls cover the
+   treated entries' covariates and absorbed effects before dropping redundant
+   columns. Treated entries in a region without clean controls are left out with a
+   warning. If the clean controls do not cover the remaining entries, the horizon
+   or pooled window is ``NaN`` with a warning, because its number would depend on
+   how the covariates are written. When the controls provide coverage, nested
+   effects such as city and state can be absorbed even if there are more columns
+   than controls: the fit then drops dummies that repeat others. A covariate that
+   is still a combination of the other columns raises ``ValueError`` there, and
+   ``rank_deficient_action="error"`` still raises on rank deficiency. The ``time`` column must be
    numeric with integer-spaced periods (long differences use ``t-1`` / ``t+h``
    arithmetic on the labels); map irregular or datetime periods to consecutive
    integers first. The *LPDiD* section of the :doc:`Methodology Registry </methodology/REGISTRY>` gives the full
@@ -92,8 +98,15 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
 **One unit on a side.** A horizon or pooled window whose treated entries, or whose clean controls
 at the event periods with treated entries, are a single unit or cluster keeps its estimate and has
 NaN inference, with one ``UserWarning`` per fit: the data do not show how that side varies. With
-``reweight=True`` one event period with a single clean control is enough. A survey PSU that the
-design fixes, such as one in a fully enumerated stratum, is exempt.
+``reweight=True`` one event period with a single clean control is enough, and so is one value of an
+absorbed effect or covariate, such as a city whose only clean control is one unit: the regression
+fits that unit exactly. (At horizon 0 with the default baseline, the treated units of the city can
+be controls too in the periods before they adopt, except with ``control_group="never_treated"``.) To get a standard error, absorb a coarser effect or merge the city with
+another one, or use ``cluster=`` on the city or a coarser level: the noise of the control is then in
+the score of its city. Matched pairs of one treated unit and one control per city keep their
+standard error with the default clusters too. With a ``cluster=`` that cuts across cities, such as an
+office that has the only controls of two cities, or a control of one city and treated units of
+another, it is usually withheld. A survey PSU that the design fixes, such as one in a fully enumerated stratum, is exempt.
 
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local
 Projections Approach to Difference-in-Differences. *Journal of Applied
