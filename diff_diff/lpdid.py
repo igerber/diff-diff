@@ -967,15 +967,29 @@ class LPDiD(BaseEstimator):
             # to safe_inference above (NaN when None -> normal theory).
             "df": float(df) if df is not None else np.nan,
         }
-        by_cluster = self._clusters_differ_from_units(sample, wn=wn)
-        label = wn["_cluster"] if by_cluster else wn["_unit"]
-        alone = lone_in_mean_prediction(
-            control_design[:, 1:],
-            treated_design[:, 1:],
-            controls[label].to_numpy(),
-            None if unclustered else treated[label].to_numpy(),
-            f"{self.cluster!r} cluster" if by_cluster else "unit",
-        )
+        alone = None
+        if np.isfinite(se):
+            unit, cluster = wn["_unit"], wn["_cluster"]
+            row = np.arange(len(treated))
+            # Which controls to check, and the scores of the treated entries
+            checks = [(unit, row, "unit", False)]
+            if not unclustered:
+                checks = [(unit, treated[unit].to_numpy(), "unit", True)]
+            if self._clusters_differ_from_units(sample, wn=wn):
+                scores = treated[cluster].to_numpy()
+                checks = [(cluster, scores, f"{self.cluster!r} cluster", True)]
+                if controls.groupby(unit)[cluster].nunique().max() > 1:
+                    # Clusters that split units do not make a unit's rows independent.
+                    checks.append((unit, scores, "unit", False))
+            for label, scores, level, same_labels in checks:
+                alone = alone or lone_in_mean_prediction(
+                    control_design[:, 1:],
+                    treated_design[:, 1:],
+                    controls[label].to_numpy(),
+                    scores,
+                    level,
+                    same_labels=same_labels,
+                )
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn, alone=alone)
 
     @staticmethod

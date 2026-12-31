@@ -450,14 +450,18 @@ def lone_in_mean_prediction(
     X_comparison: np.ndarray,
     X_treated: np.ndarray,
     comparison_labels: np.ndarray,
-    treated_labels: Optional[np.ndarray],
+    treated_scores: np.ndarray,
     level: str,
+    *,
+    same_labels: bool,
 ) -> Optional[LoneSide]:
     """The cluster or unit whose noise the standard error of a mean prediction misses, if any.
 
     For the mean treated outcome less its prediction from a regression among comparison rows,
-    with a variance from scores summed by the labels. ``treated_labels`` is None if each
-    treated row is a score of its own.
+    with a variance from sums of scores. ``treated_scores`` says which treated rows are summed
+    to one score. ``same_labels``: these are the clusters of ``comparison_labels``. They are not
+    if each row is a score of its own, or if the clusters split units, which are then checked
+    as ``comparison_labels``.
 
     If only one cluster has comparison rows for a direction of ``[1, X]`` (the single
     comparison unit of a city), the regression fits it there without a residual. Its noise
@@ -478,10 +482,10 @@ def lone_in_mean_prediction(
     )
     n = len(design)
     labels = comparison_labels
-    if treated_labels is not None:
-        labels = np.concatenate([comparison_labels, treated_labels])
+    if same_labels:
+        labels = np.concatenate([comparison_labels, treated_scores])
     codes = pd.factorize(labels)[0]
-    scores = np.arange(len(target)) if treated_labels is None else codes[n:]
+    scores = codes[n:] if same_labels else pd.factorize(treated_scores)[0]
     codes = codes[:n]
     size = np.linalg.norm(design, axis=0)
     if np.all(size > 0):
@@ -511,7 +515,7 @@ def lone_in_mean_prediction(
         # The directions in which only this cluster has comparison rows
         alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
         taken = needed @ alone.T
-        if treated_labels is not None:
+        if same_labels:
             # What a shock to all its comparison rows moves in the shared directions. The
             # cluster's own score has that, and the noise of its treated rows. Any size
             # gives the same span.

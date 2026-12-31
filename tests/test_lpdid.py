@@ -1429,6 +1429,30 @@ class TestLPDiDLoneControlOfACity:
             assert np.isfinite(row["coefficient"])
             assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
 
+    @pytest.mark.parametrize("cluster", ["row", "city_time", "city", False])
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "district", "county")])
+    def test_cluster_that_splits_units(self, absorb, cluster):
+        """The lone control of a city is used at two dates, in another cluster each time."""
+        rng = np.random.default_rng(3)
+        rows = [
+            (u, t, int(u % 5 > 0 and t >= 2 + u % 2), rng.normal(), u // 5)
+            for u in range(45)
+            for t in range(5)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city"])
+        df = df.assign(district=df["city"], county=df["city"] // 3)
+        df = df.assign(row=np.arange(len(df)), city_time=10 * df["city"] + df["time"])
+        res, messages = self._fit(
+            df, absorb, cluster=cluster, control_group="never_treated", df_convention="normal"
+        )
+        for row in (_event_row(res, 0), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            if cluster != "city":
+                assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+            else:
+                assert row["se"] > 0
+        assert any("a single unit for some values" in m for m in messages) == (cluster != "city")
+
     def test_shock_that_cancels_in_the_mean_prediction(self):
         """The lone control at (a, b) = (0, 1) moves the predictions at (0, 1) and (1, 0) by
         opposite amounts. Its cluster holds the first of these treated units."""
