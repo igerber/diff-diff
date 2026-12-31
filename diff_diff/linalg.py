@@ -467,6 +467,20 @@ class InvalidClusterKAdjustment(ValueError):
     """
 
 
+def _robust_vcov_factor(
+    n_eff: int, k: int, n_clusters: Optional[int] = None, cluster_k_adjustment: int = 0
+) -> float:
+    """Finite-sample factor of HC1, ``n / (n - k)``, or with clusters of CR1.
+
+    ``cluster_k_adjustment`` turns the visible column count into the K_reference count: visible
+    columns plus absorbed FE not nested in the cluster, minus cluster-nested explicit FE dummies
+    (see docs/methodology/variance-conventions.md D2).
+    """
+    if n_clusters is None:
+        return n_eff / (n_eff - k)
+    return (n_clusters / (n_clusters - 1)) * ((n_eff - 1) / (n_eff - (k + cluster_k_adjustment)))
+
+
 def _validate_cluster_k_adjustment_type(cluster_k_adjustment: int) -> None:
     """Type half of the K_reference contract, checked BEFORE any zero fast
     path or truthiness gate: ``0.0 == 0`` and ``False == 0`` are truthy
@@ -3832,7 +3846,7 @@ def _compute_robust_vcov_numpy(
 
     if cluster_ids is None:
         # HC1 (heteroskedasticity-robust) standard errors
-        adjustment = n_eff / (n_eff - k)
+        adjustment = _robust_vcov_factor(n_eff, k)
         if weights is not None and weight_type == "fweight":
             # fweight: frequency-expanded HC1, meat = Σ w_i x_i x_i' u_i²
             meat = np.dot(X.T, X * (weights * residuals**2)[:, np.newaxis])
@@ -3861,7 +3875,7 @@ def _compute_robust_vcov_numpy(
         # fixest ssc(K.fixef="nested") convention; see
         # docs/methodology/variance-conventions.md D2). The reported tail df
         # (dof_vec below) deliberately stays on the visible k.
-        adjustment = (n_clusters / (n_clusters - 1)) * ((n_eff - 1) / (n_eff - _k_inf))
+        adjustment = _robust_vcov_factor(n_eff, k, n_clusters, cluster_k_adjustment)
 
         # Sum scores within each cluster using pandas groupby (vectorized)
         cluster_scores = pd.DataFrame(scores).groupby(cluster_ids).sum().values
@@ -5417,50 +5431,61 @@ class LinearRegression:
         return self._rounding_scales
 
     def _screened_inference(
-        self, indices: List[int], alpha: Optional[float], df: Optional[int], stacklevel: int
+        self,
+        indices: List[int],
+        alpha: Optional[float],
+        df: Optional[int],
+        stacklevel: int,
+        *,
+        warn: bool = True,
     ) -> List[InferenceResult]:
         """Inference for several coefficients, rounding-level SEs withheld, one warning."""
+        # A loop, because on Python 3.11 a comprehension is one more frame for `stacklevel`
         results = []
         for index in indices:
             results.append(
                 self._computed_inference(
-                    index, alpha, df, stacklevel + 1, warn_survey_df=not results
+                    index, alpha, df, stacklevel + 1, warn=warn, warn_survey_df=not results
                 )
             )
-        screen = self._rounding_screen()
         defined = [i for i, r in enumerate(results) if np.isfinite(r.p_value)]
-        ses = screen.se(
-            [results[i].se for i in defined],
-            [("coefficient", indices[i]) for i in defined],
-            self._scales()[1][[indices[i] for i in defined]],
-        )
-        for i, se in zip(defined, ses):
-            if np.isnan(se):
-                nan = float("nan")
-                results[i] = replace(
-                    results[i], se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan), df=None
-                )
-        screen.warn("LinearRegression", ("coefficient",))
+        if defined:
+            screen = self._rounding_screen()
+            ses = screen.se(
+                [results[i].se for i in defined],
+                [("coefficient", indices[i]) for i in defined],
+                self._scales()[1][[indices[i] for i in defined]],
+            )
+            for i, se in zip(defined, ses):
+                if np.isnan(se):
+                    nan = float("nan")
+                    results[i] = replace(
+                        results[i], se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan), df=None
+                    )
+            if warn:
+                screen.warn("LinearRegression", ("coefficient",))
         return results
 
-    def _computed_inference(
+    def _resolve_inference_df(
         self,
         index: int,
-        alpha: Optional[float] = None,
         df: Optional[int] = None,
-        stacklevel: int = 2,
-        *,
-        warn_survey_df: bool = True,
-    ) -> InferenceResult:
-        """:meth:`get_inference` before the rounding rule, for estimators with their own."""
-        self._check_fitted()
-        assert self.coefficients_ is not None
+    ) -> Tuple[Optional[Union[int, float]], bool, Optional[str]]:
+        """Resolve degrees of freedom for coefficient ``index`` without emitting warnings.
 
-        coef = float(self.coefficients_[index])
-        se = self._computed_se(index)
-
-        # Use instance alpha if not provided
-        effective_alpha = alpha if alpha is not None else self.alpha
+        Returns ``(effective_df, undefined, warning_message)``. When ``undefined``
+        is ``True``, inference fields must be ``NaN`` and ``InferenceResult.df``
+        is ``None``. Otherwise ``effective_df`` is passed directly to
+        ``safe_inference`` (``None`` uses the normal distribution).
+        """
+        _is_replicate = (
+            hasattr(self, "survey_design")
+            and self.survey_design is not None
+            and hasattr(self.survey_design, "uses_replicate_variance")
+            and self.survey_design.uses_replicate_variance
+        )
+        warning_msg: Optional[str] = None
+        effective_df: Optional[Union[int, float]]
 
         # Use survey df if available, otherwise per-coef BM DOF (hc2_bm), then fitted df.
         # Note: df=None means use normal distribution
@@ -5476,30 +5501,16 @@ class LinearRegression:
                 # through to df=None would silently use the normal distribution
                 # and produce misleading p≈0 / zero-width CIs. Instead, return
                 # NaN inference fields for the affected coefficient.
-                return InferenceResult(
-                    coefficient=coef,
-                    se=se,
-                    t_stat=float("nan"),
-                    p_value=float("nan"),
-                    conf_int=(float("nan"), float("nan")),
-                    df=None,
-                    alpha=effective_alpha,
-                )
+                return None, True, None
             effective_df = float(bm_val)
-        elif (
-            hasattr(self, "survey_design")
-            and self.survey_design is not None
-            and hasattr(self.survey_design, "uses_replicate_variance")
-            and self.survey_design.uses_replicate_variance
-        ):
+        elif _is_replicate:
             # Replicate design with undefined df (rank <= 1) — NaN inference
-            warnings.warn(
+            return (
+                0,
+                False,
                 "Replicate design has undefined survey d.f. (rank <= 1). "
                 "Inference fields will be NaN.",
-                UserWarning,
-                stacklevel=stacklevel,
             )
-            effective_df = 0  # Forces NaN from t-distribution
         elif (
             self.df_convention == "cluster"
             and self.n_clusters_ is not None
@@ -5518,23 +5529,13 @@ class LinearRegression:
                 # Cluster df G - 1 is undefined for an effectively
                 # one-cluster fit (e.g. weighted fit where only one cluster
                 # carries positive weight). Fail closed with NaN inference
-                # (df=0 forces NaN through safe_inference) instead of
-                # silently degrading to normal-theory inference.
-                warnings.warn(
+                # instead of silently degrading to normal-theory inference.
+                return (
+                    None,
+                    True,
                     "df_convention='cluster' requires at least 2 effective "
                     f"clusters; got {self.n_clusters_}. Inference fields "
                     "will be NaN.",
-                    UserWarning,
-                    stacklevel=stacklevel,
-                )
-                return InferenceResult(
-                    coefficient=coef,
-                    se=se,
-                    t_stat=float("nan"),
-                    p_value=float("nan"),
-                    conf_int=(float("nan"), float("nan")),
-                    df=None,
-                    alpha=effective_alpha,
                 )
             effective_df = self.n_clusters_ - 1
         elif self.df_convention == "normal":
@@ -5552,24 +5553,56 @@ class LinearRegression:
 
         # Pass zero design df through to safe_inference even when the
         # caller supplies that same zero. Replicate df has its own warning.
-        _is_replicate = (
-            hasattr(self, "survey_design")
-            and self.survey_design is not None
-            and hasattr(self.survey_design, "uses_replicate_variance")
-            and self.survey_design.uses_replicate_variance
-        )
         if effective_df == 0 and self.survey_df_ == 0 and not _is_replicate:
-            if warn_survey_df:
-                from diff_diff.survey import _warn_zero_survey_df
+            from diff_diff.survey import _zero_survey_df_message
 
-                _warn_zero_survey_df("LinearRegression", stacklevel=stacklevel + 1)
-        elif effective_df is not None and effective_df <= 0 and not _is_replicate:
-            warnings.warn(
+            return 0, False, _zero_survey_df_message("LinearRegression")
+        # Warn if df is non-positive and fall back to normal distribution
+        # (skip for replicate designs - df=0 is intentional for NaN inference)
+        if effective_df is not None and effective_df <= 0 and not _is_replicate:
+            warning_msg = (
                 f"Degrees of freedom is non-positive (df={effective_df}). "
-                "Using normal distribution instead of t-distribution for inference.",
-                UserWarning,
+                "Using normal distribution instead of t-distribution for inference."
             )
             effective_df = None
+
+        return effective_df, False, warning_msg
+
+    def _computed_inference(
+        self,
+        index: int,
+        alpha: Optional[float] = None,
+        df: Optional[int] = None,
+        stacklevel: int = 2,
+        *,
+        warn: bool = True,
+        warn_survey_df: bool = True,
+    ) -> InferenceResult:
+        """:meth:`get_inference` before the rounding rule, for estimators with their own."""
+        self._check_fitted()
+        assert self.coefficients_ is not None
+
+        coef = float(self.coefficients_[index])
+        se = self._computed_se(index)
+
+        # Use instance alpha if not provided
+        effective_alpha = alpha if alpha is not None else self.alpha
+
+        effective_df, undefined, warning_msg = self._resolve_inference_df(index, df)
+        if effective_df == 0 and self.survey_df_ == 0:
+            warn = warn and warn_survey_df  # one warning per design, not per coefficient
+        if warn and warning_msg is not None:
+            warnings.warn(warning_msg, UserWarning, stacklevel=stacklevel)
+        if undefined:
+            return InferenceResult(
+                coefficient=coef,
+                se=se,
+                t_stat=float("nan"),
+                p_value=float("nan"),
+                conf_int=(float("nan"), float("nan")),
+                df=None,
+                alpha=effective_alpha,
+            )
 
         # Use project-standard NaN-safe inference (returns all-NaN when SE <= 0)
         from diff_diff.utils import safe_inference

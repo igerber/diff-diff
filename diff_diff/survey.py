@@ -1490,16 +1490,18 @@ def _warn_lonely_psu(
         warnings.warn(msg, UserWarning, stacklevel=stacklevel)
 
 
-def _warn_zero_survey_df(estimator: str, stacklevel: int = 3) -> None:
+def _zero_survey_df_message(estimator: str) -> str:
     """Explain why a Taylor design with one PSU per stratum cannot support inference."""
-    warnings.warn(
+    return (
         f"{estimator}: the survey design has zero degrees of freedom "
         "(n_PSU - n_strata = 0), so its variance is not identified "
         "for inference. Estimates and standard errors are reported; "
-        "t-statistics, p-values and confidence intervals are NaN.",
-        UserWarning,
-        stacklevel=stacklevel,
+        "t-statistics, p-values and confidence intervals are NaN."
     )
+
+
+def _warn_zero_survey_df(estimator: str, stacklevel: int = 3) -> None:
+    warnings.warn(_zero_survey_df_message(estimator), UserWarning, stacklevel=stacklevel)
 
 
 def _warn_lonely_implicit_psu(
