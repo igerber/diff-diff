@@ -377,6 +377,8 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
             key_columns=(unit, time),
             fe_covariates=covariates,
             unit=unit,
+            covariates=covariates,
+            survey_design=survey_design,
         )
 
         required_cols = [outcome, unit, time, first_treat]

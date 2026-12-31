@@ -3183,7 +3183,11 @@ class TestCovariateAPI:
             )
             res_es = res.aggregate("event_study").to_dataframe()
 
-        assert [str(w.message) for w in shifted_w] == [str(w.message) for w in base_w]
+        texts = [str(w.message) for w in shifted_w]
+        level = [text for text in texts if "IC-27" in text]
+        assert len(level) == 1  # the level itself is reported, once
+        texts.remove(level[0])
+        assert texts == [str(w.message) for w in base_w]
         assert float(res.att) == pytest.approx(float(base.att), abs=1e-10)
         assert float(res.se) == pytest.approx(float(base.se), abs=1e-10)
         assert float(res.overall_acrt) == pytest.approx(float(base.overall_acrt), abs=1e-10)

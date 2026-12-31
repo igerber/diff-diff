@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 
 from diff_diff._dr_scores import _GRAM_RCOND, _OUTCOME_SOLVE_COND
+from diff_diff._lone_clusters import LoneSide, sampling_levels
+from diff_diff.linalg import _HC_LEVERAGE_THRESHOLD, _detect_rank_deficiency
 from diff_diff.utils import _FixedEffectSystem
 
 # ``skip_reason`` of a cell withheld by this check.
@@ -379,6 +381,68 @@ def unidentified_covariates(
     found = ComparisonSupport(X[~treated]).uncovered(X[treated])
     # A difference below the tolerance of the support rule can still equal treatment.
     return found if found or separate_slopes else list(range(X.shape[1]))
+
+
+def _fitted_alone(design: np.ndarray, labels: np.ndarray) -> List[Any]:
+    """Labels whose rows could hold a combination of the columns that is 0 in all other rows.
+
+    Then the regression fits that combination without a residual. The summed leverage of
+    such rows is at least 1; the reverse does not hold, so the caller has to check.
+    """
+    kept = np.delete(design, _detect_rank_deficiency(design)[1], axis=1)
+    q = np.linalg.qr(kept / np.linalg.norm(kept, axis=0))[0]
+    names, codes = np.unique(labels, return_inverse=True)
+    leverage = np.bincount(codes.ravel(), weights=np.sum(q**2, axis=1))
+    return names[leverage >= _HC_LEVERAGE_THRESHOLD].tolist()
+
+
+def lone_for_covariates(
+    treatment: np.ndarray,
+    X: Optional[np.ndarray],
+    separate_slopes: bool,
+    cluster: Optional[Tuple[str, Any]] = None,
+) -> Optional[LoneSide]:
+    """The unit or cluster without which the covariates leave the effect unidentified, if any.
+
+    An example is the only comparison unit of a region with treated units: the regression
+    fits it exactly, so its noise is in the estimate and in no residual. One row per unit.
+    With separate slopes the comparison units of a cluster are left out, else all its units.
+    One on the comparison side is reported before one on the treated side alone.
+    """
+    if X is None or not X.shape[1] or not np.all(np.isfinite(X)):
+        return None
+    treated = np.asarray(treatment) == 1
+    fitted = ~treated if separate_slopes else np.ones(len(treated), dtype=bool)
+    # Centered, so that the level of a covariate does not hide how it varies.
+    centered = X - X[fitted].mean(axis=0)
+    ones = np.ones(len(treated))
+    columns = [ones, centered] if separate_slopes else [ones, treated, centered]
+    design = np.column_stack(columns).astype(np.float64)[fitted]
+    levels = sampling_levels(unit=(None, np.arange(len(treated))), cluster=cluster)
+    on_treated = None
+    for level, labels in levels.items():
+        codes = np.unique(np.asarray(labels), return_inverse=True)[1].ravel()
+        for code in _fitted_alone(design, codes[fitted]):
+            others = fitted & (codes != code)
+            if separate_slopes:
+                if others.any() and ComparisonSupport(X[others]).uncovered(X[treated]):
+                    return LoneSide(
+                        "comparison", level, covariates="for some values of the covariates"
+                    )
+            elif 0 < treated[others].sum() < others.sum() and treatment_is_combination(
+                treated[others], X[others]
+            ):
+                arms = treated[codes == code]
+                side = "treated and comparison" if arms.any() else "comparison"
+                found = LoneSide(
+                    "treated" if arms.all() else side,
+                    level,
+                    covariates="once the covariates are taken out",
+                )
+                if found.side != "treated":
+                    return found
+                on_treated = on_treated or found
+    return on_treated
 
 
 def covariate_names(

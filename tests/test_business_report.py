@@ -2049,10 +2049,12 @@ class TestStackedDiDAssumptionBlock:
         assert "the displayed CI remains" not in report
 
     def test_zero_df_caveat_follows_the_stored_inference(self):
-        """SunAbraham still reports inference at zero survey df (a t(1)
-        fallback, tracked in TODO.md). The caveat must describe that stored
-        interval, not claim that none is available."""
+        """A current SunAbraham fit has no interval. An older fit can still
+        carry one computed with the former t(1) fallback."""
+        from dataclasses import replace
+
         from diff_diff import SunAbraham, SurveyDesign
+        from diff_diff.utils import safe_inference
 
         cohorts = [3, 3, np.inf, np.inf, np.inf, np.inf]
         rows = []
@@ -2078,8 +2080,13 @@ class TestStackedDiDAssumptionBlock:
             )
             report = json.dumps(BusinessReport(fit, alpha=0.10, auto_diagnostics=False).to_dict())
         assert fit.survey_metadata.df_survey == 0
-        if not all(np.isfinite(b) for b in fit.conf_int):
-            pytest.skip("SunAbraham no longer reports inference at zero survey df")
+        assert np.isnan(fit.conf_int).all()
+        assert "undefined-df (Taylor-linearized survey)" in report
+        assert "no confidence interval is available at any level" in report
+
+        t, p, ci = safe_inference(fit.att, fit.se, alpha=fit.alpha, df=1)
+        legacy = replace(fit, t_stat=t, p_value=p, conf_int=ci, inference_df=1.0)
+        report = json.dumps(BusinessReport(legacy, alpha=0.10, auto_diagnostics=False).to_dict())
         assert "zero-df survey (fallback reference distribution)" in report
         assert "the displayed CI remains" in report
         assert "no confidence interval is available at any level" not in report

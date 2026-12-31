@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -292,6 +292,7 @@ def _fit_single_spec(
     vcov_type: str,
     cluster: Optional[str],
     controls: Optional[List[str]],
+    level_warned: List[Any],
     control_group: str = "not_yet_treated",
     raise_errors: bool = False,
 ) -> Tuple[float, float, float, Tuple[float, float]]:
@@ -310,6 +311,9 @@ def _fit_single_spec(
     a configuration/support problem (e.g. covariate-free PSM), not a
     restricted-specification non-estimability, and must not be reported
     as ``not_estimable`` (round-10 review).
+
+    ``level_warned`` is one list per public call: only the first fit with a covariate
+    very far from zero warns about it (IC-27).
     """
     from diff_diff.lwdid import LWDiD
 
@@ -339,15 +343,16 @@ def _fit_single_spec(
         control_group=control_group,
     )
     try:
-        res = est.fit(
-            data,
-            outcome=outcome,
-            unit=unit,
-            time=time,
-            treatment=treatment,
-            first_treat=cohort,
-            covariates=controls,
-        )
+        with _input_boundary.covariate_level_once(level_warned):
+            res = est.fit(
+                data,
+                outcome=outcome,
+                unit=unit,
+                time=time,
+                treatment=treatment,
+                first_treat=cohort,
+                covariates=controls,
+            )
         return res.att, res.se, res.p_value, res.conf_int
     except (ValueError, np.linalg.LinAlgError):
         if raise_errors:
@@ -549,6 +554,7 @@ def robustness_pre_periods(
         if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
             raise ValueError(f"{name} must be a positive integer; got {value!r}.")
 
+    level_warned: List[Any] = []
     pre_periods = _get_pre_periods(data, time, treatment)
     n_pre = len(pre_periods)
 
@@ -588,6 +594,7 @@ def robustness_pre_periods(
             vcov_type,
             cluster,
             controls,
+            level_warned,
             control_group=control_group,
             raise_errors=True,
         )
@@ -615,6 +622,7 @@ def robustness_pre_periods(
         vcov_type,
         cluster,
         controls,
+        level_warned,
         control_group=control_group,
         raise_errors=True,
     )
@@ -648,6 +656,7 @@ def robustness_pre_periods(
             vcov_type,
             cluster,
             controls,
+            level_warned,
             control_group=control_group,
         )
 
@@ -814,6 +823,7 @@ def sensitivity_no_anticipation(
         raise ValueError(f"exclude_periods contains duplicate entries: {exclude_periods!r}.")
     exclude_periods = validated_exclusions
 
+    level_warned: List[Any] = []
     pre_periods = _get_pre_periods(data, time, treatment)
     n_pre = len(pre_periods)
 
@@ -830,6 +840,7 @@ def sensitivity_no_anticipation(
         vcov_type,
         cluster,
         controls,
+        level_warned,
         control_group=control_group,
         raise_errors=True,
     )
@@ -872,6 +883,7 @@ def sensitivity_no_anticipation(
                 vcov_type,
                 cluster,
                 controls,
+                level_warned,
                 control_group=control_group,
             )
 

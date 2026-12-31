@@ -830,19 +830,19 @@ class TestLWDiD:
 
     @pytest.mark.parametrize("n_jobs", [1, 2])
     def test_bootstrap_draws_that_lose_coverage_fail(self, n_jobs):
-        # One control unit in region 1: about a third of the draws lose it.
+        # Two control units in region 1: about one in eight draws loses both.
         df = _panel({0: [0, 2], 4: [0, 1, 2]})
-        df.loc[df.unit == 0, "region"] = 1
+        df.loc[df.unit <= 1, "region"] = 1
         errors = []
         for omitted in range(3):
             coded, names = _coded(df, omitted)
             with pytest.warns(UserWarning, match="did not cover.*can be too small") as caught:
-                res = dd.LWDiD(n_bootstrap=60, seed=1, n_jobs=n_jobs).fit(
+                res = dd.LWDiD(n_bootstrap=120, seed=1, n_jobs=n_jobs).fit(
                     coded, "y", "unit", "time", "d", covariates=names
                 )
             (text,) = [str(w.message) for w in caught if "did not cover" in str(w.message)]
             n_failed = int(text.split("bootstrap: ")[1].split("/")[0])
-            assert 10 <= n_failed < 40 and f"In {n_failed} of them" in text
+            assert 6 <= n_failed < 30 and f"In {n_failed} of them" in text
             errors.append(res.se)
         assert np.isfinite(errors).all() and np.ptp(errors) < 1e-10
 
@@ -961,11 +961,11 @@ class TestLWDiD:
         assert res.se == pytest.approx(np.nanstd(atts, ddof=1), rel=1e-8)
 
     def test_bootstrap_keeps_identified_draws_with_redundant_columns(self):
-        # Draws of clusters 0 and 1 only: six units, all in region 0, eight columns.
-        # Their effect is 10, that of cluster 2 is 0. Only the draws of a single
-        # cluster (1 in 9) fail.
+        # Draws of clusters 0 and 1 only: eight units, all in region 0, eight columns.
+        # Their effect is 10, that of clusters 2 and 3 is 0. Only the draws of a single
+        # cluster (1 in 64) fail.
         rows = [(c, d, 0) for c in (0, 1) for d in (0, 1)]
-        rows += [(2, d, r) for d in (0, 1) for r in (0, 0, 1, 1, 2, 3)]
+        rows += [(c, d, r) for c in (2, 3) for d in (0, 1) for r in (0, 0, 1, 1, 2, 3)]
         units = pd.DataFrame(rows, columns=["cluster", "treated", "region"])
         df = units.loc[units.index.repeat(4)].assign(time=np.tile(range(4), len(units)))
         df = df.rename_axis("unit").reset_index()
@@ -979,14 +979,14 @@ class TestLWDiD:
                 coded, "y", "unit", "time", "d", covariates=["r1", "r2", "r3"]
             )
         (text,) = [str(w.message) for w in caught if "replication(s) failed" in str(w.message)]
-        assert int(text.split("bootstrap: ")[1].split("/")[0]) == pytest.approx(400 / 9, abs=20)
-        # 3.568: standard deviation over the 24 equally likely other draws.
-        assert res.se == pytest.approx(3.568, rel=0.1)
+        assert int(text.split("bootstrap: ")[1].split("/")[0]) == pytest.approx(400 / 64, abs=6)
+        # 2.213: standard deviation over the 252 equally likely other draws.
+        assert res.se == pytest.approx(2.213, rel=0.1)
 
     def test_cluster_draws_do_not_switch_to_one_common_slope(self):
-        # Cluster 0 has all controls of region 1. Draws without it have at most two
-        # controls, too few for separate slopes; their common-slope number is far off.
-        rows = [(0, 0, r) for r in (0, 0, 1, 1)] + [(1, 0, 0)]
+        # Clusters 0 and 3 have all controls of region 1. Many draws without them have at most
+        # two controls, too few for separate slopes; their common-slope number is far off.
+        rows = [(c, 0, r) for c in (0, 3) for r in (0, 0, 1, 1)] + [(1, 0, 0)]
         rows += [(c, 1, r) for c in (1, 2) for r in (0, 1, 1)]
         units = pd.DataFrame(rows, columns=["cluster", "treated", "x"])
         df = units.loc[units.index.repeat(4)].assign(time=np.tile(range(4), len(units)))
