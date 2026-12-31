@@ -178,10 +178,12 @@ class TestCastleDoctrine:
         np.testing.assert_allclose(
             es.loc[[-6, -5, -4, -3, -2], "att"], [0.5619, 0.5564, 0.1663, 0.4702, 0.3231], atol=5e-4
         )
-        # the earliest row: one cohort, band excludes zero
+        # the first and the last row: one state each, no interval
         assert es.loc[-9, "n"] == 1
         assert es.loc[-9, "att"] == pytest.approx(-1.1818, abs=5e-4)
-        assert es.loc[-9, "cband_upper"] < 0
+        no_inference = ["se", "conf_int_lower", "cband_lower", "cband_upper"]
+        assert es.loc[[-9, 5], no_inference].isna().all(axis=None)
+        assert es.drop([-9, -1, 5])[no_inference].notna().all(axis=None)
         # post-adoption: positive; pointwise intervals exclude zero in the first two years
         np.testing.assert_allclose(es.loc[[0, 1], "att"], [0.4655, 0.7781], atol=5e-4)
         assert (es.loc[0:5, "att"] > 0).all()
@@ -196,24 +198,25 @@ class TestCastleDoctrine:
         assert nyt.att == pytest.approx(0.4748, abs=5e-4)
         assert abs(nyt.att - nt.att) < 0.01  # "The two agree closely"
 
-    def test_single_state_cohorts_warn_understated(self, castle):
+    def test_single_state_cohorts_have_no_inference(self, castle):
         # "Two adoption cohorts are a single state each: 2005 and 2009"; their
-        # cells keep a finite SE, with a warning that it is understated.
+        # cells and cohort rows have no SE, the overall ATT keeps its own.
         cohorts = castle.drop_duplicates("state").groupby("first_treat").size()
         assert sorted(cohorts[cohorts == 1].index) == [2005, 2009]
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             res = CallawaySantAnna(control_group="never_treated").fit(castle, **CASTLE_FIT)
-        msgs = [str(w.message) for w in caught if "is not in the standard error" in str(w.message)]
-        assert len(msgs) == 1 and "in 20 ATT(g,t) cell(s)" in msgs[0]
-        flagged = {g for (g, _t) in res.group_time_effects if g in (2005, 2009)}
-        assert flagged == {2005, 2009}
-        assert all(
-            np.isfinite(eff["se"])
-            for (g, _t), eff in res.group_time_effects.items()
-            if g in (2005, 2009)
-        )
-        assert_quotes_in_rendered(NB, ["the treated cohort has a single unit"], surface="output")
+            groups = res.aggregate("group").to_dataframe().set_index("label")
+            events = res.aggregate("event_study").to_dataframe().set_index("event_time")
+        msgs = [str(w.message) for w in caught if "rests on a single unit" in str(w.message)]
+        assert len(msgs) == 3 and "and 15 more" in msgs[0]
+        cells = res.group_time_effects
+        assert {g for (g, _t), eff in cells.items() if np.isnan(eff["se"])} == {2005, 2009}
+        assert sum(np.isnan(eff["se"]) for eff in cells.values()) == 20
+        assert np.isfinite(res.se)
+        assert list(groups.index[groups["se"].isna()]) == [2005, 2009]
+        assert list(events.index[events["se"].isna()]) == [-8, 5]
+        assert_quotes_in_rendered(NB, ["rests on a single unit"], surface="output")
 
 
 class TestDivorcePanel:
@@ -239,7 +242,8 @@ class TestDivorcePanel:
         # "seven of the remaining cohorts are a single state", 20 cells each
         singles = sorted(g for g, n in cohorts.items() if n == 1 and g not in (0, 1968))
         assert singles == [1969, 1974, 1977, 1978, 1984, 1985, 1987]
-        assert any("in 140 ATT(g,t) cell(s)" in str(w.message) for w in caught)
+        assert list(by_cohort.loc[by_cohort["se"].isna(), "label"]) == singles
+        assert np.isfinite(res.se)
 
     def test_event_study_shape(self, divorce):
         with warnings.catch_warnings():
@@ -260,6 +264,9 @@ class TestDivorcePanel:
         assert ((near["cband_lower"] < 0) & (near["cband_upper"] > 0)).all()
         # the far ends rest on one to three cohorts
         assert es.loc[[-18, -17, 19], "n"].max() <= 3
+        # "more than six years before adoption and the last one": single-state cohorts only
+        assert list(es.index[es["se"].isna()]) == [*range(-18, -6), 19]
+        assert list(es.index[es["cband_lower"].isna()]) == [*range(-18, -6), 19]
 
 
 class TestNotebookSurface:
@@ -274,7 +281,8 @@ class TestNotebookSurface:
             "**Simulated data.**",
             "Two adoption cohorts are a\nsingle state each",
             "seven of the remaining cohorts are a single state",
-            "the error\ncan go in either direction",
+            "the error can go in either direction",
+            "they do not count for the simultaneous band",
         ):
             assert needle in md, needle
         # the removed claims

@@ -794,6 +794,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         # Pre-trend test
         if self.pretrend_results is not None:
             pt = self.pretrend_results
+            left_out = [str(h) for h, c in pt["lead_coefficients"].items() if not np.isfinite(c)]
             lines.extend(
                 [
                     "-" * 85,
@@ -803,6 +804,7 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
                     f"{'P-value:':<30} {pt['p_value']:>10.4f}",
                     f"{'Degrees of freedom:':<30} {pt['df']:>10}",
                     f"{'Number of leads:':<30} {pt['n_leads']:>10}",
+                    *(["Leads without a coefficient: " + ", ".join(left_out)] * bool(left_out)),
                     "-" * 85,
                     "",
                 ]
@@ -964,15 +966,30 @@ class ImputationDiDResults(BaseResults, AggregationMixin):
         -------
         dict
             Dictionary with keys: 'f_stat', 'p_value', 'df', 'n_leads',
-            'lead_coefficients'. 'f_stat' and 'p_value' are NaN, with a
+            'lead_coefficients'. 'n_leads' (and 'df') is the number of leads
+            tested. Leads that the data do not identify are left out, with a
+            warning, and have a NaN coefficient. The covariates come first,
+            then the leads from the one closest to the treatment backwards, so
+            usually the earliest tied leads are left out. The test does not
+            depend on which ones are, but the coefficients of the others are
+            relative to those: a deviation at a lead left out moves them, with
+            a size and sign that depend on the design. If a lead and the
+            covariates are too close to collinear to be told apart, all leads
+            and the test are NaN, with a warning.
+            ``rank_deficient_action="error"`` raises in both cases.
+            Without never-treated units the test cannot detect a trend that is
+            the same linear function of event time in every cohort (such a trend
+            biases the ATT only if it stops or changes at treatment).
+
+            'f_stat' and 'p_value' are NaN, with a
             warning, when the covariance of the leads is singular, as with
             fewer clusters or PSUs than leads; use a smaller ``n_leads``. The
             same holds for a survey design without degrees of freedom (one PSU
             in every stratum), and when a tested lead rests on a single cluster
-            or unit on the treated or comparison side. They are NaN without a warning when there is no
-            lead to test (``n_leads`` is 0 in the result). Without
-            ``survey_design=``, a lead regression with a single cluster raises
-            ``ValueError``.
+            or unit on the treated or comparison side. They are NaN without a
+            warning when there is no lead besides the reference period
+            (``n_leads`` is 0 in the result). Without ``survey_design=``, a lead
+            regression with a single cluster raises ``ValueError``.
         """
         kit = self._aggregation_kit
         if kit is None:

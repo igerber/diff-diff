@@ -226,13 +226,13 @@ Delta Y_i = beta_0 + sum_{j=1}^{J} 1{D_i = d_j} * beta_j + epsilon_i
   (REGISTRY § ContinuousDiD Note #6).
 - **Basis swap.** Estimation reuses the entire B-spline machinery by swapping the design /
   evaluation / derivative trio for an indicator / identity / finite-difference trio; the analytical
-  SE of `ATT(d_j)` is the per-level 2×2 DiD SE with a leverage correction (§6) on unweighted fits without covariates and with a
+  SE of `ATT(d_j)` is the per-level 2×2 DiD SE with a leverage correction (§6) on fits without a survey design, without covariates and with a
   single post-treatment cell (except where the cell's control-side variance is not identified, §6,
   and at a level held by a single unit, which adds the plug-in variance of its error, §6);
   with covariates the levels come from the regression described in §6;
   with several cells the curve averages them and several cohorts add the cohort-share term (§6). With survey weights the analytical SE is the
-  square root of the design-based variance of the once-weighted per-unit influence function, under Taylor
-  linearization or replicate weights (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
+  square root of the design-based variance of the once-weighted per-unit influence function plus the part its
+  residuals miss (§6), under Taylor linearization or replicate weights (REGISTRY § ContinuousDiD Note #6). Multi-cohort fits with heterogeneous dose
   support across cohorts raise `NotImplementedError` (support-aware aggregation is deferred).
 
 ### 5.2 Continuous treatment: parametric (B-spline sieve)
@@ -422,8 +422,11 @@ solve drops that direction), and a frequency weight above 1 is several observati
 fitted exactly. When neither pool leaves 20 residual degrees of freedom, every dose target of the cell (each
 ATT(d), ACRT(d) and overall ACRT) gets NaN inference, and the binarized ATT too for a lone unit; a unit whose design factor is zero (a census or certainty stratum, under `remove` / `certainty` or
 with no singleton stratum) gets no term. Under `lonely_psu="adjust"` with singleton strata the
-grand-mean centering gives such a unit a small positive factor, and its term is added with it. Under PSU clustering or replicate weights no term is added, and those standard errors
-are usually understated. The fit warns in every case. See REGISTRY § ContinuousDiD Note #14.
+grand-mean centering gives such a unit a small positive factor, and its term is added with it. With strata, a
+finite-population correction, PSUs or replicate weights the dose targets use the missing design variance of the
+next section but one instead. Under PSU clustering or replicate weights the overall ATT and the event study of a
+cohort's only treated unit get no term, and those standard errors are usually understated. The fit warns in every
+case. See REGISTRY § ContinuousDiD Note #14.
 
 ### Doses where a few units determine the curve (library rule)
 
@@ -437,10 +440,25 @@ The part with `s^2` assumes the same noise at all doses, so intervals at such do
 noise is larger there. The combination over cells assumes that the errors of all of a cohort's units
 correlate over time in the same way, so intervals are too narrow where the unit that determines the curve
 has more persistent errors than the others. A unit that is a not-yet-treated control in
-earlier cells is treated as independent of its later role. Survey designs with strata, a
-finite-population correction, PSUs or replicate weights get no correction (designs with weights only do), and
-their standard errors at such doses are too small (#1290). The overall ATT and the event study
-do not use the dose regression and are not affected. See REGISTRY § ContinuousDiD Note #18.
+earlier cells is treated as independent of its later role. This rule covers fits without a survey design and
+designs with weights only. The overall ATT and the event study do not use the dose regression and are not
+affected. See REGISTRY § ContinuousDiD Note #18.
+
+### The same doses under strata, PSUs or replicate weights (library rule)
+
+With strata, a finite-population correction, PSUs or replicate weights the variance is a quadratic form in the
+units' scores, built from contrasts between sampling units. The dose regression's residuals are too small in it
+where few units or PSUs determine the curve. The library adds the expected missing part. It models the errors
+as unit noise plus a shock shared by a sampling unit, estimates both variances from the residuals, and computes
+how much of the design variance the residuals leave out. The errors are pooled over the cohort's treated units,
+or over treated and control units together when the treated ones have too few degrees of freedom. The part also
+covers units the regression fits exactly; when nothing estimates their error variance, the inference of
+ATT(d), ACRT(d) and ACRT^{glob} is NaN. In simulations the 95% interval of ATT(d) at the largest dose covers
+the true value in 92-95% of samples, against 52-76% before. The part assumes the same error variance at all
+doses, so intervals at the highest doses are still too narrow when the noise is larger there. When
+nothing in the data estimates the shared shock (as many treated PSUs as basis functions, one dose each, and all
+controls in one certainty PSU), the inference of the curve and ACRT^{glob} is NaN with a warning. See REGISTRY
+§ ContinuousDiD Note #20.
 
 ### Cells whose treated-side variance is not identified (library rule)
 
@@ -458,7 +476,8 @@ The rule covers only full concentration: when one PSU holds most, but not all, o
 level's treated weight, the standard errors that remain are finite but understated (issue #1015).
 Treated units in a certainty or full-census stratum are exempt, and a single treated unit is the
 exact-fit case above (REGISTRY Note #14). The full rule is REGISTRY § ContinuousDiD Note #15; the spline analog,
-where the units that carry the curve at some doses all come from one PSU, is tracked in issue #1011.
+where the units that carry the curve at some doses all come from one PSU, is covered by the added variance of
+the previous section (Note #20).
 
 ### Covariate-adjusted targets the controls do not identify (library rule)
 

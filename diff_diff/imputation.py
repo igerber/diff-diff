@@ -166,6 +166,11 @@ class ImputationDiD(ImputationDiDBootstrapMixin, _ImputationAggregationMixin, Ba
         one apart, -2 when they are two apart. Cohorts that share no
         pre-treatment event time with the others (two-year waves, treated in
         odd and in even years) get their own reference period, with a warning.
+        A pre-treatment event time that the data do not identify, as some are
+        without never-treated units, is NaN, with a warning that names it. Of
+        tied ones the closest to the treatment stay. The coefficients of the
+        others are then relative to those left out: a deviation there moves
+        them, with a size and sign that depend on the design.
     leave_one_out : bool, default=False
         If True, apply the Borusyak-Jaravel-Spiess (2024) Supplementary
         Appendix A.9 leave-one-out finite-sample refinement to the

@@ -1852,6 +1852,7 @@ class DifferenceInDifferences(BaseEstimator):
             _resolve_effective_cluster,
             _resolve_survey_for_fit,
             _warn_lonely_implicit_psu,
+            _warn_zero_survey_df,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -2490,10 +2491,10 @@ class DifferenceInDifferences(BaseEstimator):
                 df = cap_replicate_df(df, _n_valid_rep_mp)
                 if survey_metadata is not None:
                     survey_metadata.df_survey = df if df > 0 else None
-
-        # Guard: fall back to normal distribution if df is non-positive
-        # Skip for replicate designs — df=0 is intentional for NaN inference
-        if df is not None and df <= 0 and not _uses_replicate_mp and not _df_cluster_knob_invalid:
+        elif resolved_survey is not None and df == 0:
+            # Keep zero for safe_inference. Only residual df can fall back to normal.
+            _warn_zero_survey_df(estimator_name, stacklevel=3 + _frame_offset)
+        elif df is not None and df <= 0 and not _df_cluster_knob_invalid:
             warnings.warn(
                 f"Degrees of freedom is non-positive (df={df}). "
                 "Using normal distribution instead of t-distribution for inference.",

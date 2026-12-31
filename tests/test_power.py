@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import diff_diff.power as power_module
 from diff_diff import (
     TROP,
     CallawaySantAnna,
@@ -24,6 +25,7 @@ from diff_diff import (
     TripleDifference,
     TwoStageDiD,
     TwoWayFixedEffects,
+    WooldridgeDiD,
     compute_mde,
     compute_power,
     compute_sample_size,
@@ -3243,3 +3245,269 @@ class TestSurveyPowerConfigDesignStaleness:
         assert first.strata == second.strata
         assert first.psu == second.psu
         assert first.fpc == second.fpc
+
+
+def test_custom_result_extractor_warns_about_truth_based_fields():
+    """bias, rmse and coverage assume the extracted statistic is the simulated effect (#1122)."""
+
+    def extractor(result):
+        return (result.att, result.se, result.p_value, result.conf_int)
+
+    with pytest.warns(UserWarning, match="bias, rmse and coverage"):
+        simulate_power(
+            DifferenceInDifferences(),
+            result_extractor=extractor,
+            n_simulations=3,
+            seed=1,
+            progress=False,
+        )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        simulate_power(DifferenceInDifferences(), n_simulations=3, seed=1, progress=False)
+    assert not [w for w in caught if "bias, rmse and coverage" in str(w.message)]
+
+
+@pytest.mark.parametrize("search", [simulate_mde, simulate_sample_size])
+def test_searches_do_not_repeat_the_extractor_warning(search):
+    """They return no bias, rmse or coverage, and run simulate_power many times."""
+
+    def extractor(result):
+        return (result.att, result.se, result.p_value, result.conf_int)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        search(
+            DifferenceInDifferences(),
+            result_extractor=extractor,
+            n_simulations=5,
+            max_steps=2,
+            seed=1,
+            progress=False,
+        )
+    assert not [w for w in caught if "bias, rmse and coverage" in str(w.message)]
+
+
+def test_extractor_warning_names_the_effect_of_the_comparison():
+    """Without treatment_effect among effect_sizes, the last effect size is the reference."""
+
+    def extractor(result):
+        return (result.att, result.se, result.p_value, result.conf_int)
+
+    with pytest.warns(UserWarning, match=r"simulated effect of 2 \(true_effect\)"):
+        result = simulate_power(
+            DifferenceInDifferences(),
+            result_extractor=extractor,
+            treatment_effect=5.0,
+            effect_sizes=[1.0, 2.0],
+            n_simulations=3,
+            seed=1,
+            progress=False,
+        )
+    assert result.true_effect == 2.0
+
+
+class TestWithheldForAnotherReason:
+    """The error names the reason, and the search goes on where a larger sample can help.
+
+    That is where the covariate slopes are not identified, as on a side with one unit. A negative
+    variance ends the search.
+    """
+
+    KW = dict(outcome="y", unit="unit", time="t", first_treat="g")
+
+    @staticmethod
+    def _slopes(n_units=20, seed=0, every=None, **_):
+        """x averages 0 over the treated units. It is 0 in all comparison units but one in ``every``."""
+        rng = np.random.default_rng(seed)
+        unit, t = np.repeat(np.arange(n_units), 2), np.tile([1, 2], n_units)
+        d = pd.DataFrame(dict(unit=unit, t=t, g=2 * (unit % 2), x=0.0))
+        cell = (d["g"] == 2) & (d["t"] == 2)
+        x = rng.normal(size=cell.sum())
+        d.loc[d["g"] == 2, "x"] = np.repeat(x - x.mean(), 2)
+        if every is not None:
+            d.loc[(d["g"] == 0) & (unit // 2 % every == every - 1), "x"] = 1.0
+        d["y"] = rng.normal(size=n_units)[unit] + cell + rng.normal(size=len(d))
+        return d
+
+    @staticmethod
+    def _negative(n_units=60, seed=0, **_):
+        """A uniform Conley kernel over units on a line, which gives a negative variance."""
+        rng = np.random.default_rng(5)
+        n = 60
+        unit, t = np.repeat(np.arange(n), 5), np.tile(np.arange(1, 6), n)
+        g = np.array([0, 3, 4])[unit % 3]
+        x, level = rng.normal(size=n)[unit], rng.normal(size=n)[unit]
+        z, post = 0.6 * x + rng.normal(size=len(unit)), (g > 0) & (t >= g)
+        rng.uniform(size=n)
+        d = pd.DataFrame(dict(unit=unit, t=t, g=g, lat=0.0, lon=(unit % 10) / 10))
+        d["y"] = level + 0.3 * x * t + post * (1 + x + z) + rng.normal(size=len(unit))
+        return d
+
+    @pytest.mark.parametrize("case", ["slopes", "negative"])
+    @pytest.mark.parametrize("search", [False, True])
+    def test_reason_is_named(self, case, search):
+        if case == "slopes":
+            estimator = WooldridgeDiD()
+            generator, extra = self._slopes, dict(xtvar=["x"])
+            reason = "do not show how the effect varies"
+        else:
+            estimator = WooldridgeDiD(
+                cohort_trends=True,
+                vcov_type="conley",
+                conley_coords=("lat", "lon"),
+                conley_cutoff_km=0.22,
+                conley_metric="euclidean",
+                conley_kernel="uniform",
+                conley_lag_cutoff=2,
+            )
+            generator, extra, reason = self._negative, {}, "estimated variance is negative"
+        run = simulate_sample_size if search else simulate_power
+        size = dict(n_range=(20, 80)) if search else dict(n_units=60)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(RuntimeError, match=reason) as error:
+                run(
+                    estimator,
+                    data_generator=generator,
+                    estimator_kwargs={**self.KW, **extra},
+                    n_simulations=3,
+                    seed=1,
+                    progress=False,
+                    **size,
+                )
+        assert "too small" not in str(error.value) and "too few" not in str(error.value)
+
+    def test_search_goes_on_to_a_size_with_support(self):
+        """One comparison unit in 100 has the covariate, so there is none among 20 units."""
+        kwargs = dict(
+            data_generator=lambda **kw: self._slopes(every=100, **kw),
+            estimator_kwargs={**self.KW, "xtvar": ["x"]},
+            n_simulations=5,
+            seed=1,
+            progress=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(RuntimeError, match="do not show how the effect varies"):
+                simulate_power(WooldridgeDiD(), n_units=20, **kwargs)
+            found = simulate_sample_size(WooldridgeDiD(), n_range=(20, 1000), **kwargs)
+        assert [step["n_units"] for step in found.search_path[:2]] == [20, 1000]
+        assert [step["power"] for step in found.search_path[:2]] == [0.0, 1.0]
+        # The 100th comparison unit is unit 198
+        assert 199 <= found.required_n < 1000 and found.power_at_n >= 0.8
+
+    @pytest.mark.parametrize("case, sizes", [("slopes", [20, 80]), ("negative", [20])])
+    def test_only_slopes_are_tried_again_with_more_units(self, case, sizes, monkeypatch):
+        """Without support anywhere the largest size raises; other failures end the search."""
+        tried = []
+        original = power_module.simulate_power
+
+        def recording(*args, **kwargs):
+            tried.append(kwargs["n_units"])
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(power_module, "simulate_power", recording)
+        self.test_reason_is_named(case, True)
+        assert tried == sizes
+
+    @pytest.mark.parametrize("case", ["slopes", "one treated unit"])
+    def test_search_counts_withheld_fits_as_non_rejections(self, case):
+        """Eight of ten fits give no inference and two reject: the power is 20%, not 100%."""
+        drawn = []
+
+        def generator(n_units=20, seed=0, **_):
+            d = self._slopes(n_units, seed)
+            d["y"] += 20 * ((d["g"] == 2) & (d["t"] == 2))
+            drawn.append(seed)
+            if len(drawn) % 5 == 0:
+                d["x"] = np.random.default_rng(seed).normal(size=n_units)[d["unit"]]
+            elif case != "slopes":
+                d["g"] = np.where(d["unit"] == 1, 2, 0)
+            return d
+
+        kwargs = dict(
+            data_generator=generator,
+            estimator_kwargs={**self.KW, **(dict(xtvar=["x"]) if case == "slopes" else {})},
+            n_simulations=10,
+            seed=1,
+            progress=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            alone = simulate_power(WooldridgeDiD(), n_units=60, **kwargs)
+            found = simulate_sample_size(WooldridgeDiD(), n_range=(60, 200), **kwargs)
+        assert alone.power == 1.0 and alone.n_simulation_failures == 8
+        assert alone.n_simulations == 2
+        assert [step["power"] for step in found.search_path[:2]] == [0.2, 0.2]
+
+    def test_search_stops_at_a_size_that_meets_the_target_exactly(self, monkeypatch):
+        """116 rejections in 134 fits and 11 withheld ones: 116 / 145 is 0.8."""
+        simulate = power_module.simulate_power
+
+        def counts(*args, **kwargs):
+            result = simulate(*args, **kwargs)
+            result.power, result.n_simulations, result._n_withheld = 116 / 134, 134, 11
+            return result
+
+        monkeypatch.setattr(power_module, "simulate_power", counts)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            found = simulate_sample_size(
+                DifferenceInDifferences(), power=0.8, n_range=(20, 24), n_simulations=2, seed=1
+            )
+        assert found.required_n == 20 and found.search_path[0]["power"] == 0.8
+
+    def test_search_counts_negative_variances_as_non_rejections(self):
+        """Nine of ten Conley fits reject and one has a negative variance: 90%, not 100%."""
+        drawn = []
+
+        def generator(**_):
+            d = self._negative()
+            drawn.append(0)
+            if len(drawn) % 10:
+                d["lon"] = 1.0 * d["unit"]  # no neighbours
+                d["y"] += 20 * ((d["g"] > 0) & (d["t"] >= d["g"]))
+            return d
+
+        estimator = WooldridgeDiD(
+            cohort_trends=True,
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=0.22,
+            conley_metric="euclidean",
+            conley_kernel="uniform",
+            conley_lag_cutoff=2,
+        )
+        kwargs = dict(
+            data_generator=generator,
+            estimator_kwargs=self.KW,
+            n_simulations=10,
+            seed=1,
+            progress=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            alone = simulate_power(estimator, n_units=60, **kwargs)
+            found = simulate_sample_size(estimator, n_range=(60, 90), power=0.95, **kwargs)
+        assert alone.power == 1.0 and alone.n_simulation_failures == 1
+        assert [step["power"] for step in found.search_path[:2]] == [0.9, 0.9]
+        assert found.power_at_n == 0.9
+
+    def test_one_treated_unit_is_still_a_small_sample(self):
+        def one_treated(**kwargs):
+            d = self._slopes(**kwargs)
+            d["g"] = np.where(d["unit"] == 1, 2, 0)
+            return d
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(RuntimeError, match="too small.*rests on a single unit"):
+                simulate_power(
+                    WooldridgeDiD(),
+                    data_generator=one_treated,
+                    estimator_kwargs=self.KW,
+                    n_units=20,
+                    n_simulations=3,
+                    seed=1,
+                    progress=False,
+                )
