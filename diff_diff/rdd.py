@@ -1104,6 +1104,8 @@ class RegressionDiscontinuity(BaseEstimator):
         if fuzzy_fit:
             assert fit.tau_T_bc is not None and fit.tau_T_cl is not None
             assert fit.se_T_rb is not None and fit.se_T_cl is not None
+            assert t is not None
+            takeup_level = float(np.max(np.abs(t[(x >= c - h_l) & (x <= c + h_r)])))
             fs_t_rb, fs_p_rb, fs_ci_rb = safe_inference(fit.tau_T_bc, fit.se_T_rb, alpha=alpha)
             fs_t_cl, fs_p_cl, fs_ci_cl = safe_inference(fit.tau_T_cl, fit.se_T_cl, alpha=alpha)
             fs_t_bcm, fs_p_bcm, fs_ci_bcm = safe_inference(fit.tau_T_bc, fit.se_T_cl, alpha=alpha)
@@ -1153,7 +1155,7 @@ class RegressionDiscontinuity(BaseEstimator):
                     UserWarning,
                     stacklevel=2,
                 )
-            elif t is not None and 0.0 < abs(fit.tau_T_cl) <= 1e-12 * float(np.max(np.abs(t))):
+            elif 0.0 < abs(fit.tau_T_cl) <= 1e-12 * takeup_level:
                 # The ratio divides by this jump. The robust CI above does not
                 # show the problem when its SE is zero or b reaches other take-ups.
                 warnings.warn(

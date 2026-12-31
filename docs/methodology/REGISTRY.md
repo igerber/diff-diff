@@ -6836,8 +6836,9 @@ per-side and comb chains.
   `alpha` is FINITE and contains 0 - a parameter-free gate (no imported
   F-statistic threshold) backed by CCT 2014's Theorem 3 requirement
   `tau_T,SRD != 0` and its weak-identification "guard and warn"
-  discussion citing Feir-Lemieux-Marmer. The finite-CI gate means
-  NaN-gated first stages (see next Note) never fire the warning.
+  discussion citing Feir-Lemieux-Marmer. A NaN-gated first stage (see next
+  Note) fires the warning only when the conventional jump is itself no more
+  than rounding error.
   Weak-IV-ROBUST fuzzy inference (Feir-Lemieux-Marmer 2016) is a
   documented seam.
 - **Note (first-stage `se = 0`, deviation from R's `Inf`):** perfect

@@ -554,15 +554,24 @@ class TestFuzzyFlatTakeup:
         assert abs(r.first_stage_conventional) < 1e-12
         self._assert_no_first_stage_inference(r)
 
-    def test_zero_jump_warns_when_the_bias_window_has_one(self):
+    @pytest.mark.parametrize("level", [0.0, 0.4])
+    def test_zero_jump_warns_when_the_bias_window_has_one(self, level):
         side = np.arange(1, 101) / 100
         x = np.r_[-side, side]
-        df = pd.DataFrame({"x": x, "t": 0.4 + 0.1 * abs(x) + 0.4 * (x > 0.4)})
+        df = pd.DataFrame({"x": x, "t": level + 0.1 * abs(x) + 0.4 * (x > 0.4)})
         df["y"] = x + np.random.default_rng(0).standard_normal(200)
         with pytest.warns(UserWarning, match="first.stage"):
             r = RegressionDiscontinuity(h=0.4, b=0.8).fit(df, "y", "x", takeup="t")
         assert abs(r.first_stage_conventional) < 1e-12
         assert r.first_stage_conf_int[0] > 0 or r.first_stage_conf_int[1] < 0
+
+    def test_takeup_outside_the_window_does_not_make_a_jump_weak(self):
+        df = _fuzzy_df()
+        df.loc[df["x"].idxmax(), "t"] = 1e13
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            r = RegressionDiscontinuity(h=0.3, b=0.5).fit(df, "y", "x", takeup="t")
+        assert r.first_stage > 0.1
 
     @pytest.mark.parametrize("outer", [0.3, 0.7])
     def test_fixed_share_beyond_a_flat_window(self, outer):
