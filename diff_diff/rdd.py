@@ -1030,26 +1030,28 @@ class RegressionDiscontinuity(BaseEstimator):
                 b_r = h_r / rho
 
         # --- Estimation (port validates h/b finite and positive) ---
-        fit = rdrobust_fit(
-            y,
-            x,
-            c,
-            h_l,
-            h_r,
-            b_l,
-            b_r,
-            p=p,
-            q=q,
-            kernel=kernel,
-            vce=self.vcov_type,
-            nnmatch=int(self.nnmatch),
-            t=t,
-            covs=z,
-            covs_drop=bool(self.covs_drop),
-            # The estimator owns the degeneracy warning (with column
-            # names) - same plumbing pattern as warn_masspoints.
-            warn_covs_degenerate=False,
-        )
+        # A first stage of zero gives inf and nan, which the warning below explains.
+        with np.errstate(invalid="ignore"):
+            fit = rdrobust_fit(
+                y,
+                x,
+                c,
+                h_l,
+                h_r,
+                b_l,
+                b_r,
+                p=p,
+                q=q,
+                kernel=kernel,
+                vce=self.vcov_type,
+                nnmatch=int(self.nnmatch),
+                t=t,
+                covs=z,
+                covs_drop=bool(self.covs_drop),
+                # The estimator owns the degeneracy warning (with column
+                # names) - same plumbing pattern as warn_masspoints.
+                warn_covs_degenerate=False,
+            )
 
         # --- Degenerate covariate adjustment warning (estimator-level,
         # with column names; deviation from R, which silently inverts a
@@ -1126,7 +1128,7 @@ class RegressionDiscontinuity(BaseEstimator):
             )
             if fit.tau_T_cl == 0.0:
                 warnings.warn(
-                    "Fuzzy RD: the first-stage jump is exactly zero (for example, "
+                    "Fuzzy RD: the conventional first-stage jump is exactly zero (for example, "
                     "everyone within the bandwidth has the same take-up), so the "
                     "ratio is undefined and the estimates are not finite.",
                     UserWarning,

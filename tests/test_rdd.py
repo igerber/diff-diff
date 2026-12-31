@@ -494,8 +494,9 @@ class TestFuzzyFlatTakeup:
     )
     def test_same_takeup_near_cutoff_gives_no_ratio(self, level, covariates):
         rd = RegressionDiscontinuity(h=0.25, b=0.35)
-        with pytest.warns(UserWarning, match="first-stage jump is exactly zero"):
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero") as caught:
             r = rd.fit(self._flat_df(level), "y", "x", takeup="t", covariates=covariates)
+        assert not [w for w in caught if w.category is RuntimeWarning]
         assert r.first_stage == 0.0
         assert r.first_stage_conventional == 0.0
         assert r.beta_t_p_left[0] == level and r.beta_t_p_right[0] == level
