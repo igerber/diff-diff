@@ -1725,7 +1725,7 @@ class TestLeadsThatTheDataDoNotIdentify:
         X = np.column_stack([*columns, *dummies])
         back = np.eye(6, X.shape[1])
         back[-1, 6] = -(2.0**22)
-        inverse = np.linalg.pinv(X)
+        inverse = np.linalg.pinv(X, rcond=1e-10)  # the dummies are collinear by one column
         residual = rows.y.to_numpy() - X @ (inverse @ rows.y.to_numpy())
         scores = np.zeros((160, 6))
         np.add.at(scores, rows.unit.to_numpy(), (back @ inverse).T * residual[:, None])
