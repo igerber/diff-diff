@@ -244,7 +244,7 @@ def _between_cluster_residuals(
     as ``vce="nn"`` does for units, so the result does not depend on the row order.
     Distances that differ by at most 1e-10 of the range of ``X`` (or by the rounding of
     ``X``, if that is larger) are equal, so ties do not
-    depend on the unit or the origin of ``X``.
+    depend on the unit or the origin of ``X``, unless ``X`` is huge compared with its range.
     Clusters tied at the last distance are handled as a group, so many of them cost no more.
     With fewer than ``matches`` other clusters, all of them are used. ``codes`` are
     integer cluster codes ``0..C-1`` with ``C >= 2``.
