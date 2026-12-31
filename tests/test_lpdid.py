@@ -1361,20 +1361,83 @@ class TestLPDiDLoneControlOfACity:
             ([2, 2, 2, 2, 1], {}),  # no treated entry needs the control of the fifth city
             ([1, 2, 2, 2], {"cluster": "city"}),
             ([1, 1, 1, 1], {"cluster": "state"}),
+            ([1, 1, 1, 1], {"treated": 1}),  # matched pairs
+            ([1, 1, 1, 1], {"treated": 1, "cluster": False}),
         ],
     )
     def test_not_withheld(self, controls, kwargs):
-        res, messages = self._fit(self._panel(controls), **kwargs)
+        kwargs = dict(kwargs)
+        df = self._panel(controls, kwargs.pop("treated", 3))
+        res, messages = self._fit(df, **kwargs)
         assert not messages
         assert _event_row(res, 0)["se"] > 0 and res.se > 0 and np.isfinite(res.p_value)
 
     def test_cluster_without_the_treated_entries_of_its_city(self):
-        """City 0 has two controls, both in a cluster that holds none of its treated entries."""
+        """Both controls of city 0 are in one cluster; its treated entries are in others."""
         df = self._panel([2, 3, 3, 3])
         df["office"] = df["city"].where((df["city"] > 0) | (df["unit"] < 3), 9)
         res, messages = self._fit(df, cluster="office")
+        assert not messages and res.se > 0  # all in office 0, whose score has the noise
+        df.loc[df["unit"] == 0, "office"] = 1
+        res, messages = self._fit(df, cluster="office")
         assert np.isfinite(res.att) and np.isnan(res.se)
         assert "a single 'office' cluster for some values" in messages[0]
+
+    @pytest.mark.parametrize("cluster, withheld", [(None, False), (False, True)])
+    def test_unit_that_is_its_own_control(self, cluster, withheld):
+        """Unit 0 enters twice and is alone in its city, so it is its own only control."""
+        rng = np.random.default_rng(5)
+        rows = [
+            (u, t, int(u < 4 and t in (3, 7)), rng.normal(), 0 if u == 0 else 1 + u % 2)
+            for u in range(12)
+            for t in range(9)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city"])
+        est = LPDiD(
+            pre_window=0,
+            post_window=0,
+            reweight=True,
+            cluster=cluster,
+            non_absorbing="effect_stabilization",
+            stabilization_window=1,
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=["city"], only_event=True)
+        assert any("rests on" in str(w.message) for w in caught) == withheld
+        row = _event_row(res)
+        assert np.isfinite(row["coefficient"])
+        assert np.isnan(row["se"]) == np.isnan(row["p_value"]) == withheld
+
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    def test_more_columns_than_controls_keep_the_error(self, action):
+        """The covariate varies by 2e-7 within cities; the wide solve would cut that off."""
+        unit = np.arange(48)
+        city, treated = unit // 4, unit % 4 < 2
+        z = np.where(treated | (unit % 2 == 0), 1.0, -1.0)
+        change = z + np.random.default_rng(0).normal(size=48)
+        wide = pd.DataFrame(
+            dict(
+                unit=unit,
+                city=city,
+                district=np.where(city < 6, city, 6 + (city - 6) // 2),
+                county=city // 2,
+                state=city // 4,
+                x=(city // 3) % 2 + 2e-7 * z,
+            )
+        )
+        df = pd.concat(
+            wide.assign(time=t, treat=(treated & (t == 1)).astype(int), y=change * t)
+            for t in (0, 1)
+        )
+        est = LPDiD(pre_window=0, reweight=True, rank_deficient_action=action)
+        args = (df, "y", "unit", "time", "treat", ["x"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            city_only = est.fit(*args, absorb=["city"], only_event=True)
+            assert np.isfinite(_event_row(city_only)["coefficient"])
+            with pytest.raises(ValueError, match="more columns .28. than clean controls .24."):
+                est.fit(*args, absorb=["city", "district", "county", "state"], only_event=True)
 
     def test_large_covariate_level_does_not_matter(self):
         df = self._panel([2, 2, 2, 2])

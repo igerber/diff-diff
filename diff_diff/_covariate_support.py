@@ -450,20 +450,20 @@ def lone_in_mean_prediction(
     X_comparison: np.ndarray,
     X_treated: np.ndarray,
     comparison_labels: np.ndarray,
-    treated_labels: np.ndarray,
+    treated_scores: np.ndarray,
     level: str,
 ) -> Optional[LoneSide]:
-    """The cluster whose own noise the standard error of a mean prediction misses, if any.
+    """The cluster or unit whose noise the standard error of a mean prediction misses, if any.
 
     For the mean treated outcome less its prediction from a regression among comparison rows,
-    with a variance from scores summed by label. If only one cluster has comparison rows for a
-    direction of ``[1, X]`` (the single comparison unit of a city), the regression fits it
-    there without a residual. The noise then reaches the scores only through the treated rows
-    that are predicted with it. In the cluster itself they carry it in full. Treated rows
-    elsewhere spread it over other clusters as if it were noise of their own.
+    with a variance from sums of scores. ``comparison_labels`` says which comparison rows are
+    one cluster or unit, ``treated_scores`` which treated rows are summed to one score.
 
-    Unlike :func:`lone_for_covariates`, this withholds nothing for a cluster that holds both
-    its comparison rows and all treated rows that depend on them.
+    If only one cluster has comparison rows for a direction of ``[1, X]`` (the single
+    comparison unit of a city), the regression fits it there without a residual. Its noise
+    then reaches the variance only through the treated rows that are predicted with it. One
+    score with all of these rows carries it in full. Spread over several scores it counts as
+    if each had noise of its own, which is too little.
     """
     if not X_comparison.shape[1]:
         return None
@@ -478,23 +478,30 @@ def lone_in_mean_prediction(
     design, target = (np.delete(X, dropped, axis=1) for X in (design, target))
     size = np.linalg.norm(design, axis=0)
     q, r = np.linalg.qr(design / size)
-    codes = pd.factorize(np.concatenate([comparison_labels, treated_labels]))[0]
-    comparison, treated = codes[: len(design)], codes[len(design) :]
-    leverage = np.bincount(comparison, weights=np.sum(q**2, axis=1))
+    codes = pd.factorize(comparison_labels)[0]
+    leverage = np.bincount(codes, weights=np.sum(q**2, axis=1))
+    # The directions in which only one cluster has comparison rows, cluster by cluster
+    alone, owner = [], []
     for code in np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD):
-        outside = target[treated != code]
-        if not len(outside):
-            continue
-        # The mean prediction as a combination of the columns of ``q``
-        needed = solve_triangular(r, outside.mean(axis=0) / size, trans="T")
-        _, lengths, directions = np.linalg.svd(q[comparison == code], full_matrices=False)
-        alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
-        if np.linalg.norm(alone @ needed) > _OUTCOME_SOLVE_COND * np.linalg.norm(needed):
-            return LoneSide(
-                "comparison",
-                level,
-                covariates="for some values of the covariates or absorbed effects",
-            )
+        _, lengths, directions = np.linalg.svd(q[codes == code], full_matrices=False)
+        found = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
+        alone.append(found)
+        owner.extend([code] * len(found))
+    if not owner:
+        return None
+    # What the prediction for each score takes from each of these directions
+    sums = pd.DataFrame(target / size).groupby(pd.factorize(treated_scores)[0]).sum().to_numpy()
+    needed = solve_triangular(r, sums.T, trans="T").T
+    taken = needed @ np.vstack(alone).T
+    in_estimate = np.bincount(owner, weights=taken.sum(axis=0) ** 2)
+    in_scores = np.bincount(owner, weights=np.sum(taken**2, axis=0))
+    matters = in_estimate > (_OUTCOME_SOLVE_COND * np.linalg.norm(needed.sum(axis=0))) ** 2
+    if np.any(matters & (in_scores < (1.0 - 1e-6) * in_estimate)):
+        return LoneSide(
+            "comparison",
+            level,
+            covariates="for some values of the covariates or absorbed effects",
+        )
     return None
 
 

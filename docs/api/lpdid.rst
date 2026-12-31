@@ -101,8 +101,8 @@ NaN inference, with one ``UserWarning`` per fit: the data do not show how that s
 absorbed effect or covariate, such as a city whose only clean control is one unit: the regression
 fits that unit exactly. (At horizon 0 with the default baseline, the treated units of the city are
 controls too in the periods before they adopt.) To get a standard error, absorb a coarser effect or merge the city with
-another one. If ``cluster=`` keeps the control and all treated entries of its city in one cluster,
-the standard error is reported. A survey PSU that the design fixes, such as one in a fully
+another one. The standard error is reported if all treated entries of the city are in one cluster:
+one treated unit per city with the default, or ``cluster=`` on the city or a coarser level. A survey PSU that the design fixes, such as one in a fully
 enumerated stratum, is exempt.
 
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local

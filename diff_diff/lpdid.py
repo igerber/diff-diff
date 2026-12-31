@@ -846,12 +846,13 @@ class LPDiD(BaseEstimator):
         # dummies. For finite inputs the full support check above guarantees
         # that the predictions are identified, so we can use its rank-deficient
         # solver directly and keep the usual NaN markers for dropped columns.
-        if (
+        wide = (
             len(column_names) > len(controls)
             and np.isfinite(control_design).all()
             and np.isfinite(treated_design).all()
             and np.isfinite(control_y).all()
-        ):
+        )
+        if wide:
             solver = _solve_ols_numpy
         else:
             solver = solve_ols
@@ -883,6 +884,15 @@ class LPDiD(BaseEstimator):
             _OUTCOME_SOLVE_COND,
             truncated,
         )
+        if truncated and wide:
+            # The solve left out more than redundant columns, so the support check
+            # does not vouch for the predictions.
+            raise ValueError(
+                f"LPDiD: the regression adjustment has more columns ({len(column_names)}) than "
+                f"clean controls ({len(controls)}), and some covariates or absorbed effects are "
+                "too close to a combination of the others to be told apart. Leave out one of "
+                "them, or absorb fewer effects."
+            )
         if truncated and self.rank_deficient_action != "silent":
             warnings.warn(
                 "LPDiD: rank-deficient first-stage fit in the regression adjustment "
@@ -961,7 +971,8 @@ class LPDiD(BaseEstimator):
             control_features.to_numpy(dtype=float),
             treated_features.to_numpy(dtype=float),
             controls[label].to_numpy(),
-            treated[label].to_numpy(),
+            # Without clusters each row is a score of its own
+            np.arange(len(treated)) if unclustered else treated[label].to_numpy(),
             f"{self.cluster!r} cluster" if by_cluster else "unit",
         )
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn, alone=alone)
