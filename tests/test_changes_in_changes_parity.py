@@ -17,14 +17,14 @@ Tolerances:
   two exact solvers (R br simplex, scipy HiGHS) then select different
   vertices with identical loss; (ii) Fhat knots are often tied across
   adjacent taus (shared interpolating basis) or with the outcome. Python
-  reads knots within 1e-12 as equal and orders them by tau index, while
+  reads knots within 2e-15 as equal and orders them by tau index, while
   predict.rqs does so only for exact ties and orders those that rounding
   moved apart by value - so a share of conditional ranks legitimately lands
   a grid step away. Both are selections among equally valid solutions. Hence:
   COV_ATT_ATOL / COV_QTE_ATOL are empirical tie-flip bounds: the committed
   fixtures measure worst 6.0e-3 / 3.8e-2, and a 30-dataset
   randomized decomposition audit (5 DGP families incl. binary-covariate and
-  ties-heavy cells; 2026-07-13, before the 1e-12 tolerance) observed same-mechanism deviations up to
+  ties-heavy cells; 2026-07-13, before the tolerance) observed same-mechanism deviations up to
   3.5e-2 / 0.40 on adversarial data - the gates carry cross-platform margin
   because a different BLAS can flip DIFFERENT ties on the same fixture data,
   while a real composition bug errs at O(0.5-1). The audit's invariants:

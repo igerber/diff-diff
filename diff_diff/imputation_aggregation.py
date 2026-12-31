@@ -20,7 +20,7 @@ Contents:
 """
 
 import warnings
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -35,10 +35,11 @@ from diff_diff._covariate_support import (
 )
 from diff_diff._lone_clusters import ImputedSides, imputed_sides
 from diff_diff._working_names import _unused_names
-from diff_diff.linalg import solve_ols
-from diff_diff.pretrends import _wald_refusal_reason
+from diff_diff.linalg import _LSTSQ_CUTOFF, solve_ols
 from diff_diff.utils import (
+    ROUNDING_SE_RTOL,
     RoundingScreen,
+    _FixedEffectSystem,
     _identified_fe_levels,
     _iterative_fe_solve,
     _linked_through_untreated,
@@ -52,6 +53,7 @@ from diff_diff.utils import (
     resolve_tail_df,
     safe_inference,
     snap_absorbed_regressors,
+    stacklevel_outside_package,
 )
 
 
@@ -184,6 +186,29 @@ _IMP_WORKING_COLS: Dict[str, str] = {
     "rel_time": "_rel_time",
     "tau_hat": "_tau_hat",
 }
+
+
+# A lead that adds no more than this share of its size to the other columns is tied to them:
+# the demeaning stops at 1e-10, and exact ties were found to add up to 7e-10.
+_TIED_LEAD = 1e-9
+
+
+def _independent_leads(
+    r: np.ndarray, basis: np.ndarray, order: Sequence[int]
+) -> Tuple[List[int], np.ndarray]:
+    """The columns of ``r`` (of length 1) that add a direction, and ``basis`` with these.
+
+    The columns are taken in the given order; ``basis`` is orthonormal.
+    """
+    kept = []
+    for j in order:
+        rest = r[:, j]
+        for _ in range(2):
+            rest = rest - basis @ (basis.T @ rest)
+        if np.linalg.norm(rest) > _TIED_LEAD:
+            kept.append(j)
+            basis = np.column_stack([basis, rest / np.linalg.norm(rest)])
+    return kept, basis
 
 
 class _ImputationAggregationMixin:
@@ -1234,7 +1259,7 @@ class _ImputationAggregationMixin:
                     _survey_df_pre = (
                         resolved_survey.df_survey if resolved_survey is not None else None
                     )
-                    pre_effects, _, _ = self._compute_lead_coefficients(
+                    pre_effects, *_ = self._compute_lead_coefficients(
                         df_0,
                         outcome,
                         unit,
@@ -1677,7 +1702,7 @@ class _ImputationAggregationMixin:
         lone = imputed_sides(fd, "tau_hat", _IMP_WORKING_COLS)
 
         # Use shared lead coefficient computation
-        effects, gamma, V_gamma = self._compute_lead_coefficients(
+        effects, gamma, V_gamma, joint = self._compute_lead_coefficients(
             df_0,
             outcome,
             unit,
@@ -1694,8 +1719,16 @@ class _ImputationAggregationMixin:
             survey_df=(resolved_survey.df_survey if resolved_survey is not None else None),
             working_cols=working_cols,
             lone=lone,
+            joint_test=True,
         )
 
+        # Test the leads that the regression identifies. They span the same space
+        # whichever of the tied leads it leaves out, so the test does not depend on that.
+        requested = pre_rel_times
+        identified = np.isfinite(gamma)
+        if not identified.all():
+            pre_rel_times = [h for h, kept in zip(requested, identified) if kept]
+            V_gamma = V_gamma[np.ix_(identified, identified)]
         n_leads_actual = len(pre_rel_times)
 
         # Wald F-test: F = (gamma' V^{-1} gamma) / n_leads
@@ -1705,8 +1738,7 @@ class _ImputationAggregationMixin:
         else:
             df_denom = max(len(np.unique(cluster_ids)) - 1, 1)
         try:
-            # A lead without a coefficient has had the rank warning.
-            no_variance = np.isfinite(gamma) & ~np.isfinite(np.diag(V_gamma))
+            no_variance = ~np.isfinite(np.diag(V_gamma))
             missing = [h for h, m in zip(pre_rel_times, no_variance) if m]
             rests = [] if lone is None else [h for h in missing if ("event", h) in lone]
             missing = [h for h in missing if h not in rests]
@@ -1719,11 +1751,15 @@ class _ImputationAggregationMixin:
                     stacklevel=3,
                 )
                 raise np.linalg.LinAlgError("no degrees of freedom")
+            if n_leads_actual == 0:
+                raise np.linalg.LinAlgError("no lead is identified")  # with a warning above
             if not np.isfinite(V_gamma).all():
                 if lone is not None and rests:
                     advice = " The joint test is undefined: f_stat and p_value are NaN."
                     if pre_rel_times[-1] not in rests:
                         advice += " Test only the latest leads, without these (n_leads=)."
+                    elif n_leads_actual < len(requested):
+                        advice += " Testing fewer leads (n_leads=) can avoid this."
                     lone.warn("ImputationDiD.pretrend_test", ["event"], advice)
                 if missing:
                     warnings.warn(
@@ -1734,10 +1770,9 @@ class _ImputationAggregationMixin:
                     )
                 raise np.linalg.LinAlgError("the covariance of the leads is not finite")
             self._require_full_rank_leads(
-                V_gamma, cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
+                *joint[1:], cluster_var, cluster_ids, _sw_0_pt, _rs_full_pt, _o0_idx_pt
             )
-            V_inv_gamma = np.linalg.solve(V_gamma, gamma)
-            wald_stat = float(gamma @ V_inv_gamma)
+            wald_stat = float(joint[0] @ np.linalg.solve(joint[1], joint[0]))
             f_stat = wald_stat / n_leads_actual
         except np.linalg.LinAlgError:
             f_stat = np.nan
@@ -1748,7 +1783,7 @@ class _ImputationAggregationMixin:
         else:
             p_value = np.nan
 
-        lead_coefficients = {h: effects[h]["effect"] for h in pre_rel_times}
+        lead_coefficients = {h: effects[h]["effect"] for h in requested}
 
         return {
             "f_stat": f_stat,
@@ -1760,18 +1795,24 @@ class _ImputationAggregationMixin:
 
     @staticmethod
     def _require_full_rank_leads(
-        V_gamma: np.ndarray,
+        V: np.ndarray,
+        noise: np.ndarray,
         cluster_var: str,
         cluster_ids: np.ndarray,
         survey_weights_0: Optional[np.ndarray],
         resolved_survey: Any,
         omega_0_indices: Optional[np.ndarray],
     ) -> None:
-        """Warn and raise LinAlgError when the joint test of the leads is undefined."""
+        """Warn and raise LinAlgError when the joint test of the leads is undefined.
+
+        ``V`` is their covariance in an orthonormal basis, so its eigenvalues do not depend on
+        which of the tied leads are left out. ``noise`` is the covariance that rounding error of the
+        outcome can give; a variance up to that in any direction is rounding error.
+        """
         from diff_diff.linalg import effective_cluster_count
         from diff_diff.survey import _design_variance_rank
 
-        k = len(V_gamma)
+        k = len(V)
         if resolved_survey is None:
             n_groups = effective_cluster_count(cluster_ids, survey_weights_0)
             max_rank = n_groups - 1  # the scores sum to zero over the clusters
@@ -1785,15 +1826,19 @@ class _ImputationAggregationMixin:
                 if resolved_survey.strata is not None:
                     level += f" in {resolved_survey.n_strata} strata"
 
-        reason = _wald_refusal_reason(V_gamma)
-        if reason is None and k > max_rank:
-            # Variances that are rounding error themselves can hide the singularity.
-            reason = (
-                f"the covariance of the {k} tested pre-period coefficients is singular "
-                f"(rank {max_rank} at most)"
-            )
-        if reason is None:
+        # Singular ones reach 2e-16 of the largest; at 1e-14 F still has two correct digits.
+        spread, directions = np.linalg.eigh(V)
+        limit = np.maximum(
+            max(1e-14, k * np.finfo(float).eps) * spread[-1],
+            np.einsum("ji,jk,ki->i", directions, noise, directions),
+        )
+        max_rank = min(max_rank, int((spread > limit).sum()))
+        if k <= max_rank:
             return
+        reason = (
+            f"the covariance of the {k} tested pre-period coefficients is singular "
+            f"(rank {max_rank} of {k} at most)"
+        )
         warnings.warn(
             f"ImputationDiD: the joint pre-trend test is undefined: {reason}. The variance "
             f"is based on {level}. f_stat and p_value are NaN; the coefficients of the "
@@ -1824,7 +1869,10 @@ class _ImputationAggregationMixin:
         working_cols: Optional[Mapping[str, str]] = None,
         lone: Optional[ImputedSides] = None,
         screen: Optional[RoundingScreen] = None,
-    ) -> Tuple[Dict[int, Dict[str, Any]], np.ndarray, np.ndarray]:
+        joint_test: bool = False,
+    ) -> Tuple[
+        Dict[int, Dict[str, Any]], np.ndarray, np.ndarray, Tuple[np.ndarray, np.ndarray, float]
+    ]:
         """
         Compute pre-period lead coefficients via within-transformed OLS (Test 1).
 
@@ -1838,6 +1886,10 @@ class _ImputationAggregationMixin:
         used for within-transformation. When balanced_cohorts is provided,
         lead indicators are restricted to observations from those cohorts only.
 
+        A lead that the regression cannot identify has a NaN coefficient, with one
+        warning that names it (``joint_test`` words it for ``pretrend_test()``). Where
+        leads and covariates are collinear, leads are left out, not covariates.
+
         Returns
         -------
         effects : dict
@@ -1846,6 +1898,9 @@ class _ImputationAggregationMixin:
             Lead coefficient vector.
         V_gamma : ndarray
             Sub-VCV matrix for lead coefficients.
+        joint : tuple of ndarray
+            Coefficients and VCV of the same leads in an orthonormal basis, for the joint test,
+            and the size up to which a SE there is rounding error.
         """
         rel_time_0 = np.where(
             ~df_0[(working_cols or _IMP_WORKING_COLS)["never_treated"]],
@@ -1878,6 +1933,33 @@ class _ImputationAggregationMixin:
         # [time, unit] here preserves the historical time-then-unit sweep order.
         narrow = df_0[[outcome, *all_x_cols, time, unit]].copy()
         _pre_norms = pre_demean_norms(narrow, all_x_cols, weights=survey_weights_0)
+        # The unit effects absorb one value per unit. Without this, demeaning rounds a
+        # covariate at the size of its unit levels, which can hide an exact fit. The value
+        # closest to zero (of -v and v the first) does not depend on the row order. Units
+        # where the subtraction itself would round (one huge value among small ones) stay
+        # as they are. The norms are those of the column as given: what counts as absorbed
+        # is the same as in Step 1.
+        codes = pd.factorize(narrow[unit])[0]
+        for col in covariates or []:
+            x = narrow[col].to_numpy(dtype=np.float64)
+            order = np.lexsort((x, np.abs(x), codes))
+            first = order[np.diff(codes[order], prepend=-1) > 0]
+            level = x[first][codes]
+            shifted = x - level
+            rounded = np.bincount(codes, weights=x - shifted != level) > 0
+            narrow[col] = np.where(rounded[codes], x, shifted)
+        # The size at which the first sweep rounds each covariate: net of the period means
+        if covariates:
+            w = np.ones(len(narrow)) if survey_weights_0 is None else survey_weights_0
+            used = w > 0
+            x, w = narrow[covariates].to_numpy(dtype=np.float64)[used], w[used]
+            period = pd.factorize(narrow[time].to_numpy()[used])[0]
+            swing = np.array(
+                [
+                    np.abs(v - (np.bincount(period, w * v) / np.bincount(period, w))[period]).max()
+                    for v in x.T
+                ]
+            )
         demeaned, _ = demean_by_groups(
             narrow,
             [outcome, *all_x_cols],
@@ -1891,6 +1973,16 @@ class _ImputationAggregationMixin:
             # (REGISTRY "Absorbed Fixed Effects with Survey Weights").
             rescaled_pass=True,
         )
+        # The iterations stop with a residue that grows as units and periods are linked more
+        # weakly. A lead that others explain must not look identified because of it.
+        codes, levels = zip(*(pd.factorize(df_0[g]) for g in (time, unit)))
+        system = _FixedEffectSystem(
+            list(codes), [len(found) for found in levels], survey_weights_0, 10_000
+        )
+        for col in [outcome, *all_x_cols]:
+            exact = system.remove(demeaned[col].to_numpy(dtype=np.float64))
+            if exact is not None:
+                demeaned[col] = exact
         # FE-spanned regressors demean to numerical junk, not exact zero;
         # snap them so rank handling drops them deterministically (NaN
         # coefficient for that horizon) instead of the junk direction
@@ -1899,18 +1991,73 @@ class _ImputationAggregationMixin:
         # (balanced-restricted) cohort a lead h collapses to a calendar-time
         # dummy on Omega_0, which lies exactly in the span of the absorbed
         # time FE.
-        snap_absorbed_regressors(
-            demeaned,
-            all_x_cols,
-            _pre_norms,
-            absorbed_desc="unit and time fixed effects (pretrends lead model)",
-            group_vars=[time, unit],
-            rank_deficient_action=self.rank_deficient_action,
-            display_names={col: f"lead[{h}]" for h, col in zip(pre_rel_times, lead_cols)},
-            weights=survey_weights_0,
-        )
+        # Leads left out are named in one warning below.
+        for columns, action in (
+            (lead_cols, "silent"),
+            (list(covariates or []), self.rank_deficient_action),
+        ):
+            snap_absorbed_regressors(
+                demeaned,
+                columns,
+                _pre_norms,
+                absorbed_desc="unit and time fixed effects (pretrends lead model)",
+                group_vars=[time, unit],
+                rank_deficient_action=action,
+                weights=survey_weights_0,
+            )
         y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
         X_dm = demeaned[all_x_cols].to_numpy(dtype=np.float64)
+        root_w = np.ones(len(X_dm)) if survey_weights_0 is None else np.sqrt(survey_weights_0)
+        # The covariates belong to the model of the untreated outcome, so they come first: all
+        # their directions above the solver's cutoff. Then the leads, the closest to the
+        # treatment first: of tied leads the later ones stay. None of this depends on the row
+        # order, the order of the covariates or the units.
+        Xw = X_dm * root_w[:, None]
+        k = len(lead_cols)
+        size = np.linalg.norm(Xw, axis=0)
+        q, r = np.linalg.qr(Xw / np.where(size > 0, size, 1.0))  # r has the geometry of Xw
+        u, s, vt = np.linalg.svd(r[:, k:], full_matrices=False)
+        strong = s > _LSTSQ_CUTOFF
+        kept_idx, basis = _independent_leads(r[:, :k], u[:, strong], range(k - 1, -1, -1))
+        n_kept = len(kept_idx)
+        design = np.column_stack([r[:, k:] @ vt[strong].T, r[:, kept_idx]])
+        _, s_design, vt_design = np.linalg.svd(design, full_matrices=False)
+        # The smallest one is what the whole design leaves of a column. Rounding error is
+        # divided by it, and at the cutoff the leads cannot be told apart from the rest.
+        smallest = s_design.min(initial=1.0)
+        unclear = n_kept > 0 and smallest <= _LSTSQ_CUTOFF
+        if self.rank_deficient_action != "silent" and root_w.any():
+            names = pre_rel_times, list(covariates or [])
+            reason = consequence = ""
+            if unclear:
+                weak = vt_design[s_design <= _LSTSQ_CUTOFF]  # with signs: terms may cancel
+                share = np.zeros((len(weak), r.shape[1]))
+                share[:, kept_idx] = weak[:, -n_kept:] / np.abs(weak[:, -n_kept:]).max()
+                share[:, k:] = weak[:, :-n_kept] @ vt[strong]
+                part = (np.abs(share) > 1e-3).any(axis=0)
+                reason, consequence = self._not_separable(part, *names)
+            else:
+                redundant = (size[k:] > 0) & (np.abs(vt[~strong]) > 1e-3).any(axis=0)
+                if n_kept < k or redundant.any():
+                    reason, consequence = self._left_out(
+                        r,
+                        kept_idx,
+                        redundant,
+                        *names,
+                        has_never_treated=bool(np.isnan(rel_time_0[root_w > 0]).any()),
+                        joint_test=joint_test,
+                    )
+            if reason and self.rank_deficient_action == "error":
+                raise ValueError(f"The regression of the leads is rank-deficient. {reason}")
+            if reason:
+                warnings.warn(f"{reason} {consequence}".strip(), UserWarning, stacklevel=3)
+        # From coefficients in the basis back to those of the scaled columns
+        inverse = np.linalg.inv(basis.T @ design)
+        back = inverse[-n_kept:, -n_kept:]
+        basis = q @ basis
+        X_dm = np.divide(
+            basis, root_w[:, None], out=np.zeros_like(basis), where=root_w[:, None] > 0
+        )
 
         # OLS for point estimates + VCV. When survey VCV will replace the
         # cluster-robust VCV, skip cluster_ids to avoid errors on domains
@@ -1933,8 +2080,8 @@ class _ImputationAggregationMixin:
                 weights=survey_weights_0,
             )
         try:
-            if _ols_weights is not None and not np.any(_ols_weights > 0):
-                raise np.linalg.LinAlgError("no untreated observation has positive weight")
+            if unclear or not n_kept:
+                raise np.linalg.LinAlgError("no lead to estimate")
             result = solve_ols(
                 X_dm,
                 y_dm,
@@ -1943,11 +2090,9 @@ class _ImputationAggregationMixin:
                 cluster_ids=None if _use_survey_vcov else cluster_ids,
                 cluster_k_adjustment=_cr1_k_adj_imp,
                 return_vcov=True,
-                rank_deficient_action=self.rank_deficient_action,
-                column_names=all_x_cols,
             )
         except (IndexError, np.linalg.LinAlgError):
-            # All lead columns dropped (rank deficient after demeaning), or no weight
+            # No weight, no lead that the data identify, or one that cannot be told apart
             effects: Dict[int, Dict[str, Any]] = {}
             for h, col in zip(pre_rel_times, lead_cols):
                 n_obs = int(df_0[col].sum())
@@ -1965,12 +2110,12 @@ class _ImputationAggregationMixin:
                 effects,
                 np.full(len(pre_rel_times), np.nan),
                 np.full((len(pre_rel_times), len(pre_rel_times)), np.nan),
+                (np.empty(0), np.empty((0, 0)), np.empty((0, 0))),
             )
 
         coefficients = result[0]
         vcov = result[2]
         assert vcov is not None
-
         # Replace cluster-robust VCV with survey design-based VCV.
         # Use the FULL survey design (subpopulation approach): zero-pad
         # the Omega_0 scores back to full-panel length so PSU/strata
@@ -1978,44 +2123,36 @@ class _ImputationAggregationMixin:
         if resolved_survey_full is not None:
             from diff_diff.survey import compute_survey_vcov
 
-            # Use residuals from solve_ols (safe for rank-deficient fits).
-            residuals_0 = result[1]
-
-            # Reduce to kept (finite-coefficient) columns for VCV
-            kept_mask = np.isfinite(coefficients)
-            if np.all(kept_mask):
-                X_for_vcov = X_dm
-                res_for_vcov = residuals_0
-            else:
-                X_for_vcov = X_dm[:, kept_mask]
-                res_for_vcov = residuals_0
-
             # Zero-pad to full panel length (subpopulation approach):
             # observations outside Omega_0 contribute zero to the score,
             # but preserve PSU/strata structure for design-based variance.
             # The survey full-design path always supplies the full obs count.
             assert n_obs_full is not None
             n_full_obs = n_obs_full
-            k_vcov = X_for_vcov.shape[1]
-            X_full = np.zeros((n_full_obs, k_vcov), dtype=np.float64)
+            X_full = np.zeros((n_full_obs, X_dm.shape[1]), dtype=np.float64)
             res_full = np.zeros(n_full_obs, dtype=np.float64)
-            X_full[omega_0_indices] = X_for_vcov
-            res_full[omega_0_indices] = res_for_vcov
+            X_full[omega_0_indices] = X_dm
+            res_full[omega_0_indices] = result[1]
 
-            vcov_kept = compute_survey_vcov(X_full, res_full, resolved_survey_full)
+            vcov = compute_survey_vcov(X_full, res_full, resolved_survey_full)
 
-            if not np.all(kept_mask):
-                # Expand back: NaN rows/cols for dropped columns
-                n_coef = len(coefficients)
-                vcov = np.full((n_coef, n_coef), np.nan)
-                kept_idx = np.where(kept_mask)[0]
-                vcov[np.ix_(kept_idx, kept_idx)] = vcov_kept
-            else:
-                vcov = vcov_kept
-
-        n_leads = len(lead_cols)
-        gamma = coefficients[:n_leads]
-        V_gamma = vcov[:n_leads, :n_leads].copy()
+        # The last n_kept columns of the basis belong to the kept leads, closest first.
+        joint = coefficients[-n_kept:], vcov[-n_kept:, -n_kept:]
+        to_leads = back / size[kept_idx, None]
+        gamma = np.full(k, np.nan)
+        V_gamma = np.full((k, k), np.nan)
+        gamma[kept_idx] = to_leads @ joint[0]
+        V_leads = to_leads @ joint[1] @ to_leads.T
+        # A variance that is rounding error of terms that cancel is 0 (limit of the joint test).
+        # Such a lead is withheld below, unless the terms are 0 themselves (a full census).
+        terms = np.einsum("ij,jk,ik->i", np.abs(to_leads), np.abs(joint[1]), np.abs(to_leads))
+        cancelled = np.diag(V_leads) <= 1e-14 * terms
+        V_leads[cancelled, cancelled] = 0.0
+        lost = {pre_rel_times[j] for j, c in zip(kept_idx, cancelled & (terms > 0)) if c}
+        V_gamma[np.ix_(kept_idx, kept_idx)] = V_leads
+        # How much that magnifies an SE, and rounding error with it (1 for an orthogonal lead)
+        magnified = np.ones(k)
+        magnified[kept_idx] = np.linalg.norm(back, axis=1)
 
         lead_ses = np.sqrt(np.maximum(np.diag(V_gamma), 0.0))
 
@@ -2033,7 +2170,7 @@ class _ImputationAggregationMixin:
         if _use_survey_vcov:
             _df = survey_df
         else:
-            _k_kept_imp = int(np.count_nonzero(np.isfinite(coefficients)))
+            _k_kept_imp = len(coefficients)
             _df_res_imp = float(
                 len(df_0)
                 - _k_kept_imp
@@ -2088,8 +2225,53 @@ class _ImputationAggregationMixin:
         y_0 = df_0[outcome].to_numpy(dtype=float)
         if survey_weights_0 is not None:
             y_0 = y_0[survey_weights_0 > 0]
-        own = RoundingScreen(outcome_scale([y_0]))
-        withheld = np.isin(pre_rel_times, own.rows(effects, "event"))
+        level = outcome_scale([y_0])
+        net = outcome_scale([y_dm[root_w > 0]])
+        # A design close to collinear leaves rounding error in the residuals too, relative to
+        # the outcome net of the fixed effects
+        excess = net / level if level and net else 0.0
+        magnified *= max(1.0, excess / smallest)
+        # The joint test must not depend on which tied leads are left out: take all of them
+        s_all = np.linalg.svd(
+            np.column_stack([r[:, k:] @ vt[strong].T, r[:, :k]]), compute_uv=False
+        )
+        weakest = s_all[s_all > _TIED_LEAD].min(initial=1.0)
+        # Independent errors of this size in the outcome give the coefficients of the basis the
+        # covariance noise @ noise.T: the identity times its square without weights
+        noise = ROUNDING_SE_RTOL * (level or 0.0) * max(1.0, excess / weakest)
+        noise = noise * (basis[:, -n_kept:] * root_w[:, None]).T
+        own = RoundingScreen(level)
+        plain = {h: {**effects[h], "se": effects[h]["se"] / m} for h, m in zip(effects, magnified)}
+        rounding = own.rows(plain, "event")
+        effects.update({h: plain[h] for h in rounding})  # without SE and inference
+        # Not left to the screen: it passes over an SE of 0 and rows without degrees of freedom
+        for h in [h for h in effects if h in lost and effects[h]["se"] == 0]:
+            effects[h].update(se=np.nan, t_stat=np.nan, p_value=np.nan, conf_int=(np.nan, np.nan))
+            rounding.append(h)
+            own.withheld.append(("event", h))
+        # Rounding a covariate reaches the residuals times its slope. If they are not larger
+        # than that (2**-53 is the relative error of one operation), they are rounding error.
+        left = [h for h in effects if np.isfinite(effects[h]["p_value"])]
+        if covariates and left and own.scale is not None:
+            slopes = vt[strong].T @ (inverse[:-n_kept] @ coefficients)
+            error = 2.0**-53 * swing * np.abs(slopes) / np.where(size[k:] > 0, size[k:], np.inf)
+            if 0 < np.sqrt(np.mean(result[1][root_w > 0] ** 2)) <= error.sum():
+                rounding = [*rounding, *left]
+                for h in left:
+                    effects[h].update(
+                        se=np.nan, t_stat=np.nan, p_value=np.nan, conf_int=(np.nan, np.nan)
+                    )
+                named = [c for c, e in zip(covariates, error) if e >= 0.1 * error.max()]
+                warnings.warn(
+                    "ImputationDiD: the residuals of the regression of the pre-treatment leads "
+                    f"are at the rounding level of covariate(s) {named}, so the inference of all "
+                    "leads and of the joint pre-trend test is NaN. The point estimates are "
+                    "unaffected. Usually the covariates explain the outcome exactly; if one is "
+                    "very large relative to its variation, subtract its level or trend from it.",
+                    RuntimeWarning,
+                    stacklevel=stacklevel_outside_package(),
+                )
+        withheld = np.isin(pre_rel_times, rounding)
         V_gamma[withheld, :] = np.nan
         V_gamma[:, withheld] = np.nan
         if screen is None:
@@ -2101,7 +2283,99 @@ class _ImputationAggregationMixin:
         for col in lead_cols:
             df_0.drop(columns=col, inplace=True)
 
-        return effects, gamma, V_gamma
+        return effects, gamma, V_gamma, (*joint, noise @ noise.T)
+
+    @staticmethod
+    def _not_separable(
+        named: np.ndarray, leads: List[int], covariates: List[str]
+    ) -> Tuple[str, str]:
+        """Name the leads and covariates that are too close to collinear, and the result."""
+        k = len(leads)
+        what = f"event times {[h for h, n in zip(leads, named) if n]}"
+        if named[k:].any():
+            what += f" and covariate(s) {[c for c, n in zip(covariates, named[k:]) if n]}"
+        return (
+            f"ImputationDiD: {what} are too close to collinear to be told apart, given the unit "
+            "and period effects.",
+            "The coefficients of all leads, their standard errors and the joint pre-trend test "
+            "are NaN; the ATT is unaffected.",
+        )
+
+    @staticmethod
+    def _left_out(
+        r: np.ndarray,
+        kept: List[int],
+        redundant: np.ndarray,
+        leads: List[int],
+        covariates: List[str],
+        *,
+        has_never_treated: bool,
+        joint_test: bool,
+    ) -> Tuple[str, str]:
+        """Name the leads (and covariates) that are not identified, and what follows.
+
+        ``r`` has the geometry of the leads and the covariates net of unit and period effects,
+        ``kept`` are the leads in the regression, ``redundant`` marks collinear covariates.
+        """
+        k = len(leads)
+        name = "ImputationDiD.pretrend_test" if joint_test else "ImputationDiD"
+        some = np.asarray((r != 0).any(axis=0))
+        parts: List[str] = []
+        then: List[str] = []
+        if redundant.any():
+            parts.append(
+                f"covariate(s) {[c for c, m in zip(covariates, redundant) if m]} are collinear "
+                "with each other; what is redundant in them was dropped from the regression of "
+                "the pre-treatment leads."
+            )
+        absorbed = [h for h, s in zip(leads, some) if not s]
+        if absorbed:
+            parts.append(
+                f"event times {absorbed} are left out: unit and period effects explain them "
+                "completely, so the data say nothing about them."
+            )
+        used = [leads[j] for j in sorted(kept)]
+        tied = [j for j in range(k) if some[j] and j not in kept]
+        relative: List[int] = []
+        if len(tied):
+            # A lead that is tied without the covariates too is not left out due to them.
+            alone, _ = _independent_leads(r[:, :k], r[:, :0], range(k - 1, -1, -1))
+            in_model = [*kept, *range(k, r.shape[1])]
+            shares = np.zeros((r.shape[1], len(tied)))
+            shares[in_model] = np.linalg.lstsq(r[:, in_model], r[:, tied], rcond=None)[0]
+            part = np.asarray((np.abs(shares) > 1e-6).any(axis=1))
+            with_leads = [leads[j] for j in tied if j not in alone]
+            with_covariates = [leads[j] for j in tied if j in alone]
+            if with_leads:
+                parts.append(
+                    f"event times {with_leads} are left out: unit and period effects tie them "
+                    "to other leads, so the data do not identify all of these."
+                )
+            if with_covariates:
+                parts.append(
+                    f"event times {with_covariates} are left out: they are collinear with "
+                    f"covariate(s) {[c for c, p in zip(covariates, part[k:]) if p]}, given the "
+                    "unit and period effects and the other leads."
+                )
+            relative = [h for h, p in zip(leads, part) if p]
+            if relative:
+                then.append(
+                    f"The coefficients of {relative} are relative to the leads left out, not "
+                    "changes from the reference period alone."
+                )
+        if joint_test and used and len(used) < k:
+            text = f"The joint test uses the other {len(used)} lead(s) {used}"
+            if relative:
+                text += ", with the same result whichever of the tied leads are left out"
+            then.append(text + ".")
+            if not has_never_treated:
+                then.append(
+                    "Without never-treated units it cannot detect a trend that is the same "
+                    "linear function of event time in every cohort."
+                )
+        elif joint_test and not used:
+            then.append("No lead is left to test, so f_stat and p_value are NaN.")
+        return f"{name}: {' Also, '.join(parts)}", " ".join(then)
 
     @staticmethod
     def _leave_one_out_centers(per_unit: pd.DataFrame) -> Tuple[pd.Series, int]:
