@@ -180,7 +180,8 @@ class TestShiftIdentity:
         ids=["rm", "sd0"],
     )
     def test_injected_effect_equals_shifted_interval(self, panel, estimator, cohorts, method, M):
-        n_simulations, seed, effect = 30, 7, 1.5
+        # Seed 8: no draw gives a cohort a single unit, which would withhold its rows.
+        n_simulations, seed, effect = 30, 8, 1.5
         diagnosis = _diagnose(panel, [estimator], cohorts, n_simulations, seed)
         label = type(estimator).__name__
         surface = diagnosis.event_study_results[label]
