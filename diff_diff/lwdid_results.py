@@ -758,7 +758,8 @@ class LWDiDResults(BaseResults, AggregationMixin):
                 "wild_cluster_bootstrap requires a clustered fit: construct "
                 "the estimator with cluster= and refit."
             )
-        if self._fit_used_interactions(spec["treatment"], spec["controls"]):
+        interacted = self._fit_used_interactions(spec["treatment"], spec["controls"])
+        if interacted:
             warnings.warn(
                 "wild_cluster_bootstrap: the draws hold the covariates fixed, so the p-value "
                 "and interval leave out the sampling error of the treated covariate mean. The "
@@ -777,6 +778,7 @@ class LWDiDResults(BaseResults, AggregationMixin):
             weight_type=weight_type,
             alpha=self.alpha if alpha is None else alpha,
             seed=seed,
+            _interacted_covariates=spec["controls"] if interacted else None,
         )
         self._assert_replay_coherent(result.att, "wild_cluster_bootstrap")
         object.__setattr__(self, "_wcb_result", result)

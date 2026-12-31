@@ -321,6 +321,8 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             outcome=outcome,
             key_columns=(unit, time, post),
             unit=unit,
+            covariates=covariates,
+            survey_design=survey_design,
         )
 
         # --- Mode routing (rows M-010 / M-082; v4-design section 4.1) ---

@@ -65,6 +65,7 @@ from diff_diff.diagnostic_report import (
     DiagnosticReportResults,
     _grid_end_clause,
     _grid_robust_cis_undefined,
+    _left_out_sentence,
     _sensitivity_interval_owner,
     _sensitivity_subject,
     _small_group_caution,
@@ -1228,6 +1229,7 @@ def _lift_sensitivity(dr: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "target_is_headline": sens.get("target_is_headline"),
         "conclusion": sens.get("conclusion"),
         "grid": sens.get("grid"),
+        **{k: v for k, v in sens.items() if k.startswith("event_times_")},
     }
 
 
@@ -2794,6 +2796,8 @@ def _render_summary(schema: Dict[str, Any]) -> str:
     if sens.get("status") == "computed":
         bkd = sens.get("breakdown_M")
         conclusion = sens.get("conclusion")
+        if "event_times_left_out" in sens:
+            sentences.append(_left_out_sentence(sens))
         subject = _sensitivity_subject(sens)
         if conclusion == "single_M_precomputed":
             grid_points = sens.get("grid") or []
@@ -3226,6 +3230,8 @@ def _render_full_report(schema: Dict[str, Any]) -> str:
             lines.append(f"- Breakdown M: not reached on the full grid{_grid_end_clause(sens)}")
         if not ci_undefined:
             lines.append(f"- Conclusion: `{concl}`")
+        if "event_times_left_out" in sens:
+            lines.append(f"- {_left_out_sentence(sens)}")
     else:
         lines.append(f"- Sensitivity not computed: {sens.get('reason', 'unavailable')}")
     lines.append("")

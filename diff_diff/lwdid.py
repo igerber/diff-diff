@@ -28,6 +28,7 @@ from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
 from diff_diff._covariate_support import (
     covariate_names,
+    lone_for_covariates,
     uncovered_message,
     unidentified_covariates,
 )
@@ -479,7 +480,9 @@ class LWDiD(BaseEstimator):
         with equal variance in both arms; with the other options, and for the
         unit bootstrap of a common-timing fit, the standard error is NaN. In
         staggered fits 'classical' gives it for every cell, but for an average
-        over cells only if they all have the same units.
+        over cells only if they all have the same units. The same holds when
+        the covariates of the treated units need a single comparison unit (or
+        cluster), such as the only control unit of a region.
         'hc2': leverage-corrected (u_i^2 / (1-h_ii))
         'hc3': jackknife-style leverage correction (u_i^2 / (1-h_ii)^2)
         With covariates, every option but 'classical' counts the sampling error
@@ -768,6 +771,7 @@ class LWDiD(BaseEstimator):
             labels=(time,) if first_treat is None else (time, first_treat),
             # Dates, ordered categoricals and missing cohorts: LWDiD's own convention.
             label_exempt=("IC-12", "IC-13", "IC-15"),
+            covariates=covariates,
         )
 
         df = data.copy()
@@ -1665,7 +1669,7 @@ class LWDiD(BaseEstimator):
             and (self.vcov_type != "classical" or self.n_bootstrap > 0)
         ):
             labels = None if cluster is None else (str(cluster), cs_df[cluster].to_numpy())
-            lone = lone_arm(treat, labels)
+            lone = self._lone_side(treat, controls_matrix, labels)
 
         # Step 5: Compute inference
         # n_params is the fitted design's parameter count, so the residual
@@ -2006,8 +2010,10 @@ class LWDiD(BaseEstimator):
                 se = np.nan  # fail-closed (warned above); point retained
                 influence = None
             if np.isfinite(se) and self.vcov_type != "classical":
-                lone = lone_arm(
-                    treatment_vec, None if cluster_ids is None else (str(cluster), cluster_ids)
+                lone = self._lone_side(
+                    treatment_vec,
+                    controls_matrix,
+                    None if cluster_ids is None else (str(cluster), cluster_ids),
                 )
                 if lone is not None:
                     lone_events[relative_time] = lone
@@ -3098,10 +3104,9 @@ class LWDiD(BaseEstimator):
             Small Cross-Sectional Sample Sizes." Procedure 2.1.
         """
         if controls_matrix is not None and self.estimation_method != "psm":
-            # "reg" fits one slope for both groups in small samples.
-            extrapolates = self.estimation_method != "reg" or (
-                LWDiDResults._fit_used_interactions(treatment, controls_matrix)
-                if separate_slopes is None
+            extrapolates = (
+                self._extrapolates(treatment, controls_matrix)
+                if separate_slopes is None or self.estimation_method != "reg"
                 else separate_slopes
             )
             uncovered = unidentified_covariates(treatment, controls_matrix, extrapolates)
@@ -3122,6 +3127,40 @@ class LWDiD(BaseEstimator):
             )
         else:  # dr
             return self._estimate_dr(y, treatment, controls_matrix, cluster_ids, n_obs)
+
+    def _extrapolates(self, treatment: np.ndarray, controls_matrix: np.ndarray) -> bool:
+        """Whether the fit predicts for treated units from the control units alone.
+
+        ``"reg"`` fits one slope for both groups in small samples.
+        """
+        return self.estimation_method != "reg" or LWDiDResults._fit_used_interactions(
+            treatment, controls_matrix
+        )
+
+    def _lone_side(
+        self,
+        treatment: np.ndarray,
+        controls_matrix: Optional[np.ndarray],
+        cluster: Optional[Tuple[str, np.ndarray]],
+    ) -> Optional[LoneSide]:
+        """The side of this cross-section that rests on one unit or cluster, if any.
+
+        That can be so for all of an arm, or only for some values of the covariates.
+        """
+        lone = lone_arm(treatment, cluster)
+        return lone or self._lone_for_covariates(treatment, controls_matrix, cluster)
+
+    def _lone_for_covariates(
+        self,
+        treatment: np.ndarray,
+        controls_matrix: Optional[np.ndarray],
+        cluster: Optional[Tuple[str, np.ndarray]],
+    ) -> Optional[LoneSide]:
+        """The covariate part of :meth:`_lone_side`, whatever the arms say."""
+        if controls_matrix is None:
+            return None
+        separate = self._extrapolates(treatment, controls_matrix)
+        return lone_for_covariates(treatment, controls_matrix, separate, cluster)
 
     @staticmethod
     def _finalize_influence(

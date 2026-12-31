@@ -40,6 +40,8 @@ from diff_diff.results_base import (
 from diff_diff.staggered_aggregation import (
     CallawaySantAnnaAggregationMixin,
     fixed_cohort_agg_weights,
+    lone_treated,
+    warn_lone_treated,
 )
 from diff_diff.staggered_bootstrap import (
     CallawaySantAnnaBootstrapMixin,
@@ -430,10 +432,35 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
         # as fit shares one `precomputed` between them.
         precomputed = dict(kit.bookkeeping)
 
+        agg = _KitAggregator(kit.alpha, kit.anticipation)
+        # Aggregates in which every cell has one treated unit or cluster (PSU); the
+        # jackknife has its own inference.
+        lone: Dict[Tuple[str, Any], Any] = {}
+        if level == "event_study":
+            es = agg._aggregate_event_study(
+                self.group_time_effects,
+                kit.influence,
+                self.groups,
+                self.time_periods,
+                balance_e,
+                None,
+                None,
+                precomputed,
+            )
+            if jackknife is None:
+                lone = lone_treated("event", es.cells, kit.influence)
+        elif jackknife is None:
+            by_group: Dict[Any, List[Any]] = {}
+            for g, t in kit.influence:
+                if t >= g - kit.anticipation:
+                    by_group.setdefault(g, []).append((g, t))
+            lone = lone_treated("group", by_group, kit.influence)
+        warn_lone_treated(lone)
+
         # Screens the inference this call returns (replay, jackknife or
         # analytical). Kits without the scale (older pickles, estimators not
         # covered yet) are not screened.
-        screen = RoundingScreen(kit.bookkeeping.get("outcome_scale"))
+        screen = RoundingScreen(kit.bookkeeping.get("outcome_scale"), lone=lone)
 
         # Bootstrap replay: re-run the fit-time multiplier bootstrap from the
         # kit-retained RNG state so the recompute levels carry percentile
@@ -500,7 +527,6 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
                 rounding_screen=screen,
             )
 
-        agg = _KitAggregator(kit.alpha, kit.anticipation)
         estimator = type(self).__name__.replace("Results", "")
 
         if level == "group":
@@ -538,16 +564,6 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
             return self._group_effects_to_aggregation(effects, kit)
 
         # event_study -> the unified EventStudyResults container (row M-092)
-        es = agg._aggregate_event_study(
-            self.group_time_effects,
-            kit.influence,
-            self.groups,
-            self.time_periods,
-            balance_e,
-            None,
-            None,
-            precomputed,
-        )
         if boot_replay is not None:
             # Mirror fit's rules exactly: percentile se/CI/p + t override,
             # sup-t cband rows, vcov/vcov_index from the same bootstrap draws

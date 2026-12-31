@@ -1780,7 +1780,8 @@ class TestSurveyAnalyticalSE:
         psi, _ = _once_weighted_2x2_if(dy, w, tr)
         se = np.sqrt(_jk1_var(psi, cols, w))
         np.testing.assert_allclose(res.se, se, rtol=self.RTOL)
-        np.testing.assert_allclose(res.dose_response_att.se[0], se, rtol=self.RTOL)
+        # The dose fit's own part comes on top (REGISTRY ContinuousDiD Note #20).
+        assert se < res.dose_response_att.se[0] < 1.05 * se
 
     def test_small_residual_heavy_weights(self):
         n = 120

@@ -661,6 +661,9 @@ class RoundingScreen:
     disables the screen, and so does :func:`rounding_screen_off`, unless
     ``always`` is set: for rows that a caller of ``rounding_screen_off`` reads
     without judging them. They are withheld there without a warning.
+
+    ``lone`` holds labels whose standard error is withheld for another reason, one
+    treated unit or cluster. They become NaN too, but are not recorded: the caller warns.
     """
 
     _NAMES = {
@@ -677,10 +680,15 @@ class RoundingScreen:
     }
 
     def __init__(
-        self, scale: Optional[float], always: bool = False, column: str = "the outcome"
+        self,
+        scale: Optional[float],
+        always: bool = False,
+        column: str = "the outcome",
+        lone: Iterable[ScreenLabel] = (),
     ) -> None:
         self._column = column  # whose magnitude ``scale`` is
         self._silent = _SCREEN_OFF.get()
+        self._lone = frozenset(lone)
         self.scale = None if self._silent and not always else scale
         self.withheld: List[ScreenLabel] = []
 
@@ -693,6 +701,8 @@ class RoundingScreen:
         for estimates that are not on the outcome's scale.
         """
         out = np.array(ses, dtype=float)
+        if self._lone:
+            out[[label in self._lone for label in labels]] = np.nan
         if self.scale is None:
             return out
         with np.errstate(invalid="ignore"):
@@ -705,9 +715,11 @@ class RoundingScreen:
         """Screen finished result rows in place; return the withheld keys.
 
         A row whose p-value is already NaN (undefined df, reference period)
-        keeps its SE and is not recorded.
+        keeps its SE and is not recorded, unless its label is in ``lone``.
         """
-        keys = [k for k, row in rows.items() if np.isfinite(row["p_value"])]
+        keys = [
+            k for k, row in rows.items() if np.isfinite(row["p_value"]) or (kind, k) in self._lone
+        ]
         ses = self.se([float(rows[k]["se"]) for k in keys], [(kind, k) for k in keys])
         withheld = [k for k, se in zip(keys, ses) if np.isnan(se)]
         for k in withheld:

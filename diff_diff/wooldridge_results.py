@@ -14,6 +14,7 @@ from diff_diff._deprecation import (
     migrate_renamed_state_keys,
 )
 from diff_diff._lone_clusters import LoneSide, warn_lone_sides
+from diff_diff.conley import _NEGATIVE_EIGENVALUE_RTOL
 from diff_diff.results_base import (
     _SUMMARY_ALPHA_MESSAGE,
     BaseResults,
@@ -22,6 +23,36 @@ from diff_diff.results_base import (
     build_event_study_surface,
 )
 from diff_diff.utils import RoundingScreen, safe_inference
+
+
+def standard_error(variance: float) -> float:
+    """Root of ``variance``; NaN if it is NaN or negative, which a Conley kernel can give."""
+    return float("nan") if variance < 0 else float(np.sqrt(variance))
+
+
+def contrast_variance(w_vec: np.ndarray, vcov: np.ndarray) -> float:
+    """Variance of ``w'b``. A NaN in ``vcov`` counts only if ``w`` puts weight on it.
+
+    A value within the rounding of its own terms is 0: their sum cannot tell it from 0. The
+    other estimates do not matter for that: next to one that is much noisier, a negative
+    variance is still negative.
+    """
+    used = w_vec != 0
+    terms = w_vec[used, None] * vcov[np.ix_(used, used)] * w_vec[used]
+    variance = float(w_vec @ vcov @ w_vec)
+    if np.isnan(variance):
+        variance = float(terms.sum())
+    if abs(variance) <= _NEGATIVE_EIGENVALUE_RTOL * np.abs(terms).sum():
+        return 0.0
+    return variance
+
+
+def contrast_se(w_vec: np.ndarray, vcov: np.ndarray) -> float:
+    """Standard error of ``w'b``; NaN also if the variance is 0 only because its terms cancel."""
+    variance = contrast_variance(w_vec, vcov)
+    if variance == 0 and np.diag(vcov)[w_vec != 0].any():
+        return float("nan")
+    return standard_error(variance)
 
 
 @dataclass
@@ -244,6 +275,10 @@ class WooldridgeDiDResults(BaseResults):
     """Estimates with one cluster or unit on a side, by (kind, key), including those that
     ``aggregate()`` can form. Empty on results pickled by 4.3.0 or earlier."""
 
+    _no_slopes: List[Tuple[Any, Any]] = field(default_factory=list, repr=False)
+    """Cells whose ATT is identified while its variation with the covariates is not. Their
+    rows and columns of ``_gt_vcov`` are NaN. Empty on results pickled by 4.5.0 or earlier."""
+
     # Whether the headline SE was replaced by NaN (read by the power module).
     _headline_se_withheld = False
 
@@ -281,6 +316,7 @@ class WooldridgeDiDResults(BaseResults):
         self.__dict__.setdefault("unsupported_period_action", "drop")
         self.__dict__.setdefault("_survey_cell_weights", False)
         self.__dict__.setdefault("_lone_sides", {})
+        self.__dict__.setdefault("_no_slopes", [])
         # 3.x pickles written before the "event" -> "event_study" value
         # unification carry the legacy aggregation_weights key - 3.9-3.13
         # pickles carry BOTH (the old mirror). Drop the legacy key
@@ -306,9 +342,71 @@ class WooldridgeDiDResults(BaseResults):
         screen = RoundingScreen(self._outcome_scale)
         if not self._bootstrap_used:
             self._screen_overall(screen)
+            if np.isnan(self.se) and self._overall_variance() == 0:
+                screen.withheld.append(("overall", None))
         self._headline_se_withheld = bool(screen.withheld)
         screen.rows(self.group_time_effects, "cell")
         screen.warn("WooldridgeDiD", ("overall", "cell"))
+
+    def _warn_cells_without_slopes(self) -> None:
+        """Tell which cells have no inference because their slopes are not identified."""
+        if not self._no_slopes:
+            return
+        shown = ", ".join(f"ATT(g={g}, t={t})" for g, t in self._no_slopes[:5])
+        if len(self._no_slopes) > 5:
+            shown += f" and {len(self._no_slopes) - 5} more"
+        reason = "the data do not show how the effect varies with the covariates"
+        warnings.warn(
+            f"WooldridgeDiD: {reason} in {shown} (the cell x covariate terms are collinear "
+            "with other terms), so the sampling error of the covariate means there is not "
+            "known. Standard errors, t-statistics, p-values and confidence intervals are NaN "
+            "for these cells and for every average that includes one; the estimates are "
+            "unaffected. Fewer covariates, or coarser categories, can avoid this.",
+            UserWarning,
+            stacklevel=3,
+        )
+        if any(t >= g for g, t in self._no_slopes):  # part of the overall ATT
+            self._headline_se_withheld = True
+            self._inference_withheld_reason = reason
+            self._withheld_for = "slopes"
+
+    def _overall_variance(self) -> float:
+        """The analytical variance of the overall ATT; NaN if there is none."""
+        post = np.array([self._gt_weights.get(k, 0.0) * (k[1] >= k[0]) for k in self._gt_keys])
+        if self._gt_vcov is None or not post.any():
+            return float("nan")
+        return contrast_variance(post / post.sum(), self._gt_vcov)
+
+    def _warn_negative_variances(self) -> None:
+        """Tell which of the fit's estimates have no SE because their variance is negative."""
+        if self._gt_vcov is None:
+            return
+        names = [
+            f"ATT(g={key[0]}, t={key[1]})"
+            for key, variance in zip(self._gt_keys, np.diag(self._gt_vcov))
+            if variance < 0 and np.isnan(self.group_time_effects[key]["se"])
+        ]
+        if np.isnan(self.se) and self._overall_variance() < 0:
+            names.insert(0, "the overall ATT")
+            self._headline_se_withheld = True
+            self._inference_withheld_reason = "its estimated variance is negative"
+            self._withheld_for = "variance"
+        self._tell_negative_variances(names, stacklevel=4)
+
+    def _tell_negative_variances(self, names: List[str], stacklevel: int) -> None:
+        if not names:
+            return
+        shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+        cause, hint = "nearly collinear covariate terms can cause by rounding", "fewer covariates"
+        if self.vcov_type == "conley":
+            cause, hint = "a Conley kernel can give", "another conley_cutoff_km or conley_kernel"
+        warnings.warn(
+            f"WooldridgeDiD: the estimated variance of {shown} is negative, which {cause}. "
+            "There is no valid standard error, so the standard error, t-statistic, p-value "
+            f"and confidence interval are NaN; the estimates are unaffected. Consider {hint}.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
 
     def _withhold_lone_sides(self, lone_sides: Dict[Tuple[str, Any], LoneSide]) -> None:
         """Withhold the fit's inference where one side is a single cluster or unit."""
@@ -318,6 +416,7 @@ class WooldridgeDiDResults(BaseResults):
         if overall is not None:
             self._headline_se_withheld = True
             self._inference_withheld_reason = overall.reason
+            self._withheld_for = "lone side"
 
     def _apply_lone_sides(
         self, surfaces: Dict[str, Optional[Dict[Any, Dict[str, Any]]]], warn: bool = True
@@ -425,11 +524,21 @@ class WooldridgeDiDResults(BaseResults):
             # cohort_share
             return float(n_g_per_cohort.get(c[0], 0))
 
-        def _agg_se(w_vec: np.ndarray) -> float:
+        negative: List[str] = []
+        cancelled: List[Tuple[str, Any]] = []  # labels of ``RoundingScreen``
+
+        def _agg_se(w_vec: np.ndarray, name: str, label: Tuple[str, Any]) -> float:
             """Delta-method SE for a linear combination w'β given full vcov."""
             if vcov is None or len(w_vec) != vcov.shape[0]:
                 return float("nan")
-            return float(np.sqrt(max(w_vec @ vcov @ w_vec, 0.0)))
+            se = contrast_se(w_vec, vcov)
+            if np.isnan(se):
+                variance = contrast_variance(w_vec, vcov)
+                if variance < 0:
+                    negative.append(name)
+                elif variance == 0:
+                    cancelled.append(label)
+            return se
 
         # Compute BM contrast DOFs lazily for hc2_bm. ``cells_by_key`` is an
         # ordered mapping of aggregation_key -> list of (g, t) cells; the
@@ -656,8 +765,8 @@ class WooldridgeDiDResults(BaseResults):
                 raise ValueError(
                     "aggregate(type='simple', weights='cohort_share') is "
                     "not supported on bootstrapped fits "
-                    "(n_bootstrap > 0): the multiplier bootstrap was run "
-                    "on the cell-count-weighted overall ATT at fit time, "
+                    "(n_bootstrap > 0): the multiplier bootstrap is only for "
+                    "the inference of the cell-count-weighted overall ATT, "
                     "and the cohort-share aggregation has no matching "
                     "bootstrap variant yet. Re-fit with n_bootstrap=0 to "
                     "use cohort-share + analytical inference."
@@ -681,7 +790,7 @@ class WooldridgeDiDResults(BaseResults):
                             for c in keys_ordered
                         ]
                     )
-                    se = _agg_se(w_vec)
+                    se = _agg_se(w_vec, "the overall ATT", ("overall", None))
                     eff = _build_effect(att, se, dofs.get("simple"))
                     self.att = eff["att"]
                     self.se = eff["se"]
@@ -707,7 +816,7 @@ class WooldridgeDiDResults(BaseResults):
                 w_vec = np.array(
                     [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
                 )
-                se = _agg_se(w_vec)
+                se = _agg_se(w_vec, f"group {g}", ("group", g))
                 result[g] = _build_effect(att, se, dofs.get(g))
             self.group_effects = result
             self.aggregation_weights["group"] = weights
@@ -728,7 +837,7 @@ class WooldridgeDiDResults(BaseResults):
                 w_vec = np.array(
                     [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
                 )
-                se = _agg_se(w_vec)
+                se = _agg_se(w_vec, f"period {t}", ("period", t))
                 result[t] = _build_effect(att, se, dofs.get(t))
             self.calendar_effects = result
             self.aggregation_weights["calendar"] = weights
@@ -764,12 +873,13 @@ class WooldridgeDiDResults(BaseResults):
                 w_vec = np.array(
                     [_cell_weight(c) / w_total if c in cells else 0.0 for c in keys_ordered]
                 )
-                se = _agg_se(w_vec)
+                se = _agg_se(w_vec, f"event time {k}", ("event", k))
                 result[k] = _build_effect(att, se, dofs.get(k))
             self.event_study_effects = result
             self.aggregation_weights["event_study"] = weights
 
         screen = RoundingScreen(self._outcome_scale)
+        screen.withheld.extend(cancelled)
         if type == "simple":
             self._screen_overall(screen)
         elif type == "group":
@@ -785,6 +895,7 @@ class WooldridgeDiDResults(BaseResults):
             "period": self.calendar_effects,
             "event": self.event_study_effects,
         }.get(kind)
+        self._tell_negative_variances(negative, stacklevel=3)
         # fit() has already told about the overall effect.
         self._apply_lone_sides({kind: rows}, warn=type != "simple")
         return self

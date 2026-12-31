@@ -121,6 +121,7 @@ _NEXT_RELEASE = {
     (4, 2): "4.3",
     (4, 3): "4.4",
     (4, 4): "4.5",
+    (4, 5): "4.6",
 }
 
 # Section-8 vocabulary predicate (Duty A). Every param/field rename token in

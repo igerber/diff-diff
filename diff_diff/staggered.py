@@ -7,7 +7,18 @@ including the Callaway-Sant'Anna (2021) estimator.
 
 import bisect
 import warnings
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 import pandas as pd
@@ -27,6 +38,7 @@ from diff_diff._dr_scores import (
     logit_working_weights,
     odds_move,
 )
+from diff_diff._lone_clusters import LoneSide
 from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
@@ -47,6 +59,8 @@ from diff_diff.linalg import (
 from diff_diff.staggered_aggregation import (
     CallawaySantAnnaAggregationMixin,
     fixed_cohort_agg_weights,
+    lone_treated,
+    warn_lone_treated,
 )
 from diff_diff.staggered_bootstrap import (
     CallawaySantAnnaBootstrapMixin,
@@ -742,6 +756,62 @@ def _nan_gt_entry(
     return entry
 
 
+#: What a cell with fewer than two sampling units rests on when the design has other PSUs.
+_LEVEL_IN_VARIANCE = (
+    "unit or PSU, or on none, that the variance uses (census or certainty PSUs and "
+    "those left out by lonely_psu='remove' do not count)"
+)
+
+_SamplingUnits = Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]
+_NO_DESIGN: _SamplingUnits = (None, None, None)
+
+
+def _sampling_units(design: Any) -> _SamplingUnits:
+    """PSU codes and two row masks, for the check that a cell's variance is identified.
+
+    The codes are ``None`` when rows are their own PSUs. The first mask marks strata of zero
+    design variance (certainty or full census), the second single-PSU strata that
+    ``lonely_psu="remove"`` leaves out of the variance; ``None`` when a mask marks nothing.
+    A replicate design keeps the rule by unit or row.
+    """
+    if design is None or design.uses_replicate_variance:
+        return _NO_DESIGN
+    from diff_diff.continuous_did import _control_design_info
+    from diff_diff.survey import rows_that_vary
+
+    info = _control_design_info(design)
+    assert info is not None
+    known_zero = info["known_zero"]
+    if design.strata is None:
+        return info["psu"], known_zero if known_zero.any() else None, None
+    removed = ~rows_that_vary(design) & ~known_zero
+    if design.fpc is not None:  # a population of one PSU is a census too
+        known_zero = known_zero | (removed & (np.asarray(design.fpc) <= 1))
+        removed = removed & ~known_zero
+    return (
+        info["psu"],
+        known_zero if known_zero.any() else None,
+        removed if removed.any() else None,
+    )
+
+
+def _in_variance(rows: np.ndarray, units: _SamplingUnits) -> np.ndarray:
+    """The rows whose PSUs the variance uses: neither fixed by the design nor removed."""
+    for mask in units[1:]:
+        if mask is not None:
+            rows = rows[~mask[rows]]
+    return rows
+
+
+def _n_sampling_units(rows: np.ndarray, units: _SamplingUnits) -> int:
+    """Number of sampling units behind ``rows`` that the variance uses (2: two or more PSUs)."""
+    psu = units[0]
+    rows = _in_variance(rows, units)
+    if psu is None or rows.size < 2:
+        return int(rows.size)
+    return 1 if bool(np.all(psu[rows] == psu[rows[0]])) else 2
+
+
 class CallawaySantAnna(
     CallawaySantAnnaBootstrapMixin,
     CallawaySantAnnaAggregationMixin,
@@ -901,27 +971,32 @@ class CallawaySantAnna(
         (Sant'Anna & Zhao 2020, Section 4) with per-observation influence
         functions. On the default panel route, a cell whose comparison group
         has fewer than two positive-weight units (or all of them in one cluster
-        or PSU), whose treated cohort has two or more units all in one cluster,
-        or whose comparison covariate adjustment (the outcome regression of
-        ``reg``/``dr``, or the ``ipw`` propensity correction) absorbs variation
+        or PSU), or whose comparison covariate adjustment (the outcome regression
+        of ``reg``/``dr``, or the ``ipw`` propensity correction) absorbs variation
         confined to one unit or cluster (leverage 1) keeps
         its point estimate with NaN analytical and multiplier-bootstrap
-        inference, with a warning; a treated cohort of a single unit keeps its
-        standard error with a warning that it is usually understated (REGISTRY, panel
-        cells whose variance is not identified). One exception: with fewer
+        inference, with a warning, and so has every aggregate that uses it. A cell
+        with one treated unit, or with its treated units in one cluster, has no
+        inference either (with ``panel=False`` too), but an aggregate keeps its
+        standard error if at least one of its cells has two or more treated
+        clusters (units without clustering). That standard error misses the variance
+        of the single units or clusters. Replicate weights keep the standard error
+        of a single unit's cells, with a warning that it is usually understated, and
+        ``vcov_type="jackknife"`` has its own inference
+        (REGISTRY, panel cells whose variance is not identified). One exception: with fewer
         comparison units than regression parameters, ``dr``, ``reg`` with a
         survey design or ``cluster=``, and ``reg`` with
         ``rank_deficient_action="error"`` raise instead of fitting the cell
         (plain ``reg`` fits the reduced design). With
         ``panel=False``, a cell
-        in which a treated or comparison group has a single
+        in which a comparison group has a single
         positive-weight observation or all of them in one cluster (PSU), or
         whose covariate adjustment (outcome regression or propensity
         correction) absorbs variation confined to one observation or cluster
         (leverage 1), keeps its point estimate with NaN analytical
         and multiplier-bootstrap inference, with a warning (strata of zero
         design variance are exempt; REGISTRY). With ``cluster=``, this covers a
-        treated cohort or a comparison wave that sits in one cluster, and
+        comparison wave that sits in one cluster, and
         covariates that encode cluster membership (state dummies with
         ``cluster="state"``, for instance) flag every cell they enter. The
         cluster jackknife builds its standard errors from refits and is outside
@@ -1393,22 +1468,6 @@ class CallawaySantAnna(
             else None
         )
 
-        # Sampling units for the panel variance-identification rule in
-        # _check_panel_variance: unit-level PSU codes (None when units are their
-        # own PSUs) and the units in strata of zero design variance (certainty
-        # or full census; None when there are none), classified as on the
-        # repeated-cross-section route. A replicate design keeps the unit rule.
-        panel_psu = None
-        panel_known_zero = None
-        if resolved_survey_unit is not None and not resolved_survey_unit.uses_replicate_variance:
-            from diff_diff.continuous_did import _control_design_info
-
-            _design = _control_design_info(resolved_survey_unit)
-            if _design is not None:
-                panel_psu = _design["psu"]
-                if np.any(_design["known_zero"]):
-                    panel_known_zero = _design["known_zero"]
-
         return {
             "all_units": all_units,
             "unit_to_idx": unit_to_idx,
@@ -1429,7 +1488,7 @@ class CallawaySantAnna(
             "df_survey": (
                 resolved_survey_unit.df_survey if resolved_survey_unit is not None else None
             ),
-            "panel_sampling_units": (panel_psu, panel_known_zero),
+            "panel_sampling_units": _sampling_units(resolved_survey_unit),
         }
 
     def _check_panel_variance(
@@ -1455,15 +1514,17 @@ class CallawaySantAnna(
           unconditional estimation on a missing covariate): ``reg`` and ``dr``
           regress the comparison outcomes on that design; under ``ipw`` it is a
           conservative proxy for the propensity correction, which absorbs these
-          directions exactly when saturated in them and in part otherwise;
-        - its treated cohort has two or more positive-weight units, all in one
-          PSU.
+          directions exactly when saturated in them and in part otherwise.
 
-        A treated cohort of exactly one positive-weight unit keeps its standard
-        error, which misses that unit's own sampling variance; the cell is
-        returned for a warning that it is understated. A group whose
-        positive-weight units all lie in strata of zero design variance
-        (certainty or full census) is exempt from both checks.
+        A cell whose positive-weight treated units are one sampling unit keeps its
+        influence function and is marked ``lone_treated``: ``fit()`` withholds the
+        inference of the cell and of every aggregate in which no cell has two or
+        more treated sampling units. With replicate weights a cell with
+        one treated unit keeps its standard error and is returned for a warning
+        that it is understated; the jackknife forms its inference from refits. A
+        group whose positive-weight units all lie in strata of zero design variance
+        (certainty or full census) is exempt from both checks; a treated group of
+        that kind is marked ``treated_fixed``. In other groups such PSUs do not count.
 
         Mutates ``group_time_effects`` and ``influence_func_info`` in place.
         Returns ``(withheld_cells, single_treated_unit_cells)``.
@@ -1472,7 +1533,13 @@ class CallawaySantAnna(
         single_treated: List[Tuple[Any, Any]] = []
         if not influence_func_info:
             return withheld, single_treated
-        psu, known_zero = precomputed.get("panel_sampling_units", (None, None))
+        units = precomputed.get("panel_sampling_units", _NO_DESIGN)
+        psu, known_zero, removed = units
+        design = precomputed.get("resolved_survey_unit")
+        # Replicate weights and the jackknife keep their own rule for one treated unit.
+        own_variance = self.vcov_type == "jackknife" or (
+            design is not None and design.uses_replicate_variance
+        )
         survey_w = precomputed.get("survey_weights")
         cov_by_period = precomputed.get("covariate_by_period")
         regressed = bool(covariates) and cov_by_period is not None
@@ -1485,13 +1552,6 @@ class CallawaySantAnna(
         def exempt(rows: np.ndarray) -> bool:
             return known_zero is not None and rows.size > 0 and bool(np.all(known_zero[rows]))
 
-        def one_sampling_unit(rows: np.ndarray) -> bool:
-            # Fewer than two distinct sampling units, without sorting labels.
-            if psu is None or rows.size < 2:
-                return rows.size < 2
-            labels = psu[rows]
-            return bool(np.all(labels == labels[0]))
-
         for (g, t), info in influence_func_info.items():
             treated_idx = np.asarray(info.get("treated_idx", []), dtype=int)
             control_idx = np.asarray(info.get("control_idx", []), dtype=int)
@@ -1500,7 +1560,7 @@ class CallawaySantAnna(
             unidentified = False
             control_rows = positive(control_idx)
             if not exempt(control_rows):
-                if one_sampling_unit(control_rows):
+                if _n_sampling_units(control_rows, units) < 2:
                     unidentified = True
                 elif regressed and not (
                     self.estimation_method == "ipw" and info.get("pscore_fallback")
@@ -1526,11 +1586,22 @@ class CallawaySantAnna(
                         unidentified = lev >= _HC_LEVERAGE_THRESHOLD
             if not unidentified:
                 treated_rows = positive(treated_idx)
-                if not exempt(treated_rows):
+                if exempt(treated_rows):
+                    info["treated_fixed"] = True
+                elif own_variance:
                     if treated_rows.size == 1:
                         single_treated.append((g, t))
-                    elif one_sampling_unit(treated_rows):
-                        unidentified = True
+                    else:
+                        unidentified = _n_sampling_units(treated_rows, units) < 2
+                elif treated_rows.size == 0:
+                    unidentified = True
+                elif _n_sampling_units(treated_rows, units) < 2:
+                    row = int(next(iter(_in_variance(treated_rows, units)), treated_rows[0]))
+                    level = "unit" if treated_rows.size == 1 else "cluster (PSU)"
+                    info["lone_treated"] = (
+                        level if known_zero is None and removed is None else _LEVEL_IN_VARIANCE,
+                        row if psu is None else psu[row],
+                    )
             if unidentified:
                 info["treated_inf"] = np.full(treated_idx.size, np.nan)
                 info["control_inf"] = np.full(control_idx.size, np.nan)
@@ -2576,6 +2647,7 @@ class CallawaySantAnna(
         user_cluster = None if self.cluster is False else self.cluster
 
         # Input contract (docs/input-contract.md): one shared entry check.
+        covariates = _input_boundary.name_list(covariates)
         data = _input_boundary.check_inputs(
             data,
             owner=type(self).__name__,
@@ -2585,6 +2657,8 @@ class CallawaySantAnna(
             key_columns=(unit, time),
             unit=unit,
             labels=(time, first_treat),
+            covariates=covariates,
+            survey_design=survey_design,
         )
         # IC-03 exemption (REGISTRY.md, CallawaySantAnna): missing outcomes are
         # accepted and handled by the estimation route, so say which route.
@@ -3228,6 +3302,7 @@ class CallawaySantAnna(
         _skip_info = {"missing_period": [], "empty_cell": []}
         _n_skipped_other = 0
         _single_obs_cells: List[Tuple[Any, Any]] = []
+        _single_obs_groups: List[str] = []
 
         if _use_rc:
             # --- Repeated cross-section path ---
@@ -3289,6 +3364,7 @@ class CallawaySantAnna(
                         if inf_info is not None and inf_info.get("variance_unidentified"):
                             se_gt = np.nan
                             _single_obs_cells.append((g, t))
+                            _single_obs_groups.append(inf_info["variance_unidentified"])
 
                         t_stat, p_val, ci = safe_inference(
                             att_gt,
@@ -3456,6 +3532,16 @@ class CallawaySantAnna(
                 precomputed, group_time_effects, influence_func_info, covariates
             )
 
+        # The cells with one treated unit or cluster (PSU), and the overall ATT if no cell
+        # has two. The jackknife has its own inference, and its refits give estimates only.
+        _lone: Dict[Tuple[str, Any], LoneSide] = {}
+        if self.vcov_type != "jackknife" and not self._jackknife_refit:
+            _post = [gt for gt in influence_func_info if gt[1] >= gt[0] - self.anticipation]
+            _lone = lone_treated("overall", {None: _post}, influence_func_info)
+            _lone.update(
+                lone_treated("cell", {gt: [gt] for gt in influence_func_info}, influence_func_info)
+            )
+
         # Consolidated EPV summary warning
         if epv_diagnostics:
             low_epv = {k: v for k, v in epv_diagnostics.items() if v.get("is_low")}
@@ -3498,19 +3584,38 @@ class CallawaySantAnna(
                 UserWarning,
                 stacklevel=2,
             )
+        _some_not_counted = any(
+            mask is not None
+            for key in ("panel_sampling_units", "rc_sampling_units")
+            for mask in precomputed.get(key, _NO_DESIGN)[1:]
+        )
+        _not_counted = (
+            " Census or certainty PSUs and those that lonely_psu='remove' leaves out of the "
+            "variance do not count."
+            if _some_not_counted
+            else ""
+        )
         # The jackknife builds its standard errors from refits, not from the
         # influence function, so its inference on these cells stands.
         if _single_obs_cells and self.vcov_type != "jackknife":
             _shown = ", ".join(f"({g}, {t})" for g, t in _single_obs_cells[:5])
             _more = f" and {len(_single_obs_cells) - 5} more" if len(_single_obs_cells) > 5 else ""
+            # Without replicate weights a lone treated group has its own warning above.
+            _design = precomputed.get("resolved_survey")
+            _replicates = _design is not None and _design.uses_replicate_variance
+            _side = "one of these groups" if _replicates else "a comparison group"
+            _groups = list(dict.fromkeys(_single_obs_groups))
+            _found = "; ".join(_groups[:5])
+            _more_found = f"; and {len(_groups) - 5} more" if len(_groups) > 5 else ""
             warnings.warn(
                 f"CallawaySantAnna (repeated cross-section): in "
                 f"{len(_single_obs_cells)} ATT(g,t) cell(s) ({_shown}{_more}) a treated "
-                "or comparison group at the base period or at t has a single "
-                "observation, or all its observations in one cluster (PSU), or its "
+                "or comparison group at the base period or at t has no "
+                f"observation with a positive weight, or {_side} has a single "
+                "observation or all its observations in one cluster (PSU), or its "
                 "outcome regression or propensity adjustment absorbs variation confined "
                 "to one observation or cluster (leverage 1), so its sampling variance "
-                "cannot be estimated. "
+                f"cannot be estimated. Found in: {_found}{_more_found}.{_not_counted} "
                 "The point "
                 "estimate is kept; the standard error, t-statistic, p-value and "
                 "confidence interval of the cell and of every aggregate that uses it "
@@ -3522,11 +3627,11 @@ class CallawaySantAnna(
             warnings.warn(
                 f"CallawaySantAnna: in {len(_panel_withheld)} ATT(g,t) cell(s) "
                 f"({_cell_list(_panel_withheld)}) the comparison group has fewer than "
-                "two units (or all its units in one cluster/PSU), the treated cohort "
-                "has all its units in one cluster (PSU), or the comparison group's "
+                "two units (or all its units in one cluster/PSU), the treated cohort has "
+                "no unit with a positive weight, or the comparison group's "
                 "outcome regression or propensity adjustment absorbs variation confined "
                 "to one unit or cluster (leverage 1), so its sampling variance cannot be "
-                "estimated. The point "
+                f"estimated.{_not_counted} The point "
                 "estimate is kept; the standard error, t-statistic, p-value and "
                 "confidence interval of the cell and of every aggregate that uses it "
                 "are NaN.",
@@ -3598,7 +3703,7 @@ class CallawaySantAnna(
                 _contributing_outcomes(precomputed, influence_func_info, self._select_base_period)
             )
         )
-        _screen = RoundingScreen(_scale)
+        _screen = RoundingScreen(_scale, lone=_lone)
         _screen.rows(group_time_effects, "cell")
 
         # Compute overall ATT (simple aggregation)
@@ -3655,7 +3760,7 @@ class CallawaySantAnna(
         # Run bootstrap inference if requested
         bootstrap_results = None
         if self.n_bootstrap > 0 and influence_func_info:
-            _screen = RoundingScreen(_scale)
+            _screen = RoundingScreen(_scale, lone=_lone)
             bootstrap_results = self._run_multiplier_bootstrap(
                 group_time_effects=group_time_effects,
                 influence_func_info=influence_func_info,
@@ -3669,6 +3774,9 @@ class CallawaySantAnna(
                 cband=self.cband,
                 rounding_screen=_screen,
             )
+
+            if ("overall", None) in _lone:
+                bootstrap_results.bootstrap_distribution = None  # its spread is the withheld SE
 
             # Update estimates with bootstrap inference
             overall_se = bootstrap_results.overall_att_se
@@ -3898,7 +4006,10 @@ class CallawaySantAnna(
             self.results_._aggregation_kit.bookkeeping["outcome_scale"] = _scale
             # Units (or rows) per cohort with an observed outcome, for plot_staircase.
             self.results_._aggregation_kit.bookkeeping["cohort_sizes"] = _cohort_sizes
-        self.results_._headline_se_withheld = ("overall", None) in _screen.withheld
+        warn_lone_treated(_lone, influence_func_info)
+        self.results_._headline_se_withheld = ("overall", None) in (*_screen.withheld, *_lone)
+        if ("overall", None) in _lone:
+            self.results_._inference_withheld_reason = _lone[("overall", None)].reason
 
         self.is_fitted_ = True
         return self.results_
@@ -4724,22 +4835,6 @@ class CallawaySantAnna(
         # For RCS, the resolved survey is already per-observation
         resolved_survey_rc = resolved_survey
 
-        # Sampling units for the variance-identification rule in
-        # _compute_att_gt_rc: PSU codes (None when rows are their own PSUs) and the
-        # rows in strata of zero design variance (certainty or full census; None
-        # when there are none), classified as ContinuousDiD does. A replicate
-        # design keeps the row rule.
-        rc_psu = None
-        rc_known_zero = None
-        if resolved_survey is not None and not resolved_survey.uses_replicate_variance:
-            from diff_diff.continuous_did import _control_design_info
-
-            _design = _control_design_info(resolved_survey)
-            if _design is not None:
-                rc_psu = _design["psu"]
-                if np.any(_design["known_zero"]):
-                    rc_known_zero = _design["known_zero"]
-
         # Fixed cohort masses used as aggregation weights (R's pg = n_g / N).
         # Count UNIQUE UNITS per cohort, not observations: for a genuine repeated
         # cross-section each obs is a distinct unit, so unique-unit-count ==
@@ -4801,7 +4896,7 @@ class CallawaySantAnna(
                 else None
             ),
             "rcs_cohort_masses": rcs_cohort_masses,
-            "rc_sampling_units": (rc_psu, rc_known_zero),
+            "rc_sampling_units": _sampling_units(resolved_survey),
             "agg_cohort_masses": agg_cohort_masses,
             "agg_total_weight": agg_total_weight,
             "obs_per_unit": obs_per_unit,
@@ -5001,7 +5096,10 @@ class CallawaySantAnna(
         # indicator). Handled below like a single-observation group. A group whose
         # positive-weight rows all lie in strata of zero design variance (certainty
         # or full census) has no sampling variance to lose and is exempt.
-        rc_psu, rc_known_zero = precomputed.get("rc_sampling_units", (None, None))
+        # In other groups such PSUs do not count, nor do those that ``lonely_psu="remove"``
+        # leaves out of the variance.
+        rc_units = precomputed.get("rc_sampling_units", _NO_DESIGN)
+        rc_psu, rc_known_zero, rc_removed = rc_units
         group_masks = (treated_t, treated_s, control_t, control_s)
         group_weights = (sw_gt, sw_gs, sw_ct, sw_cs)
         # The comparison groups' covariate designs are checked under every
@@ -5013,19 +5111,40 @@ class CallawaySantAnna(
             regressed_designs = {2: X_ct, 3: X_cs}
             if self.estimation_method == "dr":
                 regressed_designs.update({0: X_gt, 1: X_gs})
-        variance_unidentified = False
+        # A treated group in one sampling unit is judged as on the panel route: the cell
+        # keeps its influence function for averages with other cells, and ``fit()``
+        # withholds what rests on such cells only. Replicate weights and the jackknife
+        # keep their own rule.
+        design = precomputed.get("resolved_survey")
+        own_variance = self.vcov_type == "jackknife" or (
+            design is not None and design.uses_replicate_variance
+        )
+        lone_labels: Set[Any] = set()
+        fixed_groups: Set[int] = set()
+        variance_unidentified = ""  # which group, and why
         # Under ipw the leverage check waits for the propensity fit: a fit that
         # fell back to the unconditional propensity uses no covariates.
         ipw_deferred: List[Tuple[int, np.ndarray, Any]] = []
+        _base_t = self._select_base_period(g, t, precomputed["observed_sorted"])
+        group_names = [
+            f"the {side} group{of} at period {wave}"
+            for side, of in (("treated", f" of cohort {g}"), ("comparison", ""))
+            for wave in (t, _base_t)
+        ]
         for k, (mask, w) in enumerate(zip(group_masks, group_weights)):
             rows = np.flatnonzero(mask)
             if w is not None:
                 rows = rows[np.asarray(w) > 0]
             if rc_known_zero is not None and rows.size and np.all(rc_known_zero[rows]):
+                fixed_groups.add(k)
                 continue
-            n_units = n_pos[k] if rc_psu is None else np.unique(rc_psu[rows]).size
+            n_units = _n_sampling_units(rows, rc_units)
+            if n_units < 2 and rows.size and k < 2 and not own_variance:
+                row = int(next(iter(_in_variance(rows, rc_units)), rows[0]))
+                lone_labels.add(row if rc_psu is None else rc_psu[row])
+                continue
             if n_units < 2:
-                variance_unidentified = True
+                variance_unidentified = f"{group_names[k]} (fewer than two units or clusters)"
                 break
             if k in regressed_designs and self.estimation_method == "ipw":
                 ipw_deferred.append((k, mask, w))
@@ -5035,7 +5154,7 @@ class CallawaySantAnna(
                     max_regression_leverage(regressed_designs[k], w, psu_k)
                     >= _HC_LEVERAGE_THRESHOLD
                 ):
-                    variance_unidentified = True
+                    variance_unidentified = f"{group_names[k]} (leverage 1)"
                     break
 
         if has_covariates and self.estimation_method == "reg":
@@ -5082,7 +5201,7 @@ class CallawaySantAnna(
                         max_regression_leverage(regressed_designs[k], w, psu_k)
                         >= _HC_LEVERAGE_THRESHOLD
                     ):
-                        variance_unidentified = True
+                        variance_unidentified = f"{group_names[k]} (leverage 1)"
                         break
         elif has_covariates and self.estimation_method == "dr":
             epv_diag = {}
@@ -5146,8 +5265,18 @@ class CallawaySantAnna(
         if variance_unidentified:
             inf_func_info["treated_inf"] = np.full(n_treated_combined, np.nan)
             inf_func_info["control_inf"] = np.full(len(control_idx), np.nan)
-            inf_func_info["variance_unidentified"] = True
+            inf_func_info["variance_unidentified"] = variance_unidentified
             se = np.nan
+        elif lone_labels:
+            # A panel fitted by this route (allow_unbalanced_panel) has the unit as its PSU.
+            level = "observation" if rc_psu is None else "cluster (PSU)"
+            if self.allow_unbalanced_panel:
+                level = "unit or cluster (PSU)"
+            if rc_known_zero is not None or rc_removed is not None:
+                level = _LEVEL_IN_VARIANCE
+            inf_func_info["lone_treated"] = (level, frozenset(lone_labels))
+        elif {0, 1} <= fixed_groups:
+            inf_func_info["treated_fixed"] = True
 
         sw_sum = float(np.sum(sw_gt)) if sw_gt is not None else None
         # n_treated = per-cell treated count at period t (for display).

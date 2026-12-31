@@ -389,9 +389,11 @@ of ``X`` and ``y`` together and the number of rows; ``to_dataframe`` and
 ``summary`` use it, and show no dataset when ``X`` or ``y`` is not recordable.
 Two specifications with different columns in ``X`` therefore count as two
 datasets. Its ``result`` is the number of coefficients and, under
-``coefficients``, the estimate and standard error of the first 200, keyed by
-position (the intercept first when there is one). Its p-values and intervals are
-not recorded: they depend on settings resolved when inference runs. ``fit``
+``coefficients``, the estimate, standard error, p-value and confidence interval
+of the first 200, keyed by position (the intercept first when there is one),
+using the fit's ``alpha`` and the same degrees-of-freedom rules as
+:meth:`~diff_diff.linalg.LinearRegression.get_inference` without issuing extra
+warnings. ``fit``
 returns the object it was called on, so after a refit ``entry_for`` finds the
 latest entry.
 
