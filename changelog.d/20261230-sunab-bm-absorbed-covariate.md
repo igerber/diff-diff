@@ -4,4 +4,5 @@
   left out one redundant column, but the Bell-McCaffrey degrees of freedom were still computed on the
   design with it. The p-value and confidence interval of the overall ATT and of the event-study effects were
   NaN; they are now those of the fit without the covariate. Estimates and standard errors are
-  unchanged.
+  unchanged. An effect that cannot be told apart from the covariate, such as one that is 1 exactly where
+  a cohort is treated, still gets no p-value, now with a warning that says so.

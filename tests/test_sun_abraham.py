@@ -1559,6 +1559,28 @@ class TestSunAbrahamVcovType:
             np.testing.assert_allclose(row["conf_int"], expected["conf_int"], rtol=1e-6)
             np.testing.assert_allclose(res.event_study_df[e], without.event_study_df[e], rtol=1e-6)
 
+    @pytest.mark.parametrize("action", ["warn", "silent"])
+    def test_hc2_bm_covariate_that_coincides_with_a_treated_cell(self, action):
+        """The fit leaves the covariate out, but the cell's effect is not identified."""
+        rng = np.random.default_rng(0)
+        n = 60
+        data = pd.DataFrame(
+            {"unit": np.repeat(np.arange(n), 6), "time": np.tile(np.arange(1, 7), n)}
+        )
+        data["first_treat"] = np.repeat([3, 5, 0], [15, 15, 30])[data["unit"]]
+        cell = (data["first_treat"] == 3) & (data["time"] == 3)
+        data["other_program"] = 0.1 * cell
+        data["outcome"] = rng.normal(size=n)[data["unit"]] + 5 * cell + rng.normal(size=len(data))
+        sa = SunAbraham(vcov_type="hc2_bm", rank_deficient_action=action)
+        with pytest.warns(UserWarning, match="cannot be told apart from a column"):
+            res = sa.fit(
+                data, "outcome", "unit", "time", "first_treat", covariates=["other_program"]
+            )
+        assert np.isfinite(res.att)  # the fit left the covariate out, not the cell
+        assert np.isnan([res.p_value, *res.conf_int]).all()
+        for e, row in res.event_study_effects.items():
+            assert np.isnan(row["p_value"]) == np.isnan(res.event_study_df[e]) == (e == 0)
+
     def test_hc2_bm_nan_contrast_dof_regression_pin(self, monkeypatch):
         """NaN BM contrast DOF -> all-NaN row inference + NaN df provenance.
 

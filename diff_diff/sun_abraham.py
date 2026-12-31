@@ -1912,7 +1912,7 @@ class SunAbraham(BaseEstimator):
         if bm_artifacts is not None and not _uses_replicate_sa:
             from diff_diff.linalg import _compute_cr2_bm_contrast_dof
 
-            X_kept, cluster_ids_full, bread_matrix, kept_columns = bm_artifacts
+            X_kept, cluster_ids_full, bread_matrix, kept_columns, bm_confounded = bm_artifacts
             n_full_coef = len(kept_columns)
             # `coef_index_map` is 0-indexed within the cohort-effects
             # block; under full-dummy the interactions occupy columns
@@ -1954,6 +1954,19 @@ class SunAbraham(BaseEstimator):
                     dof_vec = _compute_cr2_bm_contrast_dof(
                         X_kept, cluster_ids_full, bread_matrix, contrasts_matrix[kept_columns]
                     )
+                    unidentified = (contrasts_matrix[bm_confounded] != 0).any(axis=0)
+                    if unidentified.any():
+                        dof_vec = np.where(unidentified, np.nan, dof_vec)
+                        warnings.warn(
+                            f"SunAbraham(vcov_type='hc2_bm'): {int(unidentified.sum())} of "
+                            f"{len(unidentified)} aggregated effect(s) cannot be told apart from "
+                            "a column that the fit left out, for example a covariate that is 1 "
+                            "exactly where a cohort is treated. Their p-values and confidence "
+                            "intervals are NaN, and their estimates depend on which column was "
+                            "left out.",
+                            UserWarning,
+                            stacklevel=2,
+                        )
                     for idx, e in enumerate(es_contrast_keys):
                         _es_contrast_dofs[e] = float(dof_vec[idx])
                     if overall_col is not None:
@@ -2355,7 +2368,7 @@ class SunAbraham(BaseEstimator):
         Dict[Tuple[Any, int], float],
         np.ndarray,
         Dict[Tuple[Any, int], int],
-        Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]],
+        Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]],
         _SaturatedFitStats,
         List[Tuple[Any, Any]],
     ]:
@@ -2781,10 +2794,17 @@ class SunAbraham(BaseEstimator):
             # On the columns the fit kept: with one it left out (a covariate that the
             # fixed effects contain, say) X'X is singular and the DOF undefined.
             kept_columns = ~np.isnan(coefficients)
-            X_kept = X if kept_columns.all() else X[:, kept_columns]
+            X_kept = X
+            bm_confounded = np.zeros(X.shape[1], dtype=bool)
+            if not kept_columns.all():
+                X_kept = X[:, kept_columns]
+                # An effect whose column shares a combination with one left out is not
+                # identified: its value depends on which of the columns the fit kept.
+                rows = X if obs_weights is None else X * np.sqrt(obs_weights)[:, None]
+                bm_confounded = _confounded_columns(rows, coefficients)
             bm_artifacts: Optional[
-                Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray]
-            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns)
+                Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]
+            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns, bm_confounded)
         else:
             bm_artifacts = None
 
