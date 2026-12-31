@@ -229,6 +229,9 @@ def test_lone_comparison_group_leaves_no_inference_anywhere(case, fit, n_bootstr
         for se in {**(boot.event_study_ses or {}), **(boot.placebo_horizon_ses or {})}.values():
             assert np.isnan(se)
         assert boot.cband_crit_value is None
+        # The draws did not fail.
+        assert "standard errors are withheld for the reasons above" in _flat(r.summary())
+        assert "non-finite" not in r.summary()
     hits = _withheld(messages)
     assert len(hits) == 1
     if fit["L_max"] is None:
@@ -404,7 +407,8 @@ def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_boots
 
 @pytest.mark.parametrize("n_bootstrap", [0, 99])
 @pytest.mark.parametrize("design", ["census", "certainty", "remove", "adjust"])
-def test_delta_next_to_lone_groups_without_design_variance(design, n_bootstrap):
+@pytest.mark.parametrize("placebo", [True, False])
+def test_delta_next_to_lone_groups_without_design_variance(design, n_bootstrap, placebo):
     """The two groups of horizon 2 in strata of their own: a full census, or
     one PSU each. Its scores are zero whatever variance the design gives them."""
     data = _lone_late_horizon(20)
@@ -416,10 +420,13 @@ def test_delta_next_to_lone_groups_without_design_variance(design, n_bootstrap):
         data = data.assign(stratum=np.where(late, data["group"] - 39, 0))
         kwargs = {"strata": "stratum", "lonely_psu": design}
     survey = SurveyDesign(weights="pw", psu="group", **kwargs)
-    r, _ = _fit(data, 2, {"n_bootstrap": n_bootstrap, "seed": 1}, survey_design=survey)
+    est = {"n_bootstrap": n_bootstrap, "seed": 1, "placebo": placebo}
+    r, _ = _fit(data, 2, est, survey_design=survey)
     assert_nan_inference(r.event_study_effects[2])
     assert r.se == pytest.approx(r.event_study_effects[1]["se"] * 21 / 22, rel=1e-9)
     assert np.isfinite([r.p_value, *r.conf_int]).all()
+    # Said also when no other effect has a reason to list.
+    assert "it includes horizon 2 (4.5% of the weights) without one" in _flat(r.summary())
 
 
 @pytest.mark.parametrize("n_bootstrap", [0, 99])

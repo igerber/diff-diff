@@ -34,8 +34,8 @@
   in survey fits too. Now such a horizon counts in the 20% check of `delta` like any other.
 - **`ChaisemartinDHaultfoeuille` with a survey census** (`fpc` equal to the number of PSUs): when the
   analytical standard errors of all horizons are 0, that of `delta` is 0 too; it was NaN without an
-  explanation. Its inference stays NaN. With `lonely_psu="adjust"`, a stratum of one PSU has a positive
-  variance even in a census (#1174), so there the standard errors are not 0.
+  explanation. Its inference stays NaN. With `lonely_psu="adjust"`, a stratum of one PSU can have a
+  positive variance even in a census (#1174), so there the standard errors need not be 0.
 - **`DiagnosticReport` and `BusinessReport` say why a headline has no standard error**, for every
   estimator that withholds it because a side rests on a single cluster or unit; before, they only said
   that inference is unavailable.

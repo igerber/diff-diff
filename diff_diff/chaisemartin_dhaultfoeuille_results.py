@@ -1211,6 +1211,8 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
             or path_placebo_has_finite_bootstrap_se
             or path_sup_t_has_finite_crit
         )
+        # Withheld on purpose: the reasons are printed above, the draws did not fail.
+        withheld = bool(getattr(self, "inference_notes", None))
         # The delta notes describe the headline interval, so they need one.
         headline_ci_finite = bool(np.isfinite(self.se)) and bool(np.all(np.isfinite(self.conf_int)))
         if (
@@ -1261,10 +1263,16 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                 live_targets.append("per-path placebo")
             if path_sup_t_has_finite_crit:
                 live_targets.append("per-path band")
+            missing = "withheld" if withheld else "non-finite"
+            lines.append(
+                f"Note: bootstrap ({self.bootstrap_results.n_bootstrap} iterations): "
+                f"{missing} SE on the overall/event-study target; "
+                f"{', '.join(live_targets)} bootstrap inference is populated."
+            )
+        elif self.bootstrap_results is not None and withheld:
             lines.append(
                 f"Note: bootstrap ({self.bootstrap_results.n_bootstrap} iterations) "
-                f"produced non-finite SE on the overall/event-study target; "
-                f"{', '.join(live_targets)} bootstrap inference is populated."
+                f"used, but standard errors are withheld for the reasons above."
             )
         elif self.bootstrap_results is not None:
             lines.append(
@@ -1500,10 +1508,12 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
     def _render_inference_notes(self, lines: List[str], width: int) -> None:
         """Which standard errors are withheld, and why."""
         # Results of earlier versions do not have the attribute.
-        notes = getattr(self, "inference_notes", None)
-        if not notes:
-            return
-        lines.extend(["", "Standard errors not available (NaN):"])
+        notes = getattr(self, "inference_notes", None) or {}
+        delta_note = self._delta_parts_note()
+        if notes:
+            lines.extend(["", "Standard errors not available (NaN):"])
+        elif delta_note:
+            lines.append("")
         by_reason: Dict[str, List[str]] = {}
         for label, reason in notes.items():
             by_reason.setdefault(reason, []).append(label)
@@ -1527,11 +1537,7 @@ class ChaisemartinDHaultfoeuilleResults(BaseResults, AggregationMixin):
                     subsequent_indent="  ",
                 )
             )
-        lines.extend(
-            textwrap.wrap(
-                self._delta_parts_note(), width, initial_indent="  ", subsequent_indent="  "
-            )
-        )
+        lines.extend(textwrap.wrap(delta_note, width, initial_indent="  ", subsequent_indent="  "))
 
     def _delta_parts_note(self) -> str:
         """Says that ``delta`` has a standard error although horizons in it
