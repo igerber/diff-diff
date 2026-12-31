@@ -3202,6 +3202,24 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     unit_weights=precomp.get("unit_survey_weights"),
                 )
             if _unit_resolved_shared.uses_replicate_variance:
+                if not _unit_resolved_shared.combined_weights:
+                    # A factor on a unit of zero full weight is no weight. A column with
+                    # no others is then empty and, as a combined one, no replicate.
+                    resolved_survey, _unit_resolved_shared = (
+                        (
+                            dataclasses.replace(
+                                r,
+                                replicate_weights=np.where(
+                                    r.weights[:, np.newaxis] > 0,
+                                    np.asarray(r.replicate_weights),
+                                    0.0,
+                                ),
+                            )
+                            if np.any(r.weights <= 0)
+                            else r
+                        )
+                        for r in (resolved_survey, _unit_resolved_shared)
+                    )
                 # Replicate weights on the scale of the full weights, for every
                 # variance of the fit and of ``aggregate()`` (Note #21).
                 _rep_scale = _replicate_scale_of_weights(_unit_resolved_shared)

@@ -468,11 +468,13 @@ from the changes (a stratified delete-one-PSU jackknife; Karim, Nielsen, MacKinn
 replicate weights the means are computed again in each replicate. No refit is needed, since both work from PSU totals.
 Replicate weights on another scale than the full weights are first divided by their average total relative to the full
 weights, for every target, so `replicate_scale` must not correct for such a factor.
-With 16 of 20 treated units in one PSU the 95% interval of the overall ATT covers the true value in 95% of samples,
-against 72% with the linear variance; in ordinary designs the two are close.
+With 16 of 20 treated units in one PSU the analytical 95% interval of the overall ATT covers the true value in 95% of
+samples, against 72% with the linear variance; in ordinary designs the two are close. The bootstrap's percentile
+intervals have the same variance but are too narrow with few PSUs (coverage 71% with two sites, 90% with ten).
 
 ATT(d) and, on a discrete treatment, ACRT(d_1) and ACRT^{glob} use the control mean, whose change enters in the same
-way. With one dose level ATT(d) is the overall ATT and has its standard error. A mean that is gone without one sampling
+way. With one dose level ATT(d) is the overall ATT and has its standard error, except where only a single treated
+unit withholds that one (ATT(d) then keeps the rules of the two sections above). A mean that is gone without one sampling
 unit has no such variance: the inference of the overall ATT and of the event-study bins that use it is NaN with a
 warning. This is the case for a cohort with a single treated unit, for a side of a cell in one PSU, and when a
 replicate gives one side of a cell no weight. The event-study standard errors differ from `CallawaySantAnna`'s default

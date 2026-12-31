@@ -4503,6 +4503,9 @@ class TestJackknifeVariance:
         unit["empty"] = np.where(unit["w"] == 0, 5.0, 0.0)
         args = {**args, "combined_weights": False, "mse": mse}
         kw = dict(treatment_type="discrete")
+        # Not all JK1 columns: the linear contrasts of a full set average 0, so that an
+        # empty column counted among them would not move their centre.
+        args["replicate_weights"] = args["replicate_weights"][:-3]
         R = len(args["replicate_weights"])
         more = {
             **args,
@@ -4510,9 +4513,16 @@ class TestJackknifeVariance:
             "replicate_scale": (R - 1) / R,
             "replicate_rscales": np.ones(R + 1),
         }
-        want = self._got(self._fit(unit, y, periods, SurveyDesign(**args), **kw))
-        got = self._got(self._fit(unit, y, periods, SurveyDesign(**more), **kw))
-        np.testing.assert_allclose(got, want, rtol=1e-10)
+        want = self._fit(unit, y, periods, SurveyDesign(**args), **kw)
+        got = self._fit(unit, y, periods, SurveyDesign(**more), **kw)
+        np.testing.assert_allclose(self._got(got), self._got(want), rtol=1e-10)
+        assert got.overall_acrt_se == pytest.approx(want.overall_acrt_se, rel=1e-10)
+        assert got.overall_acrt_conf_int == pytest.approx(want.overall_acrt_conf_int, rel=1e-10)
+        for curve in ("dose_response_att", "dose_response_acrt"):
+            for part in ("se", "conf_int_lower", "conf_int_upper"):
+                np.testing.assert_allclose(
+                    *(getattr(getattr(r, curve), part) for r in (got, want)), rtol=1e-10
+                )
 
     @pytest.mark.parametrize("tiny", [1e-3, 1e-10, 1e-100])
     def test_a_unit_of_tiny_full_weight_empties_no_side(self, tiny):
