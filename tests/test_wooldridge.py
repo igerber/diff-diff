@@ -8018,9 +8018,9 @@ class TestNonlinearRowsWithoutWeight:
         return pd.DataFrame(rows, columns=["unit", "wave", "first", "stratum", "psu", "w", "y"])
 
     @staticmethod
-    def _fit(data, method, design):
+    def _fit(data, method, design, **covariates):
         return WooldridgeDiD(method=method, rank_deficient_action="error").fit(
-            data, "y", "unit", "wave", "first", survey_design=design
+            data, "y", "unit", "wave", "first", survey_design=design, **covariates
         )
 
     @pytest.mark.parametrize("method", ["logit", "poisson"])
@@ -8034,13 +8034,14 @@ class TestNonlinearRowsWithoutWeight:
             fits.append(self._fit(domain, method, design))
         assert fits[0].att == fits[1].att and fits[0].se == fits[1].se > 0
 
+    @pytest.mark.parametrize("covariates", [{}, {"exovar": ["x"]}])
     @pytest.mark.parametrize("method", ["logit", "poisson"])
-    def test_never_treated_units_outside_the_domain(self, method):
-        d = self._panel()
+    def test_never_treated_units_outside_the_domain(self, method, covariates):
+        d = self._panel().assign(x=np.random.default_rng(6).normal(size=1080))
         inside = d["first"] > 0
         design, domain = self.DESIGN.subpopulation(d, inside)
-        fit = self._fit(domain, method, design)
-        only = self._fit(d[inside], method, self.DESIGN)
+        fit = self._fit(domain, method, design, **covariates)
+        only = self._fit(d[inside], method, self.DESIGN, **covariates)
         assert fit.att == pytest.approx(only.att, rel=1e-8) and fit.se > 0
 
     @pytest.mark.parametrize("method, bad", [("logit", 2.0), ("poisson", -1.0)])

@@ -3149,7 +3149,9 @@ class WooldridgeDiD(BaseEstimator):
             cohort_cov_cols = []
             cohort_cov_names = []
             cohort_vals_arr = sample[cohort].values
-            has_never_treated = bool((~sample[cohort].isin(groups)).any())
+            # Never-treated units without weight cannot be the baseline either.
+            never_treated = ~sample[cohort].isin(groups).to_numpy()
+            has_never_treated = bool(never_treated[counted].any())
             for g in groups if has_never_treated else groups[:-1]:
                 g_ind = (cohort_vals_arr == g).astype(float)
                 for j, col in enumerate(cov_names_list):
