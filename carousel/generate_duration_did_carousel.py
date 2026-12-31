@@ -446,7 +446,8 @@ class DurationDiDCarouselPDF(FPDF):
 
         self._body(
             y + 7,
-            "DurationDiD assumes that without the change, this ratio would have stayed the same.",
+            'With method="ph", DurationDiD assumes that without the change, this ratio would '
+            "have stayed the same.",
             bold=True,
         )
         self._note(
@@ -612,7 +613,7 @@ class DurationDiDCarouselPDF(FPDF):
                 "So we should not rely on the -3.0 estimate.",
             ),
             (
-                "DurationDiD",
+                'DurationDiD (method="ph")',
                 BLUE,
                 f"Basic customers keep cancelling about {RATIO_C:.1f} times as fast as "
                 "Premium customers.",

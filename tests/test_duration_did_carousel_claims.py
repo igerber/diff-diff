@@ -158,6 +158,33 @@ class TestNumbersMatchTutorial:
         assert f"Trend check: p = {deck['P_TREND']:.3f}\n" in output
         assert f"pretest of ph: p = {deck['P_PH']:.3f}, rejected: False" in output
 
+    def test_each_result_is_in_its_own_panel(self, tree):
+        slide = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "slide_06_results"
+        )
+        loops = {ast.unparse(n.iter): n for n in ast.walk(slide) if isinstance(n, ast.For)}
+        assert ast.unparse(loops["panels"].target) == "(title, truth, did, ph, base)"
+        panels = next(
+            n.value
+            for n in ast.walk(slide)
+            if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "panels"
+        )
+        assert [[ast.unparse(e) for e in p.elts[:4]] for p in panels.elts] == [
+            ["'Loyalty perk'", "PERK_TRUTH", "PERK_DID", "PERK_PH"],
+            ["'Price increase'", "PRICE_TRUTH", "PRICE_DID", "PRICE_PH"],
+        ]
+        rows = next(
+            n.iter
+            for n in ast.walk(loops["panels"])
+            if isinstance(n, ast.For) and n is not loops["panels"]
+        )
+        assert [[ast.unparse(e) for e in r.elts[1:3]] for r in rows.elts] == [
+            ["'Standard DiD'", "did"],
+            ["'DurationDiD'", "ph"],
+        ]
+
     def test_numbers_are_rendered_from_the_constants(self, slides):
         for slide, names in {
             1: {"BASIC_LEFT_5", "BASIC_LEFT_12"},
@@ -197,6 +224,11 @@ class TestMethodClaims:
         assert duration < text.index("times as fast as Premium")
         assert duration < text.index("No sign that the ratio was moving")
         assert "found no problem in these months" in text  # scoped to before the change
+
+    def test_constant_ratio_is_tied_to_its_setting(self, slides):
+        # The library default, method="cd", assumes a constant difference instead.
+        assert 'With method="ph", DurationDiD assumes' in slides[4][0]
+        assert 'DurationDiD (method="ph")' in slides[7][0]
 
     def test_estimate_quoted_in_the_check(self, deck, slides):
         assert f"the {deck['PERK_DID'][0]:+.1f} estimate" in slides[7][0]
