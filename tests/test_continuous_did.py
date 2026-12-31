@@ -11110,6 +11110,27 @@ class TestExactFitBootstrapPeerDraws:
         cancels = _standardize_error_pool(-a[some], None, some)
         assert _joint_error_pool([first, cancels], np.array([a.std(), a[some].std()])) is None
 
+    @pytest.mark.parametrize("kind", [None, "pweight", "aweight", "fweight"])
+    def test_own_error_share_is_that_of_the_residual_maker(self, kind):
+        from diff_diff.continuous_did import _error_pool, _own_error_share
+
+        w = np.array([10.0, 1.0, 1.0, 3.0, 2.0, 4.0]) if kind else np.ones(6)
+        level = np.array([0, 0, 0, 1, 1, 1])
+        obs = np.repeat(np.arange(6), w.astype(int)) if kind == "fweight" else np.arange(6)
+        fit = np.ones(len(obs)) if kind == "fweight" else w
+        X = np.eye(2)[level[obs]]
+        maker = np.eye(len(obs)) - X @ np.linalg.solve(X.T @ (fit[:, None] * X), X.T * fit)
+        variance = 1 / w if kind == "aweight" else np.ones(len(obs))
+        parts = maker**2 * variance
+        expected = np.diag(parts) / parts.sum(axis=1)
+        basis = np.linalg.qr(np.sqrt(w)[:, None] * np.eye(2)[level])[0]
+        rows = np.ones(6, bool)
+        factors = _error_pool(basis, np.ones(6), w, w, rows, kind)[3]
+        got = _own_error_share(basis, factors, w, w, rows, kind)
+        np.testing.assert_allclose(got[obs], expected)
+        if kind == "pweight":  # the light units: 55%, although their residual varies more
+            np.testing.assert_allclose(got[1:3], 121 / 222)
+
     def test_rare_errors_in_many_periods(self):
         """A percentile interval of one period's rare errors has no width; the average has."""
         hits, n, periods = 0, 1203, 11

@@ -981,8 +981,28 @@ def _error_pool(
 
 # Reflected standardized residuals (sorted), probabilities, variance of their mean, units.
 _ErrorPool = Tuple[np.ndarray, np.ndarray, float, np.ndarray]
-# A peer is drawn from only if the fit leaves it this share of its error variance.
+# A peer is drawn from only if its own error makes up this share of its residual's variance.
 _MIN_SHAPE_SHARE = 0.8 - 1e-8
+
+
+def _own_error_share(
+    basis: np.ndarray,
+    factors: np.ndarray,
+    fit_w: np.ndarray,
+    w: np.ndarray,
+    rows: np.ndarray,
+    weight_type: Optional[str],
+) -> np.ndarray:
+    """Share of each residual's variance that is its unit's own error, not the others'.
+
+    ``(1 - h)^2`` over the variance factor of ``_error_pool``, per observation. That is
+    ``1 - h`` unless sampling weights give a unit next to a heavier one more error of others.
+    """
+    lev = np.sum(basis[rows] ** 2, axis=1)
+    if weight_type == "fweight" and np.array_equal(fit_w, w):
+        lev, factors = lev / w[rows], factors / w[rows]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(factors > 0, (1.0 - lev) ** 2 / factors, 0.0)
 
 
 def _error_pool_quantiles(peer: np.ndarray, mass: np.ndarray, quantiles: np.ndarray) -> np.ndarray:
@@ -4965,7 +4985,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
 
     def _pooled_error_sd(
         self, cell: Dict[str, Any], weight_type: Optional[str]
-    ) -> Tuple[float, np.ndarray, np.ndarray, Union[float, np.ndarray], np.ndarray]:
+    ) -> Tuple[float, np.ndarray, np.ndarray, Union[float, np.ndarray], np.ndarray, np.ndarray]:
         """Pooled error SD of a cell's outcome changes, or NaN.
 
         Rule 1: the cell's positive-weight treated units that the dose fit does
@@ -4974,8 +4994,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         residual degrees of freedom (``_error_pool``). Used by the plug-in for
         exactly fitted units (Note #14) and the leverage correction (Note #18).
         Also returns the pool's units, their residuals, the square root of
-        their pooling weights, and their expected weighted residual variance
-        factors from ``_error_pool``.
+        their pooling weights, their expected weighted residual variance
+        factors from ``_error_pool``, and their ``_own_error_share``.
         """
         n_t = len(cell["residuals"])
         w = cell["w_treated"] if cell["w_treated"] is not None else np.ones(n_t)
@@ -4996,6 +5016,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     cell["residuals"][peers],
                     scale,
                     factors,
+                    _own_error_share(op["basis"], factors, w, w, peers, weight_type),
                 )
         n_c = len(cell["delta_y_control"])
         w_c = cell["w_control"] if cell["w_control"] is not None else np.ones(n_c)
@@ -5025,8 +5046,9 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     resid_c[pos_c],
                     scale,
                     factors,
+                    _own_error_share(basis_c, factors, fit_c, w_c, pos_c, weight_type),
                 )
-        return float("nan"), np.zeros(0, dtype=int), np.zeros(0), 1.0, np.zeros(0)
+        return float("nan"), np.zeros(0, dtype=int), np.zeros(0), 1.0, np.zeros(0), np.zeros(0)
 
     def _absorbed_error_load(self, cell: Dict[str, Any], h: np.ndarray) -> Dict[str, np.ndarray]:
         """Loads of the error variance the dose fit absorbs, per treated unit.
@@ -5637,7 +5659,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
         if (_ctrl_design is None or _f2_all is not None) and (
             corrected or np.any(_exact & (_f2_t > 0))
         ):
-            sigma, pool_units, pool_resid, pool_scale, pool_factors = self._pooled_error_sd(
+            sigma, pool_units, pool_resid, pool_scale, pool_factors, share = self._pooled_error_sd(
                 {
                     "treated_indices": np.flatnonzero(treated_mask),
                     "control_indices": np.flatnonzero(control_mask),
@@ -5662,8 +5684,7 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     frequencies = unit_weights[pool_units]
                 # Residuals that the fit partly determines do not show the errors' shape:
                 # two units alone at a dose have opposite ones, however skewed the errors.
-                per_obs = pool_factors if frequencies is None else pool_factors / frequencies
-                shown = per_obs >= _MIN_SHAPE_SHARE
+                shown = share >= _MIN_SHAPE_SHARE
                 count = np.sum(shown if frequencies is None else frequencies[shown])
                 rounding = ROUNDING_SE_RTOL * (
                     pool_scales[bool(treated_mask[pool_units[0]])] or 0.0
