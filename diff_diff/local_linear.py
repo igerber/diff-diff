@@ -876,7 +876,8 @@ class BiasCorrectedFit:
         Bias-corrected point estimate ``tau.bc = mu_hat + M_hat`` from the
         Calonico-Cattaneo-Titiunik (2014) combined design-matrix statistic.
     se_classical : float
-        Naive plug-in standard error.
+        Naive plug-in standard error. NaN when all units within ``h`` belong
+        to one cluster, also if ``b`` reaches a second one.
     se_robust : float
         Robust standard error accounting for the additional variability
         introduced by the bias-correction term (CCT 2014).
@@ -1086,6 +1087,14 @@ def bias_corrected_local_linear(
     if fit._n_clusters == 1:
         warnings.warn(
             "bias_corrected_local_linear: " + _ONE_CLUSTER_IN_WINDOW, UserWarning, stacklevel=2
+        )
+    elif cluster is not None and np.isnan(fit.se_classical) and np.isfinite(fit.se_robust):
+        warnings.warn(
+            "bias_corrected_local_linear: all units within the main bandwidth h belong to a single "
+            "cluster, so se_classical is NaN. The bias-corrected standard error also uses the units "
+            "within b and is reported.",
+            UserWarning,
+            stacklevel=2,
         )
     return fit
 

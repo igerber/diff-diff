@@ -1554,6 +1554,10 @@ def lprobust(
     if no_other_group or (eC is not None and len(np.unique(eC)) == 1):
         se_cl = float("nan")
         se_rb = float("nan")
+    elif eC is not None and len(np.unique(eC[W_h > 0])) == 1:
+        # With h < b a second cluster can enter the bias correction only. The classical
+        # estimate then rests on one cluster.
+        se_cl = float("nan")
 
     # --- Per-observation influence function for the BIAS-CORRECTED point
     # estimate at ``deriv`` (Phase 4.5 survey composition).

@@ -10,6 +10,7 @@ auto-bandwidth path and every input-contract branch).
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -338,6 +339,30 @@ class TestInputContract:
 # =============================================================================
 # Parameter interactions
 # =============================================================================
+
+
+class TestOneClusterWithinH:
+    """With h < b, a second cluster can support the bias correction only."""
+
+    def test_only_the_classical_se_is_withheld(self):
+        dose = np.linspace(0, 1, 200)
+        cluster = (dose > 0.25).astype(int)
+        outcome = np.random.default_rng(0).normal(size=200)
+        with pytest.warns(UserWarning, match="se_classical is NaN"):
+            fit = bias_corrected_local_linear(dose, outcome, h=0.15, b=0.6, cluster=cluster)
+        assert np.isnan(fit.se_classical)
+        assert np.isfinite(fit.estimate_classical)
+        assert np.isfinite([fit.se_robust, fit.ci_low, fit.ci_high]).all()
+
+    def test_two_clusters_within_h_keep_both(self):
+        dose = np.linspace(0, 1, 200)
+        outcome = np.random.default_rng(0).normal(size=200)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            fit = bias_corrected_local_linear(
+                dose, outcome, h=0.3, b=0.6, cluster=(dose > 0.25).astype(int)
+            )
+        assert np.isfinite([fit.se_classical, fit.se_robust]).all()
 
 
 class TestParameterInteractions:
