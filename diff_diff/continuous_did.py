@@ -3894,7 +3894,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
                     f"{type(self).__name__}: the control-side variance is not "
                     f"identified in (g, t) cell(s) {flagged} - a single "
                     "positive-weight control, a control the covariate regression "
-                    "fits exactly, or all controls in one PSU or replicate cluster. "
+                    "fits exactly, or all controls (or all but a negligible share of "
+                    "their weight) in one PSU or replicate cluster. "
                     "Point estimates are "
                     "kept (unless REGISTRY ContinuousDiD Note #17 withholds them); "
                     "standard errors, t-statistics, p-values and confidence "
@@ -3961,7 +3962,8 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             if m_cells:
                 t_parts.append(
                     f"in (g, t) cell(s) {m_cells} one sampling unit (a single treated unit, "
-                    "or a PSU) holds all the treated weight, so that nothing is left "
+                    "or a PSU) holds all the treated weight, or all but a negligible share, "
+                    "so that nothing is left "
                     "without it; inference is NaN for the overall ATT when a "
                     "post-treatment cell is affected (and for ATT(d) and ACRT(d) where "
                     "they are multiples of it), and for the event-study bins containing "

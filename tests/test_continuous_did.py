@@ -4401,13 +4401,25 @@ class TestJackknifeVariance:
                 (dict(weights="w", psu="psu"), unit),
                 self._replicates(unit, "JK1")[::-1],
             ):
-                res = self._fit(
-                    data,
-                    y,
-                    periods,
-                    SurveyDesign(**{**args, **({} if "psu" in args else {"mse": True})}),
-                    treatment_type="discrete",
+                design = SurveyDesign(**{**args, **({} if "psu" in args else {"mse": True})})
+                long = pd.concat(
+                    data.assign(unit=np.arange(len(data)), period=t, outcome=y[:, k])
+                    for k, t in enumerate(periods)
                 )
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    res = ContinuousDiD(num_knots=0, treatment_type="discrete").fit(
+                        long,
+                        "outcome",
+                        "unit",
+                        "period",
+                        "first_treat",
+                        "dose",
+                        survey_design=design,
+                    )
+                said = [str(w.message) for w in caught]
+                if "psu" in args:
+                    assert any("all but a negligible share" in m for m in said) != finite
                 self._assert_means(res, finite)
                 if side == "control":
                     assert np.isfinite(res.dose_response_att.se).all() == finite
