@@ -255,7 +255,8 @@ class TestSurveyEstimatorValidation:
         data = self._load_staggered_data(golden)
 
         sd = SurveyDesign(weights="weight", strata="stratum", psu="psu", fpc="fpc")
-        est = SunAbraham()
+        # The R script aggregates with the shares taken as known
+        est = SunAbraham(cohort_shares="fixed")
         result = est.fit(
             data,
             outcome="outcome",

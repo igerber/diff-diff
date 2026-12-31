@@ -2630,6 +2630,22 @@ def _compute_cr2_bm_vcov_and_dof(
     dof_vec : ndarray of shape (m,)
         Satterthwaite DOF per contrast column.
     """
+    return _cr2_bm_core(X, cluster_ids, contrasts, residuals, weights)[:2]
+
+
+def _cr2_bm_core(
+    X: np.ndarray,
+    cluster_ids: np.ndarray,
+    contrasts: np.ndarray,
+    residuals: Optional[np.ndarray] = None,
+    weights: Optional[np.ndarray] = None,
+) -> Tuple[Optional[np.ndarray], np.ndarray, Optional[np.ndarray], np.ndarray]:
+    """``(vcov, dof, influence, clusters)`` of :func:`_compute_cr2_bm_vcov_and_dof`.
+
+    ``influence`` has one row per entry of ``clusters`` (those with positive weight): the
+    cluster's CR2-adjusted influence on the coefficients, with ``influence' influence = vcov``.
+    ``None`` without residuals.
+    """
     n, k = X.shape
     cluster_ids_arr = np.asarray(cluster_ids)
     _validate_cluster_ids(cluster_ids_arr)
@@ -2706,9 +2722,9 @@ def _compute_cr2_bm_vcov_and_dof(
             "Satterthwaite DOF is unreliable because the design matrix is rank-deficient; "
             "reporting NaN.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
-        return None, np.full(contrasts.shape[1], np.nan)
+        return None, np.full(contrasts.shape[1], np.nan), None, unique_clusters
     X = Q / root[:, np.newaxis]
     contrasts = np.linalg.solve(R.T, contrasts / col_scales[:, np.newaxis])
     # The DOF do not depend on a contrast's size; its fourth power could underflow
@@ -2736,7 +2752,8 @@ def _compute_cr2_bm_vcov_and_dof(
     # Per-cluster indices
     cluster_idx = {g: np.where(cluster_ids_arr == g)[0] for g in unique_clusters}
 
-    vcov: Optional[np.ndarray]
+    vcov: Optional[np.ndarray] = None
+    influence: Optional[np.ndarray] = None
     if weights is None:
         # LOW-RANK FACTORED A_g (2026-07, evaluation change — algebraically
         # identical, parity ~1e-15): unweighted G_g = I - H_gg with
@@ -2808,10 +2825,8 @@ def _compute_cr2_bm_vcov_and_dof(
             # Each cluster's influence first, then the square (see the CR1 kernel).
             influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
             vcov = influence.T @ influence
-        else:
-            vcov = None
         dof_vec = _cr2_bm_dof_inner(X, A_g_Xbi, cluster_idx, M_U, contrasts)
-        return vcov, dof_vec
+        return vcov, dof_vec, influence, unique_clusters
 
     # --- WEIGHTED PATH (clubSandwich WLS-CR2; dense per-cluster A_g) ---
     # S_W = sum_g X_g' diag(W_norm_g²) X_g (used for both vcov and DOF).
@@ -2847,8 +2862,6 @@ def _compute_cr2_bm_vcov_and_dof(
             cluster_scores[gi] = X[idx_g].T @ (W_norm[idx_g] * adjusted)
         influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
         vcov = influence.T @ influence
-    else:
-        vcov = None
 
     # --- Per-contrast Bell-McCaffrey cluster DOF (weighted: the full
     # clubSandwich P_array construction) ---
@@ -2862,7 +2875,7 @@ def _compute_cr2_bm_vcov_and_dof(
         contrasts,
         w_scale=w_scale,
     )
-    return vcov, dof_vec
+    return vcov, dof_vec, influence, unique_clusters
 
 
 def _compute_cr2_bm(

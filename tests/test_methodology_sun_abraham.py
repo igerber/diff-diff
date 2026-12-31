@@ -198,7 +198,8 @@ class TestSunAbrahamRParity:
         """
         from scipy import stats
 
-        sa = SunAbraham(vcov_type="hc2_bm")
+        # clubSandwich takes the shares as known
+        sa = SunAbraham(vcov_type="hc2_bm", cohort_shares="fixed")
         res = sa.fit(sa_panel, outcome="y", unit="unit", time="time", first_treat="first_treat")
 
         def _dof_from_p(t_stat, p_value, lo=2.0, hi=1e6):
@@ -251,7 +252,8 @@ class TestSunAbrahamRParity:
         Tests the IW-aggregated event-study coefficient (matches fixest's
         natural sunab() output), not the per-cohort coefficient.
         """
-        sa = SunAbraham(vcov_type="hc1")
+        # fixest takes the shares as known
+        sa = SunAbraham(vcov_type="hc1", cohort_shares="fixed")
         res = sa.fit(sa_panel, outcome="y", unit="unit", time="time", first_treat="first_treat")
         sa_se = float(res.event_study_effects[0]["se"])
         r_se = sa_golden["sunab_hc1_event_study_e0_se"]

@@ -380,11 +380,11 @@ and covariate-adjusted specifications.)
 - [x] Interaction-weighted event study effects (δ̂_e = Σ_g ŵ_{g,e} × δ̂_{g,e})
 - [x] IW weights match event-time sample shares (n_{g,e} / Σ_g n_{g,e})
 - [x] Overall ATT as weighted average of post-treatment effects
-- [x] Delta method SE for aggregated effects (Var = w' Σ w)
+- [x] SE of the averages: delta method (w' Σ w) plus the variance of the estimated cohort shares (Proposition 6)
 - [x] Cluster-robust SEs at unit level
 - [x] Reference period normalized to zero (e=-1 excluded from design matrix)
 - [x] R comparison: ATT matches `fixest::sunab()` within machine precision (<1e-11)
-- [x] R comparison: SE matches within 0.3% (small scale) / 0.1% (1k scale)
+- [x] R comparison: SE matches within 0.3% (small scale) / 0.1% (1k scale), with `cohort_shares="fixed"`
 - [x] R comparison: Event study effects correlation = 1.000000
 - [x] R comparison: Event study max diff < 1e-11
 - [x] Bootstrap inference (pairs bootstrap)
@@ -397,7 +397,7 @@ and covariate-adjusted specifications.)
 
 **R Comparison Results:**
 - Overall ATT matches within machine precision (diff < 1e-11 at both scales)
-- Cluster-robust SE matches within 0.3% (well within 1% threshold)
+- Cluster-robust SE matches within 0.3% (well within 1% threshold), with `cohort_shares="fixed"`
 - Event study effects match perfectly (correlation 1.0, max diff < 1e-11)
 - Validated at small (200 units) and 1k (1000 units) scales
 
@@ -441,6 +441,12 @@ and covariate-adjusted specifications.)
    Fixed by normalizing `np.inf` to `0` immediately after computing `_never_treated`.
    Same fix applied to `staggered.py` (`CallawaySantAnna`).
 
+8. **Variance of the estimated cohort shares (2026-12-31)** (`_sun_abraham_shares.py`):
+   The analytical and survey standard errors of the averages treated the cohort shares as known,
+   the second term of Proposition 6 only. With effects 1 and 3 the 95% interval of the overall ATT
+   covered in 73% of 300 simulated panels; it is 96% with the first term, as for
+   `CallawaySantAnna`. `cohort_shares="fixed"` gives the earlier numbers.
+
 **Outstanding Concerns:**
 - **Inference distribution**: Cohort-level p-values use t-distribution (via
   `LinearRegression.get_inference()`), while aggregated event study and overall ATT
@@ -454,6 +460,8 @@ and covariate-adjusted specifications.)
    when no post-treatment effects exist. R would error.
 2. **Normal distribution for aggregated inference**: Aggregated p-values use normal
    distribution (asymptotically equivalent). R uses t-distribution.
+3. **Cohort shares**: the default standard errors include the sampling variance of the shares;
+   `sunab` takes the shares as known (`cohort_shares="fixed"`).
 
 ---
 
@@ -1325,7 +1333,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] Wald noncentral-χ² form retained as paper-supported alternative (Propositions 1+3+4 all apply — convex ellipsoid acceptance region)
 - [x] Both forms produce form-consistent MDV via doubling + brentq bisection with 1000-cap non-convergence fallback
 - [x] Non-bootstrap CS adapter consumes full `event_study_vcov` sub-block (not diag)
-- [x] Non-bootstrap SA adapter consumes full `event_study_vcov` sub-block (W-matrix construction `event_study_vcov = W @ vcov_cohort @ W.T` added to `SunAbrahamResults`)
+- [x] Non-bootstrap SA adapter consumes full `event_study_vcov` sub-block (`event_study_vcov` on `SunAbrahamResults`: `W @ vcov_cohort @ W.T` plus the variance of the estimated cohort shares)
 - [x] Bootstrap CS/SA and replicate-weight survey paths fall through to `diag(ses^2)` (analytical VCV cleared to prevent mixing with bootstrap/replicate SE overrides)
 - [x] `_get_violation_weights('linear')` honors actual pre-period relative-time labels via `fit()` threading → reported MDV is in Roth's γ units on irregular and anticipation-shifted grids. On the TWFE event-study calendar container route (the removed `MultiPeriodDiDResults`'s successor), supported label types are numeric (`int` / `float` / `np.int64`) and `pandas.Period` / `pandas.Timestamp` / `np.datetime64`; **genuinely non-numeric labels** (string period IDs, unranked categoricals) emit an explicit `UserWarning` and fall through to the legacy count-based normalized direction (MDV is NOT in γ units in that case — re-fit with numeric labels)
 - [x] `PreTrendsPowerResults` persists fitted `violation_weights` + `pretest_form` + `nis_box_probability`; `power_at(M)` works for all four violation types on fresh fits

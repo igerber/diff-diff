@@ -2126,7 +2126,8 @@ def test_sun_abraham_normal_moves_cells_and_aggregates_together(monkeypatch):
             df, outcome="y", unit="unit", time="time", first_treat="first_treat"
         )
     _, tail_df = cap.snapshot()
-    assert len(tail_df) == 23, tail_df
+    # 15 cells, then each average, with the shares held fixed and with their variance added
+    assert len(tail_df) == 28, tail_df
     assert all(v is None for v in tail_df), (
         "every safe_inference call — cells included — must be normal-theory "
         f"under 'normal'; captured {tail_df}"

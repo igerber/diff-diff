@@ -474,6 +474,7 @@ SunAbraham(
     conley_kernel: str = "bartlett",              # "bartlett" | "uniform"
     conley_lag_cutoff: int | None = None,         # within-unit Bartlett max lag (0 = spatial-only)
     df_convention: str = "cluster",               # Analytical t/p/CI df for cells AND aggregates (aggregates share the cells' df): "cluster" (G-1; default), "residual", "normal" (z); survey/BM DOF keep precedence; the default changed in 4.0 from "residual"
+    cohort_shares: str = "estimated",             # SEs of the event-study rows and the overall ATT include the sampling variance of the cohort shares; "fixed" treats the shares as known, as fixest::sunab does (refused with n_bootstrap > 0 and replicate weights)
 )
 ```
 
@@ -1949,6 +1950,7 @@ Returned by `SunAbraham.fit()`.
 | `event_study_df` | `dict[int, float] | None` | Per-event-time df provenance (G-1 on plain clustered analytic fits under the default; the finite residual df under `df_convention="residual"`; None under bootstrap) |
 | `reference_period` | `float | None` | The reference relative period: `-1 - anticipation`, or the one fallback period every cohort shares when no cohort is observed there |
 | `reference_event_times` | `tuple | None` | The distinct relative periods the cohorts are normalized against; more than one entry means some cohort could not be normalized at `-1 - anticipation` and is normalized at its latest usable pre-treatment period (pre-trends power refuses such a fit) |
+| `cohort_shares` | `str | None` | `"estimated"` or `"fixed"`: whether the SEs include the sampling variance of the cohort shares; `"estimated"` under a bootstrap and replicate weights |
 
 **Methods:** `summary()`, `print_summary()`, `to_dataframe(level="event_study"|"cohort")` (the event-study level is the unified `EVENT_STUDY_SCHEMA` frame with the omitted reference period as a synthesized `is_reference` row)
 

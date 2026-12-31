@@ -2832,7 +2832,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
     cluster-robust inference. Auto-cluster fires at unit (or explicit
     `cluster=`); routes through full-dummy. R-parity matches
     `clubSandwich::vcovCR(..., type="CR2")` + `coef_test()$df_Satt` at
-    atol=1e-10.
+    atol=1e-10 (cohort effects; averages with `cohort_shares="fixed"`).
   - `"conley"` (spatial-HAC, Conley 1999): threaded through the
     within-transform saturated regression via `solve_ols` / `conley.py` —
     within-period-spatial-only (`conley_lag_cutoff=0`) and panel block-decomposed
@@ -2855,7 +2855,7 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   sample correction matches R's `lm()` interpretation at atol=1e-10.
   `hc1` stays on the within-transform path (cluster-robust HC1 doesn't
   depend on the hat matrix); matches `fixest::sunab()` event-study
-  aggregates closely (see deviation note below).
+  aggregates under `cohort_shares="fixed"` (see deviation note below).
 - **Note (Phase 1b aggregated BM contrast DOF):** Under
   `vcov_type="hc2_bm"`, the user-facing aggregated inference
   (`event_study_effects[e]['p_value']`/`['conf_int']`,
@@ -2868,7 +2868,9 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   per-contrast DOF threads into `safe_inference(..., df=<contrast_dof>)`.
   Matches `clubSandwich::Wald_test(constraints=matrix(c, 1),
   test="HTZ")$df_denom` at atol=1e-10 (pinned in
-  `tests/test_methodology_sun_abraham.py`). Cohort-level coefficients
+  `tests/test_methodology_sun_abraham.py`) with `cohort_shares="fixed"`; with
+  estimated shares it is combined with the degrees of freedom of the shares
+  (Note below). Cohort-level coefficients
   separately get per-coefficient BM DOF via
   `LinearRegression.get_inference()` inside `_fit_saturated_regression`.
   If the linalg helper fails (rank-deficient design, singular bread),
@@ -2901,7 +2903,8 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - **HC1 finite-sample correction (K_reference convergence, 3.9):** SA's
   clustered CR1 factor counts the absorbed unit + time FE via the
   `cluster_k_adjustment` increment (`K_reference = k_dm + 1 + rank(non-nested
-  FE | nested)`), matching `fixest::sunab(cluster=~unit)` — measured gap
+  FE | nested)`), matching `fixest::sunab(cluster=~unit)` with
+  `cohort_shares="fixed"` — measured gap
   ~5e-15 on the R-parity fixture (`tests/test_estimators_vcov_type.py`, the
   sunab gate). Historically `solve_ols` counted only the within-transformed
   design columns (`n / (n - k_dm)`), sitting ~1-2% below fixest on typical
@@ -2926,17 +2929,81 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   `vcov_type="hc1"` (default) for survey designs; the survey TSL
   machinery computes the design-aware SE on the within-transform path.
 - Delta method for aggregated coefficients
-- **Note (cohort shares held fixed):** the analytical SE of an interaction-weighted effect
-  (survey linearization included; replicate weights re-estimate the shares) treats the observed
-  cohort shares as known constants, as R's `fixest::sunab` does. This is not in general the
-  variance conditional on those shares: that reading needs the paper's setting, a saturated
-  regression and independent units. With clusters it can fail, because fixing the shares can also
-  fix which kinds of clusters are in the sample. Sun & Abraham (2021),
-  Proposition 6, adds a second variance term for the sampling error of the shares
-  (`delta' Sigma_f delta`); it is not included here (issue #979). It matters when effects differ strongly
-  between cohorts (effects of 0 and 10, 30 units per cohort: SE 0.013 at event time 0, against
-  0.667 with the bootstrap, which re-estimates the shares in every draw). Paper review:
-  `docs/methodology/papers/sun-abraham-2021-review.md`.
+- **Cohort shares in the standard errors.** The weights of an average are estimated: they are the
+  sample's shares of the treated rows. The standard errors of every event time and of the overall
+  ATT include their sampling variance (Sun & Abraham 2021, Proposition 6, first term) under the
+  default `cohort_shares="estimated"`. For an average over the cells `(g, e)` in `S`, with
+  `m_i,ge` the weight of unit `i`'s row in a cell (1, or its survey weight), `M` their sum and
+  `θ = Σ m_i,ge δ_ge / M` the estimate, unit `i` contributes
+  ```
+  q_i = Σ_{(g,e) in S} m_i,ge (δ_ge - θ) / M
+  ```
+  through the shares and `p` through the regression coefficients, `p` being the influence that the
+  variance type itself gives `w'δ` (so that `p` alone reproduces `w'Vw`). A unit draws its cohort
+  once, so its rows are summed before anything is squared. `N` is the number of units,
+  never-treated ones included, and `G` the number of clusters:
+
+  | Fit | Variance of an average |
+  |---|---|
+  | `hc1` or `hc2_bm` with clusters that hold whole units (the default) | `Σ_c (p_c + sqrt(G/(G-1)) q_c)²` |
+  | `cluster=` that splits units; `cluster=False`, `classical`, `hc2` | `w'Vw + N/(N-1) Σ_i q_i²` |
+  | `survey_design=`, PSUs that hold whole units | the design's variance of the row influences `p + q` |
+  | `survey_design=`, rows as PSUs or PSUs that split units | `w'Vw` + the design's variance of `q` with units as draws (Note below) |
+  | `conley` | `w'Vw` + `q_i` across units under the same spatial kernel (and `cluster=` product) |
+  | bootstrap, replicate weights | the shares are estimated again in every draw or replicate |
+
+  `event_study_vcov` has the same rule off the diagonal. The shares cannot matter for an average
+  of a single cell, or of one cohort whose units all have the same observed cells and a constant
+  weight: its numbers are those with fixed shares (a negative Conley variance excepted, see the
+  Note below). This is read off the data, with no tolerance on
+  the size of the effects. Cohort-level standard errors are not averages and do not change.
+  Paper review: `docs/methodology/papers/sun-abraham-2021-review.md`.
+- **Note (cohort shares beyond the paper):** for one event time with independent units the added part
+  is Proposition 6's first term times `N/(N-1)`. For averages over event times, missing rows,
+  covariates, clusters and survey designs the paper prints no variance; the formulas above are the
+  usual influence-function extension. Where `w'Vw` and the shares' variance are added, their
+  covariance is left out. It is zero in the paper's setting, where the regression errors have mean
+  zero given the cohorts and the observed rows; it is not when rows are missing in a way related
+  to the effects (6 to 8% of the variance in one such simulation).
+- **Note (size of the share variance):** simulated coverage of the 95% interval of the overall ATT,
+  300 panels each (periods 1 to 5, cohorts never / 3 / 4 with probabilities 0.4 / 0.4 / 0.2,
+  effects 1 and 3, noise SD 0.3; `tests/test_sun_abraham_cohort_shares.py` has the slow tests):
+
+  | Panel | `"fixed"` | `"estimated"` | `CallawaySantAnna` |
+  |---|---|---|---|
+  | 240 units | 73.0% | 96.0% | 96.0% |
+  | 240 units, 20% of the rows missing | 74.7% | 96.0% | not run |
+  | 60 clusters of 5 units | 68.0% | 95.0% | 95.0% |
+  | 60 clusters of 2 or 10 units, larger effects in large clusters | 82.7% | 93.0% | 93.0% |
+
+  With never-treated controls, a universal base, consecutive periods and no covariates,
+  `CallawaySantAnna` has the same variance but for the small-sample factors (tested at 1e-8).
+- **Note (hc2_bm degrees of freedom with estimated shares):** with `V_b = w'Vw`, `V_s` the shares'
+  variance on its own, `ν` the Bell-McCaffrey degrees of freedom of the contrast and
+  `a = V_b / (V_b + V_s)`, the reported degrees of freedom are `1 / (a²/ν + (1-a)²/(G-1))`, at most
+  `G - 1`. Where clusters split units, `N - 1` replaces `G - 1` in the formula and the cap is
+  `max(ν, min(G, N) - 1)`. This is a library choice with no paper source, and an approximation: it
+  weights the two parts and ignores their covariance, which the standard error includes. The cap
+  only widens intervals. A `ν` that is not finite still withholds the inference.
+- **Note (survey designs whose PSUs split units):** the share part sums `q` by unit within each
+  stratum and takes the spread between units there, at the sampling fraction of the design's own
+  PSUs. A stratum with a single PSU in the design adds nothing under `lonely_psu="remove"` and
+  `"certainty"`, however many units it holds, and the spread between its units under `"adjust"`,
+  at its sampling fraction too (a fully sampled stratum adds nothing).
+  A sampled stratum that holds a single unit has no spread between units: under every setting the
+  unit counts by its squared distance from the mean over all units, as `"adjust"` does for single
+  PSUs, because leaving it out would understate the standard error.
+- **Note (Conley and the shares):** the share part is computed by unit, because the kernel over rows
+  treats a unit's rows in different periods as unrelated when `conley_lag_cutoff=0`. A unit that
+  changes location counts where it was first observed, with a warning. A kernel can give a negative
+  variance; every average for which it does, also one of a single cell, then has NaN SE, t, p-value and CI and a NaN row in `event_study_vcov`, with
+  a warning. (`cohort_shares="fixed"` keeps the earlier rule, a standard error of 0.)
+- **Deviation from R:** `fixest::sunab` treats the shares as known constants.
+  `cohort_shares="fixed"` does the same and matches it; every comparison with `fixest` or
+  `clubSandwich` in this section holds for that setting. Fixed shares do not in general give the
+  variance conditional on the shares: that reading needs a saturated regression and independent
+  units. With clusters it can fail, because fixing the shares can also fix which kinds of clusters
+  are in the sample. `"fixed"` is refused with `n_bootstrap > 0` and with replicate weights.
 - Optional: Pairs bootstrap for robustness
 - **Note (bootstrap resampling unit):** `SunAbraham(cluster="c", n_bootstrap=...)` draws
   whole clusters of `c`, with replacement and in label order: as many as the sample has,
@@ -3083,7 +3150,8 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
 - [x] Cohort-specific effects recoverable from results
 - [x] Cluster-robust SEs with delta method for aggregates
 - [x] R comparison: ATT matches within machine precision (<1e-11)
-- [x] R comparison: SE matches within 0.3% (well within 1% threshold)
+- [x] R comparison: SE matches within 0.3% (well within 1% threshold), with `cohort_shares="fixed"`
+- [x] Sampling variance of the cohort shares in the SEs (Proposition 6)
 - [x] R comparison: Event study effects match perfectly (correlation 1.0)
 - [x] Survey design support (Phase 3): weighted within-transform, survey weights in LinearRegression with TSL vcov; bootstrap+survey supported (Phase 6) via Rao-Wu rescaled bootstrap (strata, PSU or FPC) or the pairs bootstrap (weights only).
 - **Note:** With `weight_type="fweight"` and an `fpc`, the bootstrap is not run: Rao-Wu counts the stored units, not the units the frequency weights stand for, so a census in the expanded population can look partially sampled. The fit warns and its bootstrap SE, p-value and CI are NaN (the estimates are unaffected). Without an `fpc` the draws run: a stored unit is one resampling unit whatever its frequency, as in the analytical survey variance, and the rescaled weights, which are not counts, enter the refits as `pweight` (same coefficients).
@@ -8292,7 +8360,7 @@ Violation types:
 - **Note (deviation from paper — diagonal pre-period VCV fallback, bootstrap-only after PR-B):** Roth (2022)'s power and bias objects operate on the full pre-period covariance block Σ_22. After PR-B 2026-05-17, the shipped `compute_pretrends_power` adapter consumes full Σ_22 on the non-bootstrap paths for ALL three natively supported result types (and, since row M-024, on admitted CS-/StackedDiD-sourced `aggregate('event_study')` containers carrying `vcov` — StackedDiD persists its ES VCV in every inference mode, so Stacked containers always take the full-Σ_22 tier):
   - the TWFE event-study calendar `EventStudyResults` container (the removed `MultiPeriodDiDResults`'s successor since 4.0): full pre-period sub-block from the container's `vcov` / `vcov_index`; diag fallback only when the container carries no `vcov`.
   - `CallawaySantAnnaResults`: full `event_study_vcov` sub-block (the matrix is persisted at `staggered_results.py:126-128`). On bootstrap fits it is the covariance of the event-study bootstrap draws, whose diagonal is the bootstrap SEs squared (CallawaySantAnna bootstrap event-study covariance Note); fits where none is stored (`n_bootstrap` at or below the number of event times, replicate weights) fall through to `diag(ses^2)`.
-  - `SunAbrahamResults`: full `event_study_vcov` sub-block on non-bootstrap fits, constructed in `sun_abraham.py` via `W @ vcov_cohort @ W.T` where W is the cohort-aggregation matrix (PR-B Step 3 SA extension), taken over the cells with a finite effect: the rows and columns of pooled periods that contain an unidentified cell are NaN and the remaining block is unchanged. Bootstrap SA fits and replicate-weight survey fits clear `event_study_vcov` to prevent mixing the analytical VCV with bootstrap / replicate SEs, so they fall through to `diag(ses^2)`.
+  - `SunAbrahamResults`: full `event_study_vcov` sub-block on non-bootstrap fits, `W @ vcov_cohort @ W.T` with W the cohort-aggregation matrix, plus the variance of the estimated cohort shares (SunAbraham, "Cohort shares in the standard errors"; `cohort_shares="fixed"` leaves it out), taken over the cells with a finite effect: the rows and columns of pooled periods that contain an unidentified cell are NaN and the remaining block is unchanged. Bootstrap SA fits and replicate-weight survey fits clear `event_study_vcov` to prevent mixing the analytical VCV with bootstrap / replicate SEs, so they fall through to `diag(ses^2)`.
 
   The diag-fallback path is therefore reserved for cases where the analytical VCV is genuinely unavailable (bootstrap SA fits, bootstrap CS fits with `n_bootstrap` at or below the number of event times, replicate-weight survey fits, a calendar container without `vcov`). In those cases dropping off-diagonals is documented as a non-paper approximation — not provably conservative, since the direction of the discrepancy with the full-Σ_22 calc depends on the sign and magnitude of the dropped correlations. See `docs/methodology/papers/roth-2022-review.md` for the full derivation.
 
@@ -8700,10 +8768,10 @@ size record       the candidate's two size checks and their cause, kept on the s
 
   | Cell | Selection effect (SE) | Effect - 1.96 SE | Chosen candidate's realized power | Picks (no pick) | Random-units verdict changed by the rerun |
   |---|---|---|---|---|---|
-  | S1 (AR 0.3) | -2.3pp (1.2) | -4.6pp | 67.7% | 100 (0) | 16 |
-  | S4 (unit trends) | -1.0pp (1.1) | -3.1pp | 75.0% | 100 (0) | 24 |
+  | S1 (AR 0.3) | -2.7pp (1.3) | -5.2pp | 67.2% | 100 (0) | 16 |
+  | S4 (unit trends) | -0.9pp (1.1) | -3.04pp | 75.1% | 100 (0) | 24 |
 
-  Both studies set the same limit in advance: effect - 1.96 SE at least -3pp. The one-period cells meet it; **both rollout cells miss it**. In S1 the effect is about two standard errors below zero, in S4 it is not distinguishable from zero. The limit is kept as it was set and the miss is reported. `_DATES_SELECTION_PP` is therefore 5, the larger of the two studies' values, and the warning quotes it for every lock of declared units: the studies differ in window length and candidates as well as in the number of waves, so the difference cannot be put down to the waves. The minimum detectable effect is not corrected for the choice, because the size of the effect depends on the data and on the candidates compared. A user can avoid it by fixing the estimator before looking at the results, and should otherwise read the chosen candidate's minimum detectable effect as slightly optimistic. The rerun repeated the placebo dates on every history here too.
+  Both studies set the same limit in advance: effect - 1.96 SE at least -3pp. The one-period cells meet it; **both rollout cells miss it**. In S1 the effect is about two standard errors below zero, in S4 it is not distinguishable from zero. The limit is kept as it was set and the miss is reported. `_DATES_SELECTION_PP` is therefore 6 (5 until `SunAbraham`'s standard errors included the variance of the cohort shares), the larger of the two studies' values, and the warning quotes it for every lock of declared units: the studies differ in window length and candidates as well as in the number of waves, so the difference cannot be put down to the waves. The minimum detectable effect is not corrected for the choice, because the size of the effect depends on the data and on the candidates compared. A user can avoid it by fixing the estimator before looking at the results, and should otherwise read the chosen candidate's minimum detectable effect as slightly optimistic. The rerun repeated the placebo dates on every history here too.
 - **Note (cohort codes):** never-treated units are coded `0` or `+inf` in the `first_treat` column. `diagnose_design`, `lock(data=...)`, `DesignLock.fit` and `DesignLock.reconcile` read the time and `first_treat` columns through the shared input check the estimators use (input contract IC-10 to IC-13, IC-15 and IC-19; IC-14, unevenly spaced periods, is left to each candidate's own fit, see Note (balanced panels)): labels must be whole numbers below `2**53` in magnitude, the calendar has no missing or infinite value, and a missing, `-inf` or negative cohort code is refused, so is a `bool` column, and an `object` column of whole numbers is read as numbers. The first three refuse such labels, under their own names, and `reconcile` reports them as deviations of the timing items (`n_treated`, `n_cohorts`, `n_post_by_cohort`, and `treated_units` and `n_pre` for declared units), with the check's message, in both assignment modes. The design stage reads the columns without fitting a cohort estimator on them, so it applies the check itself; it refuses negative codes everywhere, including for the estimators that accept them (`negative_cohorts` is not passed). `reconcile` and `fit` then read the converted frame, so the timing items count the periods the estimator sees (a `float32` calendar is widened to `float64` first). The treatment/post path of `DifferenceInDifferences` and `TwoWayFixedEffects` locks keeps its own reading: those estimators apply no label clauses, and ordered-categorical and text calendars are accepted there. A calendar the shared check accepts (a `float16`, encoded Arrow or `object` column of whole numbers) is still read through it there, as the diagnosis read it; `reconcile` reads both the analysis calendar and the lock's own calendar column (which the fingerprint reads) the same way, on every path, so that windowing, the fingerprint and the remaining checks can take their rows. A calendar the check refuses keeps its values (a run-end-encoded column is decoded first, whatever its value type, as Note (declared lock: window and fingerprint) states, and a `float16` one widened, without changing a value); with `first_treat` the refusal of the analysis calendar or of the cohort column is reported on the timing items, while the treatment/post path, which applies no label clauses, uses such a calendar as given. A `0` code on a calendar with labels below `0` is refused or reported the same way, on the whole frame: the estimator sees only the locked window, where every label can be positive. The diagnosis itself runs on such a calendar: its placebo frames, which mark controls `0`, shift every label so that the first period is `0`, and the estimates depend on label differences only.
 - **Note (declared lock: window and fingerprint):** a library choice. Each placebo fit of declared treated units used a window of `n_pre` periods before the adoption and `n_post` from it, so the locked analysis is that window around the real adoption, with the declared units treated and every other unit a control. `DesignLock.fit` keeps it, by position among the sorted periods of the data (as the diagnosis does), and warns with the periods kept and the counts left out on each side; an analyst who wants another window fits the estimator directly and `reconcile` reports the deviation. `reconcile` reads the frame that was fitted. Because that frame holds only some of the diagnosed periods (or none), the lock keeps one fingerprint per diagnosed period, computed from the same frame and columns as `data_sha256`, and `data_sha256` compares the digest of the fingerprints of the diagnosed periods the data holds (its locked value is therefore not the lock's own `data_sha256`). Those periods must be consecutive periods of the diagnosed panel: with a period missing between them the row deviates, since otherwise dropping a diagnosed period inside the window would go unseen. With no diagnosed period in the data the check is not run. The outcome of the rows being fingerprinted is first converted to `float64` by the library's outcome rule (input contract IC-01 to IC-03), so an outcome every estimator fits identically (integers, `bool`, Sparse or nullable dtypes, exact `Fraction` values) matches, and one an estimator refuses (numeric strings, `Decimal`, a value `float64` cannot hold, a missing value in a diagnosed period) makes the check deviate; this applies to the fingerprint of every lock, and `lock` refuses such `data`. Columns in non-native byte order (a big-endian `float64` outcome) are converted to native order, exactly, before any rows are taken, by `lock`, `reconcile` and `fit`, since pandas cannot select rows of such a column; a run-end-encoded Arrow outcome (input contract IC-01) is decoded to its plain Arrow type, without converting its values, before `diagnose_design`, `lock`, `reconcile` and `fit` take its rows (Arrow has no row selection for that encoding); exactness and finiteness are then checked on the rows kept, as for a dense column. Every other run-end-encoded column (a covariate, an identifier, the calendar) is decoded before any rows are taken, whatever its value type and without converting a value, although the contract covers the encoding of the outcome only; a column of floats becomes the NumPy column of the same type, a missing value becoming NaN (the fingerprint encodes NaN and Arrow's null alike, as missing), a column of integers or booleans with no missing value becomes the NumPy column of the same type, and any other column (text, or integers or booleans with a missing value) keeps its plain Arrow type, so a fit on the encoded frame is the fit on the frame with each column stored as decoded: otherwise the window `fit` takes would raise and `reconcile`'s `data_sha256` would deviate on unchanged data (`reconcile` decodes only the columns it reads: the locked outcome, the unit, calendar, cohort, treatment and post columns of the analysis, the lock's calendar, and the fingerprinted columns once the fingerprint is taken). A column the installed pyarrow cannot decode (a nested encoding, or a value type without a decoding kernel, such as `string_view` on some versions) is left as it is, and a step that takes its rows fails as before. An outcome that cannot be decoded (a nested encoding, a non-numeric value type) makes `diagnose_design`, `lock` and `fit` raise and `reconcile`'s `data_sha256` deviate. An analysis that shares no period with the diagnosis is not asked for the diagnosed panel's other columns. A `post` column that returns to 0 after its first 1 is a deviation in `reconcile` and refused by `fit`.
 - **Note (binary status):** `reconcile` returns `match` or `deviates` and does not grade the size of a deviation; any checked item that differs gives `deviates`. `match` covers the checks that were run only: it does not certify aspects of the analysis data that are not listed, and items whose inputs were not passed are `not_checked` (the summary shows their count next to the status). The lock does not record when it was made, so `match` does not establish that the design was fixed before the outcomes were seen; that depends on when the lock file was saved or registered.

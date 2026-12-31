@@ -43,6 +43,9 @@ groups:
     # more importantly, the whole staggered methodology would otherwise live
     # in a module with no path to REGISTRY.md.
     - diff_diff/_staggered_triple_diff_engine.py
+  sun_abraham:
+    - diff_diff/sun_abraham.py
+    - diff_diff/_sun_abraham_shares.py
   trop:
     - diff_diff/trop.py
     - diff_diff/trop_global.py

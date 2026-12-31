@@ -211,9 +211,9 @@ _UNITS_BOUND_FACTOR = 2.0
 # same placebo dates can overstate the chosen one's realized power, in
 # percentage points: the largest upper 95% bound across the cells of
 # benchmarks/python/placebo_dates_lock.py (one adoption period, 2 points) and
-# benchmarks/python/placebo_dates_rollout.py (two, 5 points). The lock's rerun
+# benchmarks/python/placebo_dates_rollout.py (two, 6 points). The lock's rerun
 # cannot redraw the dates, so its warning quotes this figure.
-_DATES_SELECTION_PP = 5
+_DATES_SELECTION_PP = 6
 # DesignLock fields that only a lock of declared treated units has. They are
 # None otherwise, and left out of the lock's JSON and digest when None, so a
 # lock of random assignment keeps the schema-1.0 keys.

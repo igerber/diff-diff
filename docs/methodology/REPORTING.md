@@ -678,7 +678,8 @@ what is reconciled.
   sub-block when it is available — CS fits (`staggered_results.py`
   populates the matrix; on bootstrap fits it is the covariance of the
   event-study bootstrap draws), non-bootstrap SA
-  fits (`sun_abraham.py` builds it via `W @ vcov_cohort @ W.T`), and
+  fits (the covariance of the averages, with the variance of the estimated cohort
+  shares unless `cohort_shares="fixed"`), and
   admitted CS-/DMLDiD-/Stacked-sourced `aggregate('event_study')` containers
   carrying `vcov` (row M-024; StackedDiD persists its ES VCV in every
   inference mode, so Stacked containers always take this tier). The
