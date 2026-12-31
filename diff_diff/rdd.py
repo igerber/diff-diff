@@ -1030,28 +1030,26 @@ class RegressionDiscontinuity(BaseEstimator):
                 b_r = h_r / rho
 
         # --- Estimation (port validates h/b finite and positive) ---
-        # A first stage of zero gives inf and nan, which the warning below explains.
-        with np.errstate(invalid="ignore"):
-            fit = rdrobust_fit(
-                y,
-                x,
-                c,
-                h_l,
-                h_r,
-                b_l,
-                b_r,
-                p=p,
-                q=q,
-                kernel=kernel,
-                vce=self.vcov_type,
-                nnmatch=int(self.nnmatch),
-                t=t,
-                covs=z,
-                covs_drop=bool(self.covs_drop),
-                # The estimator owns the degeneracy warning (with column
-                # names) - same plumbing pattern as warn_masspoints.
-                warn_covs_degenerate=False,
-            )
+        fit = rdrobust_fit(
+            y,
+            x,
+            c,
+            h_l,
+            h_r,
+            b_l,
+            b_r,
+            p=p,
+            q=q,
+            kernel=kernel,
+            vce=self.vcov_type,
+            nnmatch=int(self.nnmatch),
+            t=t,
+            covs=z,
+            covs_drop=bool(self.covs_drop),
+            # The estimator owns the degeneracy warning (with column
+            # names) - same plumbing pattern as warn_masspoints.
+            warn_covs_degenerate=False,
+        )
 
         # --- Degenerate covariate adjustment warning (estimator-level,
         # with column names; deviation from R, which silently inverts a

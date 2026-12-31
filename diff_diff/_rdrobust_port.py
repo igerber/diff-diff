@@ -1790,6 +1790,8 @@ def rdrobust_fit(
             s_ratio = np.array([inv_tT, -ratio2])  # rdrobust.R:716
             # Extended variance delta vector (rdrobust.R:722).
             s_V = np.concatenate([s_ratio, -inv_tT * gamma_p[:, 0] + ratio2 * gamma_p[:, 1]])
+        if tau_T_cl == 0.0:  # no ratio: NaN, not inf times 0 with NumPy's warnings
+            s_ratio[:] = s_V[:] = np.nan
         B_F = np.array([tau_Y_cl - tau_Y_bc, tau_T_cl - tau_T_bc])  # :712
         tau_bc = float(tau_cl - s_ratio @ B_F)  # rdrobust.R:717
         sV_T = np.concatenate([[0.0, 1.0], -gamma_p[:, 1]])  # rdrobust.R:690
@@ -1873,6 +1875,8 @@ def rdrobust_fit(
                 float(-(np.float64(tau_Y_cl) / np.float64(tau_T_cl) ** 2)),
             ]
         )
+    if tau_T_cl == 0.0:  # no ratio: NaN, not inf times 0 with NumPy's warnings
+        s_Y[:] = np.nan
     B_F = np.array([tau_Y_cl - tau_Y_bc, tau_T_cl - tau_T_bc])  # rdrobust.R:641
     tau_bc = float(tau_cl - s_Y @ B_F)  # rdrobust.R:642 (linearized)
     sV_T = np.array([0.0, 1.0])  # rdrobust.R:643
