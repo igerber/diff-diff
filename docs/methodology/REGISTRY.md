@@ -77,7 +77,7 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   ratio are not.
   It also holds for `WooldridgeDiD(method="poisson")`, whose effects are differences of
   means. The logit link is excluded, since its outcome is binary. Known
-  breaches (absolute solver, bisection and demeaning tolerances) are tracked in #1218.
+  breaches (absolute demeaning and bisection tolerances) are tracked in #1083.
 - **Convention: units and level of a covariate.** Where a covariate enters a fit linearly,
   or in a logit or Poisson model with an intercept, and the effect is identified,
   multiplying the covariate by a nonzero constant or adding a constant to it should leave
@@ -2923,11 +2923,13 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   `vcov_type="hc1"` (default) for survey designs; the survey TSL
   machinery computes the design-aware SE on the within-transform path.
 - Delta method for aggregated coefficients
-- **Note (cohort shares held fixed):** the analytical SE of an interaction-weighted effect is
-  conditional on the observed cohort shares, as in R's `fixest::sunab`. The
-  sampling variance of the shares is not included. It matters when effects differ strongly
+- **Note (cohort shares held fixed):** the analytical SE of an interaction-weighted effect
+  (survey linearization included; replicate weights re-estimate the shares) is conditional on the observed cohort shares, as in R's `fixest::sunab`. Sun & Abraham (2021),
+  Proposition 6, adds a second variance term for the sampling error of the shares
+  (`delta' Sigma_f delta`); it is not included here (issue #979). It matters when effects differ strongly
   between cohorts (effects of 0 and 10, 30 units per cohort: SE 0.013 at event time 0, against
-  0.667 with the bootstrap, which re-estimates the shares in every draw).
+  0.667 with the bootstrap, which re-estimates the shares in every draw). Paper review:
+  `docs/methodology/papers/sun-abraham-2021-review.md`.
 - Optional: Pairs bootstrap for robustness
 - **Note (bootstrap resampling unit):** `SunAbraham(cluster="c", n_bootstrap=...)` draws
   whole clusters of `c`, with replacement and in label order: as many as the sample has,
