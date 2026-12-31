@@ -2232,6 +2232,66 @@ def _compute_flci(
     return ci_lb, ci_ub
 
 
+# Gauss-Legendre rule on [0, 1] for the folded noncentral t probability.
+_GL_NODES, _GL_WEIGHTS = np.polynomial.legendre.leggauss(100)
+_GL_NODES = (_GL_NODES + 1.0) / 2.0
+_GL_WEIGHTS = _GL_WEIGHTS / 2.0
+
+
+def _folded_nct_cv(t: float, alpha: float, df: float) -> float:
+    """Critical value ``c`` with ``P(|T| > c) = alpha`` for ``T ~ nct(df, t)``, ``t > 0``.
+
+    ``T = Y / S`` with ``Y ~ N(t, 1)`` and ``S^2 ~ chi2(df) / df`` independent, so
+    ``P(|T| > c)`` is the integral of the density of ``|Y|`` times ``P(S < |Y| / c)``.
+    ``scipy.stats.nct`` is not used: in its far tails it returns NaN or raises.
+    Returns NaN with a warning if the value cannot be computed.
+    """
+    from scipy.special import gammainc, gammainccinv, gammaincinv, ndtr, ndtri
+
+    def s_quantile(p: float) -> float:
+        return float(np.sqrt(2.0 * gammaincinv(df / 2.0, p) / df))
+
+    # Range of S and half-width of the range of Y - t: what lies outside is below 1e-16 alpha.
+    tail = 1e-17 * alpha
+    s_min = s_quantile(tail)
+    s_max = float(np.sqrt(2.0 * gammainccinv(df / 2.0, tail) / df))
+    width = -float(ndtri(tail))
+
+    def excess(log_c: float) -> float:
+        # In u = y - t, because t + u loses the digits of u when t is large.
+        c = np.exp(log_c)
+        a = max(-t, -width, c * s_min - t)
+        b = max(a, min(width, c * s_max - t))
+        u = a + (b - a) * _GL_NODES
+        density = (np.exp(-0.5 * u**2) + np.exp(-0.5 * (u + 2.0 * t) ** 2)) / np.sqrt(2 * np.pi)
+        below = gammainc(df / 2.0, 0.5 * df * ((t + u) / c) ** 2)
+        inner = (b - a) * float(_GL_WEIGHTS @ (density * below))
+        return inner + float(ndtr(-b) + ndtr(-b - 2.0 * t)) - alpha
+
+    with np.errstate(all="ignore"):
+        # |Y| > k and S < q, each with probability sqrt(alpha), give |T| > k / q, so
+        # c >= k / q. If each has probability alpha / 2, one of them must hold when
+        # |T| > k / q, so c <= k / q. The normal quantiles bound k; 0.1% is for rounding.
+        root = np.sqrt(alpha)
+        lower = 0.999 * max(t - ndtri(root), -ndtri(root / 2.0)) / s_quantile(root)
+        upper = 1.001 * (t - ndtri(alpha / 4.0)) / s_quantile(alpha / 2.0)
+        if 0.0 < lower < upper < np.inf:
+            lo, hi = float(np.log(lower)), float(np.log(upper))
+            if excess(lo) > 0.0 > excess(hi):
+                log_c = optimize.brentq(excess, lo, hi, xtol=1e-12)
+                if abs(excess(log_c)) < 1e-6 * alpha:
+                    return float(np.exp(log_c))
+
+    warnings.warn(
+        f"The critical value of the smoothness interval could not be computed "
+        f"(degrees of freedom {df:g}, ratio of maximum bias to standard error {t:g}). "
+        f"The interval is NaN.",
+        UserWarning,
+        stacklevel=2,
+    )
+    return float("nan")
+
+
 def _cv_alpha(t: float, alpha: float, df: Optional[float] = None) -> float:
     """
     Compute the (1-alpha) quantile of the folded distribution |X|.
@@ -2268,21 +2328,7 @@ def _cv_alpha(t: float, alpha: float, df: Optional[float] = None) -> float:
         return float("nan")
 
     if df is not None and df > 0:
-        # Folded non-central t: P(|nct(df,t)| <= x) = F(x;df,t) - F(-x;df,t)
-        from scipy.stats import nct as nct_dist
-
-        x = nct_dist.ppf(1 - alpha / 2, df, t) + 1.0  # generous start
-        for _ in range(30):
-            f = nct_dist.cdf(x, df, t) - nct_dist.cdf(-x, df, t) - target
-            fprime = nct_dist.pdf(x, df, t) + nct_dist.pdf(-x, df, t)
-            if fprime < 1e-15:
-                break
-            x_new = x - f / fprime
-            x_new = max(x_new, 0.0)
-            if abs(x_new - x) < 1e-10:
-                break
-            x = x_new
-        return x
+        return _folded_nct_cv(t, alpha, df) if t != 0 else _get_critical_value(alpha, df)
 
     # Folded normal: P(|N(t,1)| <= x) = Phi(x-t) - Phi(-x-t)
     x = norm.ppf(1 - alpha / 2) + t
@@ -2629,7 +2675,10 @@ def _flci_optimal_h(
                 continue
             w, bias_unit, ok = _flci_min_bias_given_h(P, h, x0_w=seed)
             if ok and np.isfinite(bias_unit):
-                vals[i] = _cv_alpha(M * bias_unit / h, alpha, df=df) * h
+                cv = _cv_alpha(M * bias_unit / h, alpha, df=df)
+                if np.isnan(cv):
+                    return float("nan")
+                vals[i] = cv * h
                 seed = w
         gi = int(np.argmin(vals))
         if not np.isfinite(vals[gi]):
