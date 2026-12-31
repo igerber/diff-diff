@@ -5374,10 +5374,11 @@ class LinearRegression:
         alpha : float, optional
             Significance level for CI. Defaults to instance-level alpha.
         df : int, optional
-            Degrees of freedom. Defaults to the ``df_convention``-resolved
-            df: ``G - 1`` on clustered fits under the default ``"cluster"``,
-            the fitted residual df (n - k - df_adjustment) otherwise.
-            Set to None explicitly to use normal distribution instead of t.
+            Override the fitted degrees of freedom. By default, a survey fit
+            uses its design df. With zero design df the coefficient and SE
+            are retained, but t-statistic, p-value and interval are NaN.
+            Otherwise the fit uses per-coefficient Bell-McCaffrey df where
+            available, then the ``df_convention``-resolved df.
 
         Returns
         -------
@@ -5421,7 +5422,11 @@ class LinearRegression:
         """Inference for several coefficients, rounding-level SEs withheld, one warning."""
         results = []
         for index in indices:
-            results.append(self._computed_inference(index, alpha, df, stacklevel + 1))
+            results.append(
+                self._computed_inference(
+                    index, alpha, df, stacklevel + 1, warn_survey_df=not results
+                )
+            )
         screen = self._rounding_screen()
         defined = [i for i, r in enumerate(results) if np.isfinite(r.p_value)]
         ses = screen.se(
@@ -5444,6 +5449,8 @@ class LinearRegression:
         alpha: Optional[float] = None,
         df: Optional[int] = None,
         stacklevel: int = 2,
+        *,
+        warn_survey_df: bool = True,
     ) -> InferenceResult:
         """:meth:`get_inference` before the rounding rule, for estimators with their own."""
         self._check_fitted()
@@ -5543,15 +5550,20 @@ class LinearRegression:
         else:
             effective_df = self.df_
 
-        # Warn if df is non-positive and fall back to normal distribution
-        # (skip for replicate designs — df=0 is intentional for NaN inference)
+        # Pass zero design df through to safe_inference even when the
+        # caller supplies that same zero. Replicate df has its own warning.
         _is_replicate = (
             hasattr(self, "survey_design")
             and self.survey_design is not None
             and hasattr(self.survey_design, "uses_replicate_variance")
             and self.survey_design.uses_replicate_variance
         )
-        if effective_df is not None and effective_df <= 0 and not _is_replicate:
+        if effective_df == 0 and self.survey_df_ == 0 and not _is_replicate:
+            if warn_survey_df:
+                from diff_diff.survey import _warn_zero_survey_df
+
+                _warn_zero_survey_df("LinearRegression", stacklevel=stacklevel + 1)
+        elif effective_df is not None and effective_df <= 0 and not _is_replicate:
             warnings.warn(
                 f"Degrees of freedom is non-positive (df={effective_df}). "
                 "Using normal distribution instead of t-distribution for inference.",
@@ -5590,9 +5602,7 @@ class LinearRegression:
         alpha : float, optional
             Significance level for CIs. Defaults to instance-level alpha.
         df : int, optional
-            Degrees of freedom. Defaults to the ``df_convention``-resolved df
-            (``G - 1`` on clustered fits under the default ``"cluster"``, the
-            fitted residual df otherwise).
+            Override the fitted degrees of freedom, as in :meth:`get_inference`.
 
         Returns
         -------
@@ -5623,9 +5633,7 @@ class LinearRegression:
         alpha : float, optional
             Significance level for CIs. Defaults to instance-level alpha.
         df : int, optional
-            Degrees of freedom. Defaults to the ``df_convention``-resolved df
-            (``G - 1`` on clustered fits under the default ``"cluster"``, the
-            fitted residual df otherwise).
+            Override the fitted degrees of freedom, as in :meth:`get_inference`.
 
         Returns
         -------

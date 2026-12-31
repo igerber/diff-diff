@@ -2031,6 +2031,14 @@ class WooldridgeDiD(BaseEstimator):
             labels=(time, first_treat),
             key_columns=(unit, time),
             unit=unit,
+            covariates=_input_boundary.joined_names(exovar, xtvar, xgvar),
+            level_note=(
+                "With demean_covariates=False the effects are those at a covariate value of 0, "
+                "so a shift changes which value that is."
+                if self.method == "ols" and not self.demean_covariates
+                else ""
+            ),
+            survey_design=survey_design,
         )
 
         df = data.copy()

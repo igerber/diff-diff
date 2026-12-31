@@ -473,6 +473,10 @@ Use :class:`~diff_diff.EfficientDiD` when:
 - You want tighter confidence intervals than Callaway-Sant'Anna
 - You need a formal efficiency benchmark for comparing estimators
 
+When pre-treatment periods are numerous relative to a cohort's size,
+PT-All can give misleadingly narrow intervals even with the multiplier
+bootstrap. Consider ``pt_assumption="post"`` to use one baseline per cohort.
+
 .. note::
 
    EfficientDiD supports covariate adjustment via a doubly-robust path with
