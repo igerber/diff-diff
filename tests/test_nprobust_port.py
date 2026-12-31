@@ -959,6 +959,28 @@ class TestBetweenClusterResiduals:
             here.estimate_bias_corrected, rel=1e-9
         )
 
+    def test_origin_does_not_matter_for_a_tight_grid(self):
+        """The shift is exact, so all dose differences stay as they are."""
+        from diff_diff.local_linear import bias_corrected_local_linear
+
+        grid = np.arange(100)
+        dose = np.r_[grid / 32768, np.ones(4901)]
+        cluster = np.r_[grid // 5, np.full(4901, 20)]
+        h = 100 / 32768
+        here, there = (
+            bias_corrected_local_linear(
+                dose + shift,
+                10.0 + cluster,
+                boundary=shift,
+                kernel="uniform",
+                h=h,
+                b=h,
+                cluster=cluster,
+            ).se_robust
+            for shift in (0.0, 2e10)
+        )
+        assert there == pytest.approx(here, rel=1e-9)
+
     def test_doses_that_differ_by_rounding_only_count_as_equal(self):
         """Their distances to other doses round to the same value, so they would be ties there."""
         rng = np.random.default_rng(0)
