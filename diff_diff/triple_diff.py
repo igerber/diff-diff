@@ -512,6 +512,8 @@ class TripleDifference(
             labels=(time, first_treat) if staggered else (),
             # The 2x2x2 cells are grouped by these columns (IC-07).
             key_columns=() if staggered else (group, partition, post),
+            covariates=covariates,
+            survey_design=survey_design,
         )
 
         if staggered:

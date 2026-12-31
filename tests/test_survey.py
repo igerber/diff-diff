@@ -3055,50 +3055,143 @@ class TestRound11Fixes:
         # Should succeed without error
         assert np.isfinite(result.att)
 
-    def test_twfe_event_study_nonpositive_df_fallback(self):
-        """The TWFE event-study mode with df=0 falls back to the normal distribution."""
-        np.random.seed(42)
-        n = 40
-        # 4 strata, 1 PSU per stratum → n_PSU=4, n_strata=4, df_survey=0
-        strata = np.repeat([0, 1, 2, 3], 10)
-        psu = strata.copy()  # 1 PSU per stratum → singleton strata
-        df = pd.DataFrame(
-            {
-                "outcome": np.random.randn(n),
-                "treated": np.array([1] * 20 + [0] * 20),
-                "time": np.tile([0, 1, 2, 3], 10),
-                "w": np.ones(n),
-                "strat": strata,
-                "cluster": psu,
-            }
-        )
-        sd = SurveyDesign(
-            weights="w",
-            weight_type="pweight",
-            strata="strat",
-            psu="cluster",
-            lonely_psu="adjust",
-        )
-        es = TwoWayFixedEffects()
-        with pytest.warns(UserWarning, match="non-positive"):
-            result = es.fit(
-                df,
-                outcome="outcome",
+
+class TestSurveyDegreesOfFreedom:
+    """One school per stratum gives positive adjusted SEs but no inference (#1400)."""
+
+    @pytest.fixture
+    def schools(self):
+        rng = np.random.default_rng(0)
+        rows = []
+        for g in range(8):
+            shock = 0.5 * rng.normal(size=5)
+            for i in range(12):
+                a = rng.normal()
+                for t in range(1, 6):
+                    y = a + 0.1 * t + shock[t - 1] + rng.normal()
+                    rows.append((g * 12 + i, t, g, g % 2, 1.0 + g % 3, y))
+        return pd.DataFrame(rows, columns=["unit", "time", "school", "treated", "w", "y"])
+
+    @pytest.fixture(params=["school", None], ids=["zero-df", "positive-df"])
+    def design(self, request):
+        return SurveyDesign(weights="w", strata=request.param, psu="school", lonely_psu="adjust")
+
+    @staticmethod
+    def _check_warning(caught, df):
+        messages = [str(w.message) for w in caught]
+        assert not any("Using normal distribution" in msg for msg in messages)
+        withheld = [msg for msg in messages if "zero degrees of freedom" in msg]
+        assert len(withheld) == (1 if df == 0 else 0)
+        if withheld:
+            assert "NaN" in withheld[0]
+
+    @staticmethod
+    def _check_inference(estimate, se, t_stat, p_value, conf_int, df):
+        from scipy.stats import t
+
+        # assert_nan_inference requires an invalid SE. Here the SE must stay positive.
+        assert np.isfinite(estimate) and np.isfinite(se) and se > 0
+        if df == 0:
+            assert np.isnan([t_stat, p_value, *conf_int]).all()
+        else:
+            assert t_stat == pytest.approx(estimate / se)
+            assert p_value == pytest.approx(2 * t.sf(abs(t_stat), df))
+            np.testing.assert_allclose(conf_int, estimate + t.ppf([0.025, 0.975], df) * se)
+
+    def _check_events(self, result, df):
+        table = result.to_dataframe()
+        rows = table[~table["is_reference"]]
+        assert not rows.empty
+        for row in rows.itertuples():
+            bounds = (row.conf_int_lower, row.conf_int_upper)
+            self._check_inference(row.att, row.se, row.t_stat, row.p_value, bounds, df)
+        if df == 0:
+            assert rows["df"].isna().all()
+        else:
+            assert (rows["df"] == df).all()
+
+    @pytest.mark.parametrize("spec", ["within", "pooled"])
+    def test_twfe_event_study(self, schools, design, spec):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = TwoWayFixedEffects().fit(
+                schools,
+                outcome="y",
                 treatment="treated",
                 time="time",
+                unit="unit",
                 event_study=True,
-                spec="pooled",
-                post_periods=[2, 3],
-                survey_design=sd,
+                spec=spec,
+                post_periods=[4, 5],
+                reference_period=3,
+                survey_design=design,
             )
-        # Period effects with finite SE > 0 should have finite p-values
-        # (normal distribution fallback, not NaN from t(df=0))
-        for row in np.where(~result.is_reference)[0]:
-            se, p_value, period = result.se[row], result.p_value[row], result.event_time[row]
-            if np.isfinite(se) and se > 0:
-                assert np.isfinite(
-                    p_value
-                ), f"Period {period}: finite SE={se} but p_value={p_value}"
+        df = 0 if design.strata else 7
+        assert result.df_survey == df
+        if df == 0 and spec == "within":
+            period = result.to_dataframe().set_index("event_time").loc[4]
+            assert period["att"] == pytest.approx(-0.343711, abs=1e-6)
+            assert period["se"] == pytest.approx(0.329170, abs=1e-6)
+        self._check_events(result, df)
+        self._check_warning(caught, df)
+
+    def test_sun_abraham(self, schools, design):
+        from diff_diff import SunAbraham
+
+        schools["first_treat"] = schools["school"].map({1: 4, 3: 4, 5: 5, 7: 5}).fillna(np.inf)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = SunAbraham().fit(
+                schools, "y", "unit", "time", "first_treat", survey_design=design
+            )
+        df = 0 if design.strata else 7
+        assert result.survey_metadata.df_survey == result.inference_df == df
+        self._check_inference(
+            result.att, result.se, result.t_stat, result.p_value, result.conf_int, df
+        )
+        self._check_events(result, df)
+        self._check_warning(caught, df)
+
+    def test_linear_regression(self, schools, design):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model = LinearRegression(survey_design=design.resolve(schools)).fit(
+                schools[["treated"]].to_numpy(float), schools["y"].to_numpy()
+            )
+            result = model.get_inference(1)
+        df = 0 if design.strata else 7
+        assert model.survey_df_ == result.df == df
+        self._check_inference(
+            result.coefficient, result.se, result.t_stat, result.p_value, result.conf_int, df
+        )
+        self._check_warning(caught, df)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            batch = model.get_all_inference()
+        self._check_warning(caught, df)
+        for item in batch:
+            self._check_inference(
+                item.coefficient, item.se, item.t_stat, item.p_value, item.conf_int, df
+            )
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            zero = model.get_inference(1, df=0)
+        if df == 0:
+            self._check_warning(caught, df)
+            self._check_inference(
+                zero.coefficient, zero.se, zero.t_stat, zero.p_value, zero.conf_int, df
+            )
+        else:
+            assert any("Using normal distribution" in str(w.message) for w in caught)
+            assert np.isfinite(zero.p_value)
+
+        # An explicit reference df still takes precedence over the fitted one.
+        custom = model.get_inference(1, df=5)
+        self._check_inference(
+            custom.coefficient, custom.se, custom.t_stat, custom.p_value, custom.conf_int, 5
+        )
 
 
 class TestRound13Fixes:

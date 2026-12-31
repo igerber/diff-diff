@@ -2576,6 +2576,7 @@ class CallawaySantAnna(
         user_cluster = None if self.cluster is False else self.cluster
 
         # Input contract (docs/input-contract.md): one shared entry check.
+        covariates = _input_boundary.name_list(covariates)
         data = _input_boundary.check_inputs(
             data,
             owner=type(self).__name__,
@@ -2585,6 +2586,8 @@ class CallawaySantAnna(
             key_columns=(unit, time),
             unit=unit,
             labels=(time, first_treat),
+            covariates=covariates,
+            survey_design=survey_design,
         )
         # IC-03 exemption (REGISTRY.md, CallawaySantAnna): missing outcomes are
         # accepted and handled by the estimation route, so say which route.
