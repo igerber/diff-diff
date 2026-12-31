@@ -7620,12 +7620,15 @@ class TestCovariateMeanUncertainty:
         up = np.random.default_rng(0).uniform(0.1, 0.4, n)[unit]
         d["y"] += np.select([t == 2, t == 3], [up, -up], 0.0)
         with pytest.warns(RuntimeWarning, match="the overall ATT"):
-            fit = WooldridgeDiD(method=method).fit(d, "y", "unit", "t", "g")
-        again = fit.aggregate("simple")
-        for result in (fit, again):
+            result = WooldridgeDiD(method=method).fit(d, "y", "unit", "t", "g")
+        for again in (False, True):  # aggregate() writes to the same result
+            if again:
+                result.se = result.t_stat = result.p_value = 1.0
+                result.conf_int = (0.0, 1.0)
+                result.aggregate("simple")
             values = [result.se, result.t_stat, result.p_value, *result.conf_int]
             assert np.isfinite(result.att) and np.isnan(values).all()
-        assert np.isfinite([cell["se"] for cell in fit.group_time_effects.values()]).all()
+        assert np.isfinite([cell["se"] for cell in result.group_time_effects.values()]).all()
 
     @pytest.mark.parametrize("gap", [1.0, 0.001])
     def test_hc2_with_an_observation_that_is_fitted_exactly(self, gap):

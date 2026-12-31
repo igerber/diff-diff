@@ -462,7 +462,7 @@ def _validate_meat_psd(
 ) -> None:
     """Finite + PSD guard for sandwich meat matrices. Raises ``ValueError``
     on non-finite entries; warns ``UserWarning`` when the smallest eigenvalue is
-    below ``-1e-12`` times the largest one. ``M`` itself is not changed.
+    below ``-1e-12`` times the largest absolute one. ``M`` itself is not changed.
 
     Parameters
     ----------
@@ -953,7 +953,7 @@ def _compute_conley_meat(
     the helper only does the math. Caller is responsible for the validator.
 
     Emits a ``UserWarning`` if the smallest meat eigenvalue is materially
-    negative (below -1e-12 times the largest, for score columns scaled to
+    negative (below -1e-12 times the largest absolute one, for score columns scaled to
     length 1) — radial 1-D Bartlett and uniform kernels are
     practitioner specializations of Conley 1999 and are not formally
     PSD-guaranteed.
