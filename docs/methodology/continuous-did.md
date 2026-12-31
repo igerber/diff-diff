@@ -159,8 +159,8 @@ For all d in D_+:
 E[Y_{t=2}(0) - Y_{t=1}(0) | D = d] = E[Y_{t=2}(0) - Y_{t=1}(0) | D = 0]
 ```
 
-Untreated potential outcome paths are the same across all dose groups and the
-untreated group. Direct analog of binary DiD parallel trends.
+The average change in untreated potential outcomes is the same for every dose group and the
+untreated group; outcome levels may differ. Direct analog of binary DiD parallel trends.
 
 **Identifies**: ATT(d|d), ATT^{loc}. Does NOT identify ATT(d), ACRT, or any
 cross-dose comparison.

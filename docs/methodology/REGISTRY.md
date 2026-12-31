@@ -2373,8 +2373,8 @@ Two levels of parallel trends (CGBS, arXiv v8, Assumptions PT and SPT):
 
 **Parallel Trends (PT):** for all doses d in D_+,
 `E[Y_t(0) - Y_{t-1}(0) | D = d] = E[Y_t(0) - Y_{t-1}(0) | D = 0]`.
-Untreated potential outcome paths are the same across all dose groups and the
-untreated group. Stronger than binary PT because it conditions on specific dose values.
+The average change in untreated potential outcomes is the same for every dose group and the
+untreated group; outcome levels may differ. Stronger than binary PT because it conditions on specific dose values.
 Identifies: `ATT(d|d)`, `ATT^{loc}`. Does NOT identify `ATT(d)`, `ACRT`, or cross-dose comparisons.
 
 **Strong Parallel Trends (SPT):** for all d in D,
