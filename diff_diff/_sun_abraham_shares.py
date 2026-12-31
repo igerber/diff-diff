@@ -205,16 +205,21 @@ def _share_adjusted_covariance(
 
     ``contrasts`` (cells x averages) holds the shares, ``effects`` the cell estimates and
     ``vcov_cells`` their covariance. An average whose shares cannot matter keeps its variance.
-    A negative variance (Conley) is returned as it is.
+    A negative variance (Conley) is returned as it is. An entry is NaN when a covariance of the
+    cells of its own two averages is; the other entries do not depend on it.
     """
     used = contrasts.any(axis=1)
-    fixed = contrasts[used].T @ vcov_cells[np.ix_(used, used)] @ contrasts[used]
+    weights, cells = contrasts[used], vcov_cells[np.ix_(used, used)]
+    undefined = ~np.isfinite(cells)
+    fixed = weights.T @ np.where(undefined, 0.0, cells) @ weights
+    support = (weights != 0).astype(float)
+    fixed[support.T @ undefined @ support > 0] = np.nan
     share_row, matters = _share_influence(fit, contrasts, effects)
     n_units = int(fit.unit.max()) + 1
     share_unit = _group_sums(share_row, fit.unit, n_units)
     share_vcov = n_units / (n_units - 1) * (share_unit.T @ share_unit)
     draws, split = n_units, None
-    if not matters.any() or not np.isfinite(fixed).all():
+    if not matters.any() or np.isnan(np.diag(fixed)).all():
         regression = np.diag(fixed).copy()
         return _ShareVariance(fixed, regression, np.diag(share_vcov), matters, draws, split)
 
@@ -262,6 +267,7 @@ def _share_adjusted_covariance(
 
     keep = ~matters
     vcov[np.ix_(keep, keep)] = fixed[np.ix_(keep, keep)]
+    vcov[np.isnan(fixed)] = np.nan
     return _ShareVariance(vcov, np.diag(fixed).copy(), np.diag(share_vcov), matters, draws, split)
 
 

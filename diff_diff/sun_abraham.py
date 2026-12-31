@@ -412,10 +412,9 @@ class SunAbrahamResults(BaseResults):
     # Survey design metadata (SurveyMetadata instance from diff_diff.survey)
     survey_metadata: Optional[Any] = field(default=None)
     # Full event-study VCV matrix (PR-B 2026-05-17 for PreTrendsPower
-    # canonical Σ_22 fidelity). W @ vcov_cohort @ W.T, where W is the
-    # |event_times| × n_interactions cohort-aggregation matrix, plus the
-    # variance of the estimated cohort shares in W (left out under
-    # cohort_shares="fixed").
+    # canonical Σ_22 fidelity). Includes the variance of the estimated cohort
+    # shares; under cohort_shares="fixed" it is W @ vcov_cohort @ W.T, where W
+    # is the |event_times| × n_interactions cohort-aggregation matrix.
     # Set to None for bootstrap fits (analytical VCV is invalidated by
     # bootstrap SE overrides) and for replicate-weight survey fits
     # (analytical vcov_cohort is overridden by replicate refit variance).
@@ -1086,8 +1085,9 @@ class SunAbraham(BaseEstimator):
         ATT include the sampling variance of the cohort shares, the weights
         of these averages. ``"estimated"`` includes it (Sun & Abraham 2021,
         Proposition 6). ``"fixed"`` treats the shares as known, as
-        ``fixest::sunab`` does; when effects differ between cohorts, its
-        intervals are too narrow for the population effect. Bootstrap and
+        ``fixest::sunab`` does; with independent units whose effects differ
+        between cohorts, its intervals are too narrow for the population
+        effect (with clusters, they can also be too wide). Bootstrap and
         replicate-weight fits always estimate the shares again and refuse
         ``"fixed"``. The estimates, and the standard errors of the cohort
         effects, do not depend on it.
@@ -2861,33 +2861,34 @@ class SunAbraham(BaseEstimator):
             coefficients = reg.coefficients_
             assert vcov is not None and coefficients is not None
             assert reg.residuals_ is not None
-            kept = np.isfinite(coefficients)
-            column = np.where(kept, np.cumsum(kept) - 1, -1)
-            cell = np.full(len(X), -1)
-            for j, indicator in enumerate(interaction_data.values()):
-                cell[indicator == 1] = j
-            share_fit = _ShareFit(
-                design=X if kept.all() else X[:, kept],
-                residuals=reg.residuals_,
-                cell_column=column[coef_offset : coef_offset + n_interactions],
-                cell=cell,
-                unit=pd.factorize(df[unit])[0],
-                vcov_type=vcov_type,
-                cluster_ids=cluster_ids,
-                cluster_k_adjustment=_cr1_k_adj_sa,
-                survey=resolved_survey,
-                conley=(
-                    None
-                    if _cl_coords is None or _cl_time is None
-                    else _Conley(
-                        _cl_coords,
-                        _cl_time,
-                        float(self.conley_cutoff_km),
-                        self.conley_metric,
-                        self.conley_kernel,
-                    )
-                ),
-            )
+            if self.cohort_shares == "estimated" and self.n_bootstrap == 0:
+                kept = np.isfinite(coefficients)
+                column = np.where(kept, np.cumsum(kept) - 1, -1)
+                cell = np.full(len(X), -1)
+                for j, indicator in enumerate(interaction_data.values()):
+                    cell[indicator == 1] = j
+                share_fit = _ShareFit(
+                    design=X if kept.all() else X[:, kept],
+                    residuals=reg.residuals_,
+                    cell_column=column[coef_offset : coef_offset + n_interactions],
+                    cell=cell,
+                    unit=pd.factorize(df[unit])[0],
+                    vcov_type=vcov_type,
+                    cluster_ids=cluster_ids,
+                    cluster_k_adjustment=_cr1_k_adj_sa,
+                    survey=resolved_survey,
+                    conley=(
+                        None
+                        if _cl_coords is None or _cl_time is None
+                        else _Conley(
+                            _cl_coords,
+                            _cl_time,
+                            float(self.conley_cutoff_km),
+                            self.conley_metric,
+                            self.conley_kernel,
+                        )
+                    ),
+                )
             df_residual, n_clusters = reg.df_, reg.n_clusters_
             # coef_index_map is 0-based within the interactions block; under
             # full-dummy we shift by +1 to skip the intercept. Cells report

@@ -426,6 +426,29 @@ class TestConley:
         share = q.to_numpy() @ kernel @ q.to_numpy()
         assert new.se**2 == pytest.approx(STORED[name]["att"][1] ** 2 + share, rel=1e-4)
 
+    def test_undefined_cells_stay_with_their_averages(self):
+        """A covariate that all but equals one event time leaves only that one without a variance."""
+        rng = np.random.default_rng(0)
+        unit, time = np.repeat(np.arange(60), 5), np.tile(np.arange(1, 6), 60)
+        g = np.repeat([0, 3, 4], 20)[unit]
+        df = pd.DataFrame({"unit": unit, "time": time, "g": g})
+        df["lat"] = rng.uniform(30, 35, 60)[unit]
+        df["lon"] = rng.uniform(-90, -85, 60)[unit]
+        effect = np.select([g == 3, g == 4], [1.0, 3.0]) * ((g > 0) & (time >= g))
+        df["y"] = rng.normal(size=60)[unit] + effect + rng.normal(0, 0.3, 300)
+        df["x"] = ((g > 0) & (time - g == -2)) + 1e-6 * rng.normal(size=300)
+        config = CASES["conley"][0]
+        new = _quiet(df, {"covariates": ["x"]}, **config)
+        plain = _quiet(df, **config)
+        assert np.isnan(new.event_study_effects[-2]["se"])
+        assert new.se == pytest.approx(plain.se, rel=0.05)
+        for e in (-3, 0, 1, 2):
+            se = new.event_study_effects[e]["se"]
+            assert se == pytest.approx(plain.event_study_effects[e]["se"], rel=0.05)
+        at = [new.event_study_vcov_index.index(e) for e in (0, 1, 2)]
+        assert np.isfinite(new.event_study_vcov[np.ix_(at, at)]).all()
+        assert np.isnan(new.event_study_vcov[new.event_study_vcov_index.index(-2)]).all()
+
     def test_moving_units(self, panel):
         df = panel.copy()
         df.loc[(df["unit"] < 5) & (df["time"] > 2), "lat"] += 1.0
@@ -526,6 +549,23 @@ class TestEdgeCases:
         assert np.isfinite(res.event_study_effects[-3]["effect"])
         assert np.isnan(res.event_study_effects[-3]["p_value"])
         assert res.se > old.se
+
+    def test_offsetting_clusters_lower_the_standard_error(self):
+        """Clusters with more units of the low-effect cohort have larger effects in both."""
+        rng = np.random.default_rng(0)
+        cluster, position = np.repeat(np.arange(40), 14), np.tile(np.arange(14), 40)
+        early = rng.integers(2, 9, 40)
+        g = np.where(position < 4, 0, np.where(position < 4 + early[cluster], 3, 4))
+        rows = 3.0 * early + 2.0 * (10 - early)  # treated rows of cohorts 3 and 4
+        shift = 2.0 - (3.0 * early * 1.0 + 2.0 * (10 - early) * 3.0) / rows
+        unit, time = np.repeat(np.arange(560), 5), np.tile(np.arange(1, 6), 560)
+        df = pd.DataFrame({"unit": unit, "time": time, "g": g[unit], "cl": cluster[unit]})
+        effect = np.where(df["g"] == 3, 1.0, 3.0) + shift[df["cl"]]
+        treated = (df["g"] > 0) & (df["time"] >= df["g"])
+        df["y"] = effect * treated + rng.normal(0, 0.05, len(df))
+        new = _fit(df, cluster="cl")
+        assert new.att == pytest.approx(2.0, abs=0.02)
+        assert new.se < 0.2 * _fit(df, cluster="cl", cohort_shares="fixed").se
 
     def test_large_effects_keep_the_share_variance(self):
         """No cutoff relative to the size of the effects."""
