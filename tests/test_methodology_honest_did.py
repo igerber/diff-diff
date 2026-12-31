@@ -11,7 +11,7 @@ import warnings
 
 import numpy as np
 import pytest
-from scipy import stats
+from scipy import optimize, special, stats
 
 from diff_diff.honest_did import (
     HonestDiD,
@@ -20,6 +20,7 @@ from diff_diff.honest_did import (
     _construct_A_sd,
     _construct_constraints_sd,
     _cv_alpha,
+    _rm_confidence_set,
     _solve_bounds_lp,
     _solve_rm_bounds_union,
 )
@@ -781,6 +782,189 @@ class TestHonestFLCIParityR:
 # =============================================================================
 
 
+_RM_GOLDEN_PATH = os.path.join(
+    os.path.dirname(__file__), "..", "benchmarks", "data", "honest_rm_golden.json"
+)
+
+
+@pytest.mark.skipif(
+    not os.path.exists(_RM_GOLDEN_PATH),
+    reason="benchmarks/ is not available in this environment",
+)
+class TestRelativeMagnitudesParityR:
+    """The Delta^RM confidence set against R ``HonestDiD::computeConditionalCS_DeltaRM``.
+
+    Golden from ``benchmarks/R/generate_honest_rm_golden.R``. R tests a grid, so its
+    ends are known up to one ``step`` (about 0.01 standard errors).
+    """
+
+    @staticmethod
+    def _cases(several_post_periods):
+        with open(_RM_GOLDEN_PATH) as handle:
+            cases = json.load(handle)["cases"]
+        for case in cases:
+            if (case["num_post"] > 1) is not several_post_periods:
+                continue
+            beta, l_vec = np.array(case["beta"], float), np.atleast_1d(case["l_vec"]).astype(float)
+            sigma, n = np.array(case["sigma"], float), case["num_pre"]
+            ours = _rm_confidence_set(
+                beta[:n], beta[n:], sigma, l_vec, case["Mbar"], alpha=case["alpha"]
+            )
+            yield case, np.array(ours), np.sqrt(l_vec @ sigma[n:, n:] @ l_vec)
+
+    def test_several_post_periods(self):
+        """R with the exact least-favorable critical value, otherwise unmodified."""
+        n_cases = 0
+        for case, ours, _ in self._cases(True):
+            np.testing.assert_allclose(
+                ours, [case["ci_lb"], case["ci_ub"]], rtol=0, atol=1.01 * case["step"]
+            )
+            n_cases += 1
+        assert n_cases == 45
+
+    def test_one_post_period(self):
+        """R does not cap the truncation at the first-stage cutoff here, so its set is wider.
+
+        The paper's hybrid test (Section 3.2.2) has the cap, and R applies it with
+        several post-periods.
+        """
+        n_cases = 0
+        for case, ours, se in self._cases(False):
+            assert case["ci_lb"] < ours[0] + case["step"]
+            assert case["ci_ub"] > ours[1] - case["step"]
+            np.testing.assert_allclose(ours, [case["ci_lb"], case["ci_ub"]], rtol=0, atol=0.1 * se)
+            n_cases += 1
+        assert n_cases == 9
+
+    def test_unmodified_r(self):
+        """R's own critical value comes from 1000 draws, which moves its ends."""
+        gaps = []
+        for several in (True, False):
+            for case, ours, se in self._cases(several):
+                stock = np.array([case["stock_ci_lb"], case["stock_ci_ub"]])
+                gaps.append(np.max(np.abs(ours - stock)) / se)
+        assert np.median(gaps) < 0.03 and max(gaps) < 0.3
+
+
+class TestRelativeMagnitudesConfidenceSet:
+    """Properties of the conditional least-favorable hybrid set for Delta^RM."""
+
+    @staticmethod
+    def _draw(rng, num_pre, num_post):
+        root = rng.normal(size=(num_pre + num_post, num_pre + num_post + 3))
+        return (
+            rng.normal(size=num_pre),
+            rng.normal(size=num_post),
+            root @ root.T / 20,
+            rng.normal(size=num_post),
+        )
+
+    def test_type_and_size_of_the_target_weights_do_not_matter(self):
+        surface = _one_pre_one_post(1.5, 2.0)
+        intervals = [
+            np.array([fit.ci_lb, fit.ci_ub]) / float(weights[0])
+            for weights in (np.array([1.0]), np.array([1], dtype=np.uint8), np.array([1e9]))
+            for fit in [HonestDiD(method="relative_magnitude", l_vec=weights).fit(surface, M=1.0)]
+        ]
+        assert intervals[0][1] - intervals[0][0] > 1
+        for interval in intervals[1:]:
+            np.testing.assert_allclose(interval, intervals[0], rtol=1e-6)
+
+    @pytest.mark.parametrize(
+        "num_pre, num_post, l_vec, change",
+        [(1, 1, [1.0], 3.0), (3, 3, [1 / 3] * 3, 5.0), (2, 2, [0.0, 1.0], 5.0)],
+    )
+    def test_coverage_at_the_boundary(self, num_pre, num_post, l_vec, change):
+        """The violation keeps moving by the largest pre-period change (in standard errors).
+
+        The identified set of the estimates widened by 1.96 standard errors on each
+        side covers the true effect in 63% to 92% of these samples.
+        """
+        rng = np.random.default_rng(1054)
+        l_vec = np.array(l_vec)
+        pre = np.full(num_pre, -change)  # flat, then one step up to the reference period
+        post = change * np.arange(1, num_post + 1)
+        covered, plug_in = [], []
+        for _ in range(500):
+            beta = np.concatenate([pre, post]) + rng.normal(size=num_pre + num_post)
+            args = beta[:num_pre], beta[num_pre:]
+            lb, ub = _rm_confidence_set(*args, np.eye(num_pre + num_post), l_vec, 1.0)
+            covered.append(lb <= 0 <= ub)
+            lb, ub = _solve_rm_bounds_union(*args, l_vec, 1.0)
+            half = stats.norm.ppf(0.975) * np.sqrt(l_vec @ l_vec)
+            plug_in.append(lb - half <= 0 <= ub + half)
+        # 95% nominal; 500 draws have a Monte Carlo standard error of 1 point
+        assert np.mean(covered) > 0.93
+        assert np.mean(plug_in) < 0.93
+
+    def test_contains_the_estimated_identified_set_and_grows_with_m(self):
+        rng = np.random.default_rng(1)
+        for num_pre, num_post in [(1, 1), (2, 3), (5, 2)]:
+            pre, post, sigma, l_vec = self._draw(rng, num_pre, num_post)
+            previous = _rm_confidence_set(pre, post, sigma, l_vec, 0.0)
+            for Mbar in (1e-6, 0.1, 0.5, 1.0, 3.0, 100.0):
+                lb, ub = _rm_confidence_set(pre, post, sigma, l_vec, Mbar)
+                set_lb, set_ub = _solve_rm_bounds_union(pre, post, l_vec, Mbar)
+                assert lb <= set_lb and set_ub <= ub
+                assert lb <= previous[0] + 1e-9 and previous[1] - 1e-9 <= ub
+                previous = lb, ub
+
+    def test_units_and_sign_do_not_matter(self):
+        rng = np.random.default_rng(2)
+        for num_pre, num_post in [(1, 1), (3, 2), (2, 4)]:
+            pre, post, sigma, l_vec = self._draw(rng, num_pre, num_post)
+            lb, ub = _rm_confidence_set(pre, post, sigma, l_vec, 0.8)
+            mirrored = _rm_confidence_set(-pre, -post, sigma, l_vec, 0.8)
+            np.testing.assert_allclose(mirrored, (-ub, -lb), atol=1e-9)
+            for scale in (1e-12, 1e9):
+                scaled = _rm_confidence_set(pre * scale, post * scale, sigma * scale**2, l_vec, 0.8)
+                np.testing.assert_allclose(np.array(scaled) / scale, (lb, ub), atol=1e-9)
+
+    @pytest.mark.parametrize("alpha", [0.05, 0.1, 1e-12])
+    @pytest.mark.parametrize("df", [None, 3, 40])
+    def test_no_violation_gives_the_usual_interval(self, alpha, df):
+        """Also as a limit: the test itself is the two-sided z or t test at Mbar -> 0."""
+        rng = np.random.default_rng(3)
+        pre, post, sigma, l_vec = self._draw(rng, 3, 2)
+        se = np.sqrt(l_vec @ sigma[3:, 3:] @ l_vec)
+        half = (stats.norm.isf(alpha / 2) if df is None else stats.t.isf(alpha / 2, df)) * se
+        expected = (l_vec @ post - half, l_vec @ post + half)
+        for Mbar in (0.0, 1e-9):
+            result = _rm_confidence_set(pre, post, sigma, l_vec, Mbar, alpha=alpha, df=df)
+            np.testing.assert_allclose(result, expected, rtol=1e-3 if alpha < 1e-8 else 1e-6)
+
+    def test_degrees_of_freedom(self):
+        rng = np.random.default_rng(4)
+        pre, post, sigma, l_vec = self._draw(rng, 2, 2)
+        normal = _rm_confidence_set(pre, post, sigma, l_vec, 1.0)
+        few = _rm_confidence_set(pre, post, sigma, l_vec, 1.0, df=5)
+        many = _rm_confidence_set(pre, post, sigma, l_vec, 1.0, df=1e9)
+        assert few[0] < normal[0] and normal[1] < few[1]
+        np.testing.assert_allclose(many, normal, rtol=1e-6)
+        assert np.isnan(_rm_confidence_set(pre, post, sigma, l_vec, 1.0, df=0)).all()
+
+    def test_grid_does_not_miss_a_narrow_part(self, monkeypatch):
+        """The ends do not move on a grid 50 times as fine."""
+        import diff_diff.honest_did as module
+
+        rng = np.random.default_rng(5)
+        draws = [self._draw(rng, *rng.integers(1, 5, size=2)) for _ in range(25)]
+        sets = [_rm_confidence_set(*draw, 1.0) for draw in draws]
+        monkeypatch.setattr(module, "_RM_GRID_POINTS", 20_000)
+        fine = [_rm_confidence_set(*draw, 1.0) for draw in draws]
+        np.testing.assert_allclose(sets, fine, atol=1e-6)
+
+    def test_results_name_the_interval(self):
+        results = _one_pre_one_post(0.5, 5.0)
+        fitted = HonestDiD(method="relative_magnitude", M=1.0).fit(results)
+        assert fitted.ci_method == "C-LF"
+        assert "C-LF" in fitted.summary()
+        np.testing.assert_array_equal(
+            (fitted.ci_lb, fitted.ci_ub),
+            _rm_confidence_set(np.array([0.5]), np.array([5.0]), np.eye(2), np.ones(1), 1.0),
+        )
+
+
 class TestBreakdownValueMethodology:
     """Verify breakdown value properties."""
 
@@ -816,7 +1000,8 @@ def _one_pre_one_post(pre, post, se=1.0, scale=1.0):
     """One pre-period, a reference and one post-period, independent coefficients.
 
     Hand-computed robust intervals, with ``z`` the two-sided normal quantile:
-    relative magnitudes  ``post -/+ (M * |pre| + z * se)``;
+    combined, for M above 1  ``post -/+ (M * |pre| + z * se)``;
+    relative magnitudes  see ``_rm_crossing``;
     smoothness  ``(post + pre) -/+ half`` with ``half -> M + 1.645 * sd``,
     ``sd = sqrt(2) * se``, once the bias dominates (M well above ``sd``).
     """
@@ -835,6 +1020,28 @@ def _not_reached(caught):
     return [str(w.message) for w in caught if "was not reached" in str(w.message)]
 
 
+def _rm_crossing(pre, post):
+    """M at which the relative-magnitudes interval of ``_one_pre_one_post`` reaches zero.
+
+    Written out by hand for two independent coefficients with unit variances. At
+    theta = 0 the two moments are ``(+/-post - M * pre) / s`` with ``s^2 = 1 + M^2``;
+    their correlation is ``(M^2 - 1) / (M^2 + 1)``, and the upper one is the largest.
+    """
+
+    def excess(M):
+        s = np.hypot(1.0, M)
+        t = (post - M * pre) / s
+        v_lo = -M * (M * post + pre) / s
+        # P(max of the two > c) = sf(c) + 2 * T(c, 1 / M), with Owen's T function
+        cutoff = optimize.brentq(
+            lambda c: stats.norm.sf(c) + 2 * special.owens_t(c, 1 / M) - 0.005, 1.0, 6.0
+        )
+        kept, beyond = stats.norm.sf(v_lo), stats.norm.sf(cutoff)
+        return (stats.norm.sf(t) - beyond) / (kept - beyond) - 0.045 / 0.995
+
+    return optimize.brentq(excess, 1e-6, post / pre, xtol=1e-14)
+
+
 class TestBreakdownSearch:
     """The breakdown value is found wherever it lies, and None never hides it."""
 
@@ -849,8 +1056,9 @@ class TestBreakdownSearch:
         "method, expected",
         [
             ("smoothness", 100.5 - stats.norm.ppf(0.95) * np.sqrt(2)),
-            ("relative_magnitude", (100 - stats.norm.ppf(0.975)) / 0.5),
-            # Beyond M = 1 the relative-magnitudes set is the narrower one.
+            ("relative_magnitude", _rm_crossing(0.5, 100.0)),
+            # Beyond M = 1 the relative-magnitudes set is the narrower one; the combined
+            # interval widens it by a normal critical value.
             ("combined", (100 - stats.norm.ppf(0.975)) / 0.5),
         ],
     )
@@ -868,7 +1076,7 @@ class TestBreakdownSearch:
         assert messages == []
         # Relative magnitudes: M is a ratio, so the units do not matter.
         ratio, _ = self._search("relative_magnitude", scaled)
-        assert ratio == pytest.approx((100 - stats.norm.ppf(0.975)) / 0.5, abs=0.01)
+        assert ratio == pytest.approx(_rm_crossing(0.5, 100.0), abs=0.01)
 
     @pytest.mark.parametrize("scale", [1e-6, 1e-3, 1.0, 1e3])
     @pytest.mark.parametrize("weight", [1.0, 0.01])
@@ -888,23 +1096,30 @@ class TestBreakdownSearch:
     @pytest.mark.parametrize("scale", [1.0, 1e19])
     def test_relative_magnitudes_at_a_huge_scale(self, scale):
         results = _one_pre_one_post(0.5, 100.0, scale=scale)
-        crossing = (100 - stats.norm.ppf(0.975)) / 0.5
+        crossing = _rm_crossing(0.5, 100.0)
         value, messages = self._search("relative_magnitude", results)
         assert value == pytest.approx(crossing, abs=0.01)
         assert messages == []
         honest = HonestDiD(method="relative_magnitude")
-        above = honest.sensitivity_analysis(results, M_grid=[0, 200])
+        above = honest.sensitivity_analysis(results, M_grid=[0, 50])
         assert above.breakdown_M == pytest.approx(crossing, abs=0.01)
-        assert honest.sensitivity_analysis(results, M_grid=[0, 190]).breakdown_M is None
+        assert honest.sensitivity_analysis(results, M_grid=[0, 45]).breakdown_M is None
 
-    @pytest.mark.parametrize("method", ["relative_magnitude", "combined"])
     @pytest.mark.parametrize("pre, post", [(0.0, 100.0), (1e-16, 1e8)])
-    def test_not_reached_is_none_with_a_warning(self, method, pre, post):
+    def test_not_reached_is_none_with_a_warning(self, pre, post):
         # The relative-magnitudes set is a point at every M, or includes zero near M = 1e24.
-        value, messages = self._search(method, _one_pre_one_post(pre, post))
+        value, messages = self._search("combined", _one_pre_one_post(pre, post))
         assert value is None
         assert len(messages) == 1
         assert "still excludes zero at M=5.629e+13" in messages[0]
+
+    @pytest.mark.parametrize("pre", [0.0, 1e-16])
+    def test_no_estimated_pre_trend_still_has_a_breakdown_value(self, pre):
+        """The pre-period change is estimated: a zero estimate does not mean no change."""
+        value, messages = self._search("relative_magnitude", _one_pre_one_post(pre, 100.0))
+        # Both signs of the change fit equally well, and M = z * sqrt(1 + M^2) ~ 100
+        assert value == pytest.approx(_rm_crossing(1e-9, 100.0), abs=0.01)
+        assert messages == []
 
     @pytest.mark.parametrize("weight", [1.0, 1e-7, 1e-19])
     def test_smoothness_value_does_not_depend_on_the_scale_of_the_target(self, weight):
@@ -937,10 +1152,9 @@ class TestBreakdownSearch:
 
     @pytest.mark.parametrize("tol", [1e-20, 0.0])
     def test_tolerance_below_floating_point_resolution_returns(self, tol):
-        # Crossing at M = (2.1 - 1.96 * 0.1) / 0.3 = 6.35
         results = _one_pre_one_post(0.3, 2.1, se=0.1)
         value, _ = self._search("relative_magnitude", results, tol=tol)
-        assert value == pytest.approx((2.1 - 0.1 * stats.norm.ppf(0.975)) / 0.3, abs=1e-12)
+        assert value == pytest.approx(_rm_crossing(3.0, 21.0), abs=1e-6)
 
     @pytest.mark.parametrize("scale", [1e3, 1e4, 1e6])
     def test_smoothness_interval_scales_with_the_outcome(self, scale):
@@ -1114,22 +1328,22 @@ class TestSensitivityBreakdown:
     """``breakdown_M`` and ``summary()`` tell the three cases apart."""
 
     #: Relative-magnitudes crossing for ``_one_pre_one_post(0.5, 10)``.
-    CROSSING = (10 - stats.norm.ppf(0.975)) / 0.5
+    CROSSING = _rm_crossing(0.5, 10.0)
 
     @staticmethod
     def _run(grid, post=10.0):
         return HonestDiD().sensitivity_analysis(_one_pre_one_post(0.5, post), M_grid=grid)
 
-    @pytest.mark.parametrize("grid", [[0, 10, 20], [20, 30], [30, 20], [20, 10, 0]])
+    @pytest.mark.parametrize("grid", [[0, 3, 20], [20, 30], [30, 20], [20, 3, 0]])
     def test_grid_order_and_start_do_not_matter(self, grid):
         out = self._run(grid)
         assert out.breakdown_M == pytest.approx(self.CROSSING, abs=1e-3)
         np.testing.assert_array_equal(out.M_values, grid)
-        assert "robust to violations up to M = 16.08" in out.summary()
+        assert f"robust to violations up to M = {self.CROSSING:.3f}" in out.summary()
 
     @pytest.mark.parametrize("post", [2.2, 10.0])
     def test_wide_grid_agrees_with_a_narrow_one(self, post):
-        expected = (post - stats.norm.ppf(0.975)) / 0.5
+        expected = _rm_crossing(0.5, post)
         for grid in ([1e7], [0, 3, 30], [30]):
             assert self._run(grid, post=post).breakdown_M == pytest.approx(expected, rel=1e-5)
 
@@ -1168,65 +1382,3 @@ class TestSensitivityBreakdown:
         assert "breakdown_M=0.0000" in repr(out)
         assert "Robust CI includes zero, or is undefined, already at M = 0" in out.summary()
         assert "robust to violations" not in out.summary()
-
-
-class TestARPVertexEnumeration:
-    """Diagnostic warnings on `_enumerate_vertices` vertex-search pathologies."""
-
-    def test_enumerate_vertices_warns_on_exhausted_search(self):
-        """All-LinAlgError path: fully-zero nuisance column makes A_sys
-        singular on every basis, so the enumeration exhausts without
-        feasible vertices and the user should see a RuntimeWarning rather
-        than a silent empty-list return."""
-        from diff_diff.honest_did import _enumerate_vertices
-
-        # 4 moments, 1 nuisance column (all zeros) → A_sys singular on every basis
-        X_tilde = np.zeros((4, 1))
-        sigma_tilde_diag = np.array([1.0, 1.0, 1.0, 1.0])
-        with pytest.warns(RuntimeWarning, match="exhausted"):
-            vertices = _enumerate_vertices(X_tilde, sigma_tilde_diag, n_moments=4)
-        assert vertices == []
-
-    def test_enumerate_vertices_warns_on_heavy_rejection(self):
-        """Mixed-basis path: 5 moments, 1 nuisance column. C(5, 2) = 10
-        bases. By design, 6 bases hit LinAlgError (the singular pairs
-        among indices {0,1,2,3} that share aligned nuisance/sigma values)
-        and 4 bases produce feasible vertices (the (i, 4) pairs that pair
-        a positive-X_tilde row with the unique negative-X_tilde row at
-        index 4). 60% rejection rate trips the `heavily constrained`
-        branch specifically, not the exhausted branch."""
-        from diff_diff.honest_did import _enumerate_vertices
-
-        X_tilde = np.array([[1.0], [1.0], [1.0], [2.0], [-1.0]])
-        sigma_tilde_diag = np.array([1.0, 1.0, 1.0, 2.0, 1.0])
-        with pytest.warns(RuntimeWarning, match="heavily constrained"):
-            vertices = _enumerate_vertices(X_tilde, sigma_tilde_diag, n_moments=5)
-        assert len(vertices) >= 1, (
-            f"Heavy-rejection construction must still produce some feasible "
-            f"vertices (otherwise the exhausted branch fires); got "
-            f"{len(vertices)} vertices."
-        )
-
-    def test_enumerate_vertices_quiet_on_healthy_enumeration(self):
-        """Well-conditioned X_tilde: most bases solve cleanly and feasible
-        vertices are recovered. No RuntimeWarning should fire."""
-        from diff_diff.honest_did import _enumerate_vertices
-
-        rng = np.random.default_rng(0)
-        # 4 moments, 1 nuisance — small and well-conditioned
-        X_tilde = rng.normal(size=(4, 1))
-        sigma_tilde_diag = np.array([1.0, 1.0, 1.0, 1.0])
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always", RuntimeWarning)
-            vertices = _enumerate_vertices(X_tilde, sigma_tilde_diag, n_moments=4)
-        diag_warnings = [
-            w
-            for w in caught
-            if "exhausted" in str(w.message) or "heavily constrained" in str(w.message)
-        ]
-        assert not diag_warnings, (
-            f"Healthy enumeration must not emit ARP diagnostics; got "
-            f"{[str(w.message) for w in diag_warnings]}"
-        )
-        # Sanity: we expect some feasible vertices on a well-conditioned input
-        assert isinstance(vertices, list)
