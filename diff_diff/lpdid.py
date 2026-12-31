@@ -970,39 +970,38 @@ class LPDiD(BaseEstimator):
         alone = None
         if np.isfinite(se):
             unit, cluster = wn["_unit"], wn["_cluster"]
-            row = np.arange(len(treated))
-            # Which controls to check, and the scores of the treated entries
-            checks = [(unit, row, "unit", False)]
-            if not unclustered:
-                checks = [(unit, treated[unit].to_numpy(), "unit", True)]
+            # What to check, and the scores of the treated entries if they are not by that
+            checks = [(unit, np.arange(len(treated)) if unclustered else None, "unit")]
             if self._clusters_differ_from_units(sample, wn=wn):
-                scores = treated[cluster].to_numpy()
-                checks = [(cluster, scores, f"{self.cluster!r} cluster", True)]
-                if controls.groupby(unit)[cluster].nunique().max() > 1:
+                checks = [(cluster, None, f"{self.cluster!r} cluster")]
+                if sample.groupby(unit)[cluster].nunique().max() > 1:
                     # Clusters that split units do not make a unit's rows independent.
-                    checks.append((unit, scores, "unit", False))
-            for label, scores, level, same_labels in checks:
+                    checks.append((unit, treated[cluster].to_numpy(), "unit"))
+            for label, scores, level in checks:
                 alone = alone or lone_in_mean_prediction(
                     control_design[:, 1:],
                     treated_design[:, 1:],
                     controls[label].to_numpy(),
+                    treated[label].to_numpy(),
                     scores,
                     level,
-                    same_labels=same_labels,
                 )
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn, alone=alone)
 
     @staticmethod
     def _independent_indicators(design: np.ndarray) -> np.ndarray:
-        """Columns of ``design`` without 0/1 columns that repeat the intercept or others.
+        """Columns of ``design`` without two-valued ones that repeat the intercept or others.
 
         Other columns stay: sums of indicators are exact, but a covariate can be close to
         a combination of columns without repeating it.
         """
-        indicator = np.all((design == 0) | (design == 1), axis=0)
+        low, high = design.min(axis=0), design.max(axis=0)
+        indicator = np.all((design == low) | (design == high), axis=0)
         indicator[0] = False  # the intercept
         columns = np.flatnonzero(indicator)
-        centered = design[:, columns] - design[:, columns].mean(axis=0)
+        # As 0/1, whatever the coding
+        centered = (design[:, columns] == high[columns]).astype(float)
+        centered -= centered.mean(axis=0)
         r, pivot = qr(centered, mode="r", pivoting=True)
         kept = columns[pivot[: int(np.sum(np.abs(np.diag(r)) > 1e-8))]]
         return np.sort(np.concatenate([np.flatnonzero(~indicator), kept]))

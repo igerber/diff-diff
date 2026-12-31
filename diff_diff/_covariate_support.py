@@ -450,18 +450,16 @@ def lone_in_mean_prediction(
     X_comparison: np.ndarray,
     X_treated: np.ndarray,
     comparison_labels: np.ndarray,
-    treated_scores: np.ndarray,
+    treated_labels: np.ndarray,
+    treated_scores: Optional[np.ndarray],
     level: str,
-    *,
-    same_labels: bool,
 ) -> Optional[LoneSide]:
     """The cluster or unit whose noise the standard error of a mean prediction misses, if any.
 
     For the mean treated outcome less its prediction from a regression among comparison rows,
-    with a variance from sums of scores. ``treated_scores`` says which treated rows are summed
-    to one score. ``same_labels``: these are the clusters of ``comparison_labels``. They are not
-    if each row is a score of its own, or if the clusters split units, which are then checked
-    as ``comparison_labels``.
+    with a variance from sums of scores. The labels are the clusters or units to check.
+    ``treated_scores`` says which treated rows are summed to one score, None if that is by the
+    labels. It is not if each row is a score of its own, or if clusters split the units to check.
 
     If only one cluster has comparison rows for a direction of ``[1, X]`` (the single
     comparison unit of a city), the regression fits it there without a residual. Its noise
@@ -481,12 +479,9 @@ def lone_in_mean_prediction(
         np.column_stack([np.ones(len(X)), X - center]) for X in (X_comparison, X_treated)
     )
     n = len(design)
-    labels = comparison_labels
-    if same_labels:
-        labels = np.concatenate([comparison_labels, treated_scores])
-    codes = pd.factorize(labels)[0]
-    scores = codes[n:] if same_labels else pd.factorize(treated_scores)[0]
-    codes = codes[:n]
+    codes = pd.factorize(np.concatenate([comparison_labels, treated_labels]))[0]
+    codes, treated_codes = codes[:n], codes[n:]
+    scores = treated_codes if treated_scores is None else pd.factorize(treated_scores)[0]
     size = np.linalg.norm(design, axis=0)
     if np.all(size > 0):
         # Clearly full rank and no cluster near leverage 1: the usual case, without a QR
@@ -515,16 +510,16 @@ def lone_in_mean_prediction(
         # The directions in which only this cluster has comparison rows
         alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
         taken = needed @ alone.T
-        if same_labels:
-            # What a shock to all its comparison rows moves in the shared directions. The
-            # cluster's own score has that, and the noise of its treated rows. Any size
-            # gives the same span.
+        # The scores that a shock to it reaches in another way: those of its treated rows,
+        # and its own score if a shock to all its comparison rows moves the shared directions.
+        # Any size gives the same span.
+        own = np.append(np.isin(sums.index, scores[treated_codes == code]), False)
+        if treated_scores is None and not own.any():
             shared = q[codes == code].sum(axis=0) @ (total - alone.T @ (alone @ total))
-            if code in sums.index or abs(shared) > noise:
-                own = np.append(sums.index == code, code not in sums.index)
-                taken = np.column_stack(
-                    [np.vstack([taken, np.zeros(len(alone))]), own * np.linalg.norm(total)]
-                )
+            own[-1] = abs(shared) > noise
+        if own.any():
+            taken = np.vstack([taken, np.zeros(len(alone))])
+            taken = np.column_stack([taken, own * np.linalg.norm(total)])
         # A shock ``u`` along them moves the estimate by ``sum(taken @ u)`` and adds
         # ``|taken @ u|^2`` to the sum of squared scores. The largest ratio of the squared
         # move to that is the squared length of the vector of ones within the span of ``taken``.

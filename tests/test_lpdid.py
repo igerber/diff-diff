@@ -1276,11 +1276,13 @@ class TestLPDiDRegressionAdjustment:
         pd.testing.assert_frame_equal(nested.pooled, city.pooled, atol=1e-10, rtol=1e-10)
         assert nested.event_study_df[3] == nested.pooled_df["post"] == n_never + 12 - 24 - 1
 
-    def test_explicit_dummies_match_absorb(self):
+    @pytest.mark.parametrize("coding", [(0, 1), (1, 2), (0.3, -1.1)])
+    def test_explicit_dummies_match_absorb(self, coding):
         # The same columns supplied as covariates have the same support.
         df = self._panel(48).query("time <= 1")
         levels = df[["city", "county", "district", "state"]].astype(str)
-        dummies = pd.get_dummies(levels, drop_first=True)
+        dummies = pd.get_dummies(levels, drop_first=True).astype(float)
+        dummies = coding[0] + (coding[1] - coding[0]) * dummies
         est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="silent")
         city = est.fit(df, absorb=["city"], only_event=True, **_FIT_KW)
         explicit = est.fit(df.join(dummies), covariates=list(dummies), only_event=True, **_FIT_KW)
@@ -1452,6 +1454,28 @@ class TestLPDiDLoneControlOfACity:
             else:
                 assert row["se"] > 0
         assert any("a single unit for some values" in m for m in messages) == (cluster != "city")
+
+    @pytest.mark.parametrize("cluster", [None, False, "role"])
+    def test_lone_control_that_adopts_later(self, cluster):
+        """Unit 1 of a city is its only control in period 2 and a treated entry in period 3."""
+        rng = np.random.default_rng(4)
+        rows = [
+            (4 * c + i, t, int(t >= adopt), rng.normal(), 10 * c + t, 8 * c + 2 * i + (t >= adopt))
+            for c in range(6)
+            for i, (adopt, first) in enumerate([(2, 0), (3, 0), (9, 2), (9, 2)])
+            for t in range(first, 4)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city_time", "role"])
+        est = LPDiD(pre_window=0, post_window=0, reweight=True, cluster=cluster)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(
+                df, "y", "unit", "time", "treat", absorb=["city_time"], only_event=True
+            )
+        assert any("a single unit for some values" in str(w.message) for w in caught)
+        row = _event_row(res)
+        assert np.isfinite(row["coefficient"])
+        assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
 
     def test_shock_that_cancels_in_the_mean_prediction(self):
         """The lone control at (a, b) = (0, 1) moves the predictions at (0, 1) and (1, 0) by
