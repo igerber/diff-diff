@@ -2882,9 +2882,7 @@ class TestLeverageCorrection:
 
         # The peer-mean normals come after all plug-in rows, so replay the original
         # normals here to isolate their ordering.
-        monkeypatch.setattr(
-            module, "_resample_exact_errors", lambda draws, pools, mean_noise: draws
-        )
+        monkeypatch.setattr(module, "_resample_exact_errors", lambda draws, pool, mean_noise: draws)
         rng = np.random.default_rng(4)
         first = np.r_[2, np.full(30, 3), np.zeros(30, int)]
         data = pd.DataFrame(
@@ -2954,7 +2952,7 @@ class TestDesignMissingVariance:
             # Replay the normal exact-fit draws used to capture the baseline.
             monkeypatch.setattr(
                 "diff_diff.continuous_did._resample_exact_errors",
-                lambda draws, pools, mean_noise: draws,
+                lambda draws, pool, mean_noise: draws,
             )
         stored = json.loads(base.PATH.read_text())[effective_weight_backend()]
         cases = [c for c in base.cases() if c[0] == panel_name and c[2] == n_boot]
@@ -10044,7 +10042,7 @@ class TestCovariateDoseCurve:
                     # This baseline predates peer draws for units fitted exactly.
                     m.setattr(
                         "diff_diff.continuous_did._resample_exact_errors",
-                        lambda draws, pools, mean_noise: draws,
+                        lambda draws, pool, mean_noise: draws,
                     )
                 got = read(base.fit(case, n_boot))
             want = stored[f"{group}/{name}/{n_boot}"]
@@ -10934,8 +10932,8 @@ class TestExactFitBootstrapPeerDraws:
         expanded = _standardize_error_pool(np.repeat(residuals, frequencies), None)
         draws = ndtri((np.arange(499) + 0.5) / 499)
         noise = np.random.default_rng(3).standard_normal(len(draws))
-        mapped = _resample_exact_errors(draws, [weighted], noise)
-        np.testing.assert_allclose(mapped, _resample_exact_errors(draws, [expanded], noise))
+        mapped = _resample_exact_errors(draws, weighted, noise)
+        np.testing.assert_allclose(mapped, _resample_exact_errors(draws, expanded, noise))
 
     def test_three_point_coverage(self, monkeypatch):
         import diff_diff.continuous_did as module
@@ -10951,7 +10949,7 @@ class TestExactFitBootstrapPeerDraws:
                 m.setattr(
                     module,
                     "_resample_exact_errors",
-                    lambda draws, pools, mean_noise: draws,
+                    lambda draws, pool, mean_noise: draws,
                     raising=False,
                 )
                 normal = _ef_fit(data, **kw).dose_response_att
@@ -10987,9 +10985,9 @@ class TestExactFitBootstrapPeerDraws:
         fit = _ef_fit(data, n_bootstrap=4999, **kw)
         resample = module._resample_exact_errors
 
-        def antithetic(draws, pools, mean_noise):
+        def antithetic(draws, pool, mean_noise):
             # Pair the quantiles to eliminate Monte Carlo noise in the mirror check.
-            return resample(-draws, pools, -mean_noise)
+            return resample(-draws, pool, -mean_noise)
 
         with monkeypatch.context() as m:
             m.setattr(module, "_resample_exact_errors", antithetic)
@@ -11010,9 +11008,7 @@ class TestExactFitBootstrapPeerDraws:
         )
         assert att.se[1] == pytest.approx(analytical.dose_response_att.se[1], rel=0.04)
 
-        monkeypatch.setattr(
-            module, "_resample_exact_errors", lambda draws, pools, mean_noise: draws
-        )
+        monkeypatch.setattr(module, "_resample_exact_errors", lambda draws, pool, mean_noise: draws)
         normal = _ef_fit(data, n_bootstrap=4999, **kw)
         pd.testing.assert_frame_equal(
             att.to_dataframe().iloc[:1],
@@ -11078,39 +11074,72 @@ class TestExactFitBootstrapPeerDraws:
 
         residuals = resid[rows] * np.sqrt(w[rows] / factors)
         frequencies = w[rows] if kind == "fweight" else None
-        values, mass, mean_variance = _standardize_error_pool(residuals, frequencies)
+        values, mass, mean_variance, _ = _standardize_error_pool(residuals, frequencies)
         expanded = np.repeat(residuals, frequencies.astype(int)) if kind == "fweight" else residuals
         np.testing.assert_allclose(values, np.sort(-(residuals - expanded.mean()) / expanded.std()))
         assert np.dot(values, mass) == pytest.approx(0, abs=1e-14)
         assert np.dot(values**2, mass) == pytest.approx(1)
         assert mean_variance == pytest.approx(1 / len(expanded))
 
-    def test_cell_mixture_standardizes_separately_and_weights_cells_equally(self):
-        from scipy.special import ndtri
+    def test_average_over_cells_uses_each_peers_own_history(self):
+        from diff_diff.continuous_did import _joint_error_pool, _standardize_error_pool
 
-        from diff_diff.continuous_did import (
-            _resample_exact_errors,
-            _standardize_error_pool,
-        )
+        rng = np.random.default_rng(0)
+        a, b = rng.exponential(size=(2, 50))
+        units = np.arange(50)
+        shuffled = rng.permutation(50)[:40]
+        first = _standardize_error_pool(a, None, units)
+        second = _standardize_error_pool(b[shuffled], None, shuffled)
+        got = _joint_error_pool([first, second], np.array([3.0, 1.0]))
 
-        small = ndtri((np.arange(100) + 0.5) / 100)
-        large = 10 * ndtri((np.arange(1000) + 0.5) / 1000) + 7
-        pools = [_standardize_error_pool(peer, None) for peer in (small, large)]
-        # On this quantile grid, each cell contributes half the probability.
-        q = (np.arange(2000) + 0.5) / 2000
-        z = ndtri(q)
-        noise = np.random.default_rng(3).standard_normal(len(z))
-        mapped = _resample_exact_errors(z, pools, noise)
-        expected = np.sort(
-            np.r_[
-                np.repeat(-small / small.std(), 10),
-                -(large - large.mean()) / large.std(),
-            ]
-        )
-        mean_variance = (1 / len(small) + 1 / len(large)) / 2
-        expected = (expected + np.sqrt(mean_variance) * noise) / np.sqrt(1 + mean_variance)
-        np.testing.assert_allclose(mapped, expected, atol=1e-14)
-        np.testing.assert_array_equal(z, ndtri(q))
+        def z(x):
+            return (x - x.mean()) / x.std()
+
+        both = 3 * z(a)[shuffled] + z(b[shuffled])
+        np.testing.assert_allclose(got[0], np.sort(-z(both)))
+        assert got[2] == pytest.approx(1 / 40)
+        shares = np.ones(2)
+        assert _joint_error_pool([first], np.ones(1)) is first
+        assert _joint_error_pool([first, None], shares) is None
+        nothing_in_common = _standardize_error_pool(b, None, units + 50)
+        assert _joint_error_pool([first, nothing_in_common], shares) is None
+        cancels = _standardize_error_pool(-a, None, units)
+        assert _joint_error_pool([first, cancels], shares) is None
+
+    def test_rare_errors_in_many_periods(self):
+        """A percentile interval of one period's rare errors has no width; the average has."""
+        hits, n, periods = 0, 1203, 11
+        dose = np.r_[np.ones(600), 2.0, np.zeros(602)]
+        for i in range(40):
+            rng = np.random.default_rng(i)
+            errors = rng.choice([-1.0, 0.0, 1.0], (periods, n), p=[0.02, 0.96, 0.02])
+            data = pd.DataFrame(
+                {
+                    "unit": np.tile(np.arange(n), periods),
+                    "period": np.repeat(np.arange(1, periods + 1), n),
+                    "first_treat": np.tile(np.where(dose > 0, 2, 0), periods),
+                    "dose": np.tile(dose, periods),
+                    "outcome": (errors + 2 * dose * (np.arange(periods) > 0)[:, None]).ravel(),
+                }
+            )
+            att = _ef_fit(
+                data, treatment_type="discrete", dvals=[2.0], n_bootstrap=199, seed=i
+            ).dose_response_att
+            hits += att.conf_int_lower[0] <= 4 <= att.conf_int_upper[0]
+        assert hits >= 34
+
+    def test_rounding_residue_is_not_a_shape(self):
+        """The only units with an error share a dose in pairs; the others show rounding."""
+        dose = np.r_[np.repeat([1.0, 2.0, 3.0], [23, 21, 2]), 4.0, np.zeros(60)]
+        change = np.r_[np.full(23, 1.0), np.full(21, 2.0), 2.0, 4.0, 0.29, np.zeros(60)]
+        kw = dict(treatment_type="discrete", dvals=[4.0], n_bootstrap=199, seed=4)
+        got = []
+        for scale in (1.0, 10.0):
+            data = self._panel(scale * change - 2 * dose, dose=dose)
+            att = _ef_fit(data, **kw).dose_response_att
+            got.append(np.array([att.se[0], att.conf_int_lower[0], att.conf_int_upper[0]]) / scale)
+        assert got[0][0] > 0
+        np.testing.assert_allclose(got[0], got[1], rtol=1e-9)
 
     @pytest.mark.parametrize("extra", [0, 30])
     def test_peers_in_pairs_do_not_show_the_error_shape(self, monkeypatch, extra):
@@ -11121,9 +11150,9 @@ class TestExactFitBootstrapPeerDraws:
         errors = np.random.default_rng(3).exponential(size=len(dose)) - 1
         original, seen = module._resample_exact_errors, []
 
-        def spy(draws, pools, mean_noise):
-            seen.append(pools)
-            return original(draws, pools, mean_noise)
+        def spy(draws, pool, mean_noise):
+            seen.append(pool)
+            return original(draws, pool, mean_noise)
 
         monkeypatch.setattr(module, "_resample_exact_errors", spy)
         kw = dict(treatment_type="discrete", dvals=[42.0], n_bootstrap=199, seed=4)
@@ -11131,19 +11160,18 @@ class TestExactFitBootstrapPeerDraws:
         assert np.isfinite(fit.se[0]) and fit.se[0] > 0
         if extra:  # only the units that share a dose with many others are drawn from
             peers = errors[80:110] - errors[80:110].mean()
-            np.testing.assert_allclose(seen[0][0][0], np.sort(-peers / peers.std()))
+            np.testing.assert_allclose(seen[0][0], np.sort(-peers / peers.std()))
         else:
-            assert seen[0] == [None]
+            assert seen[0] is None
 
     @pytest.mark.parametrize("bad", [np.zeros(2), np.ones(2), [0.0, np.nan], [0.0, np.inf]])
     def test_unusable_pool_keeps_normal_draw(self, bad):
         from diff_diff.continuous_did import _resample_exact_errors, _standardize_error_pool
 
-        good = _standardize_error_pool(np.array([-1.0, 1.0]), None)
         unusable = _standardize_error_pool(np.asarray(bad), None)
         assert unusable is None
         draws = np.arange(10.0)
-        assert _resample_exact_errors(draws, [good, unusable], np.ones_like(draws)) is draws
+        assert _resample_exact_errors(draws, unusable, np.ones_like(draws)) is draws
 
     def test_frequency_weight_pool_matches_expanded_fit(self, monkeypatch):
         from scipy.special import ndtri
@@ -11172,9 +11200,9 @@ class TestExactFitBootstrapPeerDraws:
         original = module._resample_exact_errors
         seen = []
 
-        def spy(draws, pools, mean_noise):
-            seen.append(original(z, pools, np.ones_like(z)))
-            return original(draws, pools, mean_noise)
+        def spy(draws, pool, mean_noise):
+            seen.append(original(z, pool, np.ones_like(z)))
+            return original(draws, pool, mean_noise)
 
         monkeypatch.setattr(module, "_resample_exact_errors", spy)
         kw = dict(treatment_type="discrete", dvals=[2.0], n_bootstrap=99, seed=4)
@@ -11214,9 +11242,9 @@ class TestExactFitBootstrapPeerDraws:
         original = module._resample_exact_errors
         seen = []
 
-        def spy(draws, pools, mean_noise):
-            seen.append(pools[0][0])
-            return original(draws, pools, mean_noise)
+        def spy(draws, pool, mean_noise):
+            seen.append(pool[0])
+            return original(draws, pool, mean_noise)
 
         monkeypatch.setattr(module, "_resample_exact_errors", spy)
         fit = _ef_fit(
@@ -11259,27 +11287,26 @@ class TestExactFitBootstrapPeerDraws:
         seen = []
         original = module._resample_exact_errors
 
-        def spy(draws, pools, mean_noise):
-            assert all(pool is not None for pool in pools)
-            seen.append(
-                (draws.ravel().copy(), mean_noise.ravel().copy(), [pool[0] for pool in pools])
-            )
-            return original(draws, pools, mean_noise)
+        def spy(draws, pool, mean_noise):
+            assert pool is not None
+            seen.append((draws.ravel().copy(), mean_noise.ravel().copy(), pool[0]))
+            return original(draws, pool, mean_noise)
 
         monkeypatch.setattr(module, "_resample_exact_errors", spy)
         kw = dict(treatment_type="discrete", dvals=[1.0], n_bootstrap=499, seed=4)
         varying = _ef_fit(data, base_period="varying", **kw)
-        # Overall uses both post pools. Each bin uses its own pool on the same z.
+        # Overall averages each peer over both post periods: there the later one, with ten
+        # times the errors, prevails. Each bin uses its own pool on the same z.
         assert len(seen) == 5
         for draws, mean_noise, _ in seen:
             np.testing.assert_array_equal(draws, seen[0][0])
             np.testing.assert_array_equal(mean_noise, seen[0][1])
         reflected = np.sort(-(skew - skew.mean()) / skew.std())
         mirrored = -reflected[::-1]
-        for (_, _, pools), expected in zip(
-            seen, ([mirrored, reflected], [reflected], [mirrored], [mirrored], [reflected])
+        for (_, _, values), expected in zip(
+            seen, (reflected, reflected, mirrored, mirrored, reflected)
         ):
-            np.testing.assert_allclose(pools, expected, atol=1e-14)
+            np.testing.assert_allclose(values, expected, atol=1e-13)
 
         universal = _ef_fit(data, base_period="universal", **kw)
         changed = data.copy()
@@ -11300,9 +11327,7 @@ class TestExactFitBootstrapPeerDraws:
         data = _ef_panel({2: [1.0] * 30, 5: [1.0]}, periods=(1, 2, 3), n_never=40)
         kw = dict(treatment_type="discrete", dvals=[1.0], seed=4)
         fit = _ef_fit(data, n_bootstrap=499, **kw)
-        monkeypatch.setattr(
-            module, "_resample_exact_errors", lambda draws, pools, mean_noise: draws
-        )
+        monkeypatch.setattr(module, "_resample_exact_errors", lambda draws, pool, mean_noise: draws)
         normal = _ef_fit(data, n_bootstrap=499, **kw)
         peer_es, normal_es = (
             r.aggregate("event_study").to_dataframe().set_index("event_time") for r in (fit, normal)
@@ -11328,13 +11353,15 @@ class TestExactFitBootstrapPeerDraws:
         y = peers.pivot(index="unit", columns="period", values="outcome").diff(axis=1)[2]
         x = peers.loc[peers.period == 2, "x"]
         q, _ = np.linalg.qr(np.column_stack([np.ones(len(x)), x]))
-        expected = (y.to_numpy() - q @ (q.T @ y)) / np.sqrt(1 - (q**2).sum(axis=1))
+        leverage = (q**2).sum(axis=1)
+        expected = (y.to_numpy() - q @ (q.T @ y)) / np.sqrt(1 - leverage)
+        expected = expected[leverage <= 0.2]
         original = module._resample_exact_errors
         seen = []
 
-        def spy(draws, pools, mean_noise):
-            seen.append(pools[0][0])
-            return original(draws, pools, mean_noise)
+        def spy(draws, pool, mean_noise):
+            seen.append(pool[0])
+            return original(draws, pool, mean_noise)
 
         monkeypatch.setattr(module, "_resample_exact_errors", spy)
         _ef_fit(

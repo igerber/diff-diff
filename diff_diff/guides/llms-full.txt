@@ -948,8 +948,8 @@ or frequency weights; with several post-treatment periods a bound over them), an
 and event-study SEs for a cohort's only treated unit. Analytical intervals use a normal approximation.
 The bootstrap draws a reflected, standardized peer residual plus a normal term for the
 error in the peers' mean, then rescales to variance one. Each cell standardizes its own
-pool and counts frequency weights as observations. Overall and dose targets mix contributing
-cells equally. Event-study bins use their own cells. If a contributing pool is unusable,
+pool and counts frequency weights as observations. Overall and dose targets average each peer over the
+contributing cells. Event-study bins use their own cells. If a contributing pool is unusable,
 the original normal draw stays. Peers must share the unit's error distribution. With few
 peers and a rare event (such as 5% with 25 peers), coverage can stay low, as with normal draws. Where
 nothing estimates that variance every dose target of the cell (ATT(d), ACRT(d), overall ACRT)
