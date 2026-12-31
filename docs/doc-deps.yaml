@@ -343,6 +343,8 @@ sources:
       - path: docs/methodology/REGISTRY.md
         section: "SunAbraham"
         type: methodology
+      - path: docs/methodology/papers/sun-abraham-2021-review.md
+        type: methodology
       - path: docs/api/staggered.rst
         type: api_reference
       - path: docs/tutorials/02_staggered_did.ipynb
