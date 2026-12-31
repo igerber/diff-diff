@@ -1241,18 +1241,19 @@ class TestLPDiDRegressionAdjustment:
         df["city"] = (df["unit"] - 1) % 24
         df["county"] = df["city"] // 2
         df["state"] = df["city"] // 3
+        df["district"] = df["city"]
         return df
 
     @pytest.mark.parametrize(
         "absorb, cluster, n_never, action",
         [
             (["city", "state"], "state", 24, "warn"),
-            (["state", "county", "city"], False, 28, "silent"),
+            (["state", "county", "district", "city"], False, 48, "silent"),
         ],
     )
     def test_nested_effects_match_city_only(self, absorb, cluster, n_never, action):
         # At h=3 and in the pooled post window, only the never-treated remain
-        # as controls. The 31 or 42 columns have rank 24 in both cases.
+        # as controls. The 31 or 65 columns have rank 24 in both cases.
         df = self._panel(n_never)
         est = LPDiD(
             post_window=3,
@@ -1277,12 +1278,14 @@ class TestLPDiDRegressionAdjustment:
 
     def test_explicit_dummies_match_absorb(self):
         # The same columns supplied as covariates have the same support.
-        df = self._panel().query("time <= 1")
-        dummies = pd.get_dummies(df[["city", "county", "state"]].astype(str), drop_first=True)
+        df = self._panel(48).query("time <= 1")
+        levels = df[["city", "county", "district", "state"]].astype(str)
+        dummies = pd.get_dummies(levels, drop_first=True)
         est = LPDiD(pre_window=0, reweight=True, rank_deficient_action="silent")
         city = est.fit(df, absorb=["city"], only_event=True, **_FIT_KW)
         explicit = est.fit(df.join(dummies), covariates=list(dummies), only_event=True, **_FIT_KW)
         pd.testing.assert_frame_equal(explicit.event_study, city.event_study)
+        assert _event_row(explicit)["se"] > 0
 
     def test_nested_effects_still_raise_on_error(self):
         # Only h=0, with 36 controls for 42 columns.
@@ -1301,6 +1304,94 @@ class TestLPDiDRegressionAdjustment:
         row = _event_row(res)
         assert np.isnan(row["coefficient"])
         assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+
+
+class TestLPDiDLoneControlOfACity:
+    """The regression fits the only control of a city exactly (#1427)."""
+
+    @staticmethod
+    def _panel(controls, treated=3):
+        """Cities of ``treated`` units that adopt in period 2 and some that never do."""
+        rng = np.random.default_rng(3)
+        rows, unit = [], 0
+        for city, n_controls in enumerate(controls):
+            for i in range((treated if city < 4 else 0) + n_controls):
+                adopts = city < 4 and i < treated
+                for t in range(4):
+                    d = int(adopts and t >= 2)
+                    rows.append((unit, t, d, d + rng.normal(), city, city // 2))
+                unit += 1
+        return pd.DataFrame(rows, columns=["unit", "time", "treat", "y", "city", "state"])
+
+    @staticmethod
+    def _fit(df, absorb=("city",), **kwargs):
+        est = LPDiD(pre_window=2, post_window=1, reweight=True, **kwargs)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = est.fit(df, "y", "unit", "time", "treat", absorb=list(absorb))
+        return res, [str(w.message) for w in caught if "rests on" in str(w.message)]
+
+    @pytest.mark.parametrize("pmd", [None, 2])
+    @pytest.mark.parametrize("cluster", [None, False])
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_withheld(self, absorb, cluster, pmd):
+        df = self._panel([1, 2, 2, 2])
+        res, messages = self._fit(df, absorb, cluster=cluster, pmd=pmd)
+        # With the default baseline, treated units are controls at h=0 before they adopt.
+        assert np.isfinite(_event_row(res, 0)["se"]) == (pmd is None)
+        assert len(messages) == 1
+        assert "a single unit for some values of the covariates or absorbed" in messages[0]
+        for row in (_event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        if pmd == 2:
+            # By hand at h=1, where all rows are of one period: city by city, treated less
+            # control mean. All cities have three treated units.
+            y = df.pivot(index="unit", columns="time", values="y")
+            change = y[3] - y[[0, 1]].mean(axis=1)
+            who = df.groupby("unit")[["city", "treat"]].max()
+            means = change.groupby([who["city"], who["treat"]]).mean().unstack()
+            by_hand = (means[1] - means[0]).mean()
+            assert _event_row(res, 1)["coefficient"] == pytest.approx(by_hand)
+
+    @pytest.mark.parametrize(
+        "controls, kwargs",
+        [
+            ([2, 2, 2, 2], {}),
+            ([2, 2, 2, 2, 1], {}),  # no treated entry needs the control of the fifth city
+            ([1, 2, 2, 2], {"cluster": "city"}),
+            ([1, 1, 1, 1], {"cluster": "state"}),
+        ],
+    )
+    def test_not_withheld(self, controls, kwargs):
+        res, messages = self._fit(self._panel(controls), **kwargs)
+        assert not messages
+        assert _event_row(res, 0)["se"] > 0 and res.se > 0 and np.isfinite(res.p_value)
+
+    def test_cluster_without_the_treated_entries_of_its_city(self):
+        """City 0 has two controls, both in a cluster that holds none of its treated entries."""
+        df = self._panel([2, 3, 3, 3])
+        df["office"] = df["city"].where((df["city"] > 0) | (df["unit"] < 3), 9)
+        res, messages = self._fit(df, cluster="office")
+        assert np.isfinite(res.att) and np.isnan(res.se)
+        assert "a single 'office' cluster for some values" in messages[0]
+
+    def test_large_covariate_level_does_not_matter(self):
+        df = self._panel([2, 2, 2, 2])
+        df["x"] = np.random.default_rng(0).normal(size=len(df))
+        plain, shifted = (
+            LPDiD(reweight=True).fit(
+                df.assign(x=df["x"] + level),
+                "y",
+                "unit",
+                "time",
+                "treat",
+                covariates=["x"],
+                absorb=["city"],
+            )
+            for level in (0.0, 1e5)
+        )
+        assert shifted.se == pytest.approx(plain.se, rel=1e-6)
 
 
 class TestLPDiDInteriorGaps:

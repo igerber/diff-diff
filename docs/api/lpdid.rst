@@ -71,8 +71,9 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
    effects, are dropped first, and ``"warn"`` says so (not with ``"error"``).
    With ``reweight=True``, the fit checks that the clean controls cover the
    treated entries' covariates and absorbed effects before dropping redundant
-   columns. An uncovered horizon or pooled window (for example a region without
-   clean controls) is ``NaN`` with a warning, because its number would depend on
+   columns. Treated entries in a region without clean controls are left out with a
+   warning. If the clean controls do not cover the remaining entries, the horizon
+   or pooled window is ``NaN`` with a warning, because its number would depend on
    how the covariates are written. When the controls provide coverage, nested
    effects such as city and state can be absorbed even if there are more columns
    than controls. ``rank_deficient_action="error"`` still raises on rank
@@ -96,8 +97,13 @@ estimand is a strictly non-negatively-weighted average of cohort effects.
 **One unit on a side.** A horizon or pooled window whose treated entries, or whose clean controls
 at the event periods with treated entries, are a single unit or cluster keeps its estimate and has
 NaN inference, with one ``UserWarning`` per fit: the data do not show how that side varies. With
-``reweight=True`` one event period with a single clean control is enough. A survey PSU that the
-design fixes, such as one in a fully enumerated stratum, is exempt.
+``reweight=True`` one event period with a single clean control is enough, and so is one value of an
+absorbed effect or covariate, such as a city whose only clean control is one unit: the regression
+fits that unit exactly. (At horizon 0 with the default baseline, the treated units of the city are
+controls too in the periods before they adopt.) To get a standard error, absorb a coarser effect or merge the city with
+another one. If ``cluster=`` keeps the control and all treated entries of its city in one cluster,
+the standard error is reported. A survey PSU that the design fixes, such as one in a fully
+enumerated stratum, is exempt.
 
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local
 Projections Approach to Difference-in-Differences. *Journal of Applied

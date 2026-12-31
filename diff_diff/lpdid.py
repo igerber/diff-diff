@@ -8,7 +8,11 @@ from scipy.linalg import qr
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._covariate_support import uncovered_covariates, uncovered_message
+from diff_diff._covariate_support import (
+    lone_in_mean_prediction,
+    uncovered_covariates,
+    uncovered_message,
+)
 from diff_diff._dr_scores import _OUTCOME_SOLVE_COND, first_stage_score
 from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
 from diff_diff._working_names import _unused_names
@@ -648,8 +652,14 @@ class LPDiD(BaseEstimator):
             return pd.DataFrame(index=sample.index)
         return pd.concat(feature_blocks, axis=1)
 
+    def _clusters_differ_from_units(self, sample, *, wn) -> bool:
+        """Whether ``cluster=`` names a column that groups the rows other than by unit."""
+        # As codes: labels of different types can compare equal without being the same
+        units, clusters = (pd.factorize(sample[wn[c]])[0] for c in ("_unit", "_cluster"))
+        return isinstance(self.cluster, str) and not np.array_equal(units, clusters)
+
     def _withhold_lone_side(
-        self, estimate, sample, *, weights=None, design=None, psu=None, by_period, wn
+        self, estimate, sample, *, weights=None, design=None, psu=None, by_period, wn, alone=None
     ):
         """``estimate`` without inference if a side of ``sample`` is one cluster or unit.
 
@@ -658,12 +668,11 @@ class LPDiD(BaseEstimator):
         controls an event time has (``reweight=True``), so one event time with a single
         control is enough. The variance-weighted regression gives such a time little weight.
         Event times without a treated entry, or without a clean control, of positive weight
-        identify nothing and do not count.
+        identify nothing and do not count. ``alone`` is what the regression adjustment found
+        for part of the covariates or absorbed effects.
         """
         units, clusters = (sample[wn[c]].to_numpy() for c in ("_unit", "_cluster"))
-        # As codes: labels of different types can compare equal without being the same
-        same = np.array_equal(pd.factorize(units)[0], pd.factorize(clusters)[0])
-        named = isinstance(self.cluster, str) and not same
+        named = self._clusters_differ_from_units(sample, wn=wn)
         treated = sample[wn["_entry"]].to_numpy(dtype=float) == 1.0
         periods = pd.factorize(sample[wn["_event_time"]])[0]
         lone = LoneSides(
@@ -679,12 +688,16 @@ class LPDiD(BaseEstimator):
         )
         used = np.ones(len(sample), dtype=bool) if weights is None else np.asarray(weights) > 0
         both = np.intersect1d(periods[used & treated], periods[used & ~treated])
-        if np.isfinite(estimate["coefficient"]) and lone.check(
+        if not np.isfinite(estimate["coefficient"]):
+            return estimate
+        if lone.check(
             "it",
             np.isin(periods, both),
             periods=periods if by_period else None,
             part="event period",
         ):
+            alone = lone.withheld["it"]
+        if alone is not None:
             t_stat, p_value, conf_int = safe_inference(
                 estimate["coefficient"], np.nan, alpha=self.alpha
             )
@@ -695,7 +708,7 @@ class LPDiD(BaseEstimator):
                 conf_low=conf_int[0],
                 conf_high=conf_int[1],
                 df=np.nan,
-                lone_side=lone.withheld["it"],
+                lone_side=alone,
             )
         return estimate
 
@@ -942,7 +955,16 @@ class LPDiD(BaseEstimator):
             # to safe_inference above (NaN when None -> normal theory).
             "df": float(df) if df is not None else np.nan,
         }
-        return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn)
+        by_cluster = self._clusters_differ_from_units(sample, wn=wn)
+        label = wn["_cluster"] if by_cluster else wn["_unit"]
+        alone = lone_in_mean_prediction(
+            control_features.to_numpy(dtype=float),
+            treated_features.to_numpy(dtype=float),
+            controls[label].to_numpy(),
+            treated[label].to_numpy(),
+            f"{self.cluster!r} cluster" if by_cluster else "unit",
+        )
+        return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn, alone=alone)
 
     @staticmethod
     def _level_dummies(sample, column, prefix, weight):

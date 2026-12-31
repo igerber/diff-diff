@@ -16,6 +16,7 @@ from typing import Any, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+from scipy.linalg import solve_triangular
 
 from diff_diff._dr_scores import _GRAM_RCOND, _OUTCOME_SOLVE_COND
 from diff_diff._lone_clusters import LoneSide, sampling_levels
@@ -443,6 +444,58 @@ def lone_for_covariates(
                     return found
                 on_treated = on_treated or found
     return on_treated
+
+
+def lone_in_mean_prediction(
+    X_comparison: np.ndarray,
+    X_treated: np.ndarray,
+    comparison_labels: np.ndarray,
+    treated_labels: np.ndarray,
+    level: str,
+) -> Optional[LoneSide]:
+    """The cluster whose own noise the standard error of a mean prediction misses, if any.
+
+    For the mean treated outcome less its prediction from a regression among comparison rows,
+    with a variance from scores summed by label. If only one cluster has comparison rows for a
+    direction of ``[1, X]`` (the single comparison unit of a city), the regression fits it
+    there without a residual. The noise then reaches the scores only through the treated rows
+    that are predicted with it. In the cluster itself they carry it in full. Treated rows
+    elsewhere spread it over other clusters as if it were noise of their own.
+
+    Unlike :func:`lone_for_covariates`, this withholds nothing for a cluster that holds both
+    its comparison rows and all treated rows that depend on them.
+    """
+    if not X_comparison.shape[1]:
+        return None
+    if not (np.all(np.isfinite(X_comparison)) and np.all(np.isfinite(X_treated))):
+        return None
+    # Centered, so that the level of a covariate does not hide how it varies.
+    center = X_comparison.mean(axis=0)
+    design, target = (
+        np.column_stack([np.ones(len(X)), X - center]) for X in (X_comparison, X_treated)
+    )
+    dropped = _detect_rank_deficiency(design)[1]
+    design, target = (np.delete(X, dropped, axis=1) for X in (design, target))
+    size = np.linalg.norm(design, axis=0)
+    q, r = np.linalg.qr(design / size)
+    codes = pd.factorize(np.concatenate([comparison_labels, treated_labels]))[0]
+    comparison, treated = codes[: len(design)], codes[len(design) :]
+    leverage = np.bincount(comparison, weights=np.sum(q**2, axis=1))
+    for code in np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD):
+        outside = target[treated != code]
+        if not len(outside):
+            continue
+        # The mean prediction as a combination of the columns of ``q``
+        needed = solve_triangular(r, outside.mean(axis=0) / size, trans="T")
+        _, lengths, directions = np.linalg.svd(q[comparison == code], full_matrices=False)
+        alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
+        if np.linalg.norm(alone @ needed) > _OUTCOME_SOLVE_COND * np.linalg.norm(needed):
+            return LoneSide(
+                "comparison",
+                level,
+                covariates="for some values of the covariates or absorbed effects",
+            )
+    return None
 
 
 def covariate_names(
