@@ -1720,6 +1720,11 @@ class SunAbraham(BaseEstimator):
             vcov_type=self.vcov_type,
             enforce_rank_action=True,
             rel_col=rel_col,
+            keep_share_fit=(
+                self.cohort_shares == "estimated"
+                and self.n_bootstrap == 0
+                and not _uses_replicate_sa
+            ),
         )
 
         if _unidentified_cells and self.rank_deficient_action != "silent":
@@ -1942,12 +1947,7 @@ class SunAbraham(BaseEstimator):
         _share_variance = None
         _share_columns: Dict[Optional[int], int] = {}
         _negative_variance: List[Optional[int]] = []
-        if (
-            self.cohort_shares == "estimated"
-            and self.n_bootstrap == 0
-            and not _uses_replicate_sa
-            and _sa_fit_stats.share_fit is not None
-        ):
+        if _sa_fit_stats.share_fit is not None:
             _averages: Dict[Optional[int], Dict[Tuple[Any, int], float]] = {
                 e: {(g, e): w for g, w in cohort_weights[e].items() if (g, e) in coef_index_map}
                 for e in sorted(cohort_weights)
@@ -2484,6 +2484,7 @@ class SunAbraham(BaseEstimator):
         nan_if_confounded: bool = False,
         *,
         rel_col: str = "_rel_time",
+        keep_share_fit: bool = False,
     ) -> Tuple[
         Dict[Tuple[Any, int], float],
         Dict[Tuple[Any, int], float],
@@ -2861,11 +2862,7 @@ class SunAbraham(BaseEstimator):
             coefficients = reg.coefficients_
             assert vcov is not None and coefficients is not None
             assert reg.residuals_ is not None
-            if (
-                self.cohort_shares == "estimated"
-                and self.n_bootstrap == 0
-                and not (resolved_survey is not None and resolved_survey.uses_replicate_variance)
-            ):
+            if keep_share_fit:
                 kept = np.isfinite(coefficients)
                 column = np.where(kept, np.cumsum(kept) - 1, -1)
                 cell = np.full(len(X), -1)

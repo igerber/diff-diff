@@ -663,11 +663,11 @@ class TestOption:
         def refuse(*args, **kwargs):
             raise AssertionError("not needed for a bootstrap fit")
 
-        monkeypatch.setattr("diff_diff.sun_abraham._share_adjusted_covariance", refuse)
+        monkeypatch.setattr("diff_diff.sun_abraham._ShareFit", refuse)
         np.testing.assert_array_equal(_ses(_quiet(df, n_bootstrap=10, seed=1)), _ses(expected))
         assert np.isfinite(expected.se) and expected.se > 0
 
-    def test_replicate_weights(self):
+    def test_replicate_weights(self, monkeypatch):
         df = share_panel(60)
         rng = np.random.default_rng(3)
         for r in range(12):
@@ -680,6 +680,11 @@ class TestOption:
         )
         with pytest.raises(ValueError, match="replicate weights"):
             _fit(df, {"survey_design": design}, cohort_shares="fixed")
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("not needed for a replicate-weight fit")
+
+        monkeypatch.setattr("diff_diff.sun_abraham._ShareFit", refuse)
         assert _quiet(df, {"survey_design": design}).cohort_shares == "estimated"
 
     def test_results(self, panel):
