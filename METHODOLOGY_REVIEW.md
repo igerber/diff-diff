@@ -380,7 +380,7 @@ and covariate-adjusted specifications.)
 - [x] Interaction-weighted event study effects (δ̂_e = Σ_g ŵ_{g,e} × δ̂_{g,e})
 - [x] IW weights match event-time sample shares (n_{g,e} / Σ_g n_{g,e})
 - [x] Overall ATT as weighted average of post-treatment effects
-- [x] SE of the averages: delta method (w' Σ w) plus the variance of the estimated cohort shares (Proposition 6)
+- [x] SE of the averages: delta method (w' Σ w) with the sampling variance of the estimated cohort shares (Proposition 6); combined influences where clusters or PSUs hold whole units
 - [x] Cluster-robust SEs at unit level
 - [x] Reference period normalized to zero (e=-1 excluded from design matrix)
 - [x] R comparison: ATT matches `fixest::sunab()` within machine precision (<1e-11)
@@ -1333,7 +1333,7 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [x] Wald noncentral-χ² form retained as paper-supported alternative (Propositions 1+3+4 all apply — convex ellipsoid acceptance region)
 - [x] Both forms produce form-consistent MDV via doubling + brentq bisection with 1000-cap non-convergence fallback
 - [x] Non-bootstrap CS adapter consumes full `event_study_vcov` sub-block (not diag)
-- [x] Non-bootstrap SA adapter consumes full `event_study_vcov` sub-block (`event_study_vcov` on `SunAbrahamResults`: `W @ vcov_cohort @ W.T` plus the variance of the estimated cohort shares)
+- [x] Non-bootstrap SA adapter consumes full `event_study_vcov` sub-block (`event_study_vcov` on `SunAbrahamResults`: the covariance of the averages, with the sampling variance of the estimated cohort shares)
 - [x] Bootstrap CS/SA and replicate-weight survey paths fall through to `diag(ses^2)` (analytical VCV cleared to prevent mixing with bootstrap/replicate SE overrides)
 - [x] `_get_violation_weights('linear')` honors actual pre-period relative-time labels via `fit()` threading → reported MDV is in Roth's γ units on irregular and anticipation-shifted grids. On the TWFE event-study calendar container route (the removed `MultiPeriodDiDResults`'s successor), supported label types are numeric (`int` / `float` / `np.int64`) and `pandas.Period` / `pandas.Timestamp` / `np.datetime64`; **genuinely non-numeric labels** (string period IDs, unranked categoricals) emit an explicit `UserWarning` and fall through to the legacy count-based normalized direction (MDV is NOT in γ units in that case — re-fit with numeric labels)
 - [x] `PreTrendsPowerResults` persists fitted `violation_weights` + `pretest_form` + `nis_box_probability`; `power_at(M)` works for all four violation types on fresh fits

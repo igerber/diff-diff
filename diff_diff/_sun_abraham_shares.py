@@ -104,9 +104,12 @@ def _same_for_all_units(
         return True
     used = np.isin(cell, cells)
     units, code = np.unique(unit[used], return_inverse=True)
-    table = np.zeros((len(units), len(cells)))
-    np.add.at(table, (code, np.searchsorted(cells, cell[used])), mass[used])
-    return bool((table > 0).all() and (table == table[:, :1]).all())
+    pair = code * len(cells) + np.searchsorted(cells, cell[used])
+    pairs, at = np.unique(pair, return_inverse=True)
+    if len(pairs) < len(units) * len(cells):
+        return False
+    by_unit = np.bincount(at, weights=mass[used]).reshape(len(units), len(cells))
+    return bool((by_unit == by_unit[:, :1]).all())
 
 
 def _regression_influence(fit: _ShareFit, contrasts: np.ndarray) -> np.ndarray:
@@ -228,7 +231,8 @@ def _share_adjusted_covariance(
 
     if fit.survey is not None:
         psu = None if fit.survey.psu is None else pd.factorize(fit.survey.psu)[0]
-        if psu is not None and _nested(fit.unit, psu):
+        weighted = fit.survey.weights > 0  # a row without weight has no part in either term
+        if psu is not None and _nested(fit.unit[weighted], psu[weighted]):
             vcov = _survey_variance(_regression_influence(fit, in_design) + share_row, fit.survey)
         else:
             vcov = fixed + _survey_share_variance(share_row, fit.unit, fit.survey)

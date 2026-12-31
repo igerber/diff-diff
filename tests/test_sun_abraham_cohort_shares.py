@@ -304,6 +304,20 @@ class TestWhenSharesCannotMatter:
         assert new.se**2 == pytest.approx(old.se**2 + _unit_level(df, new, POST), rel=1e-9)
         assert new.event_study_effects[0]["se"] == old.event_study_effects[0]["se"]
 
+    def test_same_for_all_units(self):
+        """As many rows as cells is not a row in each cell."""
+
+        def same(cell, unit, mass=None):
+            mass = np.ones(len(cell)) if mass is None else np.array(mass, float)
+            cells = np.array([2, 5])
+            return shares._same_for_all_units(cells, np.array(cell), np.array(unit), mass)
+
+        assert same([2, 5, 5, 2, 9], [0, 0, 3, 3, 3])
+        assert not same([2, 5, 2, 2], [0, 0, 3, 3])
+        assert not same([2, 5, 2], [0, 0, 3])
+        assert not same([2, 5, 2, 5], [0, 0, 3, 3], [1, 1, 1, 2])
+        assert same([2, 5, 2, 5], [0, 0, 3, 3], [1, 1, 2, 2])
+
 
 class TestSurvey:
     def test_strata_by_hand(self, panel):
@@ -327,6 +341,16 @@ class TestSurvey:
         a = _fit(panel, design)
         b = _fit(panel.assign(w=panel["w"] * 1000), design)
         np.testing.assert_allclose(_ses(a), _ses(b), rtol=1e-10)
+
+    def test_rows_without_weight_do_not_split_units(self):
+        """Moving one to another PSU changes nothing."""
+        df = share_panel(240, by_cluster=True).assign(w=1.0)
+        df.loc[df["unit"] == 7, "w"] = 0.0
+        df["moved"] = np.where((df["unit"] == 7) & (df["time"] == 2), 30, df["cl"])
+        call = {"survey_design": SurveyDesign(weights="w")}
+        a, b = _quiet(df, call, cluster="cl"), _quiet(df, call, cluster="moved")
+        np.testing.assert_allclose(_ses(b), _ses(a), rtol=1e-12)
+        np.testing.assert_allclose(b.event_study_vcov, a.event_study_vcov, rtol=1e-9, atol=1e-15)
 
     def test_no_usable_stratum(self, panel):
         """Every stratum a single PSU: no variance, never zero."""
