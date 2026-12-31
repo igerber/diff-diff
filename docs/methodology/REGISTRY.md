@@ -5783,8 +5783,9 @@ confidence bands (sup-t) for event study.
   or negative variance to `0.0`. Through 4.0.0 the per-(g,t) SE ignored PSU
   and replicate designs (it stayed on the non-design formulas while the
   aggregates were design-based). Bootstrap uses PSU-level multiplier
-  weights, or plain unit multipliers with weights only. The R `triplediff` package takes observation weights but no survey
-  design, so the design-based per-(g,t) SE is a library extension.
+  weights, or plain unit multipliers with weights only. The R `triplediff`
+  package takes observation weights but no survey design, so the design-based
+  per-(g,t) SE is a library extension.
 
 *Edge cases:*
 - Single comparison group: GMM reduces to w=[1], no matrix inversion
@@ -10179,8 +10180,11 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   SEs on strata-only and FPC-only designs come from the PSU multipliers above, which target
   the full design variance, so there a cell's bootstrap SE and its analytical SE can
   differ. (Weights-only fits without `cluster=` draw plain unit multipliers instead; see
-  "which fits take the PSU path".) The same holds for DMLDiD and staggered TripleDifference, which share this
-  per-cell convention and the bootstrap mixin.
+  "which fits take the PSU path".) The same holds for DMLDiD. Staggered TripleDifference shares the
+  lanes and the bootstrap mixin, with one difference on designs without a PSU: a cell that combines
+  several comparison groups keeps its GMM formula (`std(IF, ddof=1) / sqrt(n)`, see its section),
+  which already has the `n/(n-1)` variance factor; a cell with one comparison group uses
+  `sqrt(sum(psi^2))`.
 
 **TROP Cross-Classified Strata**:
 
