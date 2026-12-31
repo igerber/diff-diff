@@ -1961,8 +1961,8 @@ class SunAbraham(BaseEstimator):
                             f"SunAbraham(vcov_type='hc2_bm'): {int(unidentified.sum())} of "
                             f"{len(unidentified)} aggregated effect(s) cannot be told apart from "
                             "a column that the fit left out, for example a covariate that is 1 "
-                            "exactly where a cohort is treated. Their p-values and confidence "
-                            "intervals are NaN, and their estimates depend on which column was "
+                            "exactly where a cohort is treated. Their analytical p-values and "
+                            "confidence intervals are NaN, and their estimates depend on which column was "
                             "left out.",
                             UserWarning,
                             stacklevel=2,
