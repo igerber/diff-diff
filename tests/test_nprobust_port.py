@@ -941,6 +941,24 @@ class TestBetweenClusterResiduals:
                 self._res(step * scale + 5.0 * scale, y, c), expected, rtol=1e-10
             )
 
+    @pytest.mark.parametrize("origin", [1e6, 2e10])
+    def test_origin_of_the_dose_does_not_matter(self, origin):
+        from diff_diff.local_linear import bias_corrected_local_linear
+
+        dose = np.arange(100.0)
+        cluster = np.arange(100) // 5
+        outcome = 10.0 + cluster + np.random.default_rng(0).normal(size=100)
+        here, there = (
+            bias_corrected_local_linear(
+                dose + shift, outcome, boundary=shift, h=100.0, b=100.0, cluster=cluster
+            )
+            for shift in (0.0, origin)
+        )
+        assert there.se_robust == pytest.approx(here.se_robust, rel=1e-9)
+        assert there.estimate_bias_corrected == pytest.approx(
+            here.estimate_bias_corrected, rel=1e-9
+        )
+
     def test_doses_that_differ_by_rounding_only_count_as_equal(self):
         """Their distances to other doses round to the same value, so they would be ties there."""
         rng = np.random.default_rng(0)

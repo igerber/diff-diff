@@ -242,14 +242,15 @@ def _between_cluster_residuals(
     Each cluster counts once, with its unit closest in ``X``; units of a cluster at
     exactly that distance are averaged. All clusters as close as the last one are used,
     as ``vce="nn"`` does for units, so the result does not depend on the row order.
-    Distances that differ by at most 1e-10 of the largest ``|X|`` are equal, so ties do not
-    depend on the unit of ``X``.
+    Distances that differ by at most 1e-10 of the range of ``X`` are equal, so ties do not
+    depend on the unit or the origin of ``X``.
     Clusters tied at the last distance are handled as a group, so many of them cost no more.
     With fewer than ``matches`` other clusters, all of them are used. ``codes`` are
     integer cluster codes ``0..C-1`` with ``C >= 2``.
     """
-    # Doses closer than this are one dose, and distances closer than this are ties
-    tol = 1e-10 * float(np.abs(X).max())
+    # Doses closer than this are one dose, and distances closer than this are ties. The second
+    # term is the rounding error of doses that are large compared with their range.
+    tol = max(1e-10 * float(np.ptp(X)), 8 * np.finfo(float).eps * float(np.abs(X).max()))
     by_x = np.argsort(X, kind="stable")
     new_dose = np.r_[True, np.diff(X[by_x]) > tol]
     X = X.copy()
