@@ -6737,8 +6737,9 @@ class TestLogitSeparatedOutcomes:
         with_zeros = self._fit(df, survey_design=design)
         assert with_zeros.att == pytest.approx(without.att, abs=1e-10)
         assert with_zeros.att == pytest.approx(0.0, abs=1e-8)
-        assert np.isnan(with_zeros.se)
-        assert np.isnan(without.se)
+        for res in (with_zeros, without):
+            assert not res.se > 0  # exactly zero, or withheld as rounding
+            assert np.isnan([res.t_stat, res.p_value, *res.conf_int]).all()
 
         # All-0 or all-1 positive-weight outcomes remain refused.
         for boundary in (0.0, 1.0):
