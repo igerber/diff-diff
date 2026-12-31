@@ -141,21 +141,23 @@ class TestSurface:
     """The surface is the mean and sample covariance of the per-draw event studies."""
 
     @pytest.mark.parametrize(
-        "estimator, cohorts",
+        "estimator, cohorts, seed, n_excluded",
         [
-            (CallawaySantAnna(base_period="universal"), (6,)),
-            (CallawaySantAnna(), (6,)),
-            (CallawaySantAnna(base_period="universal"), (5, 7)),
-            (StackedDiD(kappa_pre=3, kappa_post=1), (6,)),
+            (CallawaySantAnna(base_period="universal"), (6,), 7, 0),
+            (CallawaySantAnna(), (6,), 7, 0),
+            (CallawaySantAnna(base_period="universal"), (5, 7), 8, 0),
+            # One draw gives a cohort a single unit, so some of its rows have no inference.
+            (CallawaySantAnna(base_period="universal"), (5, 7), 7, 1),
+            (StackedDiD(kappa_pre=3, kappa_post=1), (6,), 7, 0),
         ],
-        ids=["cs-universal", "cs-varying", "cs-staggered", "stacked"],
+        ids=["cs-universal", "cs-varying", "cs-staggered", "cs-single-unit-draw", "stacked"],
     )
-    def test_equals_hand_loop(self, panel, estimator, cohorts):
-        n_simulations, seed = 40, 7
+    def test_equals_hand_loop(self, panel, estimator, cohorts, seed, n_excluded):
+        n_simulations = 40
         diagnosis = _diagnose(panel, [estimator], cohorts, n_simulations, seed)
         label = type(estimator).__name__
         surface = diagnosis.event_study_results[label]
-        assert diagnosis._event_study_checks[label]["n_excluded"] == 0
+        assert diagnosis._event_study_checks[label]["n_excluded"] == n_excluded
 
         generator = design_module._make_placebo_generator(
             panel, "y", "id", "t", 10, list(cohorts), True
@@ -170,9 +172,12 @@ class TestSurface:
                 one = fitted.aggregate("event_study")
             first = one if first is None else first
             np.testing.assert_array_equal(one.event_time, first.event_time)
+            if np.isnan(one.se[~one.is_reference]).any():
+                continue
             draws.append(one.att[~one.is_reference])
             reported.append(one.se[~one.is_reference])
         draws = np.vstack(draws)
+        assert len(draws) == n_simulations - n_excluded
 
         np.testing.assert_array_equal(surface.event_time, first.event_time)
         np.testing.assert_array_equal(surface.is_reference, first.is_reference)
@@ -550,8 +555,8 @@ class TestNotRecorded:
         ``PreTrendsPower`` refuses it with its common-reference guard.
         """
         gapped = _panel(40, periods=[1, 2, 3, 4, 6])
-        seed = 33
-        generator = design_module._make_placebo_generator(gapped, "y", "id", "t", 6, [3, 6], True)
+        seed = 181
+        generator = design_module._make_placebo_generator(gapped, "y", "id", "t", 8, [3, 6], True)
         first = generator(treatment_effect=0.0, seed=design_module._replicate_seeds(seed, 1)[0])
         cohorts_in_first = first.loc[first["_placebo_first_treat"] > 0, "_placebo_first_treat"]
         assert cohorts_in_first.nunique() == 1, "precondition: the first draw loses a cohort"
@@ -562,7 +567,7 @@ class TestNotRecorded:
             cohorts=(3, 6),
             n_simulations=60,
             seed=seed,
-            n_treated=6,
+            n_treated=8,
         )
         surface = diagnosis.event_study_results["CallawaySantAnna"]
         assert diagnosis._event_study_checks["CallawaySantAnna"]["n_excluded"] >= 1

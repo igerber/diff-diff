@@ -6,15 +6,88 @@ group-time average treatment effects into summary measures.
 """
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union, overload
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    overload,
+)
 
 import numpy as np
 import pandas as pd
 
+from diff_diff._lone_clusters import (
+    AVERAGES_THAT_KEEP_THEIR_SE,
+    ONE_TREATED_UNIT,
+    LoneSide,
+    lone_average,
+    warn_lone_sides,
+)
 from diff_diff.utils import safe_inference_batch
 
 # Type alias for pre-computed structures (defined at module scope for runtime access)
 PrecomputedData = Dict[str, Any]
+
+
+def lone_treated(
+    kind: str, averages: Mapping[Any, Iterable[Any]], influence: Mapping[Any, Dict[str, Any]]
+) -> Dict[Tuple[str, Any], LoneSide]:
+    """The averages of ATT(g,t) cells none of which has two or more treated clusters.
+
+    ``averages`` lists the cells behind each average. A cell with one treated unit or
+    cluster (PSU) carries it as ``lone_treated``, its level and label. A cell whose treated units the survey design
+    fixes (``treated_fixed``) shows no variance either, and a reference cell estimates
+    nothing, so neither lets an average with a lone cell keep its standard error. Labels are
+    those of ``RoundingScreen``.
+    """
+    found = {}
+    for key, cells in averages.items():
+        used = {gt: influence[gt] for gt in cells if gt in influence}
+        lone = {gt: info["lone_treated"] for gt, info in used.items() if "lone_treated" in info}
+        if lone and not any(_varies(info) for info in used.values()):
+            found[(kind, key)] = lone_average(lone)
+    return found
+
+
+def _varies(info: Mapping[str, Any]) -> bool:
+    """Whether the cell has two or more treated clusters (units without clustering)."""
+    skip = "lone_treated" in info or info.get("treated_fixed", False)
+    return not skip and len(info["treated_idx"]) > 0
+
+
+def warn_lone_treated(
+    lone: Mapping[Tuple[str, Any], LoneSide], influence: Optional[Mapping[Any, Any]] = None
+) -> None:
+    """The warning for these averages.
+
+    ``influence``: the cells of the fit, to say what the standard error of other averages misses.
+    """
+    names = {"overall": "the overall ATT", "event": "event time", "group": "cohort"}
+    note = ONE_TREATED_UNIT
+    if influence is not None and any(
+        _varies(info) and not info.get("variance_unidentified") for info in influence.values()
+    ):
+        note += AVERAGES_THAT_KEEP_THEIR_SE
+    warn_lone_sides(
+        "CallawaySantAnna",
+        lone,
+        {
+            (kind, key): (
+                f"ATT(g={key[0]}, t={key[1]})"
+                if kind == "cell"
+                else names[kind] if key is None else f"{names[kind]} {key}"
+            )
+            for kind, key in lone
+        },
+        note,
+    )
 
 
 @dataclass

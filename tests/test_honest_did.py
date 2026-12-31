@@ -1017,6 +1017,55 @@ class TestSurveyVariance:
             HonestDiD(method="smoothness", M=0.0).fit(es)
         assert not [w for w in caught if "covariance" in str(w.message)]
 
+    @pytest.mark.parametrize("route", ["survey", "cluster"])
+    def test_smoothness_intervals_with_finite_df(self, route):
+        """Intervals are finite, nested in M, and wider than under the normal.
+
+        32 PSUs, 31 degrees of freedom. At M=0.1 the interval was [-1.258, 1.403],
+        and it was NaN at M=0.5.
+        """
+        from diff_diff import CallawaySantAnna, SurveyDesign
+        from diff_diff.honest_did import _compute_optimal_flci, _extract_event_study_params
+
+        rng = np.random.default_rng(0)
+        unit, t = [a.ravel() for a in np.meshgrid(np.arange(160), np.arange(1, 9), indexing="ij")]
+        psu = unit // 5
+        g = np.where(psu % 2 == 0, 5, 0)
+        y = rng.normal(size=160)[unit] + 0.3 * t + 0.5 * ((g > 0) & (t >= g))
+        y = y + rng.normal(size=len(t))
+        data = pd.DataFrame(dict(unit=unit, t=t, g=g, y=y, psu=psu, w=1.0))
+        if route == "survey":
+            design = SurveyDesign(weights="w", psu="psu")
+            fit = CallawaySantAnna(base_period="universal").fit(
+                data, "y", "unit", "t", "g", survey_design=design
+            )
+        else:
+            fit = CallawaySantAnna(base_period="universal", cluster="psu").fit(
+                data, "y", "unit", "t", "g"
+            )
+        es = fit.aggregate("event_study")
+
+        grid = [0.0, 0.05, 0.1, 0.5, 5.0, 500.0]
+        honest = HonestDiD(method="smoothness")
+        fits = [honest.fit(es, M=M) for M in grid]
+        assert {r.df_survey for r in fits} == {31.0}
+        lower = np.array([r.ci_lb for r in fits])
+        upper = np.array([r.ci_ub for r in fits])
+        assert lower[2] == pytest.approx(-1.152, abs=2e-3)
+        assert upper[2] == pytest.approx(1.506, abs=2e-3)
+        assert np.all(np.diff(lower) < 0) and np.all(np.diff(upper) > 0)
+
+        sensitivity = honest.sensitivity_analysis(es, M_grid=grid)
+        assert sensitivity.robust_cis == list(zip(lower, upper))
+
+        beta, sigma, n_pre, n_post = _extract_event_study_params(es)[:4]
+        l_vec = np.full(n_post, 1.0 / n_post)
+        for M, low, high in zip(grid, lower, upper):
+            z_low, z_high = _compute_optimal_flci(
+                beta[:n_pre], beta[n_pre:], sigma, l_vec, n_pre, n_post, M
+            )
+            assert high - low > z_high - z_low
+
     def test_survey_df_widens_bounds(self):
         """Survey df (t-distribution) should give wider CIs than normal."""
         from diff_diff import CallawaySantAnna, SurveyDesign, generate_staggered_data
@@ -1047,7 +1096,7 @@ class TestSurveyVariance:
         )
 
         # Use RM method (naive FLCI) which honors df via _get_critical_value.
-        # The optimal FLCI (smoothness) uses folded normal which doesn't use df.
+        # Smoothness intervals: test_smoothness_intervals_with_finite_df.
         honest = HonestDiD(method="relative_magnitude", M=1.0)
         h_result = honest.fit(cs_result.aggregate("event_study"))
 

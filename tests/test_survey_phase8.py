@@ -1214,6 +1214,44 @@ class TestTrimWeights:
         with pytest.raises(ValueError, match="lower.*<=.*upper"):
             trim_weights(data, "w", upper=5.0, lower=6.0)
 
+    def test_trim_lower_keeps_zero_weights(self):
+        """The floor does not bring zero-weight rows back into the analysis."""
+        from diff_diff.prep import trim_weights
+
+        data = pd.DataFrame({"w": [0.0, 0.1, np.nan, 1.0, 5.0]})
+        result = trim_weights(data, "w", lower=0.5)
+        np.testing.assert_array_equal(result["w"], [0.0, 0.5, np.nan, 1.0, 5.0])
+
+    def test_trim_quantile_ignores_zero_weights(self):
+        """Zero-weight rows do not pull the quantile cap down."""
+        from diff_diff.prep import trim_weights
+
+        data = pd.DataFrame({"w": [0.0, 0.0, 0.0, 1.0, 2.0, 3.0]})
+        result = trim_weights(data, "w", quantile=0.5)
+        assert result["w"].tolist() == [0.0, 0.0, 0.0, 1.0, 2.0, 2.0]
+
+    def test_trim_quantile_all_zero_weights(self):
+        """Without a nonzero weight there is nothing to trim."""
+        from diff_diff.prep import trim_weights
+
+        data = pd.DataFrame({"w": [0.0, 0.0, np.nan]})
+        result = trim_weights(data, "w", quantile=0.9, lower=0.5)
+        np.testing.assert_array_equal(result["w"], [0.0, 0.0, np.nan])
+
+    def test_trim_subpopulation_matches_trimming_the_domain(self):
+        """Trimming a subpopulation() frame acts on the domain's weights only."""
+        from diff_diff.prep import trim_weights
+
+        rng = np.random.default_rng(0)
+        data = pd.DataFrame({"w": rng.exponential(1.0, 200), "domain": np.arange(200) % 2 == 0})
+        design, sub = SurveyDesign(weights="w").subpopulation(data, "domain")
+        inside = data["domain"].to_numpy()
+
+        trimmed = trim_weights(sub, design.weights, quantile=0.9, lower=0.2)[design.weights]
+        alone = trim_weights(sub[inside], design.weights, quantile=0.9, lower=0.2)[design.weights]
+        np.testing.assert_array_equal(trimmed[~inside], 0.0)
+        np.testing.assert_array_equal(trimmed[inside], alone)
+
 
 # ===========================================================================
 # 8e-iii: ImputationDiD Pretrends + Survey

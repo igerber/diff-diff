@@ -116,7 +116,18 @@ Standard errors are analytical. They include the estimated propensity scores
 and cohort shares. Without ``cluster`` they are heteroskedasticity-robust at
 the unit level; with ``cluster`` they are cluster-robust with the
 ``K/(K-1)`` correction. Intervals are normal and pointwise at the fit's
-``alpha``. ``vcov`` is the joint covariance of all cells, indexed by
+``alpha``. When the treated or the never-treated units of a pair of dates are all
+in one cluster, or the covariates fit one never-treated unit or cluster exactly,
+the data do not show how that side varies: the cells that use the pair, and the
+overall ATT and event times over them, keep their estimates and get NaN inference,
+with a warning. A cohort that lies entirely in one cluster is treated more leniently: its
+cells have NaN inference, but the overall ATT or an event time keeps its standard error if
+another of its cohorts has two or more clusters. That standard error misses the variance of
+the single cluster, so it is usually too small when few other treated clusters remain.
+The check of the covariates can miss nearly collinear ones: a direction in which the
+never-treated units vary by less than roughly 1e-7 of the covariates' spread can go unnoticed,
+and the standard error is then reported without a warning.
+``vcov`` is the joint covariance of all cells, indexed by
 ``vcov_index``.
 
 Not offered: optimal weighting, bootstrap and simultaneous bands,

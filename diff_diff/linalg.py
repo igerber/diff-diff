@@ -467,6 +467,20 @@ class InvalidClusterKAdjustment(ValueError):
     """
 
 
+def _robust_vcov_factor(
+    n_eff: int, k: int, n_clusters: Optional[int] = None, cluster_k_adjustment: int = 0
+) -> float:
+    """Finite-sample factor of HC1, ``n / (n - k)``, or with clusters of CR1.
+
+    ``cluster_k_adjustment`` turns the visible column count into the K_reference count: visible
+    columns plus absorbed FE not nested in the cluster, minus cluster-nested explicit FE dummies
+    (see docs/methodology/variance-conventions.md D2).
+    """
+    if n_clusters is None:
+        return n_eff / (n_eff - k)
+    return (n_clusters / (n_clusters - 1)) * ((n_eff - 1) / (n_eff - (k + cluster_k_adjustment)))
+
+
 def _validate_cluster_k_adjustment_type(cluster_k_adjustment: int) -> None:
     """Type half of the K_reference contract, checked BEFORE any zero fast
     path or truthiness gate: ``0.0 == 0`` and ``False == 0`` are truthy
@@ -576,6 +590,10 @@ def _kept_positions(cols: Optional[Sequence[int]], kept_cols: np.ndarray) -> Opt
     return [int(p) for p in np.flatnonzero(np.isin(kept_cols, list(cols)))]
 
 
+# Singular values up to this share of the largest one are cut off in the solve.
+_LSTSQ_CUTOFF = 1e-07
+
+
 def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Solve OLS via column-equilibrated lstsq for scale robustness.
 
@@ -603,7 +621,7 @@ def _equilibrated_lstsq(X: np.ndarray, y: np.ndarray) -> np.ndarray:
         y,
         lapack_driver="gelsd",
         check_finite=False,
-        cond=1e-07,
+        cond=_LSTSQ_CUTOFF,
         overwrite_a=True,
     )[0]
     return coef_scaled / safe_norms
@@ -2845,9 +2863,8 @@ def _compute_cr2_bm(
     Unweighted special case (``weights=None``): ``W_norm=1``, ``S_W=X'X``,
     ``M_U @ S_W @ M_U = M_U``, so ``G_g`` collapses to ``I - H_gg`` (the
     symmetric form). The vcov is bit-equal to the prior unweighted behavior
-    at machine precision (atol=1e-14 regression-safety); the per-contrast
-    DOF uses the scores-based evaluation (algebraically identical, parity
-    within floating-point tolerance — see `_cr2_bm_dof_inner`).
+    at machine precision (atol=1e-14 regression-safety). The per-contrast
+    DOF uses the adjusted scores for both traces (see `_cr2_bm_dof_inner`).
 
     Meat = ``sum_g s_g s_g'``; VCOV = ``M_U meat M_U`` (where ``M_U`` is the
     normalized bread inverse; ``w_scale`` cancels in the final vcov).
@@ -2890,12 +2907,8 @@ def _compute_cr2_bm(
 # (G, k, chunk) per-cluster product buffer so a batched per-coefficient sweep
 # (contrasts=eye(k), i.e. m == k) cannot allocate O(G*k*m) at once on
 # full-dummy / absorbed-FE designs with many clusters and coefficients.
-# Each contrast's B matrix is computed independently, so chunking never
-# reassociates a contrast's OWN sums — but the per-cluster GEMM
-# `X_g' omega_g[:, c0:c1]` runs over a width-c slice, and BLAS kernels
-# (GEMV vs GEMM, platform-dependent) may accumulate a column differently at
-# different widths: chunk-count invariance holds to ~1 ULP (observed exact
-# on Accelerate, 1-ULP drift on OpenBLAS/arm + Windows), NOT bit-for-bit.
+# Each contrast's B matrix is computed independently. Changing the chunk
+# size can affect rounding in the per-cluster products and row-block sums.
 # Module-level so tests can monkeypatch it to force the multi-chunk path.
 _CR2_BM_CONTRAST_CHUNK_BYTES = 64 * 1024 * 1024
 
@@ -2911,52 +2924,37 @@ def _cr2_bm_dof_inner(
 
     Computes the CR2 Bell-McCaffrey Satterthwaite DOF for each column of
     ``contrasts`` (shape ``(k, m)``), using the per-cluster precomputed
-    ``A_g_Xbi[g] = A_g @ X_g @ bread_inv`` blocks (built by the shared core
-    via the low-rank factored ``A_g`` apply — the dense ``A_g`` is never
-    materialized), cluster index map ``cluster_idx``, and
+    ``A_g_Xbi[g] = A_g @ X_g @ bread_inv`` blocks (using a low-rank
+    factorization for clusters larger than k), cluster index map ``cluster_idx``, and
     ``bread_inv``. The per-coefficient case is recovered with
     ``contrasts=np.eye(k)``; compound contrasts (e.g., a
     post-period-average ATT) are handled by the same algebra without
     duplication.
 
-    Per-contrast formula (Pustejovsky-Tipton 2018 Section 4 / Appendix A):
+    Per-contrast formula (Pustejovsky-Tipton 2018 §3.1):
 
-      q       = X @ bread_inv @ c                       (length n)
       omega_g = A_g @ X_g @ bread_inv @ c               (length n_g)
-      trace_B = sum_i q_i**2
-      trace_B2 = sum_{g, h} (omega_g' M_{g, h} omega_h)**2
+      B[g, h] = omega_g' M_{g, h} omega_h
+      trace_B = sum_g B[g, g]
+      trace_B2 = sum_{g, h} B[g, h]**2
       DOF(c)  = trace_B**2 / trace_B2
 
-    SCORES-BASED EVALUATION (algebraic identity; the DOF itself is
-    Pustejovsky-Tipton 2018's scalar Satterthwaite t-test — the one-row
-    case of their HTZ small-sample correction, §3.1): the
-    cluster-pair contraction is never evaluated against an explicit
-    residual-maker. With ``Omega`` the ``(n, G)`` matrix stacking the
+    At leverage one, the CR2 pseudoinverse drops the corresponding
+    direction. Using ``||X @ bread_inv @ c||^2`` for the trace would
+    still count that direction, e.g. for an ATT spanning a singleton
+    cohort and a larger cohort.
+
+    With ``Omega`` the ``(n, G)`` matrix stacking the
     ``omega_g`` on their (disjoint) cluster supports and
-    ``M = I - X bread_inv X'``, the pairwise matrix
-    ``B[g, h] = omega_g' M_{g, h} omega_h`` collapses to
+    ``M = I - X bread_inv X'``, the pairwise matrix simplifies to
 
       B = Omega' M Omega = diag(||omega_g||^2) - P' bread_inv P,
       P = X' Omega  (k, G; column g is X_g' omega_g)
 
-    so ``trace_B2 = ||B||_F^2`` costs ``O(n k + G^2 k)`` per contrast. Peak
-    memory = two ``O(n k)`` score precomputes (``X_bi`` and the per-cluster
-    ``A_g_Xbi`` blocks — input-scale, same order as ``X`` itself) plus
-    working buffers capped by ``_CR2_BM_CONTRAST_CHUNK_BYTES`` subject to a
-    one-contrast lower bound (a single contrast intrinsically needs the
-    ``O(n)`` q vector and ``O(G k)`` P_j/PB buffers): the q vectors,
-    per-cluster omegas, and product buffers are contrast-chunked with all
-    width-scaled buffers counted in the chunk denominator, and the
-    ``(G, G)`` pairwise matrix is row-chunked (its Frobenius sum and max
-    are row-separable), so none of ``O(n m)``, ``O(G k m)``, or ``O(G^2)``
-    is ever held at once (chunk-count invariant to ~1 ULP, BLAS
-    kernels may accumulate a GEMM column differently at different slice
-    widths) — the previous form
-    materialized the dense ``n x n``
-    ``M`` and looped cluster pairs at ``O(n^2)`` per contrast, the exact
-    large-``n`` blowup the TODO row tracked. The two evaluations are
-    algebraically identical; floating-point agreement is ~1e-12 relative
-    (different accumulation order), locked by the frozen-oracle parity test.
+    Both traces use the same row blocks of B, avoiding a dense ``n x n``
+    residual-maker. The ``A_g_Xbi`` blocks take ``O(n k)`` space. We chunk
+    the scores by contrast and B by row under ``_CR2_BM_CONTRAST_CHUNK_BYTES``,
+    allowing at least one contrast and one row per chunk.
 
     Returns
     -------
@@ -2967,13 +2965,6 @@ def _cr2_bm_dof_inner(
     m = contrasts.shape[1]
     unique_clusters = list(cluster_idx.keys())
     n_g_clusters = len(unique_clusters)
-    # Precompute once: X_bi (the A_g_Xbi blocks arrive precomputed from the
-    # shared core's factored A_g apply). For unit-contrast inputs
-    # (contrasts=I_k): q[:, j] == X_bi[:, j] == X @ bread_inv @ e_j.
-    X_bi = X @ bread_inv  # (n, k)
-    # The q vectors (X_bi @ contrasts) and per-cluster omegas
-    # (A_g_Xbi[g] @ contrasts) are computed per contrast chunk below, never
-    # at full width m, so no O(n*m) array is ever held.
 
     # Scores-based precomputes (see docstring): per cluster g,
     # normsq[g, j] = ||omega_g^{(j)}||^2 and P_all[g, :, j] = X_g' omega_g^{(j)}.
@@ -2982,24 +2973,16 @@ def _cr2_bm_dof_inner(
     # Retain max|B_{g,h}| per contrast so we can NaN-guard noise-floor
     # degeneracies in a second pass (mirrors `_cr2_bm_dof_inner_weighted`).
     max_abs_B_arr = np.zeros(m)
-    # Chunk the contrasts so every width-scaled working buffer stays under
-    # _CR2_BM_CONTRAST_CHUNK_BYTES: per unit of contrast width we allocate a
-    # Q_chunk column (n), a transient per-cluster omega (largest cluster
-    # n_g_max), a P_all slab (G*k), and a normsq row (G) — a full-m sweep
-    # would be O((n + G*k)*m). The cap is subject to a one-contrast lower
-    # bound: a single contrast intrinsically needs the O(n) q vector and the
-    # O(G*k) P_j / PB buffers. Each contrast's B is computed independently;
-    # chunk-count invariance holds to ~1 ULP (BLAS width-dependent column
-    # accumulation), not bit-for-bit.
-    n = X.shape[0]
+    trace_B_arr = np.zeros(m)
+    # Each contrast needs a transient omega for the largest cluster,
+    # a P_all slab (G*k) and a normsq column (G).
     n_g_max = max((idx.size for idx in cluster_idx.values()), default=0)
-    per_width_bytes = (n + n_g_max + n_g_clusters * k_X + n_g_clusters) * 8
+    per_width_bytes = (n_g_max + n_g_clusters * k_X + n_g_clusters) * 8
     chunk = max(1, int(_CR2_BM_CONTRAST_CHUNK_BYTES // max(per_width_bytes, 1)))
     for c0 in range(0, m, chunk):
         c1 = min(c0 + chunk, m)
         width = c1 - c0
         contrasts_c = contrasts[:, c0:c1]
-        Q_chunk = X_bi @ contrasts_c  # (n, width) — q vectors as columns
         normsq = np.zeros((n_g_clusters, width))
         P_all = np.zeros((n_g_clusters, k_X, width))
         for gi, g in enumerate(unique_clusters):
@@ -3008,37 +2991,33 @@ def _cr2_bm_dof_inner(
             P_all[gi] = X[cluster_idx[g]].T @ om
         # Row-chunk the (G, G) pairwise matrix B_j under the same byte cap:
         # a full B_j is O(G^2) per contrast, which can dominate on
-        # many-cluster designs (G in the tens of thousands). trace_B2 is a
-        # row-separable Frobenius sum and max|B| a row-separable max, so
-        # row blocks accumulate both without ever holding all of B_j.
+        # many-cluster designs. Both traces and max|B| accumulate by row.
         row_chunk = max(1, int(_CR2_BM_CONTRAST_CHUNK_BYTES // max(n_g_clusters * 8, 1)))
         for jj in range(width):
             j = c0 + jj
-            q = Q_chunk[:, jj]
-            trace_B = float(np.sum(q * q))
             P_j = P_all[:, :, jj]  # (G, k)
             PB = P_j @ bread_inv  # (G, k)
+            trace_B = 0.0
             trace_B2 = 0.0
             max_abs_B = 0.0
             for r0 in range(0, n_g_clusters, row_chunk):
                 r1 = min(r0 + row_chunk, n_g_clusters)
                 B_rows = -(PB[r0:r1] @ P_j.T)  # (rows, G)
                 B_rows[np.arange(r0, r1) - r0, np.arange(r0, r1)] += normsq[r0:r1, jj]
+                # The global diagonal starts at column r0 in this row block.
+                trace_B += float(np.trace(B_rows, offset=r0))
                 trace_B2 += float(np.sum(B_rows * B_rows))
                 if B_rows.size:
                     max_abs_B = max(max_abs_B, float(np.max(np.abs(B_rows))))
+            trace_B_arr[j] = trace_B
             max_abs_B_arr[j] = max_abs_B
             dof_vec[j] = (trace_B * trace_B) / trace_B2 if trace_B2 > 0 else np.nan
 
     # Noise-floor NaN-guard (unweighted analogue of the guard in
     # `_cr2_bm_dof_inner_weighted`). For a high-leverage FE-dummy / collinear
-    # nuisance column, `trace_B2 = sum_{g,h} B_{g,h}²` collapses to float64
-    # accumulation noise while `trace_B` stays O(1), so `(trace_B)²/trace_B2`
-    # blows up to a non-physical DOF (observed up to ~1e61 on the absorbed-FE
-    # golden). `trace_B2 > 0` alone does not catch this because the roundoff is
-    # positive. The Satterthwaite DOF is scale-invariant, so a contrast whose
-    # `max|B_{g,h}|` sits at the accumulation floor is unreliable and
-    # BLAS-order-dependent; we return NaN with a warning rather than ship it.
+    # nuisance column, both traces can be dominated by rounding error even
+    # when `trace_B2 > 0`. At the noise floor the ratio depends on BLAS
+    # accumulation order, so we return NaN with a warning.
     # Two union-wise criteria:
     #   1. Batch-relative: a contrast's max|B| is 1e-10× below the largest
     #      contrast's, i.e. it sits at the accumulation floor relative to a
@@ -3048,11 +3027,9 @@ def _cr2_bm_dof_inner(
     #      contrast passed at two scales in one batch would spuriously flag the
     #      smaller copy (‖c‖² differs by the scale²). For `contrasts=eye(k)` every
     #      `‖c‖²=1`, so this is a no-op on the per-coefficient path.
-    #   2. Absolute (single-contrast safe): max|B| < (EPS·n·k·bread_scale)².
+    #   2. Absolute (single-contrast safe): max|B| < (EPS·n·k·max(bread_scale, 1))².
     #      Calibrated for the O(1)-scale contrasts estimators pass (per-coef unit
     #      vectors, the averaging-weight compound contrast).
-    # The treatment / event-study / compound-average contrasts that estimators
-    # actually consume are well-conditioned and unaffected.
     _EPS = np.finfo(np.float64).eps
     n_obs, k_X = X.shape
     bread_scale = float(np.max(np.abs(bread_inv))) if bread_inv.size else 1.0
@@ -3076,18 +3053,28 @@ def _cr2_bm_dof_inner(
     # `rank(B) <= G` (the number of clusters) - it can approach G when clusters
     # are small (few obs each), so the bound is G, NOT the residual dof `n-k`
     # (which can be smaller than G and would wrongly flag legitimate near-G
-    # DOFs on short panels). A value above G is non-physical. The simple
-    # unweighted `(tr B)²/tr(B²)` form is numerically less faithful than
-    # clubSandwich's P-array form (used on the weighted path) for high-leverage
-    # FE-dummy columns and can return a finite-but-inflated DOF there (observed
-    # ~32.7 and ~16.3 vs R's 6 and 3 on the absorbed-FE golden, G=8) that is NOT
-    # at the noise floor. Rather than ship an impossible DOF we NaN it; exact
-    # clubSandwich reproduction of these non-user-facing nuisance DOFs would
-    # require porting the P-array form and is out of scope (estimators consume
-    # only the well-conditioned treatment / event-study / compound-average
-    # contrasts, which are unaffected).
+    # DOFs on short panels). A value above G is non-physical.
     n_clusters = len(unique_clusters)
     non_physical = np.isfinite(dof_vec) & (dof_vec > n_clusters + 1e-6)
+    # Leverage-one guard. ``c' M_U c`` is the variance under independent errors, and trace_B the
+    # part of it that CR2 estimates: it drops a cluster that the fit matches exactly, such as a
+    # single treated one. The standard error is then too small. The ratio with the full variance
+    # says when to withhold: above G, which no real DOF can be.
+    variance = np.einsum("ij,ij->j", contrasts, bread_inv @ contrasts)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        full_ratio = dof_vec * (variance / trace_B_arr) ** 2
+    dropped = np.isfinite(dof_vec) & (full_ratio > n_clusters + 1e-6)
+    dropped &= ~(at_noise_floor | non_physical)
+    if dropped.any():
+        dof_vec[dropped] = np.nan
+        warnings.warn(
+            f"{int(dropped.sum())} of {m} coefficient(s) or contrast(s) depend on a cluster that "
+            "the regression fits exactly, such as a single treated cluster. The standard error "
+            "leaves out how much that cluster varies and can be far too small; the Satterthwaite "
+            "DOF, p-value and confidence interval are NaN.",
+            UserWarning,
+            stacklevel=3,
+        )
     degenerate = at_noise_floor | non_physical
     n_degenerate = int(np.sum(degenerate))
     if n_degenerate > 0:
@@ -3255,7 +3242,7 @@ def _cr2_bm_dof_inner_weighted(
     #      bread matrix scale. Necessary because batch-relative reduces to
     #      max|P| < 1e-10 × max|P| (i.e. False) for a single contrast, leaving
     #      direct `_compute_cr2_bm_contrast_dof(...)` callers (single contrasts)
-    #      unprotected. Threshold: `(EPS × n × k × bread_inv_scale)²` covers the
+    #      unprotected. The threshold `(EPS × n × k × max(bread_inv_scale, 1))²` covers the
     #      worst-case dgemm accumulation roundoff floor for `H1/H2/H3 @ contrast`
     #      products. CI codex flagged this as P2 (R8 round); regression test in
     #      tests/test_methodology_wls_cr2.py::TestWLSCR2FEDoFNoiseGuard.
@@ -3320,10 +3307,8 @@ def _compute_cr2_bm_contrast_dof(
         ``contrasts=np.eye(k)``.
     weights : ndarray of shape (n,), optional
         Original (un-normalized) weights. ``None`` for unweighted; routes
-        through the simple ``(tr B)² / tr(B²)`` formula (algebraically
-        identical to the prior evaluation, parity within floating-point
-        tolerance). When provided, routes through the clubSandwich WLS-CR2
-        P_array form.
+        through the ``(tr B)² / tr(B²)`` formula using the adjusted cluster
+        scores. When provided, routes through the clubSandwich WLS-CR2 P_array form.
 
     Returns
     -------
@@ -3832,7 +3817,7 @@ def _compute_robust_vcov_numpy(
 
     if cluster_ids is None:
         # HC1 (heteroskedasticity-robust) standard errors
-        adjustment = n_eff / (n_eff - k)
+        adjustment = _robust_vcov_factor(n_eff, k)
         if weights is not None and weight_type == "fweight":
             # fweight: frequency-expanded HC1, meat = Σ w_i x_i x_i' u_i²
             meat = np.dot(X.T, X * (weights * residuals**2)[:, np.newaxis])
@@ -3861,7 +3846,7 @@ def _compute_robust_vcov_numpy(
         # fixest ssc(K.fixef="nested") convention; see
         # docs/methodology/variance-conventions.md D2). The reported tail df
         # (dof_vec below) deliberately stays on the visible k.
-        adjustment = (n_clusters / (n_clusters - 1)) * ((n_eff - 1) / (n_eff - _k_inf))
+        adjustment = _robust_vcov_factor(n_eff, k, n_clusters, cluster_k_adjustment)
 
         # Sum scores within each cluster using pandas groupby (vectorized)
         cluster_scores = pd.DataFrame(scores).groupby(cluster_ids).sum().values
@@ -5401,10 +5386,11 @@ class LinearRegression:
         alpha : float, optional
             Significance level for CI. Defaults to instance-level alpha.
         df : int, optional
-            Degrees of freedom. Defaults to the ``df_convention``-resolved
-            df: ``G - 1`` on clustered fits under the default ``"cluster"``,
-            the fitted residual df (n - k - df_adjustment) otherwise.
-            Set to None explicitly to use normal distribution instead of t.
+            Override the fitted degrees of freedom. By default, a survey fit
+            uses its design df. With zero design df the coefficient and SE
+            are retained, but t-statistic, p-value and interval are NaN.
+            Otherwise the fit uses per-coefficient Bell-McCaffrey df where
+            available, then the ``df_convention``-resolved df.
 
         Returns
         -------
@@ -5443,44 +5429,61 @@ class LinearRegression:
         return self._rounding_scales
 
     def _screened_inference(
-        self, indices: List[int], alpha: Optional[float], df: Optional[int], stacklevel: int
+        self,
+        indices: List[int],
+        alpha: Optional[float],
+        df: Optional[int],
+        stacklevel: int,
+        *,
+        warn: bool = True,
     ) -> List[InferenceResult]:
         """Inference for several coefficients, rounding-level SEs withheld, one warning."""
+        # A loop, because on Python 3.11 a comprehension is one more frame for `stacklevel`
         results = []
         for index in indices:
-            results.append(self._computed_inference(index, alpha, df, stacklevel + 1))
-        screen = self._rounding_screen()
-        defined = [i for i, r in enumerate(results) if np.isfinite(r.p_value)]
-        ses = screen.se(
-            [results[i].se for i in defined],
-            [("coefficient", indices[i]) for i in defined],
-            self._scales()[1][[indices[i] for i in defined]],
-        )
-        for i, se in zip(defined, ses):
-            if np.isnan(se):
-                nan = float("nan")
-                results[i] = replace(
-                    results[i], se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan), df=None
+            results.append(
+                self._computed_inference(
+                    index, alpha, df, stacklevel + 1, warn=warn, warn_survey_df=not results
                 )
-        screen.warn("LinearRegression", ("coefficient",))
+            )
+        defined = [i for i, r in enumerate(results) if np.isfinite(r.p_value)]
+        if defined:
+            screen = self._rounding_screen()
+            ses = screen.se(
+                [results[i].se for i in defined],
+                [("coefficient", indices[i]) for i in defined],
+                self._scales()[1][[indices[i] for i in defined]],
+            )
+            for i, se in zip(defined, ses):
+                if np.isnan(se):
+                    nan = float("nan")
+                    results[i] = replace(
+                        results[i], se=nan, t_stat=nan, p_value=nan, conf_int=(nan, nan), df=None
+                    )
+            if warn:
+                screen.warn("LinearRegression", ("coefficient",))
         return results
 
-    def _computed_inference(
+    def _resolve_inference_df(
         self,
         index: int,
-        alpha: Optional[float] = None,
         df: Optional[int] = None,
-        stacklevel: int = 2,
-    ) -> InferenceResult:
-        """:meth:`get_inference` before the rounding rule, for estimators with their own."""
-        self._check_fitted()
-        assert self.coefficients_ is not None
+    ) -> Tuple[Optional[Union[int, float]], bool, Optional[str]]:
+        """Resolve degrees of freedom for coefficient ``index`` without emitting warnings.
 
-        coef = float(self.coefficients_[index])
-        se = self._computed_se(index)
-
-        # Use instance alpha if not provided
-        effective_alpha = alpha if alpha is not None else self.alpha
+        Returns ``(effective_df, undefined, warning_message)``. When ``undefined``
+        is ``True``, inference fields must be ``NaN`` and ``InferenceResult.df``
+        is ``None``. Otherwise ``effective_df`` is passed directly to
+        ``safe_inference`` (``None`` uses the normal distribution).
+        """
+        _is_replicate = (
+            hasattr(self, "survey_design")
+            and self.survey_design is not None
+            and hasattr(self.survey_design, "uses_replicate_variance")
+            and self.survey_design.uses_replicate_variance
+        )
+        warning_msg: Optional[str] = None
+        effective_df: Optional[Union[int, float]]
 
         # Use survey df if available, otherwise per-coef BM DOF (hc2_bm), then fitted df.
         # Note: df=None means use normal distribution
@@ -5496,30 +5499,16 @@ class LinearRegression:
                 # through to df=None would silently use the normal distribution
                 # and produce misleading p≈0 / zero-width CIs. Instead, return
                 # NaN inference fields for the affected coefficient.
-                return InferenceResult(
-                    coefficient=coef,
-                    se=se,
-                    t_stat=float("nan"),
-                    p_value=float("nan"),
-                    conf_int=(float("nan"), float("nan")),
-                    df=None,
-                    alpha=effective_alpha,
-                )
+                return None, True, None
             effective_df = float(bm_val)
-        elif (
-            hasattr(self, "survey_design")
-            and self.survey_design is not None
-            and hasattr(self.survey_design, "uses_replicate_variance")
-            and self.survey_design.uses_replicate_variance
-        ):
+        elif _is_replicate:
             # Replicate design with undefined df (rank <= 1) — NaN inference
-            warnings.warn(
+            return (
+                0,
+                False,
                 "Replicate design has undefined survey d.f. (rank <= 1). "
                 "Inference fields will be NaN.",
-                UserWarning,
-                stacklevel=stacklevel,
             )
-            effective_df = 0  # Forces NaN from t-distribution
         elif (
             self.df_convention == "cluster"
             and self.n_clusters_ is not None
@@ -5538,23 +5527,13 @@ class LinearRegression:
                 # Cluster df G - 1 is undefined for an effectively
                 # one-cluster fit (e.g. weighted fit where only one cluster
                 # carries positive weight). Fail closed with NaN inference
-                # (df=0 forces NaN through safe_inference) instead of
-                # silently degrading to normal-theory inference.
-                warnings.warn(
+                # instead of silently degrading to normal-theory inference.
+                return (
+                    None,
+                    True,
                     "df_convention='cluster' requires at least 2 effective "
                     f"clusters; got {self.n_clusters_}. Inference fields "
                     "will be NaN.",
-                    UserWarning,
-                    stacklevel=stacklevel,
-                )
-                return InferenceResult(
-                    coefficient=coef,
-                    se=se,
-                    t_stat=float("nan"),
-                    p_value=float("nan"),
-                    conf_int=(float("nan"), float("nan")),
-                    df=None,
-                    alpha=effective_alpha,
                 )
             effective_df = self.n_clusters_ - 1
         elif self.df_convention == "normal":
@@ -5570,21 +5549,58 @@ class LinearRegression:
         else:
             effective_df = self.df_
 
+        # Pass zero design df through to safe_inference even when the
+        # caller supplies that same zero. Replicate df has its own warning.
+        if effective_df == 0 and self.survey_df_ == 0 and not _is_replicate:
+            from diff_diff.survey import _zero_survey_df_message
+
+            return 0, False, _zero_survey_df_message("LinearRegression")
         # Warn if df is non-positive and fall back to normal distribution
-        # (skip for replicate designs — df=0 is intentional for NaN inference)
-        _is_replicate = (
-            hasattr(self, "survey_design")
-            and self.survey_design is not None
-            and hasattr(self.survey_design, "uses_replicate_variance")
-            and self.survey_design.uses_replicate_variance
-        )
+        # (skip for replicate designs - df=0 is intentional for NaN inference)
         if effective_df is not None and effective_df <= 0 and not _is_replicate:
-            warnings.warn(
+            warning_msg = (
                 f"Degrees of freedom is non-positive (df={effective_df}). "
-                "Using normal distribution instead of t-distribution for inference.",
-                UserWarning,
+                "Using normal distribution instead of t-distribution for inference."
             )
             effective_df = None
+
+        return effective_df, False, warning_msg
+
+    def _computed_inference(
+        self,
+        index: int,
+        alpha: Optional[float] = None,
+        df: Optional[int] = None,
+        stacklevel: int = 2,
+        *,
+        warn: bool = True,
+        warn_survey_df: bool = True,
+    ) -> InferenceResult:
+        """:meth:`get_inference` before the rounding rule, for estimators with their own."""
+        self._check_fitted()
+        assert self.coefficients_ is not None
+
+        coef = float(self.coefficients_[index])
+        se = self._computed_se(index)
+
+        # Use instance alpha if not provided
+        effective_alpha = alpha if alpha is not None else self.alpha
+
+        effective_df, undefined, warning_msg = self._resolve_inference_df(index, df)
+        if effective_df == 0 and self.survey_df_ == 0:
+            warn = warn and warn_survey_df  # one warning per design, not per coefficient
+        if warn and warning_msg is not None:
+            warnings.warn(warning_msg, UserWarning, stacklevel=stacklevel)
+        if undefined:
+            return InferenceResult(
+                coefficient=coef,
+                se=se,
+                t_stat=float("nan"),
+                p_value=float("nan"),
+                conf_int=(float("nan"), float("nan")),
+                df=None,
+                alpha=effective_alpha,
+            )
 
         # Use project-standard NaN-safe inference (returns all-NaN when SE <= 0)
         from diff_diff.utils import safe_inference
@@ -5617,9 +5633,7 @@ class LinearRegression:
         alpha : float, optional
             Significance level for CIs. Defaults to instance-level alpha.
         df : int, optional
-            Degrees of freedom. Defaults to the ``df_convention``-resolved df
-            (``G - 1`` on clustered fits under the default ``"cluster"``, the
-            fitted residual df otherwise).
+            Override the fitted degrees of freedom, as in :meth:`get_inference`.
 
         Returns
         -------
@@ -5650,9 +5664,7 @@ class LinearRegression:
         alpha : float, optional
             Significance level for CIs. Defaults to instance-level alpha.
         df : int, optional
-            Degrees of freedom. Defaults to the ``df_convention``-resolved df
-            (``G - 1`` on clustered fits under the default ``"cluster"``, the
-            fitted residual df otherwise).
+            Override the fitted degrees of freedom, as in :meth:`get_inference`.
 
         Returns
         -------

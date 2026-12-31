@@ -23,8 +23,9 @@ the two-cohort arm). Seeds ``0..n-1`` (default 200), ``default_rng(seed)``.
 - ``spread`` (reference): two periods, one cohort of 20 over ten PSUs of 2,
   ``degree=1``; overall ATT, identified.
 
-``--without-guard`` replaces the rule with a no-op, which reproduces the
-library's output before it (the rule only marks which targets to withhold):
+``--without-guard`` replaces the rule with a no-op and leaves out the missing design
+variance (Note #20), which reproduces the library's output before them (the rule
+only marks which targets to withhold):
 the first three arms then report a finite, too-small SE with no warning.
 With the rule they report NaN with a warning; the reference arm is unchanged.
 
@@ -37,6 +38,7 @@ import warnings
 import numpy as np
 import pandas as pd
 
+import diff_diff.continuous_did as cdid
 from diff_diff import ContinuousDiD, SurveyDesign
 
 
@@ -144,5 +146,12 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if "--without-guard" in args:
         ContinuousDiD._treated_variance_rule = lambda self, *a, **k: (False, None, [])
+        original = cdid._design_missing_variance
+
+        def _no_design_term(*a):
+            out = original(*a)
+            return {**out, "rows": out["rows"][:0], "withheld": False}
+
+        cdid._design_missing_variance = _no_design_term
     numbers = [a for a in args if a.isdigit()]
     main(int(numbers[0]) if numbers else 200)

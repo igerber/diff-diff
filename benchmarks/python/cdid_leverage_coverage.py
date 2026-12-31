@@ -48,7 +48,7 @@ DESIGNS = {
     "same, bootstrap": (_isolated, 60, {"num_knots": 0, "n_bootstrap": 199}, {"at": 1.1}),
     "covariate (dr)": (_skewed(75), 75, {"estimation_method": "dr"}, {"x": True}),
     "sampling weights": (_skewed(75), 75, {}, {"weights": True}),
-    # Not corrected (issue #1290): the three versions agree.
+    # Corrected per cohort instead (Note #20): raw residuals and HC3 agree here.
     "40 PSUs": (_skewed(100), 100, {}, {"psu": True}),
     "15 treated, 15 controls (HC3)": (lambda rng: rng.uniform(1, 4, 15), 15, {}, {}),
     "5 units at each of 3 doses": (
@@ -61,13 +61,19 @@ DESIGNS = {
 }
 TARGETS = ("ATT mid", "ATT last", "ACRT last", "overall ACRT")
 VERSIONS = ("raw", "HC3", "reported")
-_REAL = (cdid._leverage_corrected, cdid._absorbed_error_rows)
+_REAL = (cdid._leverage_corrected, cdid._absorbed_error_rows, cdid._design_missing_variance)
+
+
+def _no_design_term(*args):
+    out = _REAL[2](*args)
+    return {**out, "rows": out["rows"][:0], "withheld": False}
 
 
 def _use(version):
     if version == "reported":
-        cdid._leverage_corrected, cdid._absorbed_error_rows = _REAL
+        cdid._leverage_corrected, cdid._absorbed_error_rows, cdid._design_missing_variance = _REAL
         return
+    cdid._design_missing_variance = _no_design_term
     power = 0 if version == "raw" else 1
     cdid._leverage_corrected = lambda resid, h, sd, scale: resid / (
         np.where(h < cdid._EXACT_FIT_LEVERAGE, 1 - h, 1.0) ** power
