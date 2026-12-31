@@ -1039,8 +1039,11 @@ def _joint_error_pool(
         rows = order[np.searchsorted(units[order], common)]
         total += share * peer[rows]
         counts = prob[rows] / mean_variance
-    # A joint value of rounding size: the cells' errors cancel.
-    if counts.sum() < _MIN_ERROR_DF or np.max(np.abs(total)) <= 1e-8:
+    if counts.sum() < _MIN_ERROR_DF:
+        return None
+    # Each cell was centered over its own peers, not over the common ones.
+    total -= np.average(total, weights=counts)
+    if np.max(np.abs(total)) <= 1e-8:  # rounding: the cells' errors cancel
         return None
     # The cells' values are reflected already.
     return _standardize_error_pool(-total, counts, common)

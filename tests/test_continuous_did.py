@@ -11105,6 +11105,10 @@ class TestExactFitBootstrapPeerDraws:
         assert _joint_error_pool([first, nothing_in_common], shares) is None
         cancels = _standardize_error_pool(-a, None, units)
         assert _joint_error_pool([first, cancels], shares) is None
+        # Also up to a constant, when the second cell has only some of the peers.
+        some = units[:30]
+        cancels = _standardize_error_pool(-a[some], None, some)
+        assert _joint_error_pool([first, cancels], np.array([a.std(), a[some].std()])) is None
 
     def test_rare_errors_in_many_periods(self):
         """A percentile interval of one period's rare errors has no width; the average has."""
