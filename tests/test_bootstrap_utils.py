@@ -661,8 +661,9 @@ class TestTiesAtZero:
     def test_side_of_a_zero_effect(self):
         """An effect of zero has one p-value, whichever sign rounding gives it."""
         draws = self._draws(1e-14)
-        p = [compute_effect_bootstrap_stats(e, draws)[2] for e in (0.0, 1e-16, -1e-16)]
-        assert p == [2 * 50 / 400] * 3
+        for sign in (1, -1):
+            p = [compute_effect_bootstrap_stats(e, sign * draws)[2] for e in (0.0, 1e-16, -1e-16)]
+            assert p == [2 * 50 / 400] * 3
 
     def test_small_draws_that_are_not_residue(self):
         draws = np.concatenate([np.full(20, 1e-6), np.linspace(0.5, 1.5, 380)])

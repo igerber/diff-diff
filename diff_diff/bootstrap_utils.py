@@ -296,10 +296,11 @@ def _tie_tolerance(se: float, scale: Optional[float]) -> float:
 
 def _percentile_pvalue(effect: float, draws: np.ndarray, tol: float, n_valid: int) -> float:
     """Two-sided percentile p-value; draws within ``tol`` of zero count as zero."""
-    if effect >= -tol:
-        p_one_sided = np.mean(draws <= tol)
+    below, above = np.mean(draws <= tol), np.mean(draws >= -tol)
+    if abs(effect) <= tol:  # no side of its own: the same p-value for the negated outcome
+        p_one_sided = min(below, above)
     else:
-        p_one_sided = np.mean(draws >= -tol)
+        p_one_sided = below if effect > 0 else above
     return float(max(min(2 * p_one_sided, 1.0), 1 / (n_valid + 1)))
 
 
