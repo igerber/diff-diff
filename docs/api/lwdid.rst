@@ -296,6 +296,14 @@ dropped from it (the overall ATT is then an average over cells like the others, 
 clusters on a side are not withheld, and their robust standard errors are
 still too small.
 
+The same applies when the treated units need a single comparison unit or cluster
+for some values of the covariates, for example the only control unit of a region
+that has treated units. The regression fits that unit exactly, so no residual
+shows its noise. ``"classical"`` with ``n_bootstrap=0`` takes the variance from
+the other units and keeps its inference, with the same limit for averages over
+cells in staggered fits. Otherwise merge the category with another one or leave
+out the covariate.
+
 When :math:`N` is not too small, the HC3 heteroskedasticity-robust
 standard error (Davidson & MacKinnon, 1993) provides reliable inference
 without the homoskedasticity assumption, as shown by Simonsohn (2021).

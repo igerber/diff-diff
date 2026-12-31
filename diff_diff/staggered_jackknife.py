@@ -405,10 +405,13 @@ def run_replicates(
     full_grid = sorted(full_time_periods)
 
     # Warnings the same configuration raises on the full sample are not news.
-    with warnings.catch_warnings(record=True) as baseline_caught:
+    apart = _input_boundary.covariate_level_apart
+    with warnings.catch_warnings(record=True) as baseline_caught, apart():
         warnings.simplefilter("always")
         type(estimator)(**params).fit(data, **fit_kwargs)
     baseline = {_normalize(str(w.message)) for w in baseline_caught}
+    full_level = _input_boundary.level_warning_of(baseline_caught)
+    level_records: List[warnings.WarningMessage] = []
 
     labels: List[Any] = []
     roles: List[str] = []
@@ -446,7 +449,7 @@ def run_replicates(
             refit.rank_deficient_action = "warn"
         reason: Optional[str] = None
         rep_results = None
-        with warnings.catch_warnings(record=True) as caught:
+        with warnings.catch_warnings(record=True) as caught, apart():
             warnings.simplefilter("always")
             try:
                 rep_results = refit.fit(subset, **fit_kwargs)
@@ -473,6 +476,9 @@ def run_replicates(
             continue
 
         for w in caught:
+            if isinstance(w.message, _input_boundary.CovariateLevelWarning):
+                level_records.append(w)
+                continue
             message = str(w.message)
             if any(marker in message for marker in _VARIANCE_ONLY_WARNINGS):
                 continue
@@ -517,6 +523,18 @@ def run_replicates(
     extra_messages = [
         f"{message} ({count} refit{'s' if count != 1 else ''})" for message, count in extra.values()
     ]
+    # IC-27: a warning of its own, so that code which collects the warnings of many fits
+    # can still tell the covariates apart. Not those the full fit named.
+    level = _input_boundary.level_warning_of(level_records, full_level.levels if full_level else ())
+    if level is not None:
+        _input_boundary.warn_covariate_levels(
+            level.owner,
+            level.levels,
+            lambda names: (
+                f"For {', '.join(map(repr, names))} this holds only in delete-one refits of the "
+                "cluster jackknife, whose standard errors can then be wrong."
+            ),
+        )
     return payload, extra_messages, len(candidates), rebased
 
 

@@ -397,6 +397,7 @@ class SyntheticDiD(DifferenceInDifferences):
             outcome=outcome,
             unit_time=(unit, time),
             covariates=covariates,
+            survey_design=survey_design,
         )
 
         required_cols = [outcome, treatment, unit, time]

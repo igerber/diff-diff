@@ -1282,6 +1282,7 @@ class SunAbraham(BaseEstimator):
             key_columns=(unit, time),
             unit=unit,
             covariates=covariates,
+            survey_design=survey_design,
         )
 
         required_cols = [outcome, unit, time, first_treat]
@@ -1362,6 +1363,7 @@ class SunAbraham(BaseEstimator):
             _resolve_survey_for_fit,
             _validate_unit_constant_survey,
             _warn_lonely_implicit_psu,
+            _warn_zero_survey_df,
         )
 
         resolved_survey, survey_weights, survey_weight_type, survey_metadata = (
@@ -1770,12 +1772,11 @@ class SunAbraham(BaseEstimator):
             else None
         )
 
-        # Survey degrees of freedom for t-distribution inference
-        _sa_survey_df = (
-            max(survey_metadata.df_survey, 1)
-            if survey_metadata is not None and survey_metadata.df_survey is not None
-            else None
-        )
+        # Only analytical aggregates use the design df. Keep zero so
+        # safe_inference withholds t, p and CI even when the SE is finite.
+        _sa_survey_df = survey_metadata.df_survey if survey_metadata is not None else None
+        if _sa_survey_df == 0 and self.n_bootstrap == 0:
+            _warn_zero_survey_df("SunAbraham")
         # Replicate df: rank-deficient → NaN inference (the dropped-replicate
         # cap min(df, n_valid - 1) is applied after the replicate refit below)
         if _uses_replicate_sa and _sa_survey_df is None:
@@ -2726,9 +2727,12 @@ class SunAbraham(BaseEstimator):
             assert vcov is not None and coefficients is not None
             df_residual, n_clusters = reg.df_, reg.n_clusters_
             # coef_index_map is 0-based within the interactions block; under
-            # full-dummy we shift by +1 to skip the intercept.
+            # full-dummy we shift by +1 to skip the intercept. Cells report
+            # only SEs, so warn about zero survey df once at aggregation.
             for key, idx in coef_index_map.items():
-                cohort_ses[key] = reg._computed_inference(idx + coef_offset).se
+                cohort_ses[key] = reg._computed_inference(
+                    idx + coef_offset, warn_survey_df=False
+                ).se
 
         cohort_effects: Dict[Tuple[Any, int], float] = {
             key: float(coefficients[idx + coef_offset]) for key, idx in coef_index_map.items()

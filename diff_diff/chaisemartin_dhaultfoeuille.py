@@ -1244,7 +1244,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
             out_of_sample=_zero_weight_rows(data, survey_design),
             key_columns=(group, time),
             unit=group,
-            covariates=covariates,
+            covariates=controls,
         )
 
         required_cols = [outcome, group, time, treatment]

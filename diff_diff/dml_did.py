@@ -2659,6 +2659,8 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
         validate_cluster(self.cluster)
         user_cluster = None if self.cluster is False else self.cluster
         # Input contract (docs/input-contract.md): one shared entry check.
+        covariates = _input_boundary.name_list(covariates)
+        bad_control_covariates = _input_boundary.name_list(bad_control_covariates)
         data = _input_boundary.check_inputs(
             data,
             owner=type(self).__name__,
@@ -2668,7 +2670,18 @@ class DMLDiD(CallawaySantAnnaBootstrapMixin, CallawaySantAnnaAggregationMixin, B
             key_columns=(unit, time),
             unit=unit,
             labels=(time, first_treat),
-            covariates=covariates,
+            covariates=_input_boundary.joined_names(
+                covariates, None if bad_control is None else [bad_control], bad_control_covariates
+            ),
+            covariate_arguments={"covariates": covariates},
+            level_note=(
+                ""
+                if _is_native_learner_spec(self.propensity_learner)
+                and _is_native_learner_spec(self.outcome_learner)
+                else "If your own learner depends on the actual values of the covariate, adapt it "
+                "so that it computes the same features as before, or leave the covariate as it is."
+            ),
+            survey_design=survey_design,
         )
         # IC-03 exemption (REGISTRY.md, DMLDiD): units (rows) with no observed
         # outcome leave the sample (no survey design); complete cases per cell.

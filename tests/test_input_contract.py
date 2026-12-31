@@ -29,10 +29,11 @@ import pandas as pd
 import pytest
 
 import diff_diff
-from diff_diff import _input_boundary
+from diff_diff import _input_boundary, design
 from diff_diff._base import BaseEstimator
 from diff_diff._input_boundary import check_inputs
-from diff_diff.lwdid_sensitivity import sensitivity_no_anticipation
+from diff_diff._learners import LinearLearner
+from diff_diff.lwdid_sensitivity import robustness_pre_periods, sensitivity_no_anticipation
 from tests.conftest import assert_nan_inference
 
 # --------------------------------------------------------------------------- #
@@ -4928,6 +4929,20 @@ def _invariance_paths():
     add("DifferenceInDifferences", "absorb", {}, block, dict(did_kw, absorb=["unit"]))
     absorbed = dict(did_kw, absorb=["unit"], covariates=["cv"])
     add("DifferenceInDifferences", "absorb+cov", {}, did, absorbed, "cv")
+    # These variance types put the covariate in the design undemeaned.
+    bm = dict(vcov_type="hc2_bm")
+    add("DifferenceInDifferences", "absorb+cov-hc2_bm", bm, did, absorbed, "cv")
+    add(
+        "TwoWayFixedEffects",
+        "unbalanced+cov-hc2_bm",
+        bm,
+        kept,
+        dict(tw_kw, covariates=["cv"]),
+        "cv",
+    )
+    add("SunAbraham", "default+cov-hc2_bm", bm, wide, dict(sa_kw, covariates=["cv"]), "cv")
+    controls = dict(RECIPES["DMLDiD"][0][3], covariates=["cx"], bad_control="cv")
+    add("DMLDiD", "bad_control", RECIPES["DMLDiD"][0][1], wide, controls, "cv")
 
     two = diff_diff.generate_did_data(n_units=40, n_periods=4, seed=4)
     two = _with_unit_columns(two[two["period"].isin([1, 3])], dict(unit="unit"))
@@ -5084,6 +5099,7 @@ SEEDED = {
     ("DMLDiD-default+cluster", PERMUTED): _FOLDS,
     ("DMLDiD-default+cov", PERMUTED): _FOLDS,
     ("DMLDiD-default+survey", tuple(ROW_ORDERS)): _FOLDS,  # PSUs hold several units
+    ("DMLDiD-bad_control", PERMUTED): _FOLDS,
     ("DMLDiD-coarse-cluster", tuple(ROW_ORDERS)): _FOLDS,
     ("DMLDiD-rcs", tuple(ROW_ORDERS)): _FOLDS,
     ("DMLDiD-rcs+cov", tuple(ROW_ORDERS)): _FOLDS,
@@ -5106,9 +5122,13 @@ SEEDED = {(path, kind): keys for (path, kinds), keys in SEEDED.items() for kind 
 # Any estimate or statistic, but no count, label or setting of the fit.
 _ANY = r"^(?!to_dict\.(n_|alpha|anticipation|seed|pscore_trim)|.*\[(n|n_\w+|group|cohort|time|event_time|relative_period)\]$)"
 _TIES = "TODO.md, SyntheticControl at an exact-fit tie; REGISTRY.md, ties in W"
-_ABSORBED_SE = "TODO.md, ImputationDiD and TwoStageDiD understate the analytical SE"
+_ABSORBED_SE = "#1391"
 _CS_METHODS = [f"CallawaySantAnna-{p}+cov-{m}" for p in ("default", "rcs") for m in ("ipw", "dr")]
 _ROUNDED = "9.223372036854776e+18"  # 2**63 as a float
+_BM = ("SunAbraham-default+cov-hc2_bm", "TwoWayFixedEffects-unbalanced+cov-hc2_bm")
+_BM_UNITS = "#1390"
+_INFERENCE = r"\bse\b|\bdf\b|_df\b|t_stat|p_value|conf_|cband|vcov"
+_RESCALED = ("times-1e6", "times-1e-6")
 KNOWN_FAILURES = {
     **{
         (path, "wide-integer"): ("#1213", _ANY, _ROUNDED)
@@ -5127,22 +5147,26 @@ KNOWN_FAILURES = {
     **{("RDPlot-tied-running", k): ("#1067", r"rdplot_(?!x|y)|^J", None) for k in ROW_ORDERS},
     ("ImputationDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
     ("TwoStageDiD-default+cov", "plus-1e7"): (_ABSORBED_SE, INFERENCE, None),
-    ("DMLDiD-default+cov", "plus-1e7"): ("#1064", _ANY, "Could not estimate any group-time"),
+    **{
+        (path, "plus-1e7"): ("IC-27", _ANY, "Could not estimate any group-time")
+        for path in ("DMLDiD-default+cov", "DMLDiD-bad_control")
+    },
     ("DMLDiD-rcs+cov", "plus-1e7"): (
-        "#1064",
+        "IC-27",
         # It loses cells, so the event study's own rows and counts move too.
         _ANY + r"|^to_dataframe\(event_study\)\[(n|event_time)\]$",
         None,
     ),
-    **{(path, "plus-1e7"): ("#1003, #1064", _ANY, None) for path in _CS_METHODS},
+    **{(path, "plus-1e7"): ("IC-27", _ANY, None) for path in _CS_METHODS},
     **{
-        (path, "plus-1e7"): ("#1064", _ANY, None)
+        (path, "plus-1e7"): ("IC-27", _ANY, None)
         for path in (
             "CallawaySantAnna-default+cov-reg",
             "CallawaySantAnna-rcs+cov-reg",
             "CallawaySantAnna-survey+cov",
             "DifferenceInDifferences-columns+cov",
             "DifferenceInDifferences-formula+cov",
+            "DifferenceInDifferences-absorb+cov-hc2_bm",
             "LPDiD-default+cov",
             "LWDiD-default+cov-reg",
             "LWDiD-default+cov-ipw",
@@ -5150,7 +5174,9 @@ KNOWN_FAILURES = {
             "LWDiD-default+cov-psm",
             "RDPlot-default+cov",
             "RegressionDiscontinuity-default+cov",
+            "SunAbraham-default+cov-hc2_bm",
             "SyntheticDiD-default+cov",
+            "TwoWayFixedEffects-unbalanced+cov-hc2_bm",
             "TripleDifference-2x2x2+cov-reg",
             "TripleDifference-2x2x2+cov-ipw",
             "TripleDifference-2x2x2+cov-dr",
@@ -5159,12 +5185,14 @@ KNOWN_FAILURES = {
             "TripleDifference-staggered+cov-dr",
         )
     },
+    **{(path, kind): (_BM_UNITS, _INFERENCE, None) for path in _BM for kind in _RESCALED},
 }
 
 # Known failures that rounding decides, so they happen on some platforms only: whether the
 # rank check of the propensity model drops the intercept, which changes the propensities.
 # These may pass; every other known failure must fail.
 PLATFORM_DEPENDENT = {(f"LWDiD-default+cov-{m}", "plus-1e7") for m in ("ipw", "psm")}
+PLATFORM_DEPENDENT |= {(path, kind) for path in _BM for kind in _RESCALED}
 
 # The known failures that also drop outputs, resize them or turn finite ones into NaN, and
 # the outputs concerned. Anywhere else that is a new failure.
@@ -5173,12 +5201,17 @@ RESHAPED = {
     **{(path, "plus-1e7"): r"\[epv\]$" for path in _CS_METHODS},
     ("TripleDifference-staggered+cov-ipw", "plus-1e7"): r"\[epv\]$",
     ("TripleDifference-staggered+cov-dr", "plus-1e7"): r"\[epv\]$",
+    # Rounding decides which Bell-McCaffrey degrees of freedom are withheld.
+    **{(path, k): r"df\]?$|t_stat|p_value|conf_" for path in _BM for k in (*_RESCALED, "plus-1e7")},
     # Some cells can no longer be estimated, so their rows and diagnostics are missing.
     ("DMLDiD-rcs+cov", "plus-1e7"): r"cross_fit_diagnostics|^to_dataframe",
 }
 
 # Outputs that describe the covariate itself, so they follow its units and level.
-_COVARIATE_OUTPUTS = re.compile(r"covariate_coefficients|^to_dict\.params|^coef\[")
+_COVARIATE_OUTPUTS = re.compile(
+    r"covariate_coefficients|^to_dict\.params|^coef\[|bad_control_(diagnostics|outcome)"
+    r"|\[(att|se)_x\]$"
+)
 
 
 class ResultMoved(Exception):
@@ -5212,7 +5245,11 @@ def _check_unchanged(path, kind, data, tol, original=None):
         moves = None
     got = _extract_tables(result, original)
     missing = expected.keys() - got.keys()  # a cell can lose its diagnostics, a table no column
-    assert all("cross_fit_diagnostics" in key for key in missing), f"{path}, {kind}: {missing}"
+    allowed = RESHAPED.get((path, kind), r"(?!)")  # by default, none
+    lost = {key for key in missing if "cross_fit_diagnostics" not in key}
+    # Withheld inference is NaN, not absent; only its degrees of freedom are left out.
+    droppable = r"inference_df" if path in _BM else allowed
+    assert all(re.search(droppable, key) for key in lost), f"{path}, {kind}: {missing}"
     gaps = _gaps(got, expected)
     if name == "SyntheticControl":  # an iterative search picks its predictor weights
         tol = max(tol, 1e-6)
@@ -5222,7 +5259,6 @@ def _check_unchanged(path, kind, data, tol, original=None):
     if kind in COVARIATE_CHANGES:
         moved = {key: gap for key, gap in moved.items() if not _COVARIATE_OUTPUTS.search(key)}
     reshaped = {key for key, gap in moved.items() if np.isinf(gap)}
-    allowed = RESHAPED.get((path, kind), r"(?!)")  # by default, none
     assert all(re.search(allowed, key) for key in reshaped), f"{path}, {kind}: {reshaped}"
     seeded = SEEDED.get((path, kind))
     if seeded is not None:
@@ -5402,6 +5438,612 @@ def test_covariate_large_level(path, kind):
     _check_covariate(path, kind, 1e-6)
 
 
+# --------------------------------------------------------------------------- #
+# IC-27: one warning for covariates whose level is very large
+# --------------------------------------------------------------------------- #
+
+
+def _level_warnings(call):
+    """(the IC-27 warnings of ``call()``, the error it raised or None), also if it raises."""
+    error = None
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            call()
+        except ValueError as exc:
+            error = exc
+    return [w for w in caught if "IC-27" in str(w.message)], error
+
+
+def _shifted_fit(path, level, **ctor):
+    name, own, data, kw, x = INVARIANCE_PATHS[path]
+    data = data.assign(**{x: data[x] + level})
+    return lambda: getattr(diff_diff, name)(**{**own, **ctor}).fit(data, **kw)
+
+
+@pytest.mark.parametrize("path", COVARIATE_PATHS)
+def test_ic27_every_estimator_warns_once(path):
+    """A new estimator that does not pass its covariates to the shared check fails here."""
+    name, _, _, _, x = INVARIANCE_PATHS[path]
+    for level in (0.0, 1e3):
+        found, error = _level_warnings(_shifted_fit(path, level))
+        assert not found and error is None
+    found, _ = _level_warnings(_shifted_fit(path, 1e7))
+    if name == "SyntheticControl":  # works with differences between units
+        assert not found
+        return
+    assert len(found) == 1
+    assert str(found[0].message).startswith(
+        f"{name}: the values of covariate '{x}' lie about 1e+07"
+    )
+    assert found[0].filename == __file__  # the user's line, not one of the library
+
+
+@pytest.mark.parametrize(
+    "path",
+    [path for path, kind in KNOWN_FAILURES if kind == "plus-1e7"],
+)
+def test_ic27_centering_gives_the_plain_fit(path):
+    name, ctor, data, kw, x = INVARIANCE_PATHS[path]
+    far = data[x] + 1e7
+    got = _extract_tables(_fit(name, ctor, data.assign(**{x: far - far.mean()}), kw))
+    gaps = _gaps(got, _baseline(path))
+    moved = {k: v for k, v in gaps.items() if v > 1e-6 and not _COVARIATE_OUTPUTS.search(k)}
+    assert not moved
+
+
+def _check_level(column, **extra):
+    data = pd.DataFrame({"y": np.zeros(len(column)), "x": column})
+    before = data.copy()
+    found, error = _level_warnings(
+        lambda: _input_boundary.check_inputs(
+            data, **{**dict(owner="Est", outcome="y", covariates=["x"]), **extra}
+        )
+    )
+    assert error is None
+    pd.testing.assert_frame_equal(data, before)
+    return [str(w.message) for w in found]
+
+
+_UNIT_SPREAD = np.tile([-1.0, 1.0], 50)  # mean 0, standard deviation 1
+
+
+@pytest.mark.parametrize(
+    "values, warns",
+    [
+        pytest.param(_UNIT_SPREAD + 0.99e5, False, id="below"),
+        pytest.param(_UNIT_SPREAD + 1.01e5, True, id="above"),
+        pytest.param(_UNIT_SPREAD - 1.01e5, True, id="negative"),
+        pytest.param((_UNIT_SPREAD + 1.01e5) * 1e145, True, id="near-1e150"),
+        pytest.param((_UNIT_SPREAD + 1.01e5) * 1e-150, True, id="near-1e-145"),
+        pytest.param(np.full(100, 1e9), False, id="constant"),
+        pytest.param(np.zeros(100), False, id="zero"),
+        pytest.param(np.r_[0.1 + 0.2, np.full(99, 0.3)], False, id="constant-up-to-rounding"),
+        pytest.param(np.full(100, np.nan), False, id="all-missing"),
+        pytest.param(np.r_[np.nan, np.inf, -np.inf, _UNIT_SPREAD + 1e7], True, id="nan-and-inf"),
+        pytest.param(1.7e9 + np.linspace(-43200, 43200, 100), False, id="seconds-in-a-day"),
+        pytest.param(np.tile([True, False], 50), False, id="bool"),
+    ],
+)
+def test_ic27_limit(values, warns):
+    found = _check_level(values)
+    assert len(found) == warns
+    for text in found:
+        assert "covariate 'x'" in text and "Subtract a constant from it" in text
+        assert "as a new column" in text
+
+
+_LARGE = pd.Series(np.tile([10**7, 10**7 + 1], 50))
+
+
+@pytest.mark.parametrize(
+    "column, warns",
+    [
+        pytest.param(_LARGE, True, id="int64"),
+        pytest.param(_LARGE.astype("Int64").where(_LARGE.index > 0), True, id="Int64"),
+        pytest.param(_LARGE.astype("Float64"), True, id="Float64"),
+        pytest.param(_LARGE.astype(">f8"), True, id="big-endian"),
+        pytest.param(_LARGE.astype(pd.SparseDtype("int64", 10**7)), True, id="Sparse"),
+        pytest.param(_LARGE.astype(object), True, id="object"),
+        pytest.param(_LARGE.astype(object).where(_LARGE.index > 0, None), True, id="object-None"),
+        pytest.param(_LARGE.astype(str), False, id="string"),
+        pytest.param(_LARGE.astype(object).where(_LARGE.index > 0, "a"), False, id="object-text"),
+        pytest.param(_LARGE.astype("category"), False, id="categorical"),
+        pytest.param(_LARGE.astype(complex), False, id="complex"),
+        pytest.param(pd.to_datetime(_LARGE, unit="s"), False, id="datetime"),
+    ],
+)
+def test_ic27_reads_numbers_in_any_storage(column, warns):
+    assert len(_check_level(column)) == warns
+
+
+@pytest.mark.parametrize("encoded", [False, True])
+def test_ic27_reads_arrow_columns(encoded):
+    pa = pytest.importorskip("pyarrow")
+    values = pa.array(_LARGE).cast(pa.int64())
+    if encoded:
+        values = values.dictionary_encode()
+    column = pd.Series(pd.array(values, dtype=pd.ArrowDtype(values.type)))
+    assert len(_check_level(column)) == 1
+
+
+def test_ic27_reads_the_rows_the_fit_can_use():
+    """One far row outside the sample does not hide the level of the others."""
+    x = np.r_[0.0, _UNIT_SPREAD + 1e7]
+    assert not _check_level(x)
+    assert len(_check_level(x, out_of_sample=np.arange(101) == 0)) == 1
+    data = pd.DataFrame(dict(x=x, y=np.r_[np.nan, np.zeros(100)]))
+    kw = dict(owner="Est", outcome="y", missing_outcome="unobserved", covariates=["x"])
+    found, _ = _level_warnings(lambda: _input_boundary.check_inputs(data, **kw))
+    assert len(found) == 1
+
+
+_SURVEY_PATHS = [
+    path
+    for path in COVARIATE_PATHS
+    for fit in [getattr(diff_diff, INVARIANCE_PATHS[path][0]).fit]
+    if "survey_design" in inspect.signature(fit).parameters
+]
+
+
+@pytest.mark.parametrize("path", _SURVEY_PATHS)
+def test_ic27_leaves_out_rows_with_zero_weight(path):
+    """A row outside the survey domain changes nothing, so it must not hide the level."""
+    name, ctor, data, kw, x = INVARIANCE_PATHS[path]
+    if name == "SyntheticControl":
+        pytest.skip("works with differences between units")
+    first = np.arange(len(data)) < 20
+    data = data.assign(**{x: (data[x] + 1e7).where(~first, 0.0), "dom": np.where(first, 0.0, 1.0)})
+    kw = dict(kw, survey_design=diff_diff.SurveyDesign(weights="dom"))
+    # Some of these fits refuse the design; the check comes before that
+    with warnings.catch_warnings(record=True) as found:
+        warnings.simplefilter("always")
+        try:
+            getattr(diff_diff, name)(**ctor).fit(data, **kw)
+        except (ValueError, NotImplementedError):
+            pass
+    assert sum("IC-27" in str(w.message) for w in found) == 1
+
+
+def test_ic27_zero_weight_rows_do_not_enter_the_estimate():
+    name, ctor, data, kw, x = INVARIANCE_PATHS["CallawaySantAnna-rcs+cov-reg"]
+    data = data.assign(dom=np.where(np.arange(len(data)) < 20, 0.0, 1.0))
+    kw = dict(kw, survey_design=diff_diff.SurveyDesign(weights="dom"))
+    fits = [
+        _fit(name, ctor, data.assign(**{x: data[x].where(data["dom"] > 0, far)}), kw)
+        for far in (0.0, 5.0)
+    ]
+    assert fits[0].att == fits[1].att and fits[0].se == fits[1].se
+    assert np.isfinite(fits[0].se)
+
+
+@pytest.mark.parametrize("name", ["RDPlot", "RegressionDiscontinuity"])
+@pytest.mark.parametrize("gap", ["running", "takeup"])
+def test_ic27_leaves_out_rows_the_rd_fits_drop(name, gap):
+    _, ctor, data, kw, x = INVARIANCE_PATHS[f"{name}-default+cov"]
+    data = data.assign(**{x: data[x] + 1e7})
+    if gap == "takeup":
+        if name == "RDPlot":
+            pytest.skip("no take-up column")
+        data["d"] = (data[kw["running"]] >= 0) * 1.0
+        kw = dict(kw, takeup="d")
+    row = data.iloc[[0]].assign(**{x: 0.0, kw[gap]: np.nan})
+    frame = pd.concat([data, row], ignore_index=True)
+    found, error = _level_warnings(lambda: getattr(diff_diff, name)(**ctor).fit(frame, **kw))
+    assert len(found) == 1 and error is None
+
+
+@pytest.mark.parametrize(
+    "names", [None, "x", ["absent"], [["x"]], 5, iter(["x"])], ids=lambda n: type(n).__name__
+)
+def test_ic27_leaves_invalid_names_to_the_estimator(names):
+    assert not _check_level(_LARGE, covariates=names)
+
+
+def test_ic27_names_every_covariate_in_one_warning():
+    data = pd.DataFrame(dict(a=_LARGE, b=_LARGE + 10**9, c=_UNIT_SPREAD, d=_LARGE))
+    data.columns = ["a", "b", "c", "c"]  # a repeated label: the estimator's own check
+    names = ("a", "a", "b", "c")
+    found, _ = _level_warnings(
+        lambda: _input_boundary.check_inputs(data, owner="Est", covariates=names)
+    )
+    assert len(found) == 1
+    text = str(found[0].message)
+    assert text.startswith("Est: the values of covariates 'a', 'b' lie up to about 2e+09")
+    assert "Subtract a constant from each" in text
+
+
+@pytest.mark.parametrize(
+    "path, ctor",
+    [
+        ("CallawaySantAnna-default+cov-reg", dict(n_bootstrap=20, seed=0)),
+        ("CallawaySantAnna-default+cov-reg", dict(vcov_type="jackknife", cluster="psu")),
+        ("SyntheticDiD-default+cov", dict(variance_method="bootstrap", n_bootstrap=20, seed=0)),
+        ("DifferenceInDifferences-columns+cov", dict(rank_deficient_action="silent")),
+    ],
+    ids=["bootstrap", "jackknife", "refit-bootstrap", "silent"],
+)
+def test_ic27_warns_once_with_resampling_and_in_silent_mode(path, ctor):
+    found, error = _level_warnings(_shifted_fit(path, 1e7, **ctor))
+    assert len(found) == 1 and error is None
+
+
+def _staggered_far(n_units=60, seed=0, **_):
+    data = diff_diff.generate_staggered_data(n_units=n_units, n_periods=6, seed=seed)
+    z = np.random.default_rng(0).normal(size=data["unit"].max() + 1)
+    return data.assign(z=z[data["unit"]] + 1e7)
+
+
+def test_ic27_warns_once_per_call_that_fits_many_times():
+    names = dict(unit="unit", time="period", first_treat="first_treat", covariates=["z"])
+    sims = dict(n_simulations=3, seed=0, progress=False, data_generator=_staggered_far)
+    sims["estimator_kwargs"] = dict(names, outcome="outcome")
+    lw = INVARIANCE_PATHS["LWDiD-default+cov-reg"]
+    panel = lw[2].assign(cx=lw[2]["cx"] + 1e7)
+    lw_kw = dict({k: v for k, v in lw[3].items() if k != "covariates"}, controls=["cx"])
+    calls = {
+        "simulate_power": lambda: diff_diff.simulate_power(
+            diff_diff.CallawaySantAnna(), effect_sizes=[0.0, 1.0], **sims
+        ),
+        "simulate_mde": lambda: diff_diff.simulate_mde(
+            diff_diff.CallawaySantAnna(), effect_range=(0.0, 4.0), max_steps=2, **sims
+        ),
+        "simulate_sample_size": lambda: diff_diff.simulate_sample_size(
+            diff_diff.CallawaySantAnna(), n_range=(40, 80), max_steps=2, **sims
+        ),
+        "hausman_pretest": lambda: diff_diff.EfficientDiD.hausman_pretest(
+            _staggered_far(100), "outcome", **names
+        ),
+        "robustness_pre_periods": lambda: robustness_pre_periods(panel, **lw_kw),
+        "sensitivity_no_anticipation": lambda: sensitivity_no_anticipation(panel, **lw_kw),
+    }
+    counts = {name: len(_level_warnings(call)[0]) for name, call in calls.items()}
+    assert counts == dict.fromkeys(calls, 1)
+
+
+def test_ic27_warns_when_only_a_later_fit_calls_for_it():
+    draws = []
+
+    def generator(**kwargs):
+        draws.append(1)
+        data = _staggered_far(**kwargs)
+        return data.assign(z=data["z"] - 1e7) if len(draws) == 1 else data
+
+    fit = dict(unit="unit", time="period", first_treat="first_treat", covariates=["z"])
+    common = dict(n_simulations=2, seed=0, progress=False, data_generator=generator)
+    common["estimator_kwargs"] = dict(fit, outcome="outcome")
+    found, _ = _level_warnings(
+        lambda: diff_diff.simulate_power(
+            diff_diff.CallawaySantAnna(), effect_sizes=[0.0, 1.0], **common
+        )
+    )
+    assert len(draws) == 4 and len(found) == 1
+
+    # A covariate that a later fit adds is named too, without repeating the first
+    data = pd.DataFrame(dict(a=_LARGE, b=_UNIT_SPREAD))
+    warned = []
+
+    def fits():
+        for frame in (data, data.assign(b=data["b"] + 1e7), data):
+            with _input_boundary.covariate_level_once(warned):
+                _input_boundary.check_inputs(frame, owner="Est", covariates=["a", "b"])
+
+    found, _ = _level_warnings(fits)
+    assert [str(w.message).split(" lie")[0] for w in found] == [
+        "Est: the values of covariate 'a'",
+        "Est: the values of covariate 'b'",
+    ]
+
+    # One cluster holds the level down; the refit without it loses the covariate
+    name, ctor, data, kw, x = INVARIANCE_PATHS["CallawaySantAnna-default+cov-reg"]
+    one = data["psu"] == data["psu"].iloc[0]
+    data = data.assign(**{x: (data[x] + 1e7).where(~one, 0.0)})
+    estimator = getattr(diff_diff, name)(**{**ctor, "vcov_type": "jackknife", "cluster": "psu"})
+    found, _ = _level_warnings(lambda: estimator.fit(data, **kw))
+    assert len(found) == 1 and "delete-one refits" in str(found[0].message)
+
+    # Covariates held down by one cluster each are all named, once
+    clusters = data["psu"].drop_duplicates().iloc[:4]
+    names = ["x1", "x2", "x3", "x4"]
+    for column, cluster in zip(names, clusters):
+        noise = np.random.default_rng(len(column)).normal(size=len(data))
+        data[column] = np.where(data["psu"] == cluster, 0.0, noise + 1e7)
+    found, _ = _level_warnings(lambda: estimator.fit(data, **{**kw, "covariates": names}))
+    assert len(found) == 1
+    listed = str(found[0].message).split(" lie ")[0]
+    assert [listed.count(f"'{column}'") for column in names] == [1] * 4
+
+    # diagnose_design reports the warnings of its draws together
+    with warnings.catch_warnings(record=True) as records:
+        warnings.simplefilter("always")
+        for column in ("a", "b", "a"):
+            far = pd.DataFrame({column: _LARGE})
+            _input_boundary.check_inputs(far, owner="Est", covariates=[column])
+    found, _ = _level_warnings(lambda: design._reemit("did", records))
+    assert len(found) == 1
+    assert str(found[0].message).startswith("[did] Est: the values of covariates 'a', 'b' lie")
+
+
+def test_ic27_reads_the_whole_column_and_the_rank_warning_covers_one_period():
+    # REGISTRY.md, CallawaySantAnna: levels that cancel over the periods
+    rng = np.random.default_rng(0)
+    unit = np.tile(np.arange(200), 2)
+    time = np.repeat([1, 2], 200)
+    x = np.tile(rng.normal(size=200), 2)
+    treated = unit < 100
+    data = pd.DataFrame(
+        {
+            "unit": unit,
+            "time": time,
+            "first_treat": np.where(treated, 2, 0),
+            "x": x + np.where(time == 1, 5e6, -5e6),
+            "y": x * time + treated * (time == 2) + rng.normal(size=400),
+        }
+    )
+    for action, given in (("warn", True), ("silent", False)):
+        estimator = diff_diff.CallawaySantAnna(
+            estimation_method="reg", rank_deficient_action=action
+        )
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            estimator.fit(data, "y", "unit", "time", "first_treat", covariates=["x"])
+        texts = [str(w.message) for w in caught]
+        assert not any("IC-27" in text for text in texts)
+        assert any("Rank-deficient" in text for text in texts) == given
+
+
+def _jackknife_panel(seed, n_units=24):
+    rng = np.random.default_rng(seed)
+    unit, time = np.repeat(np.arange(n_units), 6), np.tile(np.arange(6), n_units)
+    data = pd.DataFrame(dict(unit=unit, time=time, y=rng.normal(size=6 * n_units)))
+    for j in range(3):  # each covariate is held down by one unit
+        level = 1e7 + rng.normal(size=n_units)[unit]
+        data[f"x{j}"] = np.where(unit == j, 0.0, level)
+    return data
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_ic27_diagnose_design_names_what_only_jackknife_refits_flag(seed):
+    """Which refits flag which covariate differs between the draws of resampled units."""
+    names = ["x0", "x1", "x2"]
+    found, error = _level_warnings(
+        lambda: diff_diff.diagnose_design(
+            _jackknife_panel(0),
+            outcome="y",
+            unit="unit",
+            time="time",
+            estimators={"cs": diff_diff.CallawaySantAnna(vcov_type="jackknife")},
+            cohort_periods=[3],
+            n_treated=10,
+            effect_sizes=[0.5],
+            n_simulations=5,
+            estimator_kwargs={"covariates": names},
+            seed=seed,
+            progress=False,
+        )
+    )
+    assert error is None
+    listed = [str(w.message).split(" lie ")[0] for w in found]
+    assert [sum(f"'{name}'" in text for text in listed) for name in names] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["random-units", "declared-units"])
+def test_ic27_diagnose_design_warns_before_it_fails(declared):
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(dict(unit=np.repeat(range(60), 20), time=np.tile(range(20), 60)))
+    data["y"], data["x"] = rng.normal(size=1200), 1e9 + rng.normal(size=1200)
+    estimator = diff_diff.DifferenceInDifferences(rank_deficient_action="error")
+    design_kw = dict(n_treated=20, cohort_periods=[16])
+    if declared:
+        design_kw = dict(treated_units=list(range(20)), cohort_periods=[16], n_pre=2)
+    found, error = _level_warnings(
+        lambda: diff_diff.diagnose_design(
+            data,
+            outcome="y",
+            unit="unit",
+            time="time",
+            estimators={"did": estimator},
+            effect_sizes=[1.0],
+            n_simulations=100,
+            estimator_kwargs={"covariates": ["x"]},
+            seed=0,
+            progress=False,
+            **design_kw,
+        )
+    )
+    assert "rank-deficient" in str(error).lower()
+    assert len(found) == 1 and str(found[0].message).startswith("[did] ")
+    assert "covariate 'x'" in str(found[0].message) and found[0].filename == __file__
+
+
+def test_ic27_a_discarded_jackknife_refit_does_not_count_as_a_warning():
+    """An always-treated unit holds the level down in the first data set only."""
+    frames = []
+
+    def generator(**_):
+        data = _jackknife_panel(len(frames)).assign(time=lambda d: d["time"] + 1)
+        data["g"] = data["unit"].map(lambda u: 1 if u == 0 else 4 if u <= 10 else 0)
+        if frames:
+            data["x0"] = data["x0"].where(data["unit"] > 0, 1e7)
+        frames.append(data)
+        return data
+
+    fit = dict(outcome="y", unit="unit", time="time", first_treat="g", covariates=["x0"])
+    estimator = diff_diff.CallawaySantAnna(vcov_type="jackknife")
+    found, error = _level_warnings(
+        lambda: diff_diff.simulate_power(
+            estimator,
+            data_generator=generator,
+            estimator_kwargs=fit,
+            effect_sizes=[0.0],
+            n_simulations=3,
+            seed=0,
+            progress=False,
+        )
+    )
+    assert error is None and len(found) == 1
+    alone = [len(_level_warnings(lambda f=f: estimator.fit(f, **fit))[0]) for f in frames]
+    assert alone == [0, 1, 1]
+
+
+def test_ic27_names_a_covariate_once_in_diagnose_design():
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame({"unit": np.repeat(range(30), 6), "time": np.tile(range(6), 30)})
+    data["y"], data["x"] = rng.normal(size=180), 1e7 + rng.normal(size=180)
+    found, error = _level_warnings(
+        lambda: diff_diff.diagnose_design(
+            data,
+            outcome="y",
+            unit="unit",
+            time="time",
+            estimators={"twfe": diff_diff.TwoWayFixedEffects()},
+            cohort_periods=[3],
+            n_treated=10,
+            effect_sizes=[0.5, 1.0],
+            n_simulations=5,
+            estimator_kwargs={"covariates": ["x"]},
+            seed=1,
+            progress=False,
+        )
+    )
+    assert error is None
+    assert len(found) == 1 and str(found[0].message).startswith("[twfe] ")
+
+
+@pytest.mark.parametrize("shift, scale", [(1e3, 1.0), (0.0, -1.0), (0.0, 1e6), (0.0, 1e-6)])
+def test_bad_control_summary_follows_the_level_and_units_of_the_bad_control(shift, scale):
+    """The bad control is the outcome of this table, so its units carry over to the effects."""
+    name, ctor, data, kw, x = INVARIANCE_PATHS["DMLDiD-bad_control"]
+    plain = _fit(name, ctor, data, kw).bad_control_summary()
+    moved = data.assign(**{x: scale * data[x] + shift})
+    got = _fit(name, ctor, moved, kw).bad_control_summary()
+
+    want = plain.copy()
+    want["att_x"] *= scale
+    want["se_x"] *= abs(scale)
+    want["t_stat"] *= np.sign(scale)
+    ends = plain[["conf_int_lower", "conf_int_upper"]].to_numpy() * scale
+    want["conf_int_lower"], want["conf_int_upper"] = ends.min(axis=1), ends.max(axis=1)
+    assert len(want) and np.isfinite(want["se_x"]).all()
+    pd.testing.assert_frame_equal(got, want, rtol=1e-8, atol=1e-9 * abs(scale))
+
+
+def test_ic27_ignores_a_column_named_none_and_keeps_the_note_of_wooldridge():
+    name, ctor, data, kw, _ = INVARIANCE_PATHS["DMLDiD-default+cov"]
+    far = data.assign(**{"tmp": 1e7 + np.arange(len(data)) % 2}).rename(columns={"tmp": None})
+    found, error = _level_warnings(lambda: getattr(diff_diff, name)(**ctor).fit(far, **kw))
+    assert not found and error is None
+
+    _, _, data, kw, x = INVARIANCE_PATHS["WooldridgeDiD-default+exovar"]
+    data = data.assign(**{x: data[x] + 1e7})
+    for demean in (True, False):
+        estimator = diff_diff.WooldridgeDiD(demean_covariates=demean)
+        found, _ = _level_warnings(lambda: estimator.fit(data, **kw))
+        assert len(found) == 1
+        assert ("covariate value of 0" in str(found[0].message)) == (not demean)
+
+    class Own(LinearLearner):
+        pass
+
+    name, ctor, data, kw, x = INVARIANCE_PATHS["DMLDiD-default+cov"]
+    data = data.assign(**{x: data[x] + 1e7})
+    for learner in (LinearLearner(), Own()):
+        estimator = getattr(diff_diff, name)(**{**ctor, "outcome_learner": learner})
+        found, _ = _level_warnings(lambda: estimator.fit(data, **kw))
+        assert len(found) == 1
+        assert ("your own learner" in str(found[0].message)) == isinstance(learner, Own)
+
+
+def test_ic27_center_a_copy_when_the_covariate_is_also_the_weight():
+    """The remedy names a new column: overwriting the column would change the weights."""
+    rng = np.random.default_rng(0)
+    data = pd.DataFrame(rng.integers(0, 2, (400, 2)), columns=["treated", "post"])
+    data["w"] = 1_000_001.0 + rng.integers(0, 5, 400)
+    data["copy"] = data["w"] - 1_000_000
+    data["y"] = 5 * data["treated"] * data["post"] * data["copy"] + 3 * data["copy"]
+    data["y"] += rng.normal(size=400)
+
+    def fit(covariate, weight):
+        results = []
+        kw = dict(outcome="y", treatment="treated", post="post", covariates=[covariate])
+        kw["survey_design"] = diff_diff.SurveyDesign(weights=weight)
+        found, error = _level_warnings(
+            lambda: results.append(diff_diff.DifferenceInDifferences().fit(data, **kw))
+        )
+        assert error is None
+        return len(found), results[0].att
+
+    warned, original = fit("w", "w")
+    silent, remedy = fit("copy", "w")
+    assert (warned, silent) == (1, 0)
+    assert remedy == pytest.approx(original, rel=1e-6)
+    assert abs(fit("copy", "copy")[1] - original) > 1
+
+
+@pytest.mark.parametrize("slope", [1, 2])
+def test_ic27_an_own_learner_must_keep_its_features(slope):
+    """Subtracting a constant is safe if the learner still computes the same features."""
+
+    class Wave(LinearLearner):
+        def __init__(self, origin):
+            super().__init__()
+            self.origin = origin
+
+        def fit(self, X, y, sample_weight=None):
+            return super().fit(np.sin(slope * X - self.origin), y, sample_weight)
+
+        def predict(self, X):
+            return super().predict(np.sin(slope * X - self.origin))
+
+    name, ctor, data, kw, x = INVARIANCE_PATHS["DMLDiD-default+cov"]
+    level = 3e5 * data[x].std()
+
+    def fit(shift, origin):
+        results = []
+        estimator = getattr(diff_diff, name)(**{**ctor, "outcome_learner": Wave(origin)})
+        shifted = data.assign(**{x: data[x] + shift})
+        found, error = _level_warnings(lambda: results.append(estimator.fit(shifted, **kw)))
+        assert error is None
+        return found, np.array([results[0].att, results[0].se])
+
+    found, far = fit(level, slope * level)
+    assert len(found) == 1 and "computes the same features as before" in str(found[0].message)
+    found, centered = fit(0.0, 0.0)
+    assert not found
+    np.testing.assert_allclose(centered, far, rtol=1e-4)
+    _, origin_left_behind = fit(0.0, slope * level)
+    assert np.abs(origin_left_behind / far - 1).max() > 1e-3
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "CallawaySantAnna-default+cov-reg",
+        "DMLDiD-rcs+cov",
+        "DifferenceInDifferences-columns+cov",
+        "LPDiD-default+cov",
+        "RDPlot-default+cov",
+        "RegressionDiscontinuity-default+cov",
+    ],
+)
+def test_ic27_reads_a_tuple_or_generator_and_leaves_it_to_the_fit(path):
+    name, ctor, data, kw, x = INVARIANCE_PATHS[path]
+    data = data.assign(**{x: data[x] + 1e7})
+    want = _extract_tables(_fit(name, ctor, data, kw))
+    forms = [(x,)]
+    if name not in ("DifferenceInDifferences", "LPDiD"):  # these read the names repeatedly
+        forms.append(c for c in [x])
+    for covariates in forms:
+        results = []
+        found, error = _level_warnings(
+            lambda: results.append(
+                getattr(diff_diff, name)(**ctor).fit(data, **dict(kw, covariates=covariates))
+            )
+        )
+        assert len(found) == 1 and error is None
+        assert max(_gaps(_extract_tables(results[0]), want).values()) == 0
+
+
 @pytest.mark.parametrize("shift", [0.0, 2.0])
 def test_callaway_santanna_reports_no_effect_where_the_comparison_has_no_support(shift):
     """Every comparison unit has one covariate value, so the effect is not identified.
@@ -5465,7 +6107,7 @@ def test_paths_left_out_because_the_estimator_refuses_them(case):
 
 
 # --------------------------------------------------------------------------- #
-# IC-27: duplicate covariate names are refused at entry
+# IC-28: duplicate covariate names are refused at entry
 # --------------------------------------------------------------------------- #
 
 _COVARIATE_UNSUPPORTED = {"HeterogeneousAdoptionDiD", "SpilloverDiD"}
@@ -5480,14 +6122,14 @@ _DUPLICATE_COV_ENTRIES = [
 ]
 
 
-class TestIC27DuplicateCovariates:
+class TestIC28DuplicateCovariates:
     def test_boundary_refuses_duplicate_sequence(self):
         df = pd.DataFrame({"y": [1.0, 2.0], "x": [0.1, 0.2], "z": [0.3, 0.4]})
         with pytest.raises(
             ValueError,
             match=re.escape(
                 "Est: duplicate column(s) ['x'] in `covariates`. "
-                "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-27)."
+                "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-28)."
             ),
         ):
             check_inputs(df, owner="Est", outcome="y", covariates=["x", "x"])
@@ -5504,7 +6146,11 @@ class TestIC27DuplicateCovariates:
         df = pd.DataFrame({"y": [1.0, 2.0], "x": [0.1, 0.2]})
         assert (
             check_inputs(
-                df, owner="Est", outcome="y", covariates={"exovar": ["x"], "xtvar": ["x"]}
+                df,
+                owner="Est",
+                outcome="y",
+                covariates=["x", "x"],
+                covariate_arguments={"exovar": ["x"], "xtvar": ["x"]},
             )
             is df
         )
@@ -5515,7 +6161,8 @@ class TestIC27DuplicateCovariates:
                 df,
                 owner="Est",
                 outcome="y",
-                covariates={"exovar": ["x"], "xtvar": ["x", "x"]},
+                covariates=["x", "x", "x"],
+                covariate_arguments={"exovar": ["x"], "xtvar": ["x", "x"]},
             )
 
     def test_boundary_leaves_non_sequences_and_generators_untouched(self):
@@ -5538,7 +6185,7 @@ class TestIC27DuplicateCovariates:
         fit_kw = dict(kw, covariates=["x1", "x1"])
         with pytest.raises(
             ValueError,
-            match=re.escape(f"{name}: duplicate column(s) ['x1'] in `covariates`.") + ".*IC-27",
+            match=re.escape(f"{name}: duplicate column(s) ['x1'] in `covariates`.") + ".*IC-28",
         ):
             _fit(name, ctor, df, fit_kw)
 
@@ -5548,7 +6195,7 @@ class TestIC27DuplicateCovariates:
         with pytest.raises(
             ValueError,
             match=re.escape(f"WooldridgeDiD: duplicate column(s) ['x1'] in `{param}`.")
-            + ".*IC-27",
+            + ".*IC-28",
         ):
             _fit("WooldridgeDiD", ctor, data, dict(kw, **{param: ["x1", "x1"]}))
 
@@ -5557,6 +6204,6 @@ class TestIC27DuplicateCovariates:
         with pytest.raises(
             ValueError,
             match=re.escape("EfficientDiD: duplicate column(s) ['x1'] in `covariates`.")
-            + ".*IC-27",
+            + ".*IC-28",
         ):
             diff_diff.EfficientDiD.hausman_pretest(data, covariates=["x1", "x1"], **kw)

@@ -106,7 +106,8 @@ class TestNotIdentified:
         named = [t for t in texts if t.startswith(NOT_IDENTIFIED)]
         assert len(named) == (action == "warn")
         if action == "silent":
-            assert texts == []
+            # Only the level of the covariate is still reported (input contract IC-27)
+            assert ["IC-27" in t for t in texts] == [True] * (case == "large_level")
         else:
             left_out = [n for n, v in res.coefficients.items() if np.isnan(v)]
             assert any(f"'{n}'" in named[0].split("The data")[0] for n in left_out)

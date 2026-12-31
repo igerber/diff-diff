@@ -23,8 +23,9 @@ and ``+inf``, and unevenly spaced periods give a warning). The unit and time col
 fit groups by (``unit_time=`` or ``key_columns=``) are read into storage pandas can
 group (IC-07, IC-10): ``float16`` becomes ``float64`` and a non-native byte order
 becomes native, with the values unchanged. Fits that pass ``fe_covariates`` refuse
-the fixed-effect keys as covariates (IC-25). Fits that pass ``covariates`` refuse
-duplicate covariate names (IC-27).
+the fixed-effect keys as covariates (IC-25). Fits that pass ``covariates`` give one
+warning when the level of a covariate is so large that estimates can lose it (IC-27)
+and refuse a name that an argument lists twice (IC-28).
 
 For the estimators exempt from IC-03, :func:`observed_rows` gives the rows that stay
 in the estimation sample: units (rows) with no observed outcome leave it.
@@ -32,13 +33,40 @@ in the estimation sample: units (rows) with no observed outcome leave it.
 
 import numbers
 import warnings
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, Hashable, Iterable, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Hashable,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import numpy as np
 import pandas as pd
 
-__all__ = ["check_inputs", "observed_rows", "readable_keys", "take_rows"]
+from diff_diff.utils import stacklevel_outside_package
+
+__all__ = [
+    "check_inputs",
+    "covariate_level_apart",
+    "covariate_level_once",
+    "joined_names",
+    "level_warning_of",
+    "name_list",
+    "observed_rows",
+    "readable_keys",
+    "take_rows",
+]
 
 # Python and numpy scalar types an ``object`` outcome column may hold (IC-01).
 _REAL_SCALARS = (bool, int, float, np.bool_, np.integer, np.floating)
@@ -64,7 +92,11 @@ def check_inputs(
     key_columns: Iterable[Hashable] = (),
     unit: Optional[Hashable] = None,
     fe_covariates: Optional[List[str]] = None,
-    covariates: Optional[Any] = None,
+    covariates: Any = None,
+    covariate_arguments: Optional[Dict[str, Any]] = None,
+    needed: Iterable[Any] = (),
+    survey_design: Any = None,
+    level_note: str = "",
 ) -> Any:
     """Apply the input contract to ``data`` and return the frame the fit should use.
 
@@ -123,10 +155,23 @@ def check_inputs(
     fe_covariates : list of str, optional
         Covariates for a fit whose fixed effects absorb the grouping keys. Passing
         this list refuses names from ``key_columns`` or ``unit_time`` (IC-25).
-    covariates : sequence of hashable or dict of str to sequence, optional
-        Covariate column names for the fit. Repeated names within a covariate
-        sequence are refused with ``ValueError`` (IC-27). A mapping checks each
-        named covariate argument separately (e.g. ``exovar``, ``xtvar``, ``xgvar``).
+    covariates : iterable of str, optional
+        The covariates the fit adjusts for (IC-27). One warning names those whose mean
+        is more than ``1e5`` of their standard deviations from zero, whatever
+        ``rank_deficient_action`` is. A string, a one-shot iterator (see
+        :func:`name_list`) and a column that does not hold real numbers are skipped:
+        the estimator's own checks report them. A name listed twice is refused (IC-28).
+    covariate_arguments : dict of str to iterable, optional
+        The arguments that ``covariates`` joins, by name, such as ``exovar`` and ``xtvar``.
+        IC-28 then checks each of them on its own.
+    needed : iterable, optional
+        Further columns whose missing values make the fit drop the row, such as a running
+        variable. IC-27 does not read such rows; names that are ``None`` are skipped.
+    survey_design : SurveyDesign, optional
+        The survey design of the fit. IC-27 does not read rows with a weight of zero.
+    level_note : str, optional
+        A sentence to end the IC-27 warning with, for a fit to which the general advice
+        does not apply as it stands.
 
     Returns
     -------
@@ -147,13 +192,13 @@ def check_inputs(
         (unit, time) pair repeats (IC-09). A label is missing, infinite, fractional,
         too large, or a cohort code the contract refuses (IC-11, IC-15, IC-19). Also
         raised for a fixed-effect key in the covariates (IC-25), a duplicate
-        covariate name (IC-27), or an unknown ``missing_outcome`` or
+        covariate name (IC-28), or an unknown ``missing_outcome`` or
         ``label_exempt`` entry.
 
     Notes
     -----
-    The order is the label clauses, IC-09, IC-25, IC-27, then IC-01 to IC-03, so a duplicate row
-    whose copy has a missing outcome is reported as a duplicate. An unhashable, absent or
+    The order is the label clauses, IC-09, IC-25, IC-28, IC-01 to IC-03, then IC-27, so a duplicate
+    row whose copy has a missing outcome is reported as a duplicate. An unhashable, absent or
     repeated column name is skipped: the estimator's own checks report it.
     """
     if missing_outcome not in ("refuse", "unobserved"):
@@ -190,9 +235,62 @@ def check_inputs(
                 f"{owner}: Remove {overlap} from covariates. Unit and time fixed effects "
                 "already account for these columns."
             )
-    _check_unique_covariates(covariates, owner=owner)
-    if outcome is None:
-        return data
+    if covariate_arguments is None:
+        covariate_arguments = {"covariates": covariates}
+    for argument, listed in covariate_arguments.items():
+        _check_unique_covariates(listed, owner=owner, argument=argument)
+    if outcome is not None:
+        data = _apply_outcome_clauses(
+            data,
+            outcome,
+            owner=owner,
+            allow_missing=missing_outcome == "unobserved",
+            out_of_sample=out_of_sample,
+        )
+    names = joined_names(covariates)
+    if names:
+        rows = np.ones(len(data), dtype=bool)
+        if out_of_sample is not None:
+            rows &= ~_sample_mask(out_of_sample, len(data), owner=owner)
+        for name in (outcome, *needed):
+            rows &= _where(data, name, np.isfinite)
+        rows &= _where(data, getattr(survey_design, "weights", None), lambda weight: weight != 0)
+        _warn_covariate_level(data, names, rows, owner=owner, note=level_note)
+    return data
+
+
+def name_list(names: Any) -> Any:
+    """``names`` as a list when it is a one-shot iterator, otherwise unchanged.
+
+    For an estimator that accepts a generator of column names: the shared check reads
+    the names too, and would leave none for the fit.
+    """
+    return list(names) if isinstance(names, Iterator) else names
+
+
+def joined_names(*groups: Any) -> List[Any]:
+    """The names of several column-list arguments of one fit, for ``covariates=``.
+
+    Leaves out what is not a list of names (``None``, a string, a one-shot iterator):
+    the estimator's own checks report it.
+    """
+    return [
+        name
+        for group in groups
+        if isinstance(group, Iterable) and not isinstance(group, (str, bytes, Iterator))
+        for name in group
+    ]
+
+
+def _apply_outcome_clauses(
+    data: pd.DataFrame,
+    outcome: Hashable,
+    *,
+    owner: str,
+    allow_missing: bool,
+    out_of_sample: Any,
+) -> pd.DataFrame:
+    """IC-01 to IC-03. Returns ``data``, or a shallow copy with the converted outcome."""
     column = _single_column(data, outcome)
     if column is None:
         return data
@@ -216,7 +314,7 @@ def check_inputs(
         column,
         owner=owner,
         name=outcome,
-        allow_missing=missing_outcome == "unobserved",
+        allow_missing=allow_missing,
         out_of_sample=out_of_sample,
     )
     if native:
@@ -224,6 +322,190 @@ def check_inputs(
     out = data.copy(deep=False)
     out[outcome] = values
     return out
+
+
+#: Largest level of a covariate, ``|mean| / standard deviation``, that IC-27 covers.
+#: Measured, see REGISTRY.md, "Known limitation: covariates with an extreme level or scale".
+_COVARIATE_LEVEL_LIMIT = 1e5
+
+_LEVEL_WARNED: ContextVar[Optional[List[Hashable]]] = ContextVar(
+    "diff_diff_covariate_level_warned", default=None
+)
+
+
+@contextmanager
+def covariate_level_once(warned: List[Hashable]) -> Iterator[None]:
+    """While active, IC-27 names only covariates not yet in ``warned``, and adds them to it.
+
+    For code that fits many times for one call of the user: it creates one list per call
+    and passes it around each fit, so the first fit in which a covariate is too far from
+    zero warns about it and the later ones do not repeat it. Inside another such block
+    the outer list counts.
+    """
+    outer = _LEVEL_WARNED.get()
+    with _level_list(warned if outer is None else outer):
+        yield
+
+
+@contextmanager
+def covariate_level_apart() -> Iterator[None]:
+    """While active, IC-27 neither reads nor extends the list of :func:`covariate_level_once`.
+
+    For fits whose warnings are recorded and may be discarded: a covariate counts as named
+    only when :func:`warn_covariate_levels` reports it.
+    """
+    with _level_list(None):
+        yield
+
+
+@contextmanager
+def _level_list(warned: Optional[List[Hashable]]) -> Iterator[None]:
+    token = _LEVEL_WARNED.set(warned)
+    try:
+        yield
+    finally:
+        _LEVEL_WARNED.reset(token)
+
+
+def _where(data: pd.DataFrame, name: Any, test: Callable[[np.ndarray], np.ndarray]) -> Any:
+    """The rows where a column of numbers passes ``test``; ``True`` if there is no such column."""
+    column = None if name is None else _single_column(data, name)
+    values = None if column is None else _real_values(column)
+    return True if values is None else test(values)
+
+
+class CovariateLevelWarning(UserWarning):
+    """The IC-27 warning, with the covariates as data so that repeated fits can be merged."""
+
+    def __init__(self, owner: str, levels: Dict[Hashable, float], note: str = "") -> None:
+        super().__init__(owner, levels, note)
+        self.owner, self.levels, self.note = owner, levels, note
+
+    def __str__(self) -> str:
+        listed = ", ".join(f"'{name}'" for name in self.levels)
+        several = len(self.levels) > 1
+        return (
+            f"{self.owner}: the values of covariate{'s' if several else ''} {listed} lie "
+            f"{'up to ' if several else ''}about {max(self.levels.values()):.0e} standard "
+            f"deviations from zero. Above about {_COVARIATE_LEVEL_LIMIT:.0e}, estimates and "
+            "standard errors can be wrong, because rounding hides the variation of the "
+            f"covariate. Subtract a constant from {'each' if several else 'it'}, for example its "
+            f"mean, and pass the result as a new column (docs/input-contract.md, IC-27).{self.note and ' ' + self.note}"
+        )
+
+
+def level_warning_of(
+    records: Iterable[warnings.WarningMessage], known: Iterable[Hashable] = ()
+) -> Optional[CovariateLevelWarning]:
+    """The IC-27 warnings among ``records`` as one that names each covariate once.
+
+    For code that records the warnings of many fits and reports them together. ``known``
+    are covariates already reported; ``None`` when nothing is left.
+    """
+    merged: Dict[Hashable, float] = {}
+    last: Optional[CovariateLevelWarning] = None
+    notes: List[str] = []
+    for record in records:
+        found = record.message
+        if isinstance(found, CovariateLevelWarning):
+            last = found
+            if found.note and found.note not in notes:
+                notes.append(found.note)
+            for name, level in found.levels.items():
+                if name not in known:
+                    merged[name] = max(level, merged.get(name, 0.0))
+    if last is None or not merged:
+        return None
+    return CovariateLevelWarning(last.owner, merged, " ".join(notes))
+
+
+def warn_covariate_levels(
+    owner: str, levels: Dict[Hashable, float], note: Callable[[List[Hashable]], str]
+) -> None:
+    """Give the IC-27 warning for ``levels``, without the covariates this call already named.
+
+    ``note`` gets the names that are left and returns the sentence that ends the warning.
+    """
+    warned = _LEVEL_WARNED.get()
+    large = {name: level for name, level in levels.items() if name not in (warned or ())}
+    if not large:
+        return
+    if warned is not None:
+        warned.extend(large)
+    warnings.warn(
+        CovariateLevelWarning(owner, large, note(list(large))),
+        stacklevel=stacklevel_outside_package(),
+    )
+
+
+def _warn_covariate_level(
+    data: pd.DataFrame, names: List[Any], rows: np.ndarray, *, owner: str, note: str
+) -> None:
+    """IC-27: one warning that names the covariates with a very large level. Never raises."""
+    warned = _LEVEL_WARNED.get()
+    large: Dict[Hashable, float] = {}
+    for name in names:
+        column = _single_column(data, name)
+        if column is None or name in large or name in (warned or ()):
+            continue
+        values = _real_values(column)
+        if values is None:
+            continue
+        level = _level(values[rows & np.isfinite(values)])
+        if level > _COVARIATE_LEVEL_LIMIT:
+            large[name] = level
+    warn_covariate_levels(owner, large, lambda _: note)
+
+
+def _real_values(column: pd.Series) -> Optional[np.ndarray]:
+    """The column as ``float64``, or ``None`` when it does not hold real numbers.
+
+    Unlike IC-01 this rounds and never raises: it only measures the column.
+    """
+    try:
+        with np.errstate(all="ignore"):
+            if _is_encoded_arrow(column.dtype):
+                column = _decode_encoded_arrow(column, owner="", name="")
+            if column.dtype == object:
+                held = pd.api.types.infer_dtype(column, skipna=True)
+                if held not in ("integer", "floating", "mixed-integer-float", "boolean", "decimal"):
+                    return None
+                null = np.asarray(column.isna(), dtype=bool)
+                values = np.full(len(column), np.nan, dtype=np.float64)
+                values[~null] = column.to_numpy()[~null].astype(np.float64)
+                return values
+            if isinstance(column.dtype, pd.SparseDtype):
+                column = column.sparse.to_dense()
+            if not pd.api.types.is_numeric_dtype(column.dtype):
+                return None
+            if pd.api.types.is_complex_dtype(column.dtype):
+                return None
+            if isinstance(column.dtype, np.dtype):
+                return column.to_numpy().astype(np.float64, copy=False)
+            return column.to_numpy(dtype=np.float64, na_value=np.nan)
+    except (TypeError, ValueError, OverflowError, NotImplementedError):
+        return None
+
+
+def _level(values: np.ndarray) -> float:
+    """``|mean| / standard deviation``; ``0`` for a column that is constant up to rounding.
+
+    Centering such a column would turn its rounding noise into a regressor.
+    """
+    if not values.size:
+        return 0.0
+    with np.errstate(all="ignore"):
+        # Differences from one of the values keep the spread exact at a large level.
+        centered = values - values[0]
+        scale = np.abs(centered).max()
+        if not scale > 0 or not np.isfinite(scale):
+            return 0.0
+        centered /= scale
+        spread = scale * centered.std()
+        mean = abs(values[0] + scale * centered.mean())
+        if not spread > 8 * np.finfo(np.float64).eps * mean:
+            return 0.0
+        return float(mean / spread)
 
 
 def _check_finite(
@@ -834,37 +1116,15 @@ def _check_unique_keys(
     )
 
 
-def _check_unique_covariates(
-    covariates: Any,
-    *,
-    owner: str,
-    param_name: str = "covariates",
-) -> None:
-    """Refuse duplicate column names within a covariate sequence (IC-27)."""
-    if covariates is None or isinstance(covariates, (str, bytes)):
-        return
-    if isinstance(covariates, dict):
-        for key, group in covariates.items():
-            _check_unique_covariates(group, owner=owner, param_name=str(key))
-        return
-    if not isinstance(covariates, (list, tuple, pd.Index)):
-        return
-    seen: set = set()
-    duplicates: List[Any] = []
-    for name in covariates:
-        try:
-            already = name in seen
-        except TypeError:
-            continue
-        if already:
-            if name not in duplicates:
-                duplicates.append(name)
-        else:
-            seen.add(name)
+def _check_unique_covariates(names: Any, *, owner: str, argument: str) -> None:
+    """Refuse a column name that ``names`` lists twice (IC-28)."""
+    listed = joined_names(names)
+    hashable = [name for name in listed if isinstance(name, Hashable)]
+    duplicates = [name for name, count in Counter(hashable).items() if count > 1]
     if duplicates:
         raise ValueError(
-            f"{owner}: duplicate column(s) {duplicates} in `{param_name}`. "
-            "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-27)."
+            f"{owner}: duplicate column(s) {duplicates} in `{argument}`. "
+            "Remove the duplicate(s) before fitting (docs/input-contract.md, IC-28)."
         )
 
 

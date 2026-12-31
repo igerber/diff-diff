@@ -888,7 +888,7 @@ class TestFailurePolicy:
         from diff_diff import design
 
         panel = make_panel(n_units=24, n_periods=20, seed=50)
-        generator = design._make_placebo_generator(panel, "y", "unit", "period", 2, [13, 17], False)
+        generator = design._make_placebo_generator(panel, "y", "unit", "period", 3, [13, 17], False)
         monkeypatch.setattr(design, "_waves_in_estimate", lambda result: {13})
         adapter = design._PlaceboFit(CallawaySantAnna())
         columns = dict(outcome="y", unit="unit", time="period", first_treat="_placebo_first_treat")

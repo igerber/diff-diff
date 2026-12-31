@@ -89,6 +89,9 @@ class BaseResults:
     _headline_se_withheld: bool = False
     # Why, when a side of the comparison rests on one cluster or unit.
     _inference_withheld_reason: Optional[str] = None
+    # Its kind: "lone side", "slopes" (not identified) or "variance" (negative). A larger sample
+    # can cure the first two.
+    _withheld_for: str = "lone side"
 
 
 # Family-wide non-staggered override for _require_fit_alpha: the staggered
@@ -347,13 +350,12 @@ class EventStudyResults(BaseResults):
     df_survey : float or None
         Producer provenance: the fit's resolved SCALAR inference df,
         with the established semantics of the fit-time consumers -
-        ``survey_metadata.df_survey`` where present (``0.0`` = replicate
-        design with an undefined df, which fails closed to NaN critical
-        values downstream), else ``df_inference`` (the bare-``cluster=``
-        carrier), else None (no scalar df notion). Exists beside the
-        per-row ``df`` column because that column CANNOT encode the
-        replicate-undefined sentinel: ``__post_init__`` forces per-row
-        df to NaN wherever the p-value is non-finite.
+        ``survey_metadata.df_survey`` where present, else ``df_inference``
+        (the bare-``cluster=`` carrier), else None (no scalar df notion).
+        ``0.0`` represents a Taylor design with zero df or a replicate
+        design with undefined df. The per-row ``df`` column cannot
+        record a zero design df because ``__post_init__`` forces it to
+        NaN wherever the p-value is non-finite.
     reference_event_times : tuple or None
         Producer provenance: the DISTINCT per-cohort normalization-base
         event times (CallawaySantAnna ``base_period="universal"``: the
