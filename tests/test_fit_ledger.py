@@ -4238,6 +4238,7 @@ class TestLinearRegression:
         assert entry["params"]["vcov_type"] == "hc2"
         assert entry["arguments"]["df_adjustment"] == 1
         assert entry["arguments"]["X"]["array"]["shape"] == [40, 2]
+        inferences = [fitted.get_inference(i) for i in range(3)]
         assert entry["result"] == {
             "vector": True,
             "n": 3,
@@ -4245,6 +4246,9 @@ class TestLinearRegression:
                 "key": [0, 1, 2],
                 "estimate": fitted.coefficients_.tolist(),
                 "se": [fitted.get_se(i) for i in range(3)],
+                "p_value": [inf.p_value for inf in inferences],
+                "conf_int_lower": [inf.conf_int[0] for inf in inferences],
+                "conf_int_upper": [inf.conf_int[1] for inf in inferences],
             },
         }
         assert "recorder_error" not in entry
@@ -4255,14 +4259,21 @@ class TestLinearRegression:
         # One cluster per arm: the cluster scores sum to zero, and get_se() is NaN.
         arm = np.repeat([0.0, 1.0], 50)
         y = 2 * arm + np.random.default_rng(0).normal(size=100)
-        with FitLedger() as ledger:
-            fitted = dd.LinearRegression(cluster_ids=arm.astype(int)).fit(arm[:, None], y)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger() as ledger:
+                fitted = dd.LinearRegression(cluster_ids=arm.astype(int)).fit(arm[:, None], y)
+        # Recording must not emit get_inference()'s rounding-residue warning.
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
         assert np.isnan([fitted.get_se(0), fitted.get_se(1)]).all()
         (entry,) = ledger.entries
         assert entry["result"]["coefficients"] == {
             "key": [0, 1],
             "estimate": fitted.coefficients_.tolist(),
             "se": [{"$float": "nan"}] * 2,
+            "p_value": [{"$float": "nan"}] * 2,
+            "conf_int_lower": [{"$float": "nan"}] * 2,
+            "conf_int_upper": [{"$float": "nan"}] * 2,
         }
         assert "recorder_error" not in entry
 
@@ -4827,8 +4838,22 @@ class TestCoefficients:
         dropped = [i for i, c in enumerate(fitted.coefficients_) if np.isnan(c)]
         assert dropped
         for i in dropped:
-            assert np.isnan(coefficients["estimate"][i]) and np.isnan(coefficients["se"][i])
-        assert set(coefficients) == {"key", "estimate", "se"}
+            for field in ("estimate", "se", "p_value", "conf_int_lower", "conf_int_upper"):
+                assert np.isnan(coefficients[field][i])
+        assert set(coefficients) == {
+            "key",
+            "estimate",
+            "se",
+            "p_value",
+            "conf_int_lower",
+            "conf_int_upper",
+        }
+        kept = [i for i in range(len(fitted.coefficients_)) if i not in dropped]
+        for i in kept:
+            inf = fitted.get_inference(i)
+            assert coefficients["p_value"][i] == pytest.approx(inf.p_value)
+            assert coefficients["conf_int_lower"][i] == pytest.approx(inf.conf_int[0])
+            assert coefficients["conf_int_upper"][i] == pytest.approx(inf.conf_int[1])
 
     def test_regression_keeps_the_first_200(self):
         rng = np.random.default_rng(1)
@@ -4841,6 +4866,97 @@ class TestCoefficients:
         coefficients = _from_json(result["coefficients"])
         assert coefficients["key"] == list(range(200))
         np.testing.assert_array_equal(coefficients["estimate"], fitted.coefficients_[:200])
+        for field in ("se", "p_value", "conf_int_lower", "conf_int_upper"):
+            assert len(coefficients[field]) == 200
+
+    def test_regression_inference_matches_df_rules(self):
+        rng = np.random.default_rng(7)
+        n = 60
+        X = rng.normal(size=(n, 2))
+        clusters = np.repeat(np.arange(10), 6)
+        y = 1.0 + 0.8 * X[:, 0] - 0.4 * X[:, 1] + rng.normal(size=n)
+
+        strata = np.repeat([0, 1, 2], 20)
+        psu = np.repeat(np.arange(12), 5)
+        frame = pd.DataFrame({"s": strata, "p": psu, "w": np.ones(n)})
+        survey = dd.SurveyDesign(weights="w", strata="s", psu="p").resolve(frame)
+
+        specs = [
+            dd.LinearRegression(alpha=0.10, df_convention="normal"),
+            dd.LinearRegression(cluster_ids=clusters, df_convention="cluster"),
+            dd.LinearRegression(cluster_ids=clusters, df_convention="residual"),
+            dd.LinearRegression(vcov_type="hc2_bm"),
+            dd.LinearRegression(survey_design=survey),
+        ]
+        with _quiet(), FitLedger() as ledger:
+            fitted_list = [spec.fit(X, y) for spec in specs]
+
+        for fitted, entry in zip(fitted_list, ledger.entries):
+            coefficients = _coefficients_of(entry)
+            assert set(coefficients) == {
+                "key",
+                "estimate",
+                "se",
+                "p_value",
+                "conf_int_lower",
+                "conf_int_upper",
+            }
+            for i in range(len(fitted.coefficients_)):
+                inf = fitted.get_inference(i)
+                assert coefficients["se"][i] == pytest.approx(inf.se)
+                assert coefficients["p_value"][i] == pytest.approx(inf.p_value)
+                assert coefficients["conf_int_lower"][i] == pytest.approx(inf.conf_int[0])
+                assert coefficients["conf_int_upper"][i] == pytest.approx(inf.conf_int[1])
+            assert "recorder_error" not in entry
+
+    def test_regression_degenerate_df_records_without_warnings(self):
+        rng = np.random.default_rng(11)
+        X = rng.normal(size=(20, 2))
+        y = 1.0 + X[:, 0] + rng.normal(size=20)
+
+        # Non-positive residual df: falls back to normal distribution without warning.
+        # hc2 keeps a finite vcov even when df_adjustment makes residual df <= 0.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with FitLedger() as ledger:
+                fitted = dd.LinearRegression(vcov_type="hc2").fit(X, y, df_adjustment=20)
+        df_warnings = [w for w in caught if "Degrees of freedom is non-positive" in str(w.message)]
+        assert not df_warnings
+        coefficients = _coefficients_of(ledger.entries[0])
+        with _quiet():
+            expected = fitted.get_all_inference()
+        for i, inf in enumerate(expected):
+            assert np.isfinite(inf.p_value)
+            assert coefficients["p_value"][i] == pytest.approx(inf.p_value)
+            assert coefficients["conf_int_lower"][i] == pytest.approx(inf.conf_int[0])
+            assert coefficients["conf_int_upper"][i] == pytest.approx(inf.conf_int[1])
+
+        # Single effective cluster under df_convention="cluster": NaN inference, no warning.
+        base = dd.LinearRegression(df_convention="cluster").fit(X, y)
+        base.n_clusters_ = 1
+        with warnings.catch_warnings(record=True) as caught_cluster:
+            warnings.simplefilter("always")
+            rec_cluster = _from_json(fit_ledger._coefficient_record(base))
+        assert not caught_cluster
+        for field in ("p_value", "conf_int_lower", "conf_int_upper"):
+            assert np.isnan(rec_cluster[field]).all()
+        assert np.isfinite(rec_cluster["se"]).all()
+
+        # Replicate design with undefined survey df (rank <= 1): NaN inference, no warning.
+        rep_frame = pd.DataFrame({"w": np.ones(20), "r1": np.ones(20), "r2": np.ones(20)})
+        rep_design = dd.SurveyDesign(
+            weights="w", replicate_weights=["r1", "r2"], replicate_method="JK1"
+        ).resolve(rep_frame)
+        rep_reg = dd.LinearRegression().fit(X, y)
+        rep_reg.survey_design = rep_design
+        rep_reg.survey_df_ = None
+        with warnings.catch_warnings(record=True) as caught_rep:
+            warnings.simplefilter("always")
+            rec_rep = _from_json(fit_ledger._coefficient_record(rep_reg))
+        assert not caught_rep
+        for field in ("p_value", "conf_int_lower", "conf_int_upper"):
+            assert np.isnan(rec_rep[field]).all()
+        assert np.isfinite(rec_rep["se"]).all()
 
     def test_event_study_is_not_cut(self):
         _Returns.value = _surface(np.arange(-150, 150))

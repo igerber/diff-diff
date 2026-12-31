@@ -42,7 +42,42 @@ def _make_did_panel(n_units: int = 30, seed: int = 20260420) -> pd.DataFrame:
 
 
 class TestLeverageOneEstimatorInference:
-    """Shared fail-closed covariance reaches scalar and event-study results."""
+    """Inference under observation or cluster leverage one."""
+
+    @pytest.mark.parametrize(
+        "estimator, early, att, se, dof",
+        [
+            (WooldridgeDiD, 1, 1.167377732274, 0.311511087421, 3.727305303392),
+            (SunAbraham, 1, 0.719536026173, 0.492010298738, 3.132246365265),
+            (WooldridgeDiD, 2, 1.484638270245, 0.274160459278, 2.573112060111),
+            (SunAbraham, 2, 1.031975020335, 0.345324975835, 2.534406464071),
+        ],
+    )
+    def test_hc2_bm_overall_att_with_small_cohort(self, estimator, early, att, se, dof):
+        """One early adopter gives a leverage-one direction in the overall ATT (#1366).
+
+        References from clubSandwich 0.7.1 on each full dummy design X and
+        overall contrast c: linear_contrast(lm(y ~ 0 + X), vcov="CR2",
+        cluster=state, contrasts=c, test="Satterthwaite").
+        """
+        from scipy import stats
+
+        rng = np.random.default_rng(7)
+        state = np.repeat(np.arange(20), 6)
+        year = np.tile(np.arange(1, 7), 20)
+        cohort = np.array([3] * early + [5] * 3 + [0] * (17 - early))[state]
+        treated = (cohort > 0) & (year >= cohort)
+        y = rng.normal(size=20)[state] + 0.2 * year + treated + rng.normal(size=len(year))
+        data = pd.DataFrame(dict(state=state, year=year, cohort=cohort, y=y))
+        result = estimator(vcov_type="hc2_bm").fit(
+            data, outcome="y", unit="state", time="year", first_treat="cohort"
+        )
+
+        assert result.att == pytest.approx(att, abs=1e-10)
+        assert result.se == pytest.approx(se, abs=1e-10)
+        assert result.p_value == pytest.approx(2 * stats.t.sf(abs(att / se), dof), abs=1e-10)
+        half = stats.t.ppf(0.975, dof) * se
+        np.testing.assert_allclose(result.conf_int, (att - half, att + half), atol=1e-10, rtol=0)
 
     @pytest.mark.parametrize("vcov_type", ["hc2", "hc2_bm"])
     @pytest.mark.parametrize("event_study", [False, True])
@@ -1534,12 +1569,9 @@ class TestDiDAbsorbedFERParity:
         """Unweighted clustered CR2-BM per-coef DOF: physical or NaN, never garbage.
 
         Direct `_compute_cr2_bm_contrast_dof(..., weights=None)` on the full-dummy
-        absorbed-FE design. The well-conditioned contrasts estimators actually
-        consume (`treat_post`, the period dummies) match R clubSandwich; the
-        high-leverage FE-dummy / intercept nuisance columns previously returned
-        non-physical DOF (~1e61 from float64-noise `trace_B2`, and ~32.7 / ~16.3
-        vs R's 6 / 3 from the simple `(tr B)²/tr(B²)` form). The noise-floor +
-        cluster-count (`DOF <= G`) guards now NaN those instead of shipping them.
+        absorbed-FE design. The treatment and period coefficients match R. The
+        intercept and the unit dummies read clusters that their own dummies fit
+        exactly, so their DOF is NaN or R's.
         """
         import numpy as np
 
@@ -1579,12 +1611,11 @@ class TestDiDAbsorbedFERParity:
             f"non-physical DOF (> G={G}): "
             f"{[(names[i], dof[i]) for i in range(k) if finite[i] and dof[i] > G + 1e-6]}"
         )
-        # The user-facing / well-conditioned contrasts still match R clubSandwich.
-        for nm in ["treat_post", "period2", "period3", "period4"]:
-            i = names.index(nm)
-            assert dof[i] == pytest.approx(float(gold[i]), abs=1e-6), f"{nm} DOF vs R"
-        # The high-leverage nuisance columns are suppressed to NaN, not garbage.
-        assert np.isnan(dof[names.index("unit2")]), "collinear unit dummy DOF should be NaN"
+        for i, nm in enumerate(names):
+            if nm in {"unit2", "unit3", "unit4"}:
+                assert np.isnan(dof[i]), f"{nm} DOF at the noise floor should be NaN"
+            elif np.isfinite(dof[i]) or nm == "treat_post" or nm.startswith("period"):
+                assert dof[i] == pytest.approx(float(gold[i]), abs=1e-6), f"{nm} DOF vs R"
 
     def test_unweighted_cr2_bm_dof_scale_invariant_batch(self):
         """The batch-relative noise-floor guard is contrast-scale invariant.

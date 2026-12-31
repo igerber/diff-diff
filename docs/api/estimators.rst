@@ -88,6 +88,12 @@ spec="pooled" | "within", post_periods=, reference_period=)`` is the
 event-study mode with period-specific treatment effects, returning an
 :class:`~diff_diff.EventStudyResults`.
 
+With one primary sampling unit (PSU) per stratum, Taylor linearization gives
+``df_survey = 0``. Both event-study specifications warn and report NaN for
+t-statistics, p-values and confidence intervals. The estimates and any
+available standard errors are kept. Setting ``lonely_psu="adjust"`` can give
+finite standard errors but adds no degrees of freedom.
+
 .. versionchanged:: 4.0
    The ``MultiPeriodDiD`` class was removed; ``spec="pooled"`` runs its design.
 

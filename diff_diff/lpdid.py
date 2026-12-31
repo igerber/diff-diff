@@ -1729,6 +1729,8 @@ class LPDiD(BaseEstimator):
             unit_time=(unit, time),
             labels=(time,),
             label_exempt=("IC-14",),  # gaps are refused below
+            covariates=covariates,
+            survey_design=survey_design,
         )
         # IC-03 exemption (REGISTRY.md, LPDiD): a missing outcome is unobserved; the
         # row still supplies treatment and timing.

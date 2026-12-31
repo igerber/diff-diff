@@ -22,6 +22,21 @@ from diff_diff.utils import stacklevel_outside_package
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign
 
+#: What a warning says when a treated side is lone.
+ONE_TREATED_UNIT = (
+    " Methods built for one treated unit: SyntheticControl (placebo tests), "
+    "SyntheticDiD (placebo variance) and LWDiD(vcov_type='classical', n_bootstrap=0)."
+)
+
+#: What it adds when other cells have more treated clusters (CallawaySantAnna and ChainedDiD).
+#: Which averages then have a standard error also depends on rounding and the cohort shares.
+AVERAGES_THAT_KEEP_THEIR_SE = (
+    " If an average that also uses a cell with two or more treated clusters (units without "
+    "clustering) has a standard error, it misses the variance of these single ones: "
+    "it is usually too small when few other treated clusters remain, and can err in either "
+    "direction when a single one is on the comparison side too."
+)
+
 
 @dataclass(frozen=True)
 class LoneSide:
@@ -32,6 +47,7 @@ class LoneSide:
     #: the kind of part ("period") in which that is so, if not overall, or "baseline"
     part: str = ""
     net_of_effects: bool = False  #: only the fixed effects of the fit make it so
+    covariates: str = ""  #: the clause that says how the covariates make it so
 
     @property
     def on(self) -> str:
@@ -40,7 +56,8 @@ class LoneSide:
         if self.part == "baseline":
             where = " in the periods before treatment"
         effects = " once the fixed effects are taken out" if self.net_of_effects else ""
-        return f"a single {self.level}{where}{effects}"
+        covariates = f" {self.covariates}" if self.covariates else ""
+        return f"a single {self.level}{covariates}{where}{effects}"
 
     @property
     def reason(self) -> str:
@@ -923,11 +940,29 @@ def warn_lone_sides(
     if advice is not None:
         text += advice
     elif any(found.side == "treated" for found in by_reason):
+        text += ONE_TREATED_UNIT
+    if any(found.covariates for found in by_reason):
         text += (
-            " Methods built for one treated unit: SyntheticControl (placebo tests), "
-            "SyntheticDiD (placebo variance) and LWDiD(vcov_type='classical', n_bootstrap=0)."
+            " For a category with one comparison unit or cluster, merge it with another category "
+            "or leave out the covariate."
         )
     warnings.warn(text, UserWarning, stacklevel=stacklevel_outside_package())
+
+
+def lone_average(cells: Mapping[Any, Tuple[str, Any]]) -> LoneSide:
+    """The treated side of an average over ATT(g,t) cells with one treated unit or cluster.
+
+    ``cells`` gives the level ("unit") and the label of that unit or cluster by (g, t).
+    """
+    level = " or ".join(sorted({name for name, _ in cells.values()}, reverse=True))
+    by_cohort: Dict[Any, Set[Any]] = {}
+    for (g, _), (_, label) in cells.items():
+        by_cohort.setdefault(g, set()).add(label)
+    if any(len(labels) > 1 for labels in by_cohort.values()):
+        level += " in each cell"
+    elif len(by_cohort) > 1:
+        level += " in each cohort"
+    return LoneSide("treated", level)
 
 
 def lone_arm(treated: np.ndarray, cluster: Optional[Tuple[str, Any]] = None) -> Optional[LoneSide]:
