@@ -981,6 +981,28 @@ class TestBetweenClusterResiduals:
         )
         assert there == pytest.approx(here, rel=1e-9)
 
+    @pytest.mark.parametrize("start", [0, 10**8, 10**10])
+    def test_cents_and_dollars_agree_for_large_amounts(self, start):
+        """59 cents of variation around 100 million dollars: rounding must not break ties."""
+        from diff_diff.local_linear import bias_corrected_local_linear
+
+        step = np.repeat(np.arange(60), 3)
+        outcome = np.random.default_rng(0).normal(size=20)[step % 20]
+        outcome = outcome + 0.3 * np.random.default_rng(1).normal(size=180)
+        cents, dollars = (
+            bias_corrected_local_linear(
+                (start + step) / unit,
+                outcome,
+                boundary=start / unit,
+                kernel="uniform",
+                h=59.5 / unit,
+                b=59.5 / unit,
+                cluster=step,
+            ).se_robust
+            for unit in (1.0, 100.0)
+        )
+        assert dollars == pytest.approx(cents, rel=1e-6)
+
     def test_doses_that_differ_by_rounding_only_count_as_equal(self):
         """Their distances to other doses round to the same value, so they would be ties there."""
         rng = np.random.default_rng(0)
