@@ -6513,6 +6513,16 @@ class TestLogitNonConvergence:
         assert not any("did not converge" in t for t in texts)
         assert sum("Events Per Variable" in t for t in texts) == 1
 
+    def test_overshooting_steps_next_to_separated_outcomes(self):
+        """All treated outcomes are 1 after treatment; the other cells still overshoot."""
+        df, att = self._panel()
+        cell = (df["cohort"] == 2) & (df["time"] == 2)
+        expected = att + 1 - df.loc[cell, "y"].mean()  # the counterfactual does not change
+        df.loc[cell, "y"] = 1.0
+        with pytest.warns(UserWarning, match="logit"):
+            res = WooldridgeDiD(method="logit").fit(df, **self.KW)
+        assert res.att == pytest.approx(expected, abs=1e-6)
+
     def test_no_estimate_without_convergence(self, monkeypatch):
         solve = wooldridge_module.solve_logit
         monkeypatch.setattr(

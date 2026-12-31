@@ -888,17 +888,21 @@ def _refit_logit(X: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray]) ->
     constant = Q.mean(axis=0)
     others = np.linalg.qr(constant[:, None], mode="complete")[0][:, 1:]
     solver: Dict[str, Any] = {}
-    coef, _ = solve_logit(
-        Q @ others,
-        y,
-        max_iter=100,
-        check_separation=False,
-        rank_deficient_action="silent",
-        weights=weights,
-        epv_threshold=0.0,
-        diagnostics_out=solver,
-        emit_fit_warnings=False,
-    )
+    for step_halving in (False, True):  # full steps can overshoot for ever
+        coef, _ = solve_logit(
+            Q @ others,
+            y,
+            max_iter=100,
+            check_separation=False,
+            rank_deficient_action="silent",
+            weights=weights,
+            epv_threshold=0.0,
+            diagnostics_out=solver,
+            emit_fit_warnings=False,
+            step_halving=step_halving,
+        )
+        if solver["converged"]:
+            break
     if not (solver["converged"] and np.all(np.isfinite(coef))):
         raise ValueError(_LOGIT_NOT_CONVERGED)
     return np.linalg.solve(R, constant * coef[0] + others @ coef[1:])
