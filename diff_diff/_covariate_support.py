@@ -450,20 +450,21 @@ def lone_in_mean_prediction(
     X_comparison: np.ndarray,
     X_treated: np.ndarray,
     comparison_labels: np.ndarray,
-    treated_scores: np.ndarray,
+    treated_labels: Optional[np.ndarray],
     level: str,
 ) -> Optional[LoneSide]:
     """The cluster or unit whose noise the standard error of a mean prediction misses, if any.
 
     For the mean treated outcome less its prediction from a regression among comparison rows,
-    with a variance from sums of scores. ``comparison_labels`` says which comparison rows are
-    one cluster or unit, ``treated_scores`` which treated rows are summed to one score.
+    with a variance from scores summed by the labels. ``treated_labels`` is None if each
+    treated row is a score of its own.
 
     If only one cluster has comparison rows for a direction of ``[1, X]`` (the single
     comparison unit of a city), the regression fits it there without a residual. Its noise
     then reaches the variance only through the treated rows that are predicted with it. One
     score with all of these rows carries it in full. Spread over several scores it counts as
-    if each had noise of its own, which is too little.
+    if each had noise of its own, which is too little. So does a shock to the cluster that
+    also reaches treated rows of its own.
     """
     if not X_comparison.shape[1]:
         return None
@@ -478,20 +479,31 @@ def lone_in_mean_prediction(
     design, target = (np.delete(X, dropped, axis=1) for X in (design, target))
     size = np.linalg.norm(design, axis=0)
     q, r = np.linalg.qr(design / size)
-    codes = pd.factorize(comparison_labels)[0]
+    n = len(design)
+    labels = comparison_labels
+    if treated_labels is not None:
+        labels = np.concatenate([comparison_labels, treated_labels])
+    codes = pd.factorize(labels)[0]
+    scores = np.arange(len(target)) if treated_labels is None else codes[n:]
+    codes = codes[:n]
     leverage = np.bincount(codes, weights=np.sum(q**2, axis=1))
     candidates = np.flatnonzero(leverage >= _HC_LEVERAGE_THRESHOLD)
     if not len(candidates):
         return None
     # What the prediction for each score takes from each direction of ``q``
-    sums = pd.DataFrame(target / size).groupby(pd.factorize(treated_scores)[0]).sum().to_numpy()
-    needed = solve_triangular(r, sums.T, trans="T").T
+    sums = pd.DataFrame(target / size).groupby(scores).sum()
+    needed = solve_triangular(r, sums.to_numpy().T, trans="T").T
     noise = _OUTCOME_SOLVE_COND * np.linalg.norm(needed.sum(axis=0))
     for code in candidates:
         _, lengths, directions = np.linalg.svd(q[codes == code], full_matrices=False)
         # The directions in which only this cluster has comparison rows
         alone = directions[lengths**2 >= _HC_LEVERAGE_THRESHOLD]
         taken = needed @ alone.T
+        if treated_labels is not None and code in sums.index:
+            # Its own treated rows: any size gives the same span
+            own = (sums.index == code) * np.linalg.norm(needed.sum(axis=0))
+            if np.linalg.norm(taken.sum(axis=0)) > noise:
+                taken = np.column_stack([taken, own])
         # A shock ``u`` along them moves the estimate by ``sum(taken @ u)`` and adds
         # ``|taken @ u|^2`` to the sum of squared scores. The largest ratio of the squared
         # move to that is the squared length of the vector of ones within the span of ``taken``.

@@ -973,8 +973,7 @@ class LPDiD(BaseEstimator):
             control_design[:, 1:],
             treated_design[:, 1:],
             controls[label].to_numpy(),
-            # Without clusters each row is a score of its own
-            np.arange(len(treated)) if unclustered else treated[label].to_numpy(),
+            None if unclustered else treated[label].to_numpy(),
             f"{self.cluster!r} cluster" if by_cluster else "unit",
         )
         return self._withhold_lone_side(estimate, sample, by_period=True, wn=wn, alone=alone)

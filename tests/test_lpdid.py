@@ -1398,6 +1398,22 @@ class TestLPDiDLoneControlOfACity:
         res, messages = self._fit(df, absorb, cluster="office", pmd=2)
         assert not messages and res.se > 0
 
+    @pytest.mark.parametrize("absorb", [("city",), ("city", "state")])
+    def test_cluster_with_a_control_and_treated_units_of_another_city(self, absorb):
+        """Offices crossed over pairs of cities: each shock is in two scores."""
+        df = self._panel([1, 1, 1, 1], treated=2)
+        treated = df.groupby("unit")["treat"].transform("max") == 1
+        df["office"] = df["city"].where(~treated, df["city"] ^ 1)
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        for row in (_event_row(res, 0), _event_row(res, 1), res.pooled.iloc[-1]):
+            assert np.isfinite(row["coefficient"])
+            assert_nan_inference({**row, "conf_int": (row["conf_low"], row["conf_high"])})
+        assert "a single 'office' cluster for some values" in messages[0]
+        # Controls in offices without treated units: each shock is in one score.
+        df["office"] = df["office"].where(treated, df["city"] + 10)
+        res, messages = self._fit(df, absorb, cluster="office", pmd=2)
+        assert not messages and res.se > 0
+
     @pytest.mark.parametrize("cluster, withheld", [(None, False), (False, True)])
     def test_unit_that_is_its_own_control(self, cluster, withheld):
         """Unit 0 enters twice and is alone in its city, so it is its own only control."""

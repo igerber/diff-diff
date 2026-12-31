@@ -100,10 +100,11 @@ at the event periods with treated entries, are a single unit or cluster keeps it
 NaN inference, with one ``UserWarning`` per fit: the data do not show how that side varies. With
 ``reweight=True`` one event period with a single clean control is enough, and so is one value of an
 absorbed effect or covariate, such as a city whose only clean control is one unit: the regression
-fits that unit exactly. (At horizon 0 with the default baseline, the treated units of the city are
-controls too in the periods before they adopt.) To get a standard error, absorb a coarser effect or merge the city with
+fits that unit exactly. (At horizon 0 with the default baseline, the treated units of the city can
+be controls too in the periods before they adopt, except with ``control_group="never_treated"``.) To get a standard error, absorb a coarser effect or merge the city with
 another one. The standard error is reported if all treated entries of the city are in one cluster:
-one treated unit per city with the default, or ``cluster=`` on the city or a coarser level. A survey PSU that the design fixes, such as one in a fully
+one treated unit per city with the default, or ``cluster=`` on the city or a coarser level. It is
+not if the cluster of the control also has treated entries of other cities only. A survey PSU that the design fixes, such as one in a fully
 enumerated stratum, is exempt.
 
 **Reference:** Dube, A., Girardi, D., Jordà, Ò., & Taylor, A. M. (2025). A Local
