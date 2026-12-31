@@ -4,11 +4,10 @@
   and `cohort_shares="fixed"` keep the 0.
 - **`SunAbraham`: the standard errors now include the sampling variance of the cohort shares.** The
   event-study rows and the overall ATT average cohort effects with weights estimated from the
-  sample. The analytical and survey standard errors treated these weights as known, so intervals
-  were too narrow when effects differ between cohorts and units are independent: with effects of 1
-  and 3 the 95% interval of the overall ATT covered the true value in 73% of simulated panels, now
-  96%. With clusters the standard error can also fall, when the two sources of error offset each
-  other. Standard errors,
+  sample. The analytical and survey standard errors treated these weights as known. In
+  simulated balanced panels of 240 independent units with cohort effects of 1 and 3, the 95%
+  interval of the overall ATT covered the true value in 73% of the panels, now 96%. With clusters
+  or missing periods a standard error can also fall. Standard errors,
   t-statistics, p-values, intervals, `event_study_vcov` and, with `vcov_type="hc2_bm"`, degrees of
   freedom change; estimates, cohort-level standard errors, bootstrap and replicate-weight fits do
   not, nor do balanced panels with a single treated cohort. The new option

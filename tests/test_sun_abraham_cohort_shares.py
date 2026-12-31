@@ -591,6 +591,24 @@ class TestEdgeCases:
         assert new.att == pytest.approx(2.0, abs=0.02)
         assert new.se < 0.2 * _fit(df, cluster="cl", cohort_shares="fixed").se
 
+    def test_missing_periods_can_lower_the_standard_error(self):
+        """Independent units: those observed for fewer periods offset the others."""
+        paths = {
+            0: (0, [0, 0, 0, 0, 0]),
+            1: (4, [0, 0, 0, 2, 2]),
+            2: (3, [-1, 0, 2]),
+            3: (3, [1, 0, 0, 3, 3]),
+        }
+        rows = [
+            (unit, t, paths[unit % 4][0], float(y))
+            for unit in range(60)
+            for t, y in enumerate(paths[unit % 4][1], start=1)
+        ]
+        df = pd.DataFrame(rows, columns=["unit", "time", "g", "y"])
+        new, old = _quiet(df), _quiet(df, cohort_shares="fixed")
+        assert new.att == pytest.approx(2.0, abs=1e-12)
+        assert new.se < 0.1 * old.se
+
     def test_large_effects_keep_the_share_variance(self):
         """No cutoff relative to the size of the effects."""
         df = share_panel(120, noise=0.0)

@@ -2976,7 +2976,8 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   | 60 clusters of 5 units | 68.0% | 95.0% | 95.0% |
   | 60 clusters of 2 or 10 units, larger effects in large clusters | 82.7% | 93.0% | 93.0% |
 
-  With never-treated controls, a universal base, consecutive periods and no covariates,
+  On a balanced panel without weights, with never-treated controls, a universal base, consecutive
+  periods, each treated cohort observed in the period before its treatment, and no covariates,
   `CallawaySantAnna` has the same variance but for the small-sample factors (tested at 1e-8).
 - **Note (hc2_bm degrees of freedom with estimated shares):** with `V_b = w'Vw`, `V_s` the shares'
   variance on its own, `ν` the Bell-McCaffrey degrees of freedom of the contrast and
@@ -3006,9 +3007,9 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   variance; every average for which it does, also one of a single cell, then has NaN SE, t, p-value and CI and a NaN row in `event_study_vcov`, with
   a warning. (`cohort_shares="fixed"` keeps the earlier rule, a standard error of 0.)
 - **Note (direction of the change):** in the paper's setting (independent units, balanced panel) the
-  covariance of the two parts is zero, so the shares add variance. With
-  clusters or PSUs that hold whole units, the regression errors and the shares of a cluster can
-  offset each other, and the standard error can then be smaller than with fixed shares.
+  covariance of the two parts is zero, so the shares add variance. Elsewhere the two parts of a
+  cluster, or of a unit whose observed periods go with its effects, can offset each other, and the
+  standard error can then be smaller than with fixed shares.
 - **Deviation from R:** `fixest::sunab` treats the shares as known constants.
   `cohort_shares="fixed"` does the same and matches it; every comparison with `fixest` or
   `clubSandwich` in this section holds for that setting. Fixed shares do not in general give the

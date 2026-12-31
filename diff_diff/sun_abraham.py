@@ -1085,9 +1085,9 @@ class SunAbraham(BaseEstimator):
         ATT include the sampling variance of the cohort shares, the weights
         of these averages. ``"estimated"`` includes it (Sun & Abraham 2021,
         Proposition 6). ``"fixed"`` treats the shares as known, as
-        ``fixest::sunab`` does; with independent units whose effects differ
-        between cohorts, its intervals are too narrow for the population
-        effect (with clusters, they can also be too wide). Bootstrap and
+        ``fixest::sunab`` does. When effects differ between cohorts, the two
+        give different standard errors, and those with ``"fixed"`` do not
+        describe the uncertainty about the population effect. Bootstrap and
         replicate-weight fits always estimate the shares again and refuse
         ``"fixed"``. The estimates, and the standard errors of the cohort
         effects, do not depend on it.
@@ -2861,7 +2861,11 @@ class SunAbraham(BaseEstimator):
             coefficients = reg.coefficients_
             assert vcov is not None and coefficients is not None
             assert reg.residuals_ is not None
-            if self.cohort_shares == "estimated" and self.n_bootstrap == 0:
+            if (
+                self.cohort_shares == "estimated"
+                and self.n_bootstrap == 0
+                and not (resolved_survey is not None and resolved_survey.uses_replicate_variance)
+            ):
                 kept = np.isfinite(coefficients)
                 column = np.where(kept, np.cumsum(kept) - 1, -1)
                 cell = np.full(len(X), -1)
