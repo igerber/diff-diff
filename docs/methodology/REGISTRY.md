@@ -10181,10 +10181,10 @@ multipliers in a refit-in-loop wild residual bootstrap (see the HAD Stute calibr
   the full design variance, so there a cell's bootstrap SE and its analytical SE can
   differ. (Weights-only fits without `cluster=` draw plain unit multipliers instead; see
   "which fits take the PSU path".) The same holds for DMLDiD. Staggered TripleDifference shares the
-  lanes and the bootstrap mixin, with one difference on designs without a PSU: a cell that combines
-  several comparison groups keeps its GMM formula (`std(IF, ddof=1) / sqrt(n)`, see its section),
-  which already has the `n/(n-1)` variance factor; a cell with one comparison group uses
-  `sqrt(sum(psi^2))`.
+  lanes and the bootstrap mixin, with one difference in the analytical SEs of weights-only,
+  strata-only and FPC-only designs: a cell that combines several comparison groups keeps
+  its GMM formula (`std(IF, ddof=1) / sqrt(n)`, see its section), which already has the `n/(n-1)`
+  variance factor; a cell with one comparison group uses `sqrt(sum(psi^2))`.
 
 **TROP Cross-Classified Strata**:
 
