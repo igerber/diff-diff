@@ -2,7 +2,7 @@
 
 **Authors:** Sam van Meer, Nick Koning
 **Citation:** van Meer, S., & Koning, N. (2025). Real-time Program Evaluation using Anytime-valid Rank Tests. arXiv:2504.21595v1 [econ.EM], 30 April 2025. Preprint.
-**URL:** https://arxiv.org/abs/2504.21595
+**URL:** https://arxiv.org/abs/2504.21595v1
 **Source reviewed:** arXiv v1, 55 pages (main text pp. 1-38, references pp. 38-41, appendices A-E pp. 42-55). v1 was the only version on arXiv on the review date. The PDF is not committed to the repository. Page numbers below are the printed ones, which equal the PDF pages. Greek letters and mathematical symbols inside quoted passages are transliterated to ASCII.
 **Review date:** 2026-12-31
 
@@ -16,7 +16,7 @@
 
 ## Anytime-valid rank tests for DiD and synthetic control (working title)
 
-**Primary source:** [van Meer, S., & Koning, N. (2025). Real-time Program Evaluation using Anytime-valid Rank Tests. arXiv:2504.21595v1.](https://arxiv.org/abs/2504.21595)
+**Primary source:** [van Meer, S., & Koning, N. (2025). Real-time Program Evaluation using Anytime-valid Rank Tests. arXiv:2504.21595v1.](https://arxiv.org/abs/2504.21595v1)
 
 **Key implementation requirements:**
 
@@ -76,6 +76,13 @@ This is uniform at `t = T0 + 1` and generally not afterwards. For any non-negati
     etilde_t = ( Stilde_t(Rtilde_t) / q_t^{Rtilde_t} ) / sum_{i=1}^{T0+1} Stilde_t(i)      (Theorem 2, Equation 16; 0/0 = 1)
 
 is a sequential e-value, stated for both the reduced-rank and the sequential-rank filtration. **[Reviewer check - not in paper]** For the Gaussian statistic the reduced-rank history is enough. The plug-in below also uses past sequential ranks and their noise, so its running product is a test martingale for that larger history, not for the reduced ranks alone.
+
+*Condition on the statistic. [Reviewer check - not in paper]* Theorems 1-2 ask that the statistic is independent of the current rank given the past ranks. For the running product that is not enough: the null rank probabilities must also hold given everything the earlier statistics and e-values reveal, in one common history. Counterexample with one comparison value `X` and two post-treatment values, all i.i.d. uniform:
+- First look: a fair coin picks the slot to bet on.
+- Second look: bet on the coin's slot again, but switch if the first observed slot was not the more likely slot given `X`.
+- Each bet alone satisfies the stated independence condition, because the coin is fair. After a won first bet, though, the second bet is always on the more likely slot. Both bets win with probability 3/8, and `W` is then at least 3, so a test at level 1/3 rejects a true null 37.5% of the time.
+
+It is sufficient that every statistic is a function of past ranks and of randomness drawn independently of the data. The Gaussian statistic with fixed effect sizes and the plug-in with independent `u_t` satisfy this.
 
 *Test martingale and p-value (Sections 2.1-2.2, pp. 10-11):*
 
@@ -297,9 +304,9 @@ The permutation test of Abadie and Zhao (2021). The statistic, attributed to Aba
 
 4. **Blocks can leave dependence behind. [Reviewer check - not in paper]** For a stationary first-order autoregressive gap with parameter 0.5, neighboring means of 3 periods still have correlation 0.28 (`0.5 * 1.75^2 / 5.5`). The `B = 3` columns also use three times the data, so Tables 1 and 2 do not show what blocking does to a series of fixed length.
 
-5. **Coarsened information and stopping.** Section 3.1 (p. 14) says that "we are only allowed to base our decision to stop or continue testing on some statistic of the data; not the underlying data itself". **[Reviewer check - not in paper]** The rule "reject if `W_t` has reached `1/alpha`" keeps its error bound for any stopping time, including one based on the raw outcomes, because Equation 8 bounds the probability that `W_t` ever reaches `1/alpha`. The choice of the statistic is what has to respect the condition of Theorem 1 or 2: given the past ranks it must be independent of the current rank. Past ranks and external information independent of the data are safe; effect sizes re-chosen after looking at the outcomes would need their own argument.
+5. **Coarsened information and stopping.** Section 3.1 (p. 14) says that "we are only allowed to base our decision to stop or continue testing on some statistic of the data; not the underlying data itself". **[Reviewer check - not in paper]** The rule "reject if `W_t` has reached `1/alpha`" keeps its error bound for any stopping time, including one based on the raw outcomes, because Equation 8 bounds the probability that `W_t` ever reaches `1/alpha`. The choice of the statistic is what has to be restricted, and more tightly than Theorems 1-2 say (see "Condition on the statistic" above). Past ranks and randomness or information independent of the data are safe; effect sizes re-chosen after looking at the outcomes would need their own argument.
 
-6. **The effect size behind the null simulations (Figures 2a and 7a, Tables 1-2) is not stated.** Page 33 says that "In the previous simulations, we used the true effect size for the Gaussian anytime-valid method". Tables 1-2 are simulated under the null, where the true effect is zero. **[Reviewer check - not in paper]** With an effect size of zero and exact rank probabilities every e-value is 1 and the test never rejects, so the reported rates do not fit that reading. The value used, and the number of Monte Carlo draws, are not given.
+6. **The effect size behind the null simulations (Figures 2a and 7a, Tables 1-2) is not stated.** Page 33 says that "In the previous simulations, we used the true effect size for the Gaussian anytime-valid method". Tables 1-2 are simulated under the null, where the true effect is zero. **[Reviewer check - not in paper]** With an effect size of zero and exact rank probabilities every e-value is 1 and the test never rejects, so the reported rates need another explanation: a non-zero working effect size, or Monte Carlo error in the rank probabilities, which can produce rejections even at zero. The paper gives neither the value used nor the number of draws, so this stays open.
 
 7. **Apparent typos, as printed.**
    - p. 9: the Markov step reads `P(e >= 1/alpha) <= alpha E[e] <= 1`; the last bound should be `alpha`.
