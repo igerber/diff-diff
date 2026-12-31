@@ -53,7 +53,7 @@ produce a bootstrap distribution per target.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
 import numpy as np
 
@@ -82,6 +82,17 @@ _DELTA_CANCEL_WARNING = (
     "t-statistic, p-value and confidence interval are NaN. The per-horizon "
     "results in event_study_effects are reported as computed."
 )
+
+
+def _delta_part_ses(horizon_ses: Dict[int, float], lone: Set[Any]) -> Dict[int, float]:
+    """The SEs of the horizons as parts of ``delta``.
+
+    In the horizons ``lone`` every group (survey fits: PSU) that contributes is
+    the only one of its cohort. If their centered scores are zero, they have no
+    SE of their own but add zero to the score of ``delta``, and they count in
+    its own share of variance from such groups (``_SurveyEffects.combine``).
+    """
+    return {l_h: 0.0 if l_h in lone and np.isnan(se) else se for l_h, se in horizon_ses.items()}
 
 
 def _delta_horizon_ses_all_zero(weights: Dict[int, float], horizon_ses: Dict[int, float]) -> bool:
@@ -197,11 +208,11 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         u_per_period_overall: Optional[np.ndarray] = None,
         psu_codes_per_cell: Optional[np.ndarray] = None,
         # --- Cost-benefit delta headline (L_max >= 2) ---
-        # ``(weights, delta)`` from ``_compute_cost_benefit_delta``. When
+        # ``(weights, delta, horizons without variation)``, the first two from ``_compute_cost_benefit_delta``. When
         # given, ``overall_*`` / ``bootstrap_distribution`` describe
         # ``delta`` (draws ``sum_l w_l * draw_l`` over the shared
         # multi-horizon draws; no extra RNG use).
-        cost_benefit_inputs: Optional[Tuple[Dict[int, float], float]] = None,
+        cost_benefit_inputs: Optional[Tuple[Dict[int, float], float, Set[Any]]] = None,
     ) -> DCDHBootstrapResults:
         """
         Compute multiplier-bootstrap inference for all dCDH targets.
@@ -682,12 +693,15 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             # aggregation: any positive-weight horizon without finite
             # draws leaves the delta statistics NaN.
             if cost_benefit_inputs is not None:
-                cb_weights, cb_delta = cost_benefit_inputs
+                cb_weights, cb_delta, lone = cost_benefit_inputs
+                part_ses = _delta_part_ses(es_ses, lone)
                 pos = {l_w: w for l_w, w in cb_weights.items() if w > 0}
                 delta_ok = (
                     np.isfinite(cb_delta)
                     and len(pos) > 0
-                    and all(l_w in es_dists and np.isfinite(es_ses.get(l_w, np.nan)) for l_w in pos)
+                    and all(
+                        l_w in es_dists and np.isfinite(part_ses.get(l_w, np.nan)) for l_w in pos
+                    )
                 )
                 results.overall_target = "delta"
                 delta_dev: Optional[np.ndarray] = None
@@ -697,7 +711,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         delta_dev = delta_dev + w * es_devs[l_w]
                     finite_dev = delta_dev[np.isfinite(delta_dev)]
                     dev_sd = float(np.std(finite_dev, ddof=1)) if finite_dev.size > 1 else np.nan
-                    if _delta_spread_cancels(dev_sd, pos, es_ses):
+                    if _delta_spread_cancels(dev_sd, pos, part_ses):
                         warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
                         delta_dev = None
                 if delta_dev is not None:

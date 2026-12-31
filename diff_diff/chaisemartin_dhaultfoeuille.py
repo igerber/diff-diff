@@ -41,7 +41,19 @@ References
 
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 import pandas as pd
@@ -55,6 +67,7 @@ from diff_diff.chaisemartin_dhaultfoeuille_bootstrap import (
     _DELTA_CANCEL_WARNING,
     ChaisemartinDHaultfoeuilleBootstrapMixin,
     _delta_horizon_ses_all_zero,
+    _delta_part_ses,
     _delta_spread_cancels,
 )
 from diff_diff.chaisemartin_dhaultfoeuille_results import (
@@ -2522,14 +2535,17 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                 ),
             )
 
-            # The coefficients are as large as the panel: only the cumulated
-            # effects keep them beyond their horizon.
-            _coef: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+            # The cumulated effect at horizon l averages over the switchers of
+            # l, so each of its components is scored over them.
+            _masks = {k: multi_horizon_dids[k]["eligible_mask"] for k in range(1, L_max + 1)}
+            _summed = _SummedCoefficients(_survey_effects, _cohorts)
             _horizon_cohorts: Dict[int, _VarianceCohorts] = {}
 
             def _take_coef(l_h: int, coef: Tuple[np.ndarray, np.ndarray]) -> None:
-                if _is_trends_linear:
-                    _coef[l_h] = coef
+                if _is_trends_linear and all(
+                    (_masks[k] == _masks[l_h]).all() for k in range(1, l_h)
+                ):
+                    _summed.add(l_h, coef, _cumulated_name(l_h))
                 _horizon_cohorts[l_h] = _survey_effects.cohorts(
                     l_h,
                     coef,
@@ -2564,16 +2580,27 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
 
             if _is_trends_linear:
                 assert multi_horizon_if is not None
-                # The cumulated effect at horizon l averages over the switchers
-                # of l, so each of its components is scored over them.
-                _masks = {k: multi_horizon_dids[k]["eligible_mask"] for k in range(1, L_max + 1)}
                 for l_h in range(1, L_max + 1):
                     if multi_horizon_dids[l_h]["N_l"] == 0:
                         continue
                     _scores_l: Dict[int, Any] = multi_horizon_if
-                    _coef_l = _coef
-                    if any((_masks[k] != _masks[l_h]).any() for k in range(1, l_h)):
-                        _coef_l = {}
+                    _summed_l = _summed
+                    _part_cohorts: Dict[int, _VarianceCohorts] = {}
+                    if l_h not in _summed.cohorts:
+                        _summed_l = _SummedCoefficients(_survey_effects, _cohorts)
+
+                        def _take_component(
+                            k: int,
+                            coef: Tuple[np.ndarray, np.ndarray],
+                            last: int = l_h,
+                            summed: _SummedCoefficients = _summed_l,
+                            parts: Dict[int, _VarianceCohorts] = _part_cohorts,
+                        ) -> None:
+                            summed.add(k, coef, _cumulated_name(last) if k == last else None)
+                            if (_masks[k] != _masks[last]).any():
+                                name = _part_name(k, last)
+                                parts[k] = _survey_effects.cohorts(name, coef, _cohorts, True)
+
                         _scores_l = _compute_per_group_if_multi_horizon(
                             D_mat=D_mat,
                             Y_mat=Y_mat,
@@ -2586,21 +2613,19 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                             set_ids=set_ids_arr,
                             compute_per_period=_obs_survey_info is not None,
                             switcher_subset_mask=_masks[l_h],
-                            take_coef=_coef_l.__setitem__,
+                            take_coef=_take_component,
                         )
                     _n_l = multi_horizon_dids[l_h]["N_l"]
                     _shared = (
-                        _cohorts,
                         _survey_effects,
                         _obs_survey_info,
                         eligible_groups_var,
                     )
                     _cumulated_se[l_h], _cumulated_cancels[l_h], _u_cum, _u_pp_cum = (
                         _cumulated_effect_se(
-                            _cumulated_name(l_h),
                             range(1, l_h + 1),
                             _scores_l,
-                            _coef_l,
+                            _summed_l.cohorts[l_h],
                             _n_l,
                             *_shared,
                             _replicate_n_valid_list,
@@ -2610,16 +2635,15 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                         k: {
                             "effect": float(_scores_l[k][0].sum() / _n_l),
                             "se": _cumulated_effect_se(
-                                _part_name(k, l_h), [k], _scores_l, _coef_l, _n_l, *_shared, None
+                                [k], _scores_l, part_cohorts, _n_l, *_shared, None
                             )[0],
                         }
-                        for k in range(1, l_h)
-                        if (_masks[k] != _masks[l_h]).any()
+                        for k, part_cohorts in _part_cohorts.items()
                     }
                     if self.n_bootstrap > 0:
                         _cumulated_boot_inputs[l_h] = (_u_cum, _n_l, 0.0, _u_pp_cum)
 
-            _coef.clear()
+            del _summed
             multi_horizon_se = {}
             multi_horizon_inference = {}
             # Cache the cohort-recentered per-cell IF tensors built
@@ -2975,13 +2999,14 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     warnings.warn(_a7_msg + ".", UserWarning, stacklevel=2)
 
                 if not _is_trends_linear:
+                    _lone_horizons = _survey_effects.without_variation(multi_horizon_dids)
                     _cb_se, _cb_n_valid = _cost_benefit_delta_se(
                         delta=float(cost_benefit_result["delta"]),
                         weights=cost_benefit_result.get("weights", {}),
                         multi_horizon_dids=multi_horizon_dids,
                         centered=_mh_centered_cache,
                         centered_pp=_mh_pp_cache,
-                        horizon_se=multi_horizon_se or {},
+                        horizon_se=_delta_part_ses(multi_horizon_se or {}, _lone_horizons),
                         obs_survey_info=_obs_survey_info,
                         eligible_groups=eligible_groups_var,
                         # Bootstrap fits report the bootstrap's delta and
@@ -3485,6 +3510,7 @@ class ChaisemartinDHaultfoeuille(ChaisemartinDHaultfoeuilleBootstrapMixin, BaseE
                     (
                         dict(cost_benefit_result.get("weights", {})),
                         float(cost_benefit_result["delta"]),
+                        _lone_horizons,
                     )
                     if cost_benefit_result is not None
                     and not _is_trends_linear
@@ -6383,6 +6409,11 @@ class _SurveyEffects:
             np.nan if self.withholds(name) else _satterthwaite_df(layers, self.unit, self.form)
         )
 
+    def without_variation(self, names: Iterable[Any]) -> Set[Any]:
+        """The effects whose whole variance comes from cohorts with a single
+        contributing unit."""
+        return {name for name in names if self.omitted.get(name, 0.0) == 1.0}
+
     def withholds(self, name: Any) -> bool:
         """Whether too much of the variance of ``name`` is left out."""
         return self.omitted.get(name, 0.0) > _MAX_OMITTED_SHARE
@@ -7520,13 +7551,32 @@ def _reported_cumulated_se(
     return ses.get(horizon, float("nan"))
 
 
+class _SummedCoefficients:
+    """Running sum of the coefficients of the components of cumulated effects,
+    horizon 1 first. They are as large as the panel, so only the sum is kept,
+    and per cumulated effect its ``cohorts`` with their factors."""
+
+    def __init__(self, survey_effects: _SurveyEffects, cohorts: _VarianceCohorts) -> None:
+        self.survey_effects, self.base = survey_effects, cohorts
+        self.total: Optional[Tuple[np.ndarray, np.ndarray]] = None
+        self.cohorts: Dict[int, _VarianceCohorts] = {}
+
+    def add(self, l_h: int, coef: Tuple[np.ndarray, np.ndarray], name: Any = None) -> None:
+        """Add the component at ``l_h``; ``name`` is that of the effect which ends there."""
+        if self.total is None:
+            self.total = (coef[0].copy(), coef[1].copy())
+        else:
+            for total, part in zip(self.total, coef):
+                total += part
+        if name is not None:
+            self.cohorts[l_h] = self.survey_effects.cohorts(name, self.total, self.base, True)
+
+
 def _cumulated_effect_se(
-    name: Any,
     horizons: Sequence[int],
     scores: Dict[int, Tuple[np.ndarray, Optional[np.ndarray]]],
-    coef: Dict[int, Tuple[np.ndarray, np.ndarray]],
-    divisor: int,
     cohorts: _VarianceCohorts,
+    divisor: int,
     survey_effects: _SurveyEffects,
     obs_survey_info: Optional[Dict[str, Any]],
     eligible_groups: Optional[List[Any]],
@@ -7538,7 +7588,8 @@ def _cumulated_effect_se(
     averages every component over the same ``divisor`` switchers, those of
     ``horizon``. Its score is the sum of the components' ``scores`` over these
     switchers, so one standard error of the sum contains the covariance
-    between horizons. Also returns whether the components cancel in the sum,
+    between horizons. ``cohorts`` holds the factors of that sum
+    (``_SummedCoefficients``). Also returns whether the components cancel in the sum,
     and the centered score, per group and, in survey fits, per cell. They
     cancel when the standard error of the sum is at most
     ``_DELTA_CANCEL_RTOL`` times the largest one of a component, all with the
@@ -7555,12 +7606,7 @@ def _cumulated_effect_se(
             out += part
         return out
 
-    cohorts = survey_effects.cohorts(
-        name,
-        (total([coef[k][0] for k in horizons]), total([coef[k][1] for k in horizons])),
-        cohorts,
-        True,
-    ).select(eligible)
+    cohorts = cohorts.select(eligible)
 
     def center(score: np.ndarray, cells: Optional[np.ndarray]) -> Any:
         return (
@@ -7747,12 +7793,12 @@ def _compute_path_effects(
         switcher_mask = path_to_group_mask[path]
         n_path_groups = int(switcher_mask.sum())
 
-        coef: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        summed = _SummedCoefficients(survey_effects, cohorts)
         path_cohorts: Dict[int, _VarianceCohorts] = {}
 
         def take_coef(l_h: int, coef_l: Tuple[np.ndarray, np.ndarray], path: Any = path) -> None:
             if cumulated_out is not None:
-                coef[l_h] = coef_l
+                summed.add(l_h, coef_l, (path, _cumulated_name(l_h)))
             path_cohorts[l_h] = survey_effects.cohorts((path, l_h), coef_l, cohorts, differenced)
 
         per_path_if = _compute_per_group_if_multi_horizon(
@@ -7862,12 +7908,10 @@ def _compute_path_effects(
             # Every horizon of a path covers the same switchers.
             cumulated = {
                 l_h: _cumulated_effect_se(
-                    (path, _cumulated_name(l_h)),
                     range(1, l_h + 1),
                     per_path_if,
-                    coef,
+                    summed.cohorts[l_h],
                     horizons[l_h]["n_obs"],
-                    cohorts,
                     survey_effects,
                     obs_survey_info,
                     eligible_groups,
@@ -9241,9 +9285,9 @@ def _cost_benefit_delta_se(
 
     Returns ``(nan, None)`` (no replicate count) when there is no positive
     weight, ``delta`` is not finite, or any positive-weight horizon's own
-    SE is not finite (no partial aggregation). These are the computed SEs,
-    before any is withheld for its share of cohorts with a single unit:
-    ``delta`` is judged on its own share. When the horizon scores
+    SE is not finite (no partial aggregation). These are the computed SEs
+    (``_delta_part_ses``), before any is withheld for its share of cohorts with
+    a single unit: ``delta`` is judged on its own share. When the horizon scores
     cancel (a zero or rounding-level SE against the weighted horizon
     SEs), returns NaN and warns unless ``warn_on_cancel`` is False.
     """

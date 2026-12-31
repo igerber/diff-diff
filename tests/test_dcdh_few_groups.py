@@ -372,6 +372,45 @@ def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap
     ) in text
 
 
+def _lone_late_horizon(n_early, seed=0):
+    """``n_early`` groups that adopt and are seen for one more period only, and
+    20 comparison groups. Horizon 2 rests on one late switcher from dose 1 to 2
+    and its one comparison group, each alone in its cohort."""
+    data = _panel({"00111": n_early, "00000": 20, "11122": 1, "11111": 1}, seed)
+    return data[(data["group"] >= n_early) | (data["period"] < 3)]
+
+
+@pytest.mark.parametrize("survey", [False, True])
+@pytest.mark.parametrize("n_bootstrap", [0, 99])
+def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_bootstrap, survey):
+    """The centered scores of horizon 2 are zero: it adds nothing to the score
+    of ``delta`` and counts in its share, 13% with 20 early switchers."""
+    kwargs = {"survey_design": SurveyDesign(weights="pw", psu="group")} if survey else {}
+    est = {"n_bootstrap": n_bootstrap, "seed": 1}
+    r, messages = _fit(_lone_late_horizon(20), 2, est, **kwargs)
+    rows = r.event_study_effects
+    assert_nan_inference(rows[2])
+    assert "horizon 2 (100%)" in _withheld(messages)[0] and "delta" not in r.inference_notes
+    assert r.se == pytest.approx(rows[1]["se"] * 21 / 22, rel=1e-9)
+    assert np.isfinite([r.p_value, *r.conf_int]).all()
+    assert "it includes horizon 2 (4.5% of the weights) without one" in _flat(r.summary())
+
+    # With 3 early switchers the lone groups carry more than 20% of delta.
+    r, messages = _fit(_lone_late_horizon(3), 2, est, **kwargs)
+    assert np.isfinite(r.att) and np.isnan([r.se, r.p_value, *r.conf_int]).all()
+    assert "the cost-benefit delta" in r.inference_notes
+    assert not any("combined influence function is zero" in m for m in messages)
+
+
+@pytest.mark.parametrize("n_bootstrap", [0, 99])
+def test_delta_of_lone_groups_only_is_withheld_with_the_reason(n_bootstrap):
+    """All horizons rest on groups alone in their cohort."""
+    r, messages = _fit(_panel({"00111": 1, "00000": 1}), 2, {"n_bootstrap": n_bootstrap})
+    assert np.isfinite(r.att) and np.isnan([r.se, r.p_value, *r.conf_int]).all()
+    assert REASON in r.inference_notes["the cost-benefit delta"]
+    assert not any("combined influence function is zero" in m for m in messages)
+
+
 @pytest.mark.parametrize("survey", [False, True])
 @pytest.mark.parametrize("trends_nonparam", [None, "state"])
 def test_delta_from_running_sums_equals_the_sum_over_horizons(monkeypatch, trends_nonparam, survey):

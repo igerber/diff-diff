@@ -25,8 +25,13 @@
     bands (`method` is `"bonferroni"`).
   - The warnings "Few comparison groups" and "cohort recentering removes most of the variance" are
     gone: the cases they described now have wider intervals or no standard error. In survey fits, whose
-    numbers do not change (except in a census, below), the warning that inference is withheld now starts with "No standard error
-    for" and explains more, and the summary, tables and reports give the reason too.
+    numbers do not change except in the two cases below, the warning that inference is withheld now
+    starts with "No standard error for" and explains more, and the summary, tables and reports give the
+    reason too.
+- **`ChaisemartinDHaultfoeuille`: `delta` keeps its standard error next to a horizon that has none at
+  all.** When only groups (survey fits: PSUs) alone in their cohort contribute to a horizon, its scores
+  vary by zero around the cohort averages. `delta` then had no standard error either, without a reason,
+  in survey fits too. Now such a horizon counts in the 20% check of `delta` like any other.
 - **`ChaisemartinDHaultfoeuille` with a survey census** (`fpc` equal to the number of PSUs): when the
   analytical standard errors of all horizons are 0, that of `delta` is 0 too; it was NaN without an
   explanation. Its inference stays NaN. With `lonely_psu="adjust"`, a stratum of one PSU has a positive
