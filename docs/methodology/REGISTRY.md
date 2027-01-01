@@ -2744,6 +2744,8 @@ The Neyman orthogonality property (Remark 4.2) permits modern ML estimators (ran
 
 Estimator simplifies to closed-form expressions using only within-group sample means and sample covariances. **No tuning parameters** are needed. The covariance matrix `Omega*_gt` uses unconditional within-group covariances with `pi_g` replacing `p_g(X)`.
 
+- **Note:** with survey weights, the within-group covariances behind `Omega*` are `sum(wn (a - abar)(b - bbar)) / (1 - sum(wn^2))` with `wn = w / sum(w)` in the group, for `pweight` and `aweight`. They do not depend on the unit of the weights or on a group's share of them, and equal the unweighted sample covariance when the weights of the group are equal. Frequency weights count observations: there the divisor is `sum(w) - 1`, as for the written-out data. A group with one positive weight contributes no covariance.
+
 *Standard errors (Theorem 4.1, Section 4):*
 - Default: Analytical SE computed as the square root of the sample variance of estimated EIF values divided by n:
   ```

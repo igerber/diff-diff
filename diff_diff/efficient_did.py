@@ -72,6 +72,7 @@ from diff_diff.efficient_did_weights import (
     compute_eif_nocov,
     compute_generated_outcomes_nocov,
     compute_omega_star_nocov,
+    covariance_weights,
     enumerate_valid_triples,
     omega_zero_floor,
 )
@@ -1070,6 +1071,13 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
         changes = OutcomeChanges(
             outcome_wide, {**cohort_masks, np.inf: never_treated_mask}, unit_level_weights
         )
+        omega_unit_weights = (
+            None
+            if unit_level_weights is None or self._unit_resolved_survey is None
+            else covariance_weights(
+                unit_level_weights, cohort_masks.values(), self._unit_resolved_survey.weight_type
+            )
+        )
         missing_baselines: List[Tuple[Any, Any]] = []
         for g in treatment_groups:
             # Under PT-Post, use per-group baseline Y_{g-1-anticipation}
@@ -1362,7 +1370,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                         period_to_col=period_to_col,
                         period_1_col=effective_p1_col,
                         cohort_fractions=cohort_fractions,
-                        unit_weights=unit_level_weights,
+                        unit_weights=omega_unit_weights,
                     )
 
                     weights, _, cond_num = compute_efficient_weights(

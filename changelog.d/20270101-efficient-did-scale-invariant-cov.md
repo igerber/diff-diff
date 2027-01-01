@@ -1,6 +1,8 @@
 ### Fixed
-- **EfficientDiD weighted covariance is now scale-invariant.** `_sample_cov` and
-  `_sample_cov_cols` now use the reliability-weight denominator
-  `1 - sum(wn^2)` (with `wn = w / sum(w)`) instead of `sum(w) - 1`, so
-  replicate-weight designs whose weights sum to 1 or less no longer collapse
-  Omega* to zeros (#1487).
+- **`EfficientDiD` with survey weights: the result no longer depends on the unit of the weights.**
+  When the weights of a cohort or of the comparison group summed to 1 or less, the fit dropped its
+  covariances and no longer used the efficient combination of comparisons. That happened with
+  replicate weights that are shares, and with any sampling weights when a cohort was small or had
+  low weights. The covariances now use a divisor that does not depend on the unit. Estimates and
+  standard errors without covariates can change slightly when the weights differ within a cohort;
+  frequency weights still count every copy. (#1487)

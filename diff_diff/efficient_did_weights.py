@@ -10,7 +10,7 @@ All functions are pure (no state), operating on pre-pivoted numpy arrays.
 """
 
 import warnings
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -106,6 +106,29 @@ def enumerate_valid_triples(
     return pairs
 
 
+def covariance_weights(
+    unit_weights: np.ndarray, masks: Iterable[np.ndarray], weight_type: str
+) -> np.ndarray:
+    """Unit weights on the scale that the divisor ``sum(w) - 1`` of the covariances needs.
+
+    Frequency weights count observations and stay as they are. Probability and analytic
+    weights have no scale of their own: within each group of ``masks`` they are rescaled to
+    sum to the effective size ``sum(w)^2 / sum(w^2)``. The covariance is then the one with
+    the divisor ``1 - sum(wn^2)``, ``wn = w / sum(w)``, for any unit of the weights, and the
+    unweighted one when the weights of the group are equal.
+    """
+    if weight_type == "fweight":
+        return unit_weights
+    scaled = np.array(unit_weights, dtype=np.float64)
+    for mask in masks:
+        w = scaled[mask]
+        top = float(np.max(w, initial=0.0))
+        if top > 0:
+            w = w / top
+            scaled[mask] = w * (float(np.sum(w)) / float(np.sum(w**2)))
+    return scaled
+
+
 def _sample_cov(
     a: np.ndarray,
     b: np.ndarray,
@@ -121,7 +144,7 @@ def _sample_cov(
         Data arrays.
     w : ndarray, shape (n,), optional
         Survey weights.  When provided, computes the reliability-weighted
-        covariance: ``sum(wn*(a-a_bar)*(b-b_bar)) / (1 - sum(wn^2))`` where ``wn = w / sum(w)`` where
+        covariance: ``sum(w*(a-a_bar)*(b-b_bar)) / (sum(w) - 1)`` where
         ``a_bar = average(a, weights=w)``.
     """
     n = len(a)
@@ -129,18 +152,13 @@ def _sample_cov(
         return 0.0
     if w is None:
         return float(((a - a.mean()) * (b - b.mean())).sum() / (n - 1))
-    # Scale-invariant weighted covariance with reliability weights
-    # (V1 / (V1^2 - V2) = 1 / (1 - sum(wn^2)) where wn = w / sum(w)).
+    # Weighted covariance with reliability weights (Bessel-style correction)
+    a_bar = float(np.average(a, weights=w))
+    b_bar = float(np.average(b, weights=w))
     sum_w = float(np.sum(w))
-    if sum_w <= 0.0:
+    if sum_w <= 1.0:
         return 0.0
-    wn = w / sum_w
-    denom = 1.0 - float(np.sum(wn * wn))
-    if denom <= 0.0:
-        return 0.0
-    a_bar = float(np.dot(wn, a))
-    b_bar = float(np.dot(wn, b))
-    return float(np.sum(wn * (a - a_bar) * (b - b_bar)) / denom)
+    return float(np.sum(w * (a - a_bar) * (b - b_bar)) / (sum_w - 1.0))
 
 
 def compute_omega_star_nocov(
@@ -343,7 +361,7 @@ def _sample_cov_cols(
 
     A, B : (n, m) column-matched; returns (m,) with
     ``out[j] = _sample_cov(A[:, j], B[:, j], w)`` - including the guards:
-    fewer than 2 rows -> 0.0, and (weighted) ``sum(w) <= 0`` or ``1 - sum(wn^2) <= 0`` -> 0.0.
+    fewer than 2 rows -> 0.0, and (weighted) ``sum(w) <= 1`` -> 0.0.
     """
     n, m = A.shape
     if n < 2:
@@ -353,15 +371,12 @@ def _sample_cov_cols(
         B0 = B - B.mean(axis=0)
         return np.einsum("ij,ij->j", A0, B0) / (n - 1)
     sum_w = float(np.sum(w))
-    if sum_w <= 0.0:
+    if sum_w <= 1.0:
         return np.zeros(m)
     wn = w / sum_w
-    denom = 1.0 - float(np.sum(wn * wn))
-    if denom <= 0.0:
-        return np.zeros(m)
     A0 = A - wn @ A
     B0 = B - wn @ B
-    return np.einsum("i,ij,ij->j", wn, A0, B0) / denom
+    return np.einsum("i,ij,ij->j", w, A0, B0) / (sum_w - 1.0)
 
 
 def _omega_star_nocov_gram(
