@@ -826,6 +826,7 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 weights=survey_weights,
             )
 
+        _twfe_effect_cols = [att_idx] if use_full_dummy else None
         if self.rank_deficient_action == "error":
             reg = LinearRegression(
                 include_intercept=False,
@@ -844,7 +845,13 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                 conley_unit=_conley_unit_arr,
                 conley_lag_cutoff=self.conley_lag_cutoff,
                 df_convention=self.df_convention,
-            ).fit(X, y, df_adjustment=df_adjustment, cluster_k_adjustment=_cr1_k_adj_twfe)
+            ).fit(
+                X,
+                y,
+                df_adjustment=df_adjustment,
+                cluster_k_adjustment=_cr1_k_adj_twfe,
+                _effect_cols=_twfe_effect_cols,
+            )
         else:
             # Suppress generic warning, TWFE provides context-specific messages below
             with warnings.catch_warnings():
@@ -866,7 +873,13 @@ class TwoWayFixedEffects(DifferenceInDifferences):
                     conley_unit=_conley_unit_arr,
                     conley_lag_cutoff=self.conley_lag_cutoff,
                     df_convention=self.df_convention,
-                ).fit(X, y, df_adjustment=df_adjustment, cluster_k_adjustment=_cr1_k_adj_twfe)
+                ).fit(
+                    X,
+                    y,
+                    df_adjustment=df_adjustment,
+                    cluster_k_adjustment=_cr1_k_adj_twfe,
+                    _effect_cols=_twfe_effect_cols,
+                )
 
         coefficients = reg.coefficients_
         residuals = reg.residuals_

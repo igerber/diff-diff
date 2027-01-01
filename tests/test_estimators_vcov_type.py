@@ -831,6 +831,126 @@ class TestFitBehavior:
             "silently drops the unit cluster would not be caught."
         )
 
+    @staticmethod
+    def _make_50_unit_panel(n_treated: int = 5):
+        rng = np.random.default_rng(0)
+        return pd.DataFrame(
+            [
+                (s, t, int(s < n_treated), int(t > 11), rng.normal())
+                for s in range(50)
+                for t in range(16)
+            ],
+            columns=["s", "t", "g", "p", "y"],
+        )
+
+    @staticmethod
+    def _cr2_bm_dof_warnings(caught):
+        return [
+            str(w.message)
+            for w in caught
+            if "depend on a cluster" in str(w.message) or "float64 noise floor" in str(w.message)
+        ]
+
+    def test_twfe_hc2_bm_does_not_warn_for_unit_dummies(self):
+        """Regression for #1495: only unit dummies (and baseline intercept) hit
+        the CR2-BM DOF guards; ATT has valid inference, so no warning fires."""
+        data = self._make_50_unit_panel(n_treated=5)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = TwoWayFixedEffects(cluster="s", vcov_type="hc2_bm").fit(
+                data, outcome="y", treatment="g", post="p", unit="s"
+            )
+        assert self._cr2_bm_dof_warnings(caught) == []
+        assert np.isfinite(res.att) and np.isfinite(res.se) and res.se > 0
+        assert np.isfinite(res.p_value)
+        assert np.all(np.isfinite(res.conf_int))
+
+    def test_twfe_hc2_bm_still_warns_when_att_affected(self):
+        """When ATT itself depends on a single treated cluster, the CR2-BM
+        warning still fires and names the effect count (1 of 1)."""
+        data = self._make_50_unit_panel(n_treated=1)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = TwoWayFixedEffects(cluster="s", vcov_type="hc2_bm").fit(
+                data, outcome="y", treatment="g", post="p", unit="s"
+            )
+        dof_warns = self._cr2_bm_dof_warnings(caught)
+        assert any("1 of 1" in m and "depend on a cluster" in m for m in dof_warns), dof_warns
+        assert np.isnan(res.p_value)
+        assert np.all(np.isnan(res.conf_int))
+
+    def test_twfe_event_study_hc2_bm_does_not_warn_for_unit_dummies(self):
+        """Event-study TWFE with hc2_bm only warns for period treatment effects,
+        not high-leverage unit dummies."""
+        data = self._make_50_unit_panel(n_treated=5)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = TwoWayFixedEffects(cluster="s", vcov_type="hc2_bm").fit(
+                data,
+                outcome="y",
+                treatment="g",
+                time="t",
+                unit="s",
+                post_periods=[12, 13, 14, 15],
+                event_study=True,
+            )
+        assert self._cr2_bm_dof_warnings(caught) == []
+        df_es = res.to_dataframe()
+        non_ref = df_es[~df_es["is_reference"]]
+        assert len(non_ref) == 15
+        assert np.all(np.isfinite(non_ref["p_value"]))
+
+    def test_did_fixed_effects_hc2_bm_does_not_warn_for_unit_dummies(self):
+        """DifferenceInDifferences(fixed_effects=...) with hc2_bm also passes
+        _effect_cols=[att_idx] and stays quiet when only FE dummies trigger."""
+        data = self._make_50_unit_panel(n_treated=5)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = DifferenceInDifferences(cluster="s", vcov_type="hc2_bm").fit(
+                data, outcome="y", treatment="g", post="p", fixed_effects=["s", "t"]
+            )
+        assert self._cr2_bm_dof_warnings(caught) == []
+        assert np.isfinite(res.att) and np.isfinite(res.se) and res.se > 0
+        assert np.isfinite(res.p_value)
+        assert np.all(np.isfinite(res.conf_int))
+
+    def test_weighted_cr2_bm_warn_cols_filters_noise_floor_warning(self):
+        """Weighted CR2-BM honors warn_cols without changing DOF or vcov."""
+        from diff_diff.linalg import _compute_cr2_bm
+
+        rng = np.random.default_rng(0)
+        d = pd.DataFrame(
+            [(s, t, int(s < 5), int(t > 5), rng.normal()) for s in range(20) for t in range(8)],
+            columns=["s", "t", "g", "p", "y"],
+        )
+        w_arr = 1.0 + (d["s"].to_numpy() % 3) * 0.5
+        X = np.column_stack(
+            [
+                np.ones(len(d)),
+                (d["g"] * d["p"]).to_numpy(float),
+                pd.get_dummies(d["s"], drop_first=True).to_numpy(float),
+                pd.get_dummies(d["p"], drop_first=True).to_numpy(float),
+            ]
+        )
+        bread = X.T @ (X * w_arr[:, None])
+        y = d["y"].to_numpy(float)
+        resid = y - X @ np.linalg.solve(bread, X.T @ (w_arr * y))
+        cl = d["s"].to_numpy()
+
+        with warnings.catch_warnings(record=True) as w_all:
+            warnings.simplefilter("always")
+            v_all, dof_all = _compute_cr2_bm(X, resid, cl, bread, weights=w_arr)
+        with warnings.catch_warnings(record=True) as w_eff:
+            warnings.simplefilter("always")
+            v_eff, dof_eff = _compute_cr2_bm(X, resid, cl, bread, weights=w_arr, warn_cols=[1])
+
+        assert any("float64 noise floor" in str(w.message) for w in w_all)
+        assert self._cr2_bm_dof_warnings(w_eff) == []
+        np.testing.assert_array_equal(v_all, v_eff)
+        np.testing.assert_array_equal(dof_all, dof_eff)
+        assert np.isnan(dof_eff).sum() == 4
+        assert np.isfinite(dof_eff[1])
+
     def test_twfe_hc2_explicit_no_auto_cluster_analytical(self):
         """Explicit `vcov_type='hc2'` + analytical inference drops the unit
         auto-cluster (one-way HC2; the linalg validator rejects hc2 + cluster).

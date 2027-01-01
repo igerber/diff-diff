@@ -2233,6 +2233,7 @@ def compute_robust_vcov(
     conley_time: Optional[np.ndarray] = None,
     conley_unit: Optional[np.ndarray] = None,
     conley_lag_cutoff: Optional[int] = None,
+    _dof_warn_cols: Optional[Sequence[int]] = None,
 ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
     """
     Compute variance-covariance matrix under one of six `vcov_type` variants.
@@ -2499,6 +2500,7 @@ def compute_robust_vcov(
                     conley_time=conley_time,
                     conley_unit=conley_unit,
                     conley_lag_cutoff=conley_lag_cutoff,
+                    _dof_warn_cols=_dof_warn_cols,
                 )
             raise
 
@@ -2519,6 +2521,7 @@ def compute_robust_vcov(
         conley_time=conley_time,
         conley_unit=conley_unit,
         conley_lag_cutoff=conley_lag_cutoff,
+        _dof_warn_cols=_dof_warn_cols,
     )
 
 
@@ -2591,6 +2594,7 @@ def _compute_cr2_bm_vcov_and_dof(
     contrasts: np.ndarray,
     residuals: Optional[np.ndarray] = None,
     weights: Optional[np.ndarray] = None,
+    warn_cols: Optional[Sequence[int]] = None,
 ) -> Tuple[Optional[np.ndarray], np.ndarray]:
     """Shared CR2 Bell-McCaffrey core — build precomputes once, return ``(vcov, dof)``.
 
@@ -2630,7 +2634,7 @@ def _compute_cr2_bm_vcov_and_dof(
     dof_vec : ndarray of shape (m,)
         Satterthwaite DOF per contrast column.
     """
-    return _cr2_bm_core(X, cluster_ids, contrasts, residuals, weights)[:2]
+    return _cr2_bm_core(X, cluster_ids, contrasts, residuals, weights, warn_cols=warn_cols)[:2]
 
 
 def _cr2_bm_core(
@@ -2639,6 +2643,7 @@ def _cr2_bm_core(
     contrasts: np.ndarray,
     residuals: Optional[np.ndarray] = None,
     weights: Optional[np.ndarray] = None,
+    warn_cols: Optional[Sequence[int]] = None,
 ) -> Tuple[Optional[np.ndarray], np.ndarray, Optional[np.ndarray], np.ndarray]:
     """``(vcov, dof, influence, clusters)`` of :func:`_compute_cr2_bm_vcov_and_dof`.
 
@@ -2825,7 +2830,7 @@ def _cr2_bm_core(
             # Each cluster's influence first, then the square (see the CR1 kernel).
             influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
             vcov = influence.T @ influence
-        dof_vec = _cr2_bm_dof_inner(X, A_g_Xbi, cluster_idx, M_U, contrasts)
+        dof_vec = _cr2_bm_dof_inner(X, A_g_Xbi, cluster_idx, M_U, contrasts, warn_cols=warn_cols)
         return vcov, dof_vec, influence, unique_clusters
 
     # --- WEIGHTED PATH (clubSandwich WLS-CR2; dense per-cluster A_g) ---
@@ -2874,6 +2879,7 @@ def _cr2_bm_core(
         W_norm,
         contrasts,
         w_scale=w_scale,
+        warn_cols=warn_cols,
     )
     return vcov, dof_vec, influence, unique_clusters
 
@@ -2884,6 +2890,7 @@ def _compute_cr2_bm(
     cluster_ids: np.ndarray,
     bread_matrix: np.ndarray,
     weights: Optional[np.ndarray] = None,
+    warn_cols: Optional[Sequence[int]] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """CR2 Bell-McCaffrey cluster-robust variance with per-coefficient DOF.
 
@@ -2939,6 +2946,7 @@ def _compute_cr2_bm(
         np.eye(X.shape[1]),
         residuals=residuals,
         weights=weights,
+        warn_cols=warn_cols,
     )
     assert vcov is not None  # residuals provided ⇒ vcov computed
     return vcov, dof_vec
@@ -2960,6 +2968,7 @@ def _cr2_bm_dof_inner(
     cluster_idx: Dict[Any, np.ndarray],
     bread_inv: np.ndarray,
     contrasts: np.ndarray,
+    warn_cols: Optional[Sequence[int]] = None,
 ) -> np.ndarray:
     """Inner DOF loop, parameterized by an arbitrary contrast matrix.
 
@@ -3103,33 +3112,42 @@ def _cr2_bm_dof_inner(
     variance = np.einsum("ij,ij->j", contrasts, bread_inv @ contrasts)
     with np.errstate(divide="ignore", invalid="ignore"):
         full_ratio = dof_vec * (variance / trace_B_arr) ** 2
+    if warn_cols is None:
+        warn_mask = np.ones(m, dtype=bool)
+    else:
+        warn_mask = np.zeros(m, dtype=bool)
+        warn_mask[list(warn_cols)] = True
+    n_warn = int(warn_mask.sum())
     dropped = np.isfinite(dof_vec) & (full_ratio > n_clusters + 1e-6)
     dropped &= ~(at_noise_floor | non_physical)
     if dropped.any():
         dof_vec[dropped] = np.nan
-        warnings.warn(
-            f"{int(dropped.sum())} of {m} coefficient(s) or contrast(s) depend on a cluster that "
-            "the regression fits exactly, such as a single treated cluster. The standard error "
-            "leaves out how much that cluster varies and can be far too small; the Satterthwaite "
-            "DOF, p-value and confidence interval are NaN.",
-            UserWarning,
-            stacklevel=3,
-        )
+        n_dropped_warn = int((dropped & warn_mask).sum())
+        if n_dropped_warn > 0:
+            warnings.warn(
+                f"{n_dropped_warn} of {n_warn} coefficient(s) or contrast(s) depend on a cluster that "
+                "the regression fits exactly, such as a single treated cluster. The standard error "
+                "leaves out how much that cluster varies and can be far too small; the Satterthwaite "
+                "DOF, p-value and confidence interval are NaN.",
+                UserWarning,
+                stacklevel=3,
+            )
     degenerate = at_noise_floor | non_physical
-    n_degenerate = int(np.sum(degenerate))
-    if n_degenerate > 0:
+    if degenerate.any():
         dof_vec[degenerate] = np.nan
-        warnings.warn(
-            f"Satterthwaite DOF for {n_degenerate} of {m} contrast(s) is "
-            f"unreliable (at the float64 noise floor, or above the cluster-count "
-            f"bound G={n_clusters}); reporting NaN. This affects high-leverage "
-            f"FE-dummy / collinear nuisance coefficients; the resulting DOF is "
-            f"BLAS-order-dependent / non-physical. The coefficient SEs remain "
-            f"valid — only the Satterthwaite DOF (and any t-test / CI depending "
-            f"on it) is suppressed.",
-            UserWarning,
-            stacklevel=3,
-        )
+        n_degenerate_warn = int((degenerate & warn_mask).sum())
+        if n_degenerate_warn > 0:
+            warnings.warn(
+                f"Satterthwaite DOF for {n_degenerate_warn} of {n_warn} contrast(s) is "
+                f"unreliable (at the float64 noise floor, or above the cluster-count "
+                f"bound G={n_clusters}); reporting NaN. This affects high-leverage "
+                f"FE-dummy / collinear nuisance coefficients; the resulting DOF is "
+                f"BLAS-order-dependent / non-physical. The coefficient SEs remain "
+                f"valid — only the Satterthwaite DOF (and any t-test / CI depending "
+                f"on it) is suppressed.",
+                UserWarning,
+                stacklevel=3,
+            )
 
     return dof_vec
 
@@ -3143,6 +3161,7 @@ def _cr2_bm_dof_inner_weighted(
     W_norm: np.ndarray,
     contrasts: np.ndarray,
     w_scale: float = 1.0,
+    warn_cols: Optional[Sequence[int]] = None,
 ) -> np.ndarray:
     """Per-contrast Satterthwaite DOF for WLS-CR2 via clubSandwich's P_array form.
 
@@ -3302,22 +3321,30 @@ def _cr2_bm_dof_inner_weighted(
         relative_floor = 0.0
     noise_floor = max(relative_floor, abs_noise_floor)
     degenerate = scaled_max_P < noise_floor
-    n_degenerate = int(np.sum(degenerate))
-    if n_degenerate > 0:
+    if degenerate.any():
         dof_vec[degenerate] = np.nan
-        warnings.warn(
-            f"Satterthwaite DOF for {n_degenerate} of {m} contrast(s) "
-            f"is at the float64 noise floor (max|P| < noise_floor = "
-            f"max({relative_floor:.3e}, {abs_noise_floor:.3e})); reporting "
-            f"NaN. This typically affects high-leverage FE-dummy "
-            f"coefficients whose contrast vector projects to near-zero on "
-            f"the design — the resulting DOF varies across BLAS "
-            f"implementations and is unreliable. The coefficient SEs "
-            f"remain valid; only the Satterthwaite DOF (and any t-test or "
-            f"CI that depends on it) is suppressed.",
-            UserWarning,
-            stacklevel=3,
-        )
+        if warn_cols is None:
+            n_degenerate = int(np.sum(degenerate))
+            n_warn = m
+        else:
+            warn_mask = np.zeros(m, dtype=bool)
+            warn_mask[list(warn_cols)] = True
+            n_degenerate = int((degenerate & warn_mask).sum())
+            n_warn = int(warn_mask.sum())
+        if n_degenerate > 0:
+            warnings.warn(
+                f"Satterthwaite DOF for {n_degenerate} of {n_warn} contrast(s) "
+                f"is at the float64 noise floor (max|P| < noise_floor = "
+                f"max({relative_floor:.3e}, {abs_noise_floor:.3e})); reporting "
+                f"NaN. This typically affects high-leverage FE-dummy "
+                f"coefficients whose contrast vector projects to near-zero on "
+                f"the design — the resulting DOF varies across BLAS "
+                f"implementations and is unreliable. The coefficient SEs "
+                f"remain valid; only the Satterthwaite DOF (and any t-test or "
+                f"CI that depends on it) is suppressed.",
+                UserWarning,
+                stacklevel=3,
+            )
 
     return dof_vec
 
@@ -3328,6 +3355,7 @@ def _compute_cr2_bm_contrast_dof(
     bread_matrix: np.ndarray,
     contrasts: np.ndarray,
     weights: Optional[np.ndarray] = None,
+    warn_cols: Optional[Sequence[int]] = None,
 ) -> np.ndarray:
     """Per-contrast CR2 Bell-McCaffrey Satterthwaite DOF.
 
@@ -3374,6 +3402,7 @@ def _compute_cr2_bm_contrast_dof(
         contrasts,
         residuals=None,
         weights=weights,
+        warn_cols=warn_cols,
     )
     return dof_vec
 
@@ -3542,6 +3571,7 @@ def _compute_robust_vcov_numpy(
     conley_unit: Optional[np.ndarray] = None,
     conley_lag_cutoff: Optional[int] = None,
     _bread_matrix: Optional[np.ndarray] = None,
+    _dof_warn_cols: Optional[Sequence[int]] = None,
 ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
     """
     NumPy fallback implementation of compute_robust_vcov.
@@ -3678,7 +3708,7 @@ def _compute_robust_vcov_numpy(
                 "(CR1 supports all three weight types)."
             )
         vcov_cr2, dof_cr2 = _compute_cr2_bm(
-            X, residuals, cluster_ids, bread_matrix, weights=weights
+            X, residuals, cluster_ids, bread_matrix, weights=weights, warn_cols=_dof_warn_cols
         )
         if return_dof:
             return vcov_cr2, dof_cr2
@@ -3710,7 +3740,7 @@ def _compute_robust_vcov_numpy(
                     "all three weight types)."
                 )
             vcov_cr2, dof_cr2 = _compute_cr2_bm(
-                X, residuals, np.arange(n), bread_matrix, weights=weights
+                X, residuals, np.arange(n), bread_matrix, weights=weights, warn_cols=_dof_warn_cols
             )
             if return_dof:
                 return vcov_cr2, dof_cr2
@@ -4846,11 +4876,14 @@ class LinearRegression:
             callers pass 0 on those lanes.
         _effect_cols : sequence of int, optional
             Internal, for the estimators; used with a replicate-weight survey
-            design only. Columns of the fitted design (including the intercept, if one is added) whose
-            coefficients are the reported effects. A replicate then counts when
-            it identifies these; another coefficient that some counted
-            replicate does not identify gets a NaN variance. By default a
-            replicate counts only when it identifies every coefficient.
+            design and with ``vcov_type="hc2_bm"`` DOF warnings. Columns of the
+            fitted design (including the intercept, if one is added) whose
+            coefficients are the reported effects. For replicate weights, a
+            replicate counts when it identifies these; another coefficient that
+            some counted replicate does not identify gets a NaN variance. For
+            ``hc2_bm``, Satterthwaite DOF warnings are emitted only when one of
+            these columns is affected (all DOFs are still computed and
+            NaN-guarded the same way). By default every column is checked.
 
         Returns
         -------
@@ -5019,6 +5052,7 @@ class LinearRegression:
                         weight_type=_fit_weight_type,
                         vcov_type="hc2_bm",
                         return_dof=True,
+                        _dof_warn_cols=_effect_cols,
                     )
                 else:
                     # Rank-deficient: compute on identified columns only, then
@@ -5033,6 +5067,7 @@ class LinearRegression:
                         weight_type=_fit_weight_type,
                         vcov_type="hc2_bm",
                         return_dof=True,
+                        _dof_warn_cols=_kept_positions(_effect_cols, kept),
                     )
                     vcov = _expand_vcov_with_nan(vcov_reduced, X.shape[1], kept)
                     full = np.full(X.shape[1], np.nan)
