@@ -49,7 +49,8 @@ Methods. Each sees only the weeks before the launch.
   corrected_M       the list of search_M; its MDE is multiplied by how much the
                     winner of a search on one half of the history flattered
                     itself on the other half (geometric mean of both
-                    directions, at least 1)
+                    directions, at least 1). The halves are used for this ratio only:
+                    with 52 weeks they are shorter than ``diagnose_design`` accepts
 
 ``M`` is 100 or 10000. A promise exists only where ``diagnose_design`` would give
 one: both size checks pass on the weeks the promise is computed from.
@@ -276,11 +277,14 @@ def units_check(kind, changes, k, seed):
 
 
 def best(kind, changes, lists):
-    """Index and MDE of the search's winner; without a passing list, the least bad one."""
+    """Index and MDE of the search's winner.
+
+    Without a passing list: the least bad one, and NaN, so that nothing is promised for it.
+    """
     passes, mde, rate = score(kind, changes, lists)
     eligible = passes if passes.any() else rate == rate.min()
     winner = int(np.flatnonzero(eligible)[np.argmin(mde[eligible])])
-    return winner, float(mde[winner])
+    return winner, float(mde[winner]) if passes.any() else np.nan
 
 
 def pair_up(changes, markets):
@@ -357,13 +361,13 @@ def choose(kind, history, k, always, never, rng, seed):
             candidate, flattering = best(kind, here, lists)
             honest = score(kind, there, lists[[candidate]])[1][0]
             ratios.append(honest / flattering)
-        factor = max(1.0, float(np.sqrt(ratios[0] * ratios[1])))
+        factor = np.maximum(1.0, np.sqrt(ratios[0] * ratios[1]))  # NaN if a search had no winner
         out[f"corrected_{size}"] = (lists[[winner]], own * factor)
         if not late:
             continue
-        kept, _ = best(kind, early_changes, lists)
+        kept, searched = best(kind, early_changes, lists)
         passes, mde, _ = score(kind, late_changes, lists[[kept]])
-        value = np.where(passes & late_units, mde, np.nan)
+        value = np.where(passes & late_units & np.isfinite(searched), mde, np.nan)
         out[f"holdout_{size}"] = (lists[[kept]], value)
     # Drawn last, so that the methods above keep the lists of the first run.
     ranked = open_markets[np.argsort(unsteadiness(changes)[open_markets], kind="stable")]
@@ -696,10 +700,13 @@ def decide(cells):
                 out[f"{weeks}w_K{k}_M{size}"] = dict(
                     build=builds, promise=promises[0] if promises else None
                 )
-            searched = [panel[f"search_{POOL}"]["detectable"] for panel in panels]
+            searched = [panel[f"search_{POOL}"].get("detectable") for panel in panels]
             steady = {}
             for method in ("steadiest", "steady_half"):
                 found = [panel[method] for panel in panels]
+                if any("gain" not in f for f in found) or None in searched:
+                    steady[method] = None  # too few comparable launch dates for a verdict
+                    continue
                 steady[method] = dict(
                     steady=all(
                         f["gain"] >= MIN_GAIN

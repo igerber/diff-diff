@@ -1574,6 +1574,50 @@ class TestChoosingUnitsEvidence:
         # The county list and the category come from weeks that even the first search sees.
         assert study.FIRST_WEEKS == 104 - study.late_weeks(104)
 
+    def test_a_search_without_a_passing_list_promises_nothing(self, monkeypatch):
+        study = _import_study("market_search_comparison")
+        monkeypatch.setattr(study, "POOL", 100)
+        monkeypatch.setattr(study, "units_check", lambda *args: (True, 0.05))
+        real, history = study.score, np.random.default_rng(1).normal(size=(104, 50))
+
+        def methods(failing_dates):
+            def score(kind, changes, lists):
+                passes, mde, rate = real(kind, changes, lists)
+                return (passes & (len(changes) not in failing_dates)), mde, rate
+
+            monkeypatch.setattr(study, "score", score)
+            rng = np.random.default_rng(2)
+            found, _ = study.choose("twfe", history, 10, np.arange(2), np.arange(0), rng, 3)
+            return {name: np.isfinite(promised).all() for name, (_, promised) in found.items()}
+
+        everything = methods(())
+        assert (
+            everything["holdout_100"] and everything["corrected_100"] and everything["search_100"]
+        )
+        # 57 weeks are searched before the held-back part: 42 placebo dates. A half has 37.
+        early = methods((42,))
+        assert not early["holdout_100"] and early["search_100"] and early["corrected_100"]
+        halves = methods((37,))
+        assert not halves["corrected_100"] and halves["search_100"] and halves["holdout_100"]
+
+    @pytest.mark.parametrize("method", ["steadiest", "steady_half", "search_10000"])
+    def test_too_few_comparable_dates_leave_a_verdict_open(self, study, method):
+        script = _import_study("market_search_comparison")
+        assert script.decide(study["cells"]) == study["decision"]
+        cell = study["cells"]["iowa_sales_104w_K10_must_twfe_bm"][method]
+        for key in ("gain", "detectable", "power"):  # what summarize() leaves out
+            del cell[key]
+        decision = script.decide(study["cells"])
+        steady = decision["104w_K10_steady"]
+        if method == "search_10000":
+            assert steady == {"steadiest": None, "steady_half": None}
+            assert "search" not in decision["104w_K10_M10000"]["build"]
+        else:
+            assert steady.pop(method) is None and None not in steady.values()
+        for key in study["decision"]:
+            if not key.startswith("104w_K10"):
+                assert decision[key] == study["decision"][key]
+
     def test_figures_of_the_api_page(self, study):
         page = (REPO_ROOT / "docs" / "api" / "design.rst").read_text(encoding="utf-8")
         found = [

@@ -58,6 +58,8 @@ def simulated():
     assert "Source: SIMULATED" in text
     run(cell_with("USEFUL_LIFT = "), namespace)
     namespace["drawn"] = ["CA", "NY"] + [s for s in namespace["STATES"] if s not in ("CA", "NY")]
+    hide = cell_with("def hide_dummy_messages(").split("history = ")[0]
+    run(hide, namespace)
     run(cell_with("def compare("), namespace)
     run(cell_with("def choices("), namespace)
     return namespace
@@ -264,6 +266,39 @@ def test_steps_for_your_own_data(simulated):
     assert missing["dates"] == 0 and missing.drop("dates").isna().all()
     namespace["passes"] = lambda estimates, half_widths: np.zeros(estimates.shape[1], dtype=bool)
     assert "no list passes the check" in run(cell_with("one_draw = "), namespace)
+
+
+def test_only_rises_count_as_a_rise_found(simulated):
+    """A significant fall is a rejection too; and the hidden messages stay hidden here only."""
+    dates = [{"rejected": True, "estimate": 0.2}] * 71 + [{"rejected": True, "estimate": -0.2}] * 4
+    dates += [{"rejected": False, "estimate": 0.1}] * 14
+    check = {"rejection_rate": 0.05, "bound": 0.2}
+
+    class Result:
+        n_nan_inference, mde, size_controlled = {"twfe": [0, 0]}, {"twfe": 0.1}, {"twfe": True}
+        power_results = {"twfe": [None, type("Cell", (), {"simulation_results": dates})]}
+
+        def to_dict(self):
+            return {"size_checks": {"twfe": {"placebo_dates": check, "random_units": check}}}
+
+    namespace = dict(simulated)
+    filters = list(warnings.filters)
+    namespace["diagnose_design"] = lambda *args, **kwargs: Result()
+    assert "a rise of 15% is found at 80% of the past dates" in run(
+        cell_with("def diagnose("), namespace
+    )
+    assert warnings.filters == filters
+
+
+def test_markets_left_out_are_gone_everywhere(simulated):
+    namespace = dict(simulated)
+    source = cell_with("USEFUL_LIFT = ").replace("LEAVE_OUT = []", 'LEAVE_OUT = ["TX"]')
+    source = source.replace("CANNOT_USE = []", 'CANNOT_USE = ["FL"]')
+    run(source, namespace)
+    assert "TX" not in namespace["STATES"] and "TX" not in namespace["OPEN"]
+    panel = namespace["long_panel"](0, 20)
+    assert panel["state"].nunique() == 49 and not (panel["state"] == "TX").any()
+    assert "FL" not in namespace["OPEN"] and (panel["state"] == "FL").any()
 
 
 @pytest.mark.parametrize(
