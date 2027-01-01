@@ -46,6 +46,35 @@ jackknife leaves out the cell. (Repeated cross-sections:
 regression parameters, as ``"non_finite_regression"``.) To get an estimate,
 merge categories or leave out the covariate.
 
+**Poor overlap.** ``ipw`` and ``dr`` need comparison units that resemble the
+treated units. One warning names the cells in which at least half of the treated
+units have a covariate value below the smallest or above the largest value among
+the comparison units used (with repeated cross-sections within each of the two
+periods; with a survey design by weight). The estimate is still reported, but it
+extrapolates and may be wrong. Restricting the sample to values that both groups
+have gives the effect for those units only. Leaving out the covariate ends the
+warning, but not the problem if untreated trends depend on it. A smaller share, or a gap inside the range, gives no warning,
+so compare the covariates of the two groups yourself as well.
+
+**Missing covariates.** A cell uses the units that have a value in every
+covariate at its base period. A unit without one is left out of that cell, and
+out of the whole sample if none of its rows is complete; the other units keep
+the covariate adjustment. A value missing in a period that is no base period
+changes nothing. With ``panel=False``, and with ``allow_unbalanced_panel=True``
+(without a survey design), incomplete rows are left out instead, as in R ``did``.
+By default R leaves out a unit with any incomplete row from every cell. With a
+survey design the units left out stay in the design with zero weight. One
+warning counts them and names the cells in which no treated or no comparison
+unit is left; these are ``NaN``. The estimates are then for the treated units
+that remain, and the assumptions have to hold among the remaining units:
+parallel trends given the covariates, which can fail if units lack a covariate
+for reasons related to their outcome trends; overlap; and with repeated
+cross-sections a stable mix of cohorts and covariates over time, which can fail
+if the share of missing values changes over time in some groups more than in
+others.
+A covariate measured only once, for example at
+baseline, has to be filled into every period of its unit.
+
 **Missing outcomes.** A missing outcome is read as unobserved (input
 contract IC-03). Without a survey design, a unit with no observed outcome in
 any period (with ``panel=False``, a row whose outcome is missing) leaves the

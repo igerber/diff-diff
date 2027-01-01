@@ -16,7 +16,7 @@ Three pieces live here:
 """
 
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, Optional, Tuple
+from typing import Any, ClassVar, Dict, Iterable, Mapping, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -646,8 +646,42 @@ class JackknifeReplicates:
 #: generator started centering within strata (see
 #: ``generate_survey_multiplier_weights_batch``).
 SURVEY_MULTIPLIER_SCHEME = "survey-centered-v1"
-#: Multiplier scheme of the non-survey (unit / cluster) multiplier bootstrap.
+#: Multiplier scheme of the unit-level multiplier bootstrap (raw draws).
 PLAIN_MULTIPLIER_SCHEME = "plain"
+
+
+def balanced_cohorts(
+    effects: Mapping[Tuple[Any, Any], float],
+    balance_e: int,
+    surveyed: Iterable[Any],
+    *,
+    truncate: bool = False,
+) -> Set[Any]:
+    """Cohorts that an event study balanced at ``balance_e`` keeps.
+
+    ``effects`` has the effect of every ``(cohort, period)`` cell, ``NaN`` where it
+    is not estimable. A cohort stays if its effect ``balance_e`` after treatment is
+    finite. It also stays if that period was not surveyed and is not after the last one with an
+    effect: Callaway and Sant'Anna (2021, Eq. 3.5) ask only that ``g + e' <= T``.
+
+    ``truncate`` compares ``int(t - g)``, as ``EfficientDiD`` groups its horizons.
+    ``surveyed`` are the periods of the fit. ``effects`` can lack cells for some of them:
+    the first period, or one that a delete-one sample has no rows in.
+    """
+    periods = {t for _, t in effects}.union(surveyed)
+    estimated = {gt for gt, effect in effects.items() if np.isfinite(effect)}
+    last = max((t for _, t in estimated), default=None)
+
+    kept = set()
+    for g in {g for g, _ in estimated}:
+        anchors = {t for t in periods if (int(t - g) if truncate else t - g) == balance_e}
+        if anchors:
+            stays = any((g, t) in estimated for t in anchors)
+        else:
+            stays = min(periods) <= g + balance_e <= last
+        if stays:
+            kept.add(g)
+    return kept
 
 
 def takes_survey_multiplier_path(resolved_survey: Any) -> bool:
@@ -665,7 +699,12 @@ def takes_survey_multiplier_path(resolved_survey: Any) -> bool:
 
 
 def replay_multiplier_scheme(resolved_survey: Any) -> str:
-    """The ``multiplier_scheme`` to stamp on a fit's replay spec."""
+    """The ``multiplier_scheme`` to stamp on a fit's replay spec.
+
+    ``resolved_survey`` is the design the engine draws its multipliers for.
+    EfficientDiD passes its ``bootstrap_design``, which also covers a bare
+    ``cluster=`` and weights-only designs.
+    """
     if takes_survey_multiplier_path(resolved_survey):
         return SURVEY_MULTIPLIER_SCHEME
     return PLAIN_MULTIPLIER_SCHEME
@@ -678,8 +717,9 @@ def check_replay_multiplier_scheme(spec: Any, resolved_survey: Any, level: str) 
     multiplier path and its replay spec does not carry
     :data:`SURVEY_MULTIPLIER_SCHEME` (fits saved before the generator began
     centering within strata, including ones whose spec predates the
-    field). Non-survey and weights-only fits are unaffected: their weight
-    stream did not change.
+    field, and EfficientDiD fits with a bare ``cluster=`` or survey weights
+    only saved before they took this path). Fits on the plain path are
+    unaffected: their weight stream did not change.
     """
     if not takes_survey_multiplier_path(resolved_survey):
         return
@@ -687,8 +727,8 @@ def check_replay_multiplier_scheme(spec: Any, resolved_survey: Any, level: str) 
         return
     raise NotImplementedError(
         f"aggregate({level!r}) cannot replay this bootstrapped survey-design "
-        "fit: it was saved by an older diff-diff whose survey multiplier "
-        "bootstrap did not center the multipliers within strata, so a replay "
+        "or clustered fit: it was saved by an older diff-diff whose multiplier "
+        "bootstrap did not center the multipliers (within strata), so a replay "
         "here would pair new draws with the stored fit-time inference. Refit "
         "to enable the post-fit replay. aggregate('simple') and, where "
         "supported, aggregate('total') relay the stored inference."

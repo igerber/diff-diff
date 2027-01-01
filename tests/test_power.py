@@ -2222,6 +2222,32 @@ class TestSimulateMDE:
         assert result.power_at_mde > 0
         assert len(result.search_path) > 0
 
+    def test_power_never_reaches_target(self):
+        """Without an upper bound, mde is the largest tested effect, with its own power."""
+
+        def no_effect(n_units=40, seed=0, **_):
+            rng = np.random.default_rng(seed)
+            unit, post = np.repeat(np.arange(n_units), 2), np.tile([0, 1], n_units)
+            return pd.DataFrame(
+                {"y": rng.normal(size=2 * n_units), "treated": unit % 2, "post": post}
+            )
+
+        with pytest.warns(UserWarning, match=r"power at effect=512\.0 still below 0\.8"):
+            result = simulate_mde(
+                DifferenceInDifferences(),
+                data_generator=no_effect,
+                estimator_kwargs={"outcome": "y", "treatment": "treated", "post": "post"},
+                n_simulations=10,
+                n_units=40,
+                seed=1,
+                progress=False,
+            )
+
+        assert result.search_path[-1] == {"effect_size": result.mde, "power": result.power_at_mde}
+        assert result.mde == 512.0
+        assert [s["effect_size"] for s in result.search_path] == [0.0] + [2.0**i for i in range(10)]
+        assert result.n_steps == 11
+
     def test_unbracketed_effect_range_warns(self):
         """Tiny effect_range that cannot bracket target power warns."""
         with pytest.warns(UserWarning, match="not bracketed"):
@@ -3456,6 +3482,40 @@ class TestWithheldForAnotherReason:
                 DifferenceInDifferences(), power=0.8, n_range=(20, 24), n_simulations=2, seed=1
             )
         assert found.required_n == 20 and found.search_path[0]["power"] == 0.8
+
+    def test_mde_search_counts_withheld_fits_as_non_rejections(self):
+        """Conley fits of the 2x2 design: a negative variance is no reason to find more power."""
+
+        def generator(n_units=40, treatment_effect=1.0, seed=0, **_):
+            rng = np.random.default_rng(seed)
+            unit, post = np.repeat(np.arange(n_units), 2), np.tile([0, 1], n_units)
+            d = pd.DataFrame(dict(unit=unit, post=post, treated=(unit % 2)))
+            d["lat"] = rng.uniform(35, 45, n_units)[unit]
+            d["lon"] = rng.uniform(-100, -80, n_units)[unit]
+            d["y"] = treatment_effect * d["treated"] * post + rng.normal(size=len(d))
+            return d
+
+        estimator = DifferenceInDifferences(
+            vcov_type="conley",
+            conley_coords=("lat", "lon"),
+            conley_cutoff_km=1000.0,
+            conley_kernel="uniform",
+            conley_lag_cutoff=0,
+        )
+        kwargs = dict(
+            data_generator=generator,
+            estimator_kwargs=dict(outcome="y", treatment="treated", time="post", unit="unit"),
+            n_units=40,
+            n_simulations=40,
+            progress=False,
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            found = simulate_mde(estimator, effect_range=(50.0, 60.0), seed=1, **kwargs)
+            step_seed = int(np.random.default_rng(1).integers(0, 2**31))
+            alone = simulate_power(estimator, treatment_effect=50.0, seed=step_seed, **kwargs)
+        assert alone.power == 1.0 and alone.n_simulation_failures > 0
+        assert found.search_path[0]["power"] == alone.n_simulations / 40
 
     def test_search_counts_negative_variances_as_non_rejections(self):
         """Nine of ten Conley fits reject and one has a negative variance: 90%, not 100%."""

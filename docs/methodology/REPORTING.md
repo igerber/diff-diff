@@ -326,7 +326,8 @@ what is reconciled.
 - **Note:** The HonestDiD tiers (breakdown value below 0.5, below 1, 1 or
   more) and the "x the pre-period variation" phrasing apply to
   `method="relative_magnitude"` only, whose `M` is that multiple. A smoothness
-  `M` is in the outcome's units, and a combined `M` is both at once, so for
+  `M` is in the outcome's units, and a combined `M` is a multiple of the largest
+  pre-period second difference, for which no tiers are defined. For
   these methods the reports give the breakdown value without a tier:
   `conclusion` is `"fragile"` only when it is 0, and `"robust_to_M_<value>"`
   otherwise.
@@ -596,7 +597,7 @@ what is reconciled.
     likely have caught it."
   - `>= 0.25 and < 1.0` &rarr; `moderately_powered` &mdash; "the test
     is informative but not definitive; see the sensitivity analysis
-    below for bounded-violation guarantees."
+    below for intervals that allow for violations."
   - `>= 1.0` &rarr; `underpowered` &mdash; "the test has limited
     power &mdash; a non-rejection does not prove the assumption. See
     the HonestDiD sensitivity analysis below for a more reliable

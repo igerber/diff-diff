@@ -1884,7 +1884,7 @@ sources:
       - path: docs/methodology/REGISTRY.md
         section: "CallawaySantAnna"
         type: methodology
-        note: "Note 'comparison units that do not cover the covariates': the rule, its cutoffs and limits; short Notes under TripleDifference, LPDiD, LWDiD and ChangesInChanges point to it"
+        note: "Notes 'comparison units that do not cover the covariates' and 'treated units outside the range of the comparison units': the rules, cutoffs and limits; short Notes under TripleDifference, LPDiD, LWDiD and ChangesInChanges point to it"
       - path: docs/methodology/REGISTRY.md
         section: "ImputationDiD"
         type: methodology

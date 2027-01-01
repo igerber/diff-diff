@@ -30,6 +30,7 @@ from scipy.sparse.linalg import factorized as sparse_factorized
 from diff_diff._covariate_support import (
     EffectCoverage,
     covered_rows,
+    first_stage_coefficients,
     may_lack_directions,
     uncovered_after_effects,
 )
@@ -297,15 +298,13 @@ class _TwoStageAggregationMixin:
             y_dm = demeaned[outcome].to_numpy(dtype=np.float64)
             X_dm = demeaned[covariates].to_numpy(dtype=np.float64)
 
-            result = solve_ols(
+            delta_hat = first_stage_coefficients(
                 X_dm,
                 y_dm,
-                return_vcov=False,
-                rank_deficient_action=rank_deficient_action or self.rank_deficient_action,
-                column_names=covariates,
-                weights=w_0,
+                covariates,
+                rank_deficient_action or self.rank_deficient_action,
+                w_0,
             )
-            delta_hat = result[0]
             kept_cov_mask = np.isfinite(delta_hat)
             delta_hat_clean = np.where(np.isfinite(delta_hat), delta_hat, 0.0)
 

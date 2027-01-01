@@ -48,6 +48,7 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
+from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
 from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -956,9 +957,10 @@ class SunAbraham(BaseEstimator):
     Parameters
     ----------
     control_group : str, default="never_treated"
-        Which units to use as controls:
-        - "never_treated": Use only never-treated units (recommended)
-        - "not_yet_treated": Use never-treated and not-yet-treated units
+        Which units to use as controls. Only "never_treated" is available.
+        "not_yet_treated" raises ``ValueError``: it used to select the same
+        regression. ``CallawaySantAnna(control_group="not_yet_treated")`` and
+        ``WooldridgeDiD`` use not-yet-treated units as controls.
     anticipation : int, default=0
         Number of periods before treatment where effects may occur.
         Must be a non-negative integer; ``bool`` is rejected.
@@ -1191,11 +1193,15 @@ class SunAbraham(BaseEstimator):
         df_convention: str = "cluster",
         cohort_shares: str = "estimated",
     ):
-        if control_group not in ["never_treated", "not_yet_treated"]:
+        if control_group == "not_yet_treated":
             raise ValueError(
-                f"control_group must be 'never_treated' or 'not_yet_treated', "
-                f"got '{control_group}'"
+                "SunAbraham does not support control_group='not_yet_treated'. Earlier versions "
+                "accepted it but fitted the same regression as with 'never_treated'. Use "
+                "CallawaySantAnna(control_group='not_yet_treated') or WooldridgeDiD() to compare "
+                "with not-yet-treated units, or leave control_group out to keep the same numbers."
             )
+        if control_group != "never_treated":
+            raise ValueError(f"control_group must be 'never_treated', got {control_group!r}")
 
         validate_df_convention(df_convention)
 
@@ -1640,13 +1646,7 @@ class SunAbraham(BaseEstimator):
         else:
             cluster_var = unit
 
-        # Filter data based on control_group setting
-        if self.control_group == "never_treated":
-            # Only keep never-treated as controls
-            df_reg = df[df[nt_col] | (df[first_treat] > 0)].copy()
-        else:
-            # Keep all units (not_yet_treated will be handled by the regression)
-            df_reg = df.copy()
+        df_reg = df[df[nt_col] | (df[first_treat] > 0)].copy()
 
         # Resolve effective cluster and inject cluster-as-PSU.
         # When `cluster_var is None` (one-way HC2 explicit path), the survey
@@ -2278,7 +2278,17 @@ class SunAbraham(BaseEstimator):
             if _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
         if _withheld_reason is None and None in _negative_variance:
-            _withheld_reason = "its estimated variance is negative"
+            _withheld_reason = _NEGATIVE_VARIANCE_REASON
+        if self.vcov_type == "conley":
+            _negative = [
+                f"cohort effect (g={g}, e={e})"
+                for (g, e), j in coef_index_map.items()
+                if vcov_cohort[j, j] < 0
+                and np.isnan(cohort_ses[(g, e)])
+                and (g, e) not in _lone_cells
+            ]
+            if _negative:
+                _warn_negative_variance("SunAbraham", _negative)
 
         # Run bootstrap if requested
         bootstrap_results = None
@@ -2434,6 +2444,8 @@ class SunAbraham(BaseEstimator):
 
         self.results_._headline_se_withheld = _withheld_reason is not None
         self.results_._inference_withheld_reason = _withheld_reason
+        if _withheld_reason == _NEGATIVE_VARIANCE_REASON:
+            self.results_._withheld_for = "variance"
 
         _cells = [cell for cell in coef_index_map if np.isfinite(cohort_effects[cell])]
         _used = np.ones(len(df_reg), dtype=bool) if survey_weights is None else survey_weights > 0

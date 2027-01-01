@@ -237,14 +237,6 @@ class TestTarget:
         if backend == "plotly":  # what display and export need
             assert plot_honest_event_study(honest, backend="plotly", show=False).to_json()
 
-    def test_legend_says_that_combined_period_bounds_have_no_guarantee(self, backend):
-        surface = _surface("ordered")
-        note = "Combined method: no coverage guarantee"
-        with pytest.warns(UserWarning, match="no coverage guarantee"):
-            combined = HonestDiD(method="combined", M=0.5).fit(surface, event_study=True)
-        assert note in _drawn(combined, backend)["legend"]
-        assert note not in _drawn(HonestDiD().fit(surface, event_study=True), backend)["legend"]
-
     def test_supplied_period_bounds_are_drawn_only_there(self, backend):
         honest = _honest(_surface("ordered"))
         bounds = {"Apr": {"ci_lb": 0.5, "ci_ub": 1.5}, "Jun": {"ci_lb": 1.0, "ci_ub": np.inf}}

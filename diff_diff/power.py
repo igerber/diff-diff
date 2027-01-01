@@ -2834,7 +2834,8 @@ class SimulationMDEResults(Diagnostic):
     Attributes
     ----------
     mde : float
-        Minimum detectable effect (smallest effect achieving target power).
+        Minimum detectable effect (smallest effect achieving target power). If
+        no tested effect achieves it, the largest one tested, with a warning.
     power_at_mde : float
         Power achieved at the MDE.
     target_power : float
@@ -3019,6 +3020,12 @@ class SimulationSampleSizeResults(Diagnostic):
         return pd.DataFrame([self.to_dict()])
 
 
+def _search_step_power(step: SimulationPowerResults) -> float:
+    """Power of a search step: a study without inference does not reject."""
+    rejected = round(step.power * step.n_simulations)
+    return rejected / (step.n_simulations + step._n_withheld)
+
+
 def simulate_mde(
     estimator: Any,
     n_units: int = 100,
@@ -3107,6 +3114,14 @@ def simulate_mde(
         If every replicate of a search step fails, including replicates whose
         standard error is withheld (see :func:`simulate_power`).
 
+    Notes
+    -----
+    A replicate without inference counts as a non-rejection in the power of a search
+    step, as in :func:`simulate_sample_size`, if other replicates have inference: one
+    cluster or unit on a side, covariate slopes that are not identified, or a negative
+    estimated variance. ``simulate_power()`` leaves it out of ``power`` and counts it in
+    ``n_simulation_failures``.
+
     Examples
     --------
     >>> from diff_diff import simulate_mde, DifferenceInDifferences
@@ -3153,7 +3168,7 @@ def simulate_mde(
         step_seed = int(master_rng.integers(0, 2**31))
         with _input_boundary.covariate_level_once(level_warned):
             res = simulate_power(treatment_effect=effect, seed=step_seed, **common_kwargs)
-        pwr = float(res.power)
+        pwr = _search_step_power(res)
         search_path.append({"effect_size": effect, "power": pwr})
         if progress:
             print(f"  MDE search: effect={effect:.4f}, power={pwr:.3f}")
@@ -3214,16 +3229,18 @@ def simulate_mde(
             )
 
         hi = sigma
-        for _ in range(10):
+        for attempt in range(10):
             if _power_at(hi) >= power:
                 break
-            hi *= 2
+            if attempt < 9:
+                hi *= 2
         else:
             warnings.warn(
                 f"Could not bracket MDE (power at effect={hi} still below "
-                f"{power}). Returning best upper bound.",
+                f"{power}). Returning the largest effect tested.",
                 UserWarning,
             )
+            max_steps = 0
 
     # --- Bisect ---
     best_effect = hi
@@ -3442,9 +3459,7 @@ def simulate_sample_size(
         try:
             with _input_boundary.covariate_level_once(level_warned):
                 step = simulate_power(n_units=n, seed=step_seed, **common_kwargs)
-            # A study of this size without inference does not reject
-            rejected = round(step.power * step.n_simulations)
-            pwr = rejected / (step.n_simulations + step._n_withheld)
+            pwr = _search_step_power(step)
         except _AllWithheldError:
             # One unit on a side, or slopes that are not identified: no p-value at this n, so
             # look at larger samples.

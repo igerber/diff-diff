@@ -367,17 +367,17 @@ class TestNothingElseChanges:
 
     def test_balancing_leaves_only_a_reference_at_a_mixed_event_time(self):
         data = make_panel(noise=1.0, n=120)
-        # Missing period 5 removes cohort 4 at e=1 and makes period 4
-        # the reference for cohort 6. Balancing at e=1 drops cohort 4.
+        # Missing period 3 makes period 2 the reference for cohort 4. Balancing
+        # at e=3 drops cohort 6, for which that is period 9, after the last one.
         results = dd.CallawaySantAnna(base_period="universal", n_bootstrap=60, seed=1).fit(
-            data[data.period != 5], **STAG
+            data[data.period != 3], **STAG
         )
         mixed = results.aggregate("event_study").to_dataframe().set_index("event_time")
         assert mixed.loc[-2, "se"] > 0
 
         with warnings.catch_warnings(record=True) as record:
             warnings.simplefilter("always")
-            balanced = results.aggregate("event_study", balance_e=1)
+            balanced = results.aggregate("event_study", balance_e=3)
         assert not any("non-finite or zero bootstrap SE" in str(w.message) for w in record)
         row = balanced.to_dataframe().set_index("event_time").loc[-2]
         assert row["is_reference"] and row["att"] == 0
@@ -426,7 +426,7 @@ class TestNothingElseChanges:
         data["w"] = 1.0
         reps = []
         for r in range(6):
-            data[f"r{r}"] = 1.1
+            data[f"r{r}"] = 1.1 if r % 2 else 0.9  # 1 on average: no rescaling
             reps.append(f"r{r}")
         design = dd.SurveyDesign(
             weights="w", replicate_weights=reps, replicate_method="JK1", mse=True

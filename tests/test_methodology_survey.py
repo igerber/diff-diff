@@ -554,7 +554,8 @@ class TestReplicateVariance:
         rng = np.random.default_rng(47)
         n, R = 10, 6
         psi = rng.normal(size=n)
-        rep = rng.uniform(0.4, 1.6, size=(n, R))  # combined weights vs full=ones → ratio=rep
+        rep = rng.uniform(0.4, 1.6, size=(n, R))  # combined weights vs full=ones -> ratio=rep
+        rep = rep * (n / rep.sum(axis=0).mean())
         resolved = self._rep_resolved(rep, "BRR", mse=True)
         got, n_valid = compute_replicate_if_variance(psi, resolved)
         assert n_valid == R
@@ -563,6 +564,13 @@ class TestReplicateVariance:
         theta_reps = np.array([float(np.sum(rep[:, r] * psi)) for r in range(R)])
         expected = (1.0 / R) * float(np.sum((theta_reps - theta_full) ** 2))
         assert np.isclose(got, expected, atol=ATOL)
+        # Rescaling all replicate columns leaves the variance unchanged.
+        for c in (2.0, 0.01):
+            scaled, n_scaled = compute_replicate_if_variance(
+                psi, self._rep_resolved(rep * c, "BRR", mse=True)
+            )
+            assert n_scaled == R
+            assert np.isclose(scaled, expected, atol=ATOL)
 
     def test_jkn_per_stratum_factor(self):
         """JKn: V = sum_h ((n_h-1)/n_h) sum_{r in h} (theta_r - theta_full)^2."""
@@ -572,6 +580,7 @@ class TestReplicateVariance:
         rep_strata = np.array([0, 0, 0, 1, 1])  # stratum 0: 3 reps, stratum 1: 2 reps
         R = len(rep_strata)
         rep = rng.uniform(0.4, 1.6, size=(n, R))
+        rep = rep * (n / rep.sum(axis=0).mean())
         resolved = self._rep_resolved(rep, "JKn", mse=True, rep_strata=rep_strata)
         got, n_valid = compute_replicate_if_variance(psi, resolved)
         assert n_valid == R
@@ -583,6 +592,13 @@ class TestReplicateVariance:
             mask = rep_strata == h
             expected += ((n_h - 1) / n_h) * float(np.sum((theta_reps[mask] - theta_full) ** 2))
         assert np.isclose(got, expected, atol=ATOL)
+        # Rescaling all replicate columns leaves the variance unchanged.
+        for c in (2.0, 0.01):
+            scaled, n_scaled = compute_replicate_if_variance(
+                psi, self._rep_resolved(rep * c, "JKn", mse=True, rep_strata=rep_strata)
+            )
+            assert n_scaled == R
+            assert np.isclose(scaled, expected, atol=ATOL)
 
     def test_n_valid_below_two_returns_nan(self):
         """Fewer than 2 valid replicates → NaN variance (not estimable)."""

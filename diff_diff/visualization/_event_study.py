@@ -1394,8 +1394,7 @@ def plot_honest_event_study(
     ``honest_results.event_study_bounds`` with pointwise intervals for the
     retained post-treatment periods. A caller can also supply a mapping from
     period labels to rows with ``ci_lb`` and ``ci_ub``. The plot draws these
-    intervals at their periods in place of the scalar target. They are not simultaneous,
-    and those of ``method="combined"`` have no coverage guarantee.
+    pointwise intervals at their periods in place of the scalar target.
 
     Both backends place the periods at equal distances, in calendar order or in the
     order of ``periods``.
@@ -1570,9 +1569,6 @@ def plot_honest_event_study(
             honest_note = f"Honest CI not finite at {undrawn} period(s), not drawn"
         elif not np.isfinite(honest_ci_lower).any():
             honest_note = "No honest CI for the plotted periods"
-        if honest_results.method == "combined":
-            caveat = "Combined method: no coverage guarantee"
-            honest_note = f"{honest_note}. {caveat}" if honest_note else caveat
     else:
         target = _honest_target(honest_results, len(periods))
 

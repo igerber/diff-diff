@@ -5400,7 +5400,16 @@ class LinearRegression:
         # BLAS-dependent float rounding; without the clamp `np.sqrt` returns NaN
         # nondeterministically (passes single-threaded, fails under parallel test
         # load). The SE is then finite — 0 for a genuinely-zero variance.
-        return float(np.sqrt(max(float(self.vcov_[index, index]), 0.0)))
+        variance = float(self.vcov_[index, index])
+        if variance < 0 and self.vcov_type == "conley":
+            from diff_diff.utils import ROUNDING_SE_RTOL
+
+            # A Conley kernel can give a negative variance, which has no root. Rounding is
+            # judged as for a positive one: in units of the outcome, for this estimate alone.
+            scale, units = self._scales()
+            if np.sqrt(-variance) > ROUNDING_SE_RTOL * scale * units[index]:
+                return float("nan")
+        return float(np.sqrt(max(variance, 0.0)))
 
     def get_inference(
         self,

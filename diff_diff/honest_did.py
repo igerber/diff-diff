@@ -45,19 +45,6 @@ from diff_diff.utils import _get_critical_value, stacklevel_outside_package
 #: Opening words of the small-sample warning for smoothness intervals at M = 0.
 _SMALL_SMOOTHNESS = "HonestDiD smoothness interval at M=0: only"
 
-#: Opening words of the warning for a ``method="combined"`` fit whose two sets
-#: do not overlap (the bounds fall back to the original estimate).
-_COMBINED_FALLBACK = "HonestDiD method='combined' at M="
-
-#: Whether ``method="combined"`` fits issue the fallback warning, and the warning
-#: that their interval has no coverage guarantee (see ``_silenced``).
-_WARN_COMBINED_FALLBACK: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "_WARN_COMBINED_FALLBACK", default=True
-)
-_WARN_COMBINED_COVERAGE: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "_WARN_COMBINED_COVERAGE", default=True
-)
-
 #: Opening words of the warning that names estimates the bounds do not cover, and
 #: whether a fit issues it.
 _LEAVES_OUT = "HonestDiD leaves out"
@@ -82,14 +69,14 @@ def _silenced(*flags: contextvars.ContextVar[bool]) -> Iterator[None]:
             flag.reset(token)
 
 
-#: Points on the unit circle over which ``_rm_lf_critical_value`` averages.
+#: Points on the unit circle over which ``_hybrid_lf_critical_value`` averages.
 _UNIT_CIRCLE = np.stack([f(2.0 * np.pi * (np.arange(2048) + 0.5) / 2048) for f in (np.cos, np.sin)])
 
-#: Grid that locates the ends of the Delta^RM confidence set, and the subdivisions
-#: (each by ``_RM_REFINEMENT_POINTS - 1``) that then narrow each end.
-_RM_GRID_POINTS = 400
-_RM_REFINEMENT_POINTS = 65
-_RM_REFINEMENTS = 5
+#: Grid that locates the ends of a hybrid confidence set, and the subdivisions
+#: (each by ``_HYBRID_REFINEMENT_POINTS - 1``) that then narrow each end.
+_HYBRID_GRID_POINTS = 400
+_HYBRID_REFINEMENT_POINTS = 65
+_HYBRID_REFINEMENTS = 5
 
 
 # =============================================================================
@@ -175,25 +162,33 @@ class DeltaRM:
 @dataclass
 class DeltaSDRM:
     """
-    Combined smoothness and relative magnitudes restriction.
+    Smoothness restriction relative to the pre-period (Delta^{SDRM}).
 
-    Imposes both:
+    Post-treatment second differences are bounded by Mbar times the maximum
+    pre-treatment second difference:
 
-    1. Smoothness: :math:`|\\delta_{t+1} - 2\\delta_t + \\delta_{t-1}| \\le M`
-    2. Relative magnitudes: :math:`|\\delta_{t+1} - \\delta_t| \\le \\overline{M} \\cdot \\max_{s<0} |\\delta_{s+1} - \\delta_s|`
+    .. math::
 
-    This is more restrictive than either constraint alone.
+        |\\delta_{t+1} - 2\\delta_t + \\delta_{t-1}| \\le \\overline{M} \\cdot \\max_{s<0} |\\delta_{s+1} - 2\\delta_s + \\delta_{s-1}|
+
+    When Mbar=0, violations continue in a straight line after treatment.
+    Mbar=1 means that the trend difference can bend as much from one period to
+    the next as it did at most before treatment. This is the restriction of
+    ``HonestDiD(method="combined")``. It needs at least two pre-periods.
 
     Parameters
     ----------
     M : float
-        Maximum allowed second difference (smoothness).
+        Not part of this restriction, which has no absolute bound. Kept so that
+        existing calls work.
     Mbar : float
-        Scaling factor for maximum pre-period first difference (relative magnitudes).
+        Scaling factor for the maximum pre-period second difference.
 
     Examples
     --------
-    >>> delta = DeltaSDRM(M=0.5, Mbar=1.0)
+    >>> delta = DeltaSDRM(Mbar=1.0)
+    >>> delta.Mbar
+    1.0
     """
 
     M: float = 0.0
@@ -252,9 +247,7 @@ class HonestDiDResults(Diagnostic):
     event_study_bounds : dict or None
         Bounds by retained post-period label from ``fit(event_study=True)``.
         Each row contains ``lb``, ``ub``, ``ci_lb`` and ``ci_ub``. The intervals
-        are pointwise and provide no simultaneous coverage guarantee; those of
-        ``method="combined"`` have no coverage guarantee at all.
-        Defaults to None.
+        are pointwise. Defaults to None.
     """
 
     lb: float
@@ -343,7 +336,7 @@ class HonestDiDResults(Diagnostic):
         method_names = {
             "smoothness": "Smoothness (Delta^SD)",
             "relative_magnitude": "Relative Magnitudes (Delta^RM)",
-            "combined": "Combined (Delta^SD and Delta^RM bounds intersected)",
+            "combined": "Smoothness relative to pre-period (Delta^SDRM)",
         }
         method_display = method_names.get(self.method, self.method)
 
@@ -401,8 +394,12 @@ class HonestDiDResults(Diagnostic):
                 lines.append(
                     f"Violation curvature (second diff) bounded by {self.M:.4f} per period."
                 )
+        elif self.M == 0:
+            lines.append("Violations continue the last pre-period change in a straight line.")
         else:
-            lines.append(f"Combined smoothness (M={self.M:.2f}) and relative magnitude bounds.")
+            lines.append(
+                f"Post-treatment second differences bounded at {self.M:g}x max pre-period second difference."
+            )
 
         if self.is_significant:
             if self.ci_lb > 0:
@@ -415,9 +412,6 @@ class HonestDiDResults(Diagnostic):
         if self.event_study_bounds is not None:
             heading = f"Post-period {conf_level}% robust CIs"
             caveat = "Intervals are pointwise, not simultaneous."
-            if self.method == "combined":
-                heading = "Post-period intervals"
-                caveat = "The combined method has no coverage guarantee."
             lines.extend(["", "-" * 70, heading.center(70), "-" * 70, caveat, f"{'Period':<30} CI"])
             for period, row in self.event_study_bounds.items():
                 lines.append(f"{str(period):<30} [{row['ci_lb']:.4f}, {row['ci_ub']:.4f}]")
@@ -2228,6 +2222,36 @@ def _solve_rm_bounds_union(
     return theta - half_width, theta + half_width
 
 
+def _solve_sdrm_bounds(
+    beta_pre: np.ndarray, beta_post: np.ndarray, l_vec: np.ndarray, Mbar: float
+) -> Tuple[float, float]:
+    """
+    Identified set bounds for Delta^SDRM.
+
+    As in :func:`_solve_rm_bounds_union`, with second differences. With
+    ``delta_pre = beta_pre`` pinned each post-period second difference of delta lies
+    freely in ``[-bound, bound]``, with ``bound = Mbar`` times the largest pre-period
+    second difference. If all of them are zero, delta continues the last pre-period
+    change in a straight line, so the set is centered at the estimate minus that line.
+    It is never empty, and a point when ``bound`` is zero. Needs two pre-periods.
+    """
+    second_differences = _construct_A_sd(len(beta_pre), len(beta_post))[: len(beta_pre) - 1]
+    largest = float(np.max(np.abs(second_differences[:, : len(beta_pre)] @ beta_pre)))
+    weights = _second_difference_weights(l_vec)
+    center = float(np.dot(l_vec, beta_post) + weights[0] * beta_pre[-1])
+    half_width = Mbar * largest * float(np.sum(np.abs(weights)))
+    return center - half_width, center + half_width
+
+
+def _second_difference_weights(l_vec: np.ndarray) -> np.ndarray:
+    """Weights ``c`` with ``l'x = sum_t c_t * (second difference of x at t)``.
+
+    For a path ``x`` of post-period values that is zero up to the reference period,
+    ``t = 0, 1, ...``. A change of slope at t moves ``x_s`` by ``s - t`` for every later s.
+    """
+    return np.cumsum(np.cumsum(l_vec[::-1]))[::-1]
+
+
 def _solve_bounds_lp(
     beta_pre: np.ndarray,
     beta_post: np.ndarray,
@@ -2970,9 +2994,9 @@ def _compute_optimal_flci(
     return lb, ub
 
 
-def _rm_lf_critical_value(rows: np.ndarray, cov: np.ndarray, size: float) -> float:
+def _hybrid_lf_critical_value(rows: np.ndarray, cov: np.ndarray, size: float) -> float:
     """
-    Least-favorable critical value of the relative-magnitudes test.
+    Least-favorable critical value of the hybrid test.
 
     The ``1 - size`` quantile of ``max_k rows[k] @ w`` for ``w ~ N(0, cov)``, the
     distribution of the test statistic when every moment binds. ``w`` has two
@@ -2995,7 +3019,7 @@ def _rm_lf_critical_value(rows: np.ndarray, cov: np.ndarray, size: float) -> flo
     return top * float(optimize.brentq(excess, 0.0, 1.0 + 1e-9, xtol=1e-14))
 
 
-def _rm_accepted(
+def _hybrid_accepted(
     shift: np.ndarray,
     u: np.ndarray,
     rows: np.ndarray,
@@ -3006,7 +3030,7 @@ def _rm_accepted(
     """
     Whether the hybrid test keeps each value of ``shift = theta_hat - theta``.
 
-    One component of Delta^RM (Rambachan & Roth 2023, Section 3.2.2). The statistic
+    One component of the union (Rambachan & Roth 2023, Section 3.2.2). The statistic
     is ``t = max_k T_k`` with ``T_k = rows[k] @ (shift, u)``. The first stage
     rejects if ``t`` exceeds ``lf_cutoff``. The second compares ``t`` with a normal
     distribution truncated to ``[v_lo, v_up]``, the values of ``t`` for which row
@@ -3033,7 +3057,7 @@ def _rm_accepted(
     return (t <= 0.0) | ((t <= lf_cutoff) & ~(p_value < size))
 
 
-def _rm_component_interval(
+def _hybrid_component_interval(
     rows: np.ndarray,
     cov: np.ndarray,
     u: float,
@@ -3049,7 +3073,7 @@ def _rm_component_interval(
     here are those of the smallest interval that contains them, so filling the gaps
     can only add coverage.
     """
-    lf_cutoff = _rm_lf_critical_value(rows, cov, kappa)
+    lf_cutoff = _hybrid_lf_critical_value(rows, cov, kappa)
     # The first stage alone bounds the kept values: rows 0 and 1 rise and fall in
     # theta_hat - theta, the others do not depend on it
     if np.max(rows[2:, 1] * u) > lf_cutoff:
@@ -3063,7 +3087,7 @@ def _rm_component_interval(
     size = (alpha - kappa) / (1.0 - kappa)
 
     def accepted(shift: np.ndarray) -> np.ndarray:
-        return _rm_accepted(shift, np.full(len(shift), u), rows, row_cov, lf_cutoff, size)
+        return _hybrid_accepted(shift, np.full(len(shift), u), rows, row_cov, lf_cutoff, size)
 
     # Next to a point where two rows are equal and largest the conditional test keeps the
     # value, however narrow the kept range is, so those points join the grid
@@ -3072,7 +3096,7 @@ def _rm_component_interval(
         ties = np.subtract.outer(levels, levels) / np.subtract.outer(slopes, slopes).T
     ties = ties[np.isfinite(ties)]
     ties = np.concatenate([ties - 1e-9 * (high - low), ties + 1e-9 * (high - low)])
-    points = np.linspace(low, high, _RM_GRID_POINTS)
+    points = np.linspace(low, high, _HYBRID_GRID_POINTS)
     points = np.unique(np.concatenate([points, ties[(ties > low) & (ties < high)]]))
     kept = np.flatnonzero(accepted(points))
     if kept.size == 0:
@@ -3086,8 +3110,8 @@ def _rm_component_interval(
             ends.append(a)
             continue
         b = points[outside]
-        for _ in range(_RM_REFINEMENTS):
-            steps = np.linspace(a, b, _RM_REFINEMENT_POINTS)
+        for _ in range(_HYBRID_REFINEMENTS):
+            steps = np.linspace(a, b, _HYBRID_REFINEMENT_POINTS)
             last = int(np.flatnonzero(accepted(steps[:-1])).max(initial=0))
             a, b = steps[last], steps[last + 1]
         ends.append(a)
@@ -3106,39 +3130,125 @@ def _rm_confidence_set(
     """
     Conditional least-favorable hybrid confidence set for Delta^RM.
 
+    The steps of :func:`_hybrid_confidence_set` are first differences, and
+    ``l'beta_post`` is the sum of the post-period ones weighted by the sums of
+    ``l_vec`` from each period on. ``sigma`` is the covariance matrix of the pre-
+    and post-period coefficients, in that order.
+    """
+    num_pre, num_post = len(beta_pre), len(beta_post)
+    # Loadings of the first differences on the coefficients (delta_0 = 0)
+    pre_steps = np.eye(num_pre, num_pre + num_post, k=1) - np.eye(num_pre, num_pre + num_post)
+    pre_steps[-1, num_pre] = 0.0
+    post_steps = np.eye(num_post, num_pre + num_post, k=num_pre)
+    post_steps -= np.eye(num_post, num_pre + num_post, k=num_pre - 1)
+    post_steps[0, num_pre - 1] = 0.0
+    return _hybrid_confidence_set(
+        pre_steps[:, :num_pre] @ beta_pre,
+        float(np.dot(l_vec, beta_post)),
+        sigma,
+        pre_steps,
+        np.concatenate([np.zeros(num_pre), l_vec]),
+        post_steps,
+        np.cumsum(l_vec[::-1])[::-1],
+        Mbar,
+        alpha,
+        df,
+    )
+
+
+def _sdrm_confidence_set(
+    beta_pre: np.ndarray,
+    beta_post: np.ndarray,
+    sigma: np.ndarray,
+    l_vec: np.ndarray,
+    Mbar: float,
+    alpha: float = 0.05,
+    df: Optional[float] = None,
+) -> Tuple[float, float]:
+    """
+    Conditional least-favorable hybrid confidence set for Delta^SDRM.
+
+    The steps of :func:`_hybrid_confidence_set` are second differences. Their weighted
+    sum over the post-period, with :func:`_second_difference_weights`, is the estimate
+    minus the straight line through the last pre-period coefficient and the reference
+    period, so the set is centered there. Needs two pre-periods.
+    """
+    num_pre, num_post = len(beta_pre), len(beta_post)
+    steps = _construct_A_sd(num_pre, num_post)
+    pre_steps, post_steps = steps[: num_pre - 1], steps[num_pre - 1 :]
+    weights = _second_difference_weights(l_vec)
+    loading = np.concatenate([np.zeros(num_pre), l_vec])
+    loading[num_pre - 1] = weights[0]
+    return _hybrid_confidence_set(
+        pre_steps[:, :num_pre] @ beta_pre,
+        float(np.dot(l_vec, beta_post) + weights[0] * beta_pre[-1]),
+        sigma,
+        pre_steps,
+        loading,
+        post_steps,
+        weights,
+        Mbar,
+        alpha,
+        df,
+    )
+
+
+def _hybrid_confidence_set(
+    pre_values: np.ndarray,
+    estimate: float,
+    sigma: np.ndarray,
+    pre_steps: np.ndarray,
+    loading: np.ndarray,
+    post_steps: np.ndarray,
+    step_weights: np.ndarray,
+    Mbar: float,
+    alpha: float,
+    df: Optional[float],
+) -> Tuple[float, float]:
+    """
+    Conditional least-favorable hybrid confidence set for a relative restriction.
+
     Rambachan & Roth (2023), Sections 3.2.1-3.2.2, based on Andrews, Roth & Pakes
-    (2023). Delta^RM is a union of components, one per location and sign of the
-    largest pre-period first difference ``u``. Within a component each post-period
-    first difference of ``delta`` lies in ``[-Mbar * u, Mbar * u]``, which gives two
+    (2023). The restriction bounds every post-period step of ``delta`` by ``Mbar`` times
+    the largest pre-period step; a step is a first difference under Delta^RM and a
+    second difference under Delta^SDRM. It is a union of components, one per location
+    and sign of the largest pre-period step ``u``. Within a component each post-period
+    step of ``delta`` lies in ``[-Mbar * u, Mbar * u]``, which gives two
     moment inequalities per post-period. The hybrid test (first stage of size
     ``kappa = alpha / 10``) is inverted for each component, and the result is the
     smallest interval that contains the union.
 
     **Test statistic.** Eq. (14) is a linear program over the nuisance parameters,
-    the post-period effects with ``l'tau = theta`` held fixed. In first differences
+    the post-period effects with ``l'tau = theta`` held fixed. Written in steps,
     its dual has ``num_post + 2`` vertices, known in closed form. With ``c_t`` the
-    sum of ``l_vec`` from period t on, ``C = sum |c_t|``, and ``su_t`` and ``sl_t``
-    the standard deviations of the upper and lower moment of period t, they are
+    weight of the step of period t in ``l'tau``, ``C = sum |c_t|``, and ``su_t`` and
+    ``sl_t`` the standard deviations of the upper and lower moment of period t, they are
 
     - ``(theta_hat - theta - Mbar * C * u) / N+``, all steps at their upper limit;
     - ``(theta - theta_hat - Mbar * C * u) / N-``, all steps at their lower limit;
     - ``-2 * Mbar * u / (su_t + sl_t)``, one per period: the limits have to satisfy
       ``u >= 0``;
 
-    where ``N+`` sums ``|c_t|`` times ``su_t`` if ``c_t > 0`` and ``sl_t`` otherwise,
-    and ``N-`` the other way round. Everything the test needs is therefore a function
-    of the pair ``(theta_hat, u)``.
+    where ``theta_hat`` is the weighted sum of the post-period steps of the
+    coefficients, ``N+`` sums ``|c_t|`` times ``su_t`` if ``c_t > 0`` and ``sl_t``
+    otherwise, and ``N-`` the other way round. Everything the test needs is therefore
+    a function of the pair ``(theta_hat, u)``.
 
     Parameters
     ----------
-    beta_pre, beta_post : np.ndarray
-        Pre- and post-period coefficients.
+    pre_values : np.ndarray
+        Pre-period steps of the coefficients.
+    estimate : float
+        ``theta_hat``.
     sigma : np.ndarray
         Covariance matrix of the pre- and post-period coefficients, in that order.
-    l_vec : np.ndarray
-        Weighting vector.
+    pre_steps, loading, post_steps : np.ndarray
+        Loadings of ``pre_values``, ``estimate`` and the post-period steps on the
+        coefficients. Rows of ``pre_steps`` and ``post_steps`` are steps.
+    step_weights : np.ndarray
+        ``c_t``, one per post-period.
     Mbar : float
-        Relative magnitudes scaling factor.
+        Scaling factor of the restriction.
     alpha : float
         Significance level.
     df : float, optional
@@ -3151,13 +3261,11 @@ def _rm_confidence_set(
     ci_lb, ci_ub : float
         Ends of the confidence set.
     """
-    num_pre, num_post = len(beta_pre), len(beta_post)
-    theta_hat = float(np.dot(l_vec, beta_post))
-    theta_loading = np.concatenate([np.zeros(num_pre), l_vec])
-    se = float(np.sqrt(theta_loading @ sigma @ theta_loading))
+    num_post = len(post_steps)
+    se = float(np.sqrt(loading @ sigma @ loading))
     if Mbar == 0:
-        # Parallel trends after treatment: the test is the two-sided z (or t) test
-        return _compute_flci(theta_hat, theta_hat, se, alpha, df=df)
+        # Post-period steps of delta are zero: the test is the two-sided z (or t) test
+        return _compute_flci(estimate, estimate, se, alpha, df=df)
     if se <= 0:
         raise ValueError(f"Standard error must be positive, got se={se}")
     if df is not None:
@@ -3168,17 +3276,9 @@ def _rm_confidence_set(
 
     kappa = alpha / 10.0
     sd_floor = float(np.sqrt(np.max(np.diag(sigma))))
-    step_weights = np.cumsum(l_vec[::-1])[::-1]
     up_weights = np.maximum(step_weights, 0.0)
     down_weights = np.maximum(-step_weights, 0.0)
     reach = Mbar * float(np.sum(np.abs(step_weights)))
-
-    # Loadings of the first differences on the coefficients (delta_0 = 0)
-    pre_steps = np.eye(num_pre, num_pre + num_post, k=1) - np.eye(num_pre, num_pre + num_post)
-    pre_steps[-1, num_pre] = 0.0
-    post_steps = np.eye(num_post, num_pre + num_post, k=num_pre)
-    post_steps -= np.eye(num_post, num_pre + num_post, k=num_pre - 1)
-    post_steps[0, num_pre - 1] = 0.0
 
     def moment_sd(loadings: np.ndarray) -> np.ndarray:
         sd = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", loadings, sigma, loadings), 0.0))
@@ -3189,11 +3289,11 @@ def _rm_confidence_set(
     # A component with a large u covers those with a small one in most cases, so
     # starting there lets the first-stage bounds rule the others out
     components = [
-        (float(sign * (step[:num_pre] @ beta_pre)), sign * step)
-        for step in pre_steps
+        (float(sign * value), sign * step)
+        for value, step in zip(pre_values, pre_steps)
         for sign in (1.0, -1.0)
     ]
-    ci_lb = ci_ub = theta_hat
+    ci_lb = ci_ub = estimate
     for u, u_loading in sorted(components, key=lambda component: -component[0]):
         sd_upper = moment_sd(post_steps - Mbar * u_loading)
         sd_lower = moment_sd(-post_steps - Mbar * u_loading)
@@ -3206,12 +3306,12 @@ def _rm_confidence_set(
                 np.column_stack([np.zeros(num_post), -2.0 * Mbar / (sd_upper + sd_lower)]),
             ]
         )
-        pair = np.vstack([theta_loading, u_loading])
-        covered = (theta_hat - ci_ub, theta_hat - ci_lb)
-        kept = _rm_component_interval(rows, pair @ sigma @ pair.T, u, alpha, kappa, covered)
+        pair = np.vstack([loading, u_loading])
+        covered = (estimate - ci_ub, estimate - ci_lb)
+        kept = _hybrid_component_interval(rows, pair @ sigma @ pair.T, u, alpha, kappa, covered)
         if kept is not None:
-            ci_lb = min(ci_lb, theta_hat - kept[1])
-            ci_ub = max(ci_ub, theta_hat - kept[0])
+            ci_lb = min(ci_lb, estimate - kept[1])
+            ci_ub = max(ci_ub, estimate - kept[0])
     return ci_lb, ci_ub
 
 
@@ -3234,20 +3334,18 @@ class HonestDiD(BaseEstimator):
 
         - "smoothness": Bounds on second differences of trend violations (Delta^SD)
         - "relative_magnitude": Post first differences <= M * max pre first difference (Delta^RM)
-        - "combined": The intersection of the smoothness and relative-magnitudes
-          bounds, computed separately at the same M. This is not the paper's
-          Delta^SDRM, which bounds second differences relative to the largest
-          pre-period second difference. When both sets are finite and do not
-          overlap, the bounds fall back to the original estimate, with a
-          warning; ``summary()`` does not yet flag that fallback.
+        - "combined": Post second differences <= M * max pre second difference
+          (Delta^SDRM). At ``M = 0`` violations continue the last pre-period
+          change in a straight line. Needs at least two pre-periods.
     M : float, optional
         Restriction parameter. Interpretation depends on method:
 
         - smoothness: Max second difference, in units of the outcome per step
           between periods (per wave for a survey held every two years, not per year)
         - relative_magnitude: Scaling factor for max pre-period first difference
+        - combined: Scaling factor for max pre-period second difference
 
-        Default is 1.0 for relative_magnitude, 0.0 for smoothness.
+        Default is 1.0 for relative_magnitude, 0.0 for smoothness and combined.
         At ``M = 0`` the smoothness interval excludes zero too often on small
         samples: ``fit`` warns when fewer than 10 treated (or comparison)
         units or clusters per pre-period stand behind a coefficient.
@@ -3351,9 +3449,7 @@ class HonestDiD(BaseEstimator):
             Override the M parameter for this fit.
         event_study : bool, default=False
             Also compute bounds and a pointwise interval for each retained
-            post-treatment period. The scalar target is unchanged. As for the
-            target, the intervals of ``method="combined"`` have no coverage
-            guarantee.
+            post-treatment period. The scalar target is unchanged.
 
         Returns
         -------
@@ -3433,8 +3529,10 @@ class HonestDiD(BaseEstimator):
             support = getattr(results, SUPPORT_ATTR, None)
             few = too_few_for(support, used, num_pre)
             if few is not None and support is not None:
-                low = [e for e in used if too_few_for(support, [e], num_pre) is not None]
-                where = f" The coefficients are at {low}." if event_study else ""
+                where = ""
+                if event_study:
+                    low = [e for e in used if too_few_for(support, [e], num_pre) is not None]
+                    where = f" The coefficients are at {low}."
                 warnings.warn(
                     f"{_SMALL_SMOOTHNESS} {few} treated or comparison {support.kind} "
                     f"stand behind one of the event-study coefficients, for {num_pre} "
@@ -3461,37 +3559,17 @@ class HonestDiD(BaseEstimator):
             results=results,
             df=df_survey,
         )
-        fallback_messages: Optional[List[str]] = [] if event_study else None
-        lb, ub, ci_lb, ci_ub = compute_bounds(l_vec, fallback_messages=fallback_messages)
+        lb, ub, ci_lb, ci_ub = compute_bounds(l_vec)
 
         event_study_bounds = None
-        if fallback_messages is not None:
-            target_fallback = bool(fallback_messages)
-            fallback_periods = []
+        if event_study:
             event_study_bounds = {}
-            with _silenced(_WARN_COMBINED_COVERAGE):
-                for k, period in enumerate(post_periods):
-                    selector = np.zeros(num_post)
-                    selector[k] = 1.0
-                    n_fallbacks = len(fallback_messages)
-                    period_bounds = compute_bounds(selector, fallback_messages=fallback_messages)
-                    if len(fallback_messages) > n_fallbacks:
-                        fallback_periods.append(period)
-                    event_study_bounds[period] = dict(
-                        zip(("lb", "ub", "ci_lb", "ci_ub"), map(float, period_bounds))
-                    )
-
-            if fallback_messages:
-                message = fallback_messages[0]
-                if fallback_periods:
-                    detail = (
-                        "the scalar target" if target_fallback else f"period {fallback_periods[0]}"
-                    )
-                    message += (
-                        f" The bounds above are for {detail}. "
-                        f"The fallback applies at post-periods {fallback_periods}."
-                    )
-                warnings.warn(message, UserWarning, stacklevel=2)
+            for k, period in enumerate(post_periods):
+                selector = np.zeros(num_post)
+                selector[k] = 1.0
+                event_study_bounds[period] = dict(
+                    zip(("lb", "ub", "ci_lb", "ci_ub"), map(float, compute_bounds(selector)))
+                )
 
         # Extract survey_metadata for storage on results
         survey_metadata = getattr(results, "survey_metadata", None)
@@ -3506,7 +3584,7 @@ class HonestDiD(BaseEstimator):
             original_estimate=original_estimate,
             original_se=original_se,
             alpha=self.alpha,
-            ci_method="C-LF" if self.method == "relative_magnitude" else "FLCI",
+            ci_method="FLCI" if self.method == "smoothness" else "C-LF",
             target_label=target_label,
             pre_periods_used=list(pre_periods),
             post_periods_used=list(post_periods),
@@ -3531,7 +3609,6 @@ class HonestDiD(BaseEstimator):
         pre_periods: List,
         results: Any,
         df: Optional[float],
-        fallback_messages: Optional[List[str]],
     ) -> Tuple[float, float, float, float]:
         """Compute the configured bounds for one target on the extracted event study."""
         if self.method == "smoothness":
@@ -3562,20 +3639,7 @@ class HonestDiD(BaseEstimator):
                 df=df,
             )
 
-        return self._compute_combined_bounds(
-            beta_pre,
-            beta_post,
-            sigma,
-            sigma_post,
-            l_vec,
-            num_pre,
-            num_post,
-            M,
-            pre_periods,
-            results,
-            df=df,
-            fallback_messages=fallback_messages,
-        )
+        return self._compute_combined_bounds(beta_pre, beta_post, sigma, l_vec, M, df=df)
 
     def _compute_smoothness_bounds(
         self,
@@ -3673,75 +3737,28 @@ class HonestDiD(BaseEstimator):
         beta_pre: np.ndarray,
         beta_post: np.ndarray,
         sigma_full: np.ndarray,
-        sigma_post: np.ndarray,
         l_vec: np.ndarray,
-        num_pre: int,
-        num_post: int,
-        M: float,
-        pre_periods: List,
-        results: Any,
+        Mbar: float,
         df: Optional[float] = None,
-        fallback_messages: Optional[List[str]] = None,
     ) -> Tuple[float, float, float, float]:
-        """Compute bounds under combined smoothness + RM restriction."""
-        import warnings
+        """Compute bounds under Delta^SDRM (Rambachan & Roth 2023, Section 2.4.5).
 
-        if _WARN_COMBINED_COVERAGE.get():
-            warnings.warn(
-                "HonestDiD method='combined' intersects the smoothness and "
-                "relative-magnitudes bounds, each computed separately at the same M, "
-                "and widens the intersection by a naive FLCI. This is a library "
-                "construction, not the paper's Delta^SDRM restriction, and its "
-                "interval has no coverage guarantee. Consider method='smoothness' "
-                "or method='relative_magnitude' separately.",
-                UserWarning,
-                stacklevel=4,
+        Post-treatment second differences are bounded by ``Mbar`` times the largest
+        pre-treatment second difference. The confidence interval is the hybrid set that
+        :meth:`_compute_rm_bounds` uses; see :func:`_sdrm_confidence_set`.
+        """
+        if len(beta_pre) < 2:
+            raise ValueError(
+                "HonestDiD method='combined' needs at least two pre-periods besides the "
+                f"reference period, got {len(beta_pre)}: it bounds the post-treatment "
+                "changes of slope by the largest one before treatment, and a single "
+                "pre-period has no change of slope. Use method='relative_magnitude' or "
+                "method='smoothness'."
             )
-        # Get smoothness bounds
-        lb_sd, ub_sd, _, _ = self._compute_smoothness_bounds(
-            beta_pre,
-            beta_post,
-            sigma_full,
-            sigma_post,
-            l_vec,
-            num_pre,
-            num_post,
-            M,
-            df=df,
+        lb, ub = _solve_sdrm_bounds(beta_pre, beta_post, l_vec, Mbar)
+        ci_lb, ci_ub = _sdrm_confidence_set(
+            beta_pre, beta_post, sigma_full, l_vec, Mbar, self.alpha, df=df
         )
-
-        # Get RM bounds (use M as Mbar for combined)
-        lb_rm, ub_rm = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, M)
-
-        # Combined bounds are intersection
-        lb = max(lb_sd, lb_rm)
-        ub = min(ub_sd, ub_rm)
-
-        # If the two sets do not overlap, no violation satisfies both
-        # restrictions; the library reports the original estimate instead
-        # (a fallback, not point identification) and says so.
-        if lb > ub:
-            theta = np.dot(l_vec, beta_post)
-            if _WARN_COMBINED_FALLBACK.get():
-                message = (
-                    f"{_COMBINED_FALLBACK}{M:.4g}: the smoothness bounds "
-                    f"[{lb_sd:.4g}, {ub_sd:.4g}] and the relative-magnitudes bounds "
-                    f"[{lb_rm:.4g}, {ub_rm:.4g}] do not overlap, so no violation path "
-                    "that matches the estimated pre-treatment coefficients satisfies "
-                    "both restrictions at this M. The reported bounds are "
-                    f"the original estimate, {theta:.4g}, as a fallback; they do not "
-                    "mean the effect is point identified."
-                )
-                if fallback_messages is None:
-                    warnings.warn(message, UserWarning, stacklevel=4)
-                else:
-                    fallback_messages.append(message)
-            lb = ub = theta
-
-        # Compute FLCI on combined bounds
-        se = np.sqrt(l_vec @ sigma_post @ l_vec)
-        ci_lb, ci_ub = _compute_flci(lb, ub, se, self.alpha, df=df)
-
         return lb, ub, ci_lb, ci_ub
 
     def _estimate_max_pre_violation(self, results: Any, pre_periods: List) -> float:
@@ -3821,7 +3838,7 @@ class HonestDiD(BaseEstimator):
 
             for M in M_values:
                 # These warnings are the same at every M: issue them once
-                with _silenced(*([_WARN_COMBINED_COVERAGE, _WARN_LEAVES_OUT] if ci_list else [])):
+                with _silenced(*([_WARN_LEAVES_OUT] if ci_list else [])):
                     result = self.fit(results, M=M)
                 bounds_list.append((result.lb, result.ub))
                 ci_list.append((result.ci_lb, result.ci_ub))
@@ -3829,7 +3846,7 @@ class HonestDiD(BaseEstimator):
                     first_result = result
 
             if first_result is None:
-                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE, _WARN_LEAVES_OUT):
+                with _silenced(_WARN_LEAVES_OUT):
                     first_result = self.fit(results, M=0)
 
             # Find breakdown value
@@ -3943,10 +3960,8 @@ class HonestDiD(BaseEstimator):
         TypeError
             If ``results`` is not a design diagnosis or a placebo event study.
         ValueError
-            If ``method="combined"`` (a library construction the paper does
-            not study, so no planned number is reported for it), if an argument is
-            invalid, if the placebo event study does not carry its draws, if
-            this analysis could not be computed on any draw, or, with
+            If an argument is invalid, if the placebo event study does not carry
+            its draws, if this analysis could not be computed on any draw, or, with
             declared treated units, if the candidate failed the random-units
             or placebo-date check of the diagnosis (the message names the
             check and its cause), or if ``alpha`` is 1/3 or more (the
@@ -3955,9 +3970,11 @@ class HonestDiD(BaseEstimator):
         Notes
         -----
         Under random assignment these are powers when parallel trends hold in
-        the placebo draws; under ``method="smoothness"`` a linear difference
-        in trends between treated and never-treated units does not change
-        them. With declared treated units the placebo dates keep the declared
+        the placebo draws; under ``method="smoothness"`` and
+        ``method="combined"`` a linear difference in trends between treated
+        and never-treated units does not change them, if all coefficients are
+        measured from one reference period (``base_period="universal"`` for
+        ``CallawaySantAnna``). With declared treated units the placebo dates keep the declared
         set's own historical trend difference from its controls (even when
         both size checks pass), and under ``method="relative_magnitude"`` that
         difference enters the bound. Effects that differ
@@ -4006,14 +4023,6 @@ class HonestDiD(BaseEstimator):
                         f"declared treated units, got HonestDiD(alpha={self.alpha:g}): "
                         f"{alpha_problem}."
                     )
-            if self.method == "combined":
-                raise ValueError(
-                    "power_by_M does not plan method='combined': it intersects the "
-                    "smoothness and relative-magnitudes bounds, a library construction "
-                    "that Rambachan & Roth (2023) do not study, so its interval has no "
-                    "coverage guarantee. Plan method='smoothness' or "
-                    "method='relative_magnitude'."
-                )
             if M_grid is None:
                 M_grid = _default_M_grid(self.method)
             try:
@@ -4144,8 +4153,7 @@ class HonestDiD(BaseEstimator):
         it ends after a fixed number of steps, with a warning. The search steps
         up from M=0 by a constant factor and bisects the first step that ends
         without the M=0 verdict. A change of sign is a loss: a smoothness
-        interval crossed zero in between, and a combined one jumped over it
-        where the fallback for non-overlapping sets ends. Smoothness takes
+        interval crossed zero in between. Smoothness takes
         smaller steps, because its interval's center moves with M and
         significance can come back. ``grid`` holds ``(M, interval)`` pairs
         already fitted.
@@ -4157,7 +4165,7 @@ class HonestDiD(BaseEstimator):
 
         def keeps(M: float) -> bool:
             if M not in known:
-                with _silenced(_WARN_COMBINED_FALLBACK, _WARN_COMBINED_COVERAGE, _WARN_LEAVES_OUT):
+                with _silenced(_WARN_LEAVES_OUT):
                     fitted = self.fit(results, M=M)
                 known[M] = side((fitted.ci_lb, fitted.ci_ub))
             return known[M] == start
@@ -4172,7 +4180,7 @@ class HonestDiD(BaseEstimator):
             weight = 1.0 if self.l_vec is None else np.sum(np.abs(self.l_vec))
             step = 0.05 * (at_zero.ci_width or at_zero.original_se) / weight
             factor, n_steps = 1.5, 150
-        else:  # M is a multiple of the largest pre-treatment change
+        else:  # M is a multiple of the largest pre-treatment step
             step, factor, n_steps = 0.05, 4.0, 25
         capped = upper is None
         end = step * factor**n_steps if upper is None else upper
@@ -4210,10 +4218,9 @@ class HonestDiD(BaseEstimator):
         """
         Find the breakdown value directly using binary search.
 
-        The breakdown value is the smallest M where the robust confidence
-        interval loses the significance or sign it has at M = 0. It then
-        includes zero, except that a ``method="combined"`` interval can jump
-        from one side of zero to the other. For ``method="smoothness"`` M is
+        The breakdown value is the first M found by the search where the robust
+        confidence interval loses the significance or sign it has at M = 0. It then
+        includes zero. For ``method="smoothness"`` M is
         in the outcome's units, so rescaling the outcome rescales it.
 
         The search steps up from M = 0 and bisects the first step that ends
@@ -4244,13 +4251,10 @@ class HonestDiD(BaseEstimator):
             Breakdown value. ``0.0`` if the interval already includes zero (or
             is undefined) at M = 0. ``None``, with a ``UserWarning`` that
             names the largest M searched, if the breakdown value was not
-            reached. That includes an interval that does not widen with M,
-            as when every estimated pre-treatment change is exactly zero
-            under ``method="combined"``.
+            reached.
         """
         with _user_helper("HonestDiD.breakdown_value", locals()) as record:
-            with _silenced(_WARN_COMBINED_FALLBACK):
-                at_zero = self.fit(results, M=0)
+            at_zero = self.fit(results, M=0)
             if tol is None:
                 tol = 0.01
                 if self.method == "smoothness":  # M is in the outcome's units
@@ -4372,8 +4376,7 @@ def compute_honest_did(
         default), pass ``np.array([1, 0, ..., 0])``.
     event_study : bool, default=False
         Also compute bounds and a pointwise interval for each retained
-        post-treatment period. Those of ``method="combined"`` have no coverage
-        guarantee.
+        post-treatment period.
 
     Returns
     -------

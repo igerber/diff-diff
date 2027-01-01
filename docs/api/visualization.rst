@@ -103,8 +103,7 @@ Event study plot with the standard confidence interval of each period. By defaul
 shows the robust confidence interval of the ``HonestDiD`` fit once, beside the periods,
 at its target: the average post-treatment effect unless ``l_vec`` says otherwise. After
 ``HonestDiD.fit(..., event_study=True)`` it draws the finite robust interval of each
-post-period at that period instead. These are pointwise, not simultaneous, and those of
-``method="combined"`` have no coverage guarantee.
+post-period at that period instead. These are pointwise intervals.
 
 .. autofunction:: diff_diff.plot_honest_event_study
 

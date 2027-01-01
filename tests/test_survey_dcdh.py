@@ -1314,6 +1314,7 @@ class TestSurveyDeltaInference:
         rng = np.random.default_rng(5)
         rep_df = df_.copy()
         factors = rng.uniform(0.5, 1.5, size=(len(rep_df), R))
+        factors = factors * (len(rep_df) / factors.sum(axis=0).mean())
         for r in range(R):
             rep_df[f"rep{r}"] = factors[:, r]
         with pytest.MonkeyPatch.context() as mp:
@@ -3475,7 +3476,8 @@ class TestCrossingCellsSurvey:
     def _replicate_design(data, n_replicates=20):
         rng = np.random.default_rng(5)
         names = [f"r{k}" for k in range(n_replicates)]
-        factors = rng.choice([0.5, 1.5], size=(data["group"].nunique(), n_replicates))
+        base = np.tile([0.5, 1.5], (data["group"].nunique(), n_replicates // 2))
+        factors = rng.permuted(base, axis=1)
         columns = data["pw"].to_numpy()[:, None] * factors[data["group"].to_numpy()]
         data = data.join(pd.DataFrame(columns, columns=names, index=data.index))
         return data, SurveyDesign(
