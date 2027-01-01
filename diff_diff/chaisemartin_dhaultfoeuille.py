@@ -6442,12 +6442,16 @@ class _Slopes:
         total = np.zeros((len(pair), self.q.shape[1]))
         np.add.at(total, cell, self.q)
         self.moved = self.q + (total * weight[:, None])[cell]
+        # One matrix per unit in the regression; without any other unit the slopes stay.
+        self.present, self.row = np.unique(self.unit, return_inverse=True)
         k = self.q.shape[1]
-        cross = np.zeros((n_units, k, k))
-        np.add.at(cross, self.unit, self.moved[:, :, None] * self.q[:, None, :])
+        cross = np.zeros((len(self.present), k, k))
+        np.add.at(cross, self.row, self.moved[:, :, None] * self.q[:, None, :])
         values, vectors = np.linalg.eigh(np.eye(k) - cross)
-        self.large = values.min(axis=1, initial=1.0) < 0.5
-        inverse = np.where(self.large[:, None], 0.0, 1.0 / np.where(values < 0.5, 1.0, values))
+        large = values.min(axis=1, initial=1.0) < 0.5
+        self.large = np.zeros(n_units, dtype=bool)
+        self.large[self.present] = large
+        inverse = np.where(large[:, None], 0.0, 1.0 / np.where(values < 0.5, 1.0, values))
         self.inverse = (vectors * inverse[:, None, :]) @ vectors.transpose(0, 2, 1)
         n_obs = len(self.g) - np.bincount(self.unit, minlength=n_units)
         lost_fe = np.bincount(pair[others == 0] // n_fe, minlength=n_units)
@@ -6621,8 +6625,9 @@ class _UnitDeletion:
                 x[s.members] = s.x[:, :, k]
                 load[:, k] = apply(x)
             reach = np.einsum("gt,gtk->k", total[s.members], s.x) / size - load
-            step = (s.inverse @ (reach * (exists & ~s.gone)[:, None])[:, :, None])[:, :, 0]
-            change = (s.moved * step[s.unit]).sum(axis=1)
+            reach = (reach * (exists & ~s.gone)[:, None])[s.present]
+            step = (s.inverse @ reach[:, :, None])[:, :, 0]
+            change = (s.moved * step[s.row]).sum(axis=1)
             scores -= np.bincount(s.unit, change * s.residual, minlength=n_units)
             slope_part[s.g, s.t] -= change
             slope_part[s.g, s.t - 1] += change
