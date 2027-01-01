@@ -631,10 +631,9 @@ def _handle_sa(results: Any):
             code=(
                 "# Re-estimate with one more anticipation period:\n"
                 f"# sa_alt = SunAbraham(anticipation={anticipation + 1})\n"
-                "# Or with other comparison units. Compare leads only on a balanced panel: with\n"
-                "# missing rows, the two estimators can use different reference periods.\n"
+                "# Or with other comparison units; compare the effects at event times 0 and later:\n"
                 "# cs_alt = CallawaySantAnna(control_group='not_yet_treated',\n"
-                f"#                           anticipation={anticipation}, base_period='universal')"
+                f"#                           anticipation={anticipation})"
             ),
             priority="medium",
             # DR's sensitivity section runs HonestDiD, not specification

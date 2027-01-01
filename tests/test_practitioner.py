@@ -389,7 +389,7 @@ class TestResultTypeDispatch:
 
     @pytest.mark.parametrize("anticipation", [0, 1])
     def test_sa_comparison_example(self, anticipation):
-        """The advised fits run, and on a balanced panel the comparison shares its reference."""
+        """The advised fits run, and both report the effects that the advice compares."""
         data = generate_staggered_data(n_units=90, n_periods=8, seed=3)
         columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
         fit = SunAbraham(anticipation=anticipation).fit(data, **columns)
@@ -403,9 +403,14 @@ class TestResultTypeDispatch:
         assert made["sa_alt"].anticipation == anticipation + 1
         other = made["cs_alt"].fit(data, **columns).aggregate("event_study")
         assert made["cs_alt"].control_group == "not_yet_treated"
-        reference = fit.to_dataframe().query("is_reference")["event_time"].tolist()
-        assert reference == [-1 - anticipation]
-        assert other.to_dataframe().query("is_reference")["event_time"].tolist() == reference
+        assert made["cs_alt"].anticipation == anticipation
+        after = [
+            frame.query("event_time >= 0").set_index("event_time")["att"]
+            for frame in (fit.to_dataframe(), other.to_dataframe())
+        ]
+        assert len(after[0]) > 0
+        assert list(after[0].index) == list(after[1].index)
+        assert np.isfinite(after[0]).all() and np.isfinite(after[1]).all()
 
     def test_sa_results(self, mock_sa_results):
         output = practitioner_next_steps(mock_sa_results, verbose=False)
