@@ -152,6 +152,15 @@ Inference leaves only:
 
 A future change to ContinuousDiD's inference repeats the same steps.
 
+**ContinuousDiD jackknife re-baseline
+(`provenance.rebaselines["ContinuousDiD.jackknife"]`).** Under strata, `fpc`, PSUs or
+replicate weights the overall ATT and the event study take a delete-one-PSU jackknife
+(REGISTRY ContinuousDiD Note #21). Only the inference leaves of `survey_tsl_eventstudy`,
+`survey_zero_dose_drop_eventstudy`, `replicate_healthy_eventstudy` and
+`replicate_dropped_eventstudy` were rewritten, by the same routine with
+`--record-key ContinuousDiD.jackknife`. `--check` passed on the unmodified source, and with
+the jackknife switched off the changed source reproduces the old values.
+
 **Survey multiplier-bootstrap re-baseline
 (`provenance.rebaselines["bootstrap.survey_centering"]`).** The survey
 multiplier bootstrap now centers its PSU multipliers within strata and rescales

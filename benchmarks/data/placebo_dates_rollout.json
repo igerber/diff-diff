@@ -13,7 +13,7 @@
  },
  "choice": {
   "S1_rollout": {
-   "chosen_realized_power": 0.6768499999999998,
+   "chosen_realized_power": 0.67235,
    "estimators": [
     "CallawaySantAnna",
     "SunAbraham",
@@ -35,24 +35,24 @@
    "picks": {
     "CallawaySantAnna": 24,
     "ImputationDiD": 71,
-    "StackedDiD": 4,
-    "SunAbraham": 1
+    "StackedDiD": 3,
+    "SunAbraham": 2
    },
    "realized_power_overall": {
     "CallawaySantAnna": 0.6373417721518988,
     "ImputationDiD": 0.7220422535211267,
     "StackedDiD": 0.69675,
-    "SunAbraham": 0.6427472527472526
+    "SunAbraham": 0.6345263157894736
    },
    "rerun_reproduces_dates_check": true,
    "scenario": "S1",
-   "selection_effect": -0.02305949784392823,
+   "selection_effect": -0.026855051632245178,
    "selection_effect_check": false,
-   "selection_effect_lower": -0.04596187320805854,
-   "selection_effect_se": 0.011684885389862405
+   "selection_effect_lower": -0.0515386138537927,
+   "selection_effect_se": 0.012593654194667101
   },
   "S4_rollout": {
-   "chosen_realized_power": 0.7501999999999999,
+   "chosen_realized_power": 0.7511999999999999,
    "estimators": [
     "CallawaySantAnna",
     "SunAbraham",
@@ -72,29 +72,29 @@
    "n_units_verdict_flips": 24,
    "near_duplicates": [],
    "picks": {
-    "CallawaySantAnna": 25,
+    "CallawaySantAnna": 27,
     "ImputationDiD": 63,
-    "StackedDiD": 8,
-    "SunAbraham": 4
+    "StackedDiD": 7,
+    "SunAbraham": 3
    },
    "realized_power_overall": {
     "CallawaySantAnna": 0.7437058823529412,
     "ImputationDiD": 0.7706818181818182,
     "StackedDiD": 0.7368499999999999,
-    "SunAbraham": 0.7391758241758244
+    "SunAbraham": 0.740842105263158
    },
    "rerun_reproduces_dates_check": true,
    "scenario": "S4",
-   "selection_effect": -0.009771049009813737,
+   "selection_effect": -0.00893489684773432,
    "selection_effect_check": false,
-   "selection_effect_lower": -0.031151221554312644,
-   "selection_effect_se": 0.010908251298213729
+   "selection_effect_lower": -0.03042553574478688,
+   "selection_effect_se": 0.010964611682169676
   }
  },
  "meta": {
   "alpha": 0.05,
   "complete": true,
-  "dates_selection_pp": 5,
+  "dates_selection_pp": 6,
   "diff_diff_version": "4.3.0",
   "gap": 4,
   "n_periods": 104,
@@ -102,6 +102,12 @@
   "n_pre": 12,
   "n_units": 50,
   "power": 0.8,
+  "reruns": {
+   "choice": {
+    "diff_diff_version": "4.5.0",
+    "issue": 979
+   }
+  },
   "script": "benchmarks/python/placebo_dates_rollout.py",
   "seeding": "SeedSequence([20261226, part index, cell index, m]): history, diagnosis and, for choice and planning, continuations",
   "waves": {

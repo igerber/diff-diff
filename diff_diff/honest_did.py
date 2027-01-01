@@ -27,7 +27,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy import optimize
+from scipy import optimize, special
 
 from diff_diff._base import BaseEstimator
 from diff_diff._treated_support import SUPPORT_ATTR, UNITS_PER_PRE_PERIOD, too_few_for
@@ -79,6 +79,16 @@ def _silenced(*flags: contextvars.ContextVar[bool]) -> Iterator[None]:
     finally:
         for flag, token in tokens:
             flag.reset(token)
+
+
+#: Points on the unit circle over which ``_rm_lf_critical_value`` averages.
+_UNIT_CIRCLE = np.stack([f(2.0 * np.pi * (np.arange(2048) + 0.5) / 2048) for f in (np.cos, np.sin)])
+
+#: Grid that locates the ends of the Delta^RM confidence set, and the subdivisions
+#: (each by ``_RM_REFINEMENT_POINTS - 1``) that then narrow each end.
+_RM_GRID_POINTS = 400
+_RM_REFINEMENT_POINTS = 65
+_RM_REFINEMENTS = 5
 
 
 # =============================================================================
@@ -771,6 +781,118 @@ def _long_steps(labels: List[Any]) -> List[Tuple[Any, Any]]:
     return gaps
 
 
+def _panel_step(periods: Any) -> Tuple[Any, List[Tuple[Any, Any]]]:
+    """Distance between neighbouring periods of a fit, and the longer steps if it varies.
+
+    A fit with unevenly spaced (or unknown) periods has no common step: event times must
+    then be 1 apart.
+    """
+    labels = sorted({t.item() if isinstance(t, np.generic) else t for t in periods or ()})
+    steps = [after - before for before, after in zip(labels, labels[1:])]
+    if not steps:
+        return 1, []
+    if min(steps) == max(steps):
+        return steps[0], []
+    return 1, [(labels[i], labels[i + 1]) for i, step in enumerate(steps) if step > min(steps)]
+
+
+def _between_periods_hint(periods: Any, event_times: List[Any]) -> str:
+    """What to do when event times of evenly spaced periods do not share one grid, or ''."""
+    step, _ = _panel_step(periods)
+    if len({t % step for t in event_times}) < 2:
+        return ""
+    hint = (
+        f" The periods of this fit are {step} apart, but some cohorts have a first-treatment "
+        "date between two periods, so their event times fall between those of the other "
+        "cohorts. Set such a date to the first period on or after it, then fit again. In a fit "
+        "with anticipation, set the date of every cohort to the first period that its treatment "
+        "can affect (on or after the date minus `anticipation`), and use anticipation=0."
+    )
+    if min(periods) <= 0:
+        hint += (
+            " A first-treatment date of 0 means never treated, so first add a constant to the "
+            "periods and to the dates of the treated units that makes all of them positive."
+        )
+    return hint
+
+
+def _anticipated_changes_clause(periods: Any, event_times: Any, anticipation: Any) -> str:
+    """Warning text on a varying base inside the anticipation window, or ''.
+
+    Before the first-treatment date, a varying base compares each period with the one
+    before it. From the second period of the window on, that one may be affected too.
+    """
+    window = int(anticipation or 0)
+    step, _ = _panel_step(periods)
+    changes = [e for e in sorted(event_times) if e < 0 and e - step >= -window]
+    if not changes:
+        return ""
+    return (
+        f"With anticipation={window}, the estimates at event times {changes} are changes from "
+        "the period before, which may be affected already, so they can miss part of the "
+        "effect, and so can bounds that use them, such as those for the default average. "
+    )
+
+
+def _require_neighbouring_event_times(
+    pre_times: List[Any],
+    post_times: List[Any],
+    ref_period: Any,
+    periods: Any,
+    rows: Any,
+    remedy: str,
+) -> None:
+    """Refuse event times that are not neighbours on the time axis of the fit.
+
+    The restrictions are built by position, so each step between the event times used
+    (with the reference, if there is one) must be one step of the panel. The step comes
+    from ``periods``, the periods of the fit, and not from the event times that are left:
+    if every second one lost its standard error, those would look evenly spaced.
+    ``rows`` holds every event time that the event study lists.
+    """
+    # Without post-periods there is no boundary to check; ``fit`` refuses that case itself.
+    around = [ref_period] if ref_period is not None and post_times else []
+    used = [*pre_times, *around, *post_times]
+    step, long_steps = _panel_step(periods)
+    no_se = [t for t in sorted(rows) if used[0] < t < used[-1] and t not in used] if used else []
+    even = all(after - before == step for before, after in zip(used, used[1:]))
+    if even and not no_se:
+        return
+
+    reference = f", reference {ref_period}" if ref_period is not None else ""
+    message = (
+        "HonestDiD requires a consecutive event-time grid, because the Rambachan-Roth "
+        "restrictions compare neighbouring periods. Event times with a usable standard "
+        f"error: pre-periods {pre_times}{reference}, post-periods {post_times}."
+    )
+    if no_se:
+        message += f" Event times {no_se} have no usable standard error (non-finite or 0)."
+    # If the usable ones are neighbours, those without a standard error lie between periods.
+    between = _between_periods_hint(periods, [*used, *no_se] if even else used)
+    if between:
+        raise ValueError(message + between)
+    if not periods:
+        message += (
+            " This object does not record the periods of its fit, so they are taken to be 1 "
+            "apart. If they are not, build it again with aggregate('event_study')."
+        )
+    elif long_steps:
+        shown = ", ".join(f"{before} to {after}" for before, after in long_steps[:5])
+        message += (
+            f" The periods of the fit are not evenly spaced: {shown}. If periods are missing "
+            "there, keep only periods that are evenly spaced. If none is missing (survey "
+            "waves), number the periods 1, 2, 3, ... in order, in both the time and the "
+            "first-treatment column, and count `anticipation` in waves. Then fit again."
+        )
+    else:
+        on_grid = (t for t in rows if used[0] < t < used[-1] and (t - used[0]) % step == 0)
+        listed = sorted({*used, *on_grid})
+        absent = [f"{a} and {b}" for a, b in zip(listed, listed[1:]) if b - a > step]
+        if absent:
+            message += f" The event study has no event time between {', '.join(absent[:5])}."
+    raise ValueError(f"{message} {remedy}" if no_se or not long_steps else message)
+
+
 def _extract_calendar_container_params(
     surface: Any,
 ) -> Tuple[np.ndarray, np.ndarray, int, int, List[Any], List[Any], Optional[float]]:
@@ -1137,10 +1259,14 @@ def _extract_container_params(
             f"at event times {sorted(set(_ref_e))}. Coefficients "
             "normalized against different bases are not jointly "
             "interpretable under Rambachan-Roth's delta_0 = 0 "
-            "normalization. For CallawaySantAnna and DMLDiD this arises "
-            "from base_period='universal' on a gapped time grid - "
-            "re-estimate on a consecutive (ungapped) time grid so every "
-            "cohort's base falls at the same event time."
+            "normalization."
+            + (
+                _between_periods_hint(surface._time_periods, list(_ref_e))
+                or " For CallawaySantAnna and DMLDiD this arises "
+                "from base_period='universal' on a gapped time grid - "
+                "re-estimate on a consecutive (ungapped) time grid so every "
+                "cohort's base falls at the same event time."
+            )
         )
 
     # Universal-base interpretation warning. Fail-safe: a container with
@@ -1155,6 +1281,9 @@ def _extract_container_params(
             else "With base_period='varying', pre-treatment coefficients "
             "use consecutive comparisons (not a common reference period), "
             "which changes the meaning of the parallel trends restriction. "
+            + _anticipated_changes_clause(
+                surface._time_periods, surface.event_time.tolist(), surface.anticipation
+            )
         )
         # Remedy is producer-conditional: CallawaySantAnna and DMLDiD
         # expose a base_period knob (StackedDiD is single-reference by
@@ -1263,26 +1392,17 @@ def _extract_container_params(
             "identified pre-period coefficient."
         )
 
-    # Consecutive-grid validation, mirroring the fit-time branch: for a
-    # universal base pre[-1]+1 = ref and ref+1 = post[0] (gap of 2); for a
-    # varying base pre ends at -1 and post starts at 0 (gap of 1).
-    if pre_times and post_times:
-        ref_gap = post_times[0] - pre_times[-1]
-        has_gap = ref_gap != (2 if ref_period is not None else 1)
-    else:
-        has_gap = False
-    for block in [pre_times, post_times]:
-        if len(block) >= 2:
-            for i in range(len(block) - 1):
-                if block[i + 1] - block[i] != 1:
-                    has_gap = True
-                    break
-    if has_gap:
-        # Remedy is producer-conditional: balance_e is CS aggregation
-        # machinery; StackedDiD's aggregate() has no balance_e level
-        # (its kappa trimming already balances retained windows), so
-        # recommending it there would point at a non-existent recovery.
-        _gap_remedy = (
+    # Remedy is producer-conditional: balance_e is CS aggregation
+    # machinery; StackedDiD's aggregate() has no balance_e level
+    # (its kappa trimming already balances retained windows), so
+    # recommending it there would point at a non-existent recovery.
+    _require_neighbouring_event_times(
+        pre_times,
+        post_times,
+        ref_period,
+        surface._time_periods,
+        _all_labels,
+        (
             "Ensure all event-study periods have valid estimates, "
             "or use balance_e to restrict to a balanced subset."
             if surface.source in ("CallawaySantAnnaResults", "DMLDiDResults")
@@ -1290,14 +1410,8 @@ def _extract_container_params(
             "(for StackedDiD, an interior horizon with a non-finite SE "
             "indicates a rank-dropped event-time column - inspect the "
             "fit's rank_deficient_action warnings)."
-        )
-        raise ValueError(
-            "HonestDiD requires a consecutive event-time grid "
-            "around the omitted reference period. Retained "
-            f"pre-periods {pre_times} and post-periods "
-            f"{post_times} have gaps. This can happen when "
-            "some event-study horizons have non-finite SEs. " + _gap_remedy
-        )
+        ),
+    )
 
     # beta_hat/sigma are subset in EXPLICIT [sorted pre; sorted post]
     # order: the fit-side Rambachan-Roth split takes the first num_pre
@@ -1534,15 +1648,19 @@ def _extract_event_study_params(
                     "normalized against one common reference period, "
                     "but this CallawaySantAnna base_period='universal' "
                     "fit selected cohort-specific positional bases at "
-                    f"event times {sorted(set(_ref_e))} (gapped time "
-                    "grid). On such grids a cohort's base can overlap "
+                    f"event times {sorted(set(_ref_e))}. A cohort's base "
+                    "can then overlap "
                     "another cohort's estimated horizon, so the "
                     "coefficients are normalized against different "
                     "bases and are not jointly interpretable under "
-                    "Rambachan-Roth's delta_0 = 0 normalization. "
-                    "Re-estimate on a consecutive (ungapped) time grid "
-                    "so every cohort's base falls at the same event "
-                    "time."
+                    "Rambachan-Roth's delta_0 = 0 normalization."
+                    + (
+                        _between_periods_hint(results.time_periods, list(_ref_e))
+                        or " This arises on a gapped time grid. "
+                        "Re-estimate on a consecutive (ungapped) time grid "
+                        "so every cohort's base falls at the same event "
+                        "time."
+                    )
                 )
 
             # Warn if not using universal base period (R's HonestDiD requires it)
@@ -1555,7 +1673,12 @@ def _extract_event_study_params(
                     "With base_period='varying', pre-treatment coefficients use "
                     "consecutive comparisons (not a common reference period), "
                     "which changes the meaning of the parallel trends restriction. "
-                    "Re-run with CallawaySantAnna(base_period='universal') for "
+                    + _anticipated_changes_clause(
+                        results.time_periods,
+                        results.event_study_effects,
+                        getattr(results, "anticipation", 0),
+                    )
+                    + "Re-run with CallawaySantAnna(base_period='universal') for "
                     "methodologically valid HonestDiD bounds.",
                     UserWarning,
                     stacklevel=3,
@@ -1672,41 +1795,15 @@ def _extract_event_study_params(
                     )
                 sigma = np.diag(np.array(ses) ** 2)
 
-            # Validate the full event-time grid is consecutive.
-            # For universal base: exactly one gap for the omitted reference.
-            # For varying base: no gap expected (pre ends at -1, post starts at 0).
-            if pre_times and post_times:
-                if ref_period is not None:
-                    # Universal: pre[-1]+1 = ref, ref+1 = post[0] → gap of 2
-                    ref_gap = post_times[0] - pre_times[-1]
-                    has_gap = ref_gap != 2
-                else:
-                    # Varying: pre ends at -1, post starts at 0 → gap of 1
-                    ref_gap = post_times[0] - pre_times[-1]
-                    has_gap = ref_gap != 1
-            elif pre_times:
-                has_gap = False  # only pre, no ref gap to check
-            elif post_times:
-                has_gap = False  # only post, no ref gap to check
-            else:
-                has_gap = False
-            # Also check within-block consecutiveness
-            for block in [pre_times, post_times]:
-                if len(block) >= 2:
-                    for i in range(len(block) - 1):
-                        if block[i + 1] - block[i] != 1:
-                            has_gap = True
-                            break
-            if has_gap:
-                raise ValueError(
-                    "HonestDiD requires a consecutive event-time grid "
-                    "around the omitted reference period. Retained "
-                    f"pre-periods {pre_times} and post-periods "
-                    f"{post_times} have gaps. This can happen when "
-                    "some event-study horizons have non-finite SEs. "
-                    "Ensure all event-study periods have valid estimates, "
-                    "or use balance_e to restrict to a balanced subset."
-                )
+            _require_neighbouring_event_times(
+                pre_times,
+                post_times,
+                ref_period,
+                results.time_periods,
+                results.event_study_effects,
+                "Ensure all event-study periods have valid estimates, "
+                "or use balance_e to restrict to a balanced subset.",
+            )
 
             # Extract inference df via the shared precedence helper
             # (``survey_metadata.df_survey`` -> replicate 0.0 sentinel
@@ -1778,23 +1875,31 @@ def _extract_event_study_params(
             pre_times = sorted(placebo_finite.keys())  # -P, ..., -1
             post_times = sorted(effects_finite.keys())  # 1, ..., L_max
 
+            def _withheld(rows: Dict[int, Dict[str, Any]]) -> str:
+                """Why the fit reports no standard error for the first such row."""
+                notes = [
+                    (h, rows[h]["inference_note"]) for h in rows if "inference_note" in rows[h]
+                ]
+                return f" At horizon {notes[0][0]}: {notes[0][1]}." if notes else ""
+
             if len(pre_times) == 0:
                 raise ValueError(
                     "No placebo horizons with finite SEs found in dCDH results. "
                     "HonestDiD requires at least one identified pre-period "
-                    "coefficient."
+                    "coefficient." + _withheld(results.placebo_event_study)
                 )
             if len(post_times) == 0:
                 raise ValueError(
                     "No event study horizons with finite SEs found in dCDH results. "
                     "HonestDiD requires at least one post-period coefficient."
+                    + _withheld(results.event_study_effects)
                 )
 
-            # Consecutiveness check: more permissive than CS because
-            # trends_nonparam support-trimming can create legitimate gaps.
+            # Consecutiveness check: more permissive than CS because withheld
+            # standard errors and trends_nonparam support-trimming leave gaps.
             # Filter to the largest consecutive block spanning the -1/+1
             # boundary; warn about dropped horizons.
-            def _largest_consecutive_block(times, boundary_val):
+            def _largest_consecutive_block(times, boundary_val, rows):
                 """Find largest consecutive block containing boundary_val."""
                 if not times:
                     return []
@@ -1806,6 +1911,7 @@ def _extract_event_study_params(
                         f" surface, but it was removed by finite-SE "
                         f"filtering. Retained horizons: {times}. Ensure "
                         f"horizon {boundary_val} has a finite SE."
+                        + _withheld({boundary_val: rows.get(boundary_val, {})})
                     )
                 # Expand outward from boundary_val
                 block = [boundary_val]
@@ -1824,8 +1930,8 @@ def _extract_event_study_params(
                         break
                 return block
 
-            pre_consec = _largest_consecutive_block(pre_times, -1)
-            post_consec = _largest_consecutive_block(post_times, 1)
+            pre_consec = _largest_consecutive_block(pre_times, -1, results.placebo_event_study)
+            post_consec = _largest_consecutive_block(post_times, 1, results.event_study_effects)
 
             dropped_pre = set(pre_times) - set(pre_consec)
             dropped_post = set(post_times) - set(post_consec)
@@ -1837,8 +1943,8 @@ def _extract_event_study_params(
                 warnings.warn(
                     f"HonestDiD requires a consecutive event-time grid. "
                     f"Dropping non-consecutive horizons {dropped} from dCDH "
-                    f"results. This can happen when trends_nonparam "
-                    f"support-trimming removes horizons. Retained: "
+                    f"results. A horizon in between has no standard error, or "
+                    f"trends_nonparam support-trimming removed it. Retained: "
                     f"pre={pre_consec}, post={post_consec}.",
                     UserWarning,
                     stacklevel=3,
@@ -1871,7 +1977,7 @@ def _extract_event_study_params(
             # calendar branch uses, so all branches agree.
             df_survey = resolve_inference_df(results)
             if isinstance(results.event_study_df, dict):
-                # Survey fits: the bounds combine these rows, so the smallest
+                # The bounds combine these rows, so the smallest
                 # of their df governs them.
                 keys = [*pre_times, *post_times]
                 df_survey = min(results.event_study_df.get(h, 0.0) for h in keys)
@@ -2847,363 +2953,248 @@ def _compute_optimal_flci(
     return lb, ub
 
 
-def _setup_moment_inequalities(
-    beta_hat: np.ndarray,
-    sigma_hat: np.ndarray,
-    A: np.ndarray,
-    d: np.ndarray,
-    l: np.ndarray,
-    theta_bar: float,
-    num_pre: int,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _rm_lf_critical_value(rows: np.ndarray, cov: np.ndarray, size: float) -> float:
     """
-    Transform H0: theta = theta_bar into moment inequality form.
+    Least-favorable critical value of the relative-magnitudes test.
 
-    Per Rambachan & Roth (2023) Equations 12-13.
-
-    Returns
-    -------
-    Y_tilde : np.ndarray
-        Transformed statistic.
-    X_tilde : np.ndarray
-        Transformed nuisance matrix.
-    Sigma_tilde : np.ndarray
-        Transformed covariance.
+    The ``1 - size`` quantile of ``max_k rows[k] @ w`` for ``w ~ N(0, cov)``, the
+    distribution of the test statistic when every moment binds. ``w`` has two
+    entries, so in polar coordinates the exceedance probability at ``c`` is the
+    average over the angle of ``exp(-c^2 / (2 m^2))``, with ``m`` the largest row
+    value at radius 1 (angles with ``m <= 0`` never exceed ``c > 0``). No
+    simulation is involved.
     """
-    num_post = len(beta_hat) - num_pre
+    eigenvalues, vectors = np.linalg.eigh(cov)
+    root = vectors * np.sqrt(np.maximum(eigenvalues, 0.0))
+    largest = np.max(rows @ root @ _UNIT_CIRCLE, axis=0)
+    positive = largest[largest > 0]
+    share = positive.size / largest.size
+    top = float(np.max(positive)) * float(np.sqrt(-2.0 * np.log(size)))
+    scaled = positive / top
 
-    # Y_n = A @ beta_hat - d
-    Y_n = A @ beta_hat - d
+    def excess(c: float) -> float:
+        return share * float(np.mean(np.exp(-0.5 * (c / scaled) ** 2))) - size
 
-    # Build A_tilde: transform to eliminate tau_post nuisance
-    # A_tilde_{(.,1)} corresponds to the target direction
-    # A_tilde_{(.,rest)} corresponds to nuisance parameters
-    L_post = np.zeros((len(beta_hat), num_post))
-    L_post[num_pre:, :] = np.eye(num_post)
-
-    A_tilde = A @ L_post  # shape: (n_constraints, num_post)
-
-    # Change of basis: first column = l direction, rest = complement
-    # Use QR on l to get orthogonal complement
-    l_full = l.reshape(-1, 1)
-    Q, _ = np.linalg.qr(np.hstack([l_full, np.eye(num_post)[:, : num_post - 1]]))
-
-    A_tilde_rotated = A_tilde @ Q  # Rotate into (l, complement) basis
-
-    # Y_tilde(theta_bar) = Y_n - A_tilde_{col1} * theta_bar
-    Y_tilde = Y_n - A_tilde_rotated[:, 0] * theta_bar
-
-    # X_tilde = remaining columns (nuisance)
-    X_tilde = A_tilde_rotated[:, 1:]
-
-    # Sigma_tilde
-    Sigma_tilde = A @ sigma_hat @ A.T
-
-    return Y_tilde, X_tilde, Sigma_tilde
+    return top * float(optimize.brentq(excess, 0.0, 1.0 + 1e-9, xtol=1e-14))
 
 
-def _enumerate_vertices(
-    X_tilde: np.ndarray,
-    sigma_tilde_diag: np.ndarray,
-    n_moments: int,
-) -> List[np.ndarray]:
+def _rm_accepted(
+    shift: np.ndarray,
+    u: np.ndarray,
+    rows: np.ndarray,
+    row_cov: np.ndarray,
+    lf_cutoff: float,
+    size: float,
+) -> np.ndarray:
     """
-    Enumerate basic feasible solutions of the dual LP.
+    Whether the hybrid test keeps each value of ``shift = theta_hat - theta``.
 
-    The dual feasible set is:
-        {gamma >= 0 : gamma' @ X_tilde = 0, gamma' @ sigma_tilde_diag = 1}
-
-    For small problems (typical n_moments <= 15), we enumerate all
-    possible bases using combinatorial search.
-
-    Parameters
-    ----------
-    X_tilde : np.ndarray
-        Nuisance constraint matrix, shape (n_moments, n_nuisance).
-    sigma_tilde_diag : np.ndarray
-        sqrt(diag(Sigma_tilde)), shape (n_moments,).
-    n_moments : int
-        Number of moment inequalities.
-
-    Returns
-    -------
-    vertices : list of np.ndarray
-        Feasible vertices (gamma vectors).
+    One component of Delta^RM (Rambachan & Roth 2023, Section 3.2.2). The statistic
+    is ``t = max_k T_k`` with ``T_k = rows[k] @ (shift, u)``. The first stage
+    rejects if ``t`` exceeds ``lf_cutoff``. The second compares ``t`` with a normal
+    distribution truncated to ``[v_lo, v_up]``, the values of ``t`` for which row
+    ``k`` stays the largest given the part of the rows that is independent of
+    ``T_k``, with ``v_up`` capped at ``lf_cutoff``.
     """
-    import itertools
-
-    n_nuisance = X_tilde.shape[1] if X_tilde.ndim > 1 else 0
-    n_eq = n_nuisance + 1  # nuisance zero conditions + normalization
-
-    if n_eq > n_moments:
-        return []
-
-    vertices: List[np.ndarray] = []
-    n_total = 0
-    n_linalg_error = 0
-    n_infeasible = 0
-
-    # Each vertex has exactly n_eq non-zero (basic) variables
-    for basis_idx in itertools.combinations(range(n_moments), n_eq):
-        basis_idx = list(basis_idx)
-        n_total += 1
-
-        # Build the system for basic variables
-        # gamma[basis_idx]' @ X_tilde[basis_idx, :] = 0
-        # gamma[basis_idx]' @ sigma_tilde_diag[basis_idx] = 1
-        if n_nuisance > 0:
-            A_sys = np.vstack(
-                [
-                    X_tilde[basis_idx, :].T,
-                    sigma_tilde_diag[basis_idx].reshape(1, -1),
-                ]
-            )
-        else:
-            A_sys = sigma_tilde_diag[basis_idx].reshape(1, -1)
-
-        b_sys = np.zeros(n_eq)
-        b_sys[-1] = 1.0  # normalization
-
-        try:
-            gamma_basic = np.linalg.solve(A_sys, b_sys)
-        except np.linalg.LinAlgError:
-            n_linalg_error += 1
-            continue
-
-        # Check feasibility: gamma >= 0
-        if np.all(gamma_basic >= -1e-10):
-            gamma = np.zeros(n_moments)
-            gamma[basis_idx] = np.maximum(gamma_basic, 0)
-            vertices.append(gamma)
-        else:
-            n_infeasible += 1
-
-    # Diagnostic warnings — surface vertex-search pathologies that would
-    # otherwise hide behind `_compute_arp_test` returning False
-    # (conservative non-rejection).
-    if n_total > 0 and len(vertices) == 0:
-        warnings.warn(
-            f"ARP vertex enumeration exhausted without feasible vertices: "
-            f"tried {n_total} bases, {n_linalg_error} rejected for "
-            f"LinAlgError, {n_infeasible} infeasible (negative basic "
-            f"variables). The caller (_compute_arp_test) will return False "
-            f"(conservative non-rejection). This may indicate near-singular "
-            f"nuisance constraints (X_tilde) or a degenerate "
-            f"moment-inequality system.",
-            RuntimeWarning,
-            stacklevel=3,
-        )
-    elif n_total > 0 and n_linalg_error / n_total >= 0.5:
-        warnings.warn(
-            f"ARP vertex enumeration heavily constrained: "
-            f"{n_linalg_error} of {n_total} bases ({100 * n_linalg_error / n_total:.0f}%) "
-            f"rejected for LinAlgError, {n_infeasible} infeasible. "
-            f"{len(vertices)} feasible vertex(es) recovered. Results may be "
-            f"numerically fragile; consider regularizing the moment-inequality "
-            f"system or reviewing the nuisance constraints (X_tilde).",
-            RuntimeWarning,
-            stacklevel=3,
-        )
-
-    return vertices
+    stats_k = np.multiply.outer(shift, rows[:, 0]) + np.multiply.outer(u, rows[:, 1])
+    best = np.argmax(stats_k, axis=1)
+    t = stats_k[np.arange(len(best)), best]
+    variance = row_cov[best, best]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = row_cov[best] / variance[:, None]
+        # Row j overtakes row k at t - gap / (1 - slope)
+        distance = (t[:, None] - stats_k) / (1.0 - slope)
+        v_lo = t - np.min(np.where(slope < 1.0 - 1e-9, distance, np.inf), axis=1)
+        v_up = t + np.min(np.where(slope > 1.0 + 1e-9, -distance, np.inf), axis=1)
+        v_up = np.minimum(v_up, lf_cutoff)
+        sd = np.sqrt(variance)
+        # Upper tails relative to the one at v_lo, so that far tails do not cancel
+        log_lo = special.log_ndtr(-v_lo / sd)
+        beyond_t = np.exp(special.log_ndtr(-t / sd) - log_lo)
+        beyond_up = np.exp(special.log_ndtr(-v_up / sd) - log_lo)
+        p_value = (beyond_t - beyond_up) / (1.0 - beyond_up)
+    return (t <= 0.0) | ((t <= lf_cutoff) & ~(p_value < size))
 
 
-def _compute_arp_test(
-    Y_tilde: np.ndarray,
-    X_tilde: np.ndarray,
-    Sigma_tilde: np.ndarray,
+def _rm_component_interval(
+    rows: np.ndarray,
+    cov: np.ndarray,
+    u: float,
     alpha: float,
-    kappa: Optional[float] = None,
-) -> bool:
+    kappa: float,
+    covered: Tuple[float, float],
+) -> Optional[Tuple[float, float]]:
     """
-    Run the ARP conditional-LF hybrid test.
+    Smallest and largest ``theta_hat - theta`` that one component's test keeps.
 
-    Tests H0 using the ARP framework from Rambachan & Roth (2023)
-    Sections 3.2.1-3.2.2.
-
-    Parameters
-    ----------
-    Y_tilde : np.ndarray
-        Transformed statistic.
-    X_tilde : np.ndarray
-        Nuisance matrix.
-    Sigma_tilde : np.ndarray
-        Transformed covariance.
-    alpha : float
-        Significance level.
-    kappa : float, optional
-        First-stage LF test size. Default: alpha / 10.
-
-    Returns
-    -------
-    reject : bool
-        True if H0 is rejected.
+    Returns None when the test rejects every value, or when what it keeps lies
+    inside ``covered``. The kept values need not form an interval; the ends found
+    here are those of the smallest interval that contains them, so filling the gaps
+    can only add coverage.
     """
-    from scipy.stats import truncnorm
+    lf_cutoff = _rm_lf_critical_value(rows, cov, kappa)
+    # The first stage alone bounds the kept values: rows 0 and 1 rise and fall in
+    # theta_hat - theta, the others do not depend on it
+    if np.max(rows[2:, 1] * u) > lf_cutoff:
+        return None
+    high = (lf_cutoff - rows[0, 1] * u) / rows[0, 0]
+    low = (lf_cutoff - rows[1, 1] * u) / rows[1, 0]
+    if low > high or (covered[0] <= low and high <= covered[1]):
+        return None
 
-    if kappa is None:
-        kappa = alpha / 10.0
+    row_cov = rows @ cov @ rows.T
+    size = (alpha - kappa) / (1.0 - kappa)
 
-    n_moments = len(Y_tilde)
-    sigma_tilde_diag = np.sqrt(np.maximum(np.diag(Sigma_tilde), 0))
+    def accepted(shift: np.ndarray) -> np.ndarray:
+        return _rm_accepted(shift, np.full(len(shift), u), rows, row_cov, lf_cutoff, size)
 
-    # Avoid division by zero
-    if np.any(sigma_tilde_diag <= 0):
-        return False
+    # Next to a point where two rows are equal and largest the conditional test keeps the
+    # value, however narrow the kept range is, so those points join the grid
+    slopes, levels = rows[:, 0], rows[:, 1] * u
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ties = np.subtract.outer(levels, levels) / np.subtract.outer(slopes, slopes).T
+    ties = ties[np.isfinite(ties)]
+    ties = np.concatenate([ties - 1e-9 * (high - low), ties + 1e-9 * (high - low)])
+    points = np.linspace(low, high, _RM_GRID_POINTS)
+    points = np.unique(np.concatenate([points, ties[(ties > low) & (ties < high)]]))
+    kept = np.flatnonzero(accepted(points))
+    if kept.size == 0:
+        return None
 
-    # Enumerate vertices of the dual feasible set
-    vertices = _enumerate_vertices(X_tilde, sigma_tilde_diag, n_moments)
-
-    if not vertices:
-        # Cannot enumerate vertices; fall back to conservative non-rejection
-        return False
-
-    # Compute eta_hat = max_{gamma in vertices} gamma' @ Y_tilde
-    eta_values = [gamma @ Y_tilde for gamma in vertices]
-    eta_hat = max(eta_values)
-    opt_idx = np.argmax(eta_values)
-    gamma_star = vertices[opt_idx]
-
-    # Stage 1: LF test (size kappa)
-    # c_LF = 1-kappa quantile of max_{gamma in V} gamma' @ xi, xi ~ N(0, Sigma_tilde)
-    rng = np.random.default_rng(42)  # Fixed seed for reproducibility
-    n_sim = 5000
-    L = np.linalg.cholesky(Sigma_tilde + 1e-12 * np.eye(n_moments))
-    max_draws = np.zeros(n_sim)
-    for i in range(n_sim):
-        xi = L @ rng.standard_normal(n_moments)
-        max_draws[i] = max(gamma @ xi for gamma in vertices)
-    c_LF = np.quantile(max_draws, 1 - kappa)
-
-    if eta_hat > c_LF:
-        return True  # Reject via LF test
-
-    # Stage 2: Conditional test (size (alpha - kappa) / (1 - kappa))
-    alpha_cond = (alpha - kappa) / (1 - kappa)
-
-    # Compute conditional variance and truncation bounds
-    gamma_var = gamma_star @ Sigma_tilde @ gamma_star
-    if gamma_var <= 0:
-        return False
-
-    sigma_gamma = np.sqrt(gamma_var)
-
-    # Truncation bounds: v_lo is the next-best vertex value
-    other_eta = [ev for j, ev in enumerate(eta_values) if j != opt_idx]
-    v_lo = max(other_eta) if other_eta else -np.inf
-
-    # v_up for hybrid: min(v_up_cond, c_LF)
-    v_up = c_LF  # Upper truncation from first stage non-rejection
-
-    if v_lo >= v_up:
-        # Degenerate truncation interval
-        return False
-
-    # Truncated normal critical value
-    # Under H0, the worst case is mu = 0 (least favorable)
-    a = (v_lo - 0) / sigma_gamma
-    b = (v_up - 0) / sigma_gamma
-
-    try:
-        c_cond = truncnorm.ppf(1 - alpha_cond, a, b, loc=0, scale=sigma_gamma)
-    except (ValueError, RuntimeError):
-        return False
-
-    return eta_hat > max(0, c_cond)
+    # Narrow the step that holds each end by subdivision
+    ends = []
+    for inside, outside in ((kept[0], kept[0] - 1), (kept[-1], kept[-1] + 1)):
+        a = points[inside]
+        if not 0 <= outside < len(points):
+            ends.append(a)
+            continue
+        b = points[outside]
+        for _ in range(_RM_REFINEMENTS):
+            steps = np.linspace(a, b, _RM_REFINEMENT_POINTS)
+            last = int(np.flatnonzero(accepted(steps[:-1])).max(initial=0))
+            a, b = steps[last], steps[last + 1]
+        ends.append(a)
+    return float(ends[0]), float(ends[1])
 
 
-def _arp_confidence_set(
-    beta_hat: np.ndarray,
-    sigma_hat: np.ndarray,
-    A: np.ndarray,
-    d: np.ndarray,
-    l: np.ndarray,
-    num_pre: int,
+def _rm_confidence_set(
+    beta_pre: np.ndarray,
+    beta_post: np.ndarray,
+    sigma: np.ndarray,
+    l_vec: np.ndarray,
+    Mbar: float,
     alpha: float = 0.05,
-    kappa: Optional[float] = None,
-    n_grid: int = 200,
+    df: Optional[float] = None,
 ) -> Tuple[float, float]:
     """
-    Compute ARP hybrid confidence set by test inversion.
+    Conditional least-favorable hybrid confidence set for Delta^RM.
 
-    Per Rambachan & Roth (2023), the confidence set is:
-        C = {theta_bar : ARP hybrid test does not reject H0: theta = theta_bar}
+    Rambachan & Roth (2023), Sections 3.2.1-3.2.2, based on Andrews, Roth & Pakes
+    (2023). Delta^RM is a union of components, one per location and sign of the
+    largest pre-period first difference ``u``. Within a component each post-period
+    first difference of ``delta`` lies in ``[-Mbar * u, Mbar * u]``, which gives two
+    moment inequalities per post-period. The hybrid test (first stage of size
+    ``kappa = alpha / 10``) is inverted for each component, and the result is the
+    smallest interval that contains the union.
+
+    **Test statistic.** Eq. (14) is a linear program over the nuisance parameters,
+    the post-period effects with ``l'tau = theta`` held fixed. In first differences
+    its dual has ``num_post + 2`` vertices, known in closed form. With ``c_t`` the
+    sum of ``l_vec`` from period t on, ``C = sum |c_t|``, and ``su_t`` and ``sl_t``
+    the standard deviations of the upper and lower moment of period t, they are
+
+    - ``(theta_hat - theta - Mbar * C * u) / N+``, all steps at their upper limit;
+    - ``(theta - theta_hat - Mbar * C * u) / N-``, all steps at their lower limit;
+    - ``-2 * Mbar * u / (su_t + sl_t)``, one per period: the limits have to satisfy
+      ``u >= 0``;
+
+    where ``N+`` sums ``|c_t|`` times ``su_t`` if ``c_t > 0`` and ``sl_t`` otherwise,
+    and ``N-`` the other way round. Everything the test needs is therefore a function
+    of the pair ``(theta_hat, u)``.
 
     Parameters
     ----------
-    beta_hat : np.ndarray
-        Full event-study coefficient vector [pre, post].
-    sigma_hat : np.ndarray
-        Full covariance matrix.
-    A : np.ndarray
-        Polyhedral constraint matrix (for Delta).
-    d : np.ndarray
-        Polyhedral constraint vector.
-    l : np.ndarray
-        Target parameter weights.
-    num_pre : int
-        Number of pre-periods.
+    beta_pre, beta_post : np.ndarray
+        Pre- and post-period coefficients.
+    sigma : np.ndarray
+        Covariance matrix of the pre- and post-period coefficients, in that order.
+    l_vec : np.ndarray
+        Weighting vector.
+    Mbar : float
+        Relative magnitudes scaling factor.
     alpha : float
         Significance level.
-    kappa : float, optional
-        Hybrid test first-stage size.
-    n_grid : int
-        Number of grid points for test inversion.
+    df : float, optional
+        Degrees of freedom of the covariance estimate. The covariance is scaled by
+        the squared ratio of the t to the normal critical value, so that the set at
+        ``Mbar = 0`` is the usual t interval. NaN is returned if that is undefined.
 
     Returns
     -------
-    ci_lb : float
-        Lower bound of confidence set.
-    ci_ub : float
-        Upper bound of confidence set.
+    ci_lb, ci_ub : float
+        Ends of the confidence set.
     """
-    beta_post = beta_hat[num_pre:]
+    num_pre, num_post = len(beta_pre), len(beta_post)
+    theta_hat = float(np.dot(l_vec, beta_post))
+    theta_loading = np.concatenate([np.zeros(num_pre), l_vec])
+    se = float(np.sqrt(theta_loading @ sigma @ theta_loading))
+    if Mbar == 0:
+        # Parallel trends after treatment: the test is the two-sided z (or t) test
+        return _compute_flci(theta_hat, theta_hat, se, alpha, df=df)
+    if se <= 0:
+        raise ValueError(f"Standard error must be positive, got se={se}")
+    if df is not None:
+        inflation = _get_critical_value(alpha, df) / _get_critical_value(alpha)
+        if not np.isfinite(inflation):
+            return np.nan, np.nan
+        sigma = sigma * inflation**2
 
-    # Point estimate and SE for grid centering
-    theta_hat = l @ beta_post
-    se = np.sqrt(l @ sigma_hat[num_pre:, num_pre:] @ l)
+    kappa = alpha / 10.0
+    sd_floor = float(np.sqrt(np.max(np.diag(sigma))))
+    step_weights = np.cumsum(l_vec[::-1])[::-1]
+    up_weights = np.maximum(step_weights, 0.0)
+    down_weights = np.maximum(-step_weights, 0.0)
+    reach = Mbar * float(np.sum(np.abs(step_weights)))
 
-    # Grid centered on point estimate
-    grid_half = max(5 * se, 1.0)
-    theta_grid = np.linspace(theta_hat - grid_half, theta_hat + grid_half, n_grid)
+    # Loadings of the first differences on the coefficients (delta_0 = 0)
+    pre_steps = np.eye(num_pre, num_pre + num_post, k=1) - np.eye(num_pre, num_pre + num_post)
+    pre_steps[-1, num_pre] = 0.0
+    post_steps = np.eye(num_post, num_pre + num_post, k=num_pre)
+    post_steps -= np.eye(num_post, num_pre + num_post, k=num_pre - 1)
+    post_steps[0, num_pre - 1] = 0.0
 
-    # Test inversion: find theta_bar values not rejected
-    accepted = []
-    for theta_bar in theta_grid:
-        Y_tilde, X_tilde, Sigma_tilde = _setup_moment_inequalities(
-            beta_hat, sigma_hat, A, d, l, theta_bar, num_pre
+    def moment_sd(loadings: np.ndarray) -> np.ndarray:
+        sd = np.sqrt(np.maximum(np.einsum("ij,jk,ik->i", loadings, sigma, loadings), 0.0))
+        # A moment without sampling error keeps a tiny positive scale. It must not depend
+        # on the size of l_vec, which these moments do not contain.
+        return np.maximum(sd, 1e-8 * sd_floor)
+
+    # A component with a large u covers those with a small one in most cases, so
+    # starting there lets the first-stage bounds rule the others out
+    components = [
+        (float(sign * (step[:num_pre] @ beta_pre)), sign * step)
+        for step in pre_steps
+        for sign in (1.0, -1.0)
+    ]
+    ci_lb = ci_ub = theta_hat
+    for u, u_loading in sorted(components, key=lambda component: -component[0]):
+        sd_upper = moment_sd(post_steps - Mbar * u_loading)
+        sd_lower = moment_sd(-post_steps - Mbar * u_loading)
+        scale_up = float(up_weights @ sd_upper + down_weights @ sd_lower)
+        scale_down = float(up_weights @ sd_lower + down_weights @ sd_upper)
+        rows = np.vstack(
+            [
+                [1.0 / scale_up, -reach / scale_up],
+                [-1.0 / scale_down, -reach / scale_down],
+                np.column_stack([np.zeros(num_post), -2.0 * Mbar / (sd_upper + sd_lower)]),
+            ]
         )
-        reject = _compute_arp_test(Y_tilde, X_tilde, Sigma_tilde, alpha, kappa)
-        if not reject:
-            accepted.append(theta_bar)
-
-    if not accepted:
-        # Everything rejected — empty confidence set (unusual)
-        return theta_hat, theta_hat
-
-    ci_lb = min(accepted)
-    ci_ub = max(accepted)
-
-    # Refine boundaries with bisection
-    for _ in range(15):
-        # Refine lower bound
-        mid = (ci_lb - grid_half / n_grid + ci_lb) / 2 if ci_lb > theta_grid[0] else ci_lb
-        if mid < ci_lb:
-            Y_tilde, X_tilde, Sigma_tilde = _setup_moment_inequalities(
-                beta_hat, sigma_hat, A, d, l, mid, num_pre
-            )
-            if not _compute_arp_test(Y_tilde, X_tilde, Sigma_tilde, alpha, kappa):
-                ci_lb = mid
-
-        # Refine upper bound
-        mid = (ci_ub + grid_half / n_grid + ci_ub) / 2 if ci_ub < theta_grid[-1] else ci_ub
-        if mid > ci_ub:
-            Y_tilde, X_tilde, Sigma_tilde = _setup_moment_inequalities(
-                beta_hat, sigma_hat, A, d, l, mid, num_pre
-            )
-            if not _compute_arp_test(Y_tilde, X_tilde, Sigma_tilde, alpha, kappa):
-                ci_ub = mid
-
+        pair = np.vstack([theta_loading, u_loading])
+        covered = (theta_hat - ci_ub, theta_hat - ci_lb)
+        kept = _rm_component_interval(rows, pair @ sigma @ pair.T, u, alpha, kappa, covered)
+        if kept is not None:
+            ci_lb = min(ci_lb, theta_hat - kept[1])
+            ci_ub = max(ci_ub, theta_hat - kept[0])
     return ci_lb, ci_ub
 
 
@@ -3234,8 +3225,11 @@ class HonestDiD(BaseEstimator):
           warning; ``summary()`` does not yet flag that fallback.
     M : float, optional
         Restriction parameter. Interpretation depends on method:
-        - smoothness: Max second difference
+
+        - smoothness: Max second difference, in units of the outcome per step
+          between periods (per wave for a survey held every two years, not per year)
         - relative_magnitude: Scaling factor for max pre-period first difference
+
         Default is 1.0 for relative_magnitude, 0.0 for smoothness.
         At ``M = 0`` the smoothness interval excludes zero too often on small
         samples: ``fit`` warns when fewer than 10 treated (or comparison)
@@ -3392,7 +3386,7 @@ class HonestDiD(BaseEstimator):
             l_vec = np.ones(num_post) / num_post  # Uniform weights
             target_label = "Equal-weight avg over post horizons"
         else:
-            l_vec = np.asarray(self.l_vec)
+            l_vec = np.asarray(self.l_vec, dtype=float)
             if len(l_vec) != num_post:
                 raise ValueError(f"l_vec must have length {num_post}, got {len(l_vec)}")
             # Detect common patterns for a human-readable label
@@ -3454,7 +3448,7 @@ class HonestDiD(BaseEstimator):
                 results,
                 df=df_survey,
             )
-            ci_method = "FLCI"
+            ci_method = "C-LF"
 
         else:  # combined
             lb, ub, ci_lb, ci_ub = self._compute_combined_bounds(
@@ -3575,30 +3569,15 @@ class HonestDiD(BaseEstimator):
         Rambachan & Roth (2023). Delta^RM constrains post-treatment
         first differences relative to the max pre-treatment first difference.
 
-        CI construction uses naive FLCI, which treats the estimated largest
-        pre-treatment change as known and can under-cover. The paper recommends
-        ARP hybrid confidence sets (Sections 3.2.1-3.2.2); infrastructure
-        is implemented but disabled pending calibration of the moment
-        inequality transformation.
+        The confidence interval is the paper's conditional least-favorable hybrid
+        set (Sections 3.2.1-3.2.2), which allows for the sampling error in the
+        pre-period coefficients; see :func:`_rm_confidence_set`.
         """
         # Solve identified set via union of polyhedra
         lb, ub = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, Mbar)
-
-        # CI construction for Delta^RM.
-        # The paper recommends ARP conditional/hybrid confidence sets
-        # (Sections 3.2.1-3.2.2). The ARP infrastructure is implemented
-        # (_arp_confidence_set) but the moment inequality transformation
-        # requires further calibration to produce valid CIs consistently.
-        # Currently uses naive FLCI (extends identified set by z*se), which
-        # can under-cover when the estimated pre-treatment bound is too
-        # small; ARP will be enabled once calibrated (#1054).
-        # TODO: enable ARP hybrid for RM once transformation is validated
-        se = np.sqrt(l_vec @ sigma_post @ l_vec)
-        if np.isfinite(lb) and np.isfinite(ub):
-            ci_lb, ci_ub = _compute_flci(lb, ub, se, self.alpha, df=df)
-        else:
-            ci_lb, ci_ub = -np.inf, np.inf
-
+        ci_lb, ci_ub = _rm_confidence_set(
+            beta_pre, beta_post, sigma_full, l_vec, Mbar, self.alpha, df=df
+        )
         return lb, ub, ci_lb, ci_ub
 
     def _compute_combined_bounds(
@@ -3643,19 +3622,7 @@ class HonestDiD(BaseEstimator):
         )
 
         # Get RM bounds (use M as Mbar for combined)
-        lb_rm, ub_rm, _, _ = self._compute_rm_bounds(
-            beta_pre,
-            beta_post,
-            sigma_full,
-            sigma_post,
-            l_vec,
-            num_pre,
-            num_post,
-            M,
-            pre_periods,
-            results,
-            df=df,
-        )
+        lb_rm, ub_rm = _solve_rm_bounds_union(beta_pre, beta_post, l_vec, M)
 
         # Combined bounds are intersection
         lb = max(lb_sd, lb_rm)
@@ -4188,7 +4155,7 @@ class HonestDiD(BaseEstimator):
             names the largest M searched, if the breakdown value was not
             reached. That includes an interval that does not widen with M,
             as when every estimated pre-treatment change is exactly zero
-            under a relative-magnitudes restriction.
+            under ``method="combined"``.
         """
         with _user_helper("HonestDiD.breakdown_value", locals()) as record:
             with _silenced(_WARN_COMBINED_FALLBACK):

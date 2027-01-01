@@ -36,6 +36,13 @@ from diff_diff._deprecation import (
     LEGACY_OVERALL_QUINTET,
     migrate_renamed_state_keys,
 )
+from diff_diff._sun_abraham_shares import (
+    _combined_bm_df,
+    _Conley,
+    _nested,
+    _share_adjusted_covariance,
+    _ShareFit,
+)
 from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows
 from diff_diff._working_names import _unused_name
 from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
@@ -79,12 +86,15 @@ class _SaturatedFitStats(NamedTuple):
     regression's ``df_`` (n_eff − k_effective − absorbed rank);
     ``n_clusters`` its effective positive-weight cluster count (None on
     unclustered fits). ``covariates`` are the ones with a coefficient: a
-    collinear covariate is left out of the fit.
+    collinear covariate is left out of the fit. ``share_fit`` is the regression
+    itself, for the variance of the cohort shares (None where only the
+    coefficients are computed).
     """
 
     df_residual: Optional[float]
     n_clusters: Optional[int]
     covariates: Tuple[str, ...] = ()
+    share_fit: Optional[_ShareFit] = None
 
 
 def _observed_relative_times(
@@ -403,7 +413,8 @@ class SunAbrahamResults(BaseResults):
     # Survey design metadata (SurveyMetadata instance from diff_diff.survey)
     survey_metadata: Optional[Any] = field(default=None)
     # Full event-study VCV matrix (PR-B 2026-05-17 for PreTrendsPower
-    # canonical Σ_22 fidelity). Built via W @ vcov_cohort @ W.T where W
+    # canonical Σ_22 fidelity). Includes the variance of the estimated cohort
+    # shares; under cohort_shares="fixed" it is W @ vcov_cohort @ W.T, where W
     # is the |event_times| × n_interactions cohort-aggregation matrix.
     # Set to None for bootstrap fits (analytical VCV is invalidated by
     # bootstrap SE overrides) and for replicate-weight survey fits
@@ -486,6 +497,12 @@ class SunAbrahamResults(BaseResults):
     rows mix bases -
     analyses that need one common reference (pre-trends power) refuse such a
     fit. None on results built before this field existed."""
+
+    cohort_shares: Optional[str] = None
+    """How the standard errors treat the cohort shares: ``"estimated"`` (their
+    sampling variance is included; always so under a bootstrap and replicate
+    weights, which recompute the shares) or ``"fixed"``. None on results built
+    before this field existed."""
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         """Migrate 3.x pickles written under the ``overall_*`` storage names.
@@ -576,6 +593,8 @@ class SunAbrahamResults(BaseResults):
             )
             if _vlabel:
                 lines.extend([f"Std. errors: {_vlabel}", ""])
+        if self.cohort_shares == "fixed":
+            lines.extend(["Cohort shares: held fixed in the standard errors", ""])
 
         # Overall ATT
         lines.extend(
@@ -671,6 +690,8 @@ class SunAbrahamResults(BaseResults):
             result["conley_lag_cutoff"] = self.conley_lag_cutoff
         if self.df_convention is not None:
             result["df_convention"] = self.df_convention
+        if self.cohort_shares is not None:
+            result["cohort_shares"] = self.cohort_shares
         if self.inference_df is not None:
             result["inference_df"] = self.inference_df
         return result
@@ -812,13 +833,6 @@ def _refuse_units_in_two_clusters(frame: pd.DataFrame, cluster: str, unit: str) 
             f"{moving[0]!r}). Use n_bootstrap=0 for the analytical clustered standard "
             "errors, or a cluster column that is constant within units."
         )
-
-
-def _nested(inner: np.ndarray, outer: np.ndarray) -> bool:
-    """Whether every group of ``inner`` lies in one group of ``outer`` (codes by row)."""
-    first = np.zeros(int(inner.max(initial=-1)) + 1, dtype=np.int64)
-    first[inner] = outer
-    return bool((first[inner] == outer).all())
 
 
 def _clusters_an_estimate_may_need(
@@ -1067,6 +1081,17 @@ class SunAbraham(BaseEstimator):
         .. versionchanged:: 4.0
            The default is ``"cluster"`` (was ``"residual"``); pass
            ``df_convention="residual"`` to reproduce 3.x inference.
+    cohort_shares : {"estimated", "fixed"}, default "estimated"
+        Whether the standard errors of the event-study rows and the overall
+        ATT include the sampling variance of the cohort shares, the weights
+        of these averages. ``"estimated"`` includes it (Sun & Abraham 2021,
+        Proposition 6). ``"fixed"`` treats the shares as known, as
+        ``fixest::sunab`` does. When effects differ between cohorts, the two
+        give different standard errors, and those with ``"fixed"`` do not
+        describe the uncertainty about the population effect. Bootstrap and
+        replicate-weight fits always estimate the shares again and refuse
+        ``"fixed"``. The estimates, and the standard errors of the cohort
+        effects, do not depend on it.
 
     Attributes
     ----------
@@ -1166,6 +1191,7 @@ class SunAbraham(BaseEstimator):
         conley_kernel: str = "bartlett",
         conley_lag_cutoff: Optional[int] = None,
         df_convention: str = "cluster",
+        cohort_shares: str = "estimated",
     ):
         if control_group not in ["never_treated", "not_yet_treated"]:
             raise ValueError(
@@ -1174,6 +1200,9 @@ class SunAbraham(BaseEstimator):
             )
 
         validate_df_convention(df_convention)
+
+        if cohort_shares not in ("estimated", "fixed"):
+            raise ValueError(f"cohort_shares must be 'estimated' or 'fixed', got {cohort_shares!r}")
 
         if rank_deficient_action not in ["warn", "error", "silent"]:
             raise ValueError(
@@ -1192,6 +1221,12 @@ class SunAbraham(BaseEstimator):
         self.alpha = alpha
         self.cluster = validate_cluster(cluster)
         validate_n_bootstrap(n_bootstrap)
+        if cohort_shares == "fixed" and n_bootstrap > 0:
+            raise ValueError(
+                "cohort_shares='fixed' cannot be combined with n_bootstrap > 0: every bootstrap "
+                "draw estimates the cohort shares again. Use n_bootstrap=0, or "
+                "cohort_shares='estimated'."
+            )
         self.n_bootstrap = n_bootstrap
         self.seed = seed
         self.rank_deficient_action = rank_deficient_action
@@ -1202,6 +1237,7 @@ class SunAbraham(BaseEstimator):
         self.conley_kernel = conley_kernel
         self.conley_lag_cutoff = conley_lag_cutoff
         self.df_convention = df_convention
+        self.cohort_shares = cohort_shares
         # Track whether the user explicitly opted out of the "hc1" default.
         # The auto-cluster-at-unit default in `fit` is suppressed only when
         # the user explicitly opts into a one-way family — currently
@@ -1381,6 +1417,11 @@ class SunAbraham(BaseEstimator):
             raise ValueError(
                 "Cannot use n_bootstrap > 0 with replicate-weight survey designs. "
                 "Replicate weights provide their own variance estimation."
+            )
+        if _uses_replicate_sa and self.cohort_shares == "fixed":
+            raise ValueError(
+                "cohort_shares='fixed' cannot be combined with replicate weights: every "
+                "replicate estimates the cohort shares again. Use cohort_shares='estimated'."
             )
 
         # Survey-design + non-HC1 analytical family reject: survey-design
@@ -1680,6 +1721,11 @@ class SunAbraham(BaseEstimator):
             vcov_type=self.vcov_type,
             enforce_rank_action=True,
             rel_col=rel_col,
+            keep_share_fit=(
+                self.cohort_shares == "estimated"
+                and self.n_bootstrap == 0
+                and not _uses_replicate_sa
+            ),
         )
 
         if _unidentified_cells and self.rank_deficient_action != "silent":
@@ -1847,7 +1893,8 @@ class SunAbraham(BaseEstimator):
         # computation in _compute_iw_effects (weight_vec @ vcov_subset @ weight_vec);
         # the off-diagonals give Cov(β̂_{e_i}, β̂_{e_k}) which is what
         # ``compute_pretrends_power`` needs to consume full Σ_22 instead of
-        # falling back to diag(ses^2).
+        # falling back to diag(ses^2). It holds the shares W fixed; their variance
+        # is added below.
         es_vcov_index: Optional[List[int]] = None
         es_vcov: Optional[np.ndarray] = None
         if cohort_weights:
@@ -1897,6 +1944,60 @@ class SunAbraham(BaseEstimator):
             rel_col=rel_col,
         )
 
+        # The averages' weights are estimated cohort shares: add their variance.
+        _share_variance = None
+        _share_columns: Dict[Optional[int], int] = {}
+        _negative_variance: List[Optional[int]] = []
+        if _sa_fit_stats.share_fit is not None:
+            _averages: Dict[Optional[int], Dict[Tuple[Any, int], float]] = {
+                e: {(g, e): w for g, w in cohort_weights[e].items() if (g, e) in coef_index_map}
+                for e in sorted(cohort_weights)
+                if np.isfinite(event_study_effects[e]["effect"])
+            }
+            if _overall_weights_by_coef:
+                _averages[None] = _overall_weights_by_coef
+            if _averages:
+                _share_columns = {name: k for k, name in enumerate(_averages)}
+                _contrasts = np.zeros((len(coef_index_map), len(_averages)))
+                for name, k in _share_columns.items():
+                    for cell, w in _averages[name].items():
+                        _contrasts[coef_index_map[cell], k] = w
+                _share_variance = _share_adjusted_covariance(
+                    _contrasts,
+                    np.array([cohort_effects[cell] for cell in coef_index_map]),
+                    vcov_cohort,
+                    _sa_fit_stats.share_fit,
+                    stacklevel=3,
+                )
+        if _share_variance is not None:
+            _cov = _share_variance.vcov
+            _conley = self.vcov_type == "conley"
+            for name, k in _share_columns.items():
+                _negative = _conley and _cov[k, k] < 0
+                if not (_share_variance.shares_matter[k] or _negative):
+                    continue
+                if _negative:
+                    _negative_variance.append(name)
+                    _cov[k, :] = _cov[:, k] = np.nan
+                # Below zero otherwise is rounding
+                _cov[k, k] = np.maximum(_cov[k, k], 0.0)
+                _se = float(np.sqrt(_cov[k, k]))
+                if name is None:
+                    overall_se = _se
+                    continue
+                _row = event_study_effects[name]
+                _t, _p, _ci = safe_inference(
+                    _row["effect"], _se, alpha=self.alpha, df=_sa_fallback_df
+                )
+                _row.update(se=_se, t_stat=_t, p_value=_p, conf_int=_ci)
+                if name in _negative_variance:
+                    es_df_used[name] = np.nan
+            if es_vcov is not None and es_vcov_index is not None:
+                _rows = [k for name, k in _share_columns.items() if name is not None]
+                _at = [es_vcov_index.index(name) for name in _share_columns if name is not None]
+                es_vcov[np.ix_(_at, _at)] = _cov[np.ix_(_rows, _rows)]
+            self._warn_negative_variance(_negative_variance)
+
         # Bell-McCaffrey contrast-DOF for analytical hc2_bm aggregated
         # inference. Cohort-level coefficients already use BM DOF via
         # `LinearRegression.get_inference()` inside `_fit_saturated_regression`,
@@ -1913,12 +2014,12 @@ class SunAbraham(BaseEstimator):
         if bm_artifacts is not None and not _uses_replicate_sa:
             from diff_diff.linalg import _compute_cr2_bm_contrast_dof
 
-            X_full, cluster_ids_full, bread_matrix = bm_artifacts
-            n_full_coef = X_full.shape[1]
+            X_kept, cluster_ids_full, bread_matrix, kept_columns, bm_confounded = bm_artifacts
+            n_full_coef = len(kept_columns)
             # `coef_index_map` is 0-indexed within the cohort-effects
             # block; under full-dummy the interactions occupy columns
             # `coef_offset .. coef_offset + n_interactions - 1` in
-            # X_full (where coef_offset == 1 for the intercept). Shift
+            # the full design (where coef_offset == 1 for the intercept). Shift
             # by the same offset when building the contrast vector in
             # full-coef space — otherwise the contrast lands on the
             # wrong columns (off-by-one with the intercept).
@@ -1953,12 +2054,35 @@ class SunAbraham(BaseEstimator):
                 contrasts_matrix = np.column_stack(contrast_cols)
                 try:
                     dof_vec = _compute_cr2_bm_contrast_dof(
-                        X_full, cluster_ids_full, bread_matrix, contrasts_matrix
+                        X_kept, cluster_ids_full, bread_matrix, contrasts_matrix[kept_columns]
                     )
+                    unidentified = (contrasts_matrix[bm_confounded] != 0).any(axis=0)
+                    if unidentified.any():
+                        dof_vec = np.where(unidentified, np.nan, dof_vec)
+                        warnings.warn(
+                            f"SunAbraham(vcov_type='hc2_bm'): {int(unidentified.sum())} of "
+                            f"{len(unidentified)} aggregated effect(s) cannot be told apart from "
+                            "a column that the fit left out, for example a covariate that is 1 "
+                            "exactly where a cohort is treated. Their analytical p-values and "
+                            "confidence intervals are NaN, and their estimates depend on which column was "
+                            "left out.",
+                            UserWarning,
+                            stacklevel=2,
+                        )
                     for idx, e in enumerate(es_contrast_keys):
                         _es_contrast_dofs[e] = float(dof_vec[idx])
                     if overall_col is not None:
                         _overall_att_contrast_dof = float(dof_vec[-1])
+                    if _share_variance is not None:
+                        for name, k in _share_columns.items():
+                            if name is None and _overall_att_contrast_dof is not None:
+                                _overall_att_contrast_dof = _combined_bm_df(
+                                    _share_variance, k, _overall_att_contrast_dof
+                                )
+                            elif name in _es_contrast_dofs:
+                                _es_contrast_dofs[name] = _combined_bm_df(
+                                    _share_variance, k, _es_contrast_dofs[name]
+                                )
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     # Rank-deficient or other linalg issue: fall back to
                     # the knob-resolved analytical df (t(G-1) under the
@@ -2001,6 +2125,8 @@ class SunAbraham(BaseEstimator):
         _overall_df_used: Optional[float] = (
             _overall_att_contrast_dof if _overall_att_contrast_dof is not None else _sa_fallback_df
         )
+        if None in _negative_variance:
+            _overall_df_used = None
         overall_t, overall_p, overall_ci = safe_inference(
             overall_att,
             overall_se,
@@ -2154,6 +2280,8 @@ class SunAbraham(BaseEstimator):
             _headline_level = next((k for k, lost in _by_level.items() if None in lost), None)
             if _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
+        if _withheld_reason is None and None in _negative_variance:
+            _withheld_reason = "its estimated variance is negative"
         if self.vcov_type == "conley":
             _negative = [
                 f"cohort effect (g={g}, e={e})"
@@ -2314,6 +2442,7 @@ class SunAbraham(BaseEstimator):
             df_convention=self.df_convention,
             inference_df=_overall_df_final,
             n_clusters=_sa_n_clusters,
+            cohort_shares=self.cohort_shares,
         )
 
         self.results_._headline_se_withheld = _withheld_reason is not None
@@ -2342,6 +2471,24 @@ class SunAbraham(BaseEstimator):
         self.is_fitted_ = True
         return self.results_
 
+    @staticmethod
+    def _warn_negative_variance(names: List[Optional[int]]) -> None:
+        """Tell which averages have no standard error because their variance is negative."""
+        if not names:
+            return
+        shown = ", ".join(["the overall ATT"] if None in names else [])
+        periods = [e for e in names if e is not None]
+        if periods:
+            shown += (" and " if shown else "") + "event time(s) " + ", ".join(map(str, periods))
+        warnings.warn(
+            f"SunAbraham: the estimated variance of {shown} is negative, which a Conley kernel can "
+            "give. There is no valid standard error, so the standard error, t-statistic, p-value "
+            "and confidence interval are NaN; the estimates are unaffected. Consider another "
+            "conley_cutoff_km or conley_kernel.",
+            UserWarning,
+            stacklevel=3,
+        )
+
     def _fit_saturated_regression(
         self,
         df: pd.DataFrame,
@@ -2361,12 +2508,13 @@ class SunAbraham(BaseEstimator):
         nan_if_confounded: bool = False,
         *,
         rel_col: str = "_rel_time",
+        keep_share_fit: bool = False,
     ) -> Tuple[
         Dict[Tuple[Any, int], float],
         Dict[Tuple[Any, int], float],
         np.ndarray,
         Dict[Tuple[Any, int], int],
-        Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]],
+        Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]],
         _SaturatedFitStats,
         List[Tuple[Any, Any]],
     ]:
@@ -2693,6 +2841,7 @@ class SunAbraham(BaseEstimator):
             _cl_coords = _cl_time = _cl_unit = None
 
         cohort_ses: Dict[Tuple[Any, int], float] = {}
+        share_fit: Optional[_ShareFit] = None
         if nan_if_confounded:
             # Point estimates only: a variance can be undefined where they are not. The
             # solver refuses more columns than rows, which explicit dummies can have, but
@@ -2736,6 +2885,35 @@ class SunAbraham(BaseEstimator):
             vcov = reg.vcov_
             coefficients = reg.coefficients_
             assert vcov is not None and coefficients is not None
+            assert reg.residuals_ is not None
+            if keep_share_fit:
+                kept = np.isfinite(coefficients)
+                column = np.where(kept, np.cumsum(kept) - 1, -1)
+                cell = np.full(len(X), -1)
+                for j, indicator in enumerate(interaction_data.values()):
+                    cell[indicator == 1] = j
+                share_fit = _ShareFit(
+                    design=X if kept.all() else X[:, kept],
+                    residuals=reg.residuals_,
+                    cell_column=column[coef_offset : coef_offset + n_interactions],
+                    cell=cell,
+                    unit=pd.factorize(df[unit])[0],
+                    vcov_type=vcov_type,
+                    cluster_ids=cluster_ids,
+                    cluster_k_adjustment=_cr1_k_adj_sa,
+                    survey=resolved_survey,
+                    conley=(
+                        None
+                        if _cl_coords is None or _cl_time is None
+                        else _Conley(
+                            _cl_coords,
+                            _cl_time,
+                            float(self.conley_cutoff_km),
+                            self.conley_metric,
+                            self.conley_kernel,
+                        )
+                    ),
+                )
             df_residual, n_clusters = reg.df_, reg.n_clusters_
             # coef_index_map is 0-based within the interactions block; under
             # full-dummy we shift by +1 to skip the intercept. Cells report
@@ -2789,12 +2967,20 @@ class SunAbraham(BaseEstimator):
         # knob-resolved analytical df (G−1 under the default "cluster";
         # residual t under "residual"; z under "normal").
         if vcov_type == "hc2_bm" and not nan_if_confounded:
-            bread_matrix = X.T @ X
-            bm_artifacts: Optional[Tuple[np.ndarray, Optional[np.ndarray], np.ndarray]] = (
-                X,
-                cluster_ids,
-                bread_matrix,
-            )
+            # On the columns the fit kept: with one it left out (a covariate that the
+            # fixed effects contain, say) X'X is singular and the DOF undefined.
+            kept_columns = ~np.isnan(coefficients)
+            X_kept = X
+            bm_confounded = np.zeros(X.shape[1], dtype=bool)
+            if not kept_columns.all():
+                X_kept = X[:, kept_columns]
+                # An effect whose column shares a combination with one left out is not
+                # identified: its value depends on which of the columns the fit kept.
+                rows = X if obs_weights is None else X * np.sqrt(obs_weights)[:, None]
+                bm_confounded = _confounded_columns(rows, coefficients)
+            bm_artifacts: Optional[
+                Tuple[np.ndarray, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]
+            ] = (X_kept, cluster_ids, X_kept.T @ X_kept, kept_columns, bm_confounded)
         else:
             bm_artifacts = None
 
@@ -2806,6 +2992,7 @@ class SunAbraham(BaseEstimator):
                 for j, cov in enumerate(covariates or [])
                 if np.isfinite(coefficients[coef_offset + n_interactions + j])
             ),
+            share_fit=share_fit,
         )
 
         return (

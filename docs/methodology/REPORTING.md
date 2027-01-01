@@ -69,6 +69,14 @@ those utilities on the supplied data (2x2 PT via
 `BaconDecomposition`, and the EfficientDiD Hausman PT-All vs PT-Post
 pretest via `EfficientDiD.hausman_pretest`).
 
+When a result object says why it withholds the headline's standard error
+(`ChaisemartinDHaultfoeuille`: groups alone in their cohort carry too much of
+the variance), `headline_metric` (`DiagnosticReport`) and `headline`
+(`BusinessReport`) carry the reason as `inference_withheld_reason`, the prose
+states it with the estimate, and `BusinessReport` adds the caveat
+`inference_withheld`. Placebos without a standard error for the same reason
+give the pre-trend verdict `inconclusive` with `withheld_reason`, never a pass.
+
 The `design_effect` section of `DiagnosticReport.to_dict()` is a
 read-only surface: it echoes `survey_metadata.design_effect` and
 `effective_n` from the fitted result along with a `band_label` enum
@@ -678,7 +686,8 @@ what is reconciled.
   sub-block when it is available — CS fits (`staggered_results.py`
   populates the matrix; on bootstrap fits it is the covariance of the
   event-study bootstrap draws), non-bootstrap SA
-  fits (`sun_abraham.py` builds it via `W @ vcov_cohort @ W.T`), and
+  fits (the covariance of the averages, with the variance of the estimated cohort
+  shares unless `cohort_shares="fixed"`), and
   admitted CS-/DMLDiD-/Stacked-sourced `aggregate('event_study')` containers
   carrying `vcov` (row M-024; StackedDiD persists its ES VCV in every
   inference mode, so Stacked containers always take this tier). The

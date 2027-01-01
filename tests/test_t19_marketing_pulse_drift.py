@@ -127,12 +127,12 @@ def test_overall_ci_covers_truth(phase1_results):
 
 
 def test_overall_ci_endpoints_match_quoted(phase1_results):
-    """Section 3 narrative quotes '95% CI: 11.3 to 12.8'. Pin the
+    """Section 3 narrative quotes '95% CI: 11.2 to 12.9'. Pin the
     one-decimal display exactly so any drift past the displayed
     rounding fails this test."""
     ci_low, ci_high = phase1_results.conf_int
-    assert round(ci_low, 1) == 11.3, ci_low
-    assert round(ci_high, 1) == 12.8, ci_high
+    assert round(ci_low, 1) == 11.2, ci_low
+    assert round(ci_high, 1) == 12.9, ci_high
 
 
 def test_joiners_leavers_consistent(phase1_results):
@@ -156,26 +156,28 @@ def test_event_study_horizons_cover_truth(event_study_results):
 
 
 def test_event_study_ci_endpoints_match_quoted(event_study_results):
-    """The narrative quotes l=1 CI [11.5, 13.3] and l=2 CI [11.6, 13.7].
+    """The narrative quotes l=1 CI [11.3, 13.5] and l=2 CI [11.4, 13.8].
     The bootstrap RNG differs between the Rust and pure-Python backends,
     so the bands are centred on the committed (Rust) output and wide
     enough for the Python one."""
     es = event_study_results.event_study_effects
-    np.testing.assert_allclose(es[1]["conf_int"], (11.453, 13.328), atol=0.15)
-    np.testing.assert_allclose(es[2]["conf_int"], (11.592, 13.655), atol=0.15)
+    np.testing.assert_allclose(es[1]["conf_int"], (11.285, 13.494), atol=0.15)
+    np.testing.assert_allclose(es[2]["conf_int"], (11.415, 13.799), atol=0.15)
 
 
-def test_event_study_p_values_at_bootstrap_floor(event_study_results):
-    """The narrative says p = 0.001 at both post-switch horizons is the
-    smallest value 999 draws can give, 1/(999 + 1)."""
+def test_event_study_p_values_and_degrees_of_freedom(event_study_results):
+    """The narrative says p < 0.001 at both post-switch horizons and quotes
+    29 to 39 degrees of freedom."""
     es = event_study_results.event_study_effects
-    for l in (1, 2):
-        assert es[l]["p_value"] == pytest.approx(1 / (N_BOOTSTRAP + 1))
+    assert max(es[l]["p_value"] for l in (1, 2)) < 1e-3
+    dfs = event_study_results.event_study_df
+    assert set(dfs) == {-2, -1, 1, 2}
+    assert round(min(dfs.values())) == 29 and round(max(dfs.values())) == 39
 
 
 def test_placebo_horizons(event_study_results):
     """The narrative quotes placebos of about 0.3 to 0.4 whose intervals
-    include zero and reach to about 1.4."""
+    include zero and reach to about 1.6."""
     pl = event_study_results.placebo_event_study
     assert pl is not None
     assert pl[-1]["effect"] == pytest.approx(0.356, abs=6e-4)
@@ -183,7 +185,7 @@ def test_placebo_horizons(event_study_results):
     for l in (-1, -2):
         low, high = pl[l]["conf_int"]
         assert low <= 0.0 <= high, (l, low, high)
-        assert high == pytest.approx(1.4, abs=0.15)
+        assert high == pytest.approx(1.6, abs=0.15)
 
 
 def test_simultaneous_band_is_wider(event_study_results):
@@ -210,9 +212,8 @@ def test_thin_comparison_support(panel):
 
 @pytest.mark.slow
 def test_interval_coverage_on_this_schedule(panel):
-    """The narrative says nominal 95% intervals cover about 88% to 91% of the time on
-    400 panels with this switch schedule. If the variance estimator improves and this
-    fails, the tutorial's caution about the intervals has to be rewritten."""
+    """The narrative says nominal 95% intervals cover about 93% to 96% of the time on
+    400 panels with this switch schedule."""
     data = panel.copy()
     market = data["market_id"].astype("category").cat.codes.to_numpy()
     fit = dict(outcome="sessions", unit="market_id", time="week", treatment="promo_on")
@@ -238,7 +239,7 @@ def test_interval_coverage_on_this_schedule(panel):
             intervals += [(es.placebo_event_study[k]["conf_int"], 0.0) for k in (-1, -2)]
             covered.append([low <= truth <= high for (low, high), truth in intervals])
     coverage = np.mean(covered, axis=0)
-    assert (coverage > 0.86).all() and (coverage < 0.93).all(), coverage
+    assert (coverage > 0.92).all() and (coverage < 0.975).all(), coverage
 
 
 def test_assumption7_warning_fires_as_expected(panel):
@@ -383,19 +384,18 @@ def test_quotes_in_notebook():
     assert_quotes_in_rendered(
         NB,
         [
-            "(95% CI: 11.3 to 12.8)",
+            "(95% CI: 11.2 to 12.9)",
             "`DID_+` ≈ 12.1 (38 markets)",
             "`DID_-` ≈ 11.9 (22 markets)",
-            "**+12.4 sessions** (51 markets), 95% bootstrap interval [11.5, 13.3]",
-            "**+12.6 sessions** (46 markets), interval [11.6, 13.7]",
-            "reaching to about 1.4",
-            "1/(999 + 1)",
+            "**+12.4 sessions** (51 markets), 95% bootstrap interval [11.3, 13.5]",
+            "**+12.6 sessions** (46 markets), interval [11.4, 13.8]",
+            "reaching to about 1.6",
+            "here 29 to 39",
             "51 and 46 of the 60 switches",
-            "about 88% to 91% of the time",
+            "about 93% to 96% of the time",
             "compared with only two that still had it on",
             "**No spillovers between markets.**",
-            "The 95% intervals are nominal and somewhat too narrow",
-            "12.05 with a 95% interval of [11.33, 12.78]",
+            "12.05 with a 95% interval of [11.19, 12.91]",
         ],
         surface="markdown",
     )
@@ -404,7 +404,7 @@ def test_quotes_in_notebook():
         [
             "joiner (off -> on)    38",
             "leaver (on -> off)    22",
-            "True effect: 12.0   DID_M: 12.05   95% CI: [11.33, 12.78]",
+            "True effect: 12.0   DID_M: 12.05   95% CI: [11.19, 12.91]",
             "Assumption 7 (D_{g,t} >= D_{g,1}) is violated: leavers present",
         ],
         surface="output",

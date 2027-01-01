@@ -35,9 +35,9 @@ legacy group-level path for bit-identity with pre-cell-level releases.
 Multi-horizon bootstraps draw a single shared ``(n_bootstrap, n_psu)``
 PSU-level weight matrix per block and broadcast per-horizon via each
 horizon's cell-to-PSU map, so that the draws of a horizon combination
-(``delta``) are joint. Survey fits do not take the critical value of the
-simultaneous band from these draws, but Bonferroni's
-(``_SurveyEffects.update_bootstrap``). The bootstrap is a library extension, not a
+(``delta``) are joint. The draws give the standard errors only: ``fit()``
+builds the intervals, p-values and simultaneous bands (Bonferroni) from
+these (``_SurveyEffects.update_bootstrap``). The bootstrap is a library extension, not a
 paper requirement, and is documented in ``REGISTRY.md``.
 
 The mixin operates on **pre-computed cohort-centered influence-function
@@ -53,7 +53,7 @@ produce a bootstrap distribution per target.
 """
 
 import warnings
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, AbstractSet, Any, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -82,6 +82,18 @@ _DELTA_CANCEL_WARNING = (
     "t-statistic, p-value and confidence interval are NaN. The per-horizon "
     "results in event_study_effects are reported as computed."
 )
+
+
+def _delta_part_ses(horizon_ses: Dict[int, float], lone: AbstractSet[Any]) -> Dict[int, float]:
+    """The SEs of the horizons as parts of ``delta``.
+
+    In the horizons ``lone`` every group (survey fits: PSU) that contributes is
+    the only one of its cohort. If their centered scores are zero, they have no
+    SE of their own but add zero to the score of ``delta``, and they count in
+    its own share of variance from such groups, with the variance that the
+    design gives them (``_SurveyEffects.combine``).
+    """
+    return {l_h: 0.0 if l_h in lone and np.isnan(se) else se for l_h, se in horizon_ses.items()}
 
 
 def _delta_horizon_ses_all_zero(weights: Dict[int, float], horizon_ses: Dict[int, float]) -> bool:
@@ -158,11 +170,12 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             Dict[int, Tuple[np.ndarray, int, float, Optional[np.ndarray]]]
         ] = None,
         # Cumulated effects of trends_linear, in the same form; each uses the
-        # draws of the horizons. ``cumulate_paths``: also those of the paths.
+        # draws of the horizons. ``path_cumulated_scores``: the same scores of the
+        # paths, per path and horizon.
         cumulated_inputs: Optional[
             Dict[int, Tuple[np.ndarray, int, float, Optional[np.ndarray]]]
         ] = None,
-        cumulate_paths: bool = False,
+        path_cumulated_scores: Optional[Dict[Tuple[int, ...], Dict[int, np.ndarray]]] = None,
         # --- Phase 3: per-path (by_path) bootstrap inputs ---
         # Nested dict keyed by path tuple -> horizon -> 4-tuple of
         # (u_centered_path, n_l_path, effect_path, u_per_period_optional).
@@ -201,6 +214,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         # ``delta`` (draws ``sum_l w_l * draw_l`` over the shared
         # multi-horizon draws; no extra RNG use).
         cost_benefit_inputs: Optional[Tuple[Dict[int, float], float]] = None,
+        # Horizons with a single contributing group or PSU in each cohort.
+        lone: AbstractSet[Any] = frozenset(),
     ) -> DCDHBootstrapResults:
         """
         Compute multiplier-bootstrap inference for all dCDH targets.
@@ -265,8 +280,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
         3. For the **multi-horizon** block, draws a SINGLE shared
            ``(n_bootstrap, n_psu)`` PSU-level weight matrix once and
            broadcasts per-horizon via each horizon's cell-to-PSU map.
-           The draws stay joint across horizons, which ``delta`` uses;
-           the simultaneous band of survey fits uses Bonferroni.
+           The draws stay joint across horizons, which ``delta`` uses.
 
         Under PSU=group, the row-sum identity
         ``sum_{c in g} u_cell[c] == u_centered[g]`` makes the two
@@ -548,8 +562,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
 
         # --- Phase 2: Multi-horizon bootstrap with shared weight matrix ---
         # Generate ONE shared weight matrix so all horizons use the same
-        # bootstrap draw, making the sup-t statistic a valid joint
-        # multiplier-bootstrap band. Under PSU-within-group-constant the
+        # bootstrap draw, which makes the draws of delta a valid multiplier
+        # bootstrap. Under PSU-within-group-constant the
         # shared draws live at group granularity (bit-identical to
         # pre-cell-level); under within-group-varying PSU the shared
         # draws live at PSU granularity and are broadcast per-horizon to
@@ -588,8 +602,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                 # PSU-within-group-constant (Hall-Mammen wild PSU),
                 # weights are drawn once per PSU and broadcast to groups
                 # so all groups in the same PSU share a multiplier
-                # within a single bootstrap replicate — preserving the
-                # sup-t joint distribution across horizons.
+                # within a single bootstrap replicate, which keeps
+                # the covariance between horizons that delta needs.
                 shared_weights = _generate_psu_or_group_weights(
                     n_bootstrap=self.n_bootstrap,
                     n_groups_target=n_groups_mh,
@@ -676,24 +690,6 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             results.event_study_cis = es_cis
             results.event_study_p_values = es_pvals
 
-            # Sup-t simultaneous confidence bands using the shared draws.
-            # Survey fits replace the critical value by Bonferroni's.
-            valid_horizons = [
-                l_h
-                for l_h in es_dists
-                if l_h in es_ses and np.isfinite(es_ses[l_h]) and es_ses[l_h] > 0
-            ]
-            if len(valid_horizons) >= 2:
-                boot_matrix = np.array([es_dists[l_h] for l_h in valid_horizons])
-                effects_vec = np.array([multi_horizon_inputs[l_h][2] for l_h in valid_horizons])
-                ses_vec = np.array([es_ses[l_h] for l_h in valid_horizons])
-                t_stats = np.abs((boot_matrix - effects_vec[:, None]) / ses_vec[:, None])
-                sup_t_dist = np.max(t_stats, axis=0)
-                finite_mask = np.isfinite(sup_t_dist)
-                if finite_mask.sum() > 0.5 * self.n_bootstrap:
-                    cband_crit = float(np.quantile(sup_t_dist[finite_mask], 1 - self.alpha))
-                    results.cband_crit_value = cband_crit
-
             # Cost-benefit delta: the same weighted combination of the
             # shared-multiplier horizon draws, so its draws are the
             # multiplier bootstrap of delta itself. No partial
@@ -701,11 +697,14 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             # draws leaves the delta statistics NaN.
             if cost_benefit_inputs is not None:
                 cb_weights, cb_delta = cost_benefit_inputs
+                part_ses = _delta_part_ses(es_ses, lone)
                 pos = {l_w: w for l_w, w in cb_weights.items() if w > 0}
                 delta_ok = (
                     np.isfinite(cb_delta)
                     and len(pos) > 0
-                    and all(l_w in es_dists and np.isfinite(es_ses.get(l_w, np.nan)) for l_w in pos)
+                    and all(
+                        l_w in es_dists and np.isfinite(part_ses.get(l_w, np.nan)) for l_w in pos
+                    )
                 )
                 results.overall_target = "delta"
                 delta_dev: Optional[np.ndarray] = None
@@ -715,7 +714,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         delta_dev = delta_dev + w * es_devs[l_w]
                     finite_dev = delta_dev[np.isfinite(delta_dev)]
                     dev_sd = float(np.std(finite_dev, ddof=1)) if finite_dev.size > 1 else np.nan
-                    if _delta_spread_cancels(dev_sd, pos, es_ses):
+                    if _delta_spread_cancels(dev_sd, pos, part_ses):
                         warnings.warn(_DELTA_CANCEL_WARNING, UserWarning, stacklevel=3)
                         delta_dev = None
                 if delta_dev is not None:
@@ -746,8 +745,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
 
         # --- Phase 2: Placebo horizon bootstrap ---
         # Note: placebo-horizons are treated as independent single-target
-        # draws (no sup-t joint-distribution requirement across placebo
-        # horizons), so each horizon gets its own RNG draw via
+        # draws (nothing combines placebo horizons), so each horizon gets its own RNG draw via
         # `_bootstrap_one_target`. Under within-group-varying PSU the
         # per-horizon cell unroll is used.
         if placebo_horizon_inputs is not None:
@@ -800,9 +798,8 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
 
         # --- Phase 3: Per-path (by_path) bootstrap ---
         # Treated as independent single-target draws per (path, horizon).
-        # No shared-weight / sup-t joint distribution across paths (or
-        # across horizons within a path) in this release — that's
-        # Wave 2 item 4 follow-up work. Each target follows the same
+        # No draws are shared across paths, or across horizons within a
+        # path. Each target follows the same
         # `_bootstrap_one_target` dispatch as the single-horizon paths
         # above; the survey cell-level dispatch path is not reachable
         # here because the `by_path + survey_design` combination is
@@ -909,104 +906,14 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             results.path_placebo_cis = path_pl_cis
             results.path_placebo_p_values = path_pl_pvals
 
-        # --- Phase 3: Per-path joint sup-t (by_path + n_bootstrap > 0) ---
-        # Sibling of the OVERALL event-study sup-t at the multi-horizon
-        # block above (`:599-614`). Per-path joint simultaneous
-        # confidence bands across horizons 1..L_max within each path:
-        # one shared (n_bootstrap, n_eligible) multiplier weight matrix
-        # (using `self.bootstrap_weights` — Rademacher / Mammen / Webb)
-        # per path is broadcast across all valid horizons of that path,
-        # producing correlated bootstrap distributions across horizons.
-        # The path-specific critical value
-        # `c_p = quantile(max_l |t_l|, 1-alpha)` is the band half-width
-        # multiplier applied to each horizon's bootstrap SE in fit().
-        #
-        # Note (asymmetry vs OVERALL): this draws a FRESH shared-weights
-        # matrix per path AFTER the per-path SE block above has populated
-        # results.path_ses via independent per-(path, horizon) draws.
-        # Numerator: fresh shared draws; denominator: bootstrap SEs from
-        # the earlier independent draws. Asymptotically equivalent to
-        # OVERALL's self-consistent reuse, but NOT bit-identical. The
-        # fresh draw is intentional: it preserves RNG-state isolation
-        # for existing per-path SE seed-reproducibility tests.
-        #
-        # Gates: a path needs >=2 valid horizons (finite bootstrap SE>0)
-        # AND a strict majority (>50%) of finite sup-t draws to receive
-        # a band. Otherwise the path is absent from
-        # path_cband_crit_values (mirrors OVERALL absent-key pattern at
-        # `:605,612`; the strict-majority gate matches the OVERALL
-        # `finite_mask.sum() > 0.5 * n_bootstrap` semantics — exactly
-        # half finite is NOT enough).
-        if path_bootstrap_inputs is not None and results.path_ses:
-            path_cband_crits: Dict[Tuple[int, ...], float] = {}
-            path_cband_n_valid: Dict[Tuple[int, ...], int] = {}
-
-            for path_key, horizon_inputs in path_bootstrap_inputs.items():
-                bs_ses_for_path = results.path_ses.get(path_key, {})
-                valid_horizon_stats = []
-                for l_h, (u_h, n_h, eff_h, _u_pp_h) in sorted(horizon_inputs.items()):
-                    if u_h.size == 0 or n_h <= 0:
-                        continue
-                    bs_se = bs_ses_for_path.get(l_h, np.nan)
-                    if not np.isfinite(bs_se) or bs_se <= 0:
-                        continue
-                    valid_horizon_stats.append((l_h, u_h, n_h, eff_h, bs_se))
-
-                if len(valid_horizon_stats) < 2:
-                    continue
-
-                # All horizons within a path use the same n_eligible
-                # (variance-eligible group ordering enforced by
-                # _collect_path_bootstrap_inputs's use of
-                # eligible_mask_var for cohort-recentering); use the
-                # first valid horizon's IF size as the shared dim.
-                n_dim = valid_horizon_stats[0][1].size
-                map_path = _map_for_target(
-                    n_dim,
-                    group_id_to_psu_code,
-                    eligible_group_ids,
-                )
-                with np.errstate(invalid="ignore", divide="ignore"):
-                    shared_weights = _generate_psu_or_group_weights(
-                        n_bootstrap=self.n_bootstrap,
-                        n_groups_target=n_dim,
-                        weight_type=self.bootstrap_weights,
-                        rng=rng,
-                        group_to_psu_map=map_path,
-                    )
-                    es_dists_path = []
-                    for _l_h, u_h, n_h, eff_h, _bs_se in valid_horizon_stats:
-                        deviations = (shared_weights @ u_h) / n_h
-                        es_dists_path.append(eff_h + deviations)
-                    boot_matrix = np.asarray(es_dists_path)
-                    effects_vec = np.array([v[3] for v in valid_horizon_stats])
-                    ses_vec = np.array([v[4] for v in valid_horizon_stats])
-                    t_stats = np.abs((boot_matrix - effects_vec[:, None]) / ses_vec[:, None])
-                    sup_t_dist = np.max(t_stats, axis=0)
-                    finite_mask = np.isfinite(sup_t_dist)
-                    if finite_mask.sum() <= 0.5 * self.n_bootstrap:
-                        continue
-                    crit_p = float(np.quantile(sup_t_dist[finite_mask], 1.0 - self.alpha))
-
-                if not np.isfinite(crit_p):
-                    continue
-
-                path_cband_crits[path_key] = crit_p
-                path_cband_n_valid[path_key] = len(valid_horizon_stats)
-
-            results.path_cband_crit_values = path_cband_crits
-            results.path_cband_n_valid_horizons = path_cband_n_valid
-
         # Cumulated effects of the paths, last so that the draws of all other
         # targets are the same with and without them.
-        if path_bootstrap_inputs is not None and cumulate_paths:
+        if path_bootstrap_inputs is not None and path_cumulated_scores:
             results.path_cumulated_ses = {}
             for path_key, horizon_inputs in path_bootstrap_inputs.items():
                 ses = results.path_cumulated_ses[path_key] = {}
-                # Every horizon covers the same switchers, so the scores add up.
-                score = np.zeros(n_groups_for_overall)
-                for l_h, (u_h, n_h, _, _) in sorted(horizon_inputs.items()):
-                    score = score + u_h
+                for l_h, (_, n_h, _, _) in sorted(horizon_inputs.items()):
+                    score = path_cumulated_scores[path_key][l_h]
                     if l_h == 1:
                         # Its score is that of the path's first horizon.
                         ses[l_h] = (results.path_ses or {})[path_key][l_h]

@@ -2134,8 +2134,8 @@ class PreTrendsPower(BaseEstimator):
                 ses = np.array([pre_effects[t]["se"] for t in pre_periods])
 
                 # Route through full event_study_vcov when available
-                # (non-bootstrap SA fits — sun_abraham.py builds the matrix
-                # via W @ vcov_cohort @ W.T after _compute_iw_effects).
+                # (non-bootstrap SA fits: the covariance of the averages, with the
+                # variance of the estimated cohort shares unless they are held fixed).
                 # Bootstrap SA fits and replicate-weight survey fits clear
                 # event_study_vcov, falling through to diag.
                 vcov, covariance_source = _extract_event_study_vcov_subblock(

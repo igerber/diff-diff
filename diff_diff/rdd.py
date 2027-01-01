@@ -1104,6 +1104,8 @@ class RegressionDiscontinuity(BaseEstimator):
         if fuzzy_fit:
             assert fit.tau_T_bc is not None and fit.tau_T_cl is not None
             assert fit.se_T_rb is not None and fit.se_T_cl is not None
+            assert t is not None
+            takeup_level = float(np.max(np.abs(t[(x >= c - h_l) & (x <= c + h_r)])))
             fs_t_rb, fs_p_rb, fs_ci_rb = safe_inference(fit.tau_T_bc, fit.se_T_rb, alpha=alpha)
             fs_t_cl, fs_p_cl, fs_ci_cl = safe_inference(fit.tau_T_cl, fit.se_T_cl, alpha=alpha)
             fs_t_bcm, fs_p_bcm, fs_ci_bcm = safe_inference(fit.tau_T_bc, fit.se_T_cl, alpha=alpha)
@@ -1124,6 +1126,14 @@ class RegressionDiscontinuity(BaseEstimator):
                 beta_t_p_left=fit.beta_t_p_l,
                 beta_t_p_right=fit.beta_t_p_r,
             )
+            if fit.tau_T_cl == 0.0:
+                warnings.warn(
+                    "Fuzzy RD: the conventional first-stage jump is exactly zero (for example, "
+                    "everyone within the bandwidth has the same take-up), so the "
+                    "ratio is undefined and the estimates are not finite.",
+                    UserWarning,
+                    stacklevel=2,
+                )
             # Deviation from R (verified silent): warn when the take-up
             # jump is not distinguishable from zero at the fit's own alpha
             # - the ratio is then unreliable (CCT 2014 Theorem 3 requires
@@ -1142,6 +1152,16 @@ class RegressionDiscontinuity(BaseEstimator):
                     f"{fs_ci_rb[1]:.4g}]) is not distinguishable from zero "
                     f"at alpha={alpha:g}; the fuzzy (ratio) estimates are "
                     "unreliable under weak identification.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            elif 0.0 < abs(fit.tau_T_cl) <= 1e-12 * takeup_level:
+                # The ratio divides by this jump. The robust CI above does not
+                # show the problem when its SE is zero or b reaches other take-ups.
+                warnings.warn(
+                    "Weak first stage: the conventional take-up discontinuity "
+                    f"({fit.tau_T_cl:.4g}) is zero up to rounding error; the fuzzy "
+                    "(ratio) estimates are unreliable.",
                     UserWarning,
                     stacklevel=2,
                 )

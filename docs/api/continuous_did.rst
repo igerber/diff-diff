@@ -13,18 +13,17 @@ This module implements the methodology from Callaway, Goodman-Bacon & Sant'Anna 
    as the analytical route (NaN where a cell's control-side or treated-side variance is not
    identified, e.g. a single control unit, or a treated cohort in one survey PSU). A treated
    unit that the dose regression fits exactly (the only one at its dose level) adds a
-   model-based variance for its error (under PSU clustering or replicate weights not in the overall
-   ATT and the event study). Where a
+   model-based variance for its error. Where a
    few units determine the curve (the highest of skewed doses, an isolated dose), the standard
    errors of ATT(d), ACRT(d) and the overall ACRT are corrected for their leverage, assuming
    the same noise at all doses and, over several post-treatment periods, errors that correlate
    over time in the same way for all units of a cohort. Under a survey design
    with strata, a finite-population correction, PSUs or replicate weights the part of the design
    variance that the residuals miss is added instead, also assuming the same noise at all doses.
-   Under a survey design, when one PSU holds most but not all of a cohort's treated weight, the
-   standard errors that are reported (the overall ATT and the event-study bins in particular)
-   can be understated; the fit gives no warning specific to this, and leaving the concentrated
-   dose level out of the requested grid does not remove the problem.
+   Under these designs the overall ATT, the event study and the control mean's part of ATT(d) use a
+   delete-one-PSU jackknife (or the replicates), which also holds when one PSU carries most of a
+   side. A cohort with a single treated unit then has no standard error for the overall ATT and the
+   event study, and neither has a cell that some replicate leaves without treated or control units.
 5. **Covariate adjustment** (``covariates=``, ``reg`` or ``dr``): ATT(d) averages the effect at dose
    d over the covariates of all treated units. The curve comes from a regression among the treated
    with a separate covariate slope for each dose level or spline term, so it needs enough treated

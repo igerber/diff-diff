@@ -71,7 +71,8 @@ def main():
     # Run benchmark using SunAbraham (analytical SEs, no bootstrap)
     print("Running Sun-Abraham estimation...")
 
-    sa = SunAbraham(control_group="never_treated", n_bootstrap=0)
+    # fixest::sunab holds the cohort shares fixed
+    sa = SunAbraham(control_group="never_treated", n_bootstrap=0, cohort_shares="fixed")
 
     with Timer() as timer:
         results = sa.fit(

@@ -488,6 +488,8 @@ matrix:
 V_design = sum_h (1 - f_h) * (n_h / (n_h - 1)) * sum_{j=1}^{n_h} (psi_hj - psi_h_bar)^2
 ```
 
+(ContinuousDiD uses a delete-one-PSU jackknife of its means for the overall ATT and
+the event study instead, see REGISTRY ContinuousDiD Note #21)
 where psi_hj = sum_{i in PSU j, stratum h} psi_i is the PSU-level total of
 IF values. This is the same formula as the meat in the regression sandwich, but
 applied directly to the scalar IF values rather than to score vectors. The
@@ -624,6 +626,9 @@ perturbation factor. When `combined_weights=False`, the replicate columns are
 the perturbation factors directly. This rescaling is numerically exact for
 smooth functionals (to first order) and avoids the cost of R re-fits. The
 implementation is in `compute_replicate_if_variance()` in `diff_diff/survey.py`.
+For ContinuousDiD this holds for the treated dose regression only: its overall ATT, event
+study and control means are weighted means, which are computed again with each
+replicate's weights (REGISTRY ContinuousDiD Note #21).
 
 **Exception: refit-based replicate variance.** For ImputationDiD and
 TwoStageDiD, the first-stage regression (on untreated observations) must be
@@ -725,7 +730,7 @@ Each estimator uses one of three variance strategies under survey designs:
 | ImputationDiD | TSL on IFs | pweight only |
 | TwoStageDiD | TSL on IFs | pweight only |
 | EfficientDiD | TSL on EIFs | all weight types |
-| ContinuousDiD | TSL on IFs | all weight types; aggregated with a WIF term for the cohort shares (REGISTRY ContinuousDiD Note #12) |
+| ContinuousDiD | TSL on IFs | all weight types; aggregated with a WIF term for the cohort shares (REGISTRY ContinuousDiD Note #12); with strata, FPC, PSUs or replicate weights a jackknife for the overall ATT and the event study (Note #21) |
 | StackedDiD | TSL sandwich | pweight only |
 | SyntheticDiD | Bootstrap / permutation / PSU-LOO | Not IF-amenable (Section 4.2a); all three variance methods support full strata/PSU/FPC designs |
 | TROP | Bootstrap only | Not IF-amenable (Section 4.2a) |
@@ -747,7 +752,8 @@ For IF-based estimators, the variance computation proceeds as:
    IF-based estimators pass their own per-unit or per-observation scores.)
    ContinuousDiD aggregates its per-cell IFs the same way, and its overall
    ACRT also carries the sampling variability of the treated dose mix
-   (REGISTRY ContinuousDiD Note #12).
+   (REGISTRY ContinuousDiD Note #12). With strata, FPC, PSUs or replicate weights its
+   overall ATT and event study skip steps 3 and 4 for a jackknife (Note #21).
 3. The aggregated IF vector is passed to `compute_survey_if_variance()`, which
    computes the design-based variance using `_compute_stratified_psu_meat()`.
    With weights only (no strata, PSU or FPC), CallawaySantAnna, DMLDiD and the
@@ -778,7 +784,8 @@ Two bootstrap strategies interact with survey designs:
   (`theta* = theta + w' z` for PSU score totals `z`), the bootstrap variance
   is exactly the Taylor variance `sum_{h: n_h >= 2} (1 - f_h) n_h/(n_h - 1)
   sum_j (z_hj - zbar_h)^2`, plus the singleton term below under
-  `lonely_psu="adjust"`. Under `lonely_psu="adjust"` each singleton PSU gets its
+  `lonely_psu="adjust"`. ContinuousDiD then rescales the draws of its overall ATT, event
+  study and control means to their jackknife variance. Under `lonely_psu="adjust"` each singleton PSU gets its
   own multiplier (no FPC) and `S / N` is subtracted from every column (`S`
   the draw's sum of singleton multipliers, `N` the PSU count), which gives
   each singleton `(z_s - G)^2` with `G` the grand mean of all PSU totals, as

@@ -24,7 +24,7 @@ the two-cohort arm). Seeds ``0..n-1`` (default 200), ``default_rng(seed)``.
   ``degree=1``; overall ATT, identified.
 
 ``--without-guard`` replaces the rule with a no-op and leaves out the missing design
-variance (Note #20), which reproduces the library's output before them (the rule
+variance (Note #20) and the jackknife of the means (Note #21), which reproduces the library's output before them (the rule
 only marks which targets to withhold):
 the first three arms then report a finite, too-small SE with no warning.
 With the rule they report NaN with a warning; the reference arm is unchanged.
@@ -153,5 +153,7 @@ if __name__ == "__main__":
             return {**out, "rows": out["rows"][:0], "withheld": False}
 
         cdid._design_missing_variance = _no_design_term
+        cdid._rests_on_one_unit = lambda *a: False
+        cdid._jackknife_means = lambda *a: None
     numbers = [a for a in args if a.isdigit()]
     main(int(numbers[0]) if numbers else 200)

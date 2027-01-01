@@ -140,13 +140,13 @@ class TestRenderedSurface:
             NB,
             [
                 "Identified set:                [2.2291, 2.4779]",
-                "95% Robust CI:                 [2.1393, 2.5677]",
+                "95% Robust CI:                 [2.0418, 2.6893]",
                 "analytical ATT 2.2804 | bootstrap ATT 2.2804",
             ],
             surface="output",
         )
         md = notebook_markdown(NB)
-        assert "**[2.14, 2.57]**" in md
+        assert "**[2.04, 2.69]**" in md
         assert "**2.04, 2.30, 2.71**" in md
         assert "**2.38**" in md and "**2.14**" in md
 
@@ -347,8 +347,8 @@ class TestPanelRederivation:
         )
         np.testing.assert_allclose(honest.lb, 2.2291, atol=1e-3)
         np.testing.assert_allclose(honest.ub, 2.4779, atol=1e-3)
-        np.testing.assert_allclose(honest.ci_lb, 2.1393, atol=1e-3)
-        np.testing.assert_allclose(honest.ci_ub, 2.5677, atol=1e-3)
+        np.testing.assert_allclose(honest.ci_lb, 2.0418, atol=1e-3)
+        np.testing.assert_allclose(honest.ci_ub, 2.6893, atol=1e-3)
 
     def test_bootstrap_supt_bands(self, panel_df, sieve_fit, monkeypatch):
         # The notebook was executed on the NumPy weight backend, and the two

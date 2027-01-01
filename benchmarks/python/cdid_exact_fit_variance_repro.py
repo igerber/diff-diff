@@ -37,7 +37,7 @@ With several post-treatment cells the unit's term is bounded across them
 (Note #14), so the arms with three post cells over-cover by design.
 
 ``--without-guard`` removes the term, and for the ``strata`` arm the missing design
-variance (Note #20), which reproduces the library's output before them.
+variance (Note #20) and the jackknife of the means (Note #21), which reproduces the library's output before them.
 
 Run: ``python benchmarks/python/cdid_exact_fit_variance_repro.py [--without-guard] [n]``.
 """
@@ -135,6 +135,7 @@ def main():
             return {**out, "rows": out["rows"][:0], "withheld": False}
 
         cdid._design_missing_variance = _no_design_term
+        cdid._jackknife_means = lambda *a: None
         print("rule: OFF (term removed)")
     else:
         print("rule: on")

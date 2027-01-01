@@ -716,8 +716,7 @@ class TestSurveyDeltaInference:
                 survey_design=design,
             )
         messages = [str(w.message) for w in caught]
-        assert not any("removes most" in m or "Few comparison" in m for m in messages)
-        return r, [m for m in messages if m.startswith("No inference for")]
+        return r, [m for m in messages if m.startswith("No standard error for")]
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_no_inference_with_cohort_in_one_psu(self, n_boot, ci_params):
@@ -745,7 +744,7 @@ class TestSurveyDeltaInference:
             assert boot.cband_crit_value is None
             assert "cband_conf_int" not in r.event_study_effects[1]
         r, msgs = self._withheld_messages(one, design, None, n_boot)
-        assert len(msgs) == 1 and "No inference for DID_M (95%), DID_+ (95%):" in msgs[0]
+        assert len(msgs) == 1 and "No standard error for DID_M (95%), DID_+ (95%)." in msgs[0]
         assert np.isnan([r.se, r.joiners_se]).all()
         for l_max in (2, None):
             r, msgs = self._withheld_messages(self._psu_shock_panel(5), design, l_max, n_boot)
@@ -1251,7 +1250,7 @@ class TestSurveyDeltaInference:
                     L_max=2,
                     survey_design=SurveyDesign(weights="pw"),
                 )
-            msgs = [str(w.message) for w in caught if "No inference" in str(w.message)]
+            msgs = [str(w.message) for w in caught if "No standard error" in str(w.message)]
             return (r.att, r.event_study_effects[1]["effect"]), msgs
 
         ref, ref_msgs = fit(base, "group", "treatment")
@@ -1394,7 +1393,7 @@ class TestSurveyDeltaInference:
     def test_census_zero_variance_is_not_reported_as_cancellation(self, base_data):
         """A census (fpc equal to the PSU count) zeroes every analytical
         variance through the finite-population correction, with nonzero
-        scores: the horizon SEs are 0, the delta's inference is NaN, and
+        scores: the SEs of the horizons and of delta are 0, inference is NaN, and
         the score-cancellation warning does not fire (it once said the
         horizons' scores cancelled)."""
         n_psu = base_data["group"].nunique()
@@ -1411,8 +1410,8 @@ class TestSurveyDeltaInference:
                 survey_design=SurveyDesign(weights="pw", psu="group", fpc="fpc"),
             )
         assert all(r.event_study_effects[h]["se"] == 0.0 for h in (1, 2))
-        assert np.isfinite(r.att)
-        assert_nan_inference(dict(se=r.se, t_stat=r.t_stat, p_value=r.p_value, conf_int=r.conf_int))
+        assert np.isfinite(r.att) and r.se == 0.0
+        assert np.isnan([r.t_stat, r.p_value, *r.conf_int]).all()
         assert not any("scores cancel" in str(w.message) for w in caught)
 
     def test_zero_se_horizon_does_not_disable_delta_cancellation_check(self):
@@ -2441,11 +2440,8 @@ class TestSurveyWithinGroupValidation:
         assert np.isnan(result.se), (
             f"Degenerate-cohort survey overall_se must be NaN, " f"got {result.se}"
         )
-        # Degenerate-cohort warning must fire
-        assert any(
-            "cohort" in str(wi.message).lower() and "identically zero" in str(wi.message).lower()
-            for wi in w
-        ), "Expected degenerate-cohort warning to fire under survey path"
+        # and the fit says so
+        assert any("No standard error for DID_M (100%)" in str(wi.message) for wi in w)
 
     def test_subpopulation_preserves_full_design_df_survey(self, base_data):
         """Under dCDH auto-inject, zero-weighting an entire group must not
@@ -3704,8 +3700,8 @@ def test_degrees_of_freedom_follow_the_comparison_psus(L_max):
     dfs = []
     for n_psu in (2, 4, 48):
         data["psu"] = data["group"].where(data["group"] < 40, 1000 + data["group"] % n_psu)
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             r = ChaisemartinDHaultfoeuille(twfe_diagnostic=False).fit(
                 data,
                 outcome="outcome",
@@ -3715,7 +3711,6 @@ def test_degrees_of_freedom_follow_the_comparison_psus(L_max):
                 L_max=L_max,
                 survey_design=SurveyDesign(weights="pw", psu="psu"),
             )
-        assert not any("Few comparison groups" in str(w.message) for w in caught)
         df = r.event_study_df[1]
         half = (r.conf_int[1] - r.conf_int[0]) / 2
         assert half == pytest.approx(stats.t.ppf(0.975, df) * r.se, rel=1e-8)

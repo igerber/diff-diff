@@ -111,10 +111,10 @@ class TestMethodologyWorkedExample:
         assert np.isnan(results.p_value)
         assert np.isnan(results.conf_int[0])
         assert np.isnan(results.conf_int[1])
-        # The degenerate-cohort warning fired, naming singleton cohorts
-        msgs = [str(wi.message) for wi in w if "variance is unidentified" in str(wi.message)]
-        assert msgs, "Expected the degenerate-cohort warning to fire on the worked example"
-        assert "forms its own" in msgs[0]
+        # The warning names the effect and the reason
+        msgs = [str(wi.message) for wi in w if "No standard error for" in str(wi.message)]
+        assert len(msgs) == 1 and "DID_M (100%)" in msgs[0]
+        assert "groups that are the only one of their cohort" in msgs[0]
 
     def test_zero_variance_with_cohort_peers_names_the_right_cause(self):
         """Ten groups in two cohorts whose contributions are identical within

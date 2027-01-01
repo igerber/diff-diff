@@ -200,6 +200,14 @@ aggregate cohort-specific effects into event study estimates.
 - Can be more efficient when treatment effects are homogeneous
 - Running both provides a useful robustness check
 
+**Standard errors.** The weights of the averages are estimated cohort shares. The standard
+errors of the event-study rows and the overall ATT include their sampling variance.
+``cohort_shares="fixed"`` treats the shares as known, as ``fixest::sunab`` does. When
+effects differ between cohorts, those standard errors do not describe the uncertainty about the
+population effect. They are usually too small: in simulated balanced panels of 240 independent
+units with effects of 1 and 3, the 95% interval covered the overall ATT in 73% of the panels,
+against 96% by default. They can also be too large, with clusters or missing periods.
+
 **Reference:** Sun, L., & Abraham, S. (2021). Estimating dynamic treatment effects
 in event studies with heterogeneous treatment effects. *Journal of Econometrics*, 225(2), 175-199.
 

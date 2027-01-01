@@ -21,6 +21,14 @@ Two main restriction types are supported:
 2. **Smoothness (ΔSD)**: Bounds on the second differences of the trend violations,
    restricting how much the violation can change between periods.
 
+**The robust interval.** It allows for the sampling error in the pre-treatment coefficients as well
+as in the post-treatment ones. For smoothness it is the optimal fixed-length interval of the paper
+(``ci_method`` ``"FLCI"``). For relative magnitudes it is the conditional least-favorable hybrid
+interval (``"C-LF"``), the default of the R package: it is usually wider than the identified set plus the
+usual margin when the pre-treatment coefficients are noisy, and need not be symmetric around the
+estimate. ``method="combined"`` has a simpler interval without a coverage guarantee and says so in
+a warning.
+
 **Before the study has run.** :meth:`~diff_diff.HonestDiD.power_by_M` plans the
 sensitivity analysis for a design that has no outcome yet. Give it a
 :func:`~diff_diff.diagnose_design` result run with ``event_study=True`` and it
@@ -32,8 +40,9 @@ which the interval excludes zero too often are shown with that rate and without
 planned numbers. With declared treated units the placebo draws are the
 placebo dates, and the size rule uses the effective number of dates; nothing
 is planned when the estimator failed a size check of the diagnosis.
-The sensitivity analysis needs event times one unit apart, so number the periods
-of the panel 1, 2, 3, ... before the diagnosis.
+The periods must be evenly spaced; for estimators other than ``CallawaySantAnna``,
+number them 1, 2, 3, ... before the diagnosis. ``M`` counts per
+period of the panel, as in ``fit``.
 ``fit``, ``sensitivity_analysis`` and ``breakdown_value``
 describe an estimate and refuse a placebo event study. See
 :doc:`design` and the ``HonestDiD`` section of the methodology registry.
@@ -89,6 +98,14 @@ design (survey waves, trading days with holidays), number the periods 0, 1, 2, .
 the event-study fit. A gap in names such as ``"Jan"`` or ``"wave 1"`` cannot be seen: use
 ``pd.PeriodIndex(["2024-01", ...], freq="M")``, dates or numbers, or an ordered categorical
 that lists all periods.
+
+For event studies of ``CallawaySantAnna`` and ``DMLDiD`` the periods of the fit may be evenly
+spaced with any step. A survey held in 2002, 2004, 2006, ... gives the same bounds as the same
+data with the waves numbered 1, 2, 3, ... The restrictions count in waves: with
+``method="smoothness"``, ``M`` bounds the change of slope from one wave to the next, not from
+one year to the next. ``fit()`` raises ``ValueError`` when an event time between two others is
+missing or has no standard error, and when the periods are unevenly spaced and the event times
+are not 1 apart.
 
 HonestDiDResults
 ----------------
@@ -214,5 +231,8 @@ References
 
 - Rambachan, A., & Roth, J. (2023). A More Credible Approach to Parallel Trends.
   *Review of Economic Studies*, 90(5), 2555-2591.
+
+- Andrews, I., Roth, J., & Pakes, A. (2023). Inference for Linear Conditional Moment Inequalities.
+  *Review of Economic Studies*, 90(6), 2763-2791.
 
 - R package: `HonestDiD <https://github.com/asheshrambachan/HonestDiD>`_

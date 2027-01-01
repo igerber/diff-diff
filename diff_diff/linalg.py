@@ -2630,6 +2630,22 @@ def _compute_cr2_bm_vcov_and_dof(
     dof_vec : ndarray of shape (m,)
         Satterthwaite DOF per contrast column.
     """
+    return _cr2_bm_core(X, cluster_ids, contrasts, residuals, weights)[:2]
+
+
+def _cr2_bm_core(
+    X: np.ndarray,
+    cluster_ids: np.ndarray,
+    contrasts: np.ndarray,
+    residuals: Optional[np.ndarray] = None,
+    weights: Optional[np.ndarray] = None,
+) -> Tuple[Optional[np.ndarray], np.ndarray, Optional[np.ndarray], np.ndarray]:
+    """``(vcov, dof, influence, clusters)`` of :func:`_compute_cr2_bm_vcov_and_dof`.
+
+    ``influence`` has one row per entry of ``clusters`` (those with positive weight): the
+    cluster's CR2-adjusted influence on the coefficients, with ``influence' influence = vcov``.
+    ``None`` without residuals.
+    """
     n, k = X.shape
     cluster_ids_arr = np.asarray(cluster_ids)
     _validate_cluster_ids(cluster_ids_arr)
@@ -2706,9 +2722,9 @@ def _compute_cr2_bm_vcov_and_dof(
             "Satterthwaite DOF is unreliable because the design matrix is rank-deficient; "
             "reporting NaN.",
             UserWarning,
-            stacklevel=3,
+            stacklevel=4,
         )
-        return None, np.full(contrasts.shape[1], np.nan)
+        return None, np.full(contrasts.shape[1], np.nan), None, unique_clusters
     X = Q / root[:, np.newaxis]
     contrasts = np.linalg.solve(R.T, contrasts / col_scales[:, np.newaxis])
     # The DOF do not depend on a contrast's size; its fourth power could underflow
@@ -2736,7 +2752,8 @@ def _compute_cr2_bm_vcov_and_dof(
     # Per-cluster indices
     cluster_idx = {g: np.where(cluster_ids_arr == g)[0] for g in unique_clusters}
 
-    vcov: Optional[np.ndarray]
+    vcov: Optional[np.ndarray] = None
+    influence: Optional[np.ndarray] = None
     if weights is None:
         # LOW-RANK FACTORED A_g (2026-07, evaluation change — algebraically
         # identical, parity ~1e-15): unweighted G_g = I - H_gg with
@@ -2808,10 +2825,8 @@ def _compute_cr2_bm_vcov_and_dof(
             # Each cluster's influence first, then the square (see the CR1 kernel).
             influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
             vcov = influence.T @ influence
-        else:
-            vcov = None
         dof_vec = _cr2_bm_dof_inner(X, A_g_Xbi, cluster_idx, M_U, contrasts)
-        return vcov, dof_vec
+        return vcov, dof_vec, influence, unique_clusters
 
     # --- WEIGHTED PATH (clubSandwich WLS-CR2; dense per-cluster A_g) ---
     # S_W = sum_g X_g' diag(W_norm_g²) X_g (used for both vcov and DOF).
@@ -2847,8 +2862,6 @@ def _compute_cr2_bm_vcov_and_dof(
             cluster_scores[gi] = X[idx_g].T @ (W_norm[idx_g] * adjusted)
         influence = np.linalg.solve(R, (cluster_scores @ M_U).T).T / col_scales
         vcov = influence.T @ influence
-    else:
-        vcov = None
 
     # --- Per-contrast Bell-McCaffrey cluster DOF (weighted: the full
     # clubSandwich P_array construction) ---
@@ -2862,7 +2875,7 @@ def _compute_cr2_bm_vcov_and_dof(
         contrasts,
         w_scale=w_scale,
     )
-    return vcov, dof_vec
+    return vcov, dof_vec, influence, unique_clusters
 
 
 def _compute_cr2_bm(
@@ -3941,6 +3954,7 @@ def solve_logit(
     epv_remedy: Optional[str] = None,
     emit_fit_warnings: bool = True,
     outcome_model: bool = False,
+    step_halving: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Fit logistic regression via IRLS (Fisher scoring).
@@ -4000,6 +4014,10 @@ def solve_logit(
         speak of the outcome model, and few events per variable only warn,
         whatever ``rank_deficient_action`` says. The events are counted only if
         every outcome with positive weight is 0 or 1.
+    step_halving : bool, default False
+        Whether to halve a step until it no longer lowers the likelihood. Full
+        steps can overshoot for ever although the maximum is finite. For a fit
+        that did not converge without it.
 
     Returns
     -------
@@ -4188,6 +4206,13 @@ def solve_logit(
     X_eq = X_solve / irls_safe_norms
     chol_fallback_iters = 0
 
+    y_in = y[in_fit]
+    weights_in = 1.0 if weights is None else weights[in_fit]
+
+    def log_likelihood(beta: np.ndarray) -> float:
+        eta = X_in @ beta
+        return float(np.sum(weights_in * (y_in * eta - np.logaddexp(0.0, eta))))
+
     beta_solve = np.zeros(X_solve.shape[1])
     converged = False
 
@@ -4253,12 +4278,27 @@ def solve_logit(
             beta_new = beta_new / scale
             full_rank = step_rank == len(scale)
 
+        halved = False
+        if step_halving:
+            current = log_likelihood(beta_solve)
+            lowest = current - 1e-12 * abs(current)  # rounding is no overshoot
+            for _ in range(50):
+                if log_likelihood(beta_new) >= lowest:
+                    break
+                beta_new = (beta_solve + beta_new) / 2
+                halved = True
+
         # Check convergence
         last_step = beta_new - beta_solve
         beta_solve = beta_new
         # At a large covariate level, rounding in the raw intercept alone can exceed
         # `tol` in every iteration: such a fit uses all of them, and has converged.
-        converged = full_rank and bool(np.max(np.abs(X_in @ last_step)) < _LOGIT_LAST_STEP_TOL)
+        # A halved step can be small far from the maximum.
+        converged = (
+            full_rank
+            and not halved
+            and bool(np.max(np.abs(X_in @ last_step)) < _LOGIT_LAST_STEP_TOL)
+        )
         if converged and np.max(np.abs(last_step)) < tol:
             break
 

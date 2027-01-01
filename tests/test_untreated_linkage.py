@@ -376,6 +376,28 @@ class TestSurveyWeights:
         assert any("90 treated observation(s) of 30 unit(s)" in m for m in messages)
         np.testing.assert_allclose(res.att, 2.0326, atol=1e-3)
 
+    @pytest.mark.parametrize(
+        ("rows", "refusal"),
+        [
+            ([(200, t, 3, 1.0 * t) for t in (3, 4, 5)], "have no untreated periods"),
+            ([(200, t, 3, 1.0 * t) for t in range(1, 7)], "have no untreated units"),
+        ],
+        ids=["unit", "period"],
+    )
+    def test_rank_check_ignores_treated_rows_without_weight(self, cls, rows, refusal):
+        """A unit with no untreated period, or a period with no untreated unit, is
+        refused only if the estimate uses its treated rows."""
+        df = panel(0, seed=1, linked=True).assign(w=1.0)
+        extra = pd.DataFrame(rows, columns=COLUMNS)
+        outside = pd.concat([df, extra.assign(w=0.0)], ignore_index=True)
+        inside = pd.concat([df, extra.assign(w=1.0)], ignore_index=True)
+        design = SurveyDesign(weights="w")
+        res, _ = fit(cls, outside, None, design, rank_deficient_action="error")
+        ref, _ = fit(cls, df, None, design)
+        np.testing.assert_allclose(res.att, ref.att, rtol=1e-10)
+        with pytest.raises(ValueError, match=refusal):
+            fit(cls, inside, None, design, rank_deficient_action="error")
+
     @pytest.mark.parametrize("n_bootstrap", [0, 50])
     @pytest.mark.parametrize("covariates", [None, ["x"]])
     def test_zero_weight_units_in_shared_psus(self, cls, covariates, n_bootstrap):

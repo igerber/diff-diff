@@ -9,7 +9,7 @@
 
 > **Scope.** Sections 1-6, Appendices A-C and the tables were read in full; the pages with Definition 4 and Proposition 6 (pp. 196-198) were checked against the rendered PDF, not only its text layer. The estimator is Section 4 with Appendix C. Section 3 and Appendices A-B decompose the conventional two-way fixed effects (FE) event study and are summarised only as far as they motivate the estimator.
 >
-> **Main result for this library.** Proposition 6 gives the asymptotic variance of the interaction-weighted estimator as the **sum of two terms**: the sampling error of the estimated cohort shares and that of the regression coefficients. The analytical standard errors of `SunAbraham`, survey linearization included, contain the second only, as `fixest::sunab` does; its bootstrap and replicate-weight standard errors re-estimate the shares. See "Gaps and Uncertainties" and issue #979.
+> **Main result for this library.** Proposition 6 gives the asymptotic variance of the interaction-weighted estimator as the **sum of two terms**: the sampling error of the estimated cohort shares and that of the regression coefficients. The standard errors of `SunAbraham` contain both; `fixest::sunab`, and `SunAbraham(cohort_shares="fixed")`, contain the second only. See "Gaps and Uncertainties".
 
 ---
 
@@ -111,7 +111,7 @@ CATT_{e,ℓ} = E[ Y_{i,e+ℓ} - Y^∞_{i,e+ℓ} | E_i = e ]
 - [x] Cohort-share weights that sum to one within each relative period
 - [x] Exclusion of cohorts without a pre-period, with a warning (an error under a survey design). The coding differs: the paper's always-treated cohort is `E_i = 0`, while `first_treat=0` means never treated in the library
 - [x] Coefficient variance `Σ_ℓ`, by default clustered by unit
-- [ ] Share term `δ' Σ_{f^ℓ} δ` in the analytical variance (issue #979)
+- [x] Share term `δ' Σ_{f^ℓ} δ` in the analytical variance
 - [ ] Last-treated cohort as control when there are no never-treated units (`SunAbraham` raises `ValueError`)
 
 ---
@@ -137,17 +137,18 @@ None. The choices are the control cohorts `C` and the omitted period, `ℓ = -1`
 
 ## Gaps and Uncertainties
 
-**1. `SunAbraham` leaves out the first term of Proposition 6 (issue #979).** One panel of 240 units over 5 periods, cohort drawn per unit, effects 1 and 3, noise SD 0.3 (main at `13f363b6f`), event time 0. All rows have the estimate 1.706440.
+**1. What leaving out the first term of Proposition 6 does.** `SunAbraham` did so until issue #979; `cohort_shares="fixed"` still does. One panel of 240 units over 5 periods, cohort drawn per unit, effects 1 and 3, noise SD 0.3 (main at `13f363b6f`), event time 0. All rows have the estimate 1.706440.
 
 | Source | Standard error at event time 0 |
 |---|---|
-| `SunAbraham` | 0.04075 |
+| `SunAbraham(cohort_shares="fixed")` | 0.04075 |
+| `SunAbraham()` | 0.08447 |
 | `fixest::sunab`, clustered by unit | 0.04075 |
 | `√(w'Vw)`, with `V` the `fixest` covariance of the cohort effects | 0.04075 |
 | `√(w'Vw + share term of Proposition 6)` | 0.08434 |
 | `CallawaySantAnna(base_period="universal")` | 0.08420 |
 
-Over 200 such panels the 95% interval of the overall ATT covered the population value (cohort effects weighted by the population shares of treated observations) in 71% (`SunAbraham`) and 95% (`CallawaySantAnna`). With noise SD 1 it was 91% and 93%; with effects 1 and 1.5 and noise SD 1, 93.5% and 94.5%. The gap depends on how much the effects differ between cohorts relative to the noise.
+Over 200 such panels the 95% interval of the overall ATT covered the population value (cohort effects weighted by the population shares of treated observations) in 71% (`cohort_shares="fixed"`) and 95% (`CallawaySantAnna`). With noise SD 1 it was 91% and 93%; with effects 1 and 1.5 and noise SD 1, 93.5% and 94.5%. The gap depends on how much the effects differ between cohorts relative to the noise.
 
 To reproduce, with `r = numpy.random.default_rng(seed)`, `n = 240` units, periods 1 to 5, never-treated units coded 0 and `effect` mapping cohort to effect:
 
@@ -160,11 +161,11 @@ on = (G > 0) & (t >= G)
 y = a[u] + np.where(on, np.where(G == 3, effect[3], effect[4]), 0) + r.normal(0, sd, n * 5)
 ```
 
-The table uses seed 7. The coverage uses seeds 0 to 199, default fits of both estimators and intervals of ±1.96 standard errors, against the population value `(0.4·3·effect[3] + 0.2·2·effect[4]) / (0.4·3 + 0.2·2)`. The `fixest` rows come from `m <- feols(y ~ sunab(c, t) | u + t, d, cluster = ~u)`, where `c` is the cohort with never-treated units coded 10000: `summary(m, agg = "period")` for the reported standard error and `vcov(summary(m, agg = FALSE))` for `V`.
+The table uses seed 7. The coverage uses seeds 0 to 199, fits with fixed shares and default `CallawaySantAnna` fits, and intervals of ±1.96 standard errors, against the population value `(0.4·3·effect[3] + 0.2·2·effect[4]) / (0.4·3 + 0.2·2)`. The `fixest` rows come from `m <- feols(y ~ sunab(c, t) | u + t, d, cluster = ~u)`, where `c` is the cohort with never-treated units coded 10000: `summary(m, agg = "period")` for the reported standard error and `vcov(summary(m, agg = FALSE))` for `V`.
 
-The term belongs to inference about a population from which the units are drawn (Assumption 4). Our reading of the decomposition, in the paper's setting (saturated regression, independent units): conditional on the realized shares, and for a target that weights the cohort effects by those shares, the second term alone is the first-order variance. Outside that setting `w'Vw` only treats the shares as known constants, and need not be a conditional variance. Example with clusters: type A has one never-treated unit, two early units with effect 2 and one late unit with effect 3; type B has one never-treated unit, one early unit with effect 0 and two late units with effect 3. With 20 clusters and no noise, an early share of 1/2 means ten clusters of each type, so the estimate at event time 0 is always 13/6, while `SunAbraham(cluster=...)` reports a standard error of 0.104.
+The term belongs to inference about a population from which the units are drawn (Assumption 4). Our reading of the decomposition, in the paper's setting (saturated regression, independent units): conditional on the realized shares, and for a target that weights the cohort effects by those shares, the second term alone is the first-order variance. Outside that setting `w'Vw` only treats the shares as known constants, and need not be a conditional variance. Example with clusters: type A has one never-treated unit, two early units with effect 2 and one late unit with effect 3; type B has one never-treated unit, one early unit with effect 0 and two late units with effect 3. With 20 clusters and no noise, an early share of 1/2 means ten clusters of each type, so the estimate at event time 0 is always 13/6, while `SunAbraham(cluster=..., cohort_shares="fixed")` reports a standard error of 0.104 (periods 1 to 5, adoption in periods 3 and 4).
 
-**2. What a fix has to derive,** because the paper prints no variance for it: covariates in the regression, clusters above the unit, survey designs, unbalanced panels (where shares of observations and of units differ), averages over several relative periods, and small-sample degrees of freedom. The covariance between shares and coefficients vanishes in the paper's setting, with units i.i.d. and the regression saturated; that does not carry over to these cases by itself.
+**2. What goes beyond the paper,** which prints no variance for it: covariates in the regression, clusters above the unit, survey designs, unbalanced panels (where shares of observations and of units differ), averages over several relative periods, and small-sample degrees of freedom. The covariance between shares and coefficients vanishes in the paper's setting, with units i.i.d. and the regression saturated; that does not carry over to these cases by itself. The choices made are in REGISTRY.md, SunAbraham, "Cohort shares in the standard errors" and the Notes after it.
 
 **3. Printed inconsistencies.** They do not affect the result, but following them literally would. Use `h^ℓ` as defined above, and sum the scores over all periods of the estimation sample within a unit before taking the variance across units:
 - `h^ℓ` is printed as `{e : 1-ℓ ≤ e ≤ max E_i - 1 - ℓ}` (p. 196). That is right for `ℓ ≥ 0`, given that the always-treated cohort is excluded, but not for leads: at `ℓ = -2` in the application it leaves out cohort 2 and admits the control cohort 4, while Table 3 averages cohorts 2 and 3.
