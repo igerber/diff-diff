@@ -16,11 +16,16 @@ const check = (label, ok, detail = "") => {
   if (!ok) failures += 1;
 };
 
-function open(html) {
+function open(html, clipboard = true) {
   const { window } = new JSDOM(html, { runScripts: "outside-only" });
   const copied = [];
   Object.defineProperty(window.navigator, "clipboard", {
-    value: { writeText: async (text) => void copied.push(text) },
+    value: {
+      writeText: async (text) => {
+        if (!clipboard) throw new Error("no access");
+        copied.push(text);
+      },
+    },
   });
   window.eval(SCRIPT);
   return { document: window.document, copied };
@@ -47,6 +52,14 @@ const prompts = await copyOf(
 check("prompts and results are left out", prompts === "for i in x:\n    print(i)\n\ny = 2", JSON.stringify(prompts));
 const heredoc = await copyOf("bash", "cat &lt;&lt;EOF\n&gt;&gt;&gt; text\nEOF");
 check("text that looks like a prompt is kept", heredoc === "cat <<EOF\n>>> text\nEOF", JSON.stringify(heredoc));
+{
+  const { document } = open(block("python", "x = 1"), false);
+  document.querySelector(".dd-copy").click();
+  await new Promise((resolve) => setTimeout(resolve));
+  const button = document.querySelector(".dd-copy");
+  check("a failed copy is shown", button.classList.contains("dd-copy-failed") && button.textContent === "Not copied");
+  check("a failed copy is announced", document.querySelector("[role=status]").textContent === "Not copied");
+}
 check("plain literal blocks get no button", (await copyOf("default", "a formula = b")) === null);
 check("output gets no button", (await copyOf("text", "ATT 5.1")) === null);
 

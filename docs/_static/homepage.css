@@ -165,6 +165,7 @@ html[data-theme="dark"] .bd-article {
    install line shows its label instead of the icon. */
 .dd-install .dd-has-copy {
     display: flex;
+    flex-direction: row; /* the theme stacks the contents of code blocks */
     align-items: center;
 }
 
@@ -278,7 +279,7 @@ html:not(.dd-js) .dd-static {
     stroke-width: 2.5;
 }
 
-.dd-assumed {
+.dd-estimated {
     fill: none;
     stroke: var(--dd-treated);
     stroke-width: 2.5;
@@ -888,7 +889,13 @@ html:not(.dd-js) .dd-static {
 
     .dd-treated,
     .dd-control,
-    .dd-assumed {
+    .dd-estimated {
         stroke: CanvasText;
     }
+}
+
+.dd-results .dd-note {
+    margin-top: 10px;
+    font-size: 14px;
+    line-height: 1.5;
 }

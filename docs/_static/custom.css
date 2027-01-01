@@ -92,12 +92,31 @@ table.docutils td, table.docutils th {
     display: inline;
 }
 
-.dd-copy > span {
+.dd-copy > span,
+.dd-copy-status {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+}
+
+/* A failed copy shows its message in place of the icon. */
+.dd-copy.dd-copy-failed {
+    width: auto;
+    border-color: currentColor;
+    color: var(--pst-color-text-base);
+}
+
+.dd-copy-failed svg {
+    display: none;
+}
+
+.dd-copy-failed > span {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
 }
 
 @media print {

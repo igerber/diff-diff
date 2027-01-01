@@ -62,9 +62,9 @@
     const controlBefore = mean(control.slice(0, PRE));
     const beforeAfter = mean(treated.slice(PRE)) - treatedBefore;
     const did = beforeAfter - (mean(control.slice(PRE)) - controlBefore);
-    // What DiD assumes: the control group's path, moved to the treated level.
-    const assumed = control.slice(PRE).map((v) => v + treatedBefore - controlBefore);
-    return { treated, control, assumed, beforeAfter, did };
+    // DiD's estimate without the launch: the control group's path, moved to the treated level.
+    const estimated = control.slice(PRE).map((v) => v + treatedBefore - controlBefore);
+    return { treated, control, estimated, beforeAfter, did };
   }
 
   // ---- Drawing --------------------------------------------------------------
@@ -97,7 +97,7 @@
     const small = width < 480;
     const top = small ? 34 : 36;
     const bottom = 40;
-    const all = [...m.treated, ...m.control, ...m.assumed];
+    const all = [...m.treated, ...m.control, ...m.estimated];
     const low = Math.min(2, Math.min(...all) - 1.6);
     let high = Math.max(24, Math.max(...all) + 1.2);
     // On wide screens the title and the install line lie over the weeks before
@@ -127,11 +127,11 @@
       add("text", at, unit + (i + 1));
     }
     const post = m.treated.slice(PRE);
-    const back = points(m.assumed, PRE).reverse().join("L");
+    const back = points(m.estimated, PRE).reverse().join("L");
     add("path", { class: "dd-area", d: `${line(post, PRE)}L${back}Z` });
     add("line", { class: "dd-launch", x1: launch, x2: launch, y1: 0, y2: height });
     add("text", { class: "dd-label", x: launch + 9, y: 26 }, "Launch");
-    add("path", { class: "dd-assumed", d: line(m.assumed, PRE) });
+    add("path", { class: "dd-estimated", d: line(m.estimated, PRE) });
     add("path", { class: "dd-control", d: line(m.control) });
     add("path", { class: "dd-treated", d: line(m.treated) });
     m.control.forEach((v, i) =>
@@ -172,13 +172,13 @@
     place(control, left, Math.max(...along(m.control, 0, left, controlWidth)) + 24);
 
     let best = null;
-    for (const text of ["What DiD assumes without the launch", "DiD assumes this"]) {
+    for (const text of ["DiD's estimate without the launch", "Estimated path"]) {
       const node = label(text);
       const width = node.getComputedTextLength();
       node.remove();
       for (const below of [true, false]) {
         for (let x = X(WEEKS - 1) + 5 - width; x >= launch + 8; x -= 10) {
-          const own = along(m.assumed, PRE, x, width);
+          const own = along(m.estimated, PRE, x, width);
           const y = below ? Math.max(...own) + 19 : Math.min(...own) - 9;
           const others = [
             ...along(m.control.slice(PRE), PRE, x, width),
@@ -233,7 +233,8 @@
     if (hover !== null) showTip();
     for (const key of SLIDERS) {
       const input = $(`#dd-${key}`);
-      const text = key === "drift" ? signed(state[key]) : fmt(state[key]);
+      const digits = key === "noise" ? 2 : 1; // the noise moves in quarter steps
+      const text = key === "drift" ? signed(state[key]) : fmt(state[key], digits);
       input.value = state[key];
       input.setAttribute("aria-valuetext", text);
       const share = (state[key] - input.min) / (input.max - input.min);

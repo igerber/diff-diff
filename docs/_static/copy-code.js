@@ -15,6 +15,12 @@
     '<path class="dd-copy-idle" d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3"/>' +
     '<path class="dd-copy-done" d="M2.5 8.5l3.5 3.5 7.5-8"/></svg>';
 
+  // Screen readers hear the result from here.
+  const status = document.createElement("div");
+  status.className = "dd-copy-status";
+  status.setAttribute("role", "status");
+  document.body.append(status);
+
   function codeOf(pre) {
     // Pygments marks prompts with the class "gp". Other text that only looks
     // like a prompt is part of the code.
@@ -64,11 +70,14 @@
       button.focus();
       label.textContent = copied ? "Copied" : "Not copied";
       button.title = label.textContent;
+      status.textContent = label.textContent;
       button.classList.toggle("dd-copied", copied);
+      button.classList.toggle("dd-copy-failed", !copied);
       clearTimeout(reset);
       reset = setTimeout(() => {
         label.textContent = button.title = "Copy";
-        button.classList.remove("dd-copied");
+        status.textContent = "";
+        button.classList.remove("dd-copied", "dd-copy-failed");
       }, 1600);
     });
     block.classList.add("dd-has-copy");

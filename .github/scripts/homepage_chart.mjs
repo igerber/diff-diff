@@ -139,6 +139,15 @@ check(
   "run: node .github/scripts/homepage_chart.mjs --write"
 );
 
+{
+  const css = readFileSync("docs/_static/homepage.css", "utf8");
+  const marks = open(source, WIDE).window.document.querySelectorAll("#dd-chart [class]");
+  const unstyled = [...new Set([...marks].map((mark) => mark.getAttribute("class")))]
+    .flatMap((names) => names.split(" "))
+    .filter((name) => !new RegExp(`\\.${name}\\b(?!-)`).test(css));
+  check("every mark in the chart has a style", !unstyled.length, unstyled.join(" "));
+}
+
 // --- The model and the controls --------------------------------------------
 const near = (a, b) => Math.abs(a - b) < 0.051; // the page shows one decimal
 {
@@ -189,6 +198,17 @@ const near = (a, b) => Math.abs(a - b) < 0.051; // the page shows one decimal
   view.slide("effect", 8);
   const treated = Number(tip().match(/Treated ([\d.]+)/)[1]);
   check("the open tooltip follows the sliders", tip() !== first && near(treated, Number(shown())), tip());
+
+  view.slide("noise", 0.25);
+  const noise = [view.$("#dd-noise-value").textContent, view.$("#dd-noise").getAttribute("aria-valuetext")];
+  check("the noise slider shows quarter steps", String(noise) === "0.25,0.25", `${noise}`);
+
+  // chart.html alone, as when homepage.js cannot be loaded.
+  const alone = new JSDOM(page(source, true), { runScripts: "dangerously" }).window;
+  const classes = alone.document.documentElement.classList;
+  const hidden = classes.contains("dd-js");
+  await new Promise((resolve) => alone.addEventListener("load", resolve));
+  check("without homepage.js the static chart comes back", hidden && !classes.contains("dd-js"));
 
   const unlinked = open(source, WIDE, { links: false });
   unlinked.slide("drift", 2.5);
