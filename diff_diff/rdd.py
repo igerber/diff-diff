@@ -573,8 +573,8 @@ class RegressionDiscontinuity(BaseEstimator):
         the outcome (rdrobust's "approach 1") instead of the default
         fuzzy-ratio objective. Automatically in effect - regardless of
         this flag - under one-sided perfect compliance (zero take-up
-        variance on either side), exactly as in R. Needed when take-up is
-        constant near the cutoff on one side but not further away: the
+        variance on either side), exactly as in R. Needed when take-up varies
+        on both sides but is constant near the cutoff on one of them: the
         default selection then stops with an error. On sharp fits the flag
         has no effect and a warning is emitted (R ignores it silently -
         documented deviation). Never drops covariates from selection -
