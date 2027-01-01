@@ -1031,7 +1031,8 @@ class TestSurveyVariance:
             )
             assert high - low > z_high - z_low
 
-    def test_survey_df_widens_bounds(self):
+    @pytest.mark.parametrize("method", ["relative_magnitude", "combined"])
+    def test_survey_df_widens_bounds(self, method):
         """Survey df (t-distribution) should give wider CIs than normal."""
         from diff_diff import CallawaySantAnna, SurveyDesign, generate_staggered_data
 
@@ -1060,9 +1061,9 @@ class TestSurveyVariance:
             survey_design=sd,
         )
 
-        # Use RM method, whose set honors df via _get_critical_value.
+        # The sets of both relative methods honor df via _get_critical_value.
         # Smoothness intervals: test_smoothness_intervals_with_finite_df.
-        honest = HonestDiD(method="relative_magnitude", M=1.0)
+        honest = HonestDiD(method=method, M=1.0)
         h_result = honest.fit(cs_result.aggregate("event_study"))
 
         # With df=8, t critical value (~2.31) > z critical value (1.96)

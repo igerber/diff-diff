@@ -6,7 +6,8 @@
   original estimate was reported, or empty at a small `M`, in which case the breakdown value was 0
   and the reports called the effect fragile. Both cases and their warnings are gone. The interval is now the
   conditional least-favorable hybrid set (`ci_method="C-LF"`), as for relative magnitudes, and has
-  the coverage guarantee of the paper; the warning that it had none is gone too. `lb`, `ub`, `ci_lb`, `ci_ub`,
+  the coverage guarantee of the paper (with finite degrees of freedom, as for relative magnitudes,
+  an approximation based on the t distribution); the warning that it had none is gone too. `lb`, `ub`, `ci_lb`, `ci_ub`,
   significance, breakdown values and the reports that quote them change at every `M`. At least two
   pre-periods besides the reference are needed; with one, `fit` raises `ValueError`. `M` in
   `DeltaSDRM` is no longer part of the restriction. Fixes #1055.
