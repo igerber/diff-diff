@@ -5051,7 +5051,7 @@ def _untiered_breakdown_sentence(sens: Dict[str, Any]) -> Optional[str]:
         )
     units = " in outcome units" if method == "smoothness" else ""
     return (
-        f"{_sensitivity_subject(sens)} first loses the significance or sign it has at M = 0 at about "
+        f"{_sensitivity_subject(sens)} loses the significance or sign it has at M = 0 at about "
         f"M = {sens['breakdown_M']:.3g}{units} ({method} restriction)."
     )
 

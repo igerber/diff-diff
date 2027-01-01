@@ -1416,7 +1416,7 @@ class TestCombinedInReports:
         assert before.ci_lb > 0 >= after.ci_lb
         assert section["conclusion"] == f"robust_to_M_{value:.3g}"
         assert "warnings" not in section
-        text = f"first loses the significance or sign it has at M = 0 at about M = {value:.3g}"
+        text = f"loses the significance or sign it has at M = 0 at about M = {value:.3g}"
         for summary in (report.summary(), BusinessReport(fit, diagnostics=report).summary()):
             assert f"{text} (combined restriction)" in summary
             assert "fragile" not in summary
