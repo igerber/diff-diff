@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from diff_diff import _input_boundary
-from diff_diff.aggregation import JackknifeReplicates
+from diff_diff.aggregation import JackknifeReplicates, balanced_cohorts
 from diff_diff.staggered_aggregation import (
     CallawaySantAnnaAggregationMixin,
     fixed_cohort_agg_weights,
@@ -816,11 +816,9 @@ def few_treated_event_study_message(
     retained = None
     if balance_e is not None:
         # The cohorts a balanced aggregation keeps (same rule as the aggregator).
-        retained = {
-            g
-            for (g, t), cell in full_cells.items()
-            if t - g == balance_e and np.isfinite(cell["effect"])
-        }
+        retained = balanced_cohorts(
+            {gt: cell["effect"] for gt, cell in full_cells.items()}, balance_e
+        )
     few = []
     for e, row in effects.items():
         if row.get("is_reference") or not np.isfinite(row["effect"]):

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
-from diff_diff.aggregation import takes_survey_multiplier_path
+from diff_diff.aggregation import balanced_cohorts, takes_survey_multiplier_path
 from diff_diff.bootstrap_chunking import (
     ReplayableWeightStream,
     compute_block_size,
@@ -497,11 +497,9 @@ class EfficientDiDBootstrapMixin:
             effects_by_e[e].append((j, original_atts[j], cohort_fractions.get(g, 0.0)))
 
         if balance_e is not None:
-            groups_at_e = {
-                gt_pairs[j][0]
-                for j, (g, t) in enumerate(gt_pairs)
-                if int(t - g) == balance_e and np.isfinite(original_atts[j])
-            }
+            groups_at_e = balanced_cohorts(
+                dict(zip(gt_pairs, original_atts)), balance_e, truncate=True
+            )
             balanced: Dict[int, List[Tuple[int, float, float]]] = {}
             for j, (g, t) in enumerate(gt_pairs):
                 if g in groups_at_e:

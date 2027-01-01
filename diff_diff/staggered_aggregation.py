@@ -30,6 +30,7 @@ from diff_diff._lone_clusters import (
     lone_average,
     warn_lone_sides,
 )
+from diff_diff.aggregation import balanced_cohorts
 from diff_diff.utils import safe_inference_batch
 
 # Type alias for pre-computed structures (defined at module scope for runtime access)
@@ -1041,11 +1042,9 @@ class CallawaySantAnnaAggregationMixin:
 
         # Balance the panel if requested
         if balance_e is not None:
-            # Keep only groups that have effects at relative time balance_e
-            groups_at_e = set()
-            for (g, t), data in group_time_effects.items():
-                if t - g == balance_e and np.isfinite(data["effect"]):
-                    groups_at_e.add(g)
+            groups_at_e = balanced_cohorts(
+                {gt: data["effect"] for gt, data in group_time_effects.items()}, balance_e
+            )
 
             # Filter effects to only include balanced groups
             balanced_effects: Dict[int, List[Tuple[Tuple[Any, Any], float, float]]] = {}

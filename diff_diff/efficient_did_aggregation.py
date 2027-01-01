@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from diff_diff._lone_clusters import LoneSide, LoneSides, sampling_levels, warn_lone_sides
+from diff_diff.aggregation import balanced_cohorts
 from diff_diff.efficient_did_weights import enumerate_valid_triples
 from diff_diff.utils import safe_inference
 
@@ -537,7 +538,11 @@ class _EfficientAggregationMixin:
 
         # Balance if requested
         if balance_e is not None:
-            groups_at_e = {gt[0] for gt, _, _ in effects_by_e.get(balance_e, [])}
+            groups_at_e = balanced_cohorts(
+                {gt: data["effect"] for gt, data in group_time_effects.items()},
+                balance_e,
+                truncate=True,
+            )
             balanced: Dict[int, List[Tuple[Tuple[Any, Any], float, float]]] = {}
             for (g, t), data in group_time_effects.items():
                 if not np.isfinite(data["effect"]):
