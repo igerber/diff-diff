@@ -41,7 +41,7 @@ from diff_diff._dr_scores import (
     logit_working_weights,
     odds_move,
 )
-from diff_diff._lone_clusters import LoneSide
+from diff_diff._lone_clusters import LEVEL_IN_VARIANCE, LoneSide
 from diff_diff._working_names import _unused_name
 from diff_diff.aggregation import (
     AggregationKit,
@@ -923,12 +923,6 @@ def _nan_gt_entry(
     return entry
 
 
-#: What a cell with fewer than two sampling units rests on when the design has other PSUs.
-_LEVEL_IN_VARIANCE = (
-    "unit or PSU, or on none, that the variance uses (census or certainty PSUs and "
-    "those left out by lonely_psu='remove' do not count)"
-)
-
 _SamplingUnits = Tuple[Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]
 _NO_DESIGN: _SamplingUnits = (None, None, None)
 
@@ -944,17 +938,13 @@ def _sampling_units(design: Any) -> _SamplingUnits:
     if design is None or design.uses_replicate_variance:
         return _NO_DESIGN
     from diff_diff.continuous_did import _control_design_info
-    from diff_diff.survey import rows_that_vary
+    from diff_diff.survey import FIXED, LEFT_OUT, variance_status
 
     info = _control_design_info(design)
     assert info is not None
-    known_zero = info["known_zero"]
-    if design.strata is None:
-        return info["psu"], known_zero if known_zero.any() else None, None
-    removed = ~rows_that_vary(design) & ~known_zero
-    if design.fpc is not None:  # a population of one PSU is a census too
-        known_zero = known_zero | (removed & (np.asarray(design.fpc) <= 1))
-        removed = removed & ~known_zero
+    status = variance_status(design)
+    known_zero = info["known_zero"] if design.strata is None else status == FIXED
+    removed = status == LEFT_OUT
     return (
         info["psu"],
         known_zero if known_zero.any() else None,
@@ -1767,7 +1757,7 @@ class CallawaySantAnna(
                     row = int(next(iter(_in_variance(treated_rows, units)), treated_rows[0]))
                     level = "unit" if treated_rows.size == 1 else "cluster (PSU)"
                     info["lone_treated"] = (
-                        level if known_zero is None and removed is None else _LEVEL_IN_VARIANCE,
+                        level if known_zero is None and removed is None else LEVEL_IN_VARIANCE,
                         row if psu is None else psu[row],
                     )
             if unidentified:
@@ -5548,7 +5538,7 @@ class CallawaySantAnna(
             if self.allow_unbalanced_panel:
                 level = "unit or cluster (PSU)"
             if rc_known_zero is not None or rc_removed is not None:
-                level = _LEVEL_IN_VARIANCE
+                level = LEVEL_IN_VARIANCE
             inf_func_info["lone_treated"] = (level, frozenset(lone_labels))
         elif {0, 1} <= fixed_groups:
             inf_func_info["treated_fixed"] = True

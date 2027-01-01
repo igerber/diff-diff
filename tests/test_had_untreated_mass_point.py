@@ -557,6 +557,22 @@ class TestOneUnitOrClusterOnASide:
         if event_study:
             assert np.isnan(result.cband_crit_value) and result.cband_low is None
 
+    @pytest.mark.parametrize(
+        "lonely_psu, level",
+        [("remove", "that the variance uses"), ("certainty", None), ("adjust", None)],
+    )
+    def test_psus_that_the_variance_leaves_out(self, lonely_psu, level):
+        """The untreated units are two PSUs, each alone in its stratum."""
+        dose, change = _sample(200, 20, 0.5)
+        psu = np.arange(200) // 10
+        panel = _panel(dose, change, w=np.ones(200), psu=psu, s=np.minimum(psu, 2))
+        design = SurveyDesign(weights="w", strata="s", psu="psu", lonely_psu=lonely_psu)
+        result, messages = _fit(panel, design, design="mass_point", vcov_type="hc1")
+        if level is None:
+            assert result.se > 0 and not any("side of" in m for m in messages)
+        else:
+            self._withheld(result, messages, "comparison", level)
+
     def test_two_untreated_units_keep_inference(self):
         result, messages = _fit(_panel(*_sample(200, 2, 0.5)), design="mass_point")
         assert result.se > 0 and messages == []

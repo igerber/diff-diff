@@ -169,11 +169,66 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
   - What counts as one: the `cluster=` column and the `unit` column are both checked, so a
     cluster finer than the unit, `cluster=False` or a one-way variance does not get around the
     rule; with neither, the row. Under a survey design only the PSU counts, or the unit when the
-    design names no PSU, and a PSU that the design fixes (a fully enumerated stratum, or a
-    single-PSU stratum unless `lonely_psu="adjust"`) withholds nothing. Rows without a positive
+    design names no PSU, and only if the variance uses it. A census or certainty PSU (a fully
+    enumerated stratum, or one alone in its stratum under `lonely_psu="certainty"`) has no
+    sampling variance, so it does not show that of a single sampled PSU next to it; a side in
+    such PSUs only is exempt. A PSU alone in its stratum under `"remove"` has sampling variance
+    that the standard error misses, so it neither counts nor exempts, unless it is the whole
+    population (`fpc` 1, a census). Under `"adjust"` it counts, a census of one PSU included. The
+    multiplier bootstraps vary such a PSU too; the Rao-Wu draws of `SunAbraham` do so only if they can
+    pool it with that of another such stratum, and otherwise it is treated as under `"remove"`.
+    Next to PSUs that do not count, a sampled PSU counts on a side only if its outcomes there, in the
+    period of the effect, have a weight in the fitted regression, covariates included. A lead of
+    `ImputationDiD` or `TwoStageDiD` can have several periods, one for each cohort: all untreated rows
+    then without this lead are its comparison side, also those of cohorts that have it in another period. A unit that
+    its own fixed effect absorbs, because it is seen in one period only, has none, and neither has
+    a PSU whose policy is a covariate (1 for that PSU after treatment starts, 0 elsewhere): two
+    sampled PSUs of which one had such a covariate, next to a census PSU, gave a mean standard
+    error of 0.65 against a spread of 0.92 (`DifferenceInDifferences`; 40 panels). This is found numerically: with
+    weights that differ by a factor of more than about 1e8 in one fit, a side can pass that has only one such PSU.
+    A small weight counts too (from 1e-7 of the largest one), also if only a covariate gives it.
+    In a very large panel with very uneven weights the iterative solve behind this count can fail to
+    converge. An estimate that needs the count then has no inference, and the warning says why.
+    Before, with no effect
+    and 12 sampled PSUs of 8 units on the other side (60 panels, 4 periods, PSU-by-period
+    shocks), one sampled PSU of 24 units and one census PSU of 8 had a mean standard error of
+    0.33 against a spread of 0.74 on the treated side and p < 0.05 in 32% of the panels, and two
+    PSUs left out by `"remove"` 0.29 against 0.73 and 45% (`DifferenceInDifferences`,
+    `TwoWayFixedEffects`, `ImputationDiD`, `TwoStageDiD`, `WooldridgeDiD`; the other estimators
+    here were alike). Rows without a positive
     weight do not count. When the design names no PSU and the variance counts rows, a stratum
     is fully enumerated when all its rows are in the sample. Replicate-weight fits are not
     checked, because the weights do not say what a PSU is.
+  - **Note:** Limits of that count in survey fits with PSUs that do not count.
+    - Averages: `SunAbraham`, `WooldridgeDiD`, `ImputationDiD` and `TwoStageDiD` count PSUs for each
+      cell. A sampled PSU can have a weight in every cell and none in their average, which then
+      keeps a standard error that is too small. With a comparison side of one sampled PSU, one
+      census PSU and one sampled PSU seen in the two treated periods only, the overall effect had
+      a mean standard error of 0.45 against a spread of 0.70 (`WooldridgeDiD`, `ImputationDiD`,
+      `TwoStageDiD`) and 0.54 against 0.86 (`SunAbraham`, `WooldridgeDiD` with never-treated
+      controls; 60 panels). A covariate can do the same, also to the overall effect of `LPDiD` and
+      of an event study of `TwoWayFixedEffects` (#1502).
+    - Baseline: PSUs are counted in the period of the effect, not in the periods before treatment. If
+      one sampled PSU is the only one of its side there and others join when treatment starts,
+      `SunAbraham`, `WooldridgeDiD`, `ImputationDiD` and `TwoStageDiD` keep a standard error that is
+      too small, without a warning (0.45 against a spread of 0.76; 200 panels, #1502).
+    - `WooldridgeDiD` with `method="logit"` or `"poisson"` counts PSUs without regard to the
+      covariates. `EfficientDiD` accepts only covariates that do not vary over time, and counts
+      PSUs without regard to them.
+    - `ImputationDiD` and `TwoStageDiD`: a covariate that is a function of the period but for a part
+      of less than about 5e-7 of its size (a time trend plus a tiny policy) is kept by the first
+      step, and the count for effects does not see that part. A PSU whose outcomes it absorbs then
+      still counts, silently. With weights that differ by a factor of 1e6 or more, this already
+      happens below about 1e-5. For leads, with weights that differ by 1e8, a covariate that is the
+      lead but for about 1e-6 makes the count take the lead for absorbed, and it withholds nothing.
+      With equal weights a tiny policy plus a time trend of 1e8 times its size is also missed for a lead of `ImputationDiD`, which
+      then keeps its standard error silently. Two covariates that are the same but for a policy of about
+      5e-7 to 1e-6 of their size can do the opposite: the lead regression drops one of them, the count does not,
+      and the lead has no standard error, with the usual warning.
+    - `LPDiD` resolves the survey design on the sample of each horizon (its Note on survey
+      designs), and the count follows that. In a panel with gaps a census stratum can be incomplete
+      there, and then its PSUs count, or a sampled stratum can keep one PSU, which
+      `lonely_psu="certainty"` then exempts (#1465).
   - All data in one cluster: `DifferenceInDifferences`, `TwoWayFixedEffects` and `SunAbraham`
     raise `ValueError` ("Need at least 2 clusters"), as before. With `vcov_type="conley"` the
     column only limits which pairs of rows count, so one label for all rows changes nothing.
@@ -185,7 +240,8 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     `DifferenceInDifferences`) can leave a side with one unit although it has several: when four
     of five treated units move to another place as treatment starts, the effects of the places
     absorb them. The estimate is therefore also withheld when it is not identified without some
-    single cluster or unit. Rows that a survey design fixes stay in for this question. A side
+    single cluster or unit. Rows of census and certainty PSUs stay in for this question, and those
+    of PSUs that the survey variance leaves out never do. A side
     that is a single unit already by count is withheld even if the fixed effects absorb the
     only rows of it that were sampled. It is a
     rank question answered in floating point: fixed effects that cancel only over a long chain of
@@ -203,7 +259,12 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     cell is withheld when the data do not identify its effect without the rows of some one
     cluster or unit, in its own cohort (the treated side), in the others (the comparison side), or in both together.
     An average is withheld when all its cells need the same treated one, or any of its cells needs a
-    comparison one or one with rows on both sides. Rows that a survey design fixes stay in for this question. In the saturated design (unit effects, or cohort effects for `logit`
+    comparison one or one with rows on both sides. Rows of census and certainty PSUs stay in for this question, and those of PSUs
+    that the survey variance leaves out go with every PSU. A cell that is lost without the latter alone counts on
+    the side whose rows lose it, so a treated cohort in left-out PSUs only withholds its own cells, and not the averages that
+    other cohorts carry. In a design with either kind the PSUs that count are counted as well, here,
+    in `SunAbraham`, `ImputationDiD` and `TwoStageDiD`: on the treated side of an average over all its cells, and on
+    the comparison side of each cell over the untreated rows of its period. In the saturated design (unit effects, or cohort effects for `logit`
     and `poisson`; a mean per period and per cell) that is the case when no chain of units leads
     from the cell to the other rows of its period. Its only comparison unit in that period, or the only one before treatment,
     are the plain cases, and a single unit of either side that links two later periods is another: with 6 treated and 12 never treated units of which one is seen before
@@ -3181,13 +3242,16 @@ where weights ŵ_{g,e} = n_{g,e} / Σ_g n_{g,e} (sample share of cohort g at eve
   Each refit is for point estimates only and leaves redundant dummies out, so a panel
   that identifies the estimate without the cluster keeps its inference, also when it has
   fewer rows than unit and period effects (sparse panels with `"hc2_bm"`).
-  A PSU that the design does not treat as sampled (a fully enumerated stratum, or a
-  single-PSU stratum under `lonely_psu="remove"` or `"certainty"`) withholds nothing.
-  Under `"adjust"` a single PSU varies whatever its FPC, except in a bootstrap with only one
-  such stratum, which has nothing to pool it with. The PSU's own stratum decides: a PSU of
-  a fully enumerated stratum of two or more PSUs is exempt, also when a single PSU elsewhere
-  in the design is adjusted. The Taylor fit reads this from the stratum factors of its
-  variance, and the bootstrap from whether a Rao-Wu draw changes the PSU's weights.
+  Which PSUs count is the same as in the other estimators ("Numerical conventions (all
+  estimators)", "one cluster or unit on a side"). A census or certainty PSU is never left out
+  in turn, every refit is done with and without the PSUs that `lonely_psu="remove"` leaves out of
+  the variance, and a side with fewer than two other PSUs is found by count, because its census PSUs
+  still identify the estimate in a refit. The PSU's own stratum decides: a PSU of
+  a fully enumerated stratum of two or more PSUs has no sampling variance, also when a single PSU
+  elsewhere in the design is adjusted. In a bootstrap the draws decide. Under `"adjust"` with only
+  one single-PSU stratum they have nothing to pool that PSU with and never change its weight, so it
+  is treated as under `"remove"`. The `cohort_effects` cells keep analytical standard errors in a
+  bootstrap fit and are judged by the analytical variance.
   Units are checked in the same way as clusters unless each lies in one cluster (then its
   cluster decides), so the check covers fits without clusters (`cluster=False`, `"hc2"`,
   `"classical"`, and Conley without `cluster=`) and clusters finer than the unit. Before, one
@@ -3394,7 +3458,7 @@ where `W_it(h) = 1[K_it = h]` are lead indicators, estimated on `Omega_0` only.
   - *Power:* the test has no power against what the unit and period effects span. Without never-treated units, for every `n_leads`, that includes a trend that is the same linear function of event time in every cohort: `c (t - g)` is a common time trend `c t` plus a unit effect `-c g`. If it goes on after treatment, parallel trends hold and the ATT is unaffected; if it stops or changes at treatment, the ATT is biased and the test gives no sign of it. Linear trends whose slopes differ between cohorts can be detected. On the panel of issue #1228 (cohorts 4, 6 and 8, 40 units each, 8 periods, 2,000 draws) the default test rejects 5.1% at the 5% level without a pre-trend, 5.1% with a linear one of 0.3 error standard deviations a period in every cohort, 56% with slopes of 0.3, 0.15 and 0 in the three cohorts, 61% with a jump of 0.5 at event time -2 and 83% with a quadratic one (`0.05 (h + 1)^2`).
   - *Other cases:* if no lead is identified, both statistics are NaN and `n_leads` is 0. `rank_deficient_action="silent"` turns these warnings off, and `"error"` raises `ValueError` both when a lead is left out and when leads and covariates cannot be told apart.
 - **Note (rounding-level lead variance):** a lead whose SE is at most `1e-12` of the largest magnitude of the untreated outcome gets NaN inference, with a warning, by the shared rule in "Numerical conventions (all estimators)", and so does the joint test. The same holds for a lead whose variance is what is left when the terms of its transformation from the orthonormal basis cancel: at most `1e-14` of the sum of their absolute values, as in the joint test (for example an outcome without noise in one lead period). The SE is judged without the factor by which a covariate close to the lead magnifies it, because rounding error is magnified as well. Columns close to collinear also leave rounding error in the residuals: what matters then is the outcome net of the unit and period effects, divided by the smallest singular value of the design (previous Note, *Limits*; for the joint test see the Note on the singular lead covariance). Rounding of the covariates is judged by the residuals: removing the fixed effects rounds a covariate relative to its size net of the period means (after each unit's value closest to zero is subtracted), and that error reaches the residuals times its slope. If the root mean square of the residuals is at most `2**-53`, the relative rounding error of one operation, times the sum over the covariates of |slope| times the largest such size, all leads and the joint test get NaN inference, with a warning that names the covariates. In 1,500 constructed panels exact fits reached at most 0.27 of this limit, and noisy fits with the right F (to 1%) were below it only with noise of 1e-4 of the outcome or less. The limit concerns rounding in the computation, not digits that a covariate lost before the fit: values stored to 16 digits with a level of 1e9 times what matters in them are used as given. One cluster per arm, where every cluster score is zero by construction, is withheld before that by the rule on one cluster or unit on a side. The lead regression always uses the rescaled pass ("Absorbed Fixed Effects with Survey Weights") and then the direct solver (previous Note, *Fixed effects*), so that such a variance is also found on unbalanced panels. Where that solver refuses, the residue of the iterations can stay above the cutoff. If they also ran out of rounds, the fit warns that the fixed effects did not converge, and the lead SEs and the test are as unreliable as the estimate. When the survey design has no degrees of freedom (one PSU in every stratum, `lonely_psu="adjust"`), t-statistics, p-values and intervals are undefined whatever the variance: a lead keeps its SE, also one at the rounding level (the shared rule), unless its terms cancel as above or a side rests on one PSU, and `pretrend_test()` returns NaN for `f_stat` and `p_value` with a warning.
-- **Note (one cluster or unit on a side):** see "Numerical conventions (all estimators)". The overall effect is judged in `fit()`, event times, leads and cohorts in `aggregate()` (in `fit()` with a bootstrap) and the leads of the joint test in `pretrend_test()`, each with one warning. Replicate-weight fits are not checked, and covariates are ignored.
+- **Note (one cluster or unit on a side):** see "Numerical conventions (all estimators)". The overall effect is judged in `fit()`, event times, leads and cohorts in `aggregate()` (in `fit()` with a bootstrap) and the leads of the joint test in `pretrend_test()`, each with one warning. Replicate-weight fits are not checked. Whether an estimate can be computed without one cluster or unit is asked with the unit and period effects only, without the covariates. The count of PSUs next to PSUs that do not count includes the covariates that the first step keeps.
 - **Note (singular lead covariance):** a cluster-robust covariance of the leads has at most G - 1 independent directions for G clusters. For a stratified survey design the bound is PSUs minus strata when every stratum contributes and every PSU holds untreated rows of positive weight. Otherwise it depends on which PSUs hold such rows, on fully sampled strata, and on the `lonely_psu` rule for strata with one PSU (`survey._design_variance_rank`). With more leads than that its inverse is rounding error: 8 leads and 3 clusters gave F of order 1e16. `pretrend_test()` returns NaN for `f_stat` and `p_value`, with a warning, with more leads than the bound, and when the smallest eigenvalue of their covariance in the orthonormal basis (Note on leads that the data do not identify) is at most 1e-14 of the largest (for example unit shocks that move two leads together), or its SE is at the rounding level of the outcome (shared rule). With survey weights that level is the SE which independent errors of the shared cutoff's size in the outcome would give the same direction, so it moves with the scale of the weights as the covariance does. For a design close to collinear that level is higher (Note on rounding-level lead variance). Here it uses the smallest singular value above 1e-9 of the covariates and all leads, also those left out. At 1e-14, a direction whose SE is 1e-7 of the largest, F still has about two correct digits; truly singular covariances reach about 2e-16. The eigenvalues are the same for every basis of the same leads, so the 1e-14 limit does not depend on which of the tied leads are left out (for the rounding level see the exception in the Note on leads that the data do not identify). The correlation matrix, which `compute_pretrends_power(pretest_form="wald")` checks for reported covariances, does depend on it and is not used here. As many leads as the bound can be tested. A fit with a single cluster has no cluster-robust covariance at all: `pretrend_test()` raises `ValueError`, like every such regression here. The coefficients and SEs of the single leads stay, and `n_leads` selects fewer leads. A pseudo-inverse is not used: it would test other restrictions than the reported ones.
 - SEs from cluster-robust Wald variance by default; design-based when survey present (consistent with `pretrend_test()`)
 - Bootstrap does not update pre-period SEs (they are from the lead regression)
@@ -3562,7 +3626,7 @@ Our implementation uses multiplier bootstrap on the GMM influence function: clus
 - **Note:** The GMM sandwich and bootstrap paths both use `scipy.sparse.linalg.factorized` for the Stage 1 normal-equations solve `(X'_{10} W X_{10}) gamma = X'_1 W X_2` and fall back to a **certified sparse LSMR** solve when the sparse factorization raises `RuntimeError` on a near-singular matrix (2026-07; previously dense `lstsq(toarray())`, an `O((U+T+K)²)` materialization and OOM risk on large panels — the pattern the ImputationDiD LSMR fix closed). Solver choice cannot change the output: least-squares solutions differ only by `null(X'X) = null(X_10)` components (weighted: `null(W^{1/2}X_10)`; zero-weight rows are inert in every weighted consumer), and every `gamma_hat` consumer is an `X_10`-range functional — `Psi = X_10 gamma`, the GMM score correction `c_g' gamma` with `c_g = X_{10,g}' eps_{10,g}` in `rowspace(X_10)` — so its null component annihilates. The bootstrap's `X_1_sparse @ theta_exact` consumer evaluates theta on treated rows where annihilation does not apply; parity there holds because both dense `lstsq` (SVD) and LSMR return the MIN-NORM least-squares solution, so the solvers agree on the whole vector to iterative tolerance (helper-level dense-lstsq-oracle parity test on a singular Gram + fit-level singular-design V/SE parity test). Convergence is validated fail-closed: `istop` in `{0,1,2,4,5}` certified, one uncapped-conlim retry, then `_LSMRUnconvergedError` — the analytical variance boundary reports NaN vcov/SE (raising matters: the GMM score `nan_to_num` would otherwise launder NaN scores into zeros and a finite, wrong variance) and the bootstrap boundary degenerates to the established `None` contract. All fallback sites (analytical unweighted + weighted, SpilloverDiD Wave-D meat, bootstrap) emit a `UserWarning` (silent-failure audit axis C).
 - **Note:** The GMM sandwich re-solves the Stage-1 unit+time fixed effects **exactly** (sparse OLS reusing the `scipy.sparse.linalg.factorized` factorization of `(X'_{10} W X_{10})` already computed for `gamma_hat`), rather than reusing the iterative alternating-projection FE (`_iterative_fe`) that produces the point estimate. When this was introduced, the iterative solver converged only to ~1e-7 on unbalanced *untreated* panels — negligible for the ATT, but enough to perturb the variance by ~1% relative to the analytical GMM sandwich. The exact re-solve makes the analytical GMM SE match R `did2s` to ~1e-7 (`tests/test_methodology_two_stage.py::TestTwoStageDiDParityR`), mirroring ImputationDiD's exact-sparse variance path (`imputation.py` `_build_A_sparse`). It also required adding an **intercept column** to `_build_fe_design` so the first-stage column space spans the constant (the grand mean): the prior intercept-free `[unit_1.., time_1..]` layout (drop first unit + first time, no intercept) silently omitted the grand mean, which the exact residual is first-order sensitive to (the iterative point-estimate solver absorbs the grand mean into its mean-based FE, so the point estimate was unaffected). Columns the positive-weight untreated rows do not identify are left out (the intercept, which is the first unit's level, goes with that unit), so the fixed-effect part of `X'_{10} W X_{10}` has full rank by construction. SuperLU can factorize a singular matrix without raising, which skipped the LSMR fallback and gave wrong SEs on unlinked panels with covariates. Obs whose unit or time FE are unidentified (NaN; rank-deficient / Proposition-5) fall back to the iterative residual. The reported `att` still uses the iterative FE (preserving point-estimate equivalence with ImputationDiD at 1e-10); only the variance uses the exact residuals.
 - **Note:** `vcov_type` is permanently narrow to `{"hc1"}` (Phase 1b threading). TwoStageDiD's variance is the Gardner (2022) two-stage GMM cluster-sandwich `V = (X'_2 W X_2)^{-1} (S' S) (X'_2 W X_2)^{-1}` with the per-cluster GMM-corrected score `S_g = gamma_hat' c_g - X'_{2g} eps_{2g}`. Analytical-sandwich families `{classical, hc2, hc2_bm}` are rejected at `__init__`/`fit()`: the GMM-corrected meat folds first-stage FE estimation uncertainty into the score via the `gamma_hat' c_g` term, so there is no single hat matrix spanning both stages on which HC2 leverage or Bell-McCaffrey Satterthwaite DOF can be defined, and the Gardner first-stage correction has not been derived for the leverage-corrected or homoskedastic meat structures (no reference implementation — `clubSandwich` covers single-equation WLS/OLS CR2, not two-stage GMM; mirrors the SpilloverDiD `vcov_type="classical"` rejection). `cluster=<col>` selects the cluster level; `cluster=None` (the default) still clusters at the `unit` column (`cluster_var = unit`), so the summary renders `"CR0 cluster-robust at <unit>, G=<n_units>"` rather than the generic `"HC1"` label. **Note (deviation from R):** the did2s GMM sandwich uses NO finite-sample multiplier (meat `= S' S`), so the label says `CR0`: no Stata-style `(n-1)/(n-p)` or `G/(G-1)` factor (matches R `did2s`; same FSA-free convention as ImputationDiD's Theorem 3 variance). Under bootstrap (`n_bootstrap > 0`) the analytical variance-family label is suppressed in `summary()` because `fit()` overwrites the reported SE/CI/p-value with `bootstrap_results` (mirrors `DiDResults` at `results.py:213-226`). `cluster=<col>` combined with a replicate-weight survey design raises `NotImplementedError` (replicate-refit variance ignores `cluster=`). `vcov_type='conley'` is deferred to the TwoStageDiD Conley follow-up row in DEFERRED.md.
-- **Note (one cluster or unit on a side):** see "Numerical conventions (all estimators)". The overall effect is judged in `fit()`, event times, leads and cohorts in `aggregate()` (in `fit()` with a bootstrap). Each lead is a mean of first-stage residuals, so it is judged without the other leads. Replicate-weight fits are not checked, and covariates are ignored.
+- **Note (one cluster or unit on a side):** see "Numerical conventions (all estimators)". The overall effect is judged in `fit()`, event times, leads and cohorts in `aggregate()` (in `fit()` with a bootstrap). Each lead is a mean of first-stage residuals, so it is judged without the other leads. Replicate-weight fits are not checked. Whether an estimate can be computed without one cluster or unit is asked with the unit and period effects only, without the covariates. The count of PSUs next to PSUs that do not count includes the covariates that the first step keeps.
 - **Note:** Provenance exposure (4.0 program row M-092, no numeric change): the full Gardner-GMM event-study covariance `V` is now persisted as `TwoStageDiDResults.event_study_vcov` (+ `event_study_vcov_index` = the estimated horizons, in Stage-2 column order). The reference period and Proposition-5 horizons are never Stage-2 columns and are absent from the index; an estimated horizon whose observations are all filtered keeps its column with the rank-guard's NaN row/col (consistent with its NaN marginal SE). A horizon that `aggregate('event_study')` withholds because a side rests on one cluster or unit, or because the fixed effects absorb the lead, leaves the matrix and the index. Persisted only on the analytical paths - `None` under bootstrap (percentile inference has no covariance) and replicate-weight survey designs (the replicate VCV's [overall, ES, groups] layout is not an ES matrix; CS precedent). `event_study_df` records the scalar survey df every estimated ES row's `safe_inference` received (None on non-survey fits: normal-theory GMM inference).
 
 **Reference implementation(s):**

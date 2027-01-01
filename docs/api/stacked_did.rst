@@ -38,7 +38,9 @@ A withheld event time also leaves the event-study covariance. With
 **One unit on a side.** When the treated units of the stack, or the clean controls of any one
 sub-experiment, are a single unit (a single PSU under ``survey_design=``), the data do not show
 how that side varies. The estimates are kept and all inference is NaN, with one ``UserWarning``.
-A PSU that the design fixes, such as one in a fully enumerated stratum, is exempt. Fits with
+Under a survey design only the PSUs that the variance uses count.
+Those that ``lonely_psu="remove"`` leaves out (alone in their stratum) do not, and neither do
+certainty or full-census PSUs, except that a side in such PSUs only is exempt. Fits with
 replicate weights are not checked: their standard error is then far too small.
 
 .. autoclass:: diff_diff.StackedDiD
