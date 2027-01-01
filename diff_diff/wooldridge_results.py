@@ -963,6 +963,8 @@ class WooldridgeDiDResults(BaseResults):
         screen.withheld.extend(cancelled)
         if type == "simple":
             self._screen_overall(screen)
+            # Before the warnings, which a filter can turn into errors
+            self._update_withheld(bool(screen.withheld), bool(negative))
         elif type == "group":
             screen.rows(self.group_effects or {}, "group")
         elif type == "calendar":
@@ -977,8 +979,6 @@ class WooldridgeDiDResults(BaseResults):
             "event": self.event_study_effects,
         }.get(kind)
         self._tell_negative_variances(negative, stacklevel=3)
-        if type == "simple":
-            self._update_withheld(bool(screen.withheld), bool(negative))
         # fit() has already told about the overall effect.
         self._apply_lone_sides({kind: rows}, warn=type != "simple")
         return self

@@ -752,8 +752,11 @@ class TestConley:
         for weights in (None, "cohort_share", "cell"):
             if weights is not None:
                 with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    res.aggregate("simple", weights=weights)
+                    warnings.simplefilter("error")  # the result is complete before it warns
+                    try:
+                        res.aggregate("simple", weights=weights)
+                    except UserWarning as told:
+                        assert "is negative" in str(told)
             has_se = cell_has_se != (weights == "cohort_share")
             assert np.isfinite(res.att) and np.isfinite(res.se) == has_se
             assert res._headline_se_withheld != has_se

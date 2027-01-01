@@ -11,7 +11,8 @@
 
 ### Added
 - **`WooldridgeDiD`: p-values and confidence intervals for `aggregate(weights="cohort_share")`**, which
-  were NaN with a warning. `plot_event_study(weights="cohort_share")` draws the intervals. A standard
-  error at the rounding level of the outcome is now NaN there, by the rule of the other averages.
+  were NaN with a warning. `plot_event_study(weights="cohort_share")` draws the intervals. Where there
+  is a p-value, a standard error at the rounding level of the outcome is now withheld (NaN), as in
+  the other averages.
 - **`WooldridgeDiD(cohort_shares=)`**: `"estimated"` (default) or `"fixed"`, as in `SunAbraham`. The
   results have it as a field and in `to_dict()`.
