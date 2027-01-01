@@ -399,11 +399,9 @@ def _lines(text):
     """``[(line number, the line)]`` without quote and heading signs, blank lines left out.
 
     A section that is quoted or set one level deeper is still the same. Nothing inside a line
-    is ignored but the number of spaces: an edited line is another line.
+    is ignored: an edited line is another line.
     """
-    plain = (
-        (n, " ".join(line.lstrip("> \t#").split())) for n, line in enumerate(text.splitlines())
-    )
+    plain = ((n, line.lstrip("> \t#").rstrip()) for n, line in enumerate(text.splitlines()))
     return [(n, line) for n, line in plain if line]
 
 
