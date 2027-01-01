@@ -68,7 +68,7 @@ def main():
 
     # Run OLS ETWFE estimation
     print("Running WooldridgeDiD (OLS ETWFE) estimation...")
-    est = WooldridgeDiD(method="ols", control_group="not_yet_treated")
+    est = WooldridgeDiD(method="ols", control_group="not_yet_treated", cohort_shares="fixed")
 
     with Timer() as estimation_timer:
         results = est.fit(

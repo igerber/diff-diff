@@ -32,16 +32,15 @@ from scipy.sparse import csr_matrix
 
 from diff_diff import _input_boundary
 from diff_diff._base import BaseEstimator
-from diff_diff._deprecation import (
-    LEGACY_OVERALL_QUINTET,
-    migrate_renamed_state_keys,
-)
-from diff_diff._sun_abraham_shares import (
-    _combined_bm_df,
+from diff_diff._cohort_shares import (
     _Conley,
     _nested,
     _share_adjusted_covariance,
     _ShareFit,
+)
+from diff_diff._deprecation import (
+    LEGACY_OVERALL_QUINTET,
+    migrate_renamed_state_keys,
 )
 from diff_diff._treated_support import SUPPORT_ATTR, support_from_rows
 from diff_diff._working_names import _unused_name
@@ -49,6 +48,7 @@ from diff_diff.bootstrap_utils import compute_effect_bootstrap_stats
 
 if TYPE_CHECKING:
     from diff_diff.survey import ResolvedSurveyDesign, SurveyDesign
+from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
 from diff_diff.linalg import LinearRegression, _confounded_columns, solve_ols
 from diff_diff.results import _format_survey_block, _get_significance_stars
 from diff_diff.results_base import (
@@ -1966,7 +1966,6 @@ class SunAbraham(BaseEstimator):
                     np.array([cohort_effects[cell] for cell in coef_index_map]),
                     vcov_cohort,
                     _sa_fit_stats.share_fit,
-                    stacklevel=3,
                 )
         if _share_variance is not None:
             _cov = _share_variance.vcov
@@ -2075,12 +2074,12 @@ class SunAbraham(BaseEstimator):
                     if _share_variance is not None:
                         for name, k in _share_columns.items():
                             if name is None and _overall_att_contrast_dof is not None:
-                                _overall_att_contrast_dof = _combined_bm_df(
-                                    _share_variance, k, _overall_att_contrast_dof
+                                _overall_att_contrast_dof = _share_variance.bm_df(
+                                    k, _overall_att_contrast_dof
                                 )
                             elif name in _es_contrast_dofs:
-                                _es_contrast_dofs[name] = _combined_bm_df(
-                                    _share_variance, k, _es_contrast_dofs[name]
+                                _es_contrast_dofs[name] = _share_variance.bm_df(
+                                    k, _es_contrast_dofs[name]
                                 )
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     # Rank-deficient or other linalg issue: fall back to
@@ -2280,7 +2279,17 @@ class SunAbraham(BaseEstimator):
             if _headline_level is not None:
                 _withheld_reason = f"it cannot be estimated without one {_headline_level!r} cluster"
         if _withheld_reason is None and None in _negative_variance:
-            _withheld_reason = "its estimated variance is negative"
+            _withheld_reason = _NEGATIVE_VARIANCE_REASON
+        if self.vcov_type == "conley":
+            _negative = [
+                f"cohort effect (g={g}, e={e})"
+                for (g, e), j in coef_index_map.items()
+                if vcov_cohort[j, j] < 0
+                and np.isnan(cohort_ses[(g, e)])
+                and (g, e) not in _lone_cells
+            ]
+            if _negative:
+                _warn_negative_variance("SunAbraham", _negative)
 
         # Run bootstrap if requested
         bootstrap_results = None
@@ -2436,6 +2445,8 @@ class SunAbraham(BaseEstimator):
 
         self.results_._headline_se_withheld = _withheld_reason is not None
         self.results_._inference_withheld_reason = _withheld_reason
+        if _withheld_reason == _NEGATIVE_VARIANCE_REASON:
+            self.results_._withheld_for = "variance"
 
         _cells = [cell for cell in coef_index_map if np.isfinite(cohort_effects[cell])]
         _used = np.ones(len(df_reg), dtype=bool) if survey_weights is None else survey_weights > 0

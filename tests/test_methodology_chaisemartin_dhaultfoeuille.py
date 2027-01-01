@@ -72,49 +72,33 @@ class TestMethodologyWorkedExample:
         assert results.joiners_att == 2.0
         assert results.leavers_att == 3.0
 
-    def test_worked_example_se_is_unidentified_with_warning(self, panel):
+    def test_worked_example_standard_error_from_leaving_out_groups(self, panel):
         """
-        On the canonical 4-group worked example, every group lands in
-        its own ``(D_{g,1}, F_g, S_g)`` cohort:
+        On the 4-group worked example every group is alone in its
+        ``(D_{g,1}, F_g, S_g)`` cohort, so the standard error compares the
+        estimate with those without one group at a time. Without group 1 only
+        ``DID_- = 3`` is left, without group 2 only ``DID_+ = 2``. Without
+        group 3 the switch of group 1 has no comparison and counts as zero
+        (Assumption 11 convention): ``(0 + 3) / 2 = 1.5``. Without group 4,
+        group 1 remains as comparison group of group 2: still 2.5. So
+        ``SE = sqrt(0.5 ** 2 + 0.5 ** 2 + 1 ** 2) = sqrt(1.5)``.
 
-            g=1: (0, 1, +1)
-            g=2: (1, 2, -1)
-            g=3: (0, -1,  0)
-            g=4: (1, -1,  0)
-
-        With every cohort being a singleton, cohort recentering yields
-        an identically-zero centered influence function vector, so the
-        cohort-recentered analytical variance is unidentified (zero
-        degrees of freedom). The estimator returns ``overall_se = NaN``
-        with a ``UserWarning`` rather than silently collapsing to ``0.0``
-        (which would falsely imply infinite precision).
-
-        The DID_M point estimate (2.5) is still well-defined; only the
-        SE / t-stat / p-value / conf int are NaN-consistent.
+        ``DID_+`` and ``DID_-`` need their only switcher: their standard errors
+        are NaN and the warning says so.
         """
-        est = ChaisemartinDHaultfoeuille()
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            results = est.fit(
-                panel,
-                outcome="outcome",
-                unit="group",
-                time="period",
-                treatment="treatment",
+            results = ChaisemartinDHaultfoeuille().fit(
+                panel, outcome="outcome", unit="group", time="period", treatment="treatment"
             )
-        # Point estimate is still exact
         assert results.att == 2.5
-        # SE is NaN, not 0.0, on the degenerate panel
-        assert np.isnan(results.se)
-        # NaN propagates through inference fields
-        assert np.isnan(results.t_stat)
-        assert np.isnan(results.p_value)
-        assert np.isnan(results.conf_int[0])
-        assert np.isnan(results.conf_int[1])
-        # The warning names the effect and the reason
-        msgs = [str(wi.message) for wi in w if "No standard error for" in str(wi.message)]
-        assert len(msgs) == 1 and "DID_M (100%)" in msgs[0]
-        assert "groups that are the only one of their cohort" in msgs[0]
+        assert results.se == pytest.approx(np.sqrt(1.5))
+        assert np.isfinite([results.p_value, *results.conf_int]).all()
+        for side in ("joiners", "leavers"):
+            values = [getattr(results, f"{side}_{x}") for x in ("se", "t_stat", "p_value")]
+            assert np.isnan([*values, *getattr(results, f"{side}_conf_int")]).all()
+        (message,) = [str(x.message) for x in w if "No standard error for" in str(x.message)]
+        assert message.startswith("No standard error for DID_+, DID_-. A group is the only one")
 
     def test_zero_variance_with_cohort_peers_names_the_right_cause(self):
         """Ten groups in two cohorts whose contributions are identical within
@@ -200,6 +184,7 @@ class TestMethodologyWorkedExample:
         assert np.isnan(res.se)
         assert any("lonely_psu" in str(wi.message) for wi in w)
         assert not any("variance is unidentified" in str(wi.message) for wi in w)
+        assert not any("rounding error" in str(wi.message) for wi in w)
 
     def test_per_period_decomposition_matches_hand_arithmetic(self, panel):
         est = ChaisemartinDHaultfoeuille()

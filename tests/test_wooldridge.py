@@ -2031,7 +2031,7 @@ class TestSurveyAggregationWeights:
         """Explicit-dummy WLS and the linearized variance, with weights that vary by row."""
         d = self._panel()
         d["w"] = d["w"] * (1 + 0.5 * (d["time"] == 4))
-        r = WooldridgeDiD().fit(
+        r = WooldridgeDiD(cohort_shares="fixed").fit(
             d, "y", **self.COLS, survey_design=SurveyDesign(weights="w", psu="unit")
         )
         cells = sorted(r.group_time_effects)
@@ -2110,8 +2110,7 @@ class TestSurveyAggregationWeights:
         r = WooldridgeDiD(method=method).fit(d, outcome, **self.COLS)
         by_count = r.att
         assert self._label(r) == "observation-count"
-        with pytest.warns(UserWarning, match="cohort_share"):
-            r.aggregate("simple", weights="cohort_share")
+        r.aggregate("simple", weights="cohort_share")
         assert abs(r.att - by_count) > 0.005
         assert self._label(r) == "cohort-share"
         assert self._label(r.aggregate("simple")) == "observation-count"
@@ -2179,9 +2178,10 @@ class TestWooldridgeVcovType:
         FE not nested in the unit cluster, matching Stata reghdfe (jwdid) at
         machine precision on the committed arms. The ATT is unchanged; the SE
         moved from the pre-fix 0.03149488781317813 by exactly the K change.
+        It takes the cohort shares as known; the default counts their sampling error.
         """
         df = _make_vcov_panel()
-        res = WooldridgeDiD(method="ols", vcov_type="hc1").fit(
+        res = WooldridgeDiD(method="ols", vcov_type="hc1", cohort_shares="fixed").fit(
             df, outcome="y", unit="unit", time="time", first_treat="cohort"
         )
         assert res.att == pytest.approx(0.9178849934516233, abs=1e-14)
@@ -5200,7 +5200,7 @@ class TestCovariateDesign:
         return d if balanced else d[~((t == 5) & (d["z"] > 0.3) & (u % 4 != 0))]
 
     def _fit(self, d, weighted=False, outcome="y", **kw):
-        params = {k: kw.pop(k) for k in ("method", "control_group") if k in kw}
+        params = {k: kw.pop(k) for k in ("method", "control_group", "cohort_shares") if k in kw}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return WooldridgeDiD(**params).fit(
@@ -5220,8 +5220,8 @@ class TestCovariateDesign:
     def test_matches_etwfe(self, kind, x, balanced, weighted, monkeypatch):
         """The ATTs, and the part of the standard error that etwfe has.
 
-        etwfe takes the covariates of the sample as given. Ours is larger, because the
-        effects are averages over covariate values that are a sample too.
+        etwfe takes the covariates of the sample and the cohort shares as given. Ours is larger,
+        because both are a sample too.
         """
         golden = json.loads(COVARIATES_GOLDEN.read_text())
         case = dict(balanced=balanced, covariate=x)
@@ -5240,7 +5240,7 @@ class TestCovariateDesign:
             assert fit.att == pytest.approx(overall["att"], abs=1e-7)
             assert fit.se > 1.05 * overall["se"]  # 10 to 42% larger on these panels
             _given_covariates(monkeypatch)
-            given = self._fit(self._panel(balanced), **{kind: [x]})
+            given = self._fit(self._panel(balanced), cohort_shares="fixed", **{kind: [x]})
             assert given.att == fit.att
             assert given.se == pytest.approx(overall["se"], rel=1e-5)
 
@@ -5318,7 +5318,7 @@ class TestCovariateDesign:
         d.loc[(d["unit"] % 6 == 1) & (d["t"] == 5), "w"] = 0.0
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            fit = WooldridgeDiD().fit(
+            fit = WooldridgeDiD(cohort_shares="fixed").fit(
                 d,
                 "y",
                 "unit",
@@ -5878,7 +5878,7 @@ class TestPoissonUnitsAndZeroCounts:
                 warnings.filterwarnings(
                     "ignore", message=".*about 1e.05 standard deviations from zero"
                 )
-                return WooldridgeDiD(method="poisson").fit(
+                return WooldridgeDiD(method="poisson", cohort_shares="fixed").fit(
                     df.assign(x=change(df["x"])), exovar=["x"], **self.KW
                 )
 
@@ -6773,7 +6773,8 @@ class TestLogitSeparatedOutcomes:
         df = generate_staggered_data(n_units=120, n_periods=6, seed=1)
         df["y"] = (np.random.default_rng(6).random(len(df)) < 0.4).astype(float)
         df.loc[df["period"] == 0, "y"] = 0.0
-        full, without = self._fit(df), self._fit(df[df["period"] > 0])
+        estimator = WooldridgeDiD(method="logit", cluster=False, cohort_shares="fixed")
+        full, without = (estimator.fit(d, **self.KW) for d in (df, df[df["period"] > 0]))
         n, n_less = len(df), int((df["period"] > 0).sum())
         k = len(full.group_time_effects) + df["first_treat"].nunique() + 4
         assert full.att == pytest.approx(without.att, abs=1e-9)
@@ -6926,7 +6927,7 @@ class TestRoundingLevelStandardErrors:
             self._check(lambda: res.aggregate(level), lambda r: list(getattr(r, attr).values()))
 
     def test_every_aggregation_screens_its_own_standard_errors(self):
-        res = WooldridgeDiD().fit(self._staggered(noise=1.0), **self.KW)
+        res = WooldridgeDiD(cohort_shares="fixed").fit(self._staggered(noise=1.0), **self.KW)
         res._gt_vcov = np.eye(len(res._gt_keys)) * 1e-30  # residue, on any platform
         with pytest.warns(RuntimeWarning, match="the overall ATT"):
             res.aggregate("simple")
@@ -7162,20 +7163,24 @@ class TestCovariateMeanUncertainty:
 
     @pytest.mark.parametrize("kind, x", [("exovar", "x"), ("xtvar", "z"), ("xgvar", "x")])
     @pytest.mark.parametrize("method", ["ols", "poisson", "logit"])
-    def test_equals_the_derivative_in_the_weight_of_each_unit(self, method, kind, x):
+    @pytest.mark.parametrize("shares", ["estimated", "fixed"])
+    def test_equals_the_derivative_in_the_weight_of_each_unit(self, method, kind, x, shares):
         """The influence of a unit is the derivative of the estimates in its weight.
 
         Refits with a slightly larger and smaller weight know nothing of the formula. The
-        weights of the cells in the averages are given (issue #1117).
+        sizes of the cells depend on the weights too, which ``cohort_shares="fixed"`` leaves out.
         """
         d = self._panel(45, seed=4)
         design = SurveyDesign(weights="w", psu="unit")
 
         def atts(frame):
-            fit = self._fit(frame, method, design, {kind: [x]})
-            return fit, np.array([e["att"] for e in fit.group_time_effects.values()])
+            fit = self._fit(frame, method, design, {kind: [x]}, cohort_shares=shares)
+            every = [fit.att] + [e["att"] for e in fit.group_time_effects.values()]
+            for level, (attribute, _) in self.LEVELS.items():
+                every += [e["att"] for e in getattr(fit.aggregate(level), attribute).values()]
+            return fit, np.array(every)
 
-        fit, _ = atts(d)
+        fit, every = atts(d)
         influence = []
         for unit in d["unit"].unique():
             up, down = (
@@ -7187,10 +7192,11 @@ class TestCovariateMeanUncertainty:
         n = len(influence)
         rows = self._standard_errors(fit)
         assert len(rows) == 1 + 5 + 2 + 3 + 3  # overall, cells, group, calendar, event
-        for se, share in rows.values():
-            assert se == pytest.approx(
-                np.sqrt(n / (n - 1) * ((influence @ share) ** 2).sum()), rel=1e-5
-            )
+        assert len(every) == len(rows)
+        cells = influence[:, 1:6]  # the overall ATT comes first
+        for k, (se, share) in enumerate(rows.values()):
+            total = cells @ share if shares == "fixed" else influence[:, k]
+            assert se == pytest.approx(np.sqrt(n / (n - 1) * (total**2).sum()), rel=1e-5)
 
     @pytest.mark.parametrize(
         "params",
@@ -7214,10 +7220,10 @@ class TestCovariateMeanUncertainty:
         if params.get("vcov_type") == "conley":
             named = {f"conley_{k}": v for k, v in kernel.items() if k != "cutoff"}
             params = dict(params, conley_coords=("lat", "lon"), conley_cutoff_km=150.0, **named)
-        fit = self._fit(d, covariates={"xtvar": ["z"]}, **params)
+        fit = self._fit(d, covariates={"xtvar": ["z"]}, cohort_shares="fixed", **params)
         with monkeypatch.context() as patch:
             _given_covariates(patch)
-            given = self._fit(d, covariates={"xtvar": ["z"]}, **params)
+            given = self._fit(d, covariates={"xtvar": ["z"]}, cohort_shares="fixed", **params)
 
         z, g, t = (d[c].to_numpy() for c in ("z", "g", "t"))
         cells = fit._gt_keys
@@ -7428,6 +7434,7 @@ class TestCovariateMeanUncertainty:
             conley_metric="euclidean",
             conley_kernel="uniform",
             conley_lag_cutoff=2,
+            cohort_shares="fixed",  # the sizes have a check of their own
         )
         negative = 0
         for draw in range(60) if seed is None else [seed]:
@@ -7465,6 +7472,7 @@ class TestCovariateMeanUncertainty:
         d["t"], d["g"] = d["t"] * calendar, d["g"] * calendar
         params = dict(vcov_type="conley", conley_coords=("lat", "lon"), conley_cutoff_km=0.22)
         params.update(conley_metric="euclidean", conley_kernel="uniform", conley_lag_cutoff=2)
+        params["cohort_shares"] = "fixed"  # the sizes have a check of their own
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             fit = WooldridgeDiD(cohort_trends=True, **params).fit(d, "ols", "unit", "t", "g")
@@ -7513,7 +7521,7 @@ class TestCovariateMeanUncertainty:
     def test_each_average_is_computed_once(self, monkeypatch):
         from diff_diff import wooldridge_results
 
-        fit, calls = self._fit(self._panel()), []
+        fit, calls = self._fit(self._panel(), cohort_shares="fixed"), []
         variance = wooldridge_results.contrast_variance
         monkeypatch.setattr(
             wooldridge_results, "contrast_variance", lambda *a: calls.append(1) or variance(*a)
@@ -7804,7 +7812,7 @@ class TestCovariateMeanUncertainty:
             conley_lag_cutoff=0,
             conley_metric=metric,
         )
-        assert len(calls) == 5  # one per period
+        assert len(calls) == 7  # one per period, and two over the units for the cohort shares
 
     def test_two_periods_equal_regression_adjustment(self):
         """Callaway and Sant'Anna's regression estimator is the same number there."""

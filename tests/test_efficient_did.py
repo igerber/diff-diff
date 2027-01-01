@@ -2225,7 +2225,9 @@ class TestBalanceE:
         original_atts = np.array([1.0, 1.5, np.nan, 0.8])
         cohort_fractions = {3.0: 0.4, 5.0: 0.3}
 
-        result = edid._prepare_es_agg_boot(gt_pairs, original_atts, cohort_fractions, balance_e=0)
+        result = edid._prepare_es_agg_boot(
+            gt_pairs, original_atts, cohort_fractions, balance_e=0, time_periods=[]
+        )
         # Group 5 has NaN at e=0 (t=5, g=5), so it should be excluded
         # Only group 3 effects should appear in the balanced set
         for e, info in result.items():
@@ -2247,7 +2249,7 @@ class TestBalanceE:
 
         with pytest.warns(UserWarning, match="no cohort has a finite effect"):
             result = edid._prepare_es_agg_boot(
-                gt_pairs, original_atts, cohort_fractions, balance_e=0
+                gt_pairs, original_atts, cohort_fractions, balance_e=0, time_periods=[]
             )
         assert result == {}
 
