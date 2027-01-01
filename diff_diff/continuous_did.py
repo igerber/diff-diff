@@ -6982,24 +6982,24 @@ class ContinuousDiD(_ContinuousDiDAggregationMixin, BaseEstimator):
             normal: Optional[np.ndarray],
         ) -> Tuple[float, Tuple[float, float], float]:
             """Statistics of the draws; with ``normal``, the outer limits of both kinds."""
-            sign = 1.0 if effect >= 0 else -1.0
             stats = []
             for dist in (samples,) if normal is None else (samples, normal):
                 se, ci, p = compute_effect_bootstrap_stats(
                     effect, dist, alpha=self.alpha, context=context
                 )
-                # The helper computes the tail picked by the estimate's sign.
-                other = p
+                tails = (p, p)
                 if uses_peers and np.isfinite(p):
-                    other = compute_bootstrap_pvalue(-sign, dist[np.isfinite(dist)])
-                stats.append((se, ci, p, other))
+                    # Infinite: on its side of zero whatever the units of the outcome.
+                    tails = (
+                        compute_bootstrap_pvalue(np.inf, dist[np.isfinite(dist)]),
+                        compute_bootstrap_pvalue(-np.inf, dist[np.isfinite(dist)]),
+                    )
+                stats.append((se, *ci, *tails))
             # Each tail is the larger one, so that the p-value agrees with the outer limits.
             # The last standard error is that of the normal draws, where there are any.
-            ci = (
-                float(np.min([c[0] for _, c, _, _ in stats])),
-                float(np.max([c[1] for _, c, _, _ in stats])),
-            )
-            p = min(float(np.max([x[2] for x in stats])), float(np.max([x[3] for x in stats])))
+            by_kind = np.array(stats)
+            ci = (float(by_kind[:, 1].min()), float(by_kind[:, 2].max()))
+            p = float(by_kind[:, 3:].max(axis=0).min())
             return stats[-1][0], ci, p
 
         def normal_samples(effect: float, column: int) -> Optional[np.ndarray]:

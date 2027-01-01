@@ -11800,6 +11800,23 @@ class TestExactFitBootstrapPeerDraws:
         assert np.mean(peer_hits) > 0.90
         assert np.mean(np.subtract(peer_hits, normal_hits, dtype=int)) >= 0.10
 
+    def test_pvalue_does_not_depend_on_the_units_of_the_outcome(self):
+        errors = np.r_[-2.7, np.full(190, -1.0), np.full(10, 19.0)]
+        data = self._panel(errors, dose=np.r_[1.0, np.zeros(200)])  # the estimate is -0.7
+        got = []
+        for scale in (1.0, 1e10):
+            fit = _ef_fit(
+                data.assign(outcome=data["outcome"] * scale),
+                treatment_type="discrete",
+                dvals=[1.0],
+                n_bootstrap=1999,
+                seed=4,
+            )
+            es = fit.aggregate("event_study").to_dataframe().set_index("event_time").loc[0]
+            got.append([fit.p_value, fit.dose_response_att.p_value[0], es["p_value"]])
+        assert min(got[0]) > 0.9
+        np.testing.assert_allclose(got[0], got[1], rtol=1e-12)
+
     @pytest.mark.parametrize("lone", [False, True])
     def test_few_peers_give_the_outer_limits(self, monkeypatch, lone):
         """Below 500 peers: the limits of both kinds of draws, the SE of the normal ones."""
