@@ -1614,16 +1614,30 @@ class TestChoosingUnitsEvidence:
         def choose(*args):
             found = real_choose(*args)
             held.append(found[0]["holdout_100"][1][0])
+            found[0]["search_100"][1][:] *= factor
             return found
 
-        real_choose = study.choose
+        real_choose, factor = study.choose, 1
+        task = ("state_claims", 104, 10, "must", 104, "twfe_bm")
         monkeypatch.setattr(study, "score", score)
         monkeypatch.setattr(study, "choose", choose)
-        gap, parts, with_mde = study.compare_with_library(
-            ("state_claims", 104, 10, "must", 104, "twfe_bm")
-        )
+        gap, parts, with_mde = study.compare_with_library(task)
         assert np.isnan(held[0])
         assert gap < 1e-9 and (parts, with_mde) == (2, 2)
+        factor = 2  # a promise that is not the library's number is noticed
+        assert study.compare_with_library(task)[0] == np.inf
+
+    def test_gaps_are_never_filled_from_later_weeks(self):
+        logs = _import_study("market_search_comparison").logs
+        weeks = pd.date_range("2014-01-06", periods=6, freq="7D")
+        sales = pd.DataFrame(5.0, index=weeks, columns=range(50))
+        sales.iloc[2, 7], sales.iloc[3, 7], sales.iloc[4, 7] = np.nan, 0.0, 30.0
+        values, facts = logs(sales)
+        assert np.exp(values[:, 7]) == pytest.approx([5, 5, 5, 5, 30, 5])
+        assert facts["values_filled"] == 2
+        sales.iloc[0, 7] = 0.0
+        with pytest.raises(ValueError, match="no value in the first week"):
+            logs(sales)
 
     @pytest.mark.parametrize("method", ["steadiest", "steady_half", "search_10000"])
     def test_too_few_comparable_dates_leave_a_verdict_open(self, study, method):

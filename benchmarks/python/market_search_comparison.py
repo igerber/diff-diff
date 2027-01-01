@@ -432,8 +432,8 @@ def one_case(task):
 def compare_with_library(task):
     """Differences of our MDE and size verdicts from ``diagnose_design``, on lists of the searches.
 
-    Both look at the weeks a promise comes from. Whether the search behind a held-back
-    promise had a winner at all is decided in ``choose`` and does not matter here.
+    Both look at the weeks a promise comes from. ``choose`` makes no promise when the
+    search behind it had no winner; every promise it makes has to be the library's MDE.
     """
     source, weeks, k, setup, index, kind = task
     values, largest_first = PANELS[source]
@@ -445,7 +445,7 @@ def compare_with_library(task):
     if late:
         parts.append((f"holdout_{POOL}", history[-late:]))
     for method, part in parts:
-        lists, _ = methods[method]
+        lists, promised = methods[method]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             result = diagnose_design(
@@ -468,6 +468,8 @@ def compare_with_library(task):
         mde = float(result.mde[kind])
         promises += int(np.isfinite(mde))
         same = np.isfinite(mde) == (passes and units_pass)
+        if np.isfinite(promised[0]):
+            same = same and abs(mde - promised[0]) < 1e-9
         gaps.append(
             max(
                 abs(rate - float(result.power_results[kind][0].rejection_rate)),
@@ -501,7 +503,10 @@ def iowa_year(args):
 
 
 def logs(panel):
-    """Logs of a weeks x markets table; a gap or a zero takes the previous week."""
+    """Logs of a weeks x markets table; a gap or a zero takes the previous week.
+
+    Never a later one: that could show a search the weeks it is not meant to see.
+    """
     steps = np.diff(panel.index.values).astype("timedelta64[D]").astype(int)
     assert panel.shape[1] == N and (steps == 7).all()
     bad = ~(panel.to_numpy(dtype=float) > 0)
@@ -511,7 +516,9 @@ def logs(panel):
         last_week=str(panel.index[-1].date()),
         values_filled=int(bad.sum()),
     )
-    return np.log(panel.where(~bad).ffill().bfill().to_numpy(dtype=float)), facts
+    if bad[0].any():
+        raise ValueError("a market has no value in the first week, and no earlier week to take")
+    return np.log(panel.where(~bad).ffill().to_numpy(dtype=float)), facts
 
 
 def by_size(first=()):

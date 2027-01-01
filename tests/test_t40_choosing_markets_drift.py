@@ -219,7 +219,8 @@ def test_simulated_panel_runs_through_every_cell():
     assert namespace["scores"].notna().all(axis=None)
 
 
-def test_steps_for_your_own_data(simulated):
+@pytest.mark.parametrize("must_have", ["[19001, 19003]", "[]"])
+def test_steps_for_your_own_data(simulated, must_have):
     """The changes the text names are enough to run another panel, with other markets."""
     rng = np.random.default_rng(3)
     weeks = pd.date_range("2020-01-04", periods=260, freq="W-SAT")
@@ -232,7 +233,7 @@ def test_steps_for_your_own_data(simulated):
     for source, _ in code_cells():
         if "def download_claims" in source:
             continue
-        source = source.replace('["CA", "NY"]', "[19001, 19003]")
+        source = source.replace('["CA", "NY"]', must_have)
         source = source.replace(launch[0], "launch = len(claims)")
         source = source.replace("range(208,", "range(N_HISTORY,")
         source = source.replace("SIZES = (5, 10, 20)", "SIZES = (5, 10)")
@@ -335,8 +336,8 @@ STEADY = (
 # What the prose says, and the committed output it comes from.
 QUOTES = [
     ("15% is **0.140** in logs", r"15%, which is 0\.140 in logs"),
-    ("claims by **43%**, with 10 by **30%**, with 20 by **28%**", r"lift of 43%\n(.*\n)+.*lift of 30%\n(.*\n)+.*lift of 28%"),
-    ("found at **31%**, **55%** and **66%** of the past dates", r"found at 31% of(.*\n)+.*found at 55% of(.*\n)+.*found at 66% of"),
+    ("the lists can find **43%**, **30%** and **28%**", r"lift of 43%\n(.*\n)+.*lift of 30%\n(.*\n)+.*lift of 28%"),
+    ("found at **31%** of the past dates with 5 states, **55%** with 10 and **66%** with 20", r"found at 31% of(.*\n)+.*found at 55% of(.*\n)+.*found at 66% of"),
     ("found at **66%** of the past dates, up from 55%", r"CA NY MA NE VA WV UT GA DE AL\n(.*\n){3} +a rise of 15% is found at 66% of"),
     ("at **20.2%** of the past dates", r"5 states:\n.*\n +placebo_dates +false effects 20\.2%, limit 23\.1%"),
     ("shows an effect of 0.176, give or take 0.114", r" 5 states: estimate \+0\.176 \+/- 0\.114"),
