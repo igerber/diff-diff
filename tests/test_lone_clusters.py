@@ -1090,7 +1090,8 @@ def test_covariates_decide_which_psus_count_in_a_panel_with_gaps(seed):
 @pytest.mark.parametrize("control_group", ["never_treated", "not_yet_treated"])
 def test_etwfe_rows_left_out_of_the_variance_stay_out(control_group):
     """PSU L is alone in its stratum. Without it, cohort 2 rests on PSU A in period 2, and A is
-    on both sides of that cell."""
+    on both sides of that cell. With never-treated comparisons only L has the reference period of
+    cohort 2, so the cohort is lost on its treated side and the averages rest on cohort 3."""
     df = pd.DataFrame(
         [
             (f"{psu}{g}{i}", t, g, psu, "L" if psu == "L" else "S")
@@ -1112,10 +1113,50 @@ def test_etwfe_rows_left_out_of_the_variance_stay_out(control_group):
     survey = SurveyDesign(weights="w", psu="psu", strata="stratum", lonely_psu="remove")
     result = etwfe(df, dict(survey_design=survey), control_group=control_group)
     by_event = result.aggregate("event_study").event_study_effects
-    assert np.isfinite(result.att) and np.isnan(result.se)
-    assert np.isfinite(by_event[0]["att"]) and np.isnan(by_event[0]["se"])
+    both_sides = control_group == "not_yet_treated"
+    assert np.isfinite(result.att) and np.isnan(result.se) == both_sides
+    assert np.isfinite(by_event[0]["att"]) and np.isnan(by_event[0]["se"]) == both_sides
     assert np.isnan(result.group_time_effects[(2, 2)]["se"])
     assert np.isfinite(result.group_time_effects[(3, 3)]["se"])
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize(
+    "left_out, se", [((0, 1, 9), 0.860604), ((0, 1), 0.858768), ((9,), 0.845714)]
+)
+def test_etwfe_a_cohort_left_out_of_the_variance_is_a_loss_of_the_treated_side(left_out, se):
+    """PSUs 0 and 1 are all of cohort 2, and PSU 9 is one of five never-treated ones. Without
+    them cohort 2 has no treated side. Cohort 3 and the comparisons are not affected."""
+    cohort = np.array([2, 2, 3, 3, 3, 0, 0, 0, 0, 0])
+    df = pd.DataFrame({"unit": np.repeat(np.arange(10), 4), "t": np.tile(np.arange(4), 10)})
+    df["g"], df["w"] = cohort[df.unit], 1.0
+    df["y"] = ((7 * df.unit + 11 * df.t + 5 * df.unit * df.t) % 19) / 4
+    df["stratum"] = np.where(df.unit.isin(left_out), 100 + df.unit, 0)
+    survey = SurveyDesign(weights="w", psu="unit", strata="stratum", lonely_psu="remove")
+    result = etwfe(df, dict(survey_design=survey), cohort_shares="fixed")
+    assert result.se == pytest.approx(se, abs=1e-6)
+    lone = {cell for cell, row in result.group_time_effects.items() if np.isnan(row["se"])}
+    assert lone == ({(2, 2), (2, 3)} if 0 in left_out else set())
+    events = withheld_keys(result.aggregate("event_study").event_study_effects)
+    assert events == ({1} if 0 in left_out else set())  # only cohort 2 has event time 1
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("every_psu_counts", [True, False])
+def test_etwfe_looks_at_all_rows_only_for_a_count(monkeypatch, every_psu_counts):
+    looked_at, build = [], LoneSides.__init__
+
+    def spy(self, *args, rows=None, **kwargs):
+        looked_at.append(len(rows))
+        build(self, *args, rows=rows, **kwargs)
+
+    monkeypatch.setattr(LoneSides, "__init__", spy)
+    df = make_panel(20, 20, periods=4, start=2)
+    df["psu"] = df.unit // 5
+    df["stratum"] = 0 if every_psu_counts else (df.psu == 7).astype(int)
+    survey = SurveyDesign(weights="w", psu="psu", strata="stratum")
+    etwfe(df, dict(xtvar=["x"], survey_design=survey))
+    assert looked_at == [4 * 16 if every_psu_counts else len(df)]
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -2011,12 +2052,17 @@ def test_etwfe_link_of_a_unit_with_fixed_and_sampled_rows(sampled_link):
     assert len(told) == sampled_link and np.isfinite(result.se) != sampled_link
 
 
+@pytest.mark.parametrize("left_out", [False, True])
 @pytest.mark.parametrize("kind", ["unit", "pair of units", "row", "mover"])
-def test_links_against_the_rank_of_the_design(kind):
-    """Leave out every label in turn and ask the least-squares design for each cell."""
-    from diff_diff._lone_clusters import LoneSides
+def test_links_against_the_rank_of_the_design(kind, left_out):
+    """Leave out every label in turn and ask the least-squares design for each cell. Labels that
+    the variance leaves out go too. Where a cell is lost without them alone, they go on one side
+    at a time, so that the loss counts for the side whose rows cause it."""
+    from diff_diff.survey import LEFT_OUT, SAMPLED
 
     def identified(group, mean, cell, period, n):
+        if not len(group):
+            return False
         design = np.zeros((len(group), group.max() + 1 + n))
         design[np.arange(len(group)), group] = 1
         design[np.arange(len(group)), group.max() + 1 + mean] = 1
@@ -2043,11 +2089,17 @@ def test_links_against_the_rank_of_the_design(kind):
             "row": np.arange(len(unit)),
             "mover": rng.integers(0, 4, len(unit)),
         }[kind]
-        links = LoneSides(cohort > 0, {"x": label}, unit_effects=group).links(mean, cohort, 3 * t)
+        out = np.zeros(len(unit), dtype=bool)
+        if left_out:
+            out = np.isin(label, [x for x in np.unique(label) if rng.random() < 0.3])
+        status = np.where(out, LEFT_OUT, SAMPLED)
+        sides = LoneSides(cohort > 0, {"x": label}, unit_effects=group, status=status)
+        links = sides.links(mean, cohort, 3 * t)
         for cell in np.unique(mean[treated]):
             g, at = (3 if cell >= 2 * t else 2), cell % t
             whole = identified(group, mean, cell, at, 3 * t)
             assert links.identified(cell, at) == whole
+            rest = identified(group[~out], mean[~out], cell, at, 3 * t)
             alone: set = set()
             for side, spared in (
                 ("treated", cohort != g),
@@ -2056,14 +2108,18 @@ def test_links_against_the_rank_of_the_design(kind):
             ):
                 needed = [
                     x
-                    for x in np.unique(label)
-                    for left in [(label != x) | spared]
+                    for x in [*np.unique(label[~out]), *([-1] if out.any() else [])]
+                    for left in [((label != x) & ~out | spared) & ~(out & rest)]
                     if whole and not identified(group[left], mean[left], cell, at, 3 * t)
                 ]
-                codes = pd.unique(label)  # the check numbers the labels as they come
-                assert {codes[c] for _, c in links.needed(side, cell, at, g)} == set(needed) - (
-                    alone if side == "treated and comparison" else set()
-                )
+                # The check numbers the labels as they come, and -1 are only those left out
+                codes = {**dict(enumerate(pd.unique(label))), -1: -1}
+                if side == "treated and comparison":
+                    needed = [x for x in needed if x not in alone]
+                told = {codes[c] for _, c in links.needed(side, cell, at, g)}
+                # A cell that is lost without the left-out labels alone is lost with any other
+                # one gone as well. The check names only those that another cell may need.
+                assert told <= set(needed) if -1 in told & set(needed) else told == set(needed)
                 alone |= set(needed)
                 found, checked = found + bool(needed), checked + 1
     assert found > 20 and checked - found > 20

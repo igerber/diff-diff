@@ -59,6 +59,7 @@ from diff_diff.linalg import (
     solve_ols,
     solve_poisson,
 )
+from diff_diff.survey import SAMPLED, variance_status
 from diff_diff.utils import (
     ClusterArg,
     absorbed_fe_cr1_k_increment,
@@ -3416,8 +3417,11 @@ class WooldridgeDiD(BaseEstimator):
         )
         coarser = [labels for name, labels in levels.items() if name != "unit"]
         rows = enough_rows(units, [cohorts, periods, weights > 0, *coarser], design)
-        if moves is not None:  # covariates tell units apart
-            rows = np.arange(len(units))
+        if moves is not None and design is not None:
+            if (variance_status(design)[weights > 0] == SAMPLED).all():
+                moves = None  # no count is needed
+            else:  # covariates tell units apart
+                rows = np.arange(len(units))
         lone = LoneSides(
             cohorts > 0,
             levels,

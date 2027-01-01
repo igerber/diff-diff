@@ -256,7 +256,9 @@ accepted or refused is a separate question, answered by `docs/input-contract.md`
     cluster or unit, in its own cohort (the treated side), in the others (the comparison side), or in both together.
     An average is withheld when all its cells need the same treated one, or any of its cells needs a
     comparison one or one with rows on both sides. Rows of census and certainty PSUs stay in for this question, and those of PSUs
-    that the survey variance leaves out go with every PSU. In a design with either kind the PSUs that count are counted as well, here,
+    that the survey variance leaves out go with every PSU. A cell that is lost without the latter alone counts on
+    the side whose rows lose it, so a treated cohort in left-out PSUs only withholds its own cells, and not the averages that
+    other cohorts carry. In a design with either kind the PSUs that count are counted as well, here,
     in `SunAbraham`, `ImputationDiD` and `TwoStageDiD`: on the treated side of an average over all its cells, and on
     the comparison side of each cell over the untreated rows of its period. In the saturated design (unit effects, or cohort effects for `logit`
     and `poisson`; a mean per period and per cell) that is the case when no chain of units leads

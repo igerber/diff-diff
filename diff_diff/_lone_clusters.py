@@ -476,7 +476,9 @@ class LoneSides:
         ``unit_effects``. ``own`` is the cohort by row: for an effect on a cohort its own rows
         are the treated side and all others the comparison side, and each is left out on its
         own. Rows without sampling variance in the survey design always stay, and those that
-        the variance leaves out go with every label.
+        the variance leaves out go with every label. An effect that the data do not identify
+        without these is lost on the side whose rows lose it, so there each side is left out
+        while the left-out rows of the other one stay (``one_side``).
         """
         assert self._effects is not None
         at = np.flatnonzero(self._used)
@@ -489,11 +491,18 @@ class LoneSides:
             if self.status is not None:
                 label = np.where(self.status[at] != FIXED, label, codes.max(initial=-1) + 1)
                 out = self.status[at] == LEFT_OUT
+            by_side = False
+            if out.any():
+                found.rest = _linked(group[~out], mean[~out], n)
+                by_side = not _same_sets(found.rest, found.all)
             set_of, labels, open_rows = _linking(group[~out], mean[~out], label[~out], n)
             if out.any():
                 level, labels = LEVEL_IN_VARIANCE, [*labels, _ALWAYS_IN]
-                open_rows, kept = np.ones(len(at), dtype=bool), open_rows
-                open_rows[~out] = kept
+                if by_side:  # where left-out rows stay, groups with such rows can link more
+                    mixed = ~out & _present(group, out)[group]
+                    labels = sorted({*labels, *np.unique(label[mixed]).tolist()})
+                in_rest, open_rows = open_rows, np.ones(len(at), dtype=bool)
+                open_rows[~out] = in_rest
             for one in labels:
                 if one > codes.max(initial=-1):
                     continue  # the rows that always stay
@@ -503,9 +512,13 @@ class LoneSides:
                 members = np.unique(cohort[rows])
                 for g in members if len(members) > 1 else ():
                     for side, gone in (("treated", cohort == g), ("comparison", cohort != g)):
-                        left = open_rows & ~out & ~(rows & gone)
-                        linked = _linked(group[left], set_of[mean[left]], n)[set_of]
-                        found.part[side, len(found.whole) - 1, g] = linked
+                        key = side, len(found.whole) - 1, g
+                        kept = ~(rows & gone)
+                        left = open_rows & kept & ~out
+                        found.part[key] = _linked(group[left], set_of[mean[left]], n)[set_of]
+                        if by_side:
+                            linked = _linked(group[kept], set_of[mean[kept]], n)[set_of]
+                            found.one_side[key] = linked
                 found.cohorts.append(set(members))
         return found
 
@@ -692,11 +705,15 @@ class Links:
     """
 
     def __init__(self, linked: np.ndarray) -> None:
-        self._linked = linked  #: by mean: the number of the set that is linked with it
+        self.all = linked  #: by mean: the number of the set that is linked with it
+        #: the same without the rows that the variance leaves out, if there are any
+        self.rest = linked
         self.whole: List[Tuple[str, int, np.ndarray]] = []  #: level, label, sets without it
         self.cohorts: List[Set[Any]] = []  #: the cohorts of each of these labels
         #: side, label, cohort: the sets without its rows on this side of the cohort's effects
         self.part: Dict[Tuple[str, int, Any], np.ndarray] = {}
+        #: the same with the left-out rows of the other side, for effects that need left-out rows
+        self.one_side: Dict[Tuple[str, int, Any], np.ndarray] = {}
 
     def needed(self, side: str, cell: int, period: int, cohort: Any) -> Set[Tuple[str, int]]:
         """Level and label of all without whose rows on this side the effect is lost.
@@ -705,15 +722,16 @@ class Links:
         side alone is needed, but one of the two is.
         """
         found: Set[Tuple[str, int]] = set()
-        if self._linked[cell] != self._linked[period]:
-            return found  # not identified in the first place
+        if not self.identified(cell, period):
+            return found
+        part = self.part if self.rest[cell] == self.rest[period] else self.one_side
         for i, (level, label, linked) in enumerate(self.whole):
             if side == "treated and comparison":
-                parts = [self.part.get((one, i, cohort)) for one in ("treated", "comparison")]
+                parts = [part.get((one, i, cohort)) for one in ("treated", "comparison")]
                 if any(p is None or p[cell] != p[period] for p in parts):
                     continue
-            elif (side, i, cohort) in self.part:
-                linked = self.part[side, i, cohort]
+            elif (side, i, cohort) in part:
+                linked = part[side, i, cohort]
             elif (cohort in self.cohorts[i]) != (side == "treated"):
                 continue  # no row on this side
             if linked[cell] != linked[period]:
@@ -721,7 +739,7 @@ class Links:
         return found
 
     def identified(self, cell: int, period: int) -> bool:
-        return bool(self._linked[cell] == self._linked[period])
+        return bool(self.all[cell] == self.all[period])
 
 
 def _linked(group: np.ndarray, mean: np.ndarray, n_means: int) -> np.ndarray:
