@@ -631,8 +631,8 @@ def _handle_sa(results: Any):
             code=(
                 "# Re-estimate with one more anticipation period:\n"
                 f"# sa_alt = SunAbraham(anticipation={anticipation + 1})\n"
-                "# Or with other comparison units. With these settings a cohort observed in\n"
-                "# its reference period has the same one as in your SunAbraham fit:\n"
+                "# Or with other comparison units. Compare leads only on a balanced panel: with\n"
+                "# missing rows, the two estimators can use different reference periods.\n"
                 "# cs_alt = CallawaySantAnna(control_group='not_yet_treated',\n"
                 f"#                           anticipation={anticipation}, base_period='universal')"
             ),

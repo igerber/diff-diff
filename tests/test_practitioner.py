@@ -389,7 +389,7 @@ class TestResultTypeDispatch:
 
     @pytest.mark.parametrize("anticipation", [0, 1])
     def test_sa_comparison_example(self, anticipation):
-        """The advised fits run, and the comparison has the reference period of the user's fit."""
+        """The advised fits run, and on a balanced panel the comparison shares its reference."""
         data = generate_staggered_data(n_units=90, n_periods=8, seed=3)
         columns = dict(outcome="outcome", unit="unit", time="period", first_treat="first_treat")
         fit = SunAbraham(anticipation=anticipation).fit(data, **columns)
