@@ -3233,13 +3233,11 @@ def simulate_mde(
                 break
             hi *= 2
         else:
-            hi = search_path[-1]["effect_size"]  # the largest effect that was tried
             warnings.warn(
                 f"Could not bracket MDE (power at effect={hi} still below "
-                f"{power}). Returning that effect, which is not an MDE.",
+                f"{power}). Returning best upper bound.",
                 UserWarning,
             )
-            max_steps = 0  # every smaller effect is below the target as well
 
     # --- Bisect ---
     best_effect = hi

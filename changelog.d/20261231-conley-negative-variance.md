@@ -8,7 +8,3 @@
   left out of the power of a search step, so that the minimum detectable effect could come out too
   small. `simulate_sample_size()` already counts them. This concerns studies with one cluster or
   unit on a side, covariate slopes that are not identified, or a negative variance.
-- **`simulate_mde()`: when no effect reaches the target power, `mde` and `power_at_mde` belong to
-  the same effect.** The search returned twice the largest effect it had tried, with the power of
-  that one. It now returns the largest effect itself. The warning names it, and the search stops
-  there. (#1466)

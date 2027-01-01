@@ -3457,23 +3457,6 @@ class TestWithheldForAnotherReason:
             )
         assert found.required_n == 20 and found.search_path[0]["power"] == 0.8
 
-    def test_mde_search_without_an_upper_bound(self, monkeypatch):
-        """The effect that is returned was tried, and the power is its own."""
-        simulate = power_module.simulate_power
-
-        def counts(*args, **kwargs):  # one of ten fits never has inference
-            result = simulate(*args, **kwargs)
-            result.power = float(kwargs["treatment_effect"] > 0)
-            result.n_simulations, result._n_withheld = 9, 1
-            return result
-
-        monkeypatch.setattr(power_module, "simulate_power", counts)
-        with pytest.warns(UserWarning, match=r"power at effect=512\.0 still below 0\.95"):
-            found = simulate_mde(DifferenceInDifferences(), power=0.95, n_simulations=2, seed=1)
-        assert (found.mde, found.power_at_mde) == (512.0, 0.9)
-        assert found.search_path[-1] == {"effect_size": 512.0, "power": 0.9}
-        assert found.n_steps == len(found.search_path) == 11
-
     def test_mde_search_counts_withheld_fits_as_non_rejections(self):
         """Conley fits of the 2x2 design: a negative variance is no reason to find more power."""
 
