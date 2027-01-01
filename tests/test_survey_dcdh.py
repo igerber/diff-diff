@@ -720,17 +720,16 @@ class TestSurveyDeltaInference:
 
     @pytest.mark.parametrize("n_boot", [0, 49])
     def test_no_inference_with_cohort_in_one_psu(self, n_boot, ci_params):
-        """The scores of the five controls sum to zero, so when they share one
-        PSU its total, and every PSU-level draw, loses their variance: 1 / (1 +
-        1 / 20) of the whole. Every row built on it is NaN."""
+        """All five controls share one PSU, and nothing is left to estimate without
+        it. Every row built on them is NaN."""
         n_boot = ci_params.bootstrap(n_boot) if n_boot else 0
         design = SurveyDesign(weights="pw", psu="unit")
         one = self._psu_shock_panel(1)
         r, msgs = self._withheld_messages(one, design, 2, n_boot)
         assert len(msgs) == 1
-        for label in ("horizon 1 (95%)", "horizon 2 (95%)", "the cost-benefit delta (95%)"):
+        for label in ("horizon 1", "horizon 2", "the cost-benefit delta"):
             assert label in msgs[0], msgs[0]
-        assert ("DID_+ in bootstrap_results (95%)" in msgs[0]) == (n_boot > 0)
+        assert ("DID_+ in bootstrap_results" in msgs[0]) == (n_boot > 0)
         rows = [r.event_study_effects[1], r.event_study_effects[2], *r.normalized_effects.values()]
         rows.append({"se": r.se, "t_stat": r.t_stat, "p_value": r.p_value, "conf_int": r.conf_int})
         for row in rows:
@@ -744,7 +743,7 @@ class TestSurveyDeltaInference:
             assert boot.cband_crit_value is None
             assert "cband_conf_int" not in r.event_study_effects[1]
         r, msgs = self._withheld_messages(one, design, None, n_boot)
-        assert len(msgs) == 1 and "No standard error for DID_M (95%), DID_+ (95%)." in msgs[0]
+        assert len(msgs) == 1 and "No standard error for DID_M, DID_+." in msgs[0]
         assert np.isnan([r.se, r.joiners_se]).all()
         for l_max in (2, None):
             r, msgs = self._withheld_messages(self._psu_shock_panel(5), design, l_max, n_boot)
@@ -2398,12 +2397,10 @@ class TestSurveyWithinGroupValidation:
         assert r_no_psu.survey_metadata.df_survey == r_explicit.survey_metadata.df_survey
 
     def test_degenerate_cohort_survey_se_is_nan(self):
-        """When every variance-eligible group is its own singleton
-        cohort (D_{g,1}, F_g, S_g), the cohort-recentered IF is
-        identically zero. The survey SE path must return NaN (not 0.0)
-        so the degenerate-cohort warning fires and inference stays
-        NaN-consistent — matching the _plugin_se contract documented
-        in REGISTRY.md."""
+        """Every group is its own cohort, so the scores are those of leaving out
+        one group at a time. The outcomes have no noise: leaving out any group
+        moves the estimate by the same amount, and the design's variance of the
+        scores is zero. The SE must be NaN (not 0.0), with a warning."""
         # 4 groups × 5 periods, each group switches at a unique F_g so
         # the (D_{g,1}=0, F_g, S_g=+1) cohort key is unique per group.
         rows = []
@@ -2441,7 +2438,7 @@ class TestSurveyWithinGroupValidation:
             f"Degenerate-cohort survey overall_se must be NaN, " f"got {result.se}"
         )
         # and the fit says so
-        assert any("No standard error for DID_M (100%)" in str(wi.message) for wi in w)
+        assert any("No standard error for DID_M, DID_+" in str(wi.message) for wi in w)
 
     def test_subpopulation_preserves_full_design_df_survey(self, base_data):
         """Under dCDH auto-inject, zero-weighting an entire group must not

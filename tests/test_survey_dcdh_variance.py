@@ -235,6 +235,40 @@ def _dense_reference(data, horizon, sets, form=None):
     return np.sqrt(total @ form @ total), min(df, n_psu - 1), lost / (lost + kept)
 
 
+def _leave_one_out_reference(data, horizon, sets, form):
+    """``DID_horizon``'s SE and degrees of freedom when a PSU is alone in its
+    cohort: the variance of the estimate minus the estimate without each PSU,
+    both linear in the outcomes. NaN when nothing is left without one."""
+    psu = data.groupby("group")["psu"].first().to_numpy()
+    n_psu, n_groups = data["psu"].max() + 1, len(psu)
+    coef, n = _coefficients(data, horizon, sets)[:2]
+    y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
+    rows = np.zeros((n_psu, *y.shape))
+    for j in range(n_psu):
+        left, n_left = _coefficients(data[data["psu"] != j], horizon, sets)[:2]
+        if not n_left:
+            return np.nan, np.nan
+        rows[j] = coef / n
+        rows[j, psu != j] -= left / n_left
+    form = _design_form(np.zeros(n_psu)) if form is None else form
+    scores = np.nansum(rows * y, axis=(1, 2))
+    # A shock per PSU and period, and one per group and period.
+    of_psus = np.einsum("jgt,gk->jkt", rows, (psu[:, None] == np.arange(n_psu)).astype(float))
+    shocks = np.hstack([rows.reshape(n_psu, -1), of_psus.reshape(n_psu, -1)])
+    assert shocks.shape[1] == (n_groups + n_psu) * y.shape[1]
+    q = form @ shocks @ shocks.T
+    df = np.trace(q) ** 2 / np.trace(q @ q)
+    return np.sqrt(scores @ form @ scores), min(df, n_psu - 1)
+
+
+def _one_group_changes_psu(data):
+    """The last group is in another PSU in period 0, which no effect of these
+    panels uses. Standard errors then come from the PSUs of each cohort alone."""
+    data = data.copy()
+    data.loc[(data["group"] == data["group"].max()) & (data["period"] == 0), "psu"] -= 1
+    return data
+
+
 # 8:2:2 adopters and 16 controls in PSUs of 1 to 4, one adoption date.
 ONE_DATE = _groups(3, (8, 2, 2), 0) + _groups(NEVER, (4, 4, 3, 2, 2, 1), 3)
 # The adopters of the two small PSUs leave before horizon 2.
@@ -310,8 +344,10 @@ def _random_panel(seed):
 @pytest.mark.parametrize("block", range(4))
 def test_random_layouts_against_dense_centering(block, n_bootstrap):
     """The means over all sets reach periods in which a set has no score of
-    its own, and the factor counts the shocks they bring in there."""
-    compared = withheld = 0
+    its own, and the factor counts the shocks they bring in there. With a PSU
+    alone in its cohort: from leaving out one PSU at a time, unless PSUs change
+    within groups."""
+    compared = withheld = left_out = 0
     for seed in range(100 * block, 100 * block + 15):
         data = _random_panel(seed)
         est = {"n_bootstrap": n_bootstrap, "seed": 1}
@@ -323,7 +359,12 @@ def test_random_layouts_against_dense_centering(block, n_bootstrap):
                 continue
             form = np.eye(data["psu"].max() + 1) if n_bootstrap else None
             se, df, share = _dense_reference(data, horizon, True, form)
-            if share > 0.2:
+            if share > 0 and (data.groupby("group")["psu"].nunique() == 1).all():
+                se, df = _leave_one_out_reference(data, horizon, True, form)
+                left_out += np.isfinite(se)
+            elif share > 0.2:
+                se = np.nan
+            if np.isnan(se):
                 assert np.isnan(row["se"])
                 withheld += 1
                 continue
@@ -331,7 +372,7 @@ def test_random_layouts_against_dense_centering(block, n_bootstrap):
             assert row["se"] == pytest.approx(se, rel=0.35 if n_bootstrap else 1e-8), seed
             assert r.event_study_df[horizon] == pytest.approx(df, rel=1e-6), seed
             compared += 1
-    assert compared >= 20 and withheld >= 1
+    assert compared >= 20 and withheld >= 1 and left_out >= (3 if block < 3 else 0)
 
 
 @pytest.mark.parametrize("moves", [False, True])
@@ -1193,7 +1234,14 @@ def test_small_cohort_in_one_psu_among_balanced_psus(late, withheld):
     ``late`` adopters at period 4 in one PSU. The other shocks nearly cancel,
     so the share of the late cohort depends on the noise of the groups."""
     rows = _groups(2, [3] * 20, 0) + _groups(NEVER, [3] * 20, 0) + _groups(4, [late], 0)
-    r, messages = _fit(_panel(rows), L_max=1, est={"placebo": False})
+    data, est = _panel(rows), {"placebo": False}
+    r, messages = _fit(data, L_max=1, est=est)
+    assert not any(m.startswith("No standard error for") for m in messages)
+    se, df = _leave_one_out_reference(data, 1, False, None)
+    assert r.event_study_effects[1]["se"] == pytest.approx(se, rel=1e-8)
+    assert r.event_study_df[1] == pytest.approx(df, rel=1e-6)
+
+    r, messages = _fit(_one_group_changes_psu(data), L_max=1, est=est)
     w, v = 60 / (60 + late), late / 60
     lost = (late**2 + late) * (w**2 + 1)
     kept = 20 * ((3 - 3 * w) ** 2 + (3 * v) ** 2) + 60 * (1 + w**2 + v**2)
@@ -1229,11 +1277,15 @@ def test_withheld_above_twenty_percent(n_large, withheld):
     """Two adoption dates; the ``n_large`` adopters of the later one share a
     PSU. Horizon 1 weighs each by 1 / N, so the shock to their PSU counts
     ``n_large ** 2`` and their own noise ``n_large``. The 40 adopters and 40
-    controls in PSUs of their own count twice, for shock and noise."""
+    controls in PSUs of their own count twice, for shock and noise. The rule
+    holds where PSUs change within groups; elsewhere the SE comes from leaving
+    out one PSU at a time."""
     early, late, never = 40, n_large, 40
     rows = _groups(2, [1] * early, 0) + _groups(4, [late], early)
     data = _panel(rows + _groups(NEVER, [1] * never, early + 1))
     r, messages = _fit(data, L_max=1, est={"placebo": False})
+    assert r.se > 0 and not any(m.startswith("No standard error for") for m in messages)
+    r, messages = _fit(_one_group_changes_psu(data), L_max=1, est={"placebo": False})
     # Later adopters: controls at period 2, adopters at period 4.
     w = early / (late + never)
     lost = (late**2 + late) * (w**2 + 1)
@@ -1252,11 +1304,11 @@ def test_omitted_share_follows_the_reported_variance(census):
     """The late cohort lies in one PSU, in the first of two strata. When all
     PSUs of a stratum are observed, it has no sampling variance: the late
     cohort's PSU then omits nothing, or the other cohorts of the second
-    stratum keep nothing."""
+    stratum keep nothing. The share counts where PSUs change within groups."""
     rows = _groups(4, [4], 0)
     for j in range(20):
         rows += _groups(2 if j % 2 else NEVER, [3], j + 1)
-    data = _panel(rows)
+    data = _one_group_changes_psu(_panel(rows))
     stratum = np.r_[0, np.repeat([0, 1], [2, 18])]
     size = np.bincount(stratum).astype(float)
     population = np.where(np.arange(2) == (0 if census == "late" else 1), size, 1e9)
