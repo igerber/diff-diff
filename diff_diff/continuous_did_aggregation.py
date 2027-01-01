@@ -210,6 +210,8 @@ def _event_study_influence(
             withheld
             or bool(info.get("control_variance_unidentified", False))
             or bool(info.get("treated_variance_unidentified", False))
+            # One sampling unit holds the cell's whole treated weight (Note #21).
+            or bool(info.get("treated_mean_unidentified", False))
             or bool(info.get("missing_error_es_unidentified", False))
             # Note #17: the controls leave the cell's binarized score to the
             # solver's choice.
@@ -323,6 +325,7 @@ class _ContinuousDiDAggregationMixin:
         resolved_survey: Optional["ResolvedSurveyDesign"],
         survey_df: Optional[int],
         design_unit_rows: Optional[np.ndarray] = None,
+        jackknife_se: Optional[Dict[int, float]] = None,
     ) -> None:
         """Fill analytical se/t/p/CI on the binarized event-study rows.
 
@@ -341,6 +344,10 @@ class _ContinuousDiDAggregationMixin:
         at zero weight (REGISTRY ContinuousDiD Note #13). Kits pickled before
         the key existed pass None and keep the collapse at
         ``unit_first_panel_row``, which matches the design they stored.
+
+        ``jackknife_se`` (fits with strata, an FPC, PSUs or replicate weights) replaces
+        the standard error of the linear score, by relative period (REGISTRY
+        ContinuousDiD Note #21); the degrees of freedom stay. Older kits pass None.
         """
         # Build unit-level ResolvedSurveyDesign once (reused per bin)
         unit_resolved_es = None
@@ -390,6 +397,8 @@ class _ContinuousDiDAggregationMixin:
             else:
                 es_se = float(np.sqrt(np.sum(if_es**2) + np.sum(m_bin**2)))
 
+            if jackknife_se is not None and np.isfinite(es_se):
+                es_se = jackknife_se[e_val]
             if bin_withheld:
                 es_se = np.nan
             t_stat, p_val, ci_es = safe_inference(info_e["effect"], es_se, self.alpha, df=es_df)

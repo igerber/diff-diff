@@ -1,10 +1,11 @@
-"""Capture what issue #1290's change to ContinuousDiD must not move.
+"""Capture what the design-based standard errors of ContinuousDiD must not move.
 
-Designs with strata, a finite-population correction, PSUs or replicate weights got
-new standard errors for the dose curves and the overall ACRT. Their estimates, their
-overall ATT and their event study stay as they were, and so does every result of a
-fit without a design or with weights only. Run on the UNMODIFIED tree, once per
-backend; each run writes its own section of
+Designs with strata, a finite-population correction, PSUs or replicate weights take
+the standard errors of the overall ATT, the event study, ``ATT(d)`` and the discrete
+``ACRT`` from a jackknife (issue #1015). Their estimates stay as they were, and so
+does the inference of the spline ``ACRT``, which uses no control mean, and every
+result of a fit without a design or with weights only. Run on the UNMODIFIED tree,
+once per backend; each run writes its own section of
 ``tests/data/continuous_did_design_baseline.json``::
 
     DIFF_DIFF_BACKEND=python python -m tests._capture_continuous_did_design_baseline
@@ -26,7 +27,6 @@ from tests._capture_continuous_did_covariate_baseline import (
     _LEVELS,
     _SPLINE,
     all_results,
-    level_results,
     panel,
 )
 
@@ -59,7 +59,7 @@ DESIGNS = {
     "jk1": _JK1,
     "brr": _BRR,
 }
-#: Every result of these stays; of the others only the estimates and the levels.
+#: Every result of these stays; of the others only the estimates and the spline slopes.
 FULL = ("none", "weights", "aweights", "fweights")
 
 
@@ -108,11 +108,36 @@ def fit(panel_name, design_name, n_bootstrap):
 def results(res, design_name):
     if design_name in FULL:
         return all_results(res)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        es = res.aggregate("event_study").to_dataframe()
     curves = [res.dose_response_att.effects, res.dose_response_acrt.effects]
-    return {
-        **level_results(res),
-        "estimates": np.concatenate([[res.overall_acrt], *curves]).tolist(),
+    levels = [[res.att, res.overall_acrt], es["att"]]
+    out = {"estimates": np.concatenate(levels + curves).tolist()}
+    if res.treatment_type == "continuous":
+        every = all_results(res)
+        out.update({key: every[key] for key in ("acrt", "acrt_d")})
+    return out
+
+
+def old_kit():
+    """The event study of a single treated unit under strata, before the jackknife.
+
+    A kit pickled then holds a plug-in variance for the unit, which later fits do not
+    write. Its loads per cell, and the standard errors it gives.
+    """
+    res = fit("lone", "strata", 0)
+    payload = res._aggregation_kit.bookkeeping["gt_es_payload"]
+    loads = {
+        f"{g}/{t}": [
+            np.asarray(info["missing_error_es_units"]).tolist(),
+            np.asarray(info["missing_error_es_load"]).tolist(),
+        ]
+        for (g, t), info in payload.items()
+        if len(info.get("missing_error_es_units", ()))
     }
+    es = res.aggregate("event_study").to_dataframe()
+    return {"loads": loads, "se": es["se"].tolist()}
 
 
 def cases():
@@ -130,6 +155,7 @@ def main():
     stored[effective_weight_backend()] = {
         "/".join(map(str, case)): results(fit(*case), case[1]) for case in cases()
     }
+    stored[effective_weight_backend()]["old_kit"] = old_kit()
     sections = []
     for backend, by_case in sorted(stored.items()):
         lines = ",\n".join(

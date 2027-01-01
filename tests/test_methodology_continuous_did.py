@@ -1613,11 +1613,38 @@ def _design_var(psi, strata=None, psu=None, fpc=None):
     return total
 
 
-def _jk1_var(psi, rep_w, full_w):
-    """JK1 on the IF: theta_r = sum (w_r / w) psi, V = (R-1)/R sum (theta_r - mean)^2."""
+def _mean_gap(dy, w, treated):
+    """Weighted mean change of the treated less that of the controls."""
+    return np.average(dy[treated], weights=w[treated]) - np.average(
+        dy[~treated], weights=w[~treated]
+    )
+
+
+def _jackknife_var(dy, w, treated, strata=None, psu=None, fpc=None):
+    """Stratified delete-one-PSU jackknife of ``_mean_gap``: the other PSUs of the
+    stratum take the weight, and each change is from the full sample (Note #21)."""
+    n = len(dy)
+    strata = np.zeros(n, dtype=int) if strata is None else np.asarray(strata)
+    psu = np.arange(n) if psu is None else np.asarray(psu)
+    total = 0.0
+    for h in np.unique(strata):
+        ids = np.unique(psu[strata == h])
+        n_h = len(ids)
+        f_h = 0.0 if fpc is None else n_h / float(np.asarray(fpc)[strata == h][0])
+        if f_h == 1.0:
+            continue
+        up = np.where(strata == h, n_h / (n_h - 1), 1.0)
+        gaps = [_mean_gap(dy, np.where(psu == j, 0.0, w * up), treated) for j in ids]
+        change = np.array(gaps) - _mean_gap(dy, w, treated)
+        total += (1.0 - f_h) * (n_h - 1) / n_h * np.sum(change**2)
+    return total
+
+
+def _jk1_refit_var(dy, rep_w, treated):
+    """JK1 of ``_mean_gap`` around the mean of the replicates with any weight."""
     R = rep_w.shape[1]
-    theta = (rep_w / full_w[:, None] * psi[:, None]).sum(axis=0)
-    return (R - 1) / R * np.sum((theta - theta.mean()) ** 2)
+    gaps = [_mean_gap(dy, c, treated) for c in rep_w.T if c.max() > 0]
+    return (R - 1) / R * np.sum((np.array(gaps) - np.mean(gaps)) ** 2)
 
 
 def _jk1_columns(full_w, groups):
@@ -1760,8 +1787,7 @@ class TestSurveyAnalyticalSE:
             treatment_type="discrete",
         )
         u = np.arange(len(dy))
-        psi, _ = _once_weighted_2x2_if(dy, w, tr)
-        v = _design_var(psi, strata=(u // 2) % 2, psu=u // 2, fpc=np.full(len(u), 50.0))
+        v = _jackknife_var(dy, w, tr, strata=(u // 2) % 2, psu=u // 2, fpc=np.full(len(u), 50.0))
         assert len(np.unique(u // 2)) == 2 * n_psu
         np.testing.assert_allclose(res.se, np.sqrt(v), rtol=self.RTOL)
 
@@ -1777,11 +1803,10 @@ class TestSurveyAnalyticalSE:
             self._sd(weights="w", replicate_weights=names, replicate_method="JK1"),
             treatment_type="discrete",
         )
-        psi, _ = _once_weighted_2x2_if(dy, w, tr)
-        se = np.sqrt(_jk1_var(psi, cols, w))
+        se = np.sqrt(_jk1_refit_var(dy, cols, tr))
         np.testing.assert_allclose(res.se, se, rtol=self.RTOL)
-        # The dose fit's own part comes on top (REGISTRY ContinuousDiD Note #20).
-        assert se < res.dose_response_att.se[0] < 1.05 * se
+        # One dose level: ATT(d) is the overall ATT (REGISTRY ContinuousDiD Note #21).
+        np.testing.assert_allclose(res.dose_response_att.se, se, rtol=self.RTOL)
 
     def test_small_residual_heavy_weights(self):
         n = 120
@@ -1945,8 +1970,9 @@ class TestSurveyAnalyticalSE:
         labels = list(es.event_time)
         for e in (-3, -2, 0, 1, 2):
             i = labels.index(e)
-            psi, att = _once_weighted_2x2_if(y[:, 4 + e] - y[:, 3], w, tr)
-            v = _design_var(psi) if rep is None else _jk1_var(psi, rep, w)
+            dy = y[:, 4 + e] - y[:, 3]
+            psi, att = _once_weighted_2x2_if(dy, w, tr)
+            v = _design_var(psi) if rep is None else _jk1_refit_var(dy, rep, tr)
             np.testing.assert_allclose(es.att[i], att, rtol=self.RTOL)
             np.testing.assert_allclose(es.se[i], np.sqrt(v), rtol=self.RTOL)
 
@@ -2026,20 +2052,20 @@ def _zd_padded_if(units, dy):
     return psi, att, kept
 
 
+def _zd_jackknife_var(units, dy, *design):
+    """``_jackknife_var`` over the full design, the dropped units at weight 0."""
+    roles, w = _zd_col(units, "role"), _zd_col(units, "w").astype(float)
+    treated = roles != "ctrl"
+    return _jackknife_var(
+        np.asarray(dy, dtype=float),
+        np.where(roles == "drop", 0.0, w),
+        treated,
+        *(_zd_col(units, key) for key in design),
+    )
+
+
 def _zd_col(units, key):
     return np.array([s[key] for s in units])
-
-
-def _jk1_var_valid(psi, rep_w, full_w):
-    """JK1 on the IF as ``compute_replicate_if_variance`` forms it: a column with
-    no positive weight is invalid; centre on the mean of the valid replicate
-    estimates; factor (R-1)/R over the ORIGINAL column count R."""
-    R = rep_w.shape[1]
-    ratio = np.divide(rep_w, full_w[:, None], out=np.zeros_like(rep_w), where=full_w[:, None] > 0)
-    theta = (ratio * psi[:, None]).sum(axis=0)
-    valid = (rep_w > 0).any(axis=0)
-    t = theta[valid]
-    return (R - 1) / R * np.sum((t - t.mean()) ** 2)
 
 
 def _nan_rows(curve):
@@ -2144,8 +2170,8 @@ class TestZeroDoseSurveyDomain:
         units = _three_strata_units()
         data, _ = _zd_panel(units)
         res = _zd_fit(data, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
-        psi, att, _ = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
-        v = _design_var(psi, _zd_col(units, "strata"), _zd_col(units, "psu"), _zd_col(units, "fpc"))
+        _, att, _ = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
+        v = _zd_jackknife_var(units, _zd_col(units, "dy"), "strata", "psu", "fpc")
         np.testing.assert_allclose(res.att, att, rtol=self.RTOL)
         np.testing.assert_allclose(res.se, np.sqrt(v), rtol=self.RTOL)
         # An empty-domain stratum is kept (REGISTRY *Subpopulation Analysis*).
@@ -2168,10 +2194,8 @@ class TestZeroDoseSurveyDomain:
             if bool(es.is_reference[i]):
                 continue
             # Universal base: the 2x2 compares Y_{3+e} with Y_2 (column 1).
-            psi, att, _ = _zd_padded_if(units, Y[:, 2 + e] - Y[:, 1])
-            v = _design_var(
-                psi, _zd_col(units, "strata"), _zd_col(units, "psu"), _zd_col(units, "fpc")
-            )
+            _, att, _ = _zd_padded_if(units, Y[:, 2 + e] - Y[:, 1])
+            v = _zd_jackknife_var(units, Y[:, 2 + e] - Y[:, 1], "strata", "psu", "fpc")
             np.testing.assert_allclose(es.att[i], att, rtol=self.RTOL)
             np.testing.assert_allclose(es.se[i], np.sqrt(v), rtol=self.RTOL)
             if e != -1:  # e = -1 is the universal base itself (effect and SE 0)
@@ -2209,11 +2233,10 @@ class TestZeroDoseSurveyDomain:
         data, _ = _zd_panel(units)
         sd = self._sd(weights="w", replicate_weights=names, replicate_method="JK1")
         res = _zd_fit(data, sd)
-        psi, _, kept = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
-        w = _zd_col(units, "w").astype(float)
-        np.testing.assert_allclose(
-            res.se, np.sqrt(_jk1_var_valid(psi[kept], cols[kept], w[kept])), rtol=self.RTOL
-        )
+        kept = _zd_col(units, "role") != "drop"
+        dy, treated = _zd_col(units, "dy").astype(float)[kept], _zd_col(units, "role") == "treat"
+        want = np.sqrt(_jk1_refit_var(dy, cols[kept], treated[kept]))
+        np.testing.assert_allclose(res.se, want, rtol=self.RTOL)
         pre = data[data["unit"].isin(np.flatnonzero(kept))]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -2287,8 +2310,7 @@ class TestZeroDoseSurveyDomain:
         ]
         data, _ = _zd_panel(units)
         res = _zd_fit(data, self._sd(weights="w", strata="strata", psu="psu", fpc="fpc"))
-        psi, _, _ = _zd_padded_if(units, _zd_col(units, "dy").astype(float))
-        v = _design_var(psi, _zd_col(units, "strata"), _zd_col(units, "psu"), _zd_col(units, "fpc"))
+        v = _zd_jackknife_var(units, _zd_col(units, "dy"), "strata", "psu", "fpc")
         assert np.isfinite(res.se) and res.se > 0
         assert np.isfinite(res.p_value)
         np.testing.assert_allclose(res.se, np.sqrt(v), rtol=self.RTOL)
@@ -2423,6 +2445,10 @@ class TestZeroDoseSurveyDomain:
         cols = np.array([col_of[int(resolved_u.psu[i])] for i in np.flatnonzero(kept)])
         draws = att + mult[:, cols] @ psi[kept]
         se_ref = compute_effect_bootstrap_stats(att, draws, alpha=0.05)[0]
+        # The draws are scaled to the jackknife's variance (Note #21).
+        strata, psu = _zd_col(units, "strata"), _zd_col(units, "psu")
+        jackknife = _zd_jackknife_var(units, _zd_col(units, "dy"), "strata", "psu")
+        se_ref *= np.sqrt(jackknife / _design_var(psi, strata, psu))
         np.testing.assert_allclose(res.se, se_ref, rtol=self.RTOL)
 
     def test_metadata_split(self):
@@ -2876,7 +2902,7 @@ class TestShareAndDoseMixVariance:
         "case",
         ["never", "not_yet", "reg", "strata_psu", "jk1", "anticipation"],
     )
-    def test_event_study_matches_callaway_santanna(self, case):
+    def test_event_study_matches_callaway_santanna(self, monkeypatch, case):
         from diff_diff import CallawaySantAnna, SurveyDesign
 
         df, _ = _planning_panels()
@@ -2919,6 +2945,13 @@ class TestShareAndDoseMixVariance:
         shared = a.index.intersection(b.index)
         assert {-1, 0, 1} <= set(shared)
         np.testing.assert_allclose(a.loc[shared, "att"], b.loc[shared, "att"], rtol=1e-8)
+        if case in ("strata_psu", "jk1"):
+            # CallawaySantAnna's default is the linear variance; the jackknife of Note #21
+            # is compared with its vcov_type="jackknife" in test_continuous_did.py.
+            assert not np.allclose(a.loc[shared, "se"], b.loc[shared, "se"], rtol=1e-4)
+            monkeypatch.setattr("diff_diff.continuous_did._jackknife_means", lambda *a: None)
+            ours = _share_fit(df, fit_kw, degree=2, num_knots=0, **reg, **est_kw)
+            a = ours.aggregate("event_study").to_dataframe().set_index("event_time")
         np.testing.assert_allclose(a.loc[shared, "se"], b.loc[shared, "se"], rtol=1e-8)
 
     def test_matches_r_did_aggte(self, tmp_path):

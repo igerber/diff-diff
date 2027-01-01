@@ -6,8 +6,9 @@ variance is computed from the dose regression's residuals, which are smaller tha
 the errors where few units or PSUs determine the curve (issue #1290). The library
 adds the part they miss (REGISTRY, ContinuousDiD, Note #20). For each design this
 script reports, per target, the coverage of the 95% interval and the mean standard
-error over the sampling SD of the estimate: first without that part (the library
-before the correction), then as reported.
+error over the sampling SD of the estimate: first without that part and with
+the linear variance of the control mean (the library before both corrections; the jackknife
+of the means is Note #21), then as reported.
 
 Unless the design says otherwise: 100 treated units in 20 PSUs of 5 and as many
 never-treated units in 20 others, doses ``exp(0.5 + 0.5 z)``, outcome change
@@ -62,6 +63,7 @@ DESIGNS = {
 }
 TARGETS = ("ATT median", "ATT 90%", "ATT largest", "ACRT largest", "overall ACRT")
 _REAL = cdid._design_missing_variance
+_JACKKNIFE = cdid._jackknife_means
 
 
 def _raw(*args):
@@ -155,6 +157,7 @@ def one_draw(job):
     out = []
     for version in (_raw, _REAL):
         cdid._design_missing_variance = version
+        cdid._jackknife_means = _JACKKNIFE if version is _REAL else lambda *args: None
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             r = ContinuousDiD(dvals=at, **kwargs).fit(
