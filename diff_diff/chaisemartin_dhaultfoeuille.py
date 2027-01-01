@@ -5379,7 +5379,8 @@ def _replicate_group_psus(
     replicates = np.asarray(resolved.replicate_weights, dtype=np.float64)
     columns = _variance_replicate_columns(resolved)
     assert columns is not None
-    columns = columns[np.asarray((replicates > 0).any(axis=0))[columns]]
+    weighted = np.asarray((replicates > 0).any(axis=0))
+    columns = columns[weighted[columns]]
     if not len(columns) or not len(rows):
         return codes
     present, cell = np.unique(group[rows], return_inverse=True)
@@ -5391,6 +5392,10 @@ def _replicate_group_psus(
         in_replicate = replicates[rows, r] * (1.0 if resolved.combined_weights else weights[rows])
         return np.bincount(cell, weights=in_replicate) / of_group
 
+    # With ``mse=True`` also those with scale zero, as in ``_replicate_units``: a sampled
+    # PSU can be left out in one of them only.
+    if resolved.mse:
+        columns = np.flatnonzero(weighted)
     center = sum((factor(r) for r in columns), np.zeros(len(present))) / len(columns)
     moved = np.zeros(len(present), dtype=bool)
     for r in columns:
@@ -7514,9 +7519,14 @@ def _replicate_units(
             center += deviations[:, k] / len(columns)
     elif len(columns) > 1:
         # A unit drawn with certainty has the same factor in every replicate. It is not 1
-        # when the replicates' totals do not balance. Measured from it, that unit has no
-        # variance; centered scores sum to zero, so a common center changes nothing else.
-        low, high = deviations.min(axis=1), deviations.max(axis=1)
+        # when the replicates' totals do not balance; measured from it, that unit has no
+        # variance. Replicates with scale zero count here: a sampled unit can be left out
+        # in one of them only.
+        low, high = np.full(len(starts), np.inf), np.zeros(len(starts))
+        for r in np.flatnonzero((all_weights > 0).any(axis=0)):
+            smallest, largest_factor = ranges(r)
+            middle = smallest + (largest_factor - smallest) / 2
+            low, high = np.minimum(low, middle), np.maximum(high, middle)
         constant_factor = low[high - low <= _SAME_FACTOR * high]
         if len(constant_factor):
             center[:] = constant_factor[np.argmin(np.abs(constant_factor - 1.0))]
