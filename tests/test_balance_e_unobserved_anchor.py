@@ -108,6 +108,22 @@ def test_jackknife():
     assert balanced_warnings == all_warnings
 
 
+@pytest.mark.parametrize("estimator", [CallawaySantAnna, DMLDiD])
+@pytest.mark.parametrize("kwargs", [{}, {"n_bootstrap": 199, "seed": 1}], ids=["analytic", "boot"])
+def test_a_year_with_never_treated_units_only(estimator, kwargs):
+    # Wave 4 was surveyed, so cohort 3 is out. What is left is cohort 6 alone: estimate and
+    # standard error are those of its cell, also where the draws of a bootstrap are averaged.
+    data = _panel()
+    data["cohort"] = data["cohort"].replace(4, 3)
+    data = data[(data["time"] != 4) | (data["cohort"] == 0)]
+    result = _fit(estimator, data, **kwargs)
+    balanced, _ = _event_study(result, balance_e=1)
+    for horizon in (0, 1):
+        cell = result.group_time_effects[(6, 6 + horizon)]
+        assert balanced.loc[horizon, "att"] == pytest.approx(cell["effect"], rel=1e-10)
+        assert balanced.loc[horizon, "se"] == pytest.approx(cell["se"], rel=1e-6)
+
+
 def test_a_cohort_without_a_year_that_others_have_drops_out():
     data = _panel()
     data = data[~((data["cohort"] == 4) & (data["time"] == 5))]
