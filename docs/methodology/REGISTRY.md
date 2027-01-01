@@ -10738,7 +10738,7 @@ Domain estimation preserving full design structure.
   frequency-expanded data agree on them. `compute_deff_diagnostics` uses `sum(w)` as the
   sample size; its per-coefficient effective size then agrees as well when the survey
   variance of the two fits does. A fit on the positive-weight rows alone gives
-  that value when it uses the same rows as often. `StackedDiD` can differ: a
+  the same `effective_n`, `design_effect` and `cell_n_eff` when it uses the same rows as often. `StackedDiD` can differ: a
   cohort outside the domain keeps its sub-experiment, with its copies of the
   control rows, in the stack.
 - **Note:** The TSL meat itself follows the same full-design convention:
