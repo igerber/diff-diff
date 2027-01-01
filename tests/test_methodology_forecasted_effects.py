@@ -113,6 +113,9 @@ class TestEstimate:
         assert fit(y, 76, 10, season_length=12).att == pytest.approx(2.0, abs=1e-10)
         assert np.abs(fit(y, 76, 10).to_dataframe()["att"] - 2.0).max() > 0.1
 
+    @pytest.mark.skipif(
+        not GOLDEN.parent.is_dir(), reason="benchmarks/data is not next to this copy of the tests"
+    )
     def test_r_parity(self):
         golden = json.loads(GOLDEN.read_text())
         data = pd.DataFrame(golden["panel"])
