@@ -8,7 +8,9 @@ all. Each re-baseline so far has its own ``provenance.rebaselines`` record:
 * ``ContinuousDiD`` - survey standard errors no longer apply the weights twice;
 * ``ContinuousDiD.zero_dose_domain`` - zero-dose treated units stay in the survey
   design (this one also changed that arm's survey df);
-* ``ContinuousDiD.share_variance`` - the cohort-share term entered every aggregate.
+* ``ContinuousDiD.share_variance`` - the cohort-share term entered every aggregate;
+* ``ContinuousDiD.jackknife`` - under strata, FPC, PSUs or replicate weights the overall
+  ATT and the event study take a delete-one-PSU jackknife.
 
 What it does. A structure-preserving splice of the selected arms, reusing the
 EfficientDiD re-baseline machinery (``tests/_recapture_v4_edid_oracles.py``):

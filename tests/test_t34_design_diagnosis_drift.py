@@ -235,8 +235,8 @@ def test_quotes_in_rendered_surface():
             "rejected 29.6% of the 500 no-effect replicates, against 25.0%",
             # Section 5: the planned sensitivity analysis (same 500 draws).
             "0.0                    0.04     0.890 0.652  0.616",
-            "0.5                    0.00     2.178 1.311  0.010",
-            "1.0                    0.00     3.467 2.046  0.000",
+            "0.5                    0.00     2.634 1.565  0.000",
+            "1.0                    0.00     4.896 2.773  0.000",
             "0.0                   0.202      0.73  NaN    NaN",
             "M=0 (excludes zero with no effect in 20.2%; 0",
         ],
@@ -259,10 +259,10 @@ def test_quotes_in_rendered_surface():
             "**15.2%**",  # counted, three months
             "**11.1%**",  # assumed, three months
             "**0.652**",  # relative magnitudes, planned MDE at M = 0
-            "**1.311**",  # at M = 0.5
-            "**2.046**",  # at M = 1
+            "**1.565**",  # at M = 0.5
+            "**2.773**",  # at M = 1
             "**61.6%**",  # power at an effect of 0.5, M = 0
-            "**1.0%**",  # the same at M = 0.5
+            "**0.0%**",  # the same at M = 0.5
             "**4.0%**",  # no-effect draws whose interval excluded zero, M = 0
             "**20.2%**",  # the same for the smoothness interval at M = 0
         ],
@@ -442,9 +442,9 @@ def test_sensitivity_plan(history):
     assert relative["n_simulations"].tolist() == [500, 500, 500]
     assert relative["n_simulation_failures"].tolist() == [0, 0, 0]
     assert relative["placebo_rejection_rate"].tolist() == pytest.approx([0.04, 0.0, 0.0], abs=1e-12)
-    assert relative["mde"].tolist() == pytest.approx([0.652, 1.311, 2.046], abs=2e-3)
-    assert relative["power"].tolist() == pytest.approx([0.616, 0.010, 0.0], abs=1e-12)
-    assert relative["ci_width"].tolist() == pytest.approx([0.890, 2.178, 3.467], abs=2e-3)
+    assert relative["mde"].tolist() == pytest.approx([0.652, 1.565, 2.773], abs=2e-3)
+    assert relative["power"].tolist() == pytest.approx([0.616, 0.0, 0.0], abs=1e-12)
+    assert relative["ci_width"].tolist() == pytest.approx([0.890, 2.634, 4.896], abs=2e-3)
     row = smooth.iloc[0]
     assert row["placebo_rejection_rate"] == pytest.approx(0.202, abs=1e-12)
     assert row["ci_width"] == pytest.approx(0.73, abs=5e-3)

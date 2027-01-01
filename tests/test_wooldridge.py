@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import root
+from scipy.special import expit
 
 import diff_diff.wooldridge as wooldridge_module
 from diff_diff import CallawaySantAnna, SurveyDesign, generate_staggered_data
@@ -6447,6 +6449,92 @@ class TestPoissonUnitsAndZeroCounts:
             self._fit(self._panel().assign(y=0.0))
 
 
+class TestLogitNonConvergence:
+    """A logit fit reaches the finite maximum or raises (#1415)."""
+
+    KW = dict(outcome="y", unit="unit", time="time", first_treat="cohort", exovar=["x1", "x2"])
+
+    @staticmethod
+    def _panel():
+        """A 2x2 panel on which full IRLS steps overshoot for ever, and its ATT.
+
+        With one cohort and two periods the model is a separate logit in each of the four
+        cells, so the ATT follows from four fits by a general-purpose optimizer.
+        """
+        rng = np.random.default_rng(4985)
+        n = 35
+        x = rng.lognormal(0, 1.35, size=(n, 2))
+        z = (x - np.median(x, axis=0)) / x.std(axis=0)
+        early, late = z @ [-0.5, 0.5], z @ [-6.0, 5.0]
+        control_post = rng.random(n) < 0.03 + 0.94 * expit(late - 1.0)
+        outcomes = {
+            (0, 1): rng.random(n) < expit(early - 0.5),
+            (0, 2): control_post,
+            (2, 1): rng.random(n) < expit(early - 0.25),
+            (2, 2): rng.random(n) < expit(late + 0.25),
+        }
+        frames = [
+            pd.DataFrame(
+                {
+                    "unit": np.arange(n) + (g == 2) * n,
+                    "time": t,
+                    "cohort": g,
+                    "x1": x[:, 0],
+                    "x2": x[:, 1],
+                    "y": y.astype(float),
+                    "w": 2.0,
+                }
+            )
+            for (g, t), y in outcomes.items()
+        ]
+        design = np.column_stack([np.ones(n), z])
+        index = {}
+        for cell, y in outcomes.items():
+
+            def score(beta):
+                return design.T @ (y - expit(design @ beta))
+
+            fit = root(score, np.zeros(3), options={"xtol": 1e-11})
+            assert fit.success and np.max(np.abs(score(fit.x))) < 1e-8
+            index[cell] = design @ fit.x
+        p0 = expit(index[2, 1] + index[0, 2] - index[0, 1])
+        return pd.concat(frames, ignore_index=True), float(np.mean(outcomes[2, 2] - p0))
+
+    @pytest.mark.parametrize("survey", [False, True])
+    def test_overshooting_steps_reach_the_maximum(self, survey):
+        df, expected = self._panel()
+        design = SurveyDesign(weights="w") if survey else None
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            res = WooldridgeDiD(method="logit").fit(df, **self.KW, survey_design=design)
+        assert res.att == pytest.approx(expected, abs=1e-6)
+        assert np.isfinite(res.se) and res.se > 0
+        texts = [str(w.message) for w in caught]
+        assert not any("did not converge" in t for t in texts)
+        assert sum("Events Per Variable" in t for t in texts) == 1
+
+    def test_overshooting_steps_next_to_separated_outcomes(self):
+        """All treated outcomes are 1 after treatment; the other cells still overshoot."""
+        df, att = self._panel()
+        cell = (df["cohort"] == 2) & (df["time"] == 2)
+        expected = att + 1 - df.loc[cell, "y"].mean()  # the counterfactual does not change
+        df.loc[cell, "y"] = 1.0
+        with pytest.warns(UserWarning, match="logit"):
+            res = WooldridgeDiD(method="logit").fit(df, **self.KW)
+        assert res.att == pytest.approx(expected, abs=1e-6)
+
+    def test_no_estimate_without_convergence(self, monkeypatch):
+        solve = wooldridge_module.solve_logit
+        monkeypatch.setattr(
+            wooldridge_module,
+            "solve_logit",
+            lambda X, y, **kw: solve(X, y, **{**kw, "max_iter": 2}),
+        )
+        df, _ = self._panel()
+        with pytest.raises(ValueError, match="did not converge"):
+            WooldridgeDiD(method="logit").fit(df, **self.KW)
+
+
 class TestLogitSeparatedOutcomes:
     """Logit ATTs when groups of observations have only one outcome value (issue #1090)."""
 
@@ -8023,3 +8111,58 @@ class TestCovariateMeanUncertainty:
         _given_covariates(monkeypatch)
         ratio, coverage = simulate()
         assert ratio < 0.9 and coverage < 0.92
+
+
+class TestNonlinearRowsWithoutWeight:
+    """Rows outside `SurveyDesign.subpopulation()` do not decide whether a fit is possible."""
+
+    DESIGN = SurveyDesign(weights="w", strata="stratum", psu="psu")
+
+    @staticmethod
+    def _panel():
+        rng = np.random.default_rng(5)
+        rows = []
+        for unit in range(360):
+            first = (0, 3, 5)[unit % 3]
+            weight = rng.uniform(0.5, 3.0)
+            for wave in (1, 2, 3):
+                p = 0.35 + 0.08 * (wave == 3) + 0.05 * (first == 3) + 0.15 * (first == wave == 3)
+                y = float(rng.random() < p)
+                rows.append((unit, wave, first, unit % 4, unit % 40, weight, y))
+        return pd.DataFrame(rows, columns=["unit", "wave", "first", "stratum", "psu", "w", "y"])
+
+    @staticmethod
+    def _fit(data, method, design, **covariates):
+        return WooldridgeDiD(method=method, rank_deficient_action="error").fit(
+            data, "y", "unit", "wave", "first", survey_design=design, **covariates
+        )
+
+    @pytest.mark.parametrize("method", ["logit", "poisson"])
+    def test_outcome_code_outside_the_domain(self, method):
+        d = self._panel()
+        refused = np.arange(len(d)) % 90 == 7
+        fits = []
+        for code in (-999.0, 0.0):
+            coded = d.assign(y=d["y"].mask(refused, code))
+            design, domain = self.DESIGN.subpopulation(coded, ~refused)
+            fits.append(self._fit(domain, method, design))
+        assert fits[0].att == fits[1].att and fits[0].se == fits[1].se > 0
+
+    @pytest.mark.parametrize("covariates", [{}, {"exovar": ["x"]}])
+    @pytest.mark.parametrize("method", ["logit", "poisson"])
+    def test_never_treated_units_outside_the_domain(self, method, covariates):
+        d = self._panel().assign(x=np.random.default_rng(6).normal(size=1080))
+        inside = d["first"] > 0
+        design, domain = self.DESIGN.subpopulation(d, inside)
+        fit = self._fit(domain, method, design, **covariates)
+        only = self._fit(d[inside], method, self.DESIGN, **covariates)
+        assert fit.att == pytest.approx(only.att, rel=1e-8) and fit.se > 0
+
+    @pytest.mark.parametrize("method, bad", [("logit", 2.0), ("poisson", -1.0)])
+    def test_outcome_out_of_range_in_the_domain_is_refused(self, method, bad):
+        d = self._panel()
+        d.loc[0, "y"], d.loc[1, "y"] = bad, -999.0
+        design, domain = self.DESIGN.subpopulation(d, d["y"] != -999.0)
+        with pytest.raises(ValueError, match=f"method='{method}' requires") as err:
+            self._fit(domain, method, design)
+        assert "999" not in str(err.value) and f"{bad:.4f}" in str(err.value)

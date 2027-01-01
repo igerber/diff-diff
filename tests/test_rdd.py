@@ -8,6 +8,7 @@ import pytest
 
 import diff_diff
 from diff_diff import RDD, RegressionDiscontinuity, RegressionDiscontinuityResults
+from tests.conftest import assert_nan_inference
 
 
 def _df(n=200, seed=0, jump=1.0):
@@ -478,6 +479,111 @@ class TestFuzzyAPI:
         with pytest.raises(ValueError):
             rd.set_params(sharpbw="yes")
         assert rd.sharpbw is True  # transactional: unchanged after failure
+
+
+class TestFuzzyFlatTakeup:
+    @staticmethod
+    def _flat_df(level):
+        df = _fuzzy_df()
+        df.loc[df["x"].abs() < 0.375, "t"] = level
+        df["z"] = np.random.default_rng(1).standard_normal(len(df))
+        return df
+
+    @pytest.mark.parametrize(
+        "level, covariates", [(0.0, None), (1.0, None), (0.7, None), (1.0, ["z"])]
+    )
+    def test_same_takeup_near_cutoff_gives_no_ratio(self, level, covariates):
+        rd = RegressionDiscontinuity(h=0.25, b=0.35)
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero") as caught:
+            r = rd.fit(self._flat_df(level), "y", "x", takeup="t", covariates=covariates)
+        assert not [w for w in caught if w.category is RuntimeWarning]
+        assert r.first_stage == 0.0
+        assert r.first_stage_conventional == 0.0
+        assert r.beta_t_p_left[0] == level and r.beta_t_p_right[0] == level
+        assert not np.isfinite(r.att)
+        assert not np.isfinite(r.att_conventional)
+        for suffix in ("", "_conventional", "_bias_corrected"):
+            assert_nan_inference(
+                {
+                    "se": r.se_conventional if suffix else r.se,
+                    "t_stat": getattr(r, "t_stat" + suffix),
+                    "p_value": getattr(r, "p_value" + suffix),
+                    "conf_int": getattr(r, "conf_int" + suffix),
+                }
+            )
+
+    def test_bias_window_with_variation_keeps_its_first_stage(self):
+        # h sees only the flat take-up, b also reaches rows where it varies.
+        rd = RegressionDiscontinuity(h=0.25, b=0.8)
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero"):
+            r = rd.fit(self._flat_df(1.0), "y", "x", takeup="t")
+        assert r.first_stage_conventional == 0.0
+        assert np.isfinite(r.first_stage) and abs(r.first_stage) > 0.01
+        assert not np.isfinite(r.att)
+
+    @staticmethod
+    def _assert_no_first_stage_inference(r):
+        assert r.first_stage_se == 0.0
+        assert_nan_inference(
+            {
+                "se": np.nan,
+                "t_stat": r.first_stage_t_stat,
+                "p_value": r.first_stage_p_value,
+                "conf_int": r.first_stage_conf_int,
+            }
+        )
+
+    @pytest.mark.parametrize("below, above", [(0.3, 0.7), (0.1, 0.6), (0.2, 0.9), (0.0, 1.0)])
+    def test_fixed_share_on_each_side_has_no_first_stage_se(self, below, above):
+        df = _fuzzy_df()
+        df["t"] = np.where(df["x"] >= 0, above, below)
+        r = RegressionDiscontinuity(h=0.5, b=0.8).fit(df, "y", "x", takeup="t")
+        assert r.first_stage == pytest.approx(above - below)
+        self._assert_no_first_stage_inference(r)
+        assert np.isfinite(r.att) and 0 < r.p_value < 1
+
+    def test_zero_jump_without_a_standard_error_still_warns(self):
+        # the same shares, in blocks, on both sides: the jump is only rounding error
+        side = np.concatenate([a / 7 + np.linspace(0, 0.012, 5) for a in range(1, 7)])
+        share = np.repeat([0.3, 0.3, 0.4, 0.9, 0.1, 0.3], 5)
+        df = pd.DataFrame({"x": np.r_[-side, side], "t": np.r_[share, share]})
+        df["y"] = df["x"] + np.random.default_rng(0).standard_normal(len(df))
+        rd = RegressionDiscontinuity(h=1.0, b=1.0, kernel="epanechnikov", p=0, q=1)
+        with pytest.warns(UserWarning, match="first.stage"):
+            r = rd.fit(df, "y", "x", takeup="t")
+        assert abs(r.first_stage_conventional) < 1e-12
+        self._assert_no_first_stage_inference(r)
+
+    @pytest.mark.parametrize("level", [0.0, 0.4])
+    def test_zero_jump_warns_when_the_bias_window_has_one(self, level):
+        side = np.arange(1, 101) / 100
+        x = np.r_[-side, side]
+        df = pd.DataFrame({"x": x, "t": level + 0.1 * abs(x) + 0.4 * (x > 0.4)})
+        df["y"] = x + np.random.default_rng(0).standard_normal(200)
+        with pytest.warns(UserWarning, match="first.stage"):
+            r = RegressionDiscontinuity(h=0.4, b=0.8).fit(df, "y", "x", takeup="t")
+        assert abs(r.first_stage_conventional) < 1e-12
+        assert r.first_stage_conf_int[0] > 0 or r.first_stage_conf_int[1] < 0
+
+    def test_takeup_outside_the_window_does_not_make_a_jump_weak(self):
+        df = _fuzzy_df()
+        df.loc[df["x"].idxmax(), "t"] = 1e13
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            r = RegressionDiscontinuity(h=0.3, b=0.5).fit(df, "y", "x", takeup="t")
+        assert r.first_stage > 0.1
+
+    @pytest.mark.parametrize("outer", [0.3, 0.7])
+    def test_fixed_share_beyond_a_flat_window(self, outer):
+        # groups of four equal take-ups: every row matches its three neighbors
+        x = [s * (a + j / 128) for s in (-1, 1) for a in (0.125, 0.25, 0.75) for j in range(4)]
+        df = pd.DataFrame({"x": x, "y": np.random.default_rng(0).standard_normal(24)})
+        df["t"] = np.where(df["x"] > 0.5, outer, 1.0)
+        rd = RegressionDiscontinuity(h=0.5, b=1.0, kernel="uniform", p=0, q=1)
+        with pytest.warns(UserWarning, match="first-stage jump is exactly zero"):
+            r = rd.fit(df, "y", "x", takeup="t")
+        assert abs(r.first_stage) > 0.01
+        self._assert_no_first_stage_inference(r)
 
 
 def _covs_df(n=600, seed=8):

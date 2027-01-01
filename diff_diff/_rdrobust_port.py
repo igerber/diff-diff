@@ -286,8 +286,10 @@ def rdrobust_res_nn(
         col = 1
         if fuzzy:
             assert t is not None
-            t_J = float(np.sum(t[lo : hi + 1])) - float(t[pos])  # functions.R:172
-            res[pos, col] = np.sqrt(Ji / (Ji + 1)) * (t[pos] - t_J / Ji)
+            # functions.R:172, as a mean of differences: a take-up equal to its
+            # neighbors' has a residual of exactly zero, not of rounding noise.
+            t_diff = float(np.sum(t[pos] - t[lo : hi + 1])) / Ji
+            res[pos, col] = np.sqrt(Ji / (Ji + 1)) * t_diff
             col += 1
         for i in range(dZ):  # functions.R:175-180
             assert z is not None
@@ -1504,11 +1506,23 @@ def rdrobust_fit(
         )
     T_l = t[ind_l] if t is not None else None
     T_r = t[ind_r] if t is not None else None
+    t_flat = 0.0  # take-up level shared by every row inside h, else 0
     if T_l is not None and T_r is not None:
         # rdrobust.R:164-185: the identification guard lives in the
         # estimation entry point too, so manual-bandwidth fuzzy fits that
         # never touch bandwidth selection still fail closed.
         _fuzzy_identification_stop(T_l, T_r)
+        # Same take-up on every row inside h: fit T minus that level, so the
+        # jump is exactly zero instead of rounding noise (R divides by it).
+        near = np.concatenate(
+            [
+                T_l[rdrobust_kweight(X_l, c, h_l, kernel) > 0],
+                T_r[rdrobust_kweight(X_r, c, h_r, kernel) > 0],
+            ]
+        )
+        if near.size and np.all(near == near[0]):
+            t_flat = float(near[0])
+            T_l, T_r = T_l - t_flat, T_r - t_flat
     Z_l = covs[ind_l] if covs is not None else None  # rdrobust.R:190-193
     Z_r = covs[ind_r] if covs is not None else None
     dups_l, dupsid_l = compute_dups_dupsid(X_l)
@@ -1633,6 +1647,9 @@ def rdrobust_fit(
         N_b_r,
         zblocks_r,
     ) = _side(X_r, Y_r, T_r, Z_r, h_r, b_r, dups_r, dupsid_r, "right")
+    if t_flat:
+        for beta in (beta_p_l, beta_p_r, beta_bc_l, beta_bc_r):
+            beta[0, 1] += t_flat  # restore the take-up intercepts
 
     # ---- Pooled covariate projection gamma (rdrobust.R:659-671) ----
     gamma_p: Optional[np.ndarray] = None
@@ -1775,6 +1792,8 @@ def rdrobust_fit(
             s_ratio = np.array([inv_tT, -ratio2])  # rdrobust.R:716
             # Extended variance delta vector (rdrobust.R:722).
             s_V = np.concatenate([s_ratio, -inv_tT * gamma_p[:, 0] + ratio2 * gamma_p[:, 1]])
+        if tau_T_cl == 0.0:  # no ratio: NaN, not inf times 0 with NumPy's warnings
+            s_ratio[:] = s_V[:] = np.nan
         B_F = np.array([tau_Y_cl - tau_Y_bc, tau_T_cl - tau_T_bc])  # :712
         tau_bc = float(tau_cl - s_ratio @ B_F)  # rdrobust.R:717
         sV_T = np.concatenate([[0.0, 1.0], -gamma_p[:, 1]])  # rdrobust.R:690
@@ -1858,6 +1877,8 @@ def rdrobust_fit(
                 float(-(np.float64(tau_Y_cl) / np.float64(tau_T_cl) ** 2)),
             ]
         )
+    if tau_T_cl == 0.0:  # no ratio: NaN, not inf times 0 with NumPy's warnings
+        s_Y[:] = np.nan
     B_F = np.array([tau_Y_cl - tau_Y_bc, tau_T_cl - tau_T_bc])  # rdrobust.R:641
     tau_bc = float(tau_cl - s_Y @ B_F)  # rdrobust.R:642 (linearized)
     sV_T = np.array([0.0, 1.0])  # rdrobust.R:643

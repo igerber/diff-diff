@@ -868,6 +868,13 @@ def _logit_fit_is_finite(
     return bool(np.linalg.norm(terms.sum(axis=0)) + rounding <= 0.1 * sizes[-1])
 
 
+_LOGIT_NOT_CONVERGED = (
+    "method='logit': the fit did not converge, so it has no usable estimate. Likely "
+    "causes: weights that differ by many orders of magnitude, or nearly collinear "
+    "covariates."
+)
+
+
 def _refit_logit(X: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
     """Logit coefficients on a design whose column space contains the constant.
 
@@ -881,23 +888,23 @@ def _refit_logit(X: np.ndarray, y: np.ndarray, weights: Optional[np.ndarray]) ->
     constant = Q.mean(axis=0)
     others = np.linalg.qr(constant[:, None], mode="complete")[0][:, 1:]
     solver: Dict[str, Any] = {}
-    coef, _ = solve_logit(
-        Q @ others,
-        y,
-        max_iter=100,
-        check_separation=False,
-        rank_deficient_action="silent",
-        weights=weights,
-        epv_threshold=0.0,
-        diagnostics_out=solver,
-        emit_fit_warnings=False,
-    )
-    if not (solver["converged"] and np.all(np.isfinite(coef))):
-        raise ValueError(
-            "method='logit': the fit did not converge, so it has no usable estimate. Likely "
-            "causes: weights that differ by many orders of magnitude, or nearly collinear "
-            "covariates."
+    for step_halving in (False, True):  # full steps can overshoot for ever
+        coef, _ = solve_logit(
+            Q @ others,
+            y,
+            max_iter=100,
+            check_separation=False,
+            rank_deficient_action="silent",
+            weights=weights,
+            epv_threshold=0.0,
+            diagnostics_out=solver,
+            emit_fit_warnings=False,
+            step_halving=step_halving,
         )
+        if solver["converged"]:
+            break
+    if not (solver["converged"] and np.all(np.isfinite(coef))):
+        raise ValueError(_LOGIT_NOT_CONVERGED)
     return np.linalg.solve(R, constant * coef[0] + others @ coef[1:])
 
 
@@ -1467,6 +1474,18 @@ def _resolve_survey_for_wooldridge(survey_design, sample, cluster_ids, cluster_n
         _warn_lonely_implicit_psu(resolved, stacklevel=6)
     df_inf = resolved.df_survey if resolved is not None else None
     return resolved, survey_weights, survey_weight_type, survey_metadata, df_inf
+
+
+def _cohort_dummies(cohorts: pd.Series, weights: Optional[np.ndarray]) -> np.ndarray:
+    """Dummies of the cohorts with a row of positive weight, without the first of them.
+
+    Leaving out a cohort without such a row (never-treated units outside the domain) would
+    make the rest add up to the intercept in the rows that enter the fit.
+    """
+    dummies = pd.get_dummies(cohorts)
+    if weights is not None:
+        dummies = dummies.loc[:, dummies.to_numpy()[weights > 0].any(axis=0)]
+    return dummies.iloc[:, 1:].to_numpy(dtype=float)
 
 
 def _suggest_nonlinear_method(outcome_values) -> Optional[str]:
@@ -2293,8 +2312,9 @@ class WooldridgeDiD(BaseEstimator):
         Raises
         ------
         ValueError
-            On invalid input or an unidentified design. With ``method="poisson"``, also
-            when the fit does not converge, when every outcome is zero, when the data carry
+            On invalid input or an unidentified design. With ``method="logit"`` or
+            ``method="poisson"``, also when the fit does not converge. With
+            ``method="poisson"``, also when every outcome is zero, when the data carry
             almost no information about a coefficient, and when groups of observations with
             only zero outcomes leave a cell's counterfactual unidentified (the message names
             the cells) or rounding could decide whether they do. The second
@@ -3138,7 +3158,9 @@ class WooldridgeDiD(BaseEstimator):
             cohort_cov_cols = []
             cohort_cov_names = []
             cohort_vals_arr = sample[cohort].values
-            has_never_treated = bool((~sample[cohort].isin(groups)).any())
+            # Never-treated units without weight cannot be the baseline either.
+            never_treated = ~sample[cohort].isin(groups).to_numpy()
+            has_never_treated = bool(never_treated[counted].any())
             for g in groups if has_never_treated else groups[:-1]:
                 g_ind = (cohort_vals_arr == g).astype(float)
                 for j, col in enumerate(cov_names_list):
@@ -4347,20 +4369,9 @@ class WooldridgeDiD(BaseEstimator):
         """
         n_int = len(int_col_names)
 
-        # Design matrix: treatment interactions + cohort FEs + time FEs
-        # This matches Stata's `i.gvar i.tvar` specification.
-        cohort_dummies = pd.get_dummies(sample[cohort], drop_first=True).values.astype(float)
-        time_dummies = pd.get_dummies(sample[time], drop_first=True).values.astype(float)
-        X_full = np.hstack([X_int, cohort_dummies, time_dummies])
-
         y = sample[outcome].values.astype(float)
         if not np.all(np.isfinite(y)):
             raise ValueError("Outcome contains non-finite values (NaN/Inf).")
-        if np.any(y < 0) or np.any(y > 1):
-            raise ValueError(
-                f"method='logit' requires outcomes in [0, 1]. "
-                f"Got range [{y.min():.4f}, {y.max():.4f}]."
-            )
         user_cluster = None if self.cluster is False else self.cluster
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
@@ -4379,7 +4390,18 @@ class WooldridgeDiD(BaseEstimator):
         )
         _has_survey = resolved is not None
 
+        # Design matrix: treatment interactions + cohort FEs + time FEs
+        # This matches Stata's `i.gvar i.tvar` specification.
+        cohort_dummies = _cohort_dummies(sample[cohort], survey_weights)
+        time_dummies = pd.get_dummies(sample[time], drop_first=True).values.astype(float)
+        X_full = np.hstack([X_int, cohort_dummies, time_dummies])
+
         weighted_y = y if survey_weights is None else y[survey_weights > 0]
+        if np.any(weighted_y < 0) or np.any(weighted_y > 1):
+            raise ValueError(
+                f"method='logit' requires outcomes in [0, 1]. "
+                f"Got range [{weighted_y.min():.4f}, {weighted_y.max():.4f}]."
+            )
         if np.all(weighted_y == 0) or np.all(weighted_y == 1):
             raise ValueError(
                 f"method='logit': the outcome is {weighted_y[0]:.0f} in every row with positive "
@@ -4441,6 +4463,24 @@ class WooldridgeDiD(BaseEstimator):
             )
             _require_counterfactuals(lost, "logit")
             directions = directions @ determined
+        if not separated.any() and not solver["converged"]:
+            # The maximum is finite, but the full steps overshot it. Same design, so the
+            # same columns are left out; what was already warned about is not repeated.
+            beta, probs = solve_logit(
+                X_full,
+                y,
+                max_iter=100,
+                rank_deficient_action="silent",
+                weights=survey_weights,
+                epv_threshold=0.0,
+                diagnostics_out=solver,
+                emit_fit_warnings=False,
+                outcome_model=True,
+                step_halving=True,
+            )
+            if not solver["converged"]:
+                raise ValueError(_LOGIT_NOT_CONVERGED)
+            beta_clean = np.where(nan_mask, 0.0, beta)
         if not separated.any():  # otherwise the refit replaces that fit
             for message in solver["fit_warnings"]:
                 warnings.warn(message, UserWarning)
@@ -4747,23 +4787,9 @@ class WooldridgeDiD(BaseEstimator):
         """
         n_int = len(int_col_names)
 
-        # Design matrix: intercept + treatment interactions + cohort FEs + time FEs.
-        # Matches Stata's `i.gvar i.tvar` + treatment interaction specification.
-        # solve_poisson does not prepend an intercept, so we include one explicitly.
-        intercept = np.ones((len(sample), 1))
-        cohort_dummies = pd.get_dummies(sample[cohort], drop_first=True).values.astype(float)
-        time_dummies = pd.get_dummies(sample[time], drop_first=True).values.astype(float)
-        X_full = np.hstack([intercept, X_int, cohort_dummies, time_dummies])
-        # Treatment interaction coefficients start at column index 1.
-
         y = sample[outcome].values.astype(float)
         if not np.all(np.isfinite(y)):
             raise ValueError("Outcome contains non-finite values (NaN/Inf).")
-        if np.any(y < 0):
-            raise ValueError(
-                f"method='poisson' requires non-negative outcomes. "
-                f"Got minimum value {y.min():.4f}."
-            )
         user_cluster = None if self.cluster is False else self.cluster
         # 4.0 (M-080): cluster=False -> the plain QMLE HC1 sandwich
         # (compute_robust_vcov with cluster_ids=None); inference stays
@@ -4781,6 +4807,22 @@ class WooldridgeDiD(BaseEstimator):
             _resolve_survey_for_wooldridge(survey_design, sample, survey_cluster_ids, user_cluster)
         )
         _has_survey = resolved is not None
+
+        # Design matrix: intercept + treatment interactions + cohort FEs + time FEs.
+        # Matches Stata's `i.gvar i.tvar` + treatment interaction specification.
+        # solve_poisson does not prepend an intercept, so we include one explicitly.
+        intercept = np.ones((len(sample), 1))
+        cohort_dummies = _cohort_dummies(sample[cohort], survey_weights)
+        time_dummies = pd.get_dummies(sample[time], drop_first=True).values.astype(float)
+        X_full = np.hstack([intercept, X_int, cohort_dummies, time_dummies])
+        # Treatment interaction coefficients start at column index 1.
+
+        weighted_y = y if survey_weights is None else y[survey_weights > 0]
+        if np.any(weighted_y < 0):
+            raise ValueError(
+                f"method='poisson' requires non-negative outcomes. "
+                f"Got minimum value {weighted_y.min():.4f}."
+            )
 
         mu_hat: Optional[np.ndarray]
         not_converged: Optional[ValueError] = None

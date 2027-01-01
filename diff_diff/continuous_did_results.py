@@ -698,6 +698,7 @@ class ContinuousDiDResults(BaseResults, AggregationMixin):
                 # .get: kits pickled before the key existed collapse at
                 # unit_first_panel_row, matching the design they stored.
                 design_unit_rows=bk.get("design_unit_rows"),
+                jackknife_se=bk.get("event_study_jackknife"),
             )
             # .get: kits pickled before the key existed are not screened.
             screen = _DoseRoundingScreen(None)

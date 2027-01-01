@@ -62,6 +62,7 @@ DESIGNS = {
 TARGETS = ("ATT mid", "ATT last", "ACRT last", "overall ACRT")
 VERSIONS = ("raw", "HC3", "reported")
 _REAL = (cdid._leverage_corrected, cdid._absorbed_error_rows, cdid._design_missing_variance)
+_JACKKNIFE = cdid._jackknife_means
 
 
 def _no_design_term(*args):
@@ -70,6 +71,8 @@ def _no_design_term(*args):
 
 
 def _use(version):
+    # The control mean's variance under PSUs (Note #21).
+    cdid._jackknife_means = _JACKKNIFE if version == "reported" else lambda *args: None
     if version == "reported":
         cdid._leverage_corrected, cdid._absorbed_error_rows, cdid._design_missing_variance = _REAL
         return

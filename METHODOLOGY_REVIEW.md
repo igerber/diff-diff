@@ -788,6 +788,7 @@ and covariate-adjusted specifications.)
 18. **Leverage correction of the dose curve's standard errors (2026-12-27):** the SEs were built from raw residuals, which are too small where a few units determine the curve (issue #1211: at the largest of 75 lognormal doses, 95% coverage of `ATT(d)` 0.61). They now use `r^2 / (1 - h) + h s^2` per treated unit with a pooled `s^2`, on both SE routes (coverage 0.96); HC3 was considered and overstates the SE without bound as `h` nears 1. The overall ATT, the event study and all point estimates are unchanged, and so is every SE under a survey design with strata, `fpc`, PSUs or replicate weights, which need a correction for contrasts between sampling units (item 20). REGISTRY `## ContinuousDiD` Note #18; `tests/test_continuous_did.py::TestLeverageCorrection`, plain matrix algebra in `tests/_cdid_leverage_oracle.py`, `benchmarks/python/cdid_leverage_coverage.py`.
 19. **Dose curve with covariates (2026-12-28):** the curve adjusted only the control trend and averaged the units at each dose with that dose's own covariate mix, which is `ATT(d|d)`; its slopes were those of the wrong curve when the effect varied with a covariate related to the dose (issue #1307). It now averages the effect over the covariates of all treated units (CGBS supplementary appendix SE.3; Hettinger et al. 2025), from a regression among the treated with a separate covariate slope per dose level or spline term. In the simulation, overall ACRT bias and 95% coverage at n = 300 go from +0.315 and 0.09 (discrete doses) and +1.449 and 0.12 (default spline) to +0.003 and 0.96, and +0.011 and 0.96. The overall ATT, the event study and fits without covariates are unchanged. What the treated units do not identify is withheld with a warning. REGISTRY `## ContinuousDiD` Note #19; `tests/test_continuous_did.py::TestCovariateDoseCurve`, an independent NumPy estimator with a numerical influence function in `tests/_cdid_covariate_oracle.py`, `benchmarks/python/cdid_covariate_curve_repro.py`.
 20. **Missing design variance of the dose curve (2026-12-30):** with strata, `fpc`, PSUs or replicate weights the design variance was computed from the dose regression's residuals, which are too small where few units or PSUs determine the curve (issues #1290 and #1011: 95% coverage of `ATT(d)` at the largest dose 0.52-0.76). The SEs of `ATT(d)`, `ACRT(d)` and overall ACRT now add the expected missing part under an error model with unit noise and a shock shared by a sampling unit, on the Taylor, replicate and bootstrap routes (coverage 0.92-0.95), and cover units the regression fits exactly in PSU and replicate designs too (part of issue #980). Point estimates, the overall ATT, the event study and fits without a design or with weights only are unchanged. REGISTRY `## ContinuousDiD` Note #20; `tests/test_continuous_did.py::TestDesignMissingVariance` (independent dense matrix version, results recorded before the change in `tests/data/continuous_did_design_baseline.json`), `benchmarks/python/cdid_design_variance_coverage.py`.
+21. **Jackknife of the overall ATT and the event study under survey designs (2026-12-31):** with strata, `fpc`, PSUs or replicate weights the linear variance used deviations from the treated and the control mean, which follow a PSU that holds most of a side (issue #1015: coverage of the overall ATT 0.72 with 16 of 20 treated units in one PSU). These SEs, and the control mean's part of `ATT(d)`, `ACRT(d_1)` and discrete overall ACRT, now come from a stratified delete-one-PSU jackknife of the means (Karim, Nielsen, MacKinnon and Webb 2026 without strata), or from the means computed again in each replicate; the multiplier bootstrap is scaled to it (coverage 0.95). A cohort's only treated unit now withholds the overall ATT and the event study in all these designs (part of issue #980). Point estimates, degrees of freedom, and fits without a design or with weights only are unchanged. REGISTRY `## ContinuousDiD` Note #21; `tests/test_continuous_did.py::TestJackknifeVariance`, `benchmarks/python/cdid_psu_jackknife_coverage.py`.
 
 **Deviations from the paper / from R / library extensions:**
 1. **Deviation from R — boundary knots use `range(dose)` not `range(dvals)`** — knots are built once from all treated doses (global, not per-cell) to ensure a common basis across (g,t) cells for aggregation. The evaluation grid is clamped to training-dose boundary knots (`range(dose)`). R's `contdid` v0.1.0 has an inconsistency where `splines2::bSpline(dvals)` uses `range(dvals)` instead of `range(dose)`, which can produce extrapolation artifacts at dose-grid extremes. Extrapolation past one cohort's own doses, which the pooled knots do not prevent, is Deviation #16. **Scope caveat:** R cross-language coverage therefore runs at **relative** tolerance bands across two surfaces, NOT bit-exact (`atol=1e-8`) like HAD — `contdid` and ContinuousDiD cannot bit-match on aggregated dose-response or ACRT curves because they use different knot placement; the agreement band reflects the boundary-knot divergence rather than algorithmic drift. (a) **Scalar parity with raw R `cont_did` / `pte_default`** at 1% relative on overall ATT for all 6 benchmarks and on overall ACRT for benchmarks 4-5 (benchmark 6 is event-study, scalar `overall_att` only). (b) **Harmonized boundary-knot-normalized curve parity** with R-side ATT(d) / ACRT(d) reconstructed under `Boundary.knots = range(treated_doses)` (matching the library) on benchmarks 1-3 via the benchmark harness (`_run_r_contdid` does the R-side rebuild at `tests/test_methodology_continuous_did.py:333-367`; `_compare_with_r` orchestrates at `:395-459`) — max ATT(d) at 1% and max ACRT(d) at 2%. The slightly wider 2% ACRT(d)-curve tolerance on benchmarks 1-3 reflects the tighter coupling between basis derivative numerics and the boundary-knot choice; benchmarks 4-5 use overall scalars (`overall_acrt`) where the boundary effect averages down to 1%. Library extension toward methodological soundness (avoids extrapolation).
@@ -1233,13 +1234,13 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
 - [ ] Survey variance (M>0 smoothness): optimal FLCI uses asymptotic normal only; df_survey=0 → NaN
 - [x] CallawaySantAnna integration: universal base period, reference period filtering
 - [x] Three-period analytical case matches paper Section 2.3
-- [ ] ARP hybrid for Delta^RM: infrastructure implemented, moment inequality transformation needs calibration
-- [ ] R comparison: pending (benchmark scripts need updating)
+- [x] ARP hybrid confidence set for Delta^RM: closed-form dual vertices, exact least-favorable critical value, coverage simulated at the boundary
+- [x] R comparison: Delta^SD optimal FLCI and Delta^RM hybrid set against `HonestDiD` (goldens in `benchmarks/data/`)
 
 **Test Coverage:**
-- Comprehensive unit-test coverage in `tests/test_honest_did.py` (15 test classes spanning DeltaSD/DeltaRM/DeltaSDRM bounds, FLCI, ARP infrastructure, CS integration, edge cases) — all passing
-- 27 methodology verification tests in `tests/test_methodology_honest_did.py`
-- R benchmark tests (pending)
+- Comprehensive unit-test coverage in `tests/test_honest_did.py` (15 test classes spanning DeltaSD/DeltaRM/DeltaSDRM bounds, FLCI, CS integration, edge cases) — all passing
+- Methodology verification tests in `tests/test_methodology_honest_did.py`, including R parity
+  (`TestHonestFLCIParityR`, `TestRelativeMagnitudesParityR`)
 - Paper review on file: `docs/methodology/papers/rambachan-roth-2023-review.md`
 
 **Corrections Made:**
@@ -1276,17 +1277,19 @@ CI and extending covariate-adjusted R parity are tracked follow-ups in `DEFERRED
    (5 iterations vs 100), centrosymmetric bias LP (1 solve vs 2), M=0 short-circuit,
    looser Nelder-Mead tolerances.
 
+7. **Hybrid confidence set for Delta^RM** (`honest_did.py`, `_rm_confidence_set`):
+   The interval was the identified set of the estimates widened by `z*se`, which treats the
+   largest pre-treatment change as known and covered in as few as 62% of the draws of a
+   nominal 95% interval. Replaced with the paper's conditional least-favorable hybrid set
+   (Section 3.2.2, kappa = alpha/10).
+
 **Outstanding Concerns:**
-- **Delta^RM CI**: uses naive FLCI, which can under-cover, instead of the paper's ARP
-  conditional/hybrid confidence sets. ARP infrastructure exists but moment inequality
-  transformation needs calibration. Tracked in #1054.
-- R benchmark comparison not yet run (Python benchmark needs API update)
 - Combined method uses single M for both SD and RM (DeltaSDRM dataclass has separate M/Mbar)
 
 **Deviations from R's HonestDiD:**
-1. **Deviation from R:** Delta^RM CIs use naive FLCI (`lb - z*se, ub + z*se`) instead of ARP
-   conditional/hybrid. Coverage can fall below nominal, because the estimated largest
-   pre-treatment change is treated as known. ARP tracked in #1054.
+1. **Deviation from R:** the Delta^RM hybrid set uses an exact least-favorable critical value
+   (R: 1,000 simulated draws), and caps the second-stage truncation at that value with a single
+   post-period too, as the paper does (R: only with several post-periods).
 2. **Note:** Delta^SD optimal FLCI matches the paper's Section 4.1 methodology: first-difference
    reparameterization, slope weights with sum(w)=sum_j j*l_j constraint (Eq. 17), bias LP in
    fd-space, folded normal (or folded non-central t for survey df). Nelder-Mead optimizer vs

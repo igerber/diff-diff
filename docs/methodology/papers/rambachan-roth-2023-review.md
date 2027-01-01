@@ -150,7 +150,7 @@ C^{C-LF} = { theta_bar : hybrid test does not reject H0: theta = theta_bar }
 - [ ] Delta^RM constrains first differences (not levels), union of polyhedra
 - [ ] Identified set LP pins delta_pre = beta_pre
 - [ ] Optimal FLCI for Delta^SD (convex optimization, folded normal quantile)
-- [ ] ARP hybrid confidence sets for Delta^RM (vertex enumeration, truncated normal)
+- [x] ARP hybrid confidence sets for Delta^RM (closed-form vertices, truncated normal)
 - [ ] Sensitivity analysis over M/Mbar grid
 - [ ] Breakdown value (smallest M where CI includes zero)
 
