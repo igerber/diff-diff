@@ -5083,9 +5083,9 @@ class TestByPathEdgeCases:
             g=3: (0, -1,  0)
             g=4: (1, -1,  0)
 
-        With every cohort a singleton, cohort recentering yields an
-        identically-zero centered IF for every selected path: the SEs are
-        NaN and the warning names each path. Point estimate remains finite.
+        Each path has one switcher, and nothing is left of its effect without
+        it: the SEs are NaN and the warning names each path. Point estimate
+        remains finite.
         """
         panel = pd.DataFrame(
             {
@@ -5130,7 +5130,7 @@ class TestByPathEdgeCases:
         withheld = [str(w.message) for w in caught if "No standard error for" in str(w.message)]
         assert len(withheld) == 1
         for path in results.path_effects:
-            assert f"path {path} horizon 1 (100%)" in withheld[0]
+            assert f"path {path} horizon 1" in withheld[0]
         # Point-estimate side still populated (only SE/t/p/CI are NaN)
         any_nan = False
         for entry in results.path_effects.values():
@@ -12711,7 +12711,10 @@ class TestScoreCoefficients:
             np.testing.assert_allclose(rebuilt, captured["if"][l_h][0], atol=1e-10)
 
     def test_did_m_coefficients_reproduce_scores(self):
-        from diff_diff.chaisemartin_dhaultfoeuille import _compute_full_per_group_contributions
+        from diff_diff.chaisemartin_dhaultfoeuille import (
+            _Coefficients,
+            _compute_full_per_group_contributions,
+        )
 
         rng = np.random.default_rng(3)
         D = rng.integers(0, 2, size=(25, 6)).astype(float)
@@ -12736,7 +12739,7 @@ class TestScoreCoefficients:
             compute_per_period=False,
         )
         for side in ("overall", "joiners", "leavers"):
-            coef = (np.zeros((25, 6)), np.zeros((25, 6)))
+            coef = _Coefficients(np.zeros((25, 6)), np.zeros((25, 6)), [])
             U, _ = _compute_full_per_group_contributions(side=side, coef_out=coef, **kw)
             np.testing.assert_allclose(((coef[0] + coef[1]) * Y).sum(axis=1), U, atol=1e-12)
             assert np.abs(U).max() > 0.1
@@ -13135,7 +13138,8 @@ class TestKnownLimitWarnings:
         """Comparison groups that move together in every replicate are one
         design unit, as they are when the PSUs themselves are given: same
         standard errors and degrees of freedom. In one unit they leave no
-        inference; many units count little when one holds most groups."""
+        inference for the effects at horizon 1; many units count little when one
+        holds most groups."""
         from diff_diff import SurveyDesign
 
         dfs = []
@@ -13165,7 +13169,8 @@ class TestKnownLimitWarnings:
                 rows.append([r.se, *r.conf_int, (r.event_study_df or {}).get(1, np.nan)])
             np.testing.assert_allclose(rows[0], rows[1], rtol=1e-8)
             assert hits[0] == hits[1] and len(hits[0]) == (len(split) == 1)
-            assert np.isnan(rows[0]).all() == (len(split) == 1)
+            # DID_M keeps the switches off without the groups of the unit.
+            assert np.isnan(rows[0][0]) == (len(split) == 1 and L_max == 1)
             dfs.append(rows[0][-1])
         assert 1.0 < dfs[1] < 2.0 < dfs[2] < dfs[3] < 6
 
@@ -13185,8 +13190,8 @@ class TestKnownLimitWarnings:
         hits = [m for m in messages if m.startswith("No standard error for")]
         assert len(hits) == withheld
         if withheld:
-            assert "DID_- in bootstrap_results (" in hits[0]
-            assert "DID_+" not in hits[0] and "horizon 1 (" not in hits[0]
+            assert "DID_- in bootstrap_results" in hits[0]
+            assert "DID_+" not in hits[0] and "horizon 1" not in hits[0]
         _, messages = _ms_fit(data, L_max=1)
         assert not any("bootstrap_results" in m for m in messages)
 
@@ -13197,29 +13202,32 @@ class TestKnownLimitWarnings:
         _, messages = _ms_fit(data, L_max=1, trends_nonparam="state", est_kwargs=kwargs)
         (hit,) = [m for m in messages if m.startswith("No standard error for")]
         assert "DID_- in bootstrap_results" in hit
-        assert "in the same state set (DID_M, DID_+ and DID_- ignore the state sets)" in hit
+        assert "in the same state set; DID_M, DID_+ and DID_- ignore the state sets" in hit
         _, messages = _ms_fit(data, L_max=1, est_kwargs=kwargs)
         assert not any("state set" in m for m in messages if m.startswith("No standard error"))
 
     @pytest.mark.parametrize("trends_linear", [True, False])
     def test_nested_bootstrap_did_m_se(self, trends_linear, ci_params):
         """Under trends_linear with L_max >= 2, the overall bootstrap SE is
-        DID_M's; without trends it is the delta's."""
+        DID_M's; without trends it is the delta's. Without the 01111 group
+        nothing is left of DID_-, and of DID_M what DID_+ adds."""
         data = _ms_panel({"00100": 40, "01111": 1, "00000": 40})
         est_kwargs = {"n_bootstrap": ci_params.bootstrap(49), "seed": 1}
         r, messages = _ms_fit(data, L_max=2, trends_linear=trends_linear, est_kwargs=est_kwargs)
         assert (r.bootstrap_results.overall_target == "DID_M") == trends_linear
-        assert np.isnan(r.bootstrap_results.overall_se) == trends_linear
+        assert r.bootstrap_results.overall_se > 0
         hits = [m for m in messages if m.startswith("No standard error for")]
         assert len(hits) == 1 and "DID_- in bootstrap_results" in hits[0]
-        assert ("DID_M in bootstrap_results" in hits[0]) == trends_linear
+        assert "DID_M in bootstrap_results" not in hits[0]
 
     @pytest.mark.parametrize("replicates", [False, True])
     @pytest.mark.parametrize("L_max", [None, 1])
     @pytest.mark.parametrize("one_psu", [True, False])
     def test_dominant_psu_that_is_a_whole_cohort(self, one_psu, L_max, replicates):
         """47 late switchers are most of the comparison groups. In one PSU
-        their recentered scores cancel: no inference."""
+        their recentered scores cancel, and the variance comes from leaving out
+        one PSU at a time. Without theirs the estimate changes by almost as much
+        as all other PSUs together: 1 to 3 degrees of freedom."""
         from diff_diff import SurveyDesign
 
         data = _ms_panel({"00100": 20, "00111": 20, "00001": 47, "00000": 10})
@@ -13235,16 +13243,17 @@ class TestKnownLimitWarnings:
             data = pd.concat([data, pd.DataFrame(factors, columns=reps)], axis=1)
             design = SurveyDesign(weights="pw", replicate_weights=reps, replicate_method="JK1")
         r, hits = self._hits(data, "No standard error for", L_max=L_max, survey_design=design)
-        assert len(hits) == one_psu and np.isnan(r.se) == one_psu
-        if one_psu:
-            # Horizon 1: the 47 are controls of 40 switchers, with 10 others,
-            # and later switchers themselves, against those 10. Their PSU
-            # counts 47 squared and their own noise 47.
-            w = 40 / 57
-            lost = (47**2 + 47) * (w**2 + 1)
-            kept = 2 * (40 + 10 * w**2 + 10 * 4.7**2)
-            label = f"horizon 1 ({lost / (lost + kept):.0%})"
-            assert (label if L_max else "DID_M (") in hits[0]
+        assert not hits and r.se > 0
+        df = self._df_of(r)
+        assert 1 <= df < 3 if one_psu else df > 10
+
+    @staticmethod
+    def _df_of(r):
+        """The degrees of freedom of the stored interval."""
+        from scipy import optimize, stats
+
+        critical = (r.conf_int[1] - r.att) / r.se
+        return optimize.brentq(lambda df: stats.t.ppf(0.975, df) - critical, 0.5, 1e6)
 
     def test_fit_with_many_groups_in_one_psu(self):
         """A cohort of 20,000 groups in one PSU does not stop the fit. The
@@ -13258,7 +13267,9 @@ class TestKnownLimitWarnings:
             L_max=1,
             survey_design=SurveyDesign(weights="pw", psu="psu"),
         )
-        assert len(hits) == 1 and np.isnan(results.event_study_effects[1]["se"])
+        # Only the placebo lag needs that PSU for its estimate.
+        assert len(hits) == 1 and hits[0].startswith("No standard error for placebo lag 1. ")
+        assert results.event_study_effects[1]["se"] > 0
         assert results.event_study_effects[1]["effect"] == pytest.approx(2.0, abs=0.5)
 
 
@@ -13679,7 +13690,7 @@ class TestCumulatedTrendEffectSE:
 
     @pytest.mark.parametrize("route, path", SURVEY_ROUTES)
     def test_only_the_switchers_of_the_horizon_need_inference(self, route, path):
-        """The 48 late switchers, all in one PSU, take the inference of horizon
+        """The 48 late switchers, all in one PSU, decide the variance at horizon
         1. The effect at horizon 2 does not contain them."""
         from scipy import stats
 
@@ -13689,10 +13700,8 @@ class TestCumulatedTrendEffectSE:
         est = {"paths_of_interest": [(0, 1, 1)]} if path else {}
         r, messages = self._survey_fit(data, route, est)
         rows = r.linear_trends_effects
-        assert_nan_inference(r.event_study_effects[1])
-        assert_nan_inference(rows[1])
-        assert any("No standard error for horizon 1 (" in m for m in messages)
-        assert not any("over the switchers of" in m for m in messages)
+        assert rows[1]["se"] == r.event_study_effects[1]["se"] > 0
+        assert not any("No standard error for horizon" in m for m in messages)
         # The same effect in a panel without the late switchers.
         alone, _ = self._survey_fit(data[g < 48], route, {})
         reference = alone.linear_trends_effects[2]
@@ -13722,7 +13731,7 @@ class TestCumulatedTrendEffectSE:
         r, messages = self._survey_fit(data, route, {})
         assert r.event_study_effects[1]["se"] > 0
         assert_nan_inference(r.linear_trends_effects[2])
-        assert any("horizon 1 over the switchers of horizon 2 (" in m for m in messages)
+        assert any("horizon 1 over the switchers of horizon 2" in m for m in messages)
 
     @pytest.mark.slow
     def test_spread_of_the_estimates(self):

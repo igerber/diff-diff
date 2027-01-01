@@ -4685,13 +4685,14 @@ def test_did_panel_conley_post_column_in_other_byte_order_gives_the_native_fit()
     ctor = dict(
         vcov_type="conley",
         conley_coords=("lat", "lon"),
-        conley_cutoff_km=2000.0,
+        conley_cutoff_km=200.0,
         conley_lag_cutoff=1,
     )
     expected = diff_diff.DifferenceInDifferences(**ctor).fit(data, **kw)
     stored = data.assign(post=_swapped_ids(data["post"]))
     got = diff_diff.DifferenceInDifferences(**ctor).fit(stored, **kw)
     assert got.att == pytest.approx(expected.att, rel=1e-12)
+    assert expected.se > 0
     assert got.se == pytest.approx(expected.se, rel=1e-12)
 
 
