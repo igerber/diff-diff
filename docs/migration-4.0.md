@@ -285,8 +285,9 @@ multipliers (strata, PSUs - including those `CallawaySantAnna` and `DMLDiD` buil
 `cluster=`, bare or added to a weights-only design, and the unit PSUs `CallawaySantAnna`
 builds under `allow_unbalanced_panel=True` on an unbalanced panel - or an FPC) saved before the survey multiplier bootstrap centered its
 multipliers within strata fail closed with a refit message; fits that drew plain multipliers (non-survey fits other
-than that unbalanced-panel route, weights-only fits without `cluster=`, and `EfficientDiD`
-fits with a bare `cluster=`) replay as before. One exception: `aggregate('event_study')` on a bootstrapped
+than that unbalanced-panel route, and weights-only fits without `cluster=`) replay as before. Two exceptions:
+an `EfficientDiD` fit with a bare `cluster=` or a weights-only design, saved before its bootstrap centered
+its multipliers, raises with a refit message on `aggregate('event_study')` and `aggregate('group')`, and `aggregate('event_study')` on a bootstrapped
 `EfficientDiD` fit with two or more treated cohorts, saved before that bootstrap included the
 sampling variability of the cohort shares, also raises with a refit message. On `ImputationDiD`, `TwoStageDiD` and `ContinuousDiD` a fit with `n_bootstrap > 0`
 ALWAYS computes the event-study (and, on Imputation/TwoStage, group) percentile surface at fit

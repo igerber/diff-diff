@@ -2948,22 +2948,19 @@ class TestDesignMissingVariance:
         from diff_diff.bootstrap_chunking import effective_weight_backend
         from tests import _capture_continuous_did_design_baseline as base
 
-        if n_boot and panel_name in ("exact", "lone"):
-            # Replay the normal exact-fit draws used to capture the baseline.
-            monkeypatch.setattr(
-                "diff_diff.continuous_did._resample_exact_errors",
-                lambda draws, pool, mean_noise: draws,
-            )
         stored = json.loads(base.PATH.read_text())[effective_weight_backend()]
         cases = [c for c in base.cases() if c[0] == panel_name and c[2] == n_boot]
         assert len(cases) == (9 if n_boot else 11)
         for case in cases:
-            got, want = base.results(base.fit(*case), case[1]), stored["/".join(map(str, case))]
+            with base.normal_exact_draws():
+                fitted = base.fit(*case)
+            got, want = base.results(fitted, case[1]), stored["/".join(map(str, case))]
             assert got.keys() == want.keys()
             if case[1] not in base.FULL and len(got) > 1:
                 with monkeypatch.context() as m:
                     m.setattr(module, "_jackknife_means", lambda *args: None)
-                    linear = base.results(base.fit(*case), case[1])
+                    with base.normal_exact_draws():
+                        linear = base.results(base.fit(*case), case[1])
                 got.update({key: linear[key] for key in ("acrt", "acrt_d")})
             for key in want:
                 np.testing.assert_allclose(
