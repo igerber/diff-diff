@@ -561,11 +561,15 @@ class TestSafeInference:
         above, below = _get_critical_value(1e-8, df), _get_critical_value(0.999999e-8, df)
         assert above == pytest.approx(below, rel=2e-6)
 
+    @pytest.mark.parametrize("df", [None, 5])
     @pytest.mark.parametrize("dtype", [np.float16, np.float32])
-    def test_critical_value_does_not_depend_on_the_dtype_of_alpha(self, dtype, monkeypatch):
-        monkeypatch.setattr("diff_diff.utils._critical_value_cache", {})
+    def test_critical_value_does_not_depend_on_the_dtype_of_alpha(self, dtype, df, monkeypatch):
         alpha = dtype(1e-4)
-        assert _get_critical_value(alpha, 5) == stats.t.ppf(1 - float(alpha) / 2, 5)
+        dist = stats.norm() if df is None else stats.t(df)
+        expected = dist.ppf(1 - float(alpha) / 2)
+        for order in [(alpha, float(alpha)), (float(alpha), alpha)]:
+            monkeypatch.setattr("diff_diff.utils._critical_value_cache", {})
+            assert [_get_critical_value(a, df) for a in order] == [expected, expected]
 
     def test_critical_value_beyond_the_reach_of_scipy_is_infinite(self):
         assert _get_critical_value(1e-300, 5) == np.inf

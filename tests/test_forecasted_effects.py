@@ -470,6 +470,28 @@ class TestConsumers:
         assert alone.power == 1.0 and alone.n_simulation_failures == 2
         assert {step["power"] for step in found.search_path} == {0.9}
 
+    @pytest.mark.parametrize("launch", [14, 2], ids=["no standard error", "no forecast"])
+    def test_sample_size_search_stops_when_every_history_is_too_short(self, launch):
+        """More units do not help, so it stops at the first size and says why."""
+        sizes = []
+
+        def generator(n_units, seed, **_):
+            sizes.append(n_units)
+            return make(units=n_units, launch=launch, after=1, seed=seed)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.raises(RuntimeError, match="placebo dates|periods before the launch"):
+                simulate_sample_size(
+                    ForecastedTreatmentEffects(3),
+                    data_generator=generator,
+                    estimator_kwargs=COLUMNS,
+                    n_simulations=3,
+                    seed=1,
+                    progress=False,
+                )
+        assert len(set(sizes)) == 1
+
     @pytest.mark.parametrize("method, smallest", [("placebo_dates", 1), ("cross_sectional", 2)])
     @pytest.mark.parametrize("needed", [1, 2, 3])
     def test_sample_size_search_reaches_the_smallest_samples(self, method, smallest, needed):

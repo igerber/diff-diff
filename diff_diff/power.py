@@ -3367,14 +3367,17 @@ def simulate_sample_size(
         sample size at which every replicate has a single cluster or unit on one side,
         or no inference because the slopes of the covariates are not identified, does
         not stop the search: it counts as power 0, unless it is the largest one tried
-        (the upper end of ``n_range``, or of the automatic range).
+        (the upper end of ``n_range``, or of the automatic range). One at which every
+        replicate has too short a history does stop it, because more units do not
+        lengthen the history.
 
     Notes
     -----
     A replicate without inference for one of these two reasons, because its
     estimated variance is negative, or because its history is too short, counts as a
-    non-rejection in the power of a search step if other replicates have inference. ``simulate_power()`` leaves it
-    out of ``power`` and counts it in ``n_simulation_failures``.
+    non-rejection in the power of a search step if other replicates have inference.
+    ``simulate_power()`` leaves it out of ``power`` and counts it in
+    ``n_simulation_failures``.
 
     Examples
     --------
