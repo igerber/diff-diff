@@ -572,7 +572,6 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
             es_ses: Dict[int, float] = {}
             es_cis: Dict[int, Tuple[float, float]] = {}
             es_pvals: Dict[int, float] = {}
-            es_dists: Dict[int, np.ndarray] = {}
             # Centered per-horizon draws (before adding the effect), so the
             # delta's combination is not polluted by the effects' rounding.
             es_devs: Dict[int, np.ndarray] = {}
@@ -675,6 +674,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                         original_effect=eff_h,
                         boot_dist=dist_h,
                         alpha=self.alpha,
+                        context=f"dCDH {'cumulated ' if cumulated else ''}l={l_h} bootstrap",
                     )
                     if cumulated:
                         cumulated_ses[l_h] = se_h
@@ -682,7 +682,6 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                     es_ses[l_h] = se_h
                     es_cis[l_h] = ci_h
                     es_pvals[l_h] = p_h
-                    es_dists[l_h] = dist_h
                     es_devs[l_h] = deviations
 
             results.cumulated_ses = cumulated_ses or None
@@ -703,7 +702,7 @@ class ChaisemartinDHaultfoeuilleBootstrapMixin:
                     np.isfinite(cb_delta)
                     and len(pos) > 0
                     and all(
-                        l_w in es_dists and np.isfinite(part_ses.get(l_w, np.nan)) for l_w in pos
+                        l_w in es_devs and np.isfinite(part_ses.get(l_w, np.nan)) for l_w in pos
                     )
                 )
                 results.overall_target = "delta"

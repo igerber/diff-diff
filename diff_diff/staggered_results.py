@@ -584,7 +584,7 @@ class CallawaySantAnnaResults(BaseResults, AggregationMixin):
             self._warn_jackknife(
                 changed_cells_message(jackknife, "the event-study estimates"),
                 few_treated_event_study_message(
-                    jackknife, self.group_time_effects, es.effects, balance_e
+                    jackknife, self.group_time_effects, es.effects, balance_e, self.time_periods
                 ),
             )
             es_vcov, es_vcov_index = apply_jackknife_to_event_study(

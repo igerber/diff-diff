@@ -1,7 +1,9 @@
 """Inference of ``ChaisemartinDHaultfoeuille`` with few groups per cohort
 (issue #1155): the correction for estimated cohort means, t intervals, and
-standard errors that are withheld and explained when groups alone in their
-cohort carry too much of the variance.
+standard errors that are withheld and explained when nothing is left to
+estimate without one group, or when PSUs change within groups and those alone in
+their cohort carry too much of the variance. Standard errors of the other effects
+with a lone group: ``test_dcdh_lone_groups.py``.
 """
 
 import itertools
@@ -24,8 +26,9 @@ from diff_diff import (
 from diff_diff.results_base import build_event_study_surface
 from tests.conftest import assert_nan_inference
 
-REASON = "of its variance comes from groups that are the only one of their cohort"
-PSU_REASON = "of its variance comes from cohorts that lie in a single survey PSU"
+REASON = "without one of its groups nothing or too little is left to estimate"
+PSU_REASON = "without one of its survey PSUs nothing or too little is left to estimate"
+SHARE_REASON = "of its variance comes from cohorts that lie in a single survey PSU"
 
 
 def _panel(paths, seed=0):
@@ -52,6 +55,13 @@ def _fit(data, L_max=2, est=None, **kwargs):
             **kwargs,
         )
     return r, [str(w.message) for w in caught]
+
+
+def _psus_change(data):
+    """Two PSUs per group, for the periods up to 2 and for the later ones. Such
+    a design has no standard errors from leaving out one PSU at a time."""
+    data = data.assign(pw=1.0, psu=2 * data["group"] + (data["period"] > 2))
+    return data, {"survey_design": SurveyDesign(weights="pw", psu="psu")}
 
 
 def _withheld(messages):
@@ -235,10 +245,10 @@ def test_lone_comparison_group_leaves_no_inference_anywhere(case, fit, n_bootstr
     hits = _withheld(messages)
     assert len(hits) == 1
     if fit["L_max"] is None:
-        names = ["DID_M (97%)", "DID_- (97%)" if case == "leavers" else "DID_+ (97%)"]
+        names = ["DID_M", "DID_-" if case == "leavers" else "DID_+"]
     else:
-        names = ["horizon 1 (", "horizon 2 (", "placebo lag 1 ("]
-        names += ["delta ("] * (not kwargs) + ["path (0, 1, 1) horizon 2 ("] * ("by_path" in est)
+        names = ["horizon 1", "horizon 2", "placebo lag 1"]
+        names += ["delta"] * (not kwargs) + ["path (0, 1, 1) horizon 2"] * ("by_path" in est)
     for name in names:
         assert name in hits[0], name
 
@@ -247,12 +257,12 @@ def test_warning_says_why_and_what_helps():
     _, messages = _fit(_panel(LONE))
     (message,) = _withheld(messages)
     for text in (
-        "No standard error for the cost-benefit delta (97%), horizon 1 (97%), horizon 2 (97%)",
-        "groups that are the only one of their cohort",
-        "same first-period treatment and the same date and direction of the first change",
-        "groups that never change form cohorts too",
+        "No standard error for the cost-benefit delta, horizon 1, horizon 2, placebo lag 1",
+        "A group is the only one of its cohort there",
+        "same first-period treatment, same date and direction of the first change",
+        "Without one of them nothing or too little is left to estimate",
         "The estimates are unaffected",
-        "more groups per cohort, coarser adoption dates, or more comparison groups",
+        "What helps: more switchers or more comparison groups",
     ):
         assert text in message
     for internal in ("PSU", "Satterthwaite", "recenter", "score", "S_g"):
@@ -268,14 +278,26 @@ def test_warning_says_why_and_what_helps():
     ],
 )
 def test_cohorts_of_one_switcher(paths, withheld):
-    """Inference is withheld when they carry more than 20% of the variance."""
+    """Reported, unless PSUs change within groups: inference is then withheld when
+    these cohorts carry more than 20% of the variance, and the warning and the
+    row say why leaving out one PSU at a time does not help."""
     data = _panel(paths)
     r, messages = _fit(data, L_max=1)
+    row = r.event_study_effects[1]
+    assert not _withheld(messages)
+    assert row["se"] > 0 and np.isfinite(row["conf_int"]).all()
+
+    data, design = _psus_change(data)
+    r, messages = _fit(data, 1, **design)
     row = r.event_study_effects[1]
     assert np.isfinite(row["effect"])
     assert len(_withheld(messages)) == withheld
     if withheld:
         assert_nan_inference(row)
+        assert SHARE_REASON in row["inference_note"]
+        assert "PSUs change within groups in this design" in row["inference_note"]
+        assert "In this design PSUs change within groups" in _withheld(messages)[0]
+        assert "When each group stays in one PSU" in _withheld(messages)[0]
     else:
         assert row["se"] > 0 and np.isfinite(row["conf_int"]).all()
 
@@ -283,9 +305,9 @@ def test_cohorts_of_one_switcher(paths, withheld):
 @pytest.mark.parametrize("case", ["other path", "left the panel"])
 @pytest.mark.parametrize("bump", [0.0, 10.0])
 def test_only_contributing_group_of_a_larger_cohort(case, bump):
-    """The other group of the late cohort does not contribute to horizon 2, but
-    stays in the cohort mean with a score of zero. Half of the squared score of
-    the contributing group then enters the variance."""
+    """The other group of the late cohort does not contribute to horizon 2. The
+    cohort mean would then hold half of the late switcher's score, so its variance
+    comes from leaving out one group at a time."""
     other = "000101" if case == "other path" else "000111"
     data = _panel({"001111": 8, "000111": 1, other + " ": 1, "000000": 20})
     data.loc[(data["group"] == 8) & (data["period"] == 4), "outcome"] += bump
@@ -301,10 +323,17 @@ def test_only_contributing_group_of_a_larger_cohort(case, bump):
 
     y = data.pivot(index="group", columns="period", values="outcome").to_numpy()
     early, late = y[:, 3] - y[:, 1], y[:, 4] - y[:, 2]
-    controls = (8 * early[10:] + late[10:]) / 20
-    assert row["effect"] == pytest.approx((early[:8].sum() + late[8] - controls.sum()) / 9)
-    variance = 8 * early[:8].var(ddof=1) + late[8] ** 2 / 2 + 20 * controls.var(ddof=1)
-    assert row["se"] == pytest.approx(np.sqrt(variance) / 9, rel=1e-9)
+
+    def estimate(kept):
+        switch, controls = kept[kept < 9], kept[kept > 9]
+        adopters = [early[i] - early[controls].mean() for i in switch if i < 8]
+        adopters += [late[i] - late[controls].mean() for i in switch if i == 8]
+        return np.mean(adopters)
+
+    everyone = np.arange(len(y))
+    assert row["effect"] == pytest.approx(estimate(everyone))
+    scores = [row["effect"] - estimate(np.delete(everyone, k)) for k in everyone]
+    assert row["se"] == pytest.approx(np.sqrt(np.sum(np.square(scores))), rel=1e-9)
 
     boot, _ = _fit(data, 2, {**est, "n_bootstrap": 1999, "seed": 1})
     rows = boot.path_effects[(0, 1, 1)]["horizons"] if "paths_of_interest" in est else None
@@ -323,19 +352,18 @@ def test_only_the_affected_effects_are_withheld():
     df = min(r.event_study_df[1], r.event_study_df[2])
     assert r.sup_t_bands["crit_value"] == pytest.approx(stats.t.isf(0.05 / 4, df))
     (message,) = _withheld(messages)
-    assert "horizon 3 (" in message and "horizon 1 (" not in message
+    assert "for horizon 3" in message and "horizon 1" not in message
     table = r.to_dataframe(level="event_study")
     assert set(table.attrs["inference_notes"]) == {3}
 
 
-@pytest.mark.parametrize("survey", [False, True])
 @pytest.mark.parametrize("n_bootstrap", [0, 99])
-def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap, survey):
-    """``delta`` is judged on its own variance: horizon 3 has 9% of its weight,
+def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap):
+    """PSUs change within groups. ``delta`` is judged on its own variance: horizon 3 has 9% of its weight,
     and groups alone in their cohort carry 80% of that horizon's variance but
     less than 20% of that of ``delta``."""
-    data = generate_reversible_did_data(n_groups=30, n_periods=6, seed=2).assign(pw=1.0)
-    kwargs = {"survey_design": SurveyDesign(weights="pw", psu="group")} if survey else {}
+    data = generate_reversible_did_data(n_groups=30, n_periods=6, seed=2)
+    data, kwargs = _psus_change(data)
     r, messages = _fit(data, 3, {"n_bootstrap": n_bootstrap, "seed": 1}, **kwargs)
     rows = r.event_study_effects
     assert r.att == pytest.approx(
@@ -343,8 +371,7 @@ def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap
     )
     assert r.se > 0 and np.isfinite([r.p_value, *r.conf_int]).all()
     assert rows[1]["se"] > 0 and rows[2]["se"] > 0
-    reason = PSU_REASON if survey else REASON
-    assert np.isfinite(rows[3]["effect"]) and reason in rows[3]["inference_note"]
+    assert np.isfinite(rows[3]["effect"]) and SHARE_REASON in rows[3]["inference_note"]
     assert_nan_inference(rows[3])
     assert_nan_inference(r.normalized_effects[3])
     assert r.normalized_effects[1]["se"] > 0
@@ -357,7 +384,8 @@ def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap
     assert "horizon 3 (80%)" in named and "delta" not in named
     rule = (
         "A normalized effect has no standard error when its horizon has none, a cumulated "
-        "trends_linear effect when any of its components has none. The cost-benefit delta and "
+        "trends_linear effect when any of its components has none, unless its own comes from "
+        "leaving out one sampling unit at a time. The cost-benefit delta and "
         "the effects by path are judged on their own variance."
     )
     text = _flat(r.summary())
@@ -365,12 +393,7 @@ def test_delta_keeps_its_standard_error_when_a_late_horizon_has_none(n_bootstrap
     assert (
         "The cost-benefit delta has a standard error although it includes horizon 3 "
         "(8.5% of the weights) without one. It passed the 20% check on the part that comes from "
-        + (
-            "cohorts that lie in a single survey PSU. "
-            if survey
-            else "groups that are the only one of their cohort to contribute. "
-        )
-        + "The check takes all groups as equally variable and does not count the covariance of "
+        "cohorts that lie in a single survey PSU. The check takes all groups as equally variable and does not count the covariance of "
         "this part with the rest, so the share of the full variance can be above 20%."
     ) in text
 
@@ -383,14 +406,13 @@ def _lone_late_horizon(n_early, seed=0):
     return data[(data["group"] >= n_early) | (data["period"] < 3)]
 
 
-@pytest.mark.parametrize("survey", [False, True])
 @pytest.mark.parametrize("n_bootstrap", [0, 99])
-def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_bootstrap, survey):
-    """The centered scores of horizon 2 are zero: it adds nothing to the score
+def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_bootstrap):
+    """PSUs change within groups. The centered scores of horizon 2 are zero: it adds nothing to the score
     of ``delta`` and counts in its share, 13% with 20 early switchers."""
-    kwargs = {"survey_design": SurveyDesign(weights="pw", psu="group")} if survey else {}
+    data, kwargs = _psus_change(_lone_late_horizon(20))
     est = {"n_bootstrap": n_bootstrap, "seed": 1}
-    r, messages = _fit(_lone_late_horizon(20), 2, est, **kwargs)
+    r, messages = _fit(data, 2, est, **kwargs)
     rows = r.event_study_effects
     assert_nan_inference(rows[2])
     assert "horizon 2 (100%)" in _withheld(messages)[0] and "delta" not in r.inference_notes
@@ -399,7 +421,7 @@ def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_boots
     assert "it includes horizon 2 (4.5% of the weights) without one" in _flat(r.summary())
 
     # With 3 early switchers the lone groups carry more than 20% of delta.
-    r, messages = _fit(_lone_late_horizon(3), 2, est, **kwargs)
+    r, messages = _fit(_psus_change(_lone_late_horizon(3))[0], 2, est, **kwargs)
     assert np.isfinite(r.att) and np.isnan([r.se, r.p_value, *r.conf_int]).all()
     assert "the cost-benefit delta" in r.inference_notes
     assert not any("combined influence function is zero" in m for m in messages)
@@ -409,17 +431,18 @@ def test_delta_keeps_its_standard_error_next_to_a_horizon_of_lone_groups(n_boots
 @pytest.mark.parametrize("design", ["census", "certainty", "remove", "adjust"])
 @pytest.mark.parametrize("placebo", [True, False])
 def test_delta_next_to_lone_groups_without_design_variance(design, n_bootstrap, placebo):
-    """The two groups of horizon 2 in strata of their own: a full census, or
-    one PSU each. Its scores are zero whatever variance the design gives them."""
-    data = _lone_late_horizon(20)
+    """PSUs change within groups. The PSUs of the two groups of horizon 2 in strata
+    of their own: a full census, or one PSU each. Its scores are zero whatever
+    variance the design gives them."""
+    data, _ = _psus_change(_lone_late_horizon(20))
     late = data["group"] >= 40
     if design == "census":
-        data = data.assign(stratum=late.astype(int), fpc=np.where(late, 2.0, 1e6))
+        data = data.assign(stratum=late.astype(int), fpc=np.where(late, 4.0, 1e6))
         kwargs = {"strata": "stratum", "fpc": "fpc"}
     else:
-        data = data.assign(stratum=np.where(late, data["group"] - 39, 0))
+        data = data.assign(stratum=np.where(late, data["psu"] - 79, 0))
         kwargs = {"strata": "stratum", "lonely_psu": design}
-    survey = SurveyDesign(weights="pw", psu="group", **kwargs)
+    survey = SurveyDesign(weights="pw", psu="psu", **kwargs)
     est = {"n_bootstrap": n_bootstrap, "seed": 1, "placebo": placebo}
     r, _ = _fit(data, 2, est, survey_design=survey)
     assert_nan_inference(r.event_study_effects[2])
@@ -456,7 +479,8 @@ def test_delta_from_running_sums_equals_the_sum_over_horizons(monkeypatch, trend
             super().add(name, coef, cohorts)
 
     monkeypatch.setattr(dcdh, "_KeptEffects", Recorded)
-    data = _reversible(60, 6, 5)
+    # No cohort of one group with 400 groups; with 60, some state sets are small.
+    data = _reversible(60 if trends_nonparam else 400, 6, 5)
     kwargs = {"survey_design": SurveyDesign(weights="pw", psu="psu")} if survey else {}
     r, _ = _fit(data, 3, trends_nonparam=trends_nonparam, **kwargs)
     (kept,) = seen
@@ -466,45 +490,18 @@ def test_delta_from_running_sums_equals_the_sum_over_horizons(monkeypatch, trend
     unit = (np.arange(n_groups) // 2 if survey else np.arange(n_groups))[:, None]
     df = dcdh._satterthwaite_df(kept.every, unit)
     assert dcdh._satterthwaite_df(kept.layers(), unit) == pytest.approx(df, rel=1e-9)
-    if not survey:
+    if not (survey or trends_nonparam):
         assert r._overall_df == pytest.approx(df, rel=1e-9)
     for total, omitted in ((kept.lost, True), (kept.rest, False)):
         expected = sum(c * (m.omitted == omitted)[:, None] for c, m in kept.every)
         np.testing.assert_allclose(total, expected, atol=1e-12)
 
 
-@pytest.mark.parametrize(
-    "paths, leaves, share",
-    [
-        ({"1122": 20, "1100": 70, "1111": 2, "0011": 50, "0000": 50}, range(20, 91), "19%"),
-        ({"0011": 4, "0000": 2, "1122": 9, "1111": 18}, [4], "21%"),
-    ],
-)
-def test_share_of_delta_leaves_out_the_covariance_of_its_parts(paths, leaves, share):
-    """A comparison group that is alone in its cohort at horizon 2 only is in
-    both parts of the variance of ``delta``. The documented share is that of the
-    sum of the two parts: 800 of 800 + 3360 in the first panel."""
-    data = _panel(paths)
-    data = data[~(data["group"].isin(leaves) & (data["period"] == 3))]
-    r, messages = _fit(data, 2, {"placebo": False})
-    assert_nan_inference(r.event_study_effects[2])
-    if share == "19%":
-        assert r.se > 0 and "delta" not in r.inference_notes
-        # With the covariance it is 25% (800 of 3160): the summary must not
-        # promise at most 20% of the full variance.
-        text = _flat(r.summary())
-        assert "It passed the 20% check" in text and "at most 20%" not in text
-        assert "the share of the full variance can be above 20%" in text
-        assert "without the covariance between the parts" in _withheld(messages)[0]
-    else:
-        assert np.isnan(r.se)
-        assert f"the cost-benefit delta ({share})" in _withheld(messages)[0]
-
-
 def test_share_of_a_horizon_in_delta_does_not_depend_on_the_dose_unit():
     data = generate_reversible_did_data(n_groups=30, n_periods=6, seed=2)
-    r, _ = _fit(data, 3)
-    in_cents, _ = _fit(data.assign(treatment=data["treatment"] / 100), 3)
+    data, design = _psus_change(data)
+    r, _ = _fit(data, 3, **design)
+    in_cents, _ = _fit(data.assign(treatment=data["treatment"] / 100), 3, **design)
     weights = [x.cost_benefit_delta["weights"][3] for x in (r, in_cents)]
     assert weights[1] == pytest.approx(100 * weights[0])
     for x in (r, in_cents):
@@ -608,12 +605,11 @@ def test_honest_did_says_why_it_cannot_run(withheld_fit):
         compute_honest_did(r)
 
 
-@pytest.mark.parametrize("survey", [False, True])
-def test_honest_did_says_why_a_horizon_that_it_needs_is_missing(survey):
+def test_honest_did_says_why_a_horizon_that_it_needs_is_missing():
     """Horizon 2 has a standard error, but HonestDiD needs horizon 1."""
-    data = generate_reversible_did_data(n_groups=20, n_periods=8, seed=2).assign(pw=1.0)
-    kwargs = {"survey_design": SurveyDesign(weights="pw", psu="group")} if survey else {}
-    r, _ = _fit(data, 3, **kwargs)
+    data = generate_reversible_did_data(n_groups=20, n_periods=8, seed=2)
+    data, design = _psus_change(data)
+    r, _ = _fit(data, 3, **design)
     assert r.event_study_effects[2]["se"] > 0
     reason = r.event_study_effects[1]["inference_note"]
     with pytest.raises(ValueError, match="requires horizon 1") as error:
@@ -623,7 +619,9 @@ def test_honest_did_says_why_a_horizon_that_it_needs_is_missing(survey):
 
 def test_honest_did_names_the_horizons_behind_one_without_a_standard_error():
     """Horizons 2 and 4 and lag 2 have none, so horizon 3 and lag 3 go as well."""
-    r, _ = _fit(generate_reversible_did_data(n_groups=20, n_periods=8, seed=1), 4)
+    data = generate_reversible_did_data(n_groups=20, n_periods=8, seed=1)
+    data, design = _psus_change(data)
+    r, _ = _fit(data, 4, **design)
     kept = {h for h, row in r.event_study_effects.items() if np.isfinite(row["se"])}
     assert kept == {1, 3}
     with pytest.warns(UserWarning) as caught:
@@ -687,13 +685,14 @@ def test_cumulated_effect_names_the_component_that_is_withheld():
     """The components of a cumulated effect average over the switchers of its
     last horizon. One of them can be withheld there although the same horizon
     over all its switchers has a standard error; the row says so."""
-    r, messages = _fit(_reversible(30, 8, seed=12), L_max=3, trends_linear=True)
+    data, design = _psus_change(_reversible(20, 8, seed=4))
+    r, messages = _fit(data, L_max=3, trends_linear=True, **design)
     assert all(row["se"] > 0 for row in r.event_study_effects.values())
     row = r.linear_trends_effects[3]
     assert np.isfinite(row["effect"])
     assert_nan_inference(row)
-    part = "horizon 1 over the switchers of horizon 3"
-    assert f"{part}: " in row["inference_note"] and REASON in row["inference_note"]
+    part = "horizon 2 over the switchers of horizon 3"
+    assert f"{part}: " in row["inference_note"] and SHARE_REASON in row["inference_note"]
     assert part in r.inference_notes and part in _withheld(messages)[0]
     table = r.to_dataframe("linear_trends").set_index("horizon")
     assert table.loc[3, "inference_note"] == row["inference_note"]
@@ -717,7 +716,7 @@ def test_every_missing_standard_error_is_explained(option):
     the tables and in the warning, and a row with one has no such note."""
     n_missing = 0
     for seed, by_path, n_bootstrap, survey in itertools.product(
-        (3, 12, 23), (None, 3), (0, 19), (False, True)
+        (3, 12, 23), (None, 3), (0, 19), (None, "stay", "change")
     ):
         if by_path and n_bootstrap and survey:
             continue  # not supported
@@ -725,8 +724,11 @@ def test_every_missing_standard_error_is_explained(option):
         rng = np.random.default_rng(seed)
         data["x"], data["h"] = rng.normal(size=len(data)), rng.normal(size=30)[data["group"]]
         kwargs = dict(OPTIONS[option])
-        if survey:
+        if survey == "stay":
             kwargs["survey_design"] = SurveyDesign(weights="pw", psu="psu")
+        elif survey:
+            data, design = _psus_change(data)
+            kwargs.update(design)
         est = {
             "by_path": by_path,
             "n_bootstrap": n_bootstrap,

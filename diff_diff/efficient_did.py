@@ -1527,6 +1527,7 @@ class EfficientDiD(EfficientDiDBootstrapMixin, _EfficientAggregationMixin, BaseE
                 cluster_indices=unit_cluster_indices,
                 resolved_survey=self._unit_resolved_survey,
                 unit_level_weights=self._unit_level_weights,
+                time_periods=time_periods,
             )
             # Update estimates with bootstrap inference
             overall_se = bootstrap_results.overall_att_se

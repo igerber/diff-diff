@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
+from diff_diff.aggregation import balanced_cohorts
 from diff_diff.bootstrap_chunking import (
     ReplayableWeightStream,
     compute_block_size,
@@ -127,6 +128,7 @@ class EfficientDiDBootstrapMixin:
         resolved_survey: Optional["ResolvedSurveyDesign"] = None,
         unit_level_weights: Optional[np.ndarray] = None,
         *,
+        time_periods: List[Any],
         _replay_bitgen_state: Optional[Dict[str, Any]] = None,
     ) -> EDiDBootstrapResults:
         """Run multiplier bootstrap on stored EIF values.
@@ -218,6 +220,7 @@ class EfficientDiDBootstrapMixin:
                     balance_e,
                     treatment_groups,
                     cohort_fractions,
+                    time_periods,
                 )
                 # No weights are ever generated on this path, so the
                 # artifact is backend-independent: the replay re-runs the
@@ -355,7 +358,7 @@ class EfficientDiDBootstrapMixin:
         event_study_info = None
         if aggregate in ("event_study", "all"):
             event_study_info = self._prepare_es_agg_boot(
-                gt_pairs, original_atts, cohort_fractions, balance_e
+                gt_pairs, original_atts, cohort_fractions, balance_e, time_periods
             )
         horizons = list(event_study_info or {})
 
@@ -498,6 +501,7 @@ class EfficientDiDBootstrapMixin:
         original_atts: np.ndarray,
         cohort_fractions: Dict[float, float],
         balance_e: Optional[int],
+        time_periods: List[Any],
     ) -> Dict[int, Dict[str, Any]]:
         """Prepare event-study aggregation info for bootstrap.
 
@@ -518,11 +522,9 @@ class EfficientDiDBootstrapMixin:
             effects_by_e[e].append((j, original_atts[j], cohort_fractions.get(g, 0.0)))
 
         if balance_e is not None:
-            groups_at_e = {
-                gt_pairs[j][0]
-                for j, (g, t) in enumerate(gt_pairs)
-                if int(t - g) == balance_e and np.isfinite(original_atts[j])
-            }
+            groups_at_e = balanced_cohorts(
+                dict(zip(gt_pairs, original_atts)), balance_e, time_periods, truncate=True
+            )
             balanced: Dict[int, List[Tuple[int, float, float]]] = {}
             for j, (g, t) in enumerate(gt_pairs):
                 if g in groups_at_e:
@@ -588,6 +590,7 @@ class EfficientDiDBootstrapMixin:
         balance_e: Optional[int],
         treatment_groups: List[Any],
         cohort_fractions: Dict[float, float],
+        time_periods: List[Any],
     ) -> EDiDBootstrapResults:
         """Return an all-NaN ``EDiDBootstrapResults`` for degenerate bootstrap.
 
@@ -617,7 +620,7 @@ class EfficientDiDBootstrapMixin:
         es_ses = es_cis = es_pvs = None
         if aggregate in ("event_study", "all"):
             es_info = self._prepare_es_agg_boot(
-                gt_pairs, original_atts, cohort_fractions, balance_e
+                gt_pairs, original_atts, cohort_fractions, balance_e, time_periods
             )
             if es_info:
                 es_ses = {e: np.nan for e in es_info.keys()}

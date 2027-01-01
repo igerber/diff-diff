@@ -47,7 +47,7 @@ callable metrics.
 from __future__ import annotations
 
 import warnings
-from typing import Any, Callable, Literal, Optional, Union, cast
+from typing import Any, Callable, Literal, Optional, Sequence, Union, cast
 
 import numpy as np
 
@@ -450,6 +450,23 @@ def _serial_bartlett_kernel_matrix(t_codes: np.ndarray, L: int) -> np.ndarray:
 
 # A negative eigenvalue or variance within this share of the largest eigenvalue is rounding
 _NEGATIVE_EIGENVALUE_RTOL = 1e-12
+
+
+_NEGATIVE_VARIANCE_REASON = "its estimated variance is negative"
+
+
+def _warn_negative_variance(estimator: str, names: Sequence[str]) -> None:
+    from diff_diff.utils import stacklevel_outside_package
+
+    shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    warnings.warn(
+        f"{estimator}: the estimated variance of {shown} is negative, which a Conley kernel can "
+        "give. There is no valid standard error, so the standard error, t-statistic, p-value and "
+        "confidence interval are NaN; the estimates are unaffected. Consider another "
+        "conley_cutoff_km or conley_kernel.",
+        UserWarning,
+        stacklevel=stacklevel_outside_package(),
+    )
 
 
 def _validate_meat_psd(

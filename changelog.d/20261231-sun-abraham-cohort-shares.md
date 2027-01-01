@@ -1,7 +1,7 @@
 ### Fixed
 - **`SunAbraham(vcov_type="conley")`: a negative variance of an average now gives NaN** with a
-  warning that names the average, instead of a standard error of 0. Cohort-level standard errors
-  and `cohort_shares="fixed"` keep the 0.
+  warning that names the average, instead of a standard error of 0. The averages with
+  `cohort_shares="fixed"` keep the 0.
 - **`SunAbraham`: the standard errors now include the sampling variance of the cohort shares.** The
   event-study rows and the overall ATT average cohort effects with weights estimated from the
   sample. The analytical and survey standard errors treated these weights as known. In
