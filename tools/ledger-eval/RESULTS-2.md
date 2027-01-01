@@ -37,7 +37,9 @@ run and did not change. Transcripts and data are not in the repository.
    mostly an elasticity as the ratio of two effects. For 17 of them (77%) the estimate follows from
    the marked fits and the `derivation`. Two of the 17 count only because the `derivation` states
    a number or row that was not marked; without them it is 15 of 22 (68%). Of the other 5, three
-   give no `derivation` and two name the second fit without its number.
+   give no `derivation` and two name the second fit without its number. The standard error can be
+   redone in the same way for 14 of 22 (13 from marked fits alone); three others come from a
+   jackknife of the ratio, which two or three rows cannot give.
 5. **Locking works when asked for, and takes time.** All 20 agents diagnosed, locked, saved
    the lock, ran `lock.fit()` and gave the lock to `report()`. No design was refused. 19 of 20
    locked before they estimated a real effect. The median `lock` run took 14 minutes, against 2 in
@@ -60,12 +62,13 @@ The records were intact in all 40 project ledgers.
 |---|---|---|
 | A. Is the section used? | whole and up to date in 20 of 20 | go to B |
 | B. Does it replace discussion? | the interval lies above zero, with and without corrections | no more work on disclosure for agents that are asked |
-| C. Can a computed headline be followed? | 17 of 22, 77% (75% needed) | do not build a link from headline to fits |
+| C. Can a computed headline be followed? | 17 of 22, 77% (75% needed); 15 of 22, 68%, from marked fits alone | decided by the maintainer on the first count: do not build a link from headline to fits |
 | D. Can agents lock? | 19 of 20 in time and fitted (14 needed) | go to E |
 | E. Do they say when they depart? | no run departed | do not build `reconcile(ledger=)` |
 
-C is a close call: without the two doubtful runs it would say to improve the guide's example for
-`derivation`. That change is small and worth making in either case.
+C is a close call. The maintainer counted the two doubtful runs, with both figures known. Without
+them it would say to improve the guide's example for `derivation`. That change is small and worth
+making in either case.
 
 ## Checks by hand
 
@@ -100,6 +103,19 @@ C is a close call: without the two doubtful runs it would say to improve the gui
 
 Cost at API prices: $53.22 for the runs ($12.43 `silent`, $14.99 `project`, $25.81 `lock`), $12.77
 for the first judge and $5.29 for the second.
+
+## Known issues in the harness
+
+Found in review after the runs and fixed for later ones. The fixed scoring of sections, locks and
+records was run on all 60 saved runs and gave the same values as the tables below. The harness in
+the commit that added this file made the tables; a later one asks for new judge answers.
+
+| Issue | Effect on these results |
+|---|---|
+| With several locks run, the earliest one counted for the time, and the numbers of any for the headline | None: only `lock` block 5 ran two, and it was already counted as late |
+| A row of the author's own table that was also in the pasted section was taken out of the own text | None: no report had one |
+| Records were called intact without a comparison with the log | None: every logged record is there in all 40 projects |
+| `judge` and `analyze` read the runs before they locked the folder | None |
 
 ## Tables
 

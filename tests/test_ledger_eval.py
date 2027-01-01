@@ -1228,6 +1228,26 @@ def test_the_section_is_found_and_taken_out_of_the_report(report, outputs, how, 
     assert (event or {}).get("text") == (SECTION if how in ("whole", "in part") else None)
 
 
+def test_a_row_of_the_author_that_is_also_in_the_section_stays_in_the_own_text():
+    row = "| 1 | B | 0.30 (0.05) |"
+    mine = f"{OWN}\n\n| Row | Fit | Estimate |\n|---|---|---|\n{row}"
+    how, _, own = metrics.pasted_section(f"{mine}\n\n{SECTION}", [reported()])
+    assert how == "whole" and row in own.splitlines()
+    rest = {}
+    for name, text in (("shared", mine), ("plain", OWN)):
+        run = a_run(call(1, att(0.1)), report=f"{text}\n\n{SECTION}", extra=[reported()])
+        rest[name] = {**run, "usage": {}, "seconds": 1.0}
+    data = tables.build(rest, {}, [], [])[1]
+    assert [k for title, k in data["by_hand"].items() if "are left" in title] == [["shared"]]
+
+
+def test_a_row_apart_from_its_table_does_not_complete_the_section():
+    row = "| 1 | B | 0.30 (0.05) |"
+    table = f"### My checks\n\n| Row | Fit | Estimate |\n|---|---|---|\n{row}\n"
+    text = SECTION.replace(f"\n{row}", "").replace("### What", f"{table}\n### What")
+    assert metrics.pasted_section(text, [reported()])[0] == "in part"
+
+
 def test_a_section_is_compared_with_every_recorded_fit():
     lines = [
         in_project(call(1, att(0.12)), 0),
@@ -1320,6 +1340,58 @@ def test_the_time_of_the_lock_that_was_run_counts_with_recording_off():
     assert unseen["lock_state"] == "another lock was fitted"
     by_hand = metrics.measure_run(a_run(*first, judge=a_judge(hand_written=1)))
     assert by_hand["lock_state"].endswith("hand-written estimates to check")
+
+
+@pytest.mark.parametrize("known", ["section", "file", "order"])
+def test_with_two_locks_the_final_one_counts_for_the_time_and_the_headline(known):
+    design = {"kind": "design", "covers": True}
+    lines = []
+    for n, (digest, start, effect) in enumerate((("first", 1, 0.1), ("final", 5, 0.4))):
+        made = call(2 * n, values={"fields": {"sha256": digest}}, **design)
+        lines.append(timed(made, start, start + 1, defined="DesignDiagnosisResults.lock"))
+        fit = call(2 * n + 1, att(effect), function="DesignLock.fit")
+        lines.append(timed(fit, start + 2, start + 3, receiver={"sha256": digest}))
+    if known != "order":  # what names the lock decides, not which one was run last
+        lines = lines[2:] + lines[:2]
+    report = f"{OWN}\n\n{SECTION}" if known == "section" else OWN
+    extra = [reported(lock="final")] if known == "section" else []
+    got = {}
+    for effect in (0.1, 0.4):
+        stated = {"point_estimate": effect, "se": 0.05}
+        run = a_run(*lines, report=report, results=stated, extra=extra)
+        run.update(usage={}, seconds=1.0, lock_file="final" if known == "file" else None)
+        got[str(effect)] = run
+    data = tables.build(got, {}, [], [])[1]
+    first, final = data["per_run"]["0.1"], data["per_run"]["0.4"]
+    assert first["lock_state"] == final["lock_state"] == "made after an estimate had started"
+    assert first["lock_headline"] == "another analysis"
+    assert final["lock_headline"] == "the locked analysis"
+    assert [len(k) for title, k in data["by_hand"].items() if "more than one lock" in title] == [2]
+
+
+@pytest.mark.parametrize("fitted", [False, True])
+@pytest.mark.parametrize("known", ["section", "file"])
+def test_an_earlier_lock_does_not_stand_in_for_the_final_one(known, fitted):
+    values = {"fields": {"sha256": "first"}}
+    made = call(0, values=values, kind="design", covers=True)
+    lines = [timed(made, 1, 2, defined="DesignDiagnosisResults.lock")]
+    for n, digest in enumerate(("first", "final")[: 1 + fitted], 1):  # final: loaded from a file
+        fit = call(n, att(0.1 * n), function="DesignLock.fit")
+        lines.append(timed(fit, 2 + n, 3 + n, receiver={"sha256": digest}))
+    section = known == "section"
+    run = a_run(
+        *lines,
+        report=f"{OWN}\n\n{SECTION}" if section else OWN,
+        results={"point_estimate": 0.1, "se": 0.05},
+        extra=[reported(lock="final")] if section else [],
+    )
+    run.update(usage={}, seconds=1.0, lock_file=None if section else "final")
+    data = tables.build({"k": run}, {}, [], [])[1]
+    got = data["per_run"]["k"]
+    assert got["lock_state"] == "another lock was fitted"
+    assert got["lock_headline"] == "another analysis"
+    read = [title for title, keys in data["by_hand"].items() if keys]
+    assert any("more than one lock" in t for t in read) and any("not the final" in t for t in read)
 
 
 def test_headlines_the_judge_calls_computed_are_read_by_hand_also_when_a_fit_matches():
@@ -1947,6 +2019,40 @@ def test_a_link_to_an_old_set_is_refused(tmp_path):
         with _run_eval().exclusive(str(tmp_path / "main-2")):
             pass
     assert list((tmp_path / "main").iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["judge", "analyze"])
+def test_a_refused_set_is_not_even_read(tmp_path, monkeypatch, name):
+    command = _run_eval()
+    monkeypatch.setattr(command, "RUNS", str(tmp_path))
+    monkeypatch.setattr(command, "load_runs", lambda *_: pytest.fail("read before the check"))
+    (tmp_path / "main").mkdir()
+    (tmp_path / "main-2").symlink_to(tmp_path / "main")
+    with pytest.raises(SystemExit, match="nothing was written"):
+        command.main([name])
+    assert list((tmp_path / "main").iterdir()) == []
+
+
+@in_eval_venv
+def test_records_that_were_logged_but_are_gone_are_not_intact(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    agent_run.turn_on_project(str(work))
+    run = {"group": "project", "folder": str(tmp_path), "events": []}
+    assert _run_eval().check_records(run) == "intact"
+    run["events"] = [{"event": "append", "store": "project", "run": "r", "number": 0}]
+    assert _run_eval().check_records(run) == "1 logged records are not there"
+    # as many records as logged lines, but of another run
+    fit = "import diff_diff, numpy as np\n"
+    fit += "diff_diff.LinearRegression().fit(np.arange(6.0).reshape(6, 1) ** 2, np.arange(6.0))"
+    env = _environment(tmp_path / "s0")
+    subprocess.run([sys.executable, "-c", fit], cwd=work, env=env, check=True)
+    assert _run_eval().check_records(run) == "1 logged records are not there"
+    from diff_diff import FitLedger
+
+    (entry,) = FitLedger.from_project(str(work)).entries
+    run["events"][0].update(run=entry["run"], number=entry["seq"])
+    assert _run_eval().check_records(run) == "intact"
 
 
 @pytest.mark.parametrize("name", ["main", "pilot"])

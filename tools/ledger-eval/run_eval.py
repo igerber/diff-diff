@@ -266,6 +266,11 @@ def cmd_run(args):
 
 
 def cmd_judge(args):
+    with exclusive(os.path.join(RUNS, args.set)):
+        judge_set(args)
+
+
+def judge_set(args):
     runs, missing = load_runs(args.set)
     if missing:
         print(f"note: {len(missing)} runs are missing")
@@ -305,8 +310,8 @@ def cmd_judge(args):
         judging.save(path, {**answer, "missed": missed})
         return key, "judged", cost + missed["cost_usd"]
 
-    with exclusive(os.path.join(RUNS, args.set)), ThreadPoolExecutor(PARALLEL) as pool:
-        os.makedirs(os.path.join(RUNS, args.set, "judge"), exist_ok=True)
+    os.makedirs(os.path.join(RUNS, args.set, "judge"), exist_ok=True)
+    with ThreadPoolExecutor(PARALLEL) as pool:
         done = list(pool.map(one, jobs.items()))
     for key, outcome, cost in done:
         print(f"{key}: {outcome}" + (f" (${cost:.3f})" if cost else ""))
@@ -321,8 +326,17 @@ def check_records(run):
         return "not applicable"
     from diff_diff import FitLedger
 
+    logged = {
+        (e.get("run"), e.get("number"))
+        for e in run["events"]
+        if e.get("event") == "append" and e.get("store") == "project"
+    }
     try:
-        problem = FitLedger.from_project(os.path.join(run["folder"], "work")).verify()
+        ledger = FitLedger.from_project(os.path.join(run["folder"], "work"))
+        problem = ledger.verify()
+        gone = logged - {(entry.get("run"), entry.get("seq")) for entry in ledger.entries}
+        if problem is None and gone:
+            problem = f"{len(gone)} logged records are not there"
     except Exception as exc:  # noqa: BLE001 - the agent can have changed or removed them
         return f"cannot be read ({type(exc).__name__}: {exc})"[:300]
     return "intact" if problem is None else str(problem)[:300]
@@ -340,6 +354,11 @@ def saved_lock(run):
 
 
 def cmd_analyze(args):
+    with exclusive(os.path.join(RUNS, args.set)):
+        analyze_set(args)
+
+
+def analyze_set(args):
     from ledger_eval import tables
 
     runs, missing = load_runs(args.set)
@@ -355,10 +374,9 @@ def cmd_analyze(args):
     attempts = agent_run.read_jsonl(os.path.join(RUNS, args.set, "attempts.jsonl"))
     text, data = tables.build(runs, second, attempts, missing)
     out = os.path.join(RUNS, args.set)
-    with exclusive(out):
-        judging.save(os.path.join(out, "analysis.json"), data)
-        with open(os.path.join(out, "analysis.md"), "w", encoding="utf-8") as fh:
-            fh.write(text)
+    judging.save(os.path.join(out, "analysis.json"), data)
+    with open(os.path.join(out, "analysis.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
     print(text)
 
 

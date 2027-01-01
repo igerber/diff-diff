@@ -101,4 +101,11 @@ groups by about 30.
 
 ## Changes after the first counted run
 
-None. `RESULTS-2.md` marks the checks that were added after the results were known.
+None for these runs; `RESULTS-2.md` marks the checks that were added after the results were known.
+For later runs:
+
+- One lock counts for the time and the headline: the one in the report's section, else the saved
+  one, else the last one run. If more than one was run, saved or reported, a person reads the run.
+- A row in the author's own text that is also in the pasted section stays there. A person reads
+  such a report. A table of the section with text of the author inside it is not whole.
+- Records are intact only if every logged one is there.
