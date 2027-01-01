@@ -194,16 +194,18 @@ def first_stage_coefficients(
 
     ``solve_ols`` refuses more columns than rows before it reduces the rank. The columns
     that the effects absorb are zero, so they are left out first if there are too many.
+    Rows of weight zero do not count: a column that only they move is left out as well.
     Too many others are still refused, and so is any absorbed one under ``"error"``.
     """
     kept = np.ones(demeaned.shape[1], dtype=bool)
     if demeaned.shape[0] < demeaned.shape[1] and rank_deficient_action != "error":
-        kept = demeaned.any(axis=0)
+        kept = (demeaned if weights is None else demeaned[weights > 0]).any(axis=0)
         if not kept.all() and rank_deficient_action == "warn":
             dropped = _format_dropped_columns(np.flatnonzero(~kept), names)
             warnings.warn(
                 f"Rank-deficient design matrix: dropping {np.sum(~kept)} of {len(kept)} "
-                f"columns ({dropped}), which unit and time effects explain. "
+                f"columns ({dropped}), which do not vary in the untreated rows net of "
+                "unit and time effects. "
                 "Coefficients for these columns are set to NA.",
                 UserWarning,
                 stacklevel=3,
@@ -211,7 +213,7 @@ def first_stage_coefficients(
     coefficients = np.full(len(kept), np.nan)
     if kept.any():
         coefficients[kept] = solve_ols(
-            demeaned[:, kept],
+            demeaned if kept.all() else demeaned[:, kept],
             outcome,
             return_vcov=False,
             rank_deficient_action=rank_deficient_action,

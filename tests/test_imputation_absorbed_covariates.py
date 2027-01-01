@@ -795,3 +795,20 @@ class TestMoreCovariatesThanUntreatedRows:
         d[varying] = np.random.default_rng(2).normal(size=(18, 13))
         with pytest.raises(ValueError, match="Fewer observations"):
             self._fit(estimator, d, [*varying, *traits])
+
+    def test_rows_of_weight_zero_do_not_count(self, estimator):
+        # Unit 6 is outside the domain (weight 0), and only it moves the extra covariates.
+        d, _ = self._panel(0)
+        extra = d[d["unit"] == 5].assign(unit=6)
+        d = pd.concat([d.assign(w=1.0 + d["unit"] % 2), extra.assign(w=0.0)], ignore_index=True)
+        names = [f"only_{j}" for j in range(16)]
+        d[names] = np.random.default_rng(3).normal(size=(21, 16)) * (d[["unit"]] == 6).to_numpy()
+        design = SurveyDesign(weights="w", psu="unit")
+        fits = [
+            estimator(rank_deficient_action="silent").fit(
+                d, "y", "unit", "year", "g", covariates=covariates, survey_design=design
+            )
+            for covariates in (["x"], ["x", *names])
+        ]
+        assert fits[1].att == pytest.approx(fits[0].att, rel=1e-10)
+        assert fits[1].se == pytest.approx(fits[0].se, rel=1e-10) and fits[1].se > 0
