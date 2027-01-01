@@ -817,7 +817,7 @@ class TestCallawaySantAnnaCovariates:
         assert np.isfinite(results.att)
 
     def test_missing_values_in_covariates_warning(self):
-        """Test that missing values trigger fallback warning."""
+        """Cells that need a missing covariate are NaN; the others keep the adjustment."""
         data = generate_staggered_data_with_covariates(seed=42)
 
         # Introduce NaN in covariate
@@ -825,7 +825,6 @@ class TestCallawaySantAnnaCovariates:
 
         cs = CallawaySantAnna()
 
-        # Should warn about missing values and fall back to unconditional
         with pytest.warns(UserWarning, match="Missing values in covariates"):
             results = cs.fit(
                 data,
@@ -836,8 +835,23 @@ class TestCallawaySantAnnaCovariates:
                 covariates=["x1", "x2"],
             )
 
-        # Should still produce valid results (using unconditional estimation)
-        assert results.att is not None
+        # Every cell based on period 2 is empty, the others equal the complete fit.
+        complete = cs.fit(
+            generate_staggered_data_with_covariates(seed=42),
+            outcome="outcome",
+            unit="unit",
+            time="time",
+            first_treat="first_treat",
+            covariates=["x1", "x2"],
+        )
+        n_empty = 0
+        for (g, t), cell in results.group_time_effects.items():
+            if (g if t >= g else t) - 1 == 2:
+                n_empty += 1
+                assert np.isnan(cell["effect"]) and cell["skip_reason"] == "zero_treated_control"
+            else:
+                assert cell["effect"] == complete.group_time_effects[(g, t)]["effect"]
+        assert 0 < n_empty < len(results.group_time_effects)
         assert results.se > 0
 
     def test_dr_covariates_not_yet_treated(self):
