@@ -349,17 +349,12 @@ def test_dcdh_key_column_used_as_covariate_keeps_its_labels(key, weighted, offse
 
 
 @pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
-@pytest.mark.parametrize("storage", ["dictionary", "null"])
-def test_cs_cross_section_arrow_dictionary_and_null(method, storage):
+def test_cs_cross_section_arrow_dictionary(method):
     pa = pytest.importorskip("pyarrow")
     d = _panel().assign(x2=lambda z: z["x2"].astype(float))
     d["unit"] = np.arange(len(d))
-    if storage == "dictionary":
-        dense = d.assign(x1=np.round(d["x1"]).astype(np.int64))
-        values = pa.array(dense["x1"].to_numpy()).dictionary_encode()
-    else:
-        dense = d.assign(x1=np.nan)
-        values = pa.nulls(len(d))
+    dense = d.assign(x1=np.round(d["x1"]).astype(np.int64))
+    values = pa.array(dense["x1"].to_numpy()).dictionary_encode()
     stored = d.assign(x1=pd.Series(pd.arrays.ArrowExtensionArray(values), index=d.index))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -371,6 +366,22 @@ def test_cs_cross_section_arrow_dictionary_and_null(method, storage):
         )
     assert np.isfinite(_att_se(ref)).all()
     np.testing.assert_allclose(_att_se(res), _att_se(ref), rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("method", ["reg", "ipw", "dr"])
+@pytest.mark.parametrize("storage", ["float", "arrow null"])
+def test_cs_cross_section_covariate_without_any_value_is_refused(method, storage):
+    d = _panel()
+    d["unit"] = np.arange(len(d))
+    if storage == "float":
+        d["x1"] = np.nan
+    else:
+        pa = pytest.importorskip("pyarrow")
+        d["x1"] = pd.Series(pd.arrays.ArrowExtensionArray(pa.nulls(len(d))), index=d.index)
+    with pytest.raises(ValueError, match="no row has a value in every covariate.*'x1'"):
+        CallawaySantAnna(panel=False, estimation_method=method).fit(
+            d, covariates=["x1", "x2"], **FT
+        )
 
 
 def test_covariate_matrix_arrow_dictionary_and_null():
