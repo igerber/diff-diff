@@ -426,7 +426,7 @@ class TestNothingElseChanges:
         data["w"] = 1.0
         reps = []
         for r in range(6):
-            data[f"r{r}"] = 1.1
+            data[f"r{r}"] = 1.1 if r % 2 else 0.9  # 1 on average: no rescaling
             reps.append(f"r{r}")
         design = dd.SurveyDesign(
             weights="w", replicate_weights=reps, replicate_method="JK1", mse=True

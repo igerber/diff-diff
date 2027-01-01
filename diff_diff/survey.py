@@ -2876,28 +2876,20 @@ def compute_replicate_vcov(
 
 
 def _contributing_replicates(resolved: "ResolvedSurveyDesign") -> np.ndarray:
-    """Replicate columns that enter the variance: positive weight and positive scale."""
-    rep = resolved.replicate_weights
-    assert rep is not None
-    has_weight = resolved.weights > 0
-    all_pos = bool(has_weight.all())
-    R = resolved.n_replicates
-    if all_pos:
-        effective = np.array([bool(np.any(rep[:, j] > 0)) for j in range(R)], dtype=bool)
-    else:
-        effective = np.array([bool(np.any(rep[has_weight, j] > 0)) for j in range(R)], dtype=bool)
-    every = np.ones(R, dtype=bool)
-    factors = _replicate_term_factors(resolved, every, R)
-    return effective & np.all([np.asarray(f) > 0 for f in factors], axis=0)
+    """Replicate columns with a positive variance factor, empty ones included."""
+    every = np.ones(resolved.n_replicates, dtype=bool)
+    factors = _replicate_term_factors(resolved, every, resolved.n_replicates)
+    return np.all([np.asarray(f) > 0 for f in factors], axis=0)
 
 
 def _replicate_scale_of_weights(resolved: "ResolvedSurveyDesign") -> float:
     """The replicates' average total weight relative to the full weights' total.
 
     1 for JK1, JKn and balanced BRR weights on the scale of the full weights,
-    and exactly 1 when the ratio is 1 up to rounding. Only replicates that
-    enter the variance count. Totals, not the units' ratios: a unit of tiny
-    full weight can have a huge one.
+    and exactly 1 when the ratio is 1 up to rounding. Only replicates with a
+    positive variance factor count, also those that give no unit of a domain a
+    weight: without them the average of a balanced design is no longer 1.
+    Totals, not the units' ratios: a unit of tiny full weight can have a huge one.
     """
     rep = resolved.replicate_weights
     assert rep is not None

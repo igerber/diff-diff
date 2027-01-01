@@ -2305,6 +2305,8 @@ class TestJKnZeroScaleCentering:
 
         # Stratum 0 has 3 columns (one dropped), stratum 1 a single column.
         psi, rep = _identity_rep([-1.0, 5.0, 2.0, 7.0], dropped=(1,))
+        # The others take the weight of the empty one: 3 columns of positive scale.
+        psi, rep = psi / 1.5, rep * 1.5
         implicit = _rep_resolved_jkn(rep, rep_strata=[0, 0, 0, 1])
         explicit = _rep_resolved_jkn(rep, rep_strata=[0, 0, 0, 1], rscales=[2 / 3, 2 / 3, 2 / 3, 0])
         v_imp, n_imp = compute_replicate_if_variance(psi, implicit)
@@ -2319,6 +2321,7 @@ class TestJKnZeroScaleCentering:
         from diff_diff.survey import compute_replicate_if_variance
 
         psi, rep = _identity_rep([4.0, 9.0, -1.0, 1.0, 10.0], dropped=(1,))
+        psi, rep = psi * 3 / 4, rep * 4 / 3  # the others take the weight of the empty one
         strata = [0, 0, 1, 1, 2]
         implicit = _rep_resolved_jkn(rep, rep_strata=strata)
         explicit = _rep_resolved_jkn(rep, rep_strata=strata, rscales=[0.5, 0.5, 0.5, 0.5, 0.0])
@@ -2826,8 +2829,7 @@ class TestReplicateIFWeightScaleInvariance:
         base_rep = np.where(np.eye(n) > 0, 0.0, n / (n - 1.0))
         extra = np.full((n, 1), 2.0**60)
         extra[0] = 1.0
-        zero_col = np.zeros((n, 1))
-        rep = np.hstack([base_rep, extra, zero_col])
+        rep = np.hstack([base_rep, extra])
 
         base_res = ResolvedSurveyDesign(
             weights=w,
@@ -2858,10 +2860,10 @@ class TestReplicateIFWeightScaleInvariance:
             replicate_weights=rep,
             replicate_method="JK1",
             fay_rho=0.0,
-            n_replicates=n + 2,
+            n_replicates=n + 1,
             combined_weights=True,
             replicate_scale=(n - 1.0) / n,
-            replicate_rscales=np.concatenate([np.ones(n), [0.0, 1.0]]),
+            replicate_rscales=np.append(np.ones(n), 0.0),
         )
         assert _replicate_scale_of_weights(ext_res) == 1.0
         v_base, _ = compute_replicate_if_variance(psi, base_res)
@@ -3100,3 +3102,51 @@ class TestReplicateIFWeightScaleInvariance:
         assert np.all(np.isfinite(ses[1.0])) and np.all(ses[1.0] > 0)
         for c in (2.0, 0.01):
             np.testing.assert_allclose(ses[c], ses[1.0], rtol=1e-11)
+
+    @pytest.mark.parametrize("mse", [False, True])
+    def test_a_domain_that_empties_a_replicate(self, mse):
+        """Two strata of two PSUs, the domain is one PSU of each: one half-sample has no
+        unit of it. The weights are on the full-weight scale, so the variance stays 0.5."""
+        from scipy.linalg import hadamard
+
+        from diff_diff.survey import compute_replicate_if_variance
+
+        sign = hadamard(4)[:, [1, 1, 2, 2]].T * np.array([1, -1, 1, -1])[:, None]
+        names = [f"r{j}" for j in range(4)]
+        data = pd.DataFrame(1.0 + sign, columns=names).assign(w=1.0, y=[0.0, 9.0, 2.0, 9.0])
+        design = SurveyDesign(weights="w", replicate_weights=names, replicate_method="BRR", mse=mse)
+        domain, domain_data = design.subpopulation(data, np.array([True, False, True, False]))
+        psi = np.array([-0.5, 0.0, 0.5, 0.0])
+        variance, n_valid = compute_replicate_if_variance(psi, domain.resolve(domain_data))
+        assert n_valid == 3
+        assert variance == pytest.approx(0.5, rel=1e-12)
+        whole, _ = compute_replicate_if_variance(psi, design.resolve(data))
+        assert whole == pytest.approx(0.5, rel=1e-12)
+
+    @pytest.mark.parametrize("estimator", ["CallawaySantAnna", "EfficientDiD"])
+    def test_rows_of_a_domain_that_empties_a_replicate(self, estimator):
+        """The estimate is a difference of means, so the refit standard error is exact."""
+        from scipy.linalg import hadamard
+
+        import diff_diff as dd
+
+        rng = np.random.default_rng(0)
+        psu, treated = np.repeat([0, 2], 12), np.tile([1, 0], 12)
+        change = rng.normal(size=24) + treated + rng.normal(size=3)[psu]
+        names = [f"r{j}" for j in range(4)]
+        unit = pd.DataFrame(1.0 + hadamard(4)[:, 1 + psu // 2].T, columns=names)
+        unit = unit.assign(unit=np.arange(24), g=2 * treated, w=1.0)
+        data = pd.concat([unit.assign(t=1, y=0.0), unit.assign(t=2, y=change)])
+        design = SurveyDesign(
+            weights="w", replicate_weights=names, replicate_method="BRR", mse=True
+        )
+        fit = getattr(dd, estimator)().fit(data, "y", "unit", "t", "g", survey_design=design)
+
+        def att(w):
+            arms = [np.average(change[treated == a], weights=w[treated == a]) for a in (0, 1)]
+            return arms[1] - arms[0]
+
+        kept = [name for name in names if unit[name].sum() > 0]
+        assert len(kept) == 3
+        squares = [(att(unit[name].to_numpy()) - att(np.ones(24))) ** 2 for name in kept]
+        assert fit.se == pytest.approx(np.sqrt(np.sum(squares) / 4), rel=1e-10)
