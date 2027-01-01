@@ -69,7 +69,9 @@ class TestLeverageOneEstimatorInference:
         treated = (cohort > 0) & (year >= cohort)
         y = rng.normal(size=20)[state] + 0.2 * year + treated + rng.normal(size=len(year))
         data = pd.DataFrame(dict(state=state, year=year, cohort=cohort, y=y))
-        result = estimator(vcov_type="hc2_bm").fit(
+        # clubSandwich takes the contrast, that is the cohort shares, as known
+        shares = {"cohort_shares": "fixed"} if estimator is SunAbraham else {}
+        result = estimator(vcov_type="hc2_bm", **shares).fit(
             data, outcome="y", unit="state", time="year", first_treat="cohort"
         )
 

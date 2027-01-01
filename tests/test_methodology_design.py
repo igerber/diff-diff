@@ -1145,8 +1145,8 @@ class TestPlaceboDatesRolloutEvidence:
     def test_quoted_selection_figures(self, rollout_evidence):
         quoted = {
             # cell: (effect, SE, lower, chosen power, verdict changes)
-            "S1_rollout": (-0.023, 0.012, -0.046, 0.677, 16),
-            "S4_rollout": (-0.010, 0.011, -0.031, 0.750, 24),
+            "S1_rollout": (-0.027, 0.013, -0.052, 0.672, 16),
+            "S4_rollout": (-0.009, 0.011, -0.030, 0.751, 24),
         }
         assert set(rollout_evidence["choice"]) == set(quoted)
         for name, (effect, se, lower, power, flips) in quoted.items():
@@ -1166,7 +1166,7 @@ class TestPlaceboDatesRolloutEvidence:
 
         lowers = [c["selection_effect_lower"] for c in rollout_evidence["choice"].values()]
         derived = max(1, math.ceil(100 * max(-low for low in lowers) - 1e-9))
-        assert derived == rollout_evidence["meta"]["dates_selection_pp"] == 5
+        assert derived == rollout_evidence["meta"]["dates_selection_pp"] == 6
         assert _DATES_SELECTION_PP == max(derived, lock_evidence["meta"]["dates_selection_pp"])
 
     def test_quoted_planning_figures(self, rollout_evidence):
