@@ -16,6 +16,7 @@ from diff_diff import _input_boundary
 from diff_diff._deprecation import NOT_SUPPLIED, require_arg
 from diff_diff._lone_clusters import sampling_levels, two_by_two
 from diff_diff._working_names import _require_columns, _unused_name, _unused_suffix
+from diff_diff.conley import _NEGATIVE_VARIANCE_REASON, _warn_negative_variance
 from diff_diff.estimators import DifferenceInDifferences
 from diff_diff.fit_ledger import _user_helper
 from diff_diff.linalg import LinearRegression, _unidentified_effects
@@ -1070,6 +1071,12 @@ class TwoWayFixedEffects(DifferenceInDifferences):
             t_stat, p_value, conf_int = safe_inference(att, se, alpha=self.alpha)
             withheld_reason = lone.withheld["overall"].reason
             lone.warn(type(self).__name__, {"overall": "the overall ATT"})
+        if self.vcov_type == "conley" and withheld_reason is None and np.isnan(se):
+            assert vcov is not None
+            if vcov[att_idx, att_idx] < 0:
+                _inference_df_used = None
+                withheld_reason = _NEGATIVE_VARIANCE_REASON
+                _warn_negative_variance(type(self).__name__, ["the overall ATT"])
         se, t_stat, p_value, conf_int = screen.scalar("overall", se, t_stat, p_value, conf_int)
         if screen.withheld:
             _inference_df_used = None
@@ -1170,6 +1177,8 @@ class TwoWayFixedEffects(DifferenceInDifferences):
         )
         results._headline_se_withheld = bool(screen.withheld) or withheld_reason is not None
         results._inference_withheld_reason = withheld_reason
+        if withheld_reason == _NEGATIVE_VARIANCE_REASON:
+            results._withheld_for = "variance"
         self.results_ = results
 
         self.is_fitted_ = True

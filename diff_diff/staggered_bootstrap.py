@@ -8,11 +8,11 @@ are in :mod:`diff_diff.bootstrap_utils`.
 
 import warnings
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from diff_diff.aggregation import takes_survey_multiplier_path
+from diff_diff.aggregation import balanced_cohorts, takes_survey_multiplier_path
 from diff_diff.bootstrap_chunking import (
     ReplayableWeightStream,
     compute_block_size,
@@ -387,6 +387,7 @@ class CallawaySantAnnaBootstrapMixin:
                 gt_pairs,
                 group_time_effects,
                 balance_e,
+                time_periods=time_periods,
                 influence_func_info=influence_func_info,
                 df=df,
                 unit=unit,
@@ -906,6 +907,7 @@ class CallawaySantAnnaBootstrapMixin:
         gt_pairs: List[Tuple[Any, Any]],
         group_time_effects: Dict,
         balance_e: Optional[int],
+        time_periods: Sequence[Any],
         influence_func_info: Any = None,
         df: Any = None,
         unit: Optional[str] = None,
@@ -950,10 +952,11 @@ class CallawaySantAnnaBootstrapMixin:
 
         # Balance if requested
         if balance_e is not None:
-            groups_at_e = set()
-            for j, (g, t) in enumerate(gt_pairs):
-                if t - g == balance_e and np.isfinite(group_time_effects[(g, t)]["effect"]):
-                    groups_at_e.add(g)
+            groups_at_e = balanced_cohorts(
+                {gt: data["effect"] for gt, data in group_time_effects.items()},
+                balance_e,
+                time_periods,
+            )
 
             balanced_effects: Dict[int, List[Tuple[int, float, float]]] = {}
             for j, (g, t) in enumerate(gt_pairs):
