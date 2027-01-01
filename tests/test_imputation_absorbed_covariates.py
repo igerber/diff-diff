@@ -748,3 +748,67 @@ def test_the_lead_model_drops_a_small_covariate_inside_the_fixed_effects(level):
     assert len(leads) >= 3
     np.testing.assert_allclose(table.loc[leads, "se"], table_ref.loc[leads, "se"], rtol=1e-9)
     assert lead_x["f_stat"] == pytest.approx(lead_ref["f_stat"], rel=1e-9)
+
+
+@pytest.mark.parametrize("estimator", [ImputationDiD, TwoStageDiD])
+class TestMoreCovariatesThanUntreatedRows:
+    """Covariates that the unit effects absorb do not count against the untreated rows (#1474)."""
+
+    @staticmethod
+    def _panel(traits):
+        rng = np.random.default_rng(1)
+        unit, year = np.repeat(np.arange(6), 3), np.tile([1, 2, 3], 6)
+        d = pd.DataFrame({"unit": unit, "year": year, "g": np.where(unit < 3, 2, 0)})
+        d["x"] = rng.normal(size=18)
+        on = (d["g"] > 0) & (d["year"] >= d["g"])
+        d["y"] = unit + year**2 + 2 * d["x"] + 4 * on + rng.normal(0, 0.1, 18)
+        names = [f"trait_{j}" for j in range(traits)]
+        d[names] = rng.integers(1, 10, size=(6, traits))[unit]
+        assert (~on).sum() == 12
+        return d, names
+
+    @staticmethod
+    def _fit(estimator, d, covariates, action="silent"):
+        return estimator(rank_deficient_action=action).fit(
+            d, "y", "unit", "year", "g", covariates=covariates
+        )
+
+    def test_same_fit_as_without_them(self, estimator):
+        d, traits = self._panel(14)
+        for others in (["x"], []):
+            base = self._fit(estimator, d, others or None)
+            fit = self._fit(estimator, d, [*others, *traits])
+            assert fit.att == pytest.approx(base.att, rel=1e-10)
+            assert fit.se == pytest.approx(base.se, rel=1e-10) and fit.se > 0
+
+    def test_warning_counts_the_dropped_columns(self, estimator):
+        d, traits = self._panel(13)
+        d["nothing"] = 0.0
+        with pytest.warns(UserWarning, match="dropping 14 of 15 columns"):
+            self._fit(estimator, d, ["x", *traits, "nothing"], "warn")
+
+    def test_refused(self, estimator):
+        d, traits = self._panel(14)
+        with pytest.raises(ValueError):
+            self._fit(estimator, d, ["x", *traits], "error")
+        varying = [f"v{j}" for j in range(13)]
+        d[varying] = np.random.default_rng(2).normal(size=(18, 13))
+        with pytest.raises(ValueError, match="Fewer observations"):
+            self._fit(estimator, d, [*varying, *traits])
+
+    def test_rows_of_weight_zero_do_not_count(self, estimator):
+        # Unit 6 is outside the domain (weight 0), and only it moves the extra covariates.
+        d, _ = self._panel(0)
+        extra = d[d["unit"] == 5].assign(unit=6)
+        d = pd.concat([d.assign(w=1.0 + d["unit"] % 2), extra.assign(w=0.0)], ignore_index=True)
+        names = [f"only_{j}" for j in range(16)]
+        d[names] = np.random.default_rng(3).normal(size=(21, 16)) * (d[["unit"]] == 6).to_numpy()
+        design = SurveyDesign(weights="w", psu="unit")
+        fits = [
+            estimator(rank_deficient_action="silent").fit(
+                d, "y", "unit", "year", "g", covariates=covariates, survey_design=design
+            )
+            for covariates in (["x"], ["x", *names])
+        ]
+        assert fits[1].att == pytest.approx(fits[0].att, rel=1e-10)
+        assert fits[1].se == pytest.approx(fits[0].se, rel=1e-10) and fits[1].se > 0

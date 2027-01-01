@@ -1,0 +1,204 @@
+<!-- The chart on the documentation homepage. docs/_static/homepage.js draws it.
+     The static parts (both .dd-static charts, the numbers, the explanation and
+     the table of points) are generated: see the header of that script. -->
+<script>
+(({ classList }) => {
+  classList.add("dd-js"); // hides the static chart before it is painted
+  // homepage.js runs before this event. If it failed, show the static chart.
+  document.addEventListener("DOMContentLoaded", () => {
+    if (!classList.contains("dd-live")) classList.remove("dd-js");
+  });
+})(document.documentElement);
+</script>
+<div class="dd-stage">
+<div class="dd-plot"><svg id="dd-chart" role="img" aria-label="Simulated outcome over 12 weeks for a treated group and a control group, with a launch after week 6. The table of simulated points has the numbers."></svg><div id="dd-tip" hidden></div></div>
+<div class="dd-static">
+<!-- static:wide -->
+<svg role="img" aria-label="Simulated outcome over 12 weeks for a treated group and a control group, with a launch after week 6. The table of simulated points has the numbers." viewBox="0 0 1440 531" class="dd-wide">
+<rect class="dd-after" x="720" y="0" width="720" height="531">
+</rect>
+<text class="dd-tick" x="60" y="517" text-anchor="middle">Week 1</text>
+<text class="dd-tick" x="180" y="517" text-anchor="middle">2</text>
+<text class="dd-tick" x="300" y="517" text-anchor="middle">3</text>
+<text class="dd-tick" x="420" y="517" text-anchor="middle">4</text>
+<text class="dd-tick" x="540" y="517" text-anchor="middle">5</text>
+<text class="dd-tick" x="660" y="517" text-anchor="middle">6</text>
+<text class="dd-tick" x="780" y="517" text-anchor="middle">7</text>
+<text class="dd-tick" x="900" y="517" text-anchor="middle">8</text>
+<text class="dd-tick" x="1020" y="517" text-anchor="middle">9</text>
+<text class="dd-tick" x="1140" y="517" text-anchor="middle">10</text>
+<text class="dd-tick" x="1260" y="517" text-anchor="middle">11</text>
+<text class="dd-tick" x="1380" y="517" text-anchor="middle">12</text>
+<path class="dd-area" d="M780 197L900 198.6L1020 206L1140 195.8L1260 168.2L1380 168L1380 268.4L1260 265.5L1140 268.1L1020 283.1L900 280.4L780 286.5Z">
+</path>
+<line class="dd-launch" x1="720" x2="720" y1="0" y2="531">
+</line>
+<text class="dd-label" x="729" y="26">Launch</text>
+<path class="dd-estimated" d="M780 286.5L900 280.4L1020 283.1L1140 268.1L1260 265.5L1380 268.4">
+</path>
+<path class="dd-control" d="M60 461.2L180 439.8L300 455.8L420 429.6L540 404.9L660 409.7L780 383.8L900 377.7L1020 380.4L1140 365.5L1260 362.8L1380 365.7">
+</path>
+<path class="dd-treated" d="M60 366.4L180 348.7L300 340.7L420 330.6L540 318.9L660 311.5L780 197L900 198.6L1020 206L1140 195.8L1260 168.2L1380 168">
+</path>
+<rect class="dd-control-mark" x="56" y="457.2" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="176" y="435.8" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="296" y="451.8" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="416" y="425.6" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="536" y="400.9" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="656" y="405.7" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="776" y="379.8" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="896" y="373.7" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="1016" y="376.4" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="1136" y="361.5" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="1256" y="358.8" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="1376" y="361.7" width="8" height="8">
+</rect>
+<circle class="dd-treated-mark" cx="60" cy="366.4" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="180" cy="348.7" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="300" cy="340.7" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="420" cy="330.6" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="540" cy="318.9" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="660" cy="311.5" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="780" cy="197" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="900" cy="198.6" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="1020" cy="206" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="1140" cy="195.8" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="1260" cy="168.2" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="1380" cy="168" r="5">
+</circle>
+<text class="dd-label" x="54" y="337.8">Treated group</text>
+<text class="dd-label" x="54" y="485.2">Control group</text>
+<text class="dd-label" x="1124.3" y="289.4">DiD's estimate without the launch</text>
+</svg>
+<!-- /static:wide -->
+<!-- static:narrow -->
+<svg role="img" aria-label="Simulated outcome over 12 weeks for a treated group and a control group, with a launch after week 6. The table of simulated points has the numbers." viewBox="0 0 390 350" class="dd-narrow">
+<rect class="dd-after" x="195" y="0" width="195" height="350">
+</rect>
+<text class="dd-tick" x="16.3" y="336" text-anchor="middle">Wk 1</text>
+<text class="dd-tick" x="81.3" y="336" text-anchor="middle">3</text>
+<text class="dd-tick" x="146.3" y="336" text-anchor="middle">5</text>
+<text class="dd-tick" x="211.3" y="336" text-anchor="middle">7</text>
+<text class="dd-tick" x="276.3" y="336" text-anchor="middle">9</text>
+<text class="dd-tick" x="341.3" y="336" text-anchor="middle">11</text>
+<path class="dd-area" d="M211.3 88L243.8 89.2L276.3 94.8L308.8 87.1L341.3 66.2L373.8 66.1L373.8 141.9L341.3 139.7L308.8 141.7L276.3 153L243.8 151L211.3 155.5Z">
+</path>
+<line class="dd-launch" x1="195" x2="195" y1="0" y2="350">
+</line>
+<text class="dd-label" x="204" y="26">Launch</text>
+<path class="dd-estimated" d="M211.3 155.5L243.8 151L276.3 153L308.8 141.7L341.3 139.7L373.8 141.9">
+</path>
+<path class="dd-control" d="M16.3 287.5L48.8 271.3L81.3 283.4L113.8 263.7L146.3 245L178.8 248.6L211.3 229.1L243.8 224.5L276.3 226.5L308.8 215.2L341.3 213.2L373.8 215.4">
+</path>
+<path class="dd-treated" d="M16.3 215.9L48.8 202.6L81.3 196.5L113.8 188.9L146.3 180L178.8 174.5L211.3 88L243.8 89.2L276.3 94.8L308.8 87.1L341.3 66.2L373.8 66.1">
+</path>
+<rect class="dd-control-mark" x="12.3" y="283.5" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="44.8" y="267.3" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="77.3" y="279.4" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="109.8" y="259.7" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="142.3" y="241" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="174.8" y="244.6" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="207.3" y="225.1" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="239.8" y="220.5" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="272.3" y="222.5" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="304.8" y="211.2" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="337.3" y="209.2" width="8" height="8">
+</rect>
+<rect class="dd-control-mark" x="369.8" y="211.4" width="8" height="8">
+</rect>
+<circle class="dd-treated-mark" cx="16.3" cy="215.9" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="48.8" cy="202.6" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="81.3" cy="196.5" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="113.8" cy="188.9" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="146.3" cy="180" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="178.8" cy="174.5" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="211.3" cy="88" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="243.8" cy="89.2" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="276.3" cy="94.8" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="308.8" cy="87.1" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="341.3" cy="66.2" r="5">
+</circle>
+<circle class="dd-treated-mark" cx="373.8" cy="66.1" r="5">
+</circle>
+<text class="dd-label" x="10.3" y="174.5">Treated group</text>
+<text class="dd-label" x="10.3" y="311.5">Control group</text>
+<text class="dd-label" x="268.2" y="171.8">Estimated path</text>
+</svg>
+<!-- /static:narrow -->
+</div>
+</div>
+<div class="dd-split">
+<div class="dd-side">
+<div class="dd-controls">
+<div><label for="dd-effect"><span>True effect</span><output id="dd-effect-value" for="dd-effect">5.0</output></label><input type="range" id="dd-effect" min="0" max="8" step="0.5" value="5"></div>
+<div><label for="dd-noise"><span>Noise</span><output id="dd-noise-value" for="dd-noise">0.50</output></label><input type="range" id="dd-noise" min="0" max="2" step="0.25" value="0.5"></div>
+<div><label for="dd-drift"><span>Trends drift apart by</span><output id="dd-drift-value" for="dd-drift">0.0</output></label><input type="range" id="dd-drift" min="-3" max="3" step="0.5" value="0"></div>
+<fieldset><legend>Drift starts</legend><label><input type="radio" name="dd-when" value="after" checked>after the launch</label><label><input type="radio" name="dd-when" value="both">in week 1</label></fieldset>
+</div>
+<details><summary>Show the 24 simulated points</summary>
+<table class="dd-table"><thead><tr><th>Week</th><th>Launch</th><th>Treated</th><th>Control</th></tr></thead>
+<tbody id="dd-points">
+<tr><td>1</td><td>before</td><td>9.50</td><td>3.79</td></tr>
+<tr><td>2</td><td>before</td><td>10.56</td><td>5.08</td></tr>
+<tr><td>3</td><td>before</td><td>11.05</td><td>4.12</td></tr>
+<tr><td>4</td><td>before</td><td>11.65</td><td>5.69</td></tr>
+<tr><td>5</td><td>before</td><td>12.36</td><td>7.18</td></tr>
+<tr><td>6</td><td>before</td><td>12.80</td><td>6.89</td></tr>
+<tr><td>7</td><td>after</td><td>19.70</td><td>8.45</td></tr>
+<tr><td>8</td><td>after</td><td>19.60</td><td>8.82</td></tr>
+<tr><td>9</td><td>after</td><td>19.16</td><td>8.65</td></tr>
+<tr><td>10</td><td>after</td><td>19.77</td><td>9.56</td></tr>
+<tr><td>11</td><td>after</td><td>21.43</td><td>9.72</td></tr>
+<tr><td>12</td><td>after</td><td>21.44</td><td>9.54</td></tr>
+</tbody></table></details>
+</div>
+<div class="dd-side dd-results">
+<div class="dd-numbers"><div><span>True effect</span><b data-dd="effect">5.0</b></div><div><span>Before/after</span><b data-dd="naive">8.9</b></div><div class="dd-main-number"><span>DiD</span><b data-dd="did">5.2</b></div></div>
+<p id="dd-explanation">Before/after is off by <b>+3.9</b>. It counts the growth that both groups share as if the launch had caused it. DiD subtracts that growth and lands within 0.2 of the true effect.</p>
+<p class="dd-note">The dotted line is an estimate: the control group's path, moved by the average gap between the groups before the launch. DiD is the average of the six weekly gaps between the treated group and that line.</p>
+<p id="dd-live" class="dd-sr" aria-live="polite"></p>
+<div class="dd-actions"><button class="dd-button" id="dd-next" type="button">Let the trends drift apart</button><button class="dd-button" id="dd-reset" type="button" hidden>Start over</button></div>
+</div>
+</div>

@@ -197,6 +197,15 @@ their inference leaves after its `--check` had reproduced every arm on the
 pre-fix source under both backends. The group rows, the point estimates and the
 analytic section did not move.
 
+**EfficientDiD cluster and weights-only bootstrap re-baseline
+(`provenance.rebaselines["bootstrap.efficient_cluster_centering"]`).** EfficientDiD now
+draws centered multipliers under a bare `cluster=` and under weights-only designs too
+(issue #1445). `clustered_all` and `survey_weights_all`, the controls of the re-baseline
+above, moved in both backend sections; `tests/_recapture_v4_survey_boot_oracles.py`
+rewrote their inference leaves after its `--check` had reproduced every arm on the
+pre-fix source under both backends. The SE moves are `sqrt(40/39)` (+1.3%, 40 clusters)
+and `sqrt(120/119)` (+0.4%, 120 units). No other arm moved.
+
 **EfficientDiD covariance divisor re-baseline
 (`provenance.rebaselines["EfficientDiD.covariance_divisor"]`).** Without
 covariates, the within-group covariances behind the efficient weights no longer

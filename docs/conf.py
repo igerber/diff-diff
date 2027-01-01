@@ -99,8 +99,8 @@ napoleon_attr_annotations = True
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
 html_title = "diff-diff documentation"
-# The homepage is a full-width card-grid landing page; suppress the (empty)
-# primary sidebar rail there. Matches only the root docname.
+# The homepage is a full-width landing page with an interactive chart; suppress
+# the (empty) primary sidebar rail there. Matches only the root docname.
 html_sidebars = {"index": []}
 # Use RTD's canonical URL when available; fall back to stable for local builds.
 _canonical_url = os.environ.get(
@@ -212,7 +212,18 @@ if rtd_version == "latest" or rtd_version_type == "branch":
 
 
 # -- Custom CSS / JS ---------------------------------------------------------
+def _add_homepage_files(app, pagename, templatename, context, doctree):
+    """Load the chart's script and the landing-page styles on the homepage only."""
+    if pagename == "index":
+        app.add_css_file("homepage.css")
+        # Sphinx puts scripts in <head>; "defer" runs this one once the chart's markup exists.
+        app.add_js_file("homepage.js", loading_method="defer")
+
+
 def setup(app):
+    app.connect("html-page-context", _add_homepage_files)
+    # A copy button on every code block; styles in custom.css.
+    app.add_js_file("copy-code.js", loading_method="defer")
     app.add_css_file("custom.css")
     # CSS.escape()s section anchors so notebook heading ids containing
     # ' ( ) : etc. don't crash search-result excerpt rendering. NB: on

@@ -2875,6 +2875,52 @@ def compute_replicate_vcov(
     return vcov, n_valid
 
 
+def _contributing_replicates(resolved: "ResolvedSurveyDesign") -> np.ndarray:
+    """Replicate columns with a positive variance factor, empty ones included."""
+    every = np.ones(resolved.n_replicates, dtype=bool)
+    factors = _replicate_term_factors(resolved, every, resolved.n_replicates)
+    return np.all([np.asarray(f) > 0 for f in factors], axis=0)
+
+
+def _replicate_scale_of_weights(resolved: "ResolvedSurveyDesign") -> float:
+    """The replicates' average total weight relative to the full weights' total.
+
+    1 for JK1, JKn and balanced BRR weights on the scale of the full weights,
+    and exactly 1 when the ratio is 1 up to rounding. Only replicates with a
+    positive variance factor count, also those that give no unit of a domain a
+    weight: without them the average of a balanced design is no longer 1.
+    Totals, not the units' ratios: a unit of tiny full weight can have a huge one.
+    """
+    rep = resolved.replicate_weights
+    assert rep is not None
+    use = _contributing_replicates(resolved)
+    w = resolved.weights
+    top = float(np.max(w, initial=0.0))
+    if not use.any() or not top > 0:
+        return 1.0
+    cols = np.flatnonzero(use)
+    pos = w > 0
+    all_pos = bool(pos.all())
+    w_pos = w if all_pos else w[pos]
+    # One column at a time so memory stays O(n), never copying the (n, R) matrix.
+    size = 0.0
+    for j in cols:
+        col = rep[:, j] if all_pos else rep[pos, j]
+        col_max = float(np.max(col, initial=0.0))
+        if col_max > size:
+            size = col_max
+    if not size > 0:
+        return 1.0
+    of_unit = np.ones(len(w_pos), dtype=np.float64) if resolved.combined_weights else w_pos / top
+    # Per column first: a column that does not count may be on any scale.
+    totals = np.array([of_unit @ ((rep[:, j] if all_pos else rep[pos, j]) / size) for j in cols])
+    ratio = float(np.mean(totals) / np.sum(w_pos / top))
+    scale = ratio * (size / top if resolved.combined_weights else size)
+    if not (np.isfinite(scale) and scale > 0) or abs(scale - 1.0) <= 1e-12:
+        return 1.0
+    return scale
+
+
 def compute_replicate_if_variance(
     psi: np.ndarray,
     resolved: "ResolvedSurveyDesign",
@@ -2882,7 +2928,10 @@ def compute_replicate_if_variance(
     """Compute replicate-based variance for influence-function estimators.
 
     Instead of re-running the full estimator, reweights the influence
-    function under each replicate weight set.
+    function under each replicate weight set. Replicate weights are first
+    divided by their average total weight relative to the full weights
+    (computed over the replicates that enter the variance), so a common
+    rescaling of either weight set leaves the variance unchanged.
 
     Parameters
     ----------
@@ -2925,11 +2974,30 @@ def compute_replicate_if_variance(
                     f"full-sample weight."
                 )
 
+    rep_scale = _replicate_scale_of_weights(resolved)
+    if (
+        rep_scale != 1.0
+        and resolved.replicate_scale is not None
+        and method in ("JK1", "JKn")
+        and abs(rep_scale - 1.0) > 0.1
+    ):
+        warnings.warn(
+            "The replicate weights add up to "
+            f"{rep_scale:.4g} times the full weights on average and were "
+            "divided by that factor. If replicate_scale was chosen to "
+            "correct for it, remove that correction: it would now be "
+            "applied twice.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     # Compute replicate estimates via weight-ratio rescaling
     theta_reps = np.full(R, np.nan)
     for r in range(R):
         w_r = rep_weights[:, r]
         if np.any(w_r > 0):
+            if rep_scale != 1.0:
+                w_r = w_r / rep_scale
             if resolved.combined_weights:
                 # Combined: w_r already includes full-sample weight
                 ratio = np.divide(

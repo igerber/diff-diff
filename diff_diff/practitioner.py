@@ -617,19 +617,16 @@ def _handle_dml_did(results: Any):
 
 
 def _handle_sa(results: Any):
+    anticipation = int(getattr(results, "anticipation", 0) or 0)
     steps = [
         _parallel_trends_step(staggered=True),
         _step(
             baker_step=6,
             label="Specification-based falsification",
-            why=(
-                "Compare results across control group definitions "
-                "(never_treated vs not_yet_treated) and anticipation "
-                "settings to assess robustness."
-            ),
+            why=("Compare results across anticipation settings to assess " "robustness."),
             code=(
-                "# Re-estimate with different control group / anticipation:\n"
-                "# sa_alt = SunAbraham(control_group='not_yet_treated')"
+                "# Re-estimate with one more anticipation period:\n"
+                f"# sa_alt = SunAbraham(anticipation={anticipation + 1})"
             ),
             priority="medium",
             # DR's sensitivity section runs HonestDiD, not specification

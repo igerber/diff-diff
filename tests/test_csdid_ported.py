@@ -666,7 +666,8 @@ class TestCSDIDBugFixRegressions:
     def test_missing_covariates_warning(self):
         """Ported from R did::test-user_bug_fixes.R: 'missing covariates'
 
-        NaN in a covariate column should warn but still run.
+        NaN in a covariate column should warn but still run. The unit leaves the cells
+        that need the value.
         """
         data = build_csdid_sim_data(n=2000, time_periods=4, seed=914202417)
         data.loc[0, "X"] = np.nan
@@ -681,7 +682,23 @@ class TestCSDIDBugFixRegressions:
                 first_treat="first_treat",
                 covariates=["X"],
             )
-        assert results is not None
+        unit = data.loc[0, "unit"]
+        base = data.loc[0, "period"]
+        without = cs.fit(
+            data[data["unit"] != unit],
+            outcome="outcome",
+            unit="unit",
+            time="period",
+            first_treat="first_treat",
+            covariates=["X"],
+        )
+        cells = results.group_time_effects
+        based = [(g, t) for g, t in cells if (g if t >= g else t) - 1 == base]
+        assert based
+        for gt in based:
+            assert cells[gt]["effect"] == pytest.approx(
+                without.group_time_effects[gt]["effect"], rel=1e-10
+            )
 
     def test_fewer_time_periods_than_groups(self, ci_params):
         """Ported from R did::test-user_bug_fixes.R: 'fewer time periods than groups'

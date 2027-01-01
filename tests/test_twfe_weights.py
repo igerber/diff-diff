@@ -1382,13 +1382,13 @@ class TestUnbalancedFittedResult:
         with pytest.raises(ValueError, match="refuses infinite ones"):
             _fit(broken)
 
-    def test_cs_nan_covariate_fallback_is_not_a_rejection(self, panel):
-        """CS falls back to unconditional estimation and keeps the cohort masses."""
+    def test_cs_nan_covariate_at_no_base_period_is_not_a_rejection(self, panel):
+        """No cell needs the covariates of period 1, so no unit leaves a cell."""
         df = panel.copy()
         df["x"] = np.random.RandomState(2).normal(size=len(df))
         df.loc[(df["unit"] == 3) & (df["period"] == 1), "x"] = np.nan
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # CS's own fallback / skip warnings
+            warnings.simplefilter("ignore")
             fit = diff_diff.CallawaySantAnna(
                 control_group="never_treated", base_period="universal"
             ).fit(df, covariates=["x"], **_DECO)

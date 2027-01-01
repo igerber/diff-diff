@@ -20,7 +20,12 @@ from scipy.linalg import solve_triangular
 
 from diff_diff._dr_scores import _GRAM_RCOND, _OUTCOME_SOLVE_COND
 from diff_diff._lone_clusters import LoneSide, sampling_levels
-from diff_diff.linalg import _HC_LEVERAGE_THRESHOLD, _detect_rank_deficiency
+from diff_diff.linalg import (
+    _HC_LEVERAGE_THRESHOLD,
+    _detect_rank_deficiency,
+    _format_dropped_columns,
+    solve_ols,
+)
 from diff_diff.utils import _FixedEffectSystem
 
 # ``skip_reason`` of a cell withheld by this check.
@@ -36,6 +41,11 @@ _MAX_BASIS_ROUNDING = 1e-3
 # Relative size at which unit and time effects count as explaining a covariate fully,
 # as in ``utils.snap_absorbed_regressors``.
 _ABSORBED = 1e-10
+
+# Share of the treated units outside the range of the comparison units from which
+# :func:`poor_overlap_message` is given. Library choice: REGISTRY, CallawaySantAnna,
+# "Note (treated units outside the range of the comparison units)".
+POOR_OVERLAP_SHARE = 0.5
 
 
 class ComparisonSupport:
@@ -154,6 +164,64 @@ def uncovered_covariates(
     return covariate_names(found, names)
 
 
+def share_outside_range(
+    X_treated: np.ndarray,
+    X_comparison: np.ndarray,
+    w_treated: Optional[np.ndarray] = None,
+    w_comparison: Optional[np.ndarray] = None,
+) -> float:
+    """Share of the treated units with a covariate outside the comparison units' range.
+
+    The range is the minimum to the maximum of each covariate on its own. The share
+    counts treated units by their weight; comparison units of zero weight do not count.
+    0.0 when a side is empty or holds a non-finite value.
+    """
+    compared = _positive_weight_rows(X_comparison, w_comparison)
+    treated = _positive_weight_rows(X_treated, w_treated)
+    if not compared.size or not treated.size:
+        return 0.0
+    if not (np.all(np.isfinite(compared)) and np.all(np.isfinite(treated))):
+        return 0.0
+    low, high = compared.min(axis=0), compared.max(axis=0)
+    rounding = _LEVEL_ROUNDING * np.maximum(np.abs(low), np.abs(high))
+    outside = ((treated < low - rounding) | (treated > high + rounding)).any(axis=1)
+    if w_treated is None:
+        return float(outside.mean())
+    w = np.asarray(w_treated, dtype=np.float64)
+    w = w[w > 0]
+    return float(w[outside].sum() / w.sum())
+
+
+def is_poor_overlap(share: float) -> bool:
+    """Is ``share`` at least ``POOR_OVERLAP_SHARE``, up to rounding of summed weights?"""
+    return share >= POOR_OVERLAP_SHARE * (1.0 - 1e-12)
+
+
+def poor_overlap_message(
+    owner: str,
+    found: Sequence[Tuple[Any, float]],
+    how_counted: str = "",
+    what: str = "ATT(g,t) cell(s)",
+) -> str:
+    """The warning for estimates with poor overlap: ``(label, share)`` per estimate.
+
+    ``how_counted`` is a sentence on what the shares refer to, where that is not plain.
+    """
+    labels = [f"{label} ({share:.0%})" for label, share in found]
+    if how_counted:
+        how_counted = f" {how_counted}"
+    return (
+        f"{owner}: poor overlap in {len(labels)} {what}: {_listing(labels)}. In each, at "
+        "least half of the treated units (share in parentheses) have a covariate value below "
+        "the smallest or above the largest value among the comparison units used."
+        f"{how_counted} No comparison unit is like them, so the estimate relies on "
+        "extrapolation and may be wrong, and its standard error does not show this. Compare "
+        "the covariates of the two groups. Restricting the sample to values that both have "
+        "gives the effect for those units only. Leaving out the covariate ends this warning, "
+        "but not the problem if untreated trends depend on it."
+    )
+
+
 class EffectCoverage(NamedTuple):
     """Result of :func:`uncovered_after_effects`.
 
@@ -176,6 +244,46 @@ def covered_rows(coverage: Optional[EffectCoverage], n: int) -> np.ndarray:
     if coverage.outside is None:
         return np.zeros(n, dtype=bool)
     return ~coverage.outside.any(axis=1)
+
+
+def first_stage_coefficients(
+    demeaned: np.ndarray,
+    outcome: np.ndarray,
+    names: List[str],
+    rank_deficient_action: str,
+    weights: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Coefficients of the covariates net of unit and time effects, NaN for dropped ones.
+
+    ``solve_ols`` refuses more columns than rows before it reduces the rank. The columns
+    that the effects absorb are zero, so they are left out first if there are too many.
+    Rows of weight zero do not count: a column that only they move is left out as well.
+    Too many others are still refused, and so is any absorbed one under ``"error"``.
+    """
+    kept = np.ones(demeaned.shape[1], dtype=bool)
+    if demeaned.shape[0] < demeaned.shape[1] and rank_deficient_action != "error":
+        kept = (demeaned if weights is None else demeaned[weights > 0]).any(axis=0)
+        if not kept.all() and rank_deficient_action == "warn":
+            dropped = _format_dropped_columns(np.flatnonzero(~kept), names)
+            warnings.warn(
+                f"Rank-deficient design matrix: dropping {np.sum(~kept)} of {len(kept)} "
+                f"columns ({dropped}), which do not vary in the untreated rows net of "
+                "unit and time effects. "
+                "Coefficients for these columns are set to NA.",
+                UserWarning,
+                stacklevel=3,
+            )
+    coefficients = np.full(len(kept), np.nan)
+    if kept.any():
+        coefficients[kept] = solve_ols(
+            demeaned if kept.all() else demeaned[:, kept],
+            outcome,
+            return_vcov=False,
+            rank_deficient_action=rank_deficient_action,
+            column_names=[name for name, keep in zip(names, kept) if keep],
+            weights=weights,
+        )[0]
+    return coefficients
 
 
 def may_lack_directions(

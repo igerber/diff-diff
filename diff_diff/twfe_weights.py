@@ -726,9 +726,12 @@ def attgt_weights(
     Cohort shares assume a COMPLETE panel - the same units in every period -
     so a fitted result is rejected unless every unit-period outcome cell is
     present and finite and the estimator dropped no unit from any cell by its
-    own complete-case rules (DMLDiD records its drops; CallawaySantAnna's
-    NaN-covariate fallback keeps the cohort masses intact and is not a
-    rejection cause). :func:`decompose_twfe_weights` rejects an unbalanced
+    own complete-case rules, for example for a missing covariate at a cell's
+    base period (CallawaySantAnna and DMLDiD record their drops). A DataFrame
+    from ``to_dataframe("group_time")`` carries no such record and is accepted, so
+    exporting a fit that is refused here does not make its weights valid: check
+    yourself that every cell uses all units of its cohort.
+    :func:`decompose_twfe_weights` rejects an unbalanced
     panel the same way.
 
     R's ``keep_untreated=TRUE`` is not exposed. It synthesizes ``G = 0`` rows
@@ -800,10 +803,11 @@ def attgt_weights(
             raise ValueError(
                 "attgt_weights requires a balanced panel: every unit-period "
                 "outcome cell present and finite, and no unit dropped by the "
-                "producing estimator's per-cell complete-case rules, because the "
+                "producing estimator's per-cell complete-case rules (a missing "
+                "covariate at a base period, for example), because the "
                 "cohort shares and E_t[D] assume the same units in every period. "
                 "Balance the panel (diff_diff.balance_panel), clean the "
-                "non-finite cells, and refit."
+                "non-finite cells and missing covariates, and refit."
             )
         if weights is not None:
             raise ValueError(

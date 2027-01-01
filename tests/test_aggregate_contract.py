@@ -2603,7 +2603,11 @@ class TestEfficientAggregate:
             np.testing.assert_allclose(p, grp.p_value[i], rtol=1e-12)
         assert _assert_analytic_inference_contract(es, alpha=plain.alpha) > 0
 
-    def test_replicate_df_contract_healthy_and_dropped(self):
+    def test_replicate_df_contract_healthy_and_dropped(self, monkeypatch):
+        # The stored values are from before replicate weights were put on the scale of the
+        # full weights. These random ones are about 4% off it; tests/test_survey_phase6.py
+        # covers the scale.
+        monkeypatch.setattr("diff_diff.survey._replicate_scale_of_weights", lambda resolved: 1.0)
         for degenerate, expected_df in ((None, 7.0), ("dropped", 5.0)):
             d, rep_cols = _efficient_survey_panel(replicate=True, degenerate=degenerate)
             sd = _efficient_survey_design(rep_cols)
@@ -3095,7 +3099,7 @@ class TestEfficientBootstrapReplayDesigns:
         _assert_edid_group_replay_parity(res.aggregate("group"), orow)
 
     def test_weights_only_survey_matches_oracle(self):
-        # Weights-only design: unit weight PATH + survey EIF scaling.
+        # Weights-only design: each unit its own PSU + survey EIF scaling.
         d, _ = _efficient_survey_panel()
         sd = _efficient_survey_design()
         res = _efficient_boot_fit(d, survey_design=sd)

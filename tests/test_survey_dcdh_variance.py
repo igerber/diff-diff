@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from scipy import stats
+from scipy.linalg import hadamard
 
 from diff_diff import (
     BusinessReport,
@@ -25,6 +26,8 @@ from diff_diff import (
     chaisemartin_dhaultfoeuille,
     compute_honest_did,
 )
+from diff_diff.chaisemartin_dhaultfoeuille import _replicate_group_psus, _replicate_units
+from diff_diff.survey import _replicate_scale_of_weights
 from tests.conftest import assert_nan_inference
 
 NEVER = 99
@@ -729,12 +732,21 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
     always[["group", "psu"]] += 10
     always["pw"] = 2.0**-last
     data = pd.concat([data, always], ignore_index=True)
-    deviation = np.zeros((12, 12))
-    deviation[:6, :6] = np.eye(6)
-    deviation[6:10, 6] = 1.0
-    deviation[6:10, 7:11] = np.eye(4) / 256
-    deviation[10:, 11] = 2.0**last
-    scales = np.r_[np.full(11, 0.9), 2.0**power]
+    # Balanced 24-column deviation (mean total weight equals full weight):
+    # cols 0..10 (+d) and 11..21 (-d) with scale 0.45 each give 0.9 * d @ d.T;
+    # col 22 (-0.2 on PSUs 0..9, scale 0.9) cancels col 23's +2.0 excess weight
+    # while lying in the null space of centered contrast scores; col 23 moves
+    # only the always-treated PSUs 10..11 with scale 2**power.
+    d = np.zeros((10, 11))
+    d[:6, :6] = np.eye(6)
+    d[6:10, 6] = 1.0
+    d[6:10, 7:11] = np.eye(4) / 256
+    deviation = np.zeros((12, 24))
+    deviation[:10, :11] = d
+    deviation[:10, 11:22] = -d
+    deviation[:10, 22] = -0.2
+    deviation[10:, 23] = 2.0**last
+    scales = np.r_[np.full(22, 0.45), 0.9, 2.0**power]
     with_factors, design = _replicates(
         data,
         1 + deviation,
@@ -744,7 +756,7 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
     )
     r, messages = _fit(with_factors, L_max=1, design=design)
     assert not any("No standard error" in m for m in messages)
-    form = 0.9 * deviation[:10, :11] @ deviation[:10, :11].T
+    form = 0.9 * d @ d.T
     se, df = _reference(data[data["psu"] < 10], [1], form=form)
     row = r.event_study_effects[1]
     half = stats.t.ppf(0.975, df) * se
@@ -752,6 +764,122 @@ def test_scale_of_a_replicate_outside_the_effect(power, last):
     assert r.event_study_df[1] == pytest.approx(df, rel=1e-6)
     assert row["conf_int"][1] - row["effect"] == pytest.approx(half, rel=1e-6)
     assert row["p_value"] == pytest.approx(2 * stats.t.sf(abs(row["effect"] / se), df))
+
+
+@pytest.mark.parametrize("mse", [True, False])
+@pytest.mark.parametrize("common", [1.0, 3.0])
+@pytest.mark.parametrize("method", ["SDR", "JK1"])
+def test_a_unit_drawn_with_certainty_with_unbalanced_replicates(method, common, mse):
+    """Unit 0 has the same factor in every replicate; the replicates' total weight is
+    not that of the full weights on average, so the factor is not 1 on their scale."""
+    options = {"replicate_method": method, "mse": mse}
+    if method == "SDR":
+        row = hadamard(16)[:12]
+        factors = np.vstack([np.ones(16), 1 + 2**-1.5 * (row[:11] - row[1:])])
+        weights = np.r_[5.0, 1.0, 2.0, np.tile([5.0, 1.0, 2.0], 3)]
+    else:  # the replicate without the largest sampled unit does not count
+        factors = np.vstack([np.ones(3), 1.5 * (1 - np.eye(3))])
+        weights = np.array([2.0, 1.0, 1.0, 3.0])
+        options["replicate_rscales"] = [2 / 3, 2 / 3, 0]
+    n, columns = len(weights), [f"r{j}" for j in range(factors.shape[1])]
+    data = pd.DataFrame(common * factors * weights[:, None], columns=columns).assign(pw=weights)
+    design = SurveyDesign(weights="pw", replicate_weights=columns, **options).resolve(data)
+    assert _replicate_scale_of_weights(design) != pytest.approx(common, abs=1e-2)
+    codes = _replicate_group_psus(design, np.arange(n), np.arange(n), weights, n)
+    assert codes[0] == -1
+    assert (codes[1:3] >= 0).all() and codes[1] != codes[2]
+
+
+@pytest.mark.parametrize("common", [1.0, 3.0])
+@pytest.mark.parametrize("own", ["deleted", "empty", "none"])
+def test_a_sampled_unit_with_the_same_factor_in_the_replicates_that_count(own, common):
+    """Its own replicate has scale zero, with or without weights, or is missing. The
+    replicates have equal totals, so the full sample's factor is 1. By hand: the scores
+    without one PSU are -0.5, -0.5, 0.25 and 0.25."""
+    data = _panel([(1, 0, 0, 5), (2, 0, 1, 5), (NEVER, 0, 2, 5), (NEVER, 0, 3, 5)], n_periods=4)
+    data["outcome"] = np.where((data["group"] == 1) & (data["period"] >= 1), 3.0, 0.0)
+    factors, scales, expected = 4 / 3 * (1 - np.eye(4)), [0.75, 0.75, 0.75, 0], 0.75
+    if own == "empty":
+        factors[:, 3] = 0.0
+    elif own == "none":
+        factors = np.vstack([1.75 * (1 - np.eye(3)), np.full(3, 0.5)])
+        scales = [2 / 3] * 3
+        expected = np.sqrt(2 / 3 * (((factors - 1).T @ [-0.5, -0.5, 0.25, 0.25]) ** 2).sum())
+    columns = [f"r{j}" for j in range(factors.shape[1])]
+    values = common * factors[data["psu"]]
+    data = pd.concat([data, pd.DataFrame(values, columns=columns)], axis=1)
+    design = SurveyDesign(
+        weights="pw",
+        replicate_weights=columns,
+        replicate_method="JK1",
+        replicate_rscales=scales,
+        mse=True,
+    )
+    r, _ = _fit(data, L_max=1, design=design)
+    assert r.event_study_effects[1]["se"] == pytest.approx(expected, rel=1e-8)
+    groups, ones = np.arange(4), np.ones(4)
+    resolved = design.resolve(data.groupby("group", as_index=False).first())
+    codes = _replicate_group_psus(resolved, groups, groups, ones, 4)
+    assert (codes >= 0).all() and len(set(codes)) == 4
+
+
+@pytest.mark.parametrize("combined", [True, False])
+def test_a_replicate_without_analysis_weight_does_not_choose_the_center(combined):
+    """The last replicate has a positive factor only where the full weight is zero. As
+    combined weights it is empty; as factors it has to count as empty too."""
+    factors = np.array([[0, 1.5, 1.75], [2, 0, 1.75], [1.75, 1.75, 0], [0.5] * 3, [0, 0, 0]])
+    factors = np.column_stack([factors, [0, 0, 0, 0, 1.0]])
+    weights = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+    columns = [f"r{j}" for j in range(4)]
+    values = factors * weights[:, None] if combined else factors
+    data = pd.DataFrame(values, columns=columns).assign(pw=weights)
+    design = SurveyDesign(
+        weights="pw",
+        replicate_weights=columns,
+        replicate_method="JK1",
+        replicate_rscales=[2 / 3, 2 / 3, 2 / 3, 0],
+        combined_weights=combined,
+        mse=True,
+    ).resolve(data)
+    rows = np.arange(4)
+    codes = _replicate_group_psus(design, rows, rows, weights, 4)
+    assert codes[3] == -1 and len(set(codes[:3])) == 3 and (codes[:3] >= 0).all()
+    unit, deviations, _ = _replicate_units(design, rows, rows, weights[rows])
+    moved = np.abs(deviations).max(axis=1)[unit]
+    assert moved[3] == 0 and (moved[:3] > 0).all()
+
+
+@pytest.mark.parametrize("method, last", [("SDR", None), ("JK1", 1.5), ("JK1", 4.0)])
+def test_all_switchers_in_a_unit_drawn_with_certainty(method, last):
+    """Like a PSU drawn with certainty under Taylor linearization, the unit does not
+    count as the only one behind the effect, whatever the scale of the replicates."""
+    options = {"replicate_method": method}
+    if method == "SDR":
+        row = hadamard(64)[:41]
+        factors = np.vstack([np.ones(64), 1 + 2**-1.5 * (row[:-1] - row[1:])])
+        weights = np.r_[3.0, np.tile([5.0, 1.0, 2.0, 1.0], 10)]
+    else:
+        factors = np.vstack([np.ones(3), 1.5 * (1 - np.eye(3))])
+        weights = np.array([1.0, 0.5, 0.5, last])
+        options["replicate_rscales"] = [2 / 3, 2 / 3, 0]
+    psus = len(weights)
+    data = _panel(_groups(2, [2], 0) + _groups(NEVER, [2] * (psus - 1), 1), n_periods=4)
+    data["pw"] = weights[data["psu"]]
+
+    def horizon(common, mse):
+        columns = [f"r{j}" for j in range(factors.shape[1])]
+        values = common * factors[data["psu"]] * data["pw"].to_numpy()[:, None]
+        with_replicates = pd.concat([data, pd.DataFrame(values, columns=columns)], axis=1)
+        design = SurveyDesign(weights="pw", replicate_weights=columns, mse=mse, **options)
+        r, messages = _fit(with_replicates, L_max=1, design=design)
+        assert not any("No standard error" in m for m in messages)
+        return r.event_study_effects[1]["se"], r.event_study_df[1]
+
+    se, df = horizon(1.0, True)
+    assert np.isfinite([se, df]).all() and se > 0
+    assert horizon(3.0, True) == pytest.approx((se, df), rel=1e-8)
+    if method == "SDR":  # the two centers are close with many replicates
+        assert horizon(1.0, False) == pytest.approx((se, df), rel=0.1)
 
 
 def test_differences_below_the_tolerance_count_as_rounding():
@@ -781,9 +909,9 @@ def test_differences_below_the_tolerance_count_as_rounding():
 
 @pytest.mark.parametrize("scale", [1e-150, 1e-80, 1.0, 1e80, 1e150])
 def test_common_scale_of_the_replicate_factors(scale):
-    """Eight PSUs of one group, four per arm: 6 degrees of freedom, whatever
-    the unit of the replicate factors, although the traces take their fourth
-    power."""
+    """Eight PSUs of one group, four per arm: 6 degrees of freedom and the same
+    SE whatever the common scale of the replicate factors, although the traces
+    take their fourth power."""
     data = _panel(_groups(3, [1] * 4, 0) + _groups(NEVER, [1] * 4, 4))
     jackknife = np.where(np.eye(8) > 0, 0, 8 / 7)
     plain, _ = _fit(data, L_max=1, design=SurveyDesign(weights="pw", psu="psu"))
@@ -791,7 +919,7 @@ def test_common_scale_of_the_replicate_factors(scale):
     r, messages = _fit(scaled, L_max=1, design=design)
     assert not any("No standard error" in m for m in messages)
     assert r.event_study_df == pytest.approx({1: 6, -1: 6}, rel=1e-9)
-    assert r.se / scale == pytest.approx(plain.se, rel=1e-10)
+    assert r.se == pytest.approx(plain.se, rel=1e-10)
 
 
 def test_traces_of_a_replicate_form():
