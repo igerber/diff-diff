@@ -1471,3 +1471,97 @@ class TestChoiceOfUnitsEvidence:
         region = cells["state_claims_region"]
         assert 100 * region["false_effects"]["mean"] == pytest.approx(44.6, abs=0.051)
         assert 100 * region["passes"]["mean"] == pytest.approx(3.6, abs=0.051)
+
+
+class TestChoosingUnitsEvidence:
+    """`Note (choosing declared units - no market search)` of REGISTRY and the API page."""
+
+    PANELS = ("state_claims", "iowa_sales", "iowa_category")
+    LABELS = {
+        "random": "at random",
+        "pairs": "similar pairs, coin flip",
+        "search_10000": "best of 10,000",
+        "holdout_10000": "best of 10,000, held-back weeks",
+        "corrected_10000": "best of 10,000, corrected",
+        "steady_half": "random from the steadier half",
+        "steadiest": "only the steadiest",
+    }
+
+    @pytest.fixture
+    def study(self):
+        return _load_evidence(REPO_ROOT / "benchmarks" / "data" / "market_search_comparison.json")
+
+    @staticmethod
+    def cell(study, panel, size):
+        return study["cells"][f"{panel}_104w_K{size}_must_{'twfe' if size == 20 else 'twfe_bm'}"]
+
+    def test_configuration(self, study):
+        meta = study["meta"]
+        assert meta["complete"] is True and len(study["cells"]) == 138
+        assert meta["diagnose_design_runs"] == 42
+        assert meta["largest_difference_from_library_fits"] < 1e-9
+        assert meta["largest_difference_from_diagnose_design"] < 1e-9
+        claims = self.cell(study, "state_claims", 20)["random"]
+        assert claims["launch_dates"] == 151
+
+    @pytest.mark.parametrize("size", [5, 10, 20])
+    def test_table(self, study, size):
+        text = (REPO_ROOT / "docs" / "methodology" / "REGISTRY.md").read_text(encoding="utf-8")
+        for method, label in self.LABELS.items():
+            start = f"  | {size} | {label} | "
+            (row,) = [line for line in text.splitlines() if line.startswith(start)]
+            for panel, quoted in zip(self.PANELS, row[len(start) :].rstrip(" |").split(" | ")):
+                found = self.cell(study, panel, size)[method]
+                values = [float(value.rstrip("%")) for value in quoted.split(" / ")]
+                expected = [100 * found[key] for key in ("gain", "power", "false_effects")]
+                assert values == pytest.approx(expected, abs=0.51), (panel, method)
+
+    def test_decision(self, study):
+        decision = study["decision"]
+        for weeks in (52, 104, 208):
+            ten = decision[f"{weeks}w_K10_M10000"]
+            assert ten == {"build": ["search", "corrected"], "promise": "corrected"}
+            assert decision[f"{weeks}w_K20_M10000"] == {"build": [], "promise": None}
+            both = {"steady": True, "as_good": True}
+            assert decision[f"{weeks}w_K10_steady"] == {"steadiest": both, "steady_half": both}
+            twenty = decision[f"{weeks}w_K20_steady"]
+            assert not any(verdict["steady"] for verdict in twenty.values())
+            five = decision[f"{weeks}w_K5_steady"]
+            assert five["steadiest"]["steady"] is False
+            assert five["steady_half"] == {"steady": weeks != 52, "as_good": False}
+        assert decision["52w_K5_M10000"]["build"] == ["search", "corrected"]
+        assert decision["104w_K5_M10000"]["build"] == ["search", "holdout", "corrected"]
+        assert decision["104w_K5_M10000"]["promise"] == "holdout"
+        assert decision["208w_K5_M10000"]["build"] == []
+        # The search's own promise is never found often enough on both panels.
+        for weeks in (52, 104, 208):
+            for size in (5, 10):
+                assert (
+                    min(
+                        study["cells"][f"{panel}_{weeks}w_K{size}_must_twfe_bm"]["search_10000"][
+                            "power"
+                        ]
+                        for panel in self.PANELS[:2]
+                    )
+                    < 0.75
+                )
+
+    def test_figures_of_the_api_page(self, study):
+        page = (REPO_ROOT / "docs" / "api" / "design.rst").read_text(encoding="utf-8")
+        found = [
+            100 * self.cell(study, panel, size)["search_10000"]["power"]
+            for panel in self.PANELS
+            for size in (5, 10, 20)
+        ]
+        assert f"only {min(found):.0f}% to {max(found):.0f}% of the time instead of 80%" in page
+        for size in (5, 10, 20):
+            for method, label in (
+                ("random", "at random"),
+                ("steady_half", "at random from the steadier half"),
+                ("steadiest", "only the steadiest"),
+            ):
+                rates = [
+                    f"     - {100 * self.cell(study, panel, size)[method]['false_effects']:.0f}%\n"
+                    for panel in self.PANELS
+                ]
+                assert f"   * - {size}\n     - {label}\n" + "".join(rates) in page

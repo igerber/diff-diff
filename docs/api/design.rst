@@ -60,7 +60,8 @@ candidate unit this way). ``cohort_periods`` is still a period of the panel, not
 the future launch date: pass the period that begins the last stretch of the
 panel as long as the campaign. This mode is experimental: its arguments, its
 checks and what it reports may change in a later release.
-:doc:`/tutorials/38_declared_units` works through a campaign on real weekly data.
+:doc:`/tutorials/38_declared_units` works through a campaign on real weekly data, and
+:doc:`/tutorials/40_choosing_markets` shows how to choose the units before that.
 
 One call runs two checks, and an estimator passes the size check only if it
 passes both. ``summary()`` prints each rejection rate, each check's bound (the
@@ -440,6 +441,78 @@ and the checks not run. It must have been made for the results being reported.
 
 The methodology, its sources and the choices that have no paper source are in
 the Methodology Registry under ``DesignDiagnosis``.
+
+Choosing the markets
+--------------------
+
+The library does not search for the best list of treated units. A replay on the claims and
+spirits data of the overview, with the two largest markets always in and two years of history, says why.
+The best of 10,000 random lists reports a minimum detectable effect that is then found
+only 66% to 78% of the time instead of 80%, because the winner of a search is partly the luckiest
+list. Judging the winner on weeks the search did not use repairs that, but its advantage
+over random lists was not dependable. Markets that vary little give a smaller minimum detectable
+effect in tests of 5 or 10 markets without any search. They have a risk of their own, though. How
+often a 5% test finds an effect that is not there:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 34 18 18 18
+
+   * - Markets
+     - Chosen
+     - Claims, U.S. states
+     - Iowa, all sales
+     - Iowa, one category
+   * - 5
+     - at random
+     - 6%
+     - 3%
+     - 3%
+   * - 5
+     - at random from the steadier half
+     - 6%
+     - 3%
+     - 4%
+   * - 5
+     - only the steadiest
+     - 5%
+     - 8%
+     - 6%
+   * - 10
+     - at random
+     - 5%
+     - 4%
+     - 5%
+   * - 10
+     - at random from the steadier half
+     - 6%
+     - 6%
+     - 7%
+   * - 10
+     - only the steadiest
+     - 6%
+     - 4%
+     - 11%
+   * - 20
+     - at random
+     - 5%
+     - 6%
+     - 5%
+   * - 20
+     - at random from the steadier half
+     - 6%
+     - 10%
+     - 11%
+   * - 20
+     - only the steadiest
+     - 7%
+     - 6%
+     - 14%
+
+So the plain advice is: decide first how many markets, fill the open places at random, and
+draw from the steadier half only when the test has to stay small. :doc:`/tutorials/40_choosing_markets`
+works through this on real data, and the `Methodology Registry
+<../methodology/REGISTRY.html#choosing-declared-units>`__ has the full results.
 
 diagnose_design
 ---------------
